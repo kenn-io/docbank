@@ -2803,8 +2803,10 @@ be matched with the earlier failure.
 These jobs and `make test-pg` run tests in random order. A failed package names
 its seed as `(-test.shuffle <seed>)`, and the JSON report records every
 package's seed. To repeat the order, pass the seed to the failed package:
-`go test -tags fts5 -shuffle=<seed> ./internal/store`. A rerun gets a new seed,
-so a test that fails only in some orders can pass on rerun.
+`go test -tags fts5 -shuffle=<seed> -parallel=1 -timeout 60m ./internal/store`.
+`-parallel=1` runs the whole package in one process in the seeded order, which
+may group tests differently from the failed run. A rerun gets a new seed, so a
+test that fails only in some orders can pass on rerun.
 
 In CI, Vitest and Playwright also retry a failed test up to two more times and
 write JSON reports under `frontend/test-results/`. Each test step uploads its

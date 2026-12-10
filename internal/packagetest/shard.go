@@ -182,6 +182,7 @@ func runShards(ctx context.Context, names []string, splits []Split, deadline tim
 			patterns = append(patterns, pattern.String())
 		}
 	}
+	patterns = append(patterns, plain...)
 	// The parent never calls m.Run, so it shuffles the queue itself.
 	if shuffle := flagValue("test.shuffle"); shuffle != "" && shuffle != "off" {
 		seed := time.Now().UnixNano()
@@ -196,11 +197,8 @@ func runShards(ctx context.Context, names []string, splits []Split, deadline tim
 		// gotestsum reads this line and names the seed beside a failed package.
 		fmt.Println("-test.shuffle", seed)
 		random := mathrand.New(mathrand.NewPCG(uint64(seed), 0)) //nolint:gosec // test order needs a repeatable seed.
-		for _, group := range [][]string{patterns, plain} {
-			random.Shuffle(len(group), func(i, j int) { group[i], group[j] = group[j], group[i] })
-		}
+		random.Shuffle(len(patterns), func(i, j int) { patterns[i], patterns[j] = patterns[j], patterns[i] })
 	}
-	patterns = append(patterns, plain...)
 	workers := len(patterns)
 	parallel, err := strconv.Atoi(flagValue("test.parallel"))
 	if err == nil && parallel > 0 {
