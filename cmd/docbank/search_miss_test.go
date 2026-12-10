@@ -174,7 +174,7 @@ func TestSubmittedSearchMissRecording(t *testing.T) {
 				srv := api.NewServer(api.Deps{Cfg: cfg, VaultRoot: root, MissLog: svc})
 				defer srv.Close()
 				for _, body := range rawMissBodies {
-					req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/miss-log", bytes.NewReader(body))
+					req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1/api/v1/miss-log", bytes.NewReader(body))
 					req.RemoteAddr = "127.0.0.1:1234"
 					req.Header.Set("Content-Type", "application/json")
 					req.Header.Set("Authorization", "Bearer "+cfg.Server.APIKey)
