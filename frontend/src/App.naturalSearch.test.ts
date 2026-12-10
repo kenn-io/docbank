@@ -174,6 +174,7 @@ function installHarness(options: HarnessOptions) {
   const postBodies: Record<string, unknown>[] = [];
   const highlightQueries: Record<string, unknown>[] = [];
   const searchHighlightQueries: string[] = [];
+  const misses: Record<string, unknown>[] = [];
   let rerankResolve: ((response: Response) => void) | undefined;
   let baseResolve: ((response: Response) => void) | undefined;
   let profilesResolve: ((response: Response) => void) | undefined;
@@ -205,6 +206,10 @@ function installHarness(options: HarnessOptions) {
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     const method = init?.method ?? "GET";
+    if (url === "/api/v1/miss-log" && method === "POST") {
+      misses.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    }
     if (url === "/api/v1/path?path=%2F") return json(root);
     if (url === "/api/v1/nodes/1/children?limit=1000&offset=0") {
       return json({
@@ -355,6 +360,7 @@ function installHarness(options: HarnessOptions) {
   });
   return {
     fetchMock,
+    misses,
     postBodies,
     highlightQueries,
     searchHighlightQueries,
@@ -2331,4 +2337,32 @@ it.each([
   } else {
     expect(row.querySelector(".validity-reason")).toBeNull();
   }
+});
+
+it("records an empty natural search once and skips refreshes", async () => {
+  const harness = installHarness({
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        embedding_bindings: ["embed"],
+      },
+    ],
+    files: [node(2, "existing.txt", baseVersion)],
+    baseReport: report("hybrid", []),
+  });
+  render(App);
+  await screen.findAllByText("existing.txt");
+  await submitSearch("missing");
+  await waitFor(() => expect(harness.misses).toHaveLength(1));
+  expect(harness.misses[0]).toEqual({
+    query: "missing",
+    profile: "private",
+    requested_mode: "hybrid",
+    actual_mode: "hybrid",
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
+  await waitFor(() => expect(harness.postBodies).toHaveLength(2));
+  expect(harness.misses).toHaveLength(1);
 });

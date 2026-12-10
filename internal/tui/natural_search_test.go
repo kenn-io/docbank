@@ -107,6 +107,8 @@ func TestEmptyNaturalSearchSkipsRerank(t *testing.T) {
 	assert.Empty(t, model.rows)
 	assert.Equal(t, []actionCall{{event: "search_run", searchType: "lexical"}, {event: "search_empty", searchType: "lexical"}}, fake.actions)
 	assert.Zero(t, model.reportSearchID)
+	require.Len(t, fake.misses, 1)
+	require.Equal(t, "missing", fake.misses[0].Query)
 	_, cmd = model.applyNaturalSearchBase(base)
 	assert.Nil(t, cmd)
 }
@@ -151,6 +153,12 @@ func TestNaturalSearchReportsFinalRerankedEmptiness(t *testing.T) {
 			runModelCommand(t, model, cmd)
 			assert.Len(t, model.rows, wantRows)
 			assert.Equal(t, want, fake.actions)
+			if baseEmpty {
+				assert.Empty(t, fake.misses)
+			} else {
+				require.Len(t, fake.misses, 1)
+				assert.Equal(t, "report", fake.misses[0].Query)
+			}
 		})
 	}
 }

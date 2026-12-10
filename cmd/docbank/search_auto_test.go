@@ -153,6 +153,8 @@ func automaticSearchDaemon(t *testing.T, tc automaticSearchCase, record *kitdaem
 			assert.NoError(t, json.MarshalWrite(w, map[string]string{"proof": config.DaemonAuthProof("synthetic-token", nonce)}))
 		case "GET /api/v1/search/text-coverage":
 			assert.NoError(t, json.MarshalWrite(w, api.SearchTextCoverage{Families: []string{}}))
+		case "POST /api/v1/miss-log":
+			w.WriteHeader(http.StatusNoContent)
 		case "GET /api/v1/search":
 			assert.Empty(t, tc.wantCLIError, "usage errors must stop before lexical search")
 			assert.Equal(t, tc.query, r.URL.Query().Get("q"))

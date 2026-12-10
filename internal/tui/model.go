@@ -57,6 +57,7 @@ const (
 // Backend is the bounded daemon surface needed by the TUI.
 // The CLI adapter uses generated API operations and receipt validation.
 type Backend interface {
+	RecordMiss(ctx context.Context, request api.MissLogRequest)
 	ReportScreen(ctx context.Context, screen string) error
 	ReportAction(ctx context.Context, event, searchType, kind string) error
 	Stat(ctx context.Context, path string) (api.Node, error)
@@ -152,10 +153,12 @@ type directoryLoadedMsg struct {
 }
 
 type searchLoadedMsg struct {
-	requestID uint64
-	query     string
-	report    api.SearchReport
-	err       error
+	requestID     uint64
+	query         string
+	requestedMode string
+	profile       string
+	report        api.SearchReport
+	err           error
 }
 
 type naturalProfilesLoadedMsg struct {
@@ -360,8 +363,8 @@ func (e *ScreenRetryError) Unwrap() error { return e.Err }
 // deferredSearchReport holds an accepted base search until its rerank reply
 // arrives, so later requests cannot discard or relabel it.
 type deferredSearchReport struct {
+	receipt             api.MissLogRequest
 	requestID, searchID uint64
-	searchType          string
 	empty               bool
 }
 
@@ -2128,10 +2131,21 @@ func (m Model) loadSearch(query string, requestID uint64) tea.Cmd {
 	if m.naturalMode != naturalNames && m.selectedNaturalProfile() != nil {
 		return m.loadNaturalSearch(query, requestID)
 	}
+	return m.loadLexicalSearch(query, requestID, naturalLexical, "")
+}
+
+func (m Model) loadLexicalSearch(query string, requestID uint64, requestedMode, profile string) tea.Cmd {
 	ctx, backend := m.ctx, m.backend
 	return func() tea.Msg {
 		report, err := backend.Search(ctx, query, maxSearchItems)
-		return searchLoadedMsg{requestID: requestID, query: query, report: report, err: err}
+		return searchLoadedMsg{
+			requestID:     requestID,
+			query:         query,
+			requestedMode: requestedMode,
+			profile:       profile,
+			report:        report,
+			err:           err,
+		}
 	}
 }
 
@@ -2155,7 +2169,8 @@ func (m Model) loadNaturalSearch(query string, requestID uint64) tea.Cmd {
 		wireMode, binding, ok := naturalRequestMode(mode, profile)
 		if !ok {
 			return naturalSearchBaseLoadedMsg{requestID: requestID, searchID: searchID, query: query, naturalMode: mode,
-				err: fmt.Errorf("%s search requires an embedding binding", mode)}
+				request: api.DocumentSearchRequest{Mode: mode, Profile: profile.Name},
+				err:     fmt.Errorf("%s search requires an embedding binding", mode)}
 		}
 		request := api.DocumentSearchRequest{Query: query, Mode: wireMode, Limit: maxNaturalSearchItems,
 			Profile: profile.Name, BindingID: binding, Scope: &api.DocumentSearchScope{Kind: "all_live"}, Explain: true}
@@ -2435,7 +2450,13 @@ func (m Model) applySearch(msg searchLoadedMsg) (tea.Model, tea.Cmd) {
 	m.clampSelection()
 	if m.reportSearchID == msg.requestID {
 		m.reportSearchID = 0
-		return m, m.reportSearch("text", len(msg.report.Hits) == 0)
+		requestedMode := msg.requestedMode
+		if requestedMode == "" || requestedMode == naturalNames {
+			requestedMode = naturalLexical
+		}
+		return m, m.reportSearch("text", len(msg.report.Hits) == 0, api.MissLogRequest{
+			Query: msg.query, RequestedMode: requestedMode, ActualMode: naturalLexical, Profile: msg.profile,
+		})
 	}
 	return m, nil
 }
@@ -2447,12 +2468,25 @@ func (m Model) applyNaturalSearchBase(msg naturalSearchBaseLoadedMsg) (tea.Model
 	m.loading = false
 	m.naturalRerankPending = false
 	if msg.err != nil {
+		requestedMode := msg.request.Mode
+		if requestedMode == "" || requestedMode == naturalNames {
+			requestedMode = msg.naturalMode
+		}
+		if requestedMode == "" || requestedMode == naturalNames {
+			requestedMode = naturalLexical
+		}
+		profile := msg.request.Profile
+		if profile == "" {
+			if selected := m.selectedNaturalProfile(); selected != nil {
+				profile = selected.Name
+			}
+		}
 		m.naturalMode = naturalNames
 		m.naturalRerank = false
 		m.naturalResultMode = ""
 		m.naturalSearchNote = "Natural-language search unavailable: " + msg.err.Error() + ". Showing Names and text."
 		m.loading = true
-		return m, m.loadSearch(msg.query, msg.requestID)
+		return m, m.loadLexicalSearch(msg.query, msg.requestID, requestedMode, profile)
 	}
 	m.applyNaturalRows(msg.query, msg.rows, msg.report.Truncated)
 	m.naturalResultMode = msg.naturalMode
@@ -2467,14 +2501,25 @@ func (m Model) applyNaturalSearchBase(msg naturalSearchBaseLoadedMsg) (tea.Model
 		m.reportSearchID = 0
 		var earlier tea.Cmd
 		if m.rerankReport.requestID != 0 {
-			earlier = m.reportSearch(m.rerankReport.searchType, m.rerankReport.empty)
+			earlier = m.reportSearch(m.rerankReport.receipt.ActualMode, m.rerankReport.empty, m.rerankReport.receipt)
 		}
-		m.rerankReport = deferredSearchReport{msg.requestID, msg.searchID, msg.report.ActualMode, len(m.rows) == 0}
+		m.rerankReport = deferredSearchReport{
+			requestID: msg.requestID,
+			searchID:  msg.searchID,
+			receipt: api.MissLogRequest{
+				Query: msg.query, RequestedMode: msg.report.RequestedMode,
+				ActualMode: msg.report.ActualMode, Profile: msg.request.Profile,
+			},
+			empty: len(m.rows) == 0,
+		}
 		return m, tea.Batch(earlier, rerank)
 	}
 	if m.reportSearchID == msg.requestID && msg.report.ActualMode != "" {
 		m.reportSearchID = 0
-		return m, m.reportSearch(msg.report.ActualMode, len(m.rows) == 0)
+		return m, m.reportSearch(msg.report.ActualMode, len(m.rows) == 0, api.MissLogRequest{
+			Query: msg.query, RequestedMode: msg.report.RequestedMode,
+			ActualMode: msg.report.ActualMode, Profile: msg.request.Profile,
+		})
 	}
 	return m, nil
 }
@@ -2485,7 +2530,7 @@ func (m Model) applyNaturalSearchRerank(msg naturalSearchRerankLoadedMsg) (tea.M
 	pending := m.rerankReport
 	if pending.requestID == msg.requestID && pending.searchID == msg.searchID {
 		m.rerankReport = deferredSearchReport{}
-		report = m.reportSearch(pending.searchType, pending.empty)
+		report = m.reportSearch(pending.receipt.ActualMode, pending.empty, pending.receipt)
 	}
 	if msg.requestID != m.requestID || msg.searchID != m.naturalSearchID {
 		return m, report
@@ -2509,7 +2554,9 @@ func (m Model) applyNaturalSearchRerank(msg naturalSearchRerankLoadedMsg) (tea.M
 		m.applyNaturalRows(m.searchQuery, msg.rows, msg.report.Truncated)
 		m.naturalSearchNote = naturalSearchReportNote(msg.report)
 		if report != nil {
-			report = m.reportSearch(msg.report.ActualMode, len(m.rows) == 0)
+			receipt := pending.receipt
+			receipt.ActualMode = msg.report.ActualMode
+			report = m.reportSearch(msg.report.ActualMode, len(m.rows) == 0, receipt)
 		}
 	}
 	return m, report
@@ -3163,11 +3210,14 @@ func (m Model) reportAction(event, searchType, kind string) tea.Cmd {
 	}
 }
 
-func (m Model) reportSearch(searchType string, empty bool) tea.Cmd {
+func (m Model) reportSearch(searchType string, empty bool, receipts ...api.MissLogRequest) tea.Cmd {
 	return func() tea.Msg {
 		m.reportAction("search_run", searchType, "")()
 		if empty {
 			m.reportAction("search_empty", searchType, "")()
+			if len(receipts) > 0 {
+				m.backend.RecordMiss(m.ctx, receipts[0])
+			}
 		}
 		return nil
 	}

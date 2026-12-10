@@ -157,6 +157,80 @@ it("shows a retained run instead of enumerating results for a new Tag all", asyn
   expect((await ActionJournal.peek(vaultID))?.action_id).toBe(actionID);
 });
 
+it("returns compact typed filter context and distinct scope fingerprints on empty runs", async () => {
+  const workspace = new SnapshotWorkspace(() => "session", vi.fn(), vi.fn());
+  const runEmpty = async (query: ReturnType<typeof parseQuery>) => {
+    vi.mocked(fetch).mockImplementation(async (input) =>
+      String(input) === "/api/v1/workspace/queries"
+        ? Response.json(await snapshotEnvelope(query, [], { page_size: 100 }))
+        : Response.json({ vault_id: vaultID }),
+    );
+    return workspace.run(query, { page_size: 100 });
+  };
+
+  const unfiltered = await runEmpty(parseQuery(JSON.stringify({ text: "report" })));
+  expect(unfiltered).toMatchObject({
+    type: "text",
+    empty: true,
+    receipt: {
+      query: "report",
+      requested_mode: "lexical",
+      actual_mode: "lexical",
+      filters: { syntax: "simple" },
+    },
+  });
+  expect(
+    unfiltered?.type === "text" && unfiltered.receipt.filters?.scope_fingerprint,
+  ).toBeUndefined();
+
+  const filtered = await runEmpty(
+    parseQuery(JSON.stringify({ text: "report", filters: { size_min: 20, paths: ["/work"] } })),
+  );
+  expect(filtered).toMatchObject({
+    type: "text",
+    empty: true,
+    receipt: {
+      query: "report",
+      requested_mode: "lexical",
+      actual_mode: "lexical",
+      filters: {
+        syntax: "simple",
+        under_path: "/work",
+        active_fields: ["paths", "size_min"],
+      },
+    },
+  });
+  expect(filtered?.type === "text" ? filtered.receipt.filters?.scope_fingerprint : "").toMatch(
+    /^sha256:[0-9a-f]{64}$/,
+  );
+
+  const filterOnlyA = await runEmpty(
+    parseQuery(JSON.stringify({ text: "", filters: { size_min: 20 } })),
+  );
+  const filterOnlyB = await runEmpty(
+    parseQuery(JSON.stringify({ text: "", filters: { size_min: 50 } })),
+  );
+  expect(filterOnlyA).toMatchObject({
+    type: "text",
+    empty: true,
+    receipt: {
+      query: "",
+      filters: {
+        syntax: "simple",
+        active_fields: ["size_min"],
+      },
+    },
+  });
+  expect(filterOnlyA?.type === "text" && filterOnlyB?.type === "text").toBe(true);
+  if (filterOnlyA?.type === "text" && filterOnlyB?.type === "text") {
+    expect(filterOnlyA.receipt.filters?.scope_fingerprint).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(filterOnlyB.receipt.filters?.scope_fingerprint).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(filterOnlyA.receipt.filters?.scope_fingerprint).not.toBe(
+      filterOnlyB.receipt.filters?.scope_fingerprint,
+    );
+  }
+});
+
 it("opens an imported run in place of a finished one", async () => {
   await retainSendingAction();
   const journal = await ActionJournal.open(vaultID);

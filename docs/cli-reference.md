@@ -2513,3 +2513,27 @@ and release builds inject both with `-ldflags`.
 `DOCBANK_LOG_LEVEL` sets the daemon or MCP process log level to `debug`,
 `info`, `warn`, or `error`, defaulting to `info`, for `docbank daemon run`,
 background-spawned daemons, and `docbank mcp` diagnostics.
+
+## Private search misses
+
+Enable recording with `[miss_log] enabled = true` in `config.toml` and run
+`docbank daemon restart`. Submitted empty searches from the CLI, web app, TUI,
+and daemon-backed MCP are stored as private receipts under `miss-log/`.
+
+Not in the latest release yet.
+
+```sh
+docbank miss-log list --limit 20
+docbank miss-log label <record-id> --verdict missing --expected 42
+docbank miss-log label <record-id> --verdict none_in_vault
+docbank miss-log export ./reviewed-misses.jsonl
+docbank miss-log delete <record-id>
+docbank miss-log purge
+```
+
+`list` prints JSON and accepts `--before <cursor>` to page older records.
+`label` marks a receipt as `missing` (requiring `--expected <node-id>`, whose
+current content version the daemon pins) or `none_in_vault`. `export` writes
+labeled receipts to a new owner-only JSONL file and prints only counts.
+Management uses the master daemon credential and works even when recording is
+off. See [Configuration](configuration.md#private-search-miss-log).

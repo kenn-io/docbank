@@ -51,6 +51,17 @@ func findConflicts(ctx context.Context, lease *daemonLease, raw []byte) (findCon
 		if err != nil {
 			return result, err
 		}
+		if len(result.report.Results) == 0 {
+			c.RecordMiss(ctx, api.MissLogRequest{
+				Query:            input.Query,
+				RequestedMode:    result.report.RequestedMode,
+				ActualMode:       result.report.ActualMode,
+				Profile:          input.Profile,
+				FenceFingerprint: result.resolution.FenceFingerprint,
+				Filters:          missLogFiltersFromDocumentSearch(input.Filters, input.AsOf),
+			})
+			return result, nil
+		}
 		sources = make([]Source, len(result.report.Results))
 		for i, hit := range result.report.Results {
 			if !answerContentExcerpt(hit) {

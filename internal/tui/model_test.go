@@ -27,6 +27,7 @@ type actionCall struct {
 }
 
 type fakeBackend struct {
+	misses                    []api.MissLogRequest
 	actions                   []actionCall
 	screenErr                 error
 	screens                   []string
@@ -3047,6 +3048,41 @@ func TestEmptyArmedSearchReportsRunAndEmpty(t *testing.T) {
 	_, cmd := updateModel(t, model, msg)
 	runModelCommand(t, model, cmd)
 	assert.Equal(t, []actionCall{{event: "search_run", searchType: "text"}, {event: "search_empty", searchType: "text"}}, backend.actions)
+	require.Len(t, backend.misses, 1)
+	require.Equal(t, api.MissLogRequest{
+		Query:         "missing",
+		RequestedMode: naturalLexical,
+		ActualMode:    naturalLexical,
+	}, backend.misses[0])
+}
+
+func TestNaturalSearchFallbackPreservesRequestedModeAndProfileOnEmptyMiss(t *testing.T) {
+	backend := newFakeBackend()
+	backend.search = api.SearchReport{}
+	model, err := New(t.Context(), backend)
+	require.NoError(t, err)
+	model.naturalProfiles = backend.profiles
+	model.naturalMode = naturalHybrid
+	model.searching = true
+	model.searchInput.SetValue("missing meaning query")
+
+	model, _ = updateModel(t, model, key(tea.KeyEnter))
+	backend.err = errors.New("provider unavailable")
+	baseMsg := model.loadNaturalSearch("missing meaning query", model.requestID)()
+	backend.err = nil
+	model, fallbackCmd := updateModel(t, model, baseMsg)
+	require.NotNil(t, fallbackCmd)
+	model, reportCmd := updateModel(t, model, fallbackCmd())
+	require.NotNil(t, reportCmd)
+	runModelCommand(t, model, reportCmd)
+
+	require.Len(t, backend.misses, 1)
+	require.Equal(t, api.MissLogRequest{
+		Query:         "missing meaning query",
+		RequestedMode: naturalHybrid,
+		ActualMode:    naturalLexical,
+		Profile:       backend.profiles[0].Name,
+	}, backend.misses[0])
 }
 
 func TestProcessingSearchReportsOutcome(t *testing.T) {
@@ -3072,4 +3108,8 @@ func TestProcessingSearchReportsOutcome(t *testing.T) {
 			assert.Equal(t, tc.want, backend.actions)
 		})
 	}
+}
+
+func (f *fakeBackend) RecordMiss(_ context.Context, receipt api.MissLogRequest) {
+	f.misses = append(f.misses, receipt)
 }

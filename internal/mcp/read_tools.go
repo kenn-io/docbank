@@ -537,6 +537,16 @@ func searchDocuments(
 			}
 		}
 		result.report.RequestedMode, result.profile = input.Mode, attempt.profile.Name
+		if daemon, ok := c.(daemonDocumentClient); ok && len(result.report.Results) == 0 {
+			daemon.RecordMiss(ctx, api.MissLogRequest{
+				Query:            input.Query,
+				RequestedMode:    result.report.RequestedMode,
+				ActualMode:       result.report.ActualMode,
+				Profile:          result.profile,
+				FenceFingerprint: result.resolution.FenceFingerprint,
+				Filters:          missLogFiltersFromDocumentSearch(input.Filters, input.AsOf),
+			})
+		}
 		return result, nil
 	})
 	if err != nil {
@@ -639,6 +649,33 @@ func effectiveEmptySearchMode(mode string) string {
 		return mode
 	}
 	return "lexical"
+}
+
+func missLogFiltersFromDocumentSearch(filters *api.DocumentSourceFenceFilters, asOf string) *api.MissLogFilters {
+	var normalized api.DocumentSourceFenceFilters
+	if filters != nil {
+		normalized = *filters
+		if normalized.MIMEType != "" {
+			if canonical, err := store.NormalizeSearchMIMEType(normalized.MIMEType); err == nil {
+				normalized.MIMEType = canonical
+			}
+		}
+		if normalized.ModifiedSince != "" || normalized.ModifiedBefore != "" {
+			if since, before, err := store.NormalizeSearchTimeBounds(normalized.ModifiedSince, normalized.ModifiedBefore); err == nil {
+				normalized.ModifiedSince, normalized.ModifiedBefore = since, before
+			}
+		}
+	}
+	return api.BuildMissLogFilters(api.MissLogFilters{
+		TagID:          normalized.TagID,
+		MIMEType:       normalized.MIMEType,
+		UnderPath:      normalized.UnderPath,
+		UnderNodeID:    normalized.UnderNodeID,
+		ModifiedSince:  normalized.ModifiedSince,
+		ModifiedBefore: normalized.ModifiedBefore,
+		SourcePresent:  normalized.SourcePresent,
+		AsOf:           asOf,
+	})
 }
 
 type getDocumentInput struct {
