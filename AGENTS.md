@@ -27,6 +27,7 @@ Rely on linters and hooks (`prek`, `make lint`, `make docs-build`) for mechanica
 
 - **Toolchain**: Go 1.27+ (`go.mod` is authoritative; Go 1.26 `new(v)` and Go 1.27 generic methods, promoted struct-literal fields, and assignment-context inference are in use — verify against the toolchain before treating unfamiliar syntax as an error).
 - **Go builds & tests**: Always pass `-tags fts5` (e.g., `go test -tags fts5 ./internal/<pkg>/ -run <Name>`). Both CGO (`mattn`) and `CGO_ENABLED=0` (`modernc`) SQLite builds are supported; `make test` runs the full suite.
+- **Test cleanup order**: Register a worker, watcher, or server's stop with `t.Cleanup` after its temp directory and database, so the stop runs first: cleanups run in reverse order, and a component still running when its directory or database is removed fails the test.
 - **Trimmed builds & cross-platform**: Linux, macOS, and Windows (amd64/arm64) are supported; do not replace platform behavior with compile-only stubs. Because builds use `-trimpath`, never locate files via `runtime.Caller` or stack traces (use package-relative paths), and import `time/tzdata` in `_test.go` whenever a test loads a named time zone.
 - **PostgreSQL**: `DOCBANK_TEST_POSTGRES_DSN=<dsn> make test-pg` against a disposable server (`make backend-coverage` prints the contract inventory).
 - **Frontend** (Node 24+, locked in `frontend/package-lock.json`): `npm --prefix frontend test -- <files>`, `npm --prefix frontend run fmt`, and `make frontend-test`.
