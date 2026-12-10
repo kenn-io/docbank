@@ -1672,7 +1672,11 @@ func TestPhotoRankedTotalCountsMatchingPhotosOnce(t *testing.T) {
 	// A photo matching only through its non-display file counts once; a hidden one doesn't count.
 	pair := albumAsset(t, s, "paired.jpg")
 	raw := browsePhotoNode(t, s, "Canon-paired.cr2", browseHash("paired-raw"), "application/octet-stream")
-	_, err := s.AttachPhotoFile(t.Context(), pair.ID, pair.Revision, raw.ID, PhotoRoleRAW, nil)
+	jpegFileID := pair.Files[0].ID
+	attached, err := s.AttachPhotoFile(t.Context(), pair.ID, pair.Revision, raw.ID, PhotoRoleRAW, nil)
+	require.NoError(t, err)
+	// RAW wins the default display; pin the JPEG so Canon lives only in a non-display file.
+	_, err = s.SetPhotoDisplay(t.Context(), pair.ID, attached.Revision, &jpegFileID)
 	require.NoError(t, err)
 	hidden := albumAsset(t, s, "Canon-hidden.jpg")
 	_, err = s.db.ExecContext(t.Context(), `UPDATE photo_assets SET hidden_at=? WHERE asset_id=?`, "2024-01-01T00:00:00Z", hidden.ID)
