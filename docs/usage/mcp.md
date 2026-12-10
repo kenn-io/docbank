@@ -211,8 +211,11 @@ vault data over the selected network. This transport uses plain HTTP; use a
 trusted private container network, an encrypted tunnel, or an HTTPS proxy. The
 bearer grants the read-only catalog, with extra tools available only through
 standalone MCP's startup flags, and stays separate from the daemon's
-full-authority API key. The MCP process still connects to its local daemon;
-remote-daemon configuration is not supported.
+full-authority API key. Listeners exposed beyond direct loopback—non-loopback
+binds, or listeners configured with `allowed_hosts` or `public_origin`—omit the
+hosted-vault tools so the network bearer stays scoped to the local vault. The
+MCP process still connects to its local daemon; remote-daemon configuration is
+not supported.
 
 You can start the listener without `config.toml` by pointing to a mounted bearer
 file:
@@ -310,8 +313,8 @@ rejects unknown fields. Every successful tool result includes both structured
 content and its JSON text representation, with the complete result, including
 resource links, capped at 1 MiB.
 
-Tests cap the default catalog at 158,361 bytes and the catalog with all write
-flags enabled at 256,444 bytes.
+Tests cap the default catalog at 164,565 bytes and the catalog with all write
+flags enabled at 262,648 bytes.
 They measure compact JSON of the complete client-decoded `tools/list` result
 with HTML escaping disabled to match the SDK, including output schemas,
 metadata, and cache fields; a larger catalog requires a reviewed budget edit.
@@ -319,6 +322,10 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | Tool | Contract and important bounds |
 | --- | --- |
 | `docbank_skills` | Lists bundled guides or returns one named guide as Markdown, without daemon or vault access. |
+| `list_hosted_vaults` | Lists the connected hosting providers and, for each, the vaults it lets this computer open (`vault_id` and `name`). A provider that cannot list its vaults appears with `unavailable_code`, such as `sign_in_required`, and no vaults. |
+| `search_hosted_vault` | Requires `provider`, `vault_id`, and a 1–1,024-character `query`. Searches the hosted vault's current documents by name and by the words in text files. `limit` defaults to 20 and is capped at 100. |
+| `list_hosted_folder` | Requires `provider` and `vault_id`. Lists one page of a folder; `path` defaults to `/`, `limit` defaults to 100 and is capped at 250, and `offset` pages through. Returns the items and `total`. |
+| `read_hosted_document` | Requires `provider`, `vault_id`, and a file's `node_id`. Reads a window of the file's current bytes as base64; `max_bytes` defaults to 64 KiB and is capped at 256 KiB. Returns `size`, `blob_hash`, `next_offset`, and `eof`. Pass `next_offset` as `offset` and `blob_hash` on later windows until `eof` (a mid-read change returns `stale_version`), then check the assembled size and SHA-256 against `blob_hash`. |
 | `get_report_summary` | Reads an owned frozen report by its 48-character lowercase hexadecimal ID. If the full summary exceeds the result cap, returns `report_limit`; the handle remains usable. |
 | `get_report_dates` | Reads frozen date evidence with an optional opaque cursor and 1–100 members, default 50. Requests a 256 KiB page; candidates can continue on the next page. |
 | `get_export_plan` | Reads the complete frozen plan header by `plan_id`, including its admission deadline. |
@@ -360,6 +367,16 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `lookup_bates_label` | Finds bounded package-scoped matches for an exact received or assigned label. |
 | `get_photo_faces` | Reads up to 100 face boxes and depicted-person assertions per page, plus canonical `people` with `person_id`, `display_name`, and `state` for that page. Pages shrink together to fit the response byte limit. Pass `next_offset` as `offset` to continue. |
 | `get_photo_asset` | Reads one photo asset by asset UUID or positive node ID. Returns the selected display source, `total_files`, `file_offset`, and a page of complete file decisions. Pass `next_file_offset` as `file_offset` to continue. Pages are live; restart if the asset revision or a member's file revision changes. |
+
+`list_hosted_vaults`, `search_hosted_vault`, `list_hosted_folder`, and
+`read_hosted_document` read a [hosted vault](providers.md#use-a-hosted-vault)
+that a hosting provider serves, through the running daemon, using the same
+approval as Docbank on this computer. When the hosting provider needs a person
+to approve this computer, the tool returns an error with code
+`approval_required` and `approval_url`, the page where that person approves.
+After they approve, call the tool again. Other provider refusals return their
+code, such as `sign_in_required` or `access_ended`. These tools only read; they
+do not upload.
 
 The browser applies
 [name visibility and namesake recognition rules](people.md#browser-names-and-visibility),

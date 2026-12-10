@@ -24,6 +24,8 @@ const (
 	schemaSHA256Field         = "sha256"
 	schemaRoleField           = "role"
 	schemaVaultIDField        = "vault_id"
+	schemaNodeIDField         = "node_id"
+	schemaPathField           = "path"
 	schemaRevisionField       = "revision"
 	schemaLimitField          = "limit"
 	schemaOffsetField         = "offset"
@@ -99,6 +101,15 @@ func uuidSchema() schema {
 	return schema{
 		"type": "string", "format": "uuid", "minLength": 36, "maxLength": 36, //nolint:goconst // JSON Schema vocabulary is intentionally repeated.
 		"pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", //nolint:goconst // JSON Schema vocabulary is intentionally repeated.
+	}
+}
+
+// anyUUIDSchema accepts any lowercase canonical UUID version, matching
+// provider-assigned hosted vault IDs (such as UUIDv7).
+func anyUUIDSchema() schema {
+	return schema{
+		"type": "string", "format": "uuid", "minLength": 36, "maxLength": 36,
+		"pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
 	}
 }
 

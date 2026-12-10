@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -66,13 +68,14 @@ func runMCP(cmd *cobra.Command) (retErr error) {
 	ctx, cancel := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	server := docmcp.NewServerWithOptions(docmcp.ServerOptions{
+	serverOptions := docmcp.ServerOptions{
 		AllowProcessing: mcpAllowProcessing, AllowPackageWrites: mcpAllowPackageWrites,
 		AllowPhotoEdits: mcpAllowPhotoEdits, AllowExportWrites: mcpAllowExportWrites,
 		AllowReportWrites: mcpAllowReportWrites, AllowKataWrites: mcpAllowKataWrites, Logger: logger,
-	})
+	}
 	switch mcpTransport {
 	case "stdio":
+		server := docmcp.NewServerWithOptions(serverOptions)
 		input, ok := cmd.InOrStdin().(*os.File)
 		if !ok {
 			return errors.New("MCP stdio requires a file input")
@@ -103,10 +106,17 @@ func runMCP(cmd *cobra.Command) (retErr error) {
 		if err != nil {
 			return err
 		}
+		host, _, err := net.SplitHostPort(mcpListen)
+		if err != nil {
+			return fmt.Errorf("splitting MCP HTTP listen address: %w", err)
+		}
+		allowedHosts := append(append([]string(nil), cfg.MCP.HTTP.AllowedHosts...), mcpAllowedHosts...)
+		serverOptions.DisableHostedVaults = !docmcp.LocalOnlyHTTP(host, allowedHosts, cfg.MCP.HTTP.PublicOrigin)
+		server := docmcp.NewServerWithOptions(serverOptions)
 		return docmcp.ServeHTTP(ctx, server, mcpListen, docmcp.HTTPOptions{
 			BearerToken: token, Logger: logger,
 			PublicOrigin: cfg.MCP.HTTP.PublicOrigin,
-			AllowedHosts: append(append([]string(nil), cfg.MCP.HTTP.AllowedHosts...), mcpAllowedHosts...),
+			AllowedHosts: allowedHosts,
 		})
 	default:
 		panic("validated MCP transport became invalid")

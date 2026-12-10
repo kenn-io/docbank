@@ -690,10 +690,26 @@ func (writer *boundedResponseWriter) Flush() {
 	}
 }
 
+// LocalOnlyHTTP reports whether an MCP HTTP listener serves only direct
+// loopback callers without a configured public origin or extra Host allowlist.
+func LocalOnlyHTTP(listenHost string, allowedHosts []string, publicOrigin string) bool {
+	if publicOrigin != "" || len(allowedHosts) > 0 {
+		return false
+	}
+	if strings.EqualFold(listenHost, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(listenHost)
+	return err == nil && ip.IsLoopback()
+}
+
 // PrepareHTTPHandler binds the credential policy and returns the authenticated
 // transport for a listener on listenHost, for callers that serve it on an
 // existing listener.
 func PrepareHTTPHandler(ctx context.Context, server *Server, listenHost string, options HTTPOptions) (http.Handler, error) {
+	if server != nil && server.hostedVaults && !LocalOnlyHTTP(listenHost, options.AllowedHosts, options.PublicOrigin) {
+		return nil, errHTTPConfiguration
+	}
 	options.listenHost = listenHost
 	if err := server.prepareHTTP(ctx, options.BearerToken); err != nil {
 		return nil, err
