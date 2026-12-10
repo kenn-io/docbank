@@ -348,11 +348,13 @@ func rejectToolArguments(validator *jsonschema.Resolved, name string, arguments 
 }
 
 // missingSearchScope reports a search_documents call whose only problem is a
-// missing scope, so the error can name both selectors.
+// missing scope, so the error can name both selectors. A blank query is a
+// second problem, so it keeps the generic error.
 func missingSearchScope(validator *jsonschema.Resolved, name string, arguments map[string]any) bool {
 	_, filters := arguments["filters"]
 	_, versions := arguments["content_version_ids"]
-	if name != "search_documents" || filters || versions {
+	query, _ := arguments["query"].(string)
+	if name != "search_documents" || filters || versions || strings.TrimSpace(query) == "" {
 		return false
 	}
 	scoped := maps.Clone(arguments)
