@@ -194,6 +194,8 @@
     }
   }
   function move(direction: -1 | 1) {
+    // Swipes have no disabled state, so they stop here when the buttons would.
+    if (!(direction === 1 ? next : previous)) return;
     dialog?.focus({ preventScroll: true });
     onmove(direction);
   }
