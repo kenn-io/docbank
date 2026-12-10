@@ -63,9 +63,8 @@ const testLogHeader = "# test log\n"
 // Use it for a test whose subtests dominate the package, and list every
 // subtest that it starts.
 //
-// -test.shuffle randomizes the order the children take tests in, split subtests
-// still first, and prints the seed. A seed repeats that order, but not which
-// child runs each test.
+// -test.shuffle randomizes the order the children take tests in and prints the
+// seed. A seed repeats that order, but not which child runs each test.
 //
 // -test.timeout bounds the whole run, as in one process. A test still running
 // at the deadline panics in its child, which names it, before go test kills
