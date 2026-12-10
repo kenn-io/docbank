@@ -261,6 +261,36 @@ func TestRunShardsCPUList(t *testing.T) {
 	require.Equal(t, 2, strings.Count(string(output), "--- PASS: TestShardChildSplit ("), string(output))
 }
 
+// TestRunShardsShuffle checks that -test.shuffle reorders the tests, prints
+// the seed once and repeats the order for that seed. -test.parallel=1 puts
+// every test in one child, so the output shows the order.
+func TestRunShardsShuffle(t *testing.T) {
+	order := func(shuffle string) []string {
+		command := shardParentCommand(t, "-test.run=^TestShardChild(?:C|Split)$", "-test.shuffle="+shuffle,
+			"-test.parallel=1", "-test.v=true")
+		command.Env = append(command.Env, shardTestRecordEnv+"="+t.TempDir())
+		output, err := command.CombinedOutput()
+		require.NoError(t, err, string(output))
+		if shuffle != "off" {
+			require.Equal(t, 1, strings.Count(string(output), "-test.shuffle "), string(output))
+			require.Contains(t, string(output), "-test.shuffle "+shuffle+"\n")
+		}
+		var runs []string
+		for line := range strings.Lines(string(output)) {
+			if name, found := strings.CutPrefix(strings.TrimSpace(line), "=== RUN   TestShardChildSplit/"); found {
+				runs = append(runs, name)
+			}
+		}
+		return runs
+	}
+
+	listed := order("off")
+	shuffled := order("1")
+	require.ElementsMatch(t, listed, shuffled)
+	require.NotEqual(t, listed, shuffled)
+	require.Equal(t, shuffled, order("1"))
+}
+
 // TestRunShardsTimeout checks that a test still running at the package's
 // -test.timeout fails in its child, and that the output names it.
 func TestRunShardsTimeout(t *testing.T) {

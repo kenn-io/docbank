@@ -35,7 +35,7 @@ BUILD_TAGS := fts5
 PG_SUITE ?= postgres
 gotestsum = mkdir -p gotestsum && scripts/with-test-tmpdir.sh go tool gotestsum --format pkgname-and-test-fails --format-icons text \
 	--jsonfile gotestsum/$(1).json --rerun-fails=2 --rerun-fails-report gotestsum/$(1)-reruns.txt \
-	--packages "$(2)" --
+	--packages "$(2)" -- -shuffle=on
 
 # Output directory for make homebrew.
 BINDIR ?= bin
