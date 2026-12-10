@@ -158,6 +158,9 @@ type snapshotMaterializeOptions struct {
 	Charge                  func(rows, bytes int64) error
 	Photos                  bool
 	SavedQuery              *savedQuerySnapshotInput
+	// PageMatch, when set, receives the photos the first page matches, so
+	// later facet groups and the page read them instead of searching again.
+	PageMatch *compiledQueryFragment
 }
 
 type savedQuerySnapshotInput struct {

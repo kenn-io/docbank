@@ -761,7 +761,7 @@ func (c queryCompiler) compileLexicalPredicate(fts string, includeContent bool) 
 		return name
 	}
 	content := compileDocumentContentPredicate(fts)
-	metadata := compiledQueryFragment{sql: `cv.blob_hash IN (SELECT h.source_sha256 FROM photo_metadata_fts JOIN source_metadata_heads h ON h.generation_id=photo_metadata_fts.generation_id WHERE photo_metadata_fts MATCH ?)`, args: []any{"text : (" + fts + ")"}}
+	metadata := compiledQueryFragment{sql: `cv.rowid IN (SELECT v.rowid FROM photo_metadata_fts JOIN source_metadata_heads h ON h.generation_id=photo_metadata_fts.generation_id JOIN content_versions v ON v.blob_hash=h.source_sha256 WHERE photo_metadata_fts MATCH ?)`, args: []any{"text : (" + fts + ")"}}
 	parts := []compiledQueryFragment{name, content}
 	if c.photoDisplayMetadata {
 		parts = append(parts, metadata, photoAssetTextPredicate(fts))

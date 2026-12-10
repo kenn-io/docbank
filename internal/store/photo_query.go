@@ -247,10 +247,23 @@ func (s *Store) ListPhotoAssets(
 				return ErrInvalidPhotoCursor
 			}
 		}
+		if boundary == nil {
+			defer raisePhotoScanPageCache(ctx, q, postgres)()
+		}
 		if boundary == nil && len(dimensions) > 0 {
-			page.Facets, err = materializePhotoFacets(ctx, q, compiled, generation.ID, coverage, dimensions, defaultSnapshotMaterializeOptions(), new(int64))
+			options := defaultSnapshotMaterializeOptions()
+			var matched compiledQueryFragment
+			// A page sorted by a stored key matches the same photos as its
+			// facets. Relevance ranking and the XMP queue match on their own.
+			if ok && !photoXMPQueueRestricted(compiled.Query) {
+				options.PageMatch = &matched
+			}
+			page.Facets, err = materializePhotoFacets(ctx, q, compiled, generation.ID, coverage, dimensions, options, new(int64))
 			if err != nil {
 				return err
+			}
+			if matched.sql != "" {
+				scope.match = matched
 			}
 		}
 		counted := false

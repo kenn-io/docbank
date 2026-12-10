@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -39,17 +41,29 @@ func browsePhotoPage(t *testing.T, s *Store, raw string) PhotoBrowsePage {
 func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
+	var ids []string
 	for _, camera := range []string{"Camera A", "Camera B"} {
 		node := browsePhotoNode(t, s, camera+".jpg", browseHash(camera), "image/jpeg")
 		browsePhotoMetadata(t, s, node, camera, photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera)))
+		asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
+		require.NoError(t, err)
+		ids = append(ids, asset.ID)
 	}
+	set, err := s.CreatePhotoSet(t.Context(), "Live")
+	require.NoError(t, err)
+	_, err = s.ChangePhotoSetMembers(t.Context(), set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: ids[:1]})
+	require.NoError(t, err)
 	readDB := s.db
 	release := make(chan struct{})
 	close(release)
-	counts := 0
+	counts, matches := 0, 0
 	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
 		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
 			counts++
+		}
+		// Each statement that evaluates the text search reads the name index.
+		if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
+			matches++
 		}
 	}})
 	defer func() {
@@ -74,6 +88,110 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.total, page.Total)
 			require.Equal(t, tc.counts, counts)
+		})
+	}
+	all := []string{"camera", "lens", "year", "location", "set"}
+	for _, tc := range []struct {
+		name, raw string
+		matches   int
+	}{
+		{"unselected facets", `{"text":"Camera"}`, 1},
+		{"selected camera", `{"text":"Camera","filters":{"cameras":["Camera A"]}}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all, PageSize: 1}
+			matches = 0
+			together, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.matches, matches)
+			require.Len(t, together.Facets, len(all))
+			// The page read from the facets' match equals the page matched alone.
+			request.Facets = nil
+			plain, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			require.Equal(t, plain.Total, together.Total)
+			ids := func(page PhotoBrowsePage) (ids []string) {
+				for _, item := range page.Items {
+					ids = append(ids, item.AssetID)
+				}
+				return ids
+			}
+			require.Equal(t, ids(plain), ids(together))
+			require.Equal(t, plain.Next != nil, together.Next != nil)
+			for i, dimension := range all {
+				request.Facets = []string{dimension}
+				alone, err := s.ListPhotoAssets(t.Context(), request, nil)
+				require.NoError(t, err)
+				require.Equal(t, together.Facets[i], alone.Facets[0], dimension)
+				require.True(t, alone.Facets[0].Available, dimension)
+			}
+		})
+	}
+}
+
+// expiredPhotoMatch lets the facet deadline pass while the read that lists the
+// matched photos is open.
+type expiredPhotoMatch struct{ metadataQuerier }
+
+func (q expiredPhotoMatch) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
+	rows, err := q.metadataQuerier.QueryContext(ctx, statement, args...)
+	if strings.Contains(statement, "json_group_array(m.arowid)") {
+		<-ctx.Done()
+		synctest.Wait() // database/sql closes the open rows
+	}
+	return rows, err
+}
+
+// stalledPhotoSets holds the set count until its deadline passes.
+type stalledPhotoSets struct{ metadataQuerier }
+
+func (q stalledPhotoSets) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
+	if strings.Contains(statement, "photo_set_members") {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return q.metadataQuerier.QueryContext(ctx, statement, args...)
+}
+
+func TestPhotoSetTimeoutKeepsOtherFacets(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		stall      func(metadataQuerier) metadataQuerier
+		dimensions []string
+		check      func(*testing.T, []SnapshotFacet, compiledQueryFragment)
+	}{
+		// A read cut off by the deadline must not pass as the complete match.
+		{"match read", func(q metadataQuerier) metadataQuerier { return expiredPhotoMatch{q} }, []string{"camera"}, func(t *testing.T, facets []SnapshotFacet, matched compiledQueryFragment) {
+			t.Helper()
+			require.Equal(t, "time_budget_exceeded", facets[0].Reason)
+			require.Empty(t, matched.sql)
+		}},
+		{"set count", func(q metadataQuerier) metadataQuerier { return stalledPhotoSets{q} }, []string{"camera", "lens", "year", "location", "set"}, func(t *testing.T, facets []SnapshotFacet, _ compiledQueryFragment) {
+			t.Helper()
+			for _, facet := range facets[:4] {
+				require.True(t, facet.Available, facet.Dimension)
+			}
+			require.Equal(t, "time_budget_exceeded", facets[4].Reason)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				s := newTestStore(t)
+				browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
+				compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, `{"text":"shared"}`))
+				require.NoError(t, s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, generation LexicalGeneration) error {
+					var matched compiledQueryFragment
+					options := defaultSnapshotMaterializeOptions()
+					options.PageMatch = &matched
+					facets, err := materializePhotoFacets(t.Context(), tc.stall(q), compiled, generation.ID, CoverageSelection{}, tc.dimensions, options, new(int64))
+					require.NoError(t, err)
+					require.Len(t, facets, len(tc.dimensions))
+					tc.check(t, facets, matched)
+					return nil
+				}))
+			})
 		})
 	}
 }

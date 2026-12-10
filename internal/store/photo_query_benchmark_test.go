@@ -76,11 +76,11 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 		require.NoError(b, err)
 		request := PhotoBrowseRequest{Query: value, PageSize: 50, Recipes: recipes}
 		if tc.name == "ranked" {
+			counts := request
+			counts.Query.Sort = query.Sort{Field: "capture_time", Direction: "desc"}
+			counts.PageSize = 1
+			counts.Facets = []string{"camera", "lens", "year", "location", "set"}
 			b.Run("ranked/counts", func(b *testing.B) {
-				counts := request
-				counts.Query.Sort = query.Sort{Field: "capture_time", Direction: "desc"}
-				counts.PageSize = 1
-				counts.Facets = []string{"camera", "lens", "year", "location", "set"}
 				b.ReportAllocs()
 				b.ResetTimer()
 				for range b.N {
@@ -96,6 +96,20 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 					b.ReportMetric(float64(available), "available-facets")
 				}
 			})
+			facets := []string{"camera", "lens", "year", "location", "set"}
+			for _, dimension := range facets {
+				alone := counts
+				alone.Facets = []string{dimension}
+				b.Run("ranked/counts/"+dimension, func(b *testing.B) {
+					b.ReportAllocs()
+					for range b.N {
+						page, err := s.ListPhotoAssets(ctx, alone, nil)
+						require.NoError(b, err)
+						require.Len(b, page.Facets, 1)
+						require.True(b, page.Facets[0].Available)
+					}
+				})
+			}
 			b.Run("ranked/first", func(b *testing.B) {
 				b.ReportAllocs()
 				for range b.N {
