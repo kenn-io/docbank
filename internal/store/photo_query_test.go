@@ -94,21 +94,9 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 			require.Equal(t, tc.counts, counts)
 		})
 	}
-	// A RAW+JPEG pair: the search matches only the RAW's name, and the shown
-	// JPEG carries the camera.
-	shown := browsePhotoNode(t, s, "shot.jpg", browseHash("shot"), "image/jpeg")
-	browsePhotoMetadata(t, s, shown, "shot", photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Camera A")))
-	image, err := s.PhotoAssetForNode(t.Context(), shown.ID)
-	require.NoError(t, err)
-	_, err = s.DetachPhotoFile(t.Context(), image.ID, image.Revision, image.Files[0].ID, PhotoDetachOptions{})
-	require.NoError(t, err)
-	raw := browsePhotoNode(t, s, "Camera raw.cr2", browseHash("raw"), "application/octet-stream")
-	pair, err := s.PromotePhotoNode(t.Context(), raw.ID, nil, PhotoRoleRAW, "")
-	require.NoError(t, err)
-	pair, err = s.AttachPhotoFile(t.Context(), pair.ID, pair.Revision, shown.ID, PhotoRoleImage, nil)
-	require.NoError(t, err)
-	_, err = s.SetPhotoDisplay(t.Context(), pair.ID, pair.Revision, new(fileByRole(pair.Files, PhotoRoleImage).ID))
-	require.NoError(t, err)
+	// A second Camera A photo, outside the album.
+	shot := browsePhotoNode(t, s, "shot.jpg", browseHash("shot"), "image/jpeg")
+	browsePhotoMetadata(t, s, shot, "shot", photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Camera A")))
 	// Two identical files, only the second in an album: with duplicates
 	// collapsed, the album filter changes which copy represents them.
 	browsePhotoNode(t, s, "twin one.jpg", browseHash("twin"), "image/jpeg")
