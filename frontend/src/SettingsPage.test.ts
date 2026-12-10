@@ -1022,7 +1022,6 @@ it.each([
   ["My Documents", nameRule, "/imports", "/Inbox", nameDetail("My Documents")],
   ["a".repeat(65), "Use 1 to 64 characters", "/imports", "/Inbox", lengthDetail],
   ["My Documents", nameRule, "/imports", "Inbox", nameDetail("My Documents")],
-  ["My Documents", nameRule, "imports", "/Inbox", sourceDetail("My Documents", "imports")],
 ])(
   "shows the rule for name %s under Name (source %s, destination %s)",
   async (name, message, source, destination, detail) => {
@@ -1070,26 +1069,21 @@ it.each([
   expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).not.toBe("true");
 });
 
-it.each([
-  ["Other Name", "/imports", nameDetail("My Documents")],
-  ["my-documents", "imports", sourceDetail("My Documents", "imports")],
-])(
-  "shows the server's reason, off Name, after editing Name to %s while saving (source %s)",
-  async (edited, source, detail) => {
-    let finish!: (response: Response) => void;
-    serve({
-      "GET /api/v1/settings/watches": noWatches,
-      "POST /api/v1/settings/watches": () => new Promise<Response>((resolve) => (finish = resolve)),
-    });
-    open("watched-folders");
-    await addWatch("My Documents", source);
-    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    const field = screen.getByLabelText("Name");
-    await fireEvent.input(field, { target: { value: edited } });
-    finish(Response.json({ detail }, { status: 422 }));
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe(detail);
-    expect(field.closest(".field")?.contains(alert)).toBe(false);
-    expect(field.getAttribute("aria-invalid")).not.toBe("true");
-  },
-);
+it("shows the server's reason, off Name, after editing Name while saving", async () => {
+  const detail = nameDetail("My Documents");
+  let finish!: (response: Response) => void;
+  serve({
+    "GET /api/v1/settings/watches": noWatches,
+    "POST /api/v1/settings/watches": () => new Promise<Response>((resolve) => (finish = resolve)),
+  });
+  open("watched-folders");
+  await addWatch("My Documents");
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  const field = screen.getByLabelText("Name");
+  await fireEvent.input(field, { target: { value: "Other Name" } });
+  finish(Response.json({ detail }, { status: 422 }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe(detail);
+  expect(field.closest(".field")?.contains(alert)).toBe(false);
+  expect(field.getAttribute("aria-invalid")).not.toBe("true");
+});

@@ -116,8 +116,8 @@
       : "";
   }
   // Mirrors validateWatch in internal/config: 1 to 64 bytes of a-z, 0-9, -, _, and ".".
-  function nameFailure(message: string, name: string): string {
-    if (!message.replace(JSON.stringify(name), "name").includes("[[watch]] name")) return "";
+  function nameFailure(cause: unknown, name: string): string {
+    if (!(cause instanceof APIError) || !cause.message.includes("[[watch]] name")) return "";
     if (!/^[a-z0-9._-]*$/.test(name))
       return "Use only lowercase letters, numbers, hyphens (-), underscores (_), or periods (.)";
     return name.length > 64 ? "Use 1 to 64 characters" : "";
@@ -150,8 +150,7 @@
         return;
       }
       if (!remove && form) {
-        if (form.name === submitted)
-          nameError = nameFailure(cause instanceof APIError ? cause.message : "", form.name);
+        if (form.name === submitted) nameError = nameFailure(cause, form.name);
         if (!nameError) destinationError = destinationFailure(cause, form.destination);
       }
       if (!nameError && !destinationError) failure(cause);
