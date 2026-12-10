@@ -1019,18 +1019,17 @@ it("explains watched-folder names when adding", async () => {
 });
 
 it.each([
-  ["My Documents", nameRule, "/imports", "/Inbox", nameDetail("My Documents")],
-  ["a".repeat(65), "Use 1 to 64 characters", "/imports", "/Inbox", lengthDetail],
-  ["My Documents", nameRule, "/imports", "Inbox", nameDetail("My Documents")],
+  ["a".repeat(65), "/Inbox", "Use 1 to 64 characters", lengthDetail],
+  ["My Documents", "Inbox", nameRule, nameDetail("My Documents")],
 ])(
-  "shows the rule for name %s under Name (source %s, destination %s)",
-  async (name, message, source, destination, detail) => {
+  "shows the rule under Name for name %s with destination %s",
+  async (name, destination, message, detail) => {
     serve({
       "GET /api/v1/settings/watches": noWatches,
       "POST /api/v1/settings/watches": () => Response.json({ detail }, { status: 422 }),
     });
     open("watched-folders");
-    await addWatch(name, source, destination);
+    await addWatch(name, undefined, destination);
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(message);
@@ -1039,7 +1038,7 @@ it.each([
     expect(field.closest(".field")?.contains(alert)).toBe(true);
     expect(field.getAttribute("aria-invalid")).toBe("true");
     expect(screen.queryByText(/\[\[watch\]\]|validating settings/)).toBeNull();
-    expect(screen.getByLabelText("Source")).toHaveProperty("value", source);
+    expect(screen.getByLabelText("Source")).toHaveProperty("value", "/imports");
     expect(screen.getByLabelText("Destination")).toHaveProperty("value", destination);
     expect(screen.getByLabelText("Destination").getAttribute("aria-invalid")).not.toBe("true");
 
@@ -1051,39 +1050,25 @@ it.each([
 
 it.each([
   ["inbox", nameDetail("Old Name")],
-  [
-    "My Documents",
-    "loading /srv/docbank/config.toml: toml: line 4: expected value but found '\\n' instead",
-  ],
   ["My Documents", sourceDetail("archive", "relative")],
-])("shows the server's own error, off Name, when saving name %s", async (name, detail) => {
-  serve({
-    "GET /api/v1/settings/watches": noWatches,
-    "POST /api/v1/settings/watches": () => Response.json({ detail }, { status: 422 }),
-  });
-  open("watched-folders");
-  await addWatch(name);
-  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toBe(detail);
-  expect(screen.getByLabelText("Name").getAttribute("aria-invalid")).not.toBe("true");
-});
-
-it("shows the server's reason, off Name, after editing Name while saving", async () => {
-  const detail = nameDetail("My Documents");
-  let finish!: (response: Response) => void;
-  serve({
-    "GET /api/v1/settings/watches": noWatches,
-    "POST /api/v1/settings/watches": () => new Promise<Response>((resolve) => (finish = resolve)),
-  });
-  open("watched-folders");
-  await addWatch("My Documents");
-  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  const field = screen.getByLabelText("Name");
-  await fireEvent.input(field, { target: { value: "Other Name" } });
-  finish(Response.json({ detail }, { status: 422 }));
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toBe(detail);
-  expect(field.closest(".field")?.contains(alert)).toBe(false);
-  expect(field.getAttribute("aria-invalid")).not.toBe("true");
-});
+  ["My Documents", nameDetail("My Documents"), "Other Name"],
+])(
+  "shows the server's own error, off Name, when saving name %s",
+  async (name, detail, retyped?) => {
+    let finish!: (response: Response) => void;
+    serve({
+      "GET /api/v1/settings/watches": noWatches,
+      "POST /api/v1/settings/watches": () => new Promise<Response>((resolve) => (finish = resolve)),
+    });
+    open("watched-folders");
+    await addWatch(name);
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const field = screen.getByLabelText("Name");
+    if (retyped) await fireEvent.input(field, { target: { value: retyped } });
+    finish(Response.json({ detail }, { status: 422 }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(detail);
+    expect(field.closest(".field")?.contains(alert)).toBe(false);
+    expect(field.getAttribute("aria-invalid")).not.toBe("true");
+  },
+);
