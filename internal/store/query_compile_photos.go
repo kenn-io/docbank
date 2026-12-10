@@ -18,6 +18,9 @@ func compilePhotoAssetPredicate(predicate string, args ...any) compiledQueryFrag
 }
 
 func (c queryCompiler) compilePhotoVersionPredicate(predicate func(alias string) string, args ...any) compiledQueryFragment {
+	if c.photoDisplayNode {
+		return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM content_versions v WHERE v.version_id=n.current_version_id AND ` + predicate("v") + `)`, args: args}
+	}
 	if c.photoDisplayMetadata {
 		return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member
  JOIN photo_assets asset ON asset.asset_id=member.asset_id

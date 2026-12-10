@@ -700,7 +700,13 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	if options.SearchMatch != nil {
 		value.Text = ""
 	}
-	resolved, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: compiled.photoHidden}).compile(ctx, value, queryResolver{q: q, postgres: compiled.postgres})
+	memberFilters := value.Filters
+	memberFilters.Cameras, memberFilters.Lenses, memberFilters.Locations = nil, nil, nil
+	memberFilters.ISOMin, memberFilters.ISOMax, memberFilters.GPSBounds = nil, nil, nil
+	memberFilters.CaptureAfter, memberFilters.CaptureBefore = "", ""
+	// These filters read only the display file, so they can test it directly.
+	displayOnly := value.Text == "" && reflect.DeepEqual(memberFilters, query.Filters{})
+	resolved, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoDisplayNode: displayOnly, photoHidden: compiled.photoHidden}).compile(ctx, value, queryResolver{q: q, postgres: compiled.postgres})
 	if err != nil {
 		return nil, err
 	}
@@ -708,11 +714,7 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	if err != nil {
 		return nil, err
 	}
-	memberFilters := value.Filters
-	memberFilters.Cameras, memberFilters.Lenses, memberFilters.Locations = nil, nil, nil
-	memberFilters.ISOMin, memberFilters.ISOMax, memberFilters.GPSBounds = nil, nil, nil
-	memberFilters.CaptureAfter, memberFilters.CaptureBefore = "", ""
-	if value.Text == "" && reflect.DeepEqual(memberFilters, query.Filters{}) {
+	if displayOnly {
 		match = resolved.predicate
 		if match.sql == "" {
 			match = trueCompiledFragment()
