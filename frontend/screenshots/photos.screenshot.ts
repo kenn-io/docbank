@@ -2162,6 +2162,9 @@ async function waitForPhotoRequests(page: Page) {
       { timeout: 60_000 },
     )
     .toBe(true);
+  await expect(page.getByText("Loading preview", { exact: true })).toHaveCount(0, {
+    timeout: 60_000,
+  });
 }
 
 // Keeps lists still while a test stages a failed or outdated one, or counts list requests: building
@@ -2283,9 +2286,6 @@ test("photo layout keeps search and actions above Library with date navigation",
     url.pathname = "/photos";
     await page.goto(url.href);
     const capture = async (name: string) => {
-      await expect(page.getByText("Loading preview", { exact: true })).toHaveCount(0, {
-        timeout: 60_000,
-      });
       await expect(page.locator(".photo-cell img").first()).toBeVisible();
       await waitForPhotoRequests(page);
       await expect(page.locator(".photo-facets .photo-loading")).toHaveCount(0);
