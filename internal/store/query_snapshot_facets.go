@@ -683,7 +683,7 @@ func listPhotoSearchMatch(ctx context.Context, q metadataQuerier, value query.Qu
 	if err := q.QueryRowContext(ctx, statement, args...).Scan(&listed); err != nil {
 		return compiledQueryFragment{}, err
 	}
-	return photoRowListMatch(listed), nil
+	return compiledQueryFragment{sql: `a.rowid IN (SELECT value FROM json_each(?))`, args: []any{listed}}, nil
 }
 
 func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions) ([]SnapshotFacet, error) {
