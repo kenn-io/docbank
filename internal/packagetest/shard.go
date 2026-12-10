@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,6 +62,9 @@ const testLogHeader = "# test log\n"
 // runs; each subtest still runs once.
 // Use it for a test whose subtests dominate the package, and list every
 // subtest that it starts.
+//
+// -test.shuffle randomizes the order the children take tests in and prints the
+// seed. A seed repeats that order, but not which child runs each test.
 //
 // -test.timeout bounds the whole run, as in one process. A test still running
 // at the deadline panics in its child, which names it, before go test kills
@@ -159,8 +163,9 @@ func runShards(ctx context.Context, names []string, splits []Split, deadline tim
 	for _, split := range splits {
 		subtests[split.Test] = split.Subtests
 	}
-	// Split tests start first: they are the package's largest. Each pattern
-	// selects one test, so idle children take the next one as they finish.
+	// Unshuffled, split tests start first: they are the package's largest.
+	// -test.shuffle mixes them with the rest. Each pattern selects one test, so
+	// idle children take the next one as they finish.
 	var patterns, plain []string
 	for _, name := range names {
 		if len(subtests[name]) == 0 {
@@ -179,6 +184,22 @@ func runShards(ctx context.Context, names []string, splits []Split, deadline tim
 		}
 	}
 	patterns = append(patterns, plain...)
+	// The parent never calls m.Run, so it shuffles the queue itself.
+	if shuffle := flagValue("test.shuffle"); shuffle != "" && shuffle != "off" {
+		seed := time.Now().UnixNano()
+		if shuffle != "on" {
+			parsed, err := strconv.ParseInt(shuffle, 10, 64)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "reading -test.shuffle: %v\n", err)
+				return 2
+			}
+			seed = parsed
+		}
+		// gotestsum reads this line and names the seed beside a failed package.
+		fmt.Println("-test.shuffle", seed)
+		random := mathrand.New(mathrand.NewPCG(uint64(seed), 0)) //nolint:gosec // test order needs a repeatable seed.
+		random.Shuffle(len(patterns), func(i, j int) { patterns[i], patterns[j] = patterns[j], patterns[i] })
+	}
 	workers := len(patterns)
 	parallel, err := strconv.Atoi(flagValue("test.parallel"))
 	if err == nil && parallel > 0 {
@@ -195,7 +216,7 @@ func runShards(ctx context.Context, names []string, splits []Split, deadline tim
 	var baseArgs []string
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "test.run", "test.testlogfile", "test.timeout":
+		case "test.run", "test.testlogfile", "test.timeout", "test.shuffle":
 		case "test.parallel":
 			// -parallel bounds the tests that run at once in the package, as
 			// in one process: tests that hold a server connection or another

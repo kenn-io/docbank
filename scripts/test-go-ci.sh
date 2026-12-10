@@ -11,5 +11,4 @@ suite="$(go env GOOS)-$(go env GOARCH)-$cgo"
 mkdir -p gotestsum
 scripts/with-test-tmpdir.sh go tool gotestsum --format pkgname-and-test-fails --format-icons text \
 	--jsonfile "gotestsum/$suite.json" \
-	--rerun-fails=2 --rerun-fails-report "gotestsum/$suite-reruns.txt" \
-	--packages ./... -- -timeout 20m -tags fts5 "$@"
+	--packages ./... -- -shuffle=on -timeout 20m -tags fts5 "$@"
