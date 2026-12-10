@@ -838,11 +838,14 @@ export class Photos {
     this.loading = true;
     const controller = this.controller;
     let signal = controller.signal;
+    let earlyCounts = false;
     try {
       const first = !this.started;
-      if (first && this.query.mode === "lexical") {
+      // Sort changes keep their valid counts, so only a fresh search starts them early.
+      if (first && this.query.mode === "lexical" && !this.facets.length) {
         this.needsFacets = true;
         void this.retryFacets();
+        earlyCounts = this.facetsLoading;
       }
       let pages = 0;
       do {
@@ -912,7 +915,7 @@ export class Photos {
       if (!controller.signal.aborted) return { accepted: true, empty: this.total === 0 };
     } catch (cause) {
       if (controller.signal.aborted) return;
-      if (!this.started) {
+      if (earlyCounts && !this.started) {
         this.facetsController.abort();
         this.facetsLoading = false;
         this.facets = [];

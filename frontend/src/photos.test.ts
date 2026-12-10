@@ -2668,6 +2668,25 @@ describe("counts overlapping the first page", () => {
     photos.dispose();
   });
 
+  it("keeps valid counts when a sort change's page fails", async () => {
+    const { rows, rowFails, counts } = stubDeferredPhotoFetch();
+    const photos = new Photos("scope", vi.fn());
+    photos.filtersOpen = true;
+    const first = photos.loadMore();
+    await vi.waitFor(() => expect(counts).toHaveLength(1));
+    counts[0](facetResponse());
+    rows[0](response([photo(1)]));
+    await first;
+    await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
+    const sorted = photos.setSort({ field: "import_time", direction: "desc" });
+    await vi.waitFor(() => expect(rows).toHaveLength(2));
+    rowFails[1](new Error("page failed"));
+    await sorted;
+    expect(photos.error).toBe("page failed");
+    expect(photos.facets).toEqual([facet]);
+    photos.dispose();
+  });
+
   it("starts counts when Filters opens while the first page loads", async () => {
     const { rows, counts } = stubDeferredPhotoFetch();
     const photos = new Photos("scope", vi.fn());
