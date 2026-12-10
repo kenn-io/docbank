@@ -561,8 +561,9 @@ func validateEmbeddingExplicitRequests(ctx context.Context, tx metadataQuerier) 
 		if err != nil {
 			return fmt.Errorf("validating explicit embedding request %s/%s: %w", row.generationID, row.bindingID, err)
 		}
-		if binding.InputKind != document.EmbeddingInputRenditionChunk {
-			return fmt.Errorf("explicit embedding request %s/%s does not reference a rendition chunk binding", row.generationID, row.bindingID)
+		if binding.InputKind != document.EmbeddingInputRenditionChunk &&
+			binding.InputKind != document.EmbeddingInputOriginalFile {
+			return fmt.Errorf("explicit embedding request %s/%s does not reference a rendition chunk or original file binding", row.generationID, row.bindingID)
 		}
 	}
 	return nil

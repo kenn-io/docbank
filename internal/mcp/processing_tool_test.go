@@ -480,3 +480,44 @@ func TestProcessingPlanSchemaAcceptsImageInputClass(t *testing.T) {
 	value["ttlMs"], value["cacheScope"] = 0, "private"
 	require.Error(t, validator.Validate(&value))
 }
+
+func TestProcessingPlanToolAcceptsAutomaticVideoPlan(t *testing.T) {
+	disclosure := api.ProcessingRuntimeDisclosure{ImmediateProcessor: strings.Repeat("p", 1024),
+		UltimateProcessor: strings.Repeat("u", 1024), Endpoint: "https://embeddings.example.invalid", Deployment: "hosted",
+		MetadataClasses: []string{}, RetainedArtifactRoles: []string{}}
+	daemon := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/v1/processing/plans" {
+			http.NotFound(response, request)
+			return
+		}
+		writeDaemonJSON(t, response, api.ProcessingPlan{
+			Fingerprint: strings.Repeat("a", 64), VaultUID: testVaultID,
+			Selector:           api.ProcessingSelector{NodeID: 7, ContentVersionID: testVersionID, Profile: "video"},
+			ProfileFingerprint: strings.Repeat("b", 64),
+			Flow: []api.ProcessingFlowHop{
+				{Capability: "embedding", ProviderID: "voyage", TrustBoundary: "hosted_provider",
+					InputClasses: []string{"original_file"}, RuntimeDisclosure: disclosure},
+				{Capability: "embedding", ProviderID: "voyage", TrustBoundary: "hosted_provider",
+					InputClasses: []string{"original_file_automatic"}, RuntimeDisclosure: disclosure},
+			},
+			DisclosedClasses: []string{"original_file", "original_file_automatic"},
+			RetainedClasses:  []string{"embedding_vector_set"}, ConsentRequired: true, ConsentState: "required",
+			Estimate: api.ProcessingEstimate{SourceBytes: 128, ProviderCalls: 1, VectorSpaces: 1,
+				Scope: "Granting consent automatically sends eligible MP4 originals throughout this vault."},
+			BackupConsequence: "retained derivatives are included in catalog-authorized backups",
+		})
+	}))
+	defer daemon.Close()
+	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+		return daemonconn.New(daemon.URL, "synthetic-key"), nil
+	}, func(*daemonconn.Connection) error { return nil })
+	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
+	response := exchangeRaw(t, server, requestFor("tools/call", map[string]any{
+		"name": "get_processing_plan",
+		"arguments": map[string]any{
+			"node_id": 7, "content_version_id": testVersionID, "profile": "video",
+		},
+	}))
+	result := decodeResult(t, response)
+	require.NotEqual(t, true, result["isError"], "plan failed schema validation: %s", response)
+}

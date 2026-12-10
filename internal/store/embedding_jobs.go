@@ -26,6 +26,45 @@ const WatchRenditionChunkInputClass = "watch_rendition_chunk"
 
 const watchRenditionChunkInputClassesJSON = `["` + WatchRenditionChunkInputClass + `"]`
 
+// AutomaticOriginalFileConsentClass authorizes vault-wide discovery to send
+// eligible MP4 originals without matching manual original_file grants.
+const AutomaticOriginalFileConsentClass = "original_file_automatic"
+
+const automaticOriginalFileInputClassesJSON = `["` + AutomaticOriginalFileConsentClass + `"]`
+
+// AutomaticOriginalFileDisclosureFingerprint scopes automatic video consent to
+// the binding even when multiple bindings share one portable disclosure.
+func AutomaticOriginalFileDisclosureFingerprint(binding document.EmbeddingBindingV1) string {
+	return LengthPrefixedSHA256("docbank/automatic-original-file-disclosure/v1", binding.Name, binding.DisclosureFingerprint)
+}
+
+func embeddingJobDisclosureFingerprint(binding document.EmbeddingBindingV1, inputClass string) string {
+	if inputClass == AutomaticOriginalFileConsentClass {
+		return AutomaticOriginalFileDisclosureFingerprint(binding)
+	}
+	return binding.DisclosureFingerprint
+}
+
+// DirectEmbeddingGeneration identifies the exact original-file input to a binding.
+func DirectEmbeddingGeneration(version ContentVersion, profileFingerprint,
+	embeddingInputFingerprint string, binding document.EmbeddingBindingV1,
+) EmbeddingInputGenerationRecord {
+	id := LengthPrefixedSHA256("docbank/direct-file-input-generation/v1", version.ID, version.BlobHash,
+		profileFingerprint, binding.Name, embeddingInputFingerprint)
+	return EmbeddingInputGenerationRecord{
+		ID:                           id,
+		SourceVersionID:              version.ID,
+		ProcessingProfileFingerprint: profileFingerprint,
+		EvidenceFingerprint:          LengthPrefixedSHA256("docbank/direct-file-evidence/v1", version.BlobHash),
+		TokenizerFingerprint:         LengthPrefixedSHA256("docbank/direct-file-tokenizer/v1", "none"),
+		ChunkPolicyFingerprint:       embeddingInputFingerprint,
+		FormatterFingerprint:         LengthPrefixedSHA256("docbank/direct-file-formatter/v1", binding.DocumentFormatter, binding.ModelInput.Fingerprint),
+		GenerationChecksum:           version.BlobHash,
+		Inputs:                       []EmbeddingInputReference{{ID: version.ID, RenderedChecksum: version.BlobHash}},
+		CreatedAt:                    version.RecordedAt,
+	}
+}
+
 type EmbeddingJobRequest struct {
 	RetryUnavailable bool
 	VectorSpaceID    string
@@ -82,6 +121,13 @@ type EmbeddingJobWork struct {
 	SourceMediaType           string
 }
 
+// Automatic reports whether automatic video discovery authorized this work.
+func (work EmbeddingJobWork) Automatic() bool {
+	return work.Binding.InputKind == document.EmbeddingInputOriginalFile &&
+		len(work.Consent.InputClasses) == 1 &&
+		work.Consent.InputClasses[0] == AutomaticOriginalFileConsentClass
+}
+
 type EmbeddingAttemptReceipt struct {
 	AttemptID           string
 	ProviderFingerprint string
@@ -115,17 +161,23 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 		return EmbeddingJob{}, errors.New("enqueueing embedding job: immutable authority does not match binding")
 	}
 	authority, err := normalizeConsentAuthority(request.Authorization)
-	if err != nil || authority.profile != profile.Fingerprint || authority.disclosure != binding.DisclosureFingerprint {
+	if err != nil || authority.profile != profile.Fingerprint || len(authority.inputs) == 0 ||
+		authority.disclosure != embeddingJobDisclosureFingerprint(binding, authority.inputs[0]) {
 		return EmbeddingJob{}, errors.New("enqueueing embedding job: consent does not match binding")
 	}
 	if slices.Contains(authority.inputs, WatchRenditionChunkInputClass) &&
 		(binding.InputKind != document.EmbeddingInputRenditionChunk || authority.inputsJSON != watchRenditionChunkInputClassesJSON) {
 		return EmbeddingJob{}, errors.New("enqueueing embedding job: watch consent requires rendition chunks")
 	}
-	if binding.InputKind == document.EmbeddingInputRenditionChunk && authority.inputsJSON == watchRenditionChunkInputClassesJSON {
+	if slices.Contains(authority.inputs, AutomaticOriginalFileConsentClass) &&
+		(binding.InputKind != document.EmbeddingInputOriginalFile || authority.inputsJSON != automaticOriginalFileInputClassesJSON) {
+		return EmbeddingJob{}, errors.New("enqueueing embedding job: automatic video consent requires original_file")
+	}
+	automaticVideo := binding.InputKind == document.EmbeddingInputOriginalFile && authority.inputsJSON == automaticOriginalFileInputClassesJSON
+	if (binding.InputKind == document.EmbeddingInputRenditionChunk && authority.inputsJSON == watchRenditionChunkInputClassesJSON) || automaticVideo {
 		// Keep the durable generation authority aligned with the consent lane
 		// even when a caller builds the request directly instead of using the
-		// processing service's watch admission helper.
+		// processing service's automatic admission helper.
 		request.InputGeneration.AdmissionOrigin = EmbeddingAdmissionOriginAutomaticWatch
 	}
 	vectorID := request.VectorSpaceID
@@ -181,6 +233,11 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 		if err := validateEmbeddingJobGenerationTx(ctx, tx, binding, request.InputGeneration); err != nil {
 			return err
 		}
+		if automaticVideo {
+			if err := validateAutomaticVideoEligibilityTx(ctx, tx, request.ContentVersionID, binding.MaxInputBytes, s.postgresSchema != ""); err != nil {
+				return err
+			}
+		}
 		if err := insertInputGenerationTx(ctx, tx, generationProjection, s.postgresSchema != ""); err != nil {
 			return err
 		}
@@ -189,7 +246,8 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 		if err != nil {
 			return err
 		}
-		if binding.InputKind == document.EmbeddingInputRenditionChunk && authority.inputsJSON != watchRenditionChunkInputClassesJSON {
+		if (binding.InputKind == document.EmbeddingInputRenditionChunk && authority.inputsJSON != watchRenditionChunkInputClassesJSON) ||
+			(binding.InputKind == document.EmbeddingInputOriginalFile && !automaticVideo) {
 			hasExplicit, err := embeddingHasExplicitRequestsTable(ctx, tx)
 			if err != nil {
 				return err
@@ -565,6 +623,24 @@ func (s *Store) embeddingClaimSQL(targeted bool) string {
 			AND (j.state<>'running' OR j.lease_expires_at<=$4)
 			  AND NOT EXISTS(SELECT 1 FROM current_rendition_roots r WHERE r.root_id=` + storedStringSQL(s.postgresSchema != "", "j.job_id") + `
 			    AND r.active=1 AND r.expires_at>$5)
+			  AND NOT EXISTS(SELECT 1 FROM embedding_jobs peer
+			    WHERE peer.generation_id=j.generation_id AND peer.job_id<>j.job_id
+			      AND peer.content_version_id=j.content_version_id AND peer.profile_fingerprint=j.profile_fingerprint
+			      AND peer.binding_id=j.binding_id AND peer.input_kind=j.input_kind
+			      AND peer.vector_space_id=j.vector_space_id
+			      AND ((peer.state='running' AND peer.lease_expires_at>$4)
+			        OR EXISTS(SELECT 1 FROM current_rendition_roots r
+			          WHERE r.root_id=` + storedStringSQL(s.postgresSchema != "", "peer.job_id") + `
+			            AND r.active=1 AND r.expires_at>$5))
+			      AND EXISTS(SELECT 1 FROM processing_consent_grants g
+			        JOIN current_processing_incarnation c ON c.incarnation_id=g.incarnation_id
+			        WHERE g.grant_id=peer.authorization_grant_id
+			          AND g.incarnation_id=peer.authorization_incarnation_id
+			          AND (g.expires_at IS NULL OR g.expires_at>$4)
+			          AND NOT EXISTS(SELECT 1 FROM processing_consent_revocations rv
+			            WHERE rv.vault_uid=g.vault_uid AND rv.incarnation_id=g.incarnation_id
+			              AND rv.principal=g.principal AND rv.scope=g.scope
+			              AND rv.fence>peer.authorization_revocation_fence)))
 			AND ` + s.embeddingJobEligibleSQL("$7", "$6") + watchFilter + `
 			AND j.job_id NOT IN (SELECT value FROM ` + d.arrayValues("$8") + `)
 			ORDER BY j.available_at,j.job_id LIMIT 1`
@@ -707,6 +783,9 @@ func validateEmbeddingWorkTx(ctx context.Context, tx *sql.Tx, vaultID string, cl
 	}
 	if !eligible {
 		return ErrEmbeddingJobFenced
+	}
+	if work.Automatic() {
+		return validateAutomaticVideoEligibilityTx(ctx, tx, work.ContentVersionID, work.Binding.MaxInputBytes, postgres)
 	}
 	eligible, err = embeddingGenerationCurrentTx(ctx, tx, work.InputGeneration, work.ProcessingProfile.Fingerprint)
 	if err != nil {
@@ -932,15 +1011,19 @@ func loadEmbeddingJobWorkTx(ctx context.Context, tx *sql.Tx, vaultID, jobID stri
 		return EmbeddingJobWork{}, err
 	}
 	inputClass := string(binding.InputKind)
+	disclosure := binding.DisclosureFingerprint
 	if binding.InputKind == document.EmbeddingInputRenditionChunk && grantInputs == watchRenditionChunkInputClassesJSON {
 		inputClass = WatchRenditionChunkInputClass
+	} else if binding.InputKind == document.EmbeddingInputOriginalFile && grantInputs == automaticOriginalFileInputClassesJSON {
+		inputClass = AutomaticOriginalFileConsentClass
+		disclosure = AutomaticOriginalFileDisclosureFingerprint(binding)
 	}
 	return EmbeddingJobWork{VaultID: vaultID, ContentVersionID: versionID, ProcessingProfile: profile,
 		Binding: binding, Descriptor: space.Descriptor, VectorSpaceID: spaceID,
 		EmbeddingInputFingerprint: fingerprints.EmbeddingInput[binding.Name], InputGeneration: generation,
 		SourceBlobHash: sourceHash, SourceBytes: sourceBytes, SourceFilename: filename, SourceMediaType: mediaType,
 		Consent: ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
-			ProfileFingerprint: profileID, DisclosureFingerprint: binding.DisclosureFingerprint,
+			ProfileFingerprint: profileID, DisclosureFingerprint: disclosure,
 			InputClasses: []string{inputClass}, RetainedArtifactClasses: []string{"embedding_vector_set"},
 			PriorAuthorization: &ProviderOperationAuthorization{GrantID: grantID,
 				ProcessingIncarnationID: incarnationID, RevocationFence: revocationFence}}}, nil

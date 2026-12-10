@@ -1629,6 +1629,17 @@ the same epoch, and preserve retry counts when another worker resumes them.
 Reconciliation checks current source and rendition authority, purge suppression,
 executable providers and current consent before scheduling retained inputs.
 
+Image, face, and opted-in original-file MP4 discovery share a bounded
+profile/version scan. Discovery uses a separate consent class
+(`original_file_automatic`) scoped per binding and shares the same direct-file
+generation ID as explicit builds. Automatic generations record
+`automatic_watch` as their admission origin, while explicit builds record an
+`embedding_explicit_requests` row so restore recovery skips automatic-only
+generations until discovery is re-enabled. Admission and provider egress recheck
+current visible, included display membership, and the direct-file worker
+inspects and seals the MP4 bytes. Because automatic and explicit jobs share one
+generation ID, publishing either job satisfies the other.
+
 Vector spaces, input generations, vector sets and their ordered row manifests
 are immutable. Vector values and rendered inputs stay in blob artifacts; the
 database retains their checksums, references and bounded projections. The
