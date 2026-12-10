@@ -117,7 +117,8 @@ func TestPhotoFacetsShareOneMatch(t *testing.T) {
 	close(release)
 	matches := 0
 	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
-		if strings.HasPrefix(statement, "WITH m AS MATERIALIZED") || strings.HasPrefix(statement, "INSERT INTO "+photoFacetMatchTable) {
+		// Each statement that evaluates the text search reads the name index.
+		if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
 			matches++
 		}
 	}})
@@ -134,13 +135,13 @@ func TestPhotoFacetsShareOneMatch(t *testing.T) {
 		{"selected camera", `{"text":"shared","filters":{"cameras":["Canon"]}}`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all}
+			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all, PageSize: 1}
 			matches = 0
 			together, err := s.ListPhotoAssets(t.Context(), request, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.matches, matches)
 			require.Len(t, together.Facets, len(all))
-			// The page read back from the facet pass equals the page matched alone.
+			// The page read from the facets' match equals the page matched alone.
 			request.Facets = nil
 			plain, err := s.ListPhotoAssets(t.Context(), request, nil)
 			require.NoError(t, err)
@@ -165,38 +166,39 @@ func TestPhotoFacetsShareOneMatch(t *testing.T) {
 	}
 }
 
-// photoMatchDeadlines records whether each write of the kept match ran under a
-// deadline.
-type photoMatchDeadlines struct {
-	metadataQuerier
+// expiredPhotoMatch lets the facet deadline pass while the read that lists the
+// matched photos is open.
+type expiredPhotoMatch struct{ metadataQuerier }
 
-	writes *[]bool
-}
-
-func (q photoMatchDeadlines) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
-	if strings.HasPrefix(statement, "CREATE TEMP TABLE ") || strings.HasPrefix(statement, "INSERT INTO "+photoFacetMatchTable) {
-		_, deadline := ctx.Deadline()
-		*q.writes = append(*q.writes, deadline)
+func (q expiredPhotoMatch) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
+	rows, err := q.metadataQuerier.QueryContext(ctx, statement, args...)
+	if strings.Contains(statement, "json_group_array(m.arowid)") {
+		<-ctx.Done()
+		synctest.Wait() // database/sql closes the open rows
 	}
-	return q.metadataQuerier.QueryContext(ctx, statement, args...)
+	return rows, err
 }
 
-// SQLite rolls back the whole read transaction when a deadline interrupts a
-// write, so the page would fail along with its facets.
-func TestPhotoFacetDeadlineCannotInterruptKeptMatch(t *testing.T) {
+func TestPhotoMatchReadTimeoutKeepsTransaction(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
-	compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, `{"text":"shared"}`))
-	var writes []bool
-	require.NoError(t, s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, generation LexicalGeneration) error {
-		options := defaultSnapshotMaterializeOptions()
-		options.KeepPhotoMatch = new(photoKeptMatch)
-		_, err := materializePhotoFacets(t.Context(), photoMatchDeadlines{q, &writes}, compiled, generation.ID, CoverageSelection{}, []string{"camera"}, options, new(int64))
-		require.NoError(t, err)
-		return execPhotoStatement(t.Context(), q, `DROP TABLE `+photoFacetMatchTable)
-	}))
-	require.Equal(t, []bool{false, false}, writes)
+	synctest.Test(t, func(t *testing.T) {
+		s := newTestStore(t)
+		browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
+		compiled := mustPhotoCompiled(t, s, snapshotTestQuery(t, `{"text":"shared"}`))
+		require.NoError(t, s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, generation LexicalGeneration) error {
+			var matched compiledQueryFragment
+			options := defaultSnapshotMaterializeOptions()
+			options.PageMatch = &matched
+			facets, err := materializePhotoFacets(t.Context(), expiredPhotoMatch{q}, compiled, generation.ID, CoverageSelection{}, []string{"camera"}, options, new(int64))
+			require.NoError(t, err)
+			require.Equal(t, "time_budget_exceeded", facets[0].Reason)
+			require.Empty(t, matched.sql)
+			var photos int
+			require.NoError(t, q.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_assets`).Scan(&photos))
+			require.Equal(t, 1, photos)
+			return nil
+		}))
+	})
 }
 
 // stalledPhotoSets holds the set count until its deadline passes.
@@ -219,7 +221,7 @@ func TestPhotoSetTimeoutKeepsOtherFacets(t *testing.T) {
 		dimensions := []string{"camera", "lens", "year", "location", "set"}
 		require.NoError(t, s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, generation LexicalGeneration) error {
 			options := defaultSnapshotMaterializeOptions()
-			options.KeepPhotoMatch = new(photoKeptMatch)
+			options.PageMatch = new(compiledQueryFragment)
 			facets, err := materializePhotoFacets(t.Context(), stalledPhotoSets{q}, compiled, generation.ID, CoverageSelection{}, dimensions, options, new(int64))
 			require.NoError(t, err)
 			require.Len(t, facets, len(dimensions))
@@ -227,49 +229,9 @@ func TestPhotoSetTimeoutKeepsOtherFacets(t *testing.T) {
 				require.True(t, facet.Available, facet.Dimension)
 			}
 			require.Equal(t, "time_budget_exceeded", facets[4].Reason)
-			return execPhotoStatement(t.Context(), q, `DROP TABLE `+photoFacetMatchTable)
+			return nil
 		}))
 	})
-}
-
-func TestPhotoFacetMatchKeptOnlyForSortedPages(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
-	readDB := s.db
-	release := make(chan struct{})
-	close(release)
-	kept := 0
-	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
-		if strings.HasPrefix(statement, "INSERT INTO "+photoFacetMatchTable) {
-			kept++
-		}
-	}})
-	defer func() {
-		require.NoError(t, s.db.Close())
-		s.db = readDB
-	}()
-	for sort, want := range map[string]int{"name": 1, "relevance": 0} {
-		kept = 0
-		raw := fmt.Sprintf(`{"text":"shared","sort":{"field":%q}}`, sort)
-		page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, raw), Facets: []string{"camera"}}, nil)
-		require.NoError(t, err, sort)
-		require.Len(t, page.Items, 1, sort)
-		require.Equal(t, want, kept, sort)
-	}
-}
-
-func TestPhotoFacetMatchLeavesConnectionClean(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	browsePhotoNode(t, s, "shared.jpg", browseHash("shared"), "image/jpeg")
-	// One connection, so each request reuses the one the last request wrote on.
-	s.db.SetMaxOpenConns(1)
-	for range 2 {
-		page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"text":"shared"}`), Facets: []string{"camera"}}, nil)
-		require.NoError(t, err)
-		require.Len(t, page.Items, 1)
-	}
 }
 
 func TestPhotoBrowseReportsCompilerRelevanceAvailability(t *testing.T) {
