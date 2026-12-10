@@ -2799,16 +2799,8 @@ jobs list the ten slowest tests per report in the job summary. Reports use the
 
 These jobs and `make test-pg` run tests in random order. A failed package names
 its seed as `(-test.shuffle <seed>)`, and the JSON report records every
-package's seed. To repeat the order, pass the seed to the failed package:
-`go test -tags fts5 -shuffle=<seed> -parallel=1 -timeout 60m ./internal/store`.
-`-parallel=1` runs the whole package in one process in the seeded order, which
-may group tests differently from the failed run. The failure can then disappear:
-CI splits the package across several processes, and in one process another test
-may reset the leaked state first. Use the failed run's `-run` filter and
-environment too, because a different test selection gives a different order. For
-a `make test-pg` store failure, add `-run 'Postgres$'` and set
-`DOCBANK_TEST_POSTGRES_DSN`. A job rerun gets a new seed, so a test that fails
-only in some orders can pass then.
+package's seed. A job rerun gets a new seed, so a test that fails only in some
+orders can pass then.
 
 In CI, Vitest and Playwright also retry a failed test up to two more times and
 write JSON reports under `frontend/test-results/`. Each test step uploads its
