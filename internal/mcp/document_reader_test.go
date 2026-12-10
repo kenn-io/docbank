@@ -77,6 +77,7 @@ func TestEmbeddedDocumentToolsMatchDaemon(t *testing.T) {
 		{"search_documents", map[string]any{"query": "alpha", "mode": "lexical", "profile": profileName, "filters": map[string]any{}}},
 		{"search_documents", map[string]any{"query": "alpha", "profile": "missing", "filters": map[string]any{"mime_type": "image/png"}}},
 		{"list_documents", map[string]any{"cursor": "invalid"}},
+		{"search_documents", map[string]any{"query": "alpha"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			params := &sdkmcp.CallToolParams{Name: tc.name, Arguments: tc.args}

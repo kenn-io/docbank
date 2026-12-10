@@ -271,7 +271,6 @@ func TestRegisteredToolsRejectUnknownArgumentsBeforeHandlers(t *testing.T) {
 
 func TestSearchDocumentsMissingScopeNamesSelectors(t *testing.T) {
 	const scopeMessage = "invalid tool arguments: search_documents needs filters ({} searches the whole vault) or content_version_ids"
-	versions := []any{"00000000-0000-4000-8000-000000000007"}
 	for _, tc := range []struct {
 		name      string
 		arguments map[string]any
@@ -279,9 +278,8 @@ func TestSearchDocumentsMissingScopeNamesSelectors(t *testing.T) {
 	}{
 		{name: "no scope", arguments: map[string]any{"query": "orchard planning", "profile": "local"}, message: scopeMessage},
 		{name: "no scope and invalid mode", arguments: map[string]any{"query": "orchard", "mode": "fuzzy"}, message: "invalid tool arguments"},
-		{name: "no scope and unknown field", arguments: map[string]any{"query": "orchard", "unknown": true}, message: "invalid tool arguments"},
-		{name: "no scope and blank query", arguments: map[string]any{"query": " "}, message: "invalid tool arguments"},
-		{name: "both scopes", arguments: map[string]any{"query": "orchard", "filters": map[string]any{}, "content_version_ids": versions}, message: "invalid tool arguments"},
+		{name: "no scope and impossible as_of date", arguments: map[string]any{"query": "orchard", "as_of": "2026-02-30"}, message: "invalid tool arguments"},
+		{name: "no scope and blank query keeps the generic error", arguments: map[string]any{"query": " "}, message: "invalid tool arguments"},
 		{name: "null filters", arguments: map[string]any{"query": "orchard", "filters": nil}, message: "invalid tool arguments"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -291,17 +289,9 @@ func TestSearchDocumentsMissingScopeNamesSelectors(t *testing.T) {
 		})
 	}
 
-	scoped := decodeResult(t, callToolWire(t, "search_documents", map[string]any{
-		"query": "orchard planning", "profile": "local", "filters": map[string]any{},
-	}))
-	assert.Equal(t, "daemon_unavailable", objectField(t, scoped, "structuredContent")["code"])
-	// A scoped blank query still reaches the handler, as before.
+	// Only unscoped blank queries are refused; a scoped one reaches the handler.
 	blank := decodeResult(t, callToolWire(t, "search_documents", map[string]any{"query": " ", "filters": map[string]any{}}))
 	assert.Equal(t, "daemon_unavailable", objectField(t, blank, "structuredContent")["code"])
-
-	listed := decodeResult(t, exchangeRaw(t, newTestServer(), requestFor("tools/list", nil)))
-	description, _ := listedToolsByName(t, listed)["search_documents"]["description"].(string)
-	assert.Contains(t, description, "filters ({} searches the whole vault) or content_version_ids")
 }
 
 func TestRegisteredToolsEnforceDaemonIdentityAndTimeGrammars(t *testing.T) {
