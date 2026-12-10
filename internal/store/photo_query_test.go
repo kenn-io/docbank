@@ -44,7 +44,11 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 	var ids []string
 	for _, camera := range []string{"Camera A", "Camera B"} {
 		node := browsePhotoNode(t, s, camera+".jpg", browseHash(camera), "image/jpeg")
-		browsePhotoMetadata(t, s, node, camera, photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera)))
+		fields := []document.SourceMetadataFieldV1{photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(camera))}
+		if camera == "Camera A" {
+			fields = append(fields, exifCapture("2024-01-01T12:00:00Z"))
+		}
+		browsePhotoMetadata(t, s, node, camera, fields...)
 		asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
 		require.NoError(t, err)
 		ids = append(ids, asset.ID)
@@ -90,20 +94,38 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 			require.Equal(t, tc.counts, counts)
 		})
 	}
+	// A RAW+JPEG pair: the search matches only the RAW's name, and the shown
+	// JPEG carries the camera.
+	shown := browsePhotoNode(t, s, "shot.jpg", browseHash("shot"), "image/jpeg")
+	browsePhotoMetadata(t, s, shown, "shot", photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Camera A")))
+	image, err := s.PhotoAssetForNode(t.Context(), shown.ID)
+	require.NoError(t, err)
+	_, err = s.DetachPhotoFile(t.Context(), image.ID, image.Revision, image.Files[0].ID, PhotoDetachOptions{})
+	require.NoError(t, err)
+	raw := browsePhotoNode(t, s, "Camera raw.cr2", browseHash("raw"), "application/octet-stream")
+	pair, err := s.PromotePhotoNode(t.Context(), raw.ID, nil, PhotoRoleRAW, "")
+	require.NoError(t, err)
+	pair, err = s.AttachPhotoFile(t.Context(), pair.ID, pair.Revision, shown.ID, PhotoRoleImage, nil)
+	require.NoError(t, err)
+	_, err = s.SetPhotoDisplay(t.Context(), pair.ID, pair.Revision, new(fileByRole(pair.Files, PhotoRoleImage).ID))
+	require.NoError(t, err)
 	all := []string{"camera", "lens", "year", "location", "set"}
 	for _, tc := range []struct {
 		name, raw string
-		matches   int
+		total     int64
 	}{
-		{"unselected facets", `{"text":"Camera"}`, 1},
+		{"unselected facets", `{"text":"Camera"}`, 3},
 		{"selected camera", `{"text":"Camera","filters":{"cameras":["Camera A"]}}`, 2},
+		{"selected year", `{"text":"Camera","filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`, 1},
+		{"selected camera and album", `{"text":"Camera","filters":{"cameras":["Camera A"],"set_ids":["` + set.ID + `"]}}`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all, PageSize: 1}
 			matches = 0
 			together, err := s.ListPhotoAssets(t.Context(), request, nil)
 			require.NoError(t, err)
-			require.Equal(t, tc.matches, matches)
+			require.Equal(t, 1, matches)
+			require.Equal(t, tc.total, together.Total)
 			require.Len(t, together.Facets, len(all))
 			// The page read from the facets' match equals the page matched alone.
 			request.Facets = nil

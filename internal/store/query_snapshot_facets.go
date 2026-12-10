@@ -626,9 +626,25 @@ func raisePhotoScanPageCache(ctx context.Context, q metadataQuerier, postgres bo
 func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions, used *int64) ([]SnapshotFacet, error) {
 	options.FacetTimeout = options.BuildTimeout
 	results := make(map[string]SnapshotFacet)
+	// A picked filter splits the counts into groups with and without it. They
+	// share one text search that leaves out every counted filter. Which copy
+	// represents a set of duplicates depends on all filters, so those search apart.
+	unpicked := compiled.Query
+	for _, dimension := range dimensions {
+		unpicked = queryWithoutSnapshotFacet(unpicked, dimension)
+	}
+	searchOnce := !compiled.postgres && compiled.Query.Text != "" && !compiled.Query.Filters.CollapseDuplicates &&
+		len(dimensions) > 1 && !reflect.DeepEqual(unpicked.Filters, compiled.Query.Filters)
 	options.MaterializeFacet = func(ctx context.Context, dimension string) (SnapshotFacet, error) {
 		if facet, ok := results[dimension]; ok {
 			return facet, nil
+		}
+		if searchOnce && options.SearchMatch == nil {
+			match, err := listPhotoSearchMatch(ctx, q, unpicked, compiled.photoHidden, generation, coverage)
+			if err != nil {
+				return SnapshotFacet{}, err
+			}
+			options.SearchMatch = &match
 		}
 		filters := queryWithoutSnapshotFacet(compiled.Query, dimension).Filters
 		var shared []string
@@ -649,8 +665,41 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 	return materializeSnapshotFacets(ctx, q, compiled, generation, coverage, dimensions, nil, options, used)
 }
 
+// photoRowListMatch matches the photos in a JSON array of their SQLite row IDs.
+func photoRowListMatch(listed string) compiledQueryFragment {
+	return compiledQueryFragment{sql: `a.rowid IN (SELECT value FROM json_each(?))`, args: []any{listed}}
+}
+
+// listPhotoSearchMatch runs a SQLite photo search and lists what it matches.
+func listPhotoSearchMatch(ctx context.Context, q metadataQuerier, value query.Query, hidden bool, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
+	resolved, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: hidden}).compile(ctx, value, queryResolver{q: q})
+	if err != nil {
+		return compiledQueryFragment{}, err
+	}
+	match, err := photoBrowseMatch(resolved, generation, coverage)
+	if err != nil {
+		return compiledQueryFragment{}, err
+	}
+	statement, args, err := bindQueryPopulationForBackend(compiledQueryFragment{
+		sql: `SELECT json_group_array(a.rowid) FROM ` + photoJoins(photoBrowseScopeFrom, false) +
+			` WHERE ` + photoBrowseLiveDisplay + ` AND ` + photoVisibilityPredicate(hidden) + ` AND ` + match.sql,
+		args: match.args, relations: match.relations,
+	}, coverage, generation, false)
+	if err != nil {
+		return compiledQueryFragment{}, err
+	}
+	var listed string
+	if err := q.QueryRowContext(ctx, bindCompiledRead(statement, false), args...).Scan(&listed); err != nil {
+		return compiledQueryFragment{}, err
+	}
+	return photoRowListMatch(listed), nil
+}
+
 func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions) ([]SnapshotFacet, error) {
 	value := queryWithoutSnapshotFacet(compiled.Query, dimensions[0])
+	if options.SearchMatch != nil {
+		value.Text = ""
+	}
 	resolved, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: compiled.photoHidden}).compile(ctx, value, queryResolver{q: q, postgres: compiled.postgres})
 	if err != nil {
 		return nil, err
@@ -669,6 +718,10 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 			match = trueCompiledFragment()
 		}
 	}
+	if list := options.SearchMatch; list != nil {
+		match.sql = list.sql + ` AND ` + match.sql
+		match.args = append(slices.Clone(list.args), match.args...)
+	}
 	from := photoJoins(photoBrowseScopeFrom, compiled.postgres)
 	where := ` WHERE ` + photoBrowseLiveDisplay + ` AND ` + photoVisibilityPredicate(compiled.photoHidden)
 	prefix := ""
@@ -678,7 +731,7 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	// A group that matches the page's photos reads them from an earlier group,
 	// or lists them for the later ones.
 	listMatch := false
-	if value.Text != "" || !reflect.DeepEqual(value.Filters, query.Filters{}) {
+	if options.SearchMatch != nil || value.Text != "" || !reflect.DeepEqual(value.Filters, query.Filters{}) {
 		// PostgreSQL tables have no row ID, and only SQLite lists the match.
 		columns := ""
 		if !compiled.postgres {
@@ -848,7 +901,7 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	}
 	// Only a completed read lists every matched photo.
 	if listMatch {
-		*options.PageMatch = compiledQueryFragment{sql: `a.rowid IN (SELECT value FROM json_each(?))`, args: []any{listed}}
+		*options.PageMatch = photoRowListMatch(listed)
 	}
 	if !slices.Contains(dimensions, compiledSetField) {
 		// Charge the asset ID once, even when two legs read the same assets.
