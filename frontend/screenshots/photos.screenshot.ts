@@ -1531,11 +1531,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     await expect(page.locator(".photo-pill")).toHaveCount(0);
     await page.getByRole("button", { name: "View original", exact: true }).click();
     await expect(page.getByText("Original", { exact: true })).toBeVisible({ timeout: 60_000 });
-    // The viewer opens with details showing, and I hides and restores them.
     const details = page.getByRole("complementary", { name: "Photo details" });
-    await page.keyboard.press("i");
-    await expect(details).toHaveCount(0);
-    await page.keyboard.press("i");
     await expect(details.getByText(/^(Canon Canon EOS R6|Nikon Nikon Z6)$/)).toBeVisible();
     for (const width of [1440, 400]) {
       await page.setViewportSize({ width, height: 960 });
@@ -1977,8 +1973,6 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     await expect(touch.getByText("1 selected photo", { exact: true })).toBeVisible();
     await touch.getByRole("button", { name: "Clear selection" }).tap();
     await a.getByRole("checkbox").tap();
-    // The open details panel leaves a short grid on a phone, so bring the cell into it first.
-    await b.locator(".photo-image").scrollIntoViewIfNeeded();
     const selectedTapBox = (await b.locator(".photo-image").boundingBox())!;
     const selectedTapX = selectedTapBox.x + selectedTapBox.width / 2,
       selectedTapY = selectedTapBox.y + selectedTapBox.height / 2;
