@@ -128,6 +128,12 @@ func TestVaultReadTools(t *testing.T) {
 	require.ErrorAs(t, err, &rpcError)
 	assert.EqualValues(t, jsonrpc.CodeInvalidParams, rpcError.Code)
 	assert.Nil(t, result)
+	_, err = vault.CallReadTool(ctx, scope, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{
+		Name: "search_documents", Arguments: []byte(`{"query":"alpha"}`),
+	}})
+	require.ErrorAs(t, err, &rpcError)
+	assert.EqualValues(t, jsonrpc.CodeInvalidParams, rpcError.Code)
+	assert.Contains(t, rpcError.Message, "filters ({} searches the whole vault) or content_version_ids")
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	_, err = vault.CallReadTool(canceled, scope, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Name: "list_documents", Arguments: []byte(`{}`)}})

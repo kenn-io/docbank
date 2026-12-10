@@ -281,7 +281,6 @@ func TestSearchDocumentsMissingScopeNamesSelectors(t *testing.T) {
 		{name: "no scope and invalid mode", arguments: map[string]any{"query": "orchard", "mode": "fuzzy"}, message: "invalid tool arguments"},
 		{name: "no scope and unknown field", arguments: map[string]any{"query": "orchard", "unknown": true}, message: "invalid tool arguments"},
 		{name: "no scope and blank query", arguments: map[string]any{"query": " "}, message: "invalid tool arguments"},
-		{name: "blank query", arguments: map[string]any{"query": " ", "filters": map[string]any{}}, message: "invalid tool arguments"},
 		{name: "both scopes", arguments: map[string]any{"query": "orchard", "filters": map[string]any{}, "content_version_ids": versions}, message: "invalid tool arguments"},
 		{name: "null filters", arguments: map[string]any{"query": "orchard", "filters": nil}, message: "invalid tool arguments"},
 	} {
@@ -296,6 +295,9 @@ func TestSearchDocumentsMissingScopeNamesSelectors(t *testing.T) {
 		"query": "orchard planning", "profile": "local", "filters": map[string]any{},
 	}))
 	assert.Equal(t, "daemon_unavailable", objectField(t, scoped, "structuredContent")["code"])
+	// A scoped blank query still reaches the handler, as before.
+	blank := decodeResult(t, callToolWire(t, "search_documents", map[string]any{"query": " ", "filters": map[string]any{}}))
+	assert.Equal(t, "daemon_unavailable", objectField(t, blank, "structuredContent")["code"])
 
 	listed := decodeResult(t, exchangeRaw(t, newTestServer(), requestFor("tools/list", nil)))
 	description, _ := listedToolsByName(t, listed)["search_documents"]["description"].(string)

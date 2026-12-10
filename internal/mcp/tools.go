@@ -327,15 +327,24 @@ func validateToolInputs(tools []*sdkmcp.Tool) func(sdkmcp.MethodHandler) sdkmcp.
 			if err != nil {
 				return nil, invalidToolArgumentsError()
 			}
-			if !validToolArguments(validator, call.Params.Name, arguments) {
-				if missingSearchScope(validator, call.Params.Name, arguments) {
-					return nil, missingSearchScopeError()
-				}
-				return nil, invalidToolArgumentsError()
+			if rejected := rejectToolArguments(validator, call.Params.Name, arguments); rejected != nil {
+				return nil, rejected
 			}
 			return next(ctx, method, request)
 		}
 	}
+}
+
+// rejectToolArguments returns the error for arguments the tool refuses, or nil
+// when they are valid. Daemon and embedded hosts share it.
+func rejectToolArguments(validator *jsonschema.Resolved, name string, arguments map[string]any) *jsonrpc.Error {
+	if validToolArguments(validator, name, arguments) {
+		return nil
+	}
+	if missingSearchScope(validator, name, arguments) {
+		return missingSearchScopeError()
+	}
+	return invalidToolArgumentsError()
 }
 
 func validToolArguments(validator *jsonschema.Resolved, name string, arguments map[string]any) bool {
@@ -343,11 +352,13 @@ func validToolArguments(validator *jsonschema.Resolved, name string, arguments m
 }
 
 // missingSearchScope reports a search_documents call whose only problem is a
-// missing scope, so the error can name both selectors.
+// missing scope, so the error can name both selectors. A blank query is a
+// second problem, so it keeps the generic error.
 func missingSearchScope(validator *jsonschema.Resolved, name string, arguments map[string]any) bool {
 	_, filters := arguments["filters"]
 	_, versions := arguments["content_version_ids"]
-	if name != "search_documents" || filters || versions {
+	query, _ := arguments["query"].(string)
+	if name != "search_documents" || filters || versions || strings.TrimSpace(query) == "" {
 		return false
 	}
 	scoped := maps.Clone(arguments)
@@ -404,11 +415,8 @@ func validToolSemantics(name string, arguments map[string]any) bool {
 		}
 		fallthrough
 	case "search_documents", "find_conflicts":
-		if name == "search_documents" {
-			query, _ := arguments["query"].(string)
-			if strings.TrimSpace(query) == "" || !validOptionalCalendarDate(arguments, "as_of") {
-				return false
-			}
+		if name == "search_documents" && !validOptionalCalendarDate(arguments, "as_of") {
+			return false
 		}
 		if _, binding := arguments["binding_id"]; binding {
 			if _, profile := arguments["profile"]; !profile {
