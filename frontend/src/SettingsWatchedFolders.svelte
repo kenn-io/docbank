@@ -117,7 +117,9 @@
   }
   // Mirrors validateWatch in internal/config: 1 to 64 bytes of a-z, 0-9, -, _, and ".".
   function nameFailure(cause: unknown, name: string): string {
-    if (!(cause instanceof APIError) || !cause.message.includes("[[watch]]")) return "";
+    if (!(cause instanceof APIError)) return "";
+    const own = ["[[watch]] name", `[[watch]] ${JSON.stringify(name)}`];
+    if (!own.some((prefix) => cause.message.includes(prefix))) return "";
     if (!/^[a-z0-9._-]*$/.test(name))
       return "Use only lowercase letters, numbers, hyphens (-), underscores (_), or periods (.)";
     return name.length > 64 ? "Use 1 to 64 characters" : "";

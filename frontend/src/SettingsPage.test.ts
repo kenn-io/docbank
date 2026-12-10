@@ -1056,6 +1056,7 @@ it.each([
     "My Documents",
     "loading /srv/docbank/config.toml: toml: line 4: expected value but found '\\n' instead",
   ],
+  ["My Documents", sourceDetail("archive", "relative")],
 ])("shows the server's own error, off Name, when saving name %s", async (name, detail) => {
   serve({
     "GET /api/v1/settings/watches": noWatches,
