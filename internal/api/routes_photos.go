@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 
@@ -9,7 +10,12 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+// defaultPhotoStackGroupBodyBytes fits a full Cull run: the request schema's
+// maxItems IDs at 39 bytes each, with the response repeating each ID once.
+const defaultPhotoStackGroupBodyBytes = 16 << 20
+
 func registerPhotoRoutes(api huma.API, d Deps, g *gate) {
+	groupBodyBytes := cmp.Or(d.PhotoGroupBodyBytes, defaultPhotoStackGroupBodyBytes)
 	huma.Register(api, huma.Operation{
 		OperationID: "trashPhotoAsset", Method: http.MethodPost,
 		Path: "/api/v1/photos/assets/{asset_id}/trash", Summary: "Move every photo asset member to recoverable trash",
@@ -243,7 +249,7 @@ func registerPhotoRoutes(api huma.API, d Deps, g *gate) {
 	// slow link, so the read shares the handler's request timeout.
 	huma.Register(api, huma.Operation{
 		OperationID: "groupPhotoStacks", Method: http.MethodPost, Path: "/api/v1/photos/stacks/group",
-		Summary: "Group explicit photos into bursts", MaxBodyBytes: 16 << 20, BodyReadTimeout: requestTimeout,
+		Summary: "Group explicit photos into bursts", MaxBodyBytes: groupBodyBytes, BodyReadTimeout: requestTimeout,
 	}, func(ctx context.Context, in *struct{ Body GroupPhotoStacksRequest }) (*struct{ Body GroupPhotoStacksResponse }, error) {
 		groups, unavailable, gap, incomplete, err := d.Store.PhotoStackGroups(ctx, in.Body.AssetIDs, in.Body.Hidden, processing.SourceMetadataExtractorFingerprint)
 		if err != nil {

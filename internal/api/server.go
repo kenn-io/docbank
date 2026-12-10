@@ -82,6 +82,7 @@ type Deps struct {
 	APIAddress            string           // concrete loopback backend authority
 	WebURL                string           // fresh per-daemon loopback origin; empty disables browser sessions
 	BlobRegistry          *blob.Registry   // nil keeps storage-registry routes read-only to the primary
+	PhotoGroupBodyBytes   int64            // 0 → the 16 MiB bound that fits a full Cull run
 	Processing            *processing.Service
 	PDFText               *processing.PDFTextRunner
 	RequestEmailPDF       func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error)
