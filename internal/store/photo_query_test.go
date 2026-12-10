@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -1656,12 +1657,35 @@ func TestPhotoRankedCaptureTimeTies(t *testing.T) {
 		actual = append(actual, row.AssetID)
 	}
 	require.Equal(t, expected, actual)
+
+	// A photo matching only through its non-display file counts once; a hidden one doesn't count.
+	pair := albumAsset(t, s, "paired.jpg")
+	raw := browsePhotoNode(t, s, "Canon-paired.cr2", browseHash("paired-raw"), "application/octet-stream")
+	_, err = s.AttachPhotoFile(t.Context(), pair.ID, pair.Revision, raw.ID, PhotoRoleRAW, nil)
+	require.NoError(t, err)
+	hidden := albumAsset(t, s, "Canon-hidden.jpg")
+	_, err = s.db.ExecContext(t.Context(), `UPDATE photo_assets SET hidden_at=? WHERE asset_id=?`, time.Now().UTC().Format(timestampLayout), hidden.ID)
+	require.NoError(t, err)
+	for _, collapse := range []bool{false, true} {
+		matching := request
+		matching.Query.Filters.CollapseDuplicates = collapse
+		matching.PageSize = 10
+		full, err := s.ListPhotoAssets(t.Context(), matching, nil)
+		require.NoError(t, err)
+		require.Equal(t, int64(5), full.Total)
+		require.ElementsMatch(t, append([]string{pair.ID}, expected...), rowIDs(full.Items))
+		matching.PageSize = 2
+		short, err := s.ListPhotoAssets(t.Context(), matching, nil)
+		require.NoError(t, err)
+		require.Equal(t, int64(5), short.Total)
+		require.Equal(t, rowIDs(full.Items)[:2], rowIDs(short.Items))
+	}
 	_, err = s.TrashPhotoAsset(t.Context(), page.Items[0].AssetID, page.Items[0].Revision)
 	require.NoError(t, err)
 	page, err = s.ListPhotoAssets(t.Context(), request, nil)
 	require.NoError(t, err)
-	require.Equal(t, int64(3), page.Total)
-	require.Len(t, page.Items, 3)
+	require.Equal(t, int64(4), page.Total)
+	require.Len(t, page.Items, 4)
 }
 
 func ingestMtimePhoto(t *testing.T, s *Store, run IngestRun, name, mtime string) Node {
