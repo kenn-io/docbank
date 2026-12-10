@@ -27,9 +27,9 @@
     >{/if}
   <div class="control">
     {@render children()}
-    {#if hint}<p class="hint">{hint}</p>{/if}
+    {#if hint}<p class="hint" id={id ? `${id}-hint` : undefined}>{hint}</p>{/if}
     {#if status}<p class="status" role="status">{status}</p>{/if}
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if error}<p class="error" role="alert" id={id ? `${id}-error` : undefined}>{error}</p>{/if}
   </div>
 </div>
 
