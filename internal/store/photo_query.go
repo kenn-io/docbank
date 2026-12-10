@@ -710,18 +710,15 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	if coverage.Configuration == photoBrowseConfiguredCoverage {
 		profile = &coverage.ProfileFingerprint
 	}
-	// Collapsing duplicates picks representatives across the whole match, so
-	// only it lists the matching files before ranking.
-	var match, population compiledQueryFragment
+	var population compiledQueryFragment
 	var err error
-	eligibleCTE := ""
 	if compiled.Query.Filters.CollapseDuplicates {
-		if population, err = photoBrowsePopulation(compiled, generation, coverage); err != nil {
-			return "", nil, err
-		}
-		eligibleCTE = `eligible AS MATERIALIZED (` + population.sql + `), `
-		match.sql = `n.id IN (SELECT node_id FROM eligible)`
-	} else if match, err = compiled.bind(generation, profile); err != nil {
+		// Only live, visible files may represent a set of duplicates.
+		population, err = photoBrowsePopulation(compiled, generation, coverage)
+	} else {
+		population, err = matchedPopulation(compiled, generation, profile)
+	}
+	if err != nil {
 		return "", nil, err
 	}
 	candidates := sqlquery.Query{SQL: `SELECT 0 node_id,0 tier,0.0 score WHERE 0`}
@@ -741,29 +738,24 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 		}
 		// Excluding suggestions can change which file in the photo matches.
 		plainCTE = `plain AS MATERIALIZED (SELECT DISTINCT f.asset_id FROM (` + plain.sql + `) matched JOIN photo_files f ON f.node_id=matched.node_id), `
-		plainJoin = `LEFT JOIN plain ON plain.asset_id=a.asset_id`
+		plainJoin = `LEFT JOIN plain ON plain.asset_id=member.asset_id`
 		plainMatch = `MAX(plain.asset_id IS NOT NULL)`
 	}
-	// One pass over assets in storage order checks each member file and keeps
-	// only the sort key, so display columns are read for the returned rows alone.
-	// d is the display file's node; the match predicate reads the member's as n.
-	ranking := `WITH ` + eligibleCTE + plainCTE + `candidates AS MATERIALIZED (` + candidates.SQL + `), ranked AS MATERIALIZED (
- SELECT a.asset_id,d.id node_id,d.current_version_id content_version_id,COALESCE(pl.sort_key,'') capture_key,NOT ` + plainMatch + ` suggestion_only,
+	// Ranking starts from the matching files, so a narrow search reads little, and
+	// keeps only the sort key, so display columns are read for the returned rows alone.
+	ranking := `WITH eligible AS MATERIALIZED (` + population.sql + `), ` + plainCTE + `candidates AS MATERIALIZED (` + candidates.SQL + `), ranked AS MATERIALIZED (
+ SELECT a.asset_id,n.id node_id,n.current_version_id content_version_id,COALESCE(pl.sort_key,'') capture_key,NOT ` + plainMatch + ` suggestion_only,
  CASE WHEN ` + plainMatch + ` THEN COALESCE(MAX(candidates.tier),0) ELSE MIN(COALESCE(MAX(candidates.tier),0),3) END tier,
  COALESCE(CASE WHEN ` + plainMatch + ` THEN MAX(CASE WHEN candidates.tier=5 THEN candidates.score END) END,CASE WHEN ` + plainMatch + ` THEN MAX(CASE WHEN candidates.tier=4 THEN candidates.score END) END,MAX(CASE WHEN candidates.tier=3 THEN candidates.score END),MAX(CASE WHEN candidates.tier=2 THEN candidates.score END),MAX(CASE WHEN candidates.tier=1 THEN candidates.score END),0) score
- FROM photo_assets a NOT INDEXED
- CROSS JOIN photo_files f ON f.file_id=a.display_file_id
- CROSS JOIN nodes d ON d.id=f.node_id
- CROSS JOIN photo_files member ON member.asset_id=a.asset_id
- CROSS JOIN nodes n ON n.id=member.node_id
- CROSS JOIN content_versions cv ON cv.version_id=n.current_version_id
+ FROM eligible CROSS JOIN photo_files member ON member.node_id=eligible.node_id
+ CROSS JOIN photo_assets a ON a.asset_id=member.asset_id ` + strings.TrimPrefix(photoBrowseScopeFrom, `photo_assets a`) + `
  ` + plainJoin + `
- LEFT JOIN candidates ON candidates.node_id=n.id
+ LEFT JOIN candidates ON candidates.node_id=eligible.node_id
  LEFT JOIN photo_timeline pl ON pl.file_id=f.file_id
- WHERE ` + strings.ReplaceAll(photoBrowseLiveDisplay, "n.", "d.") + ` AND ` + photoVisibilityPredicate(compiled.photoHidden) + ` AND ` + match.sql + `
- GROUP BY a.rowid)`
-	args := append(append(append(append([]any(nil), population.args...), plain.args...), candidates.Args...), match.args...)
-	relations := population.relations | plain.relations | match.relations
+ WHERE ` + photoBrowseLiveDisplay + ` AND ` + photoVisibilityPredicate(compiled.photoHidden) + `
+ GROUP BY member.asset_id)`
+	args := append(append(append([]any(nil), population.args...), plain.args...), candidates.Args...)
+	population.relations |= plain.relations
 	order := "DESC"
 	if compiled.Query.Sort.Direction == "asc" {
 		order = "ASC"
@@ -777,7 +769,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
  CROSS JOIN photo_assets a ON a.asset_id=member.asset_id ` + strings.TrimPrefix(photoBrowseDisplayFrom, `photo_assets a`) + orderBy
 	}
 	args = append(args, pageSize)
-	statement, args, err := bindQueryPopulation(compiledQueryFragment{args: args, relations: relations}, coverage, generation)
+	statement, args, err := bindQueryPopulation(compiledQueryFragment{args: args, relations: population.relations}, coverage, generation)
 	if err != nil {
 		return "", nil, err
 	}
