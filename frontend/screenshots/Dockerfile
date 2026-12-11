@@ -1,6 +1,6 @@
 # Everything the screenshot runner needs, for hosts that have only Docker.
 # Versions follow go.mod, CI's Node version, package.json and Playwright.
-FROM golang:1.27.4-bookworm
+FROM golang:1.27.5-bookworm
 # myhostname resolves *.localhost to loopback, as browsers and systemd hosts do.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libnss-myhostname \
