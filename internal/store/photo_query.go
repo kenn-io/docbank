@@ -617,11 +617,22 @@ func photoBrowseMatch(compiled CompiledQuery, generation string, coverage Covera
 		}
 		return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}, nil
 	}
-	population, err := photoBrowsePopulation(compiled, generation, coverage)
+	// Only live, visible files may represent a set of duplicates.
+	compiled.predicate = joinCompiledFragments([]compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}, ` AND `)
+	var profile *string
+	if coverage.Configuration == photoBrowseConfiguredCoverage {
+		profile = &coverage.ProfileFingerprint
+	}
+	predicate, err := compiled.bind(generation, profile)
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member ` + photoJoins("CROSS JOIN", compiled.postgres) + ` (` + population.sql + `) matched ON matched.node_id=member.node_id WHERE member.asset_id=a.asset_id)`, args: population.args, relations: population.relations}, nil
+	later := laterDuplicateCopies(predicate)
+	return compiledQueryFragment{
+		sql:       `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + ` AND n.id NOT IN (` + later.sql + `))`,
+		args:      append(append([]any(nil), predicate.args...), later.args...),
+		relations: predicate.relations,
+	}, nil
 }
 
 // photoTextOperands joins the matches of the non-negated text operands, all

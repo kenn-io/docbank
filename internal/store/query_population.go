@@ -44,6 +44,24 @@ func selectCompiledPopulation(predicate compiledQueryFragment, collapseDuplicate
 	}
 }
 
+// laterDuplicateCopies selects the nodes that a duplicate-collapsed browse
+// hides: matched files that share a blob hash with an earlier matched file in
+// DuplicateRepresentativeOrder. Only contents held by several versions are
+// ranked, so a library without copies ranks nothing. The predicate is applied
+// before ranking, so the representative comes from the matched subset.
+func laterDuplicateCopies(predicate compiledQueryFragment) compiledQueryFragment {
+	return compiledQueryFragment{
+		sql: `SELECT node_id FROM (
+			SELECT node_id,ROW_NUMBER() OVER (PARTITION BY blob_hash ORDER BY ` + DuplicateRepresentativeOrder + `) duplicate_rank
+			FROM (SELECT n.id AS node_id,cv.blob_hash,n.modified_at
+				FROM nodes n JOIN content_versions cv ON cv.node_id=n.id
+				WHERE cv.blob_hash IN (SELECT blob_hash FROM content_versions GROUP BY blob_hash HAVING COUNT(*)>1)
+				AND ` + predicate.sql + `) matched_members
+		) ranked_members WHERE duplicate_rank>1`,
+		args: predicate.args, relations: predicate.relations,
+	}
+}
+
 // bindQueryPopulation supplies every shared relation requested by a population
 // fragment. Processing coverage has a distinct configured-profile binding;
 // generation arguments inside compiled predicates are already bound by

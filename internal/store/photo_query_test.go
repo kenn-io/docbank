@@ -848,6 +848,83 @@ func checkPhotoBrowseDuplicateScope(t *testing.T, open func(*testing.T) *Store) 
 	require.Equal(t, int64(1), browsePhotoPage(t, s, `{"filters":{"collapse_duplicates":true}}`).Total)
 }
 
+func checkPhotoBrowseDuplicateCopies(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	stamp := func(node Node, at string) {
+		_, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, at, node.ID)
+		require.NoError(t, err)
+	}
+	camera := func(node Node, fingerprint string) {
+		browsePhotoMetadata(t, s, node, fingerprint, photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Camera A")))
+	}
+	// Three copies with a modified_at tie, so the node ID breaks it.
+	tieHash := browseHash("copies-tie")
+	tieFirst := browsePhotoNode(t, s, "tie-1.jpg", tieHash, "image/jpeg")
+	tieSecond := browsePhotoNode(t, s, "tie-2.jpg", tieHash, "image/jpeg")
+	tieThird := browsePhotoNode(t, s, "tie-3.jpg", tieHash, "image/jpeg")
+	stamp(tieFirst, "2020-02-01T00:00:00.000000000Z")
+	stamp(tieSecond, "2020-02-01T00:00:00.000000000Z")
+	stamp(tieThird, "2020-02-01T00:00:00.000000000Z")
+	camera(tieFirst, "copies-tie")
+	// The earliest copy fails a name filter, so a later copy represents the photo.
+	nameHash := browseHash("copies-name")
+	earlyName := browsePhotoNode(t, s, "early.jpg", nameHash, "image/jpeg")
+	lateName := browsePhotoNode(t, s, "late-only.jpg", nameHash, "image/jpeg")
+	stamp(earlyName, "2020-01-01T00:00:00.000000000Z")
+	stamp(lateName, "2020-03-01T00:00:00.000000000Z")
+	camera(earlyName, "copies-name")
+	// The earliest copy's asset is excluded, so it cannot represent the photo.
+	skipHash := browseHash("copies-excluded")
+	skipped := browsePhotoNode(t, s, "skipped.jpg", skipHash, "image/jpeg")
+	kept := browsePhotoNode(t, s, "kept.jpg", skipHash, "image/jpeg")
+	stamp(skipped, "2020-01-01T00:00:00.000000000Z")
+	stamp(kept, "2020-04-01T00:00:00.000000000Z")
+	camera(kept, "copies-excluded")
+	asset, err := s.PhotoAssetForNode(ctx, skipped.ID)
+	require.NoError(t, err)
+	_, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
+	require.NoError(t, err)
+	unique := browsePhotoNode(t, s, "unique.jpg", browseHash("copies-unique"), "image/jpeg")
+	camera(unique, "copies-unique")
+
+	nodes := func(page PhotoBrowsePage) []int64 {
+		ids := make([]int64, len(page.Items))
+		for i, item := range page.Items {
+			ids[i] = item.NodeID
+		}
+		return ids
+	}
+	for _, sort := range []string{"", `"sort":{"field":"capture_time","direction":"asc"},`, `"sort":{"field":"import_time","direction":"desc"},`} {
+		page, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{
+			Query:  snapshotTestQuery(t, `{`+sort+`"filters":{"collapse_duplicates":true}}`),
+			Facets: []string{"camera"},
+		}, nil)
+		require.NoError(t, err, sort)
+		require.Equal(t, int64(4), page.Total, sort)
+		require.ElementsMatch(t, []int64{tieFirst.ID, earlyName.ID, kept.ID, unique.ID}, nodes(page), sort)
+		require.Equal(t, int64(4), *page.Facets[0].Total, sort)
+	}
+	tag := func(name string, members ...Node) {
+		created, err := s.CreateTag(ctx, name)
+		require.NoError(t, err)
+		for _, node := range members {
+			_, err = s.AssignTag(ctx, created.ID, node.ID, node.Revision)
+			require.NoError(t, err)
+		}
+	}
+	tag("late", lateName)
+	tag("later-ties", tieSecond, tieThird)
+	// A filter only the later copies pass moves the representative onto them.
+	page := browsePhotoPage(t, s, `{"syntax":"advanced","text":"tag:late","filters":{"collapse_duplicates":true}}`)
+	require.Equal(t, int64(1), page.Total)
+	require.Equal(t, []int64{lateName.ID}, nodes(page))
+	page = browsePhotoPage(t, s, `{"syntax":"advanced","text":"tag:later-ties","filters":{"collapse_duplicates":true}}`)
+	require.Equal(t, int64(1), page.Total)
+	require.Equal(t, []int64{tieSecond.ID}, nodes(page))
+}
+
 func checkPhotoBrowseSavedDuplicateScope(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	for _, scope := range []string{"excluded", "hidden"} {

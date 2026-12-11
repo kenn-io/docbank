@@ -2858,6 +2858,7 @@ var backendSuites = []backendSuite{
 		{"PhotoBrowsePagination", func(t *testing.T) { t.Helper(); checkPhotoBrowsePagination(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoBrowsePagination(t, newPostgresQueryStore) }},
 		{"PhotoBrowseSnapshotAndCursorBinding", func(t *testing.T) { t.Helper(); checkPhotoBrowseSnapshotAndCursorBinding(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoBrowseSnapshotAndCursorBinding(t, newPostgresQueryStore) }},
 		{"PhotoBrowseDuplicateScope", func(t *testing.T) { t.Helper(); checkPhotoBrowseDuplicateScope(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoBrowseDuplicateScope(t, newPostgresQueryStore) }},
+		{"PhotoBrowseDuplicateCopies", func(t *testing.T) { t.Helper(); checkPhotoBrowseDuplicateCopies(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoBrowseDuplicateCopies(t, newPostgresQueryStore) }},
 		{"PhotoBrowseSavedDuplicateScope", func(t *testing.T) { t.Helper(); checkPhotoBrowseSavedDuplicateScope(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoBrowseSavedDuplicateScope(t, newPostgresQueryStore) }},
 		{"PhotoBrowsePreviewStates", func(t *testing.T) { t.Helper(); checkPhotoBrowsePreviewStates(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoBrowsePreviewStates(t, newPostgresQueryStore) }},
 		{"PhotoBrowseReadSnapshot", func(t *testing.T) { t.Helper(); checkPhotoBrowseReadSnapshot(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoBrowseReadSnapshot(t, newPostgresQueryStore) }},
