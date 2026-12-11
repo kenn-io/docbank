@@ -21,28 +21,20 @@
   import SettingsField from "./SettingsField.svelte";
   import TagLabel from "./TagLabel.svelte";
   import TagPicker from "./TagPicker.svelte";
+  import type { DocbankRestart } from "./docbankRestart.svelte.js";
+  import RestartDocbank from "./RestartDocbank.svelte";
   import { errorText, isStale, staleWrite } from "./settingsOptions.js";
 
   let {
     session,
     tags,
     onauthfailure,
-    onrestart,
-    restarting,
-    restartStarted,
-    restartTimedOut,
-    embedded,
-    watchRefresh,
+    restart,
   }: {
     session: string;
     tags: TagChoices;
     onauthfailure: (cause: unknown) => void;
-    onrestart: () => Promise<void>;
-    restarting: boolean;
-    restartStarted: boolean;
-    restartTimedOut: boolean;
-    embedded: boolean;
-    watchRefresh: number;
+    restart: DocbankRestart;
   } = $props();
   let saved = $state<api.SavedWatches>();
   let form = $state<api.WatchSettings>();
@@ -83,7 +75,7 @@
     void load();
   });
   $effect(() => {
-    if (watchRefresh) void load();
+    if (restart.notRequired) void load();
   });
   // The picker searches every tag, so the remaining catalog pages load too.
   $effect(() => {
@@ -308,28 +300,9 @@
         </div>
       {/each}
       <Button size="sm" onclick={() => edit(blank(), true)}>Add folder</Button>
-      {#if saved.restart_required}<div class="restart">
+      {#if saved.restart_required || restart.started}<div class="restart">
           <Chip size="xs" uppercase={false} tone="warning">Restart required</Chip>
-          <Button
-            size="sm"
-            tone="info"
-            surface="solid"
-            busy={restarting}
-            busyLabel="Restarting"
-            disabled={restartStarted}
-            onclick={() => void onrestart()}>Restart Docbank</Button
-          >
-          {#if restartTimedOut && embedded}
-            <p class="error" role="alert">Docbank is taking longer than usual to restart.</p>
-          {:else if restartTimedOut}
-            <p class="error" role="alert">
-              If a new window didn't open, open Docbank from Kenn or run <code>docbank web</code>.
-            </p>
-          {:else if restartStarted}
-            <p class="secondary" role="status">
-              {embedded ? "Docbank is restarting" : "Continuing in a new window"}
-            </p>
-          {/if}
+          <RestartDocbank {restart} size="sm" surface="solid" />
         </div>{/if}
     {/if}
   </div>

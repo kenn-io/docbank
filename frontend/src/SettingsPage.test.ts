@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { tick } from "svelte";
 import SettingsPage from "./SettingsPage.svelte";
+import { DocbankRestart } from "./docbankRestart.svelte.js";
 import {
   settingsSectionFromHash,
   type SearchByMeaningSetup,
@@ -65,6 +66,7 @@ function open(
     value: vi.fn(),
   });
   history.replaceState(null, "", `/settings#${section}`);
+  const onauthfailure = vi.fn();
   const props = {
     section: settingsSectionFromHash(`#${section}`),
     session: "synthetic",
@@ -80,7 +82,14 @@ function open(
       ...tags,
     },
     searchByMeaning: { readError: "", pending: false, error: "", ...searchByMeaning },
-    onauthfailure: vi.fn(),
+    restart: new DocbankRestart({
+      embedded:
+        (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
+        true,
+      session: () => "synthetic",
+      onauthfailure,
+    }),
+    onauthfailure,
     onreadsearchbymeaning: vi.fn(() => vi.fn()),
     onturnonsearchbymeaning: vi.fn(),
   };
@@ -195,7 +204,11 @@ it("renders Protected folders and scrolls its category into view", async () => {
 it.each([
   [
     "accepted",
-    async (props: ReturnType<typeof open>, restart: HTMLElement) => {
+    async (
+      props: ReturnType<typeof open>,
+      restart: HTMLElement,
+      fetch: ReturnType<typeof serve>,
+    ) => {
       expect(screen.queryByText(/daemon restart/)).toBeNull();
       vi.useFakeTimers();
       await fireEvent.click(restart);
@@ -205,9 +218,13 @@ it.each([
       await vi.advanceTimersByTimeAsync(15_000);
       await tick();
       expect(screen.queryByText("Continuing in a new window")).toBeNull();
-      expect(screen.getByRole("alert").textContent).toContain(
-        "open Docbank from Kenn or run docbank web",
+      expect(screen.getByRole("alert").textContent).toBe(
+        "If a new window didn't open, run docbank web.",
       );
+      expect(restart.hasAttribute("disabled")).toBe(false);
+      await fireEvent.click(restart);
+      await tick();
+      expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
       expect(restart.hasAttribute("disabled")).toBe(true);
     },
     () => new Response(null, { status: 202 }),
@@ -238,7 +255,7 @@ it.each([
       await fireEvent.click(restart);
       expect((await screen.findByRole("alert")).textContent).toBe("Failed to launch restart.");
       await fireEvent.click(restart);
-      await waitFor(() => expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(props.restart.notRequired).toBe(1));
       expect(screen.queryByRole("alert")).toBeNull();
     },
     (() => {
@@ -259,7 +276,7 @@ it.each([
   const fetch = serve({ "POST /api/v1/settings/restart": reply });
   const props = open("search-by-meaning", { status: restartPending });
   const restart = await screen.findByRole("button", { name: "Restart Docbank" });
-  await check(props, restart);
+  await check(props, restart, fetch);
   const post = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
   expect(post[1]?.body).toBe('{"open_window":true}');
 });
@@ -288,6 +305,25 @@ it.each([
   );
   const post = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
   expect(post[1]?.body).toBe('{"open_window":false}');
+});
+
+it("shows a restart started elsewhere in the search section and under Watched folders", async () => {
+  serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: false }),
+  });
+  const props = open("search-by-meaning", { status: { ...localOff, download_bytes: 0 } });
+  props.restart.started = true;
+  for (const section of ["search-by-meaning", "watched-folders"]) {
+    await fireEvent.click(
+      within(screen.getByRole("navigation", { name: "Settings" })).getByRole("button", {
+        name: section === "watched-folders" ? "Watched folders" : "Search by meaning",
+      }),
+    );
+    const restart = await screen.findByRole("button", { name: "Restart Docbank" });
+    expect(restart.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("Continuing in a new window")).toBeTruthy();
+  }
 });
 
 it("keeps the next folder typed while setup is pending", async () => {
@@ -864,6 +900,9 @@ it.each([
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull(),
     );
+  } else if (code === "loopback_only") {
+    const hint = await screen.findByText("docbank daemon restart", { selector: "code" });
+    expect(hint.closest("[role=status]")?.textContent).toBe(detail);
   } else {
     expect(await screen.findByText(detail)).toBeTruthy();
   }
@@ -964,8 +1003,8 @@ it("shows restart recovery instructions for watched folders", async () => {
   await vi.advanceTimersByTimeAsync(15_000);
   await tick();
   expect(screen.queryByText("Continuing in a new window")).toBeNull();
-  expect(screen.getByRole("alert").textContent).toContain(
-    "open Docbank from Kenn or run docbank web",
+  expect(screen.getByRole("alert").textContent).toBe(
+    "If a new window didn't open, run docbank web.",
   );
 });
 

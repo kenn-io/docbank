@@ -1,0 +1,55 @@
+import * as generated from "./generated/docbank.js";
+import { APIError } from "./api-transport.js";
+import { errorText } from "./settingsOptions.js";
+
+/** One restart of Docbank and what it reports. The App owns it, so every view that offers the restart shows the same progress. */
+export class DocbankRestart {
+  restarting = $state(false);
+  started = $state(false);
+  timedOut = $state(false);
+  // Set when the server only restarts for the computer running Docbank.
+  hint = $state("");
+  error = $state("");
+  // Counts replies saying no restart was pending, so each view reloads what it showed.
+  notRequired = $state(0);
+
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    private readonly options: {
+      /** A host app that embeds Docbank brings its view back after a restart, so no window opens. */
+      embedded: boolean;
+      session: () => string;
+      onauthfailure: (cause: unknown) => void;
+    },
+  ) {}
+
+  get embedded(): boolean {
+    return this.options.embedded;
+  }
+
+  async restart(): Promise<void> {
+    this.restarting = true;
+    this.error = "";
+    this.hint = "";
+    try {
+      await generated.restartForSettings(
+        { open_window: !this.options.embedded },
+        { session: this.options.session() },
+      );
+      this.started = true;
+      this.timedOut = false;
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => (this.timedOut = true), 15_000);
+    } catch (cause) {
+      if (cause instanceof APIError && cause.status === 401) this.options.onauthfailure(cause);
+      else if (cause instanceof APIError && cause.code === "restart_not_required")
+        this.notRequired++;
+      else if (cause instanceof APIError && cause.code === "loopback_only")
+        this.hint = errorText(cause);
+      else this.error = errorText(cause);
+    } finally {
+      this.restarting = false;
+    }
+  }
+}
