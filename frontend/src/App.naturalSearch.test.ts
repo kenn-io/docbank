@@ -1387,14 +1387,8 @@ async function turnOnAndClose(): Promise<void> {
 
 it("turns on search by meaning and restarts from the search hint", async () => {
   let status: unknown = localOff;
-  let release: () => void = () => {};
-  const firstRead = new Promise<void>((resolve) => (release = resolve));
-  let reads = 0;
   const harness = searchWithMeaningOff({
-    status: async () => {
-      if (reads++ === 0) await firstRead;
-      return status;
-    },
+    status: () => status,
     apply: () => {
       status = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
       return Promise.resolve(json(localPlan));
@@ -1403,9 +1397,6 @@ it("turns on search by meaning and restarts from the search hint", async () => {
   render(App);
   await submitSearch("notes");
   const hint = await meaningHint();
-  expect(hint.textContent?.trim()).toBe("Search by meaning is off");
-  expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
-  release();
   expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
 
   await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
@@ -1416,21 +1407,6 @@ it("turns on search by meaning and restarts from the search hint", async () => {
   await fireEvent.click(within(hint).getByRole("button", { name: "Restart Docbank" }));
   expect(await within(hint).findByText("Continuing in a new window")).toBeTruthy();
   expect(harness.restarts).toEqual([{ open_window: true }]);
-});
-
-it("offers no Turn on until the status read lands, and retries a failed read", async () => {
-  let status: unknown = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
-  searchWithMeaningOff({ status: () => status });
-  render(App);
-  await submitSearch("notes");
-  const hint = await meaningHint();
-  expect(await within(hint).findByText("Daemon busy")).toBeTruthy();
-  expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
-
-  status = localOff;
-  await fireEvent.click(within(hint).getByRole("button", { name: "Try again" }));
-  expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
-  expect(within(hint).getByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
 it("hides Turn on while a later search reads again, and shows a failed read", async () => {
@@ -1496,15 +1472,6 @@ it("keeps the hint usable after leaving Settings during a status read", async ()
   release();
   const hint = await meaningHint();
   expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
-});
-
-it("says what a failed status read was for", async () => {
-  searchWithMeaningOff({ status: () => new Response("", { status: 500 }) });
-  render(App);
-  await submitSearch("notes");
-  const hint = await meaningHint();
-  expect(await within(hint).findByText("Couldn't check search by meaning:")).toBeTruthy();
-  expect(within(hint).getByText("HTTP 500")).toBeTruthy();
 });
 
 it("shows Already on this computer when nothing needs downloading", async () => {

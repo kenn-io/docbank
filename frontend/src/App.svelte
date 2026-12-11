@@ -48,6 +48,7 @@
     MenuItem,
     MenuTrigger,
     Modal,
+    SearchByMeaningHint,
     SearchInput,
     FormField,
     formatSize,
@@ -5788,17 +5789,16 @@
                       {:else if localText.reading || !status}
                         {searchByMeaningOff}
                       {:else}
-                        <p class="search-hint-line">
-                          <span>{searchByMeaningOff}</span>
-                          <span class="search-hint-actions">
-                            · {status.download_bytes
-                              ? `Downloads ${formatSize(status.download_bytes)} once`
-                              : "Already on this computer"} ·
-                            <button type="button" class="link" onclick={turnOnLocalText}
-                              >Turn on</button
-                            >
-                          </span>
-                        </p>
+                        <SearchByMeaningHint
+                          labels={{
+                            hint: `${searchByMeaningOff} · ${
+                              status.download_bytes
+                                ? `Downloads ${formatSize(status.download_bytes)} once`
+                                : "Already on this computer"
+                            }`,
+                          }}
+                          onturnon={turnOnLocalText}
+                        />
                       {/if}
                       {#if localText.error}<span class="error" role="alert"
                           ><span>Couldn't turn on search by meaning:</span>
@@ -6712,44 +6712,6 @@
 
   .search-note {
     flex-wrap: wrap;
-    row-gap: var(--space-2);
-    /* One height across the hint's states, so the rows below don't jump between them. */
-    min-height: calc(var(--control-height-sm) + 2 * var(--space-5));
-  }
-
-  .search-hint-line {
-    margin: 0;
-    color: var(--text-muted);
-  }
-
-  /* The separator and Turn on stay together, so a wrap never strands a "·" at a line end. */
-  .search-hint-actions {
-    white-space: nowrap;
-  }
-
-  .search-hint-actions .link {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--accent-blue);
-    font: inherit;
-    cursor: pointer;
-  }
-
-  .search-hint-actions .link:hover {
-    text-decoration: underline;
-  }
-
-  .search-hint-actions .link:focus-visible {
-    outline: var(--focus-ring);
-    outline-offset: 2px;
-    border-radius: var(--radius-sm);
-  }
-
-  @media (max-width: 600px) {
-    .search-note {
-      min-height: calc(2lh + 2 * var(--space-5));
-    }
   }
 
   .search-controls {

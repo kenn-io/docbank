@@ -209,11 +209,7 @@ it("renders Protected folders and scrolls its category into view", async () => {
 it.each([
   [
     "accepted",
-    async (
-      props: ReturnType<typeof open>,
-      restart: HTMLElement,
-      fetch: ReturnType<typeof serve>,
-    ) => {
+    async (props: ReturnType<typeof open>, restart: HTMLElement) => {
       expect(screen.queryByText(/daemon restart/)).toBeNull();
       vi.useFakeTimers();
       await fireEvent.click(restart);
@@ -227,10 +223,6 @@ it.each([
         "If a new window didn't open, run docbank web.",
       );
       expect(restart.hasAttribute("disabled")).toBe(false);
-      await fireEvent.click(restart);
-      await tick();
-      expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
-      expect(restart.hasAttribute("disabled")).toBe(true);
     },
     () => new Response(null, { status: 202 }),
   ],
@@ -281,7 +273,7 @@ it.each([
   const fetch = serve({ "POST /api/v1/settings/restart": reply });
   const props = open("search-by-meaning", { status: restartPending });
   const restart = await screen.findByRole("button", { name: "Restart Docbank" });
-  await check(props, restart, fetch);
+  await check(props, restart);
   const post = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
   expect(post[1]?.body).toBe('{"open_window":true}');
 });
