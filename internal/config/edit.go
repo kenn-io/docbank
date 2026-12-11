@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -66,18 +67,18 @@ func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string, ma
 			return nil, fmt.Errorf("parsing encoded setting: %w", err)
 		}
 		value := parsed.First("value").Value
-		if entry := doc.First(edit.key...); entry != nil {
+		if entry := firstFold(doc, edit.key); entry != nil {
 			entry.Value.X = value.X
 			continue
 		}
 		// Add the key to the deepest table the file already has.
 		n := len(edit.key) - 1
-		for n > 0 && doc.First(edit.key[:n]...) == nil {
+		for n > 0 && firstFold(doc, edit.key[:n]) == nil {
 			n--
 		}
 		var table *tomledit.Entry
 		if n > 0 {
-			table = doc.First(edit.key[:n]...)
+			table = firstFold(doc, edit.key[:n])
 		}
 		added := &parser.KeyValue{Name: edit.key[n:], Value: value}
 		switch {
@@ -97,6 +98,19 @@ func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string, ma
 	}
 	data, _, err = renderSettings(root, doc)
 	return data, err
+}
+
+// firstFold finds the first entry with key, matching names the way the
+// loader does, without regard to case.
+func firstFold(doc *tomledit.Document, key parser.Key) *tomledit.Entry {
+	var first *tomledit.Entry
+	doc.Scan(func(full parser.Key, e *tomledit.Entry) bool {
+		if len(full) == len(key) && slices.EqualFunc(full, key, strings.EqualFold) {
+			first = e
+		}
+		return first == nil
+	})
+	return first
 }
 
 // renderSettings formats an edited file and validates the configuration it holds.

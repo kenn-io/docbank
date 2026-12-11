@@ -78,6 +78,7 @@
       "Custom (config.toml)",
     ),
   );
+  const replacesCustomMap = $derived(map?.map_provider === "custom" && mapProvider !== "custom");
   const canSaveMap = $derived(
     !!map &&
       !saving &&
@@ -252,9 +253,11 @@
     {:else if map}
       <SettingsField
         label="Maps"
-        hint={mapProvider === "off"
-          ? undefined
-          : "The map provider receives Docbank's IP address and viewed map areas."}
+        hint={replacesCustomMap
+          ? "Saving replaces the custom map address in config.toml."
+          : mapProvider === "off"
+            ? undefined
+            : "The map provider receives Docbank's IP address and viewed map areas."}
         error={errorAt === "map" ? error : ""}
       >
         <div class="row">

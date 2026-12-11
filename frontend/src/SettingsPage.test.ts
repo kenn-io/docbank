@@ -690,7 +690,9 @@ it("saves USGS maps without a key and shows the server's refusal", async () => {
   open("photos");
   expect(await screen.findByRole("combobox", { name: "Maps: Custom (config.toml)" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  expect(screen.queryByText(/replaces the custom map address/)).toBeNull();
   await choose("Maps", "USGS (US only)");
+  expect(screen.getByText(/replaces the custom map address/)).toBeTruthy();
   expect(screen.queryByLabelText("API key")).toBeNull();
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   expect((await screen.findByRole("alert")).textContent).toBe(
