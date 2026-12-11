@@ -148,12 +148,12 @@ func TestProviderConfigureSavesOnlyAfterTheHelperAnswers(t *testing.T) {
 func TestUnknownProviderNameListsTheConfiguredOnes(t *testing.T) {
 	t.Setenv(config.ProviderConfigHomeEnv, t.TempDir())
 	commands := [][]string{
-		{"provider", "vaults", "wrok"},
-		{"provider", "access", "wrok", "Studio documents"},
+		{"provider", "vaults", "absent"},
+		{"provider", "access", "absent", "Studio documents"},
 	}
 	for _, args := range commands {
 		out, err := runCLI(t, args...)
-		require.EqualError(t, err, `no provider named "wrok"; providers: none`, out)
+		require.EqualError(t, err, `no provider named "absent"; providers: none`, out)
 	}
 
 	record := filepath.Join(t.TempDir(), "request.json")
@@ -163,7 +163,7 @@ func TestUnknownProviderNameListsTheConfiguredOnes(t *testing.T) {
 	}
 	for _, args := range commands {
 		out, err := runCLI(t, args...)
-		require.EqualError(t, err, `no provider named "wrok"; providers: "none", "work"`, out)
+		require.EqualError(t, err, `no provider named "absent"; providers: "none", "work"`, out)
 	}
 }
 
