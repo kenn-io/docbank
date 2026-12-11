@@ -147,6 +147,7 @@ interface HarnessOptions {
   snapshotRows?: SnapshotRow[];
   localText?: {
     status: () => unknown;
+    plan?: () => unknown;
     apply?: () => Promise<Response>;
     restart?: () => Response;
   };
@@ -354,7 +355,7 @@ function installHarness(options: HarnessOptions) {
       const status = await options.localText.status();
       return status instanceof Response ? status : json(status);
     }
-    if (options.localText && url === "/api/v1/processing/local/plans") return json(localPlan);
+    if (options.localText && url === "/api/v1/processing/local/plans") return json(options.localText.plan?.() ?? localPlan);
     if (options.localText && url === "/api/v1/processing/local/setup") {
       localSetups.push(JSON.parse(String(init?.body)));
       return options.localText.apply?.() ?? json(localPlan);
@@ -1507,6 +1508,24 @@ it("shows Already on this computer when nothing needs downloading", async () => 
   const hint = await meaningHint();
   expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
   expect(within(hint).getByRole("button", { name: "Turn on" })).toBeTruthy();
+});
+
+it("asks again when the cached download disappears before consent", async () => {
+  const harness = searchWithMeaningOff({
+    status: () => ({ ...localOff, download_bytes: 0 }),
+    plan: () => ({ ...localPlan, download_bytes: 290_000_000 }),
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
+  await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.fetchMock.mock.calls.some(([input]) => String(input) === "/api/v1/processing/local/plans")).toBe(true));
+  await waitFor(() => expect(within(hint).queryByText(/Turning on search by meaning/)).toBeNull());
+  expect(harness.localSetups).toHaveLength(0);
+  expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+  await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
 });
 
 it("keeps Restart Docbank after a failed re-read and another search", async () => {
