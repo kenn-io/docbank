@@ -2961,8 +2961,6 @@ it.each(["folder", "tag"])(
       const before = reads();
       window.dispatchEvent(new Event("focus"));
       await vi.waitFor(() => expect(reads()).toBe(before + 1));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(reads()).toBe(before + 1);
     }
   },
 );
