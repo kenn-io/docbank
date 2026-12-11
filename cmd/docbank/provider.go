@@ -9,6 +9,8 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"uuid"
 
 	"github.com/spf13/cobra"
@@ -171,7 +173,7 @@ var providerVaultsCmd = &cobra.Command{
 		}
 		entry, ok := file.Providers[args[0]]
 		if !ok {
-			return usageError(fmt.Errorf("no provider named %q; run docbank provider list", args[0]))
+			return usageError(unknownProviderError(args[0], slices.Collect(maps.Keys(file.Providers))))
 		}
 		discovery, err := discoverVaults(cmd.Context(), args[0], config.HostedProviderConnection(file, entry), entry.Helper)
 		if err != nil {
@@ -192,6 +194,29 @@ var providerVaultsCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+func unknownProviderError(wanted string, names []string) error {
+	if len(names) == 0 {
+		return fmt.Errorf("no provider named %q; add one with docbank provider configure", wanted)
+	}
+	return fmt.Errorf("no provider named %q; providers: %s", wanted, quotedNames(names))
+}
+
+func unknownVaultError(providerName, wanted string, names []string) error {
+	if len(names) == 0 {
+		return fmt.Errorf("provider %s has no vault %q; it lists no vaults", providerName, wanted)
+	}
+	return fmt.Errorf("provider %s has no vault %q; vaults: %s", providerName, wanted, quotedNames(names))
+}
+
+// quotedNames sorts names and lists them, each in quotes.
+func quotedNames(names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range slices.Sorted(slices.Values(names)) {
+		quoted[i] = strconv.Quote(name)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 func loadProviders() (config.HostedProvidersFile, error) {

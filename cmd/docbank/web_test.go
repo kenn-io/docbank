@@ -204,7 +204,24 @@ func TestRunWebHostedProviderAndVaultTargets(t *testing.T) {
 		c, _ := newServer("", nil, http.StatusOK)
 		var out bytes.Buffer
 		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "missing"}, nil)
-		require.ErrorContains(t, err, `no provider named "missing"`)
+		require.EqualError(t, err, `no provider named "missing"; providers: "work"`)
+	})
+
+	t.Run("unknown vault name lists the vaults in order", func(t *testing.T) {
+		c, _ := newServer("", []map[string]string{
+			{"id": vaultA, "name": "Studio documents"},
+			{"id": vaultB, "name": "Archive"},
+		}, http.StatusOK)
+		var out bytes.Buffer
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "work", vault: "x"}, nil)
+		require.EqualError(t, err, `provider work has no vault "x"; vaults: "Archive", "Studio documents"`)
+	})
+
+	t.Run("unknown vault name on a provider without vaults says so", func(t *testing.T) {
+		c, _ := newServer("", []map[string]string{}, http.StatusOK)
+		var out bytes.Buffer
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "work", vault: "x"}, nil)
+		require.EqualError(t, err, `provider work has no vault "x"; it lists no vaults`)
 	})
 
 	t.Run("canonical vault UUID opens hosted route under base_path without calling discovery", func(t *testing.T) {

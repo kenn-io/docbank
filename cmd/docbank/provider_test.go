@@ -145,6 +145,28 @@ func TestProviderConfigureSavesOnlyAfterTheHelperAnswers(t *testing.T) {
 	require.Equal(t, first.InstallationID, recordedRequest(t, record).InstallationID)
 }
 
+func TestUnknownProviderNameListsTheConfiguredOnes(t *testing.T) {
+	t.Setenv(config.ProviderConfigHomeEnv, t.TempDir())
+	commands := [][]string{
+		{"provider", "vaults", "wrok"},
+		{"provider", "access", "wrok", "Studio documents"},
+	}
+	for _, args := range commands {
+		out, err := runCLI(t, args...)
+		require.EqualError(t, err, `no provider named "wrok"; add one with docbank provider configure`, out)
+	}
+
+	record := filepath.Join(t.TempDir(), "request.json")
+	for _, name := range []string{"work", "home"} {
+		out, err := configureProvider(t, providerDocument(t, name, "ready", record))
+		require.NoError(t, err, out)
+	}
+	for _, args := range commands {
+		out, err := runCLI(t, args...)
+		require.EqualError(t, err, `no provider named "wrok"; providers: "home", "work"`, out)
+	}
+}
+
 func TestProviderConfigureRejectsUnsafeConnections(t *testing.T) {
 	t.Setenv(config.ProviderConfigHomeEnv, t.TempDir())
 	record := filepath.Join(t.TempDir(), "request.json")
