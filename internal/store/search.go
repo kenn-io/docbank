@@ -133,7 +133,7 @@ func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query stri
 	if fq == "" {
 		return nil, false, nil
 	}
-	nameFilterSQL, filterSQL, filterArgs := searchCandidateFiltersSQL(opts)
+	nameFilterSQL, filterSQL, renditionFilterSQL, filterArgs := searchCandidateFiltersSQL(opts)
 	selectedCTE, selectedJoin, attachmentSelection, selectedArgs := "", "", "", []any(nil)
 	if len(opts.SelectedBuilds) != 0 {
 		encoded, err := json.Marshal(opts.SelectedBuilds)
@@ -223,7 +223,7 @@ func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query stri
 				JOIN content_versions cv ON cv.version_id=a.content_version_id
 				JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
 				WHERE rendition_lexical_fts MATCH ? AND gb.generation_id=?
-				 AND n.trashed_at IS NULL ` + filterSQL + `
+				 AND n.trashed_at IS NULL ` + renditionFilterSQL + `
 				ORDER BY rendition_lexical_fts.rank,n.name,n.id,
 				 rendition_lexical_fts.build_id,rendition_lexical_fts.segment_id`
 			args = slices.Concat(selectedArgs, []any{fq, generationID})
@@ -3214,7 +3214,7 @@ func (s *Store) SearchPageWithOptions(
 		}
 		return hits, truncated, nil
 	}
-	nameFilterSQL, filterSQL, filterArgs := searchCandidateFiltersSQL(opts)
+	nameFilterSQL, filterSQL, _, filterArgs := searchCandidateFiltersSQL(opts)
 	names, err := nameSearchCandidates(fq)
 	if err != nil {
 		return nil, false, err
@@ -3521,23 +3521,41 @@ func (s *Store) searchFilterPage(
 }
 
 // Text search already selects candidates. Probe their memberships instead of
-// collecting every node with the tag, which can dwarf a selective text match.
-func searchCandidateFiltersSQL(opts SearchOptions) (names, content string, args []any) {
+// collecting every node with the tag or turning a version fence into an index
+// range loop over rendition_attachments_build for each FTS match.
+func searchCandidateFiltersSQL(opts SearchOptions) (names, content, rendition string, args []any) {
 	tagID := opts.TagID
+	versionIDs := opts.ContentVersionIDs
 	opts.TagID = ""
+	opts.ContentVersionIDs = nil
 	filter, args := searchFilterSQL(opts, false, 0)
+	names, content, rendition = filter, filter, filter
+	if len(versionIDs) != 0 {
+		encoded, err := json.Marshal(versionIDs)
+		if err != nil {
+			panic(err)
+		}
+		// Unary + disables index-range transfer onto rendition_attachments_build
+		// (build_id, content_version_id), leaving a Bloom-filtered per-row check.
+		// Published rendition queries filter on a.content_version_id directly from
+		// the index before touching rendition_heads, content_versions, or nodes.
+		names += ` AND +cv.version_id IN (SELECT value FROM json_each(?))`
+		content += ` AND +cv.version_id IN (SELECT value FROM json_each(?))`
+		rendition += ` AND +a.content_version_id IN (SELECT value FROM json_each(?))`
+		args = append(args, string(encoded))
+	}
 	if tagID == "" {
-		return filter, filter, args
+		return names, content, rendition, args
 	}
 	// Key the membership join by the name candidate so it can precede file metadata.
-	names = filter + ` AND EXISTS (
+	names += ` AND EXISTS (
 		SELECT 1 FROM node_tags WHERE node_id=name_matches.doc_key AND tag_id=?
 	)`
 	// LIMIT keeps the content probe from becoming a join after file metadata.
-	content = filter + ` AND EXISTS (
+	tagClause := ` AND EXISTS (
 		SELECT 1 FROM node_tags WHERE node_id=n.id AND tag_id=? LIMIT 1
 	)`
-	return names, content, append(args, tagID)
+	return names, content + tagClause, rendition + tagClause, append(args, tagID)
 }
 
 func searchFilterSQL(opts SearchOptions, postgres bool, offset int) (string, []any) {
