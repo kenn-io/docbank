@@ -570,6 +570,7 @@ it("keeps an Advanced order run from the search box", async () => {
   await screen.findByRole("cell", { name: "Reports" });
   await advanced();
   await chooseModifiedDescending();
+  await changeFilter();
   await escape();
   await searchFromBox();
   await clearToFolder();
@@ -597,6 +598,7 @@ it("keeps a column clicked after a Sort by change over that change", async () =>
   await screen.findByRole("cell", { name: "Reports" });
   await advanced();
   await chooseModifiedDescending();
+  await changeFilter();
   await escape();
   await fireEvent.click(
     within(screen.getByRole("columnheader", { name: /Size/ })).getByRole("button"),
@@ -658,6 +660,33 @@ it("re-sorts a folder opened from a tag when Advanced closes", async () => {
   );
   expect(sortOf(/Document/)).toBe("ascending");
   expect(order()).toBe("a-z");
+});
+
+it("leaves a sort-only Advanced draft out of a later plain search", async () => {
+  const fetch = startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await chooseModifiedDescending();
+  await escape();
+  expect(screen.getByRole("button", { name: "Advanced" }).textContent).not.toContain("•");
+  const searchBox = screen.getByRole("searchbox", { name: "Search documents" });
+  await fireEvent.input(searchBox, { target: { value: "receipt" } });
+  await fireEvent.submit(searchBox.closest("form")!);
+  await waitFor(() =>
+    expect(fetch.mock.calls.some(([url]) => String(url).startsWith("/api/v1/search?"))).toBe(true),
+  );
+  expect(fetch.mock.calls.some(([url]) => String(url) === "/api/v1/workspace/queries")).toBe(false);
+});
+
+it("keeps other Advanced edits pending when the sort is also picked", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await chooseModifiedDescending();
+  await changeFilter();
+  await escape();
+  expect(screen.getByRole("button", { name: "Advanced" }).textContent).toContain("•");
+  expect(sortOf(/Modified/)).toBe("descending");
 });
 
 it("keeps the Sort by pick when Filters JSON is invalid", async () => {

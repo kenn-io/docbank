@@ -3213,7 +3213,6 @@
   // Whether the draft is the plain-words search plus an order, which the ranked search can run.
   // The ranked search always asks for 100 results from its own profile.
   function keepsNaturalSearch(query: Query, options?: SnapshotOptions): boolean {
-    const ordinary = { ...ordinaryQuery(), text: query.text };
     return !!(
       naturalProfile &&
       searchSyntax === "simple" &&
@@ -3221,8 +3220,14 @@
       query.text.trim() &&
       (options?.page_size ?? 100) === 100 &&
       (!options?.profile || options.profile === naturalProfile.name) &&
-      canonicalQuery({ ...query, sort: ordinary.sort }) === canonicalQuery(ordinary)
+      differsOnlyBySort(query)
     );
+  }
+
+  // Whether the draft is the ordinary query for this view, apart from its order.
+  function differsOnlyBySort(query: Query): boolean {
+    const ordinary = { ...ordinaryQuery(), text: query.text };
+    return canonicalQuery({ ...query, sort: ordinary.sort }) === canonicalQuery(ordinary);
   }
 
   async function runNaturalSearchSorted(query: Query): Promise<void> {
@@ -4456,7 +4461,18 @@
     // Leaving Advanced keeps a Sort by change; Cancel discards it.
     const picked = pickedSort !== null;
     keepRunSort();
-    if (picked && !activeQuery && !snapshotActive) applyKeptSort(tagBrowse);
+    if (picked && !activeQuery && !snapshotActive) {
+      applyKeptSort(tagBrowse);
+      // A draft that only holds the order is no pending search; the order lives in the list now.
+      const options = queryDraftSettings?.options;
+      if (
+        !queryDraftSettings?.invalid &&
+        (options?.page_size ?? 100) === 100 &&
+        !options?.profile &&
+        differsOnlyBySort(currentQueryDraft())
+      )
+        closeQueryDraft();
+    }
     if (!queryDraftChanged) {
       pickedSort = null;
       savedQueryDraft = snapshot.state.query ?? null;
