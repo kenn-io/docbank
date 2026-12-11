@@ -596,7 +596,20 @@ func (s photoBrowseScope) bind(statement string, extra ...any) (string, []any, e
 	return bindCompiledRead(statement, s.postgres), args, err
 }
 
+// photoBrowsePopulation lists the matched files of live, visible assets. With
+// duplicates collapsed, a file stays only when no earlier matched copy exists.
 func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
+	if compiled.Query.Filters.CollapseDuplicates {
+		matched, later, err := photoBrowseCollapsedMatch(compiled, generation, coverage)
+		if err != nil {
+			return compiledQueryFragment{}, err
+		}
+		return compiledQueryFragment{
+			sql:       `SELECT n.id AS node_id,cv.version_id AS content_version_id FROM nodes n JOIN content_versions cv ON cv.node_id=n.id WHERE ` + matched.sql + ` AND n.id NOT IN (` + later.sql + `)`,
+			args:      append(append([]any(nil), matched.args...), later.args...),
+			relations: matched.relations | later.relations,
+		}, nil
+	}
 	var profile *string
 	if coverage.Configuration == photoBrowseConfiguredCoverage {
 		profile = &coverage.ProfileFingerprint
@@ -605,20 +618,38 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 	return matchedPopulation(compiled, generation, profile)
 }
 
+// photoBrowseCollapsedMatch binds the query predicate and the nodes that a
+// collapsed browse hides. Every caller restricts the asset to a live, visible
+// display file, so a matched file of that asset is already eligible; only the
+// ranking of copies needs the eligibility test, because it spans assets.
+func photoBrowseCollapsedMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (matched, later compiledQueryFragment, err error) {
+	var profile *string
+	if coverage.Configuration == photoBrowseConfiguredCoverage {
+		profile = &coverage.ProfileFingerprint
+	}
+	if matched, err = compiled.bind(generation, profile); err != nil {
+		return
+	}
+	compiled.predicate = joinCompiledFragments([]compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}, ` AND `)
+	eligible, err := compiled.bind(generation, profile)
+	if err != nil {
+		return
+	}
+	return matched, laterDuplicateCopies(eligible), nil
+}
+
 func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
-	if !compiled.Query.Filters.CollapseDuplicates {
-		var profile *string
-		if coverage.Configuration == photoBrowseConfiguredCoverage {
-			profile = &coverage.ProfileFingerprint
-		}
-		predicate, err := compiled.bind(generation, profile)
+	if compiled.Query.Filters.CollapseDuplicates {
+		matched, later, err := photoBrowseCollapsedMatch(compiled, generation, coverage)
 		if err != nil {
 			return compiledQueryFragment{}, err
 		}
-		return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}, nil
+		return compiledQueryFragment{
+			sql:       `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + matched.sql + ` AND n.id NOT IN (` + later.sql + `))`,
+			args:      append(append([]any(nil), matched.args...), later.args...),
+			relations: matched.relations | later.relations,
+		}, nil
 	}
-	// Only live, visible files may represent a set of duplicates.
-	compiled.predicate = joinCompiledFragments([]compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}, ` AND `)
 	var profile *string
 	if coverage.Configuration == photoBrowseConfiguredCoverage {
 		profile = &coverage.ProfileFingerprint
@@ -627,12 +658,7 @@ func photoBrowseMatch(compiled CompiledQuery, generation string, coverage Covera
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	later := laterDuplicateCopies(predicate)
-	return compiledQueryFragment{
-		sql:       `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + ` AND n.id NOT IN (` + later.sql + `))`,
-		args:      append(append([]any(nil), predicate.args...), later.args...),
-		relations: predicate.relations,
-	}, nil
+	return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}, nil
 }
 
 // photoTextOperands joins the matches of the non-negated text operands, all

@@ -106,7 +106,7 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery int) {
 				continue
 			}
 			wantTotal = int64(copies)
-		case "ranked", "capture_range":
+		case "capture_range":
 			if copyEvery > 0 {
 				continue
 			}
@@ -182,6 +182,19 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery int) {
 					require.Equal(b, int64(assetCount), page.Total)
 					require.Empty(b, page.Facets)
 					require.Nil(b, page.Next)
+				}
+			})
+			collapsed := request
+			collapsed.Query.Filters.CollapseDuplicates = true
+			b.Run("ranked/duplicates", func(b *testing.B) {
+				first := collapsed
+				first.PageSize, first.Stacks = 250, true
+				b.ReportAllocs()
+				for range b.N {
+					page, err := s.ListPhotoAssets(ctx, first, nil)
+					require.NoError(b, err)
+					require.Len(b, page.Items, 250)
+					require.Equal(b, int64(distinct), page.Total)
 				}
 			})
 			continue
