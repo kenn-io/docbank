@@ -38,6 +38,7 @@
     Card,
     Checkbox,
     Chip,
+    CopyCommand,
     EmptyState,
     KbdBadge,
     Menu,
@@ -176,7 +177,14 @@
   } from "./generated/docbank.js";
   import { downloadVisiblePageCSV, selectedVisibleCSVRows } from "./csv.js";
   import { formatBytes, formatDate } from "./format.js";
-  import { orderRows, reconcileSearchView, type SortField } from "./rows.js";
+  import {
+    columnSortField,
+    orderRows,
+    readSavedSort,
+    reconcileSearchView,
+    saveSort,
+    type SortField,
+  } from "./rows.js";
   import { sortTags } from "./tagPresentation.js";
   import {
     isAppShortcutSuppressed,
@@ -300,6 +308,7 @@
   };
   const systemPanelKinds: Panel["kind"][] = ["jobs", "backups", "storage"];
 
+  let { folderPageSize = 1000 }: { folderPageSize?: number } = $props();
   let webSession = $state("");
   let hostedRoute = $state<HostedVaultRoute | null>(parseHostedVaultRoute(webPath()));
   let hostedProviders = $state<ProviderSummary[]>([]);
@@ -1507,6 +1516,10 @@
   let truncated = $state(false);
   let sortField = $state<SortField>("name");
   let sortDirection = $state<SortDirection>("asc");
+  // The order folders and tags open in, kept even when browser storage fails.
+  let keptSort = readSavedSort();
+  // Whether the user changed Sort by in the search being edited.
+  let pickedSort: Query["sort"] | null = null;
   let selectedAudit = $state<AuditStatus | null>(null);
   let auditError = $state("");
 
@@ -1739,48 +1752,173 @@
       emptyRoot &&
       rows.length === 0,
   );
-  // A first import from a terminal, a coding agent, or a watched folder does not notify this
-  // page, so the empty vault checks the root whenever the person returns to the window, and
-  // when it comes back into view on a listing loaded before they left (Settings, Photos, a
-  // search). Only a root that gained entries reloads, so an unchanged empty vault never flashes
-  // the loading state.
+  // A terminal, a coding agent, or a watched folder can add documents without notifying this
+  // page, so the list is checked again after each return to the window.
+  let returns = $state(0);
+  let handledReturns = 0;
+  function noteReturn(): void {
+    returns += 1;
+  }
+  // The empty vault also checks when it comes back into view on a listing loaded before the
+  // person left (Settings, Photos, a search). Only a root that gained entries reloads, so an
+  // unchanged empty vault never flashes the loading state.
   let emptyVaultListing: Node | null = null;
   $effect(() => {
     const session = webSession;
+    const returned = returns;
     if (!emptyVault || !directory || !session) return;
     const rootID = directory.id;
     const returning = directory === emptyVaultListing;
     emptyVaultListing = directory;
+    if (!returning && returned === handledReturns) return;
+    if (document.visibilityState !== "visible") return;
+    handledReturns = returned;
     const controller = new AbortController();
-    let current = true;
-    let checking = false;
-    const check = async () => {
-      if (checking || document.visibilityState !== "visible") return;
-      checking = true;
-      try {
-        const page = await generated.listChildren(
-          rootID,
-          { limit: 1, offset: 0 },
-          { session, signal: controller.signal },
-        );
-        if (current && page.items.length > 0) void loadDirectory(rootID, false);
-      } catch (cause) {
+    void generated
+      .listChildren(rootID, { limit: 1, offset: 0 }, { session })
+      .then((page) => {
+        if (!controller.signal.aborted && page.items.length > 0) void loadDirectory(rootID, false);
+      })
+      .catch((cause: unknown) => {
         // Other failures leave the empty vault in place; the next return checks again.
-        if (current && cause instanceof APIError && cause.status === 401) handleFailure(cause);
-      } finally {
-        checking = false;
-      }
-    };
-    window.addEventListener("focus", check);
-    document.addEventListener("visibilitychange", check);
-    if (returning) void check();
-    return () => {
-      current = false;
-      controller.abort();
-      window.removeEventListener("focus", check);
-      document.removeEventListener("visibilitychange", check);
-    };
+        if (!controller.signal.aborted && cause instanceof APIError && cause.status === 401)
+          handleFailure(cause);
+      });
+    return () => controller.abort();
   });
+  // An open folder or tag updates in place. A newer return, a navigation, a selection change, or a
+  // local row change drops the pending read's answer and starts another. Neither check cancels its
+  // request, because canceling can get the replacement for the same URL rejected.
+  $effect(() => {
+    const session = webSession;
+    const returned = returns;
+    const folder = directory;
+    const tagID = activeTagID;
+    void rows;
+    void selected;
+    if (returned === handledReturns || !session || !folder || loading || emptyVault) return;
+    if (hostedRoute || photoMode || docsPage || snapshotActive || activeQuery) return;
+    if (document.visibilityState !== "visible") return;
+    const controller = new AbortController();
+    const options = { session };
+    const update = tagID ? updateTagList(tagID, options) : updateFolderList(folder, options);
+    void update
+      .then((apply) => {
+        if (controller.signal.aborted) return;
+        handledReturns = returned;
+        error = "";
+        apply();
+        void loadTagCatalog(false, true);
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return;
+        handledReturns = returned;
+        void loadTagCatalog(false, true);
+        handleReturnFailure(cause);
+      });
+    return () => controller.abort();
+  });
+
+  // A removed folder or tag ends where Refresh would. Other failures leave the list in place
+  // and show the error; the next return reads it again.
+  function handleReturnFailure(cause: unknown): void {
+    if (!(cause instanceof APIError && cause.status === 404)) handleFailure(cause);
+    else if (rows.length > 0 || !error) refreshCurrentView();
+  }
+
+  async function updateFolderList(folder: Node, options: { session: string }): Promise<() => void> {
+    const { page, kept } = await folderPage(folder.id, options);
+    return () => {
+      const path = page.directory.path!;
+      if (page.directory.revision !== folder.revision || path !== folder.path)
+        directory = page.directory;
+      const items = kept ? [kept, ...page.items.slice(0, folderPageSize - 1)] : page.items;
+      const nextRows = folderRows(path, items);
+      if (page.total > page.items.length) {
+        // A document opened from a collection is listed after the first page, so it stays.
+        const paged = new Set(page.items.map((item) => item.id));
+        nextRows.push(...rows.slice(folderPageSize).filter((row) => !paged.has(row.node.id)));
+      }
+      updateRows(nextRows, undefined);
+      truncated = page.total > rows.length;
+    };
+  }
+
+  async function updateTagList(tagID: string, options: { session: string }): Promise<() => void> {
+    const { page, kept } = await tagPage(tagID, options);
+    return () => {
+      if (kept) page.items.push({ node: kept, path: kept.path });
+      const nextRows = tagRows(page.items);
+      updateRows(nextRows, nextRows[0]?.node.id);
+      taggedInspected = rows.length;
+      taggedTotal = page.total;
+      taggedTrashed = page.omitted_trashed ?? 0;
+      truncated = page.total > rows.length;
+    };
+  }
+
+  // New entries can push the selected document off the first page, so it is read by ID and
+  // stays listed while it is still in the folder or tag. A folder already keeps rows listed
+  // after the first page.
+  async function folderPage(folderID: number, options: { session: string }) {
+    const page = await generated.listChildren(
+      folderID,
+      { limit: folderPageSize, offset: 0 },
+      options,
+    );
+    const row = selected;
+    let kept: Node | undefined;
+    if (row && page.total > page.items.length && rows.indexOf(row) < folderPageSize) {
+      const node = await readUnlisted(row.node.id, page.items, options);
+      if (node?.parent_id === folderID) kept = node;
+    }
+    return { page, kept };
+  }
+
+  async function tagPage(tagID: string, options: { session: string }) {
+    const params = { limit: 1000, offset: 0, live_only: true };
+    const page = await generated.listTagNodes(tagID, params, options);
+    const row = selected;
+    let kept: Node | undefined;
+    if (row && page.total > page.items.length) {
+      const listed = page.items.map((item) => item.node);
+      const node = await readUnlisted(row.node.id, listed, options);
+      if (node) {
+        const tags = await liveNodeTags(options.session, node.id);
+        if (tags.items.some((tag) => tag.id === tagID)) kept = node;
+      }
+    }
+    return { page, kept };
+  }
+
+  // The node, when the page omits it and it is still live.
+  async function readUnlisted(
+    nodeID: number,
+    listed: Node[],
+    options: { session: string },
+  ): Promise<Node | undefined> {
+    if (listed.some((node) => node.id === nodeID)) return undefined;
+    const node = await generated.getNode(nodeID, options);
+    return node.trashed_at ? undefined : node;
+  }
+
+  // Unchanged rows keep their objects, so the preview and details do not reload.
+  function updateRows(nextRows: Row[], replacementID: number | undefined): void {
+    const listed = new Map(rows.map((row) => [row.node.id, row]));
+    const previous = selected;
+    const wasEmpty = rows.length === 0;
+    replaceRows(
+      nextRows.map((row) => {
+        const old = listed.get(row.node.id);
+        return old && old.node.revision === row.node.revision && old.path === row.path ? old : row;
+      }),
+      true,
+    );
+    const current = selected;
+    if (previous && !current) selectNode(replacementID);
+    else if (wasEmpty && rows.length > 0) selectNode(rows[0]!.node.id);
+    else if (current?.node.kind === "dir" && current !== previous) selectNode(current.node.id);
+  }
   const addDisabledReason = $derived(
     !directory || loading
       ? "Waiting for the folder to load"
@@ -2396,6 +2534,7 @@
     queryDraftSettings = null;
     queryDraftFromDefinition = false;
     queryDraftRevision++;
+    pickedSort = null;
     const url = new URL(location.href);
     const params = new URLSearchParams(url.hash.slice(1));
     url.hash = new URLSearchParams(
@@ -2475,7 +2614,7 @@
       resetLocalSessionUI();
       error = wasKeySession
         ? "The browser session expired or was rejected. Sign in again."
-        : "The browser session expired or was rejected. Run `docbank web` again.";
+        : "The browser session expired or was rejected.";
       return;
     }
     error = cause instanceof Error ? cause.message : String(cause);
@@ -2545,11 +2684,21 @@
     }
   }
 
+  function folderRows(path: string, items: Node[]): Row[] {
+    return items.map((item) => ({
+      node: item,
+      path: path === "/" ? `/${item.name}` : `${path}/${item.name}`,
+    }));
+  }
+
+  function tagRows(items: generated.TaggedNode[]): Row[] {
+    return items.map((item) => ({ node: item.node, path: item.path! }));
+  }
+
   async function loadDirectory(
     nodeID: number,
     remember: boolean,
     preferredSelectedID?: number,
-    preserveSort = false,
     preferredRow?: Row,
   ): Promise<void> {
     invalidateTagHotkeyMutation();
@@ -2567,7 +2716,7 @@
     try {
       const page = await generated.listChildren(
         nodeID,
-        { limit: 1000, offset: 0 },
+        { limit: folderPageSize, offset: 0 },
         { session: webSession },
       );
       if (request !== generation) return;
@@ -2611,10 +2760,7 @@
       directory = page.directory;
       const path = page.directory.path;
       if (!path) throw new Error("The selected directory is no longer live.");
-      const nextRows = page.items.map((item) => ({
-        node: item,
-        path: path === "/" ? `/${item.name}` : `${path}/${item.name}`,
-      }));
+      const nextRows = folderRows(path, page.items);
       if (
         preferredRow &&
         preferredRow.node.id === preferredSelectedID &&
@@ -2637,10 +2783,7 @@
       taggedTotal = 0;
       taggedTrashed = 0;
       truncated = page.total > rows.length;
-      if (!preserveSort) {
-        sortField = "name";
-        sortDirection = "asc";
-      }
+      applyKeptSort(false);
     } catch (cause) {
       if (request === generation) {
         if (cause instanceof APIError && cause.status === 404) {
@@ -3093,7 +3236,7 @@
         { session: webSession },
       );
       if (request !== generation) return;
-      const liveRows = page.items.map((item) => ({ node: item.node, path: item.path! }));
+      const liveRows = tagRows(page.items);
       replaceRows(liveRows, refreshing);
       activeQuery = "";
       activeSearchProfileName = "";
@@ -3102,10 +3245,7 @@
       taggedTotal = page.total;
       taggedTrashed = page.omitted_trashed ?? 0;
       truncated = page.total > liveRows.length;
-      if (!refreshing) {
-        sortField = "name";
-        sortDirection = "asc";
-      }
+      applyKeptSort(true);
       selectNode(
         liveRows.some((row) => row.node.id === selectedToPreserve)
           ? selectedToPreserve
@@ -3151,7 +3291,7 @@
     else if (activeTagID) {
       void loadTaggedNodes(activeTagID, preferredSelectedID);
     } else {
-      void loadDirectory(directory.id, false, preferredSelectedID, true);
+      void loadDirectory(directory.id, false, preferredSelectedID);
     }
   }
 
@@ -3184,6 +3324,7 @@
         openQueryEditor();
         return;
       }
+      keepRunSort();
       querySettingsApplied ||= queryDraftChanged;
       leavePage();
       await submitSnapshot(
@@ -3193,6 +3334,7 @@
       return;
     }
     if (docsPage && !draft.text.trim()) return;
+    keepRunSort();
     leavePage();
     queryBarOpen = false;
     naturalSearchMode = naturalProfile ? "auto" : "names";
@@ -3206,7 +3348,6 @@
   // Whether the draft is the plain-words search plus an order, which the ranked search can run.
   // The ranked search always asks for 100 results from its own profile.
   function keepsNaturalSearch(query: Query, options?: SnapshotOptions): boolean {
-    const ordinary = { ...ordinaryQuery(), text: query.text };
     return !!(
       naturalProfile &&
       searchSyntax === "simple" &&
@@ -3214,8 +3355,14 @@
       query.text.trim() &&
       (options?.page_size ?? 100) === 100 &&
       (!options?.profile || options.profile === naturalProfile.name) &&
-      canonicalQuery({ ...query, sort: ordinary.sort }) === canonicalQuery(ordinary)
+      differsOnlyBySort(query)
     );
+  }
+
+  // Whether the draft is the ordinary query for this view, apart from its order.
+  function differsOnlyBySort(query: Query): boolean {
+    const ordinary = { ...ordinaryQuery(), text: query.text };
+    return canonicalQuery({ ...query, sort: ordinary.sort }) === canonicalQuery(ordinary);
   }
 
   async function runNaturalSearchSorted(query: Query): Promise<void> {
@@ -3235,15 +3382,27 @@
   }
 
   function applyResultSort(sort: Query["sort"]): void {
-    const fields: Partial<Record<Query["sort"]["field"], SortField>> = {
-      name: "name",
-      path: "path",
-      modified_at: "modified",
-      media_type: "type",
-      size: "size",
-    };
-    sortField = fields[sort.field] ?? "relevance";
+    sortField = columnSortField(sort.field) ?? "relevance";
     sortDirection = sort.direction;
+  }
+
+  // A folder or tag opens in the kept order; the Document column sorts by path in a tag.
+  function applyKeptSort(tag: boolean): void {
+    const field = keptSort?.field ?? "name";
+    sortField = tag && field === "name" ? "path" : field;
+    sortDirection = keptSort?.direction ?? "asc";
+  }
+
+  function keepSort(field: SortField | undefined, direction: SortDirection): void {
+    pickedSort = null;
+    if (!field || field === "relevance") return;
+    keptSort = { field: field === "path" ? "name" : field, direction };
+    saveSort(keptSort);
+  }
+
+  // A search keeps its order only when the user changed Sort by for it.
+  function keepRunSort(): void {
+    if (pickedSort) keepSort(columnSortField(pickedSort.field), pickedSort.direction);
   }
 
   function changeSearchSyntax(value: string): void {
@@ -3527,6 +3686,7 @@
       sortField = field;
       sortDirection = field === "name" || field === "path" || field === "type" ? "asc" : "desc";
     }
+    keepSort(sortField, sortDirection);
   }
 
   function refreshCurrentView(): void {
@@ -3539,7 +3699,7 @@
     if (snapshotActive) runSnapshotAgain();
     else if (activeQuery) void runSearch(selectedID, activeQuery);
     else if (activeTagID) void loadTaggedNodes(activeTagID);
-    else if (directory) void loadDirectory(directory.id, false, selectedID, true);
+    else if (directory) void loadDirectory(directory.id, false, selectedID);
     else void loadRoot();
   }
 
@@ -3710,6 +3870,7 @@
 
   function changeSnapshotQuery(query: Query): void {
     if (!snapshot.state.options) return;
+    pickedSort = null;
     querySettingsApplied = true;
     keepQueryDraft(query);
     void runSnapshot(query, snapshot.state.options);
@@ -3727,6 +3888,7 @@
           ? "asc"
           : "desc";
     changeSnapshotQuery(parseQuery(JSON.stringify({ ...query, sort: { field, direction } })));
+    keepSort(columnSortField(field), direction);
   }
 
   function openSelectedReport(): void {
@@ -3869,7 +4031,7 @@
     if (!current()) return;
     activePanel = null;
     leavePage();
-    await loadDirectory(parent.id, true, exact.id, false, { node: exact, path });
+    await loadDirectory(parent.id, true, exact.id, { node: exact, path });
   }
 
   function handleTrashed(receipt?: Node, source?: Photos): void {
@@ -4188,7 +4350,7 @@
     else if (activeTagID) {
       void loadTaggedNodes(activeTagID, preferredSelectedID);
     } else if (directory) {
-      void loadDirectory(directory.id, false, preferredSelectedID, true);
+      void loadDirectory(directory.id, false, preferredSelectedID);
     }
   }
 
@@ -4394,6 +4556,7 @@
     leavePage();
     try {
       if (value) {
+        pickedSort = null;
         queryEditorVersion++;
         queryDraftRevision++;
         queryDraftFromDefinition = true;
@@ -4409,6 +4572,7 @@
   }
 
   function closeQueryDraft(): void {
+    pickedSort = null;
     queryDraftRevision++;
     queryDraftFromDefinition = false;
     queryBarOpen = false;
@@ -4429,6 +4593,21 @@
 
   function closeQueryEditor(): void {
     queryBarOpen = false;
+    // Leaving Advanced keeps a Sort by change, except Document date (no list column); Cancel discards it.
+    const picked = pickedSort !== null && columnSortField(pickedSort.field) !== undefined;
+    keepRunSort();
+    if (picked && !activeQuery && !snapshotActive) {
+      applyKeptSort(tagBrowse);
+      // A draft that only holds the order is no pending search; the order lives in the list now.
+      const options = queryDraftSettings?.options;
+      if (
+        !queryDraftSettings?.invalid &&
+        (options?.page_size ?? 100) === 100 &&
+        !options?.profile &&
+        differsOnlyBySort(currentQueryDraft())
+      )
+        closeQueryDraft();
+    }
     if (!queryDraftChanged) {
       savedQueryDraft = snapshot.state.query ?? null;
       replaceQueryURL(savedQueryDraft);
@@ -4442,6 +4621,7 @@
     createSearch={create}
     initialQuery={queryEditorInitial}
     onload={(query) => {
+      pickedSort = null;
       queryEditorVersion++;
       queryDraftRevision++;
       queryDraftFromDefinition = true;
@@ -4449,6 +4629,7 @@
       queryDraftChanged = true;
     }}
     onopenquery={(query) => {
+      pickedSort = null;
       leavePage();
       onclose();
       querySettingsApplied = true;
@@ -4477,6 +4658,12 @@
   onpopstate={syncPhotoLocation}
   onhashchange={syncPhotoLocation}
   onbeforeunload={guardPhotoUnload}
+  onfocus={noteReturn}
+/>
+<svelte:document
+  onvisibilitychange={() => {
+    if (document.visibilityState === "visible") noteReturn();
+  }}
 />
 {#if !webSession}
   <main class="unlock-shell">
@@ -4506,9 +4693,10 @@
           </p>
         {:else}
           <p>
-            Run <code>docbank web</code> to create a new scoped browser session. The vault API key is
-            never stored in the browser.
+            Run this to create a new browser session. The vault API key is never stored in the
+            browser.
           </p>
+          <CopyCommand command="docbank web" width="fill" />
         {/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         {#if queryURLError}<p class="error" role="alert">
@@ -4934,7 +5122,9 @@
                 queryDraftChanged = queryDraftFromDefinition || dirty;
                 queryDraftSettings = settings;
               }}
+              onsort={(sort) => (pickedSort = sort)}
               onrun={(query, options) => {
+                keepRunSort();
                 if (keepsNaturalSearch(query, options)) {
                   void runNaturalSearchSorted(query);
                   return;
@@ -5543,7 +5733,12 @@
                   </div>
                 {/if}
                 {#if naturalProfilesError}
-                  <div class="banner search-note" role="status">{naturalProfilesError}</div>
+                  <div class="banner search-note" role="status">
+                    {naturalProfilesError}
+                    <Button size="sm" onclick={() => void loadNaturalProfiles(webSession)}
+                      >Try again</Button
+                    >
+                  </div>
                 {/if}
                 {#if naturalRerankPending}
                   <div class="banner search-note" role="status" aria-live="polite">
@@ -6106,6 +6301,7 @@
             scopeVersionIDs={panel.scope}
             onclose={closePanel(panel)}
             onauthfailure={handleFailure}
+            onsetup={() => openSettings("search-by-meaning")}
           />
         {:else if panel.kind === "processing" && panel.target.node.kind === "file"}
           <ProcessingDialog
@@ -6201,7 +6397,7 @@
                 !activeTagID &&
                 !tagFilterID &&
                 !snapshotActive
-                  ? loadDirectory(directory.id, false, selectedID, true)
+                  ? loadDirectory(directory.id, false, selectedID)
                   : undefined,
               ]);
             }}

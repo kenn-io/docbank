@@ -100,8 +100,11 @@ func CallDocumentReadTool(ctx context.Context, reader *api.DocumentReader, req *
 		return nil, invalidToolArgumentsError()
 	}
 	args, err := decodeToolArguments(req.Params.Arguments)
-	if err != nil || schemas.input.Validate(&args) != nil || !validToolSemantics(req.Params.Name, args) {
+	if err != nil {
 		return nil, invalidToolArgumentsError()
+	}
+	if rejected := rejectToolArguments(schemas.input, req.Params.Name, args); rejected != nil {
+		return nil, rejected
 	}
 	session := func(ctx context.Context, call func(context.Context, documentClient) error) error {
 		return call(ctx, reader)

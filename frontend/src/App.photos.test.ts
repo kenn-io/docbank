@@ -4823,11 +4823,7 @@ it("closes Hidden setup and reports an expired session after a 401 save", async 
   const { photos, submit, hidden, setSave } = await hideSetupFlow();
   setSave(async () => Response.json({ detail: "Session expired" }, { status: 401 }));
   await submit();
-  expect(
-    await screen.findByText(
-      "The browser session expired or was rejected. Run `docbank web` again.",
-    ),
-  ).toBeTruthy();
+  expect(await screen.findByText("The browser session expired or was rejected.")).toBeTruthy();
   await waitFor(() => expect(photos.hiding).toBe(false));
   expect(screen.queryByRole("dialog", { name: "Set a Hidden passcode" })).toBeNull();
   expect(hidden.size).toBe(0);

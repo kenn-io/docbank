@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -9,6 +10,8 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"uuid"
 
 	"github.com/spf13/cobra"
@@ -171,7 +174,7 @@ var providerVaultsCmd = &cobra.Command{
 		}
 		entry, ok := file.Providers[args[0]]
 		if !ok {
-			return usageError(fmt.Errorf("no provider named %q; run docbank provider list", args[0]))
+			return usageError(unknownProviderError(args[0], slices.Collect(maps.Keys(file.Providers))))
 		}
 		discovery, err := discoverVaults(cmd.Context(), args[0], config.HostedProviderConnection(file, entry), entry.Helper)
 		if err != nil {
@@ -192,6 +195,25 @@ var providerVaultsCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+func unknownProviderError(wanted string, names []string) error {
+	slices.Sort(names)
+	for i, name := range names {
+		names[i] = strconv.Quote(name)
+	}
+	return fmt.Errorf("no provider named %q; providers: %s", wanted, cmp.Or(strings.Join(names, ", "), "none"))
+}
+
+// unknownVaultError lists each vault with its ID, because a name alone may not select it.
+func unknownVaultError[V any](providerName, wanted string, vaults []V, identify func(V) (string, uuid.UUID)) error {
+	choices := make([]string, len(vaults))
+	for i, vault := range vaults {
+		name, id := identify(vault)
+		choices[i] = fmt.Sprintf("%q (ID %s)", name, id)
+	}
+	slices.Sort(choices)
+	return fmt.Errorf("provider %s has no vault %q; vaults: %s", providerName, wanted, cmp.Or(strings.Join(choices, ", "), "none"))
 }
 
 func loadProviders() (config.HostedProvidersFile, error) {

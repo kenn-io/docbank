@@ -26,6 +26,7 @@ it("offers the API key and clears it after rejected sign-in", async () => {
   });
   render(App);
   const field = await screen.findByLabelText("API key");
+  expect(screen.queryByRole("button", { name: "Copy command: docbank web" })).toBeNull();
   await fireEvent.input(field, { target: { value: "synthetic-browser-credential-0123456789" } });
   await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
   await screen.findByText("invalid API key");
@@ -37,6 +38,20 @@ it("offers the API key and clears it after rejected sign-in", async () => {
   expect(
     setItem.mock.calls.some((call) => String(call).includes("synthetic-browser-credential")),
   ).toBe(false);
+});
+
+it("offers the docbank web command when API-key sign-in is off", async () => {
+  history.replaceState(null, "", "/");
+  const reply = new Response(JSON.stringify({ enabled: false }));
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (String(input) === "/api/daemon/web-auth") return reply;
+    return new Response(JSON.stringify({ detail: "unauthorized" }), { status: 401 });
+  });
+  render(App);
+  await waitFor(() => expect(reply.bodyUsed).toBe(true));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(screen.getByRole("button", { name: "Copy command: docbank web" })).toBeTruthy();
+  expect(screen.queryByLabelText("API key")).toBeNull();
 });
 
 it("shows sign-in before the final duration revoke finishes", async () => {

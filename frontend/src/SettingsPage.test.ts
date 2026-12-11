@@ -256,10 +256,38 @@ it.each([
     })(),
   ],
 ] as const)("handles restart reply: %s", async (_name, check, reply) => {
-  serve({ "POST /api/v1/settings/restart": reply });
+  const fetch = serve({ "POST /api/v1/settings/restart": reply });
   const props = open("search-by-meaning", { status: restartPending });
   const restart = await screen.findByRole("button", { name: "Restart Docbank" });
   await check(props, restart);
+  const post = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
+  expect(post[1]?.body).toBe('{"open_window":true}');
+});
+
+it.each([
+  ["search by meaning", "search-by-meaning", { status: restartPending }],
+  ["watched folders", "watched-folders", {}],
+] as const)("restarts %s in a host app without a new window", async (_name, section, setup) => {
+  vi.stubGlobal("__KENN_EMBEDDED_KENN_LINKS__", true);
+  const fetch = serve({
+    "GET /api/v1/settings/watches": () =>
+      Response.json({ items: [], revision: "empty", restart_required: true }),
+    "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
+  });
+  open(section, setup);
+  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
+  vi.useFakeTimers();
+  await fireEvent.click(restart);
+  await tick();
+  expect(screen.getByRole("status").textContent?.trim()).toBe("Docbank is restarting");
+  expect(restart.hasAttribute("disabled")).toBe(true);
+  await vi.advanceTimersByTimeAsync(15_000);
+  await tick();
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Docbank is taking longer than usual to restart.",
+  );
+  const post = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
+  expect(post[1]?.body).toBe('{"open_window":false}');
 });
 
 it("keeps the next folder typed while setup is pending", async () => {
@@ -1111,16 +1139,86 @@ it("explains the name's effect on identity beside Source when editing", async ()
   ).toBeTruthy();
 });
 
-it("explains reused watched-folder names when adding", async () => {
-  serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], revision: "empty", restart_required: false }),
-  });
+const nameHint =
+  "Example: my-documents. Use lowercase letters, numbers, hyphens, underscores, or periods. Reusing a name can update documents with matching paths. Use a new name for an unrelated folder.";
+const nameRule =
+  "Use only lowercase letters, numbers, hyphens (-), underscores (_), or periods (.)";
+const nameDetail = (name: string) =>
+  `validating settings: [[watch]] name ${JSON.stringify(name)} contains unsupported characters`;
+const lengthDetail = "validating settings: [[watch]] name must contain 1-64 characters";
+const sourceDetail = (name: string, source: string) =>
+  `loading /srv/docbank/config.toml: [[watch]] ${JSON.stringify(name)} source ${JSON.stringify(source)} must be absolute or start with ~/`;
+const noWatches = () => Response.json({ items: [], revision: "empty", restart_required: false });
+
+async function addWatch(name: string, source = "/imports", destination = "/Inbox") {
+  await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
+  await fireEvent.input(screen.getByLabelText("Name"), { target: { value: name } });
+  await fireEvent.input(screen.getByLabelText("Source"), { target: { value: source } });
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: destination } });
+}
+
+it("explains watched-folder names when adding", async () => {
+  serve({ "GET /api/v1/settings/watches": noWatches });
   open("watched-folders");
   await fireEvent.click(await screen.findByRole("button", { name: "Add folder" }));
-  expect(
-    screen.getByText(
-      "Reusing a name can update documents with matching paths. Use a new name for an unrelated folder.",
-    ),
-  ).toBeTruthy();
+  const hint = screen.getByText(nameHint);
+  expect(hint.id).toBe("watch-name-hint");
+  expect(screen.getByLabelText("Name").getAttribute("aria-describedby")).toBe(
+    "watch-name-hint watch-name-error",
+  );
 });
+
+it.each([
+  ["a".repeat(65), "/Inbox", "Use 1 to 64 characters", lengthDetail],
+  ["My Documents", "Inbox", nameRule, nameDetail("My Documents")],
+])(
+  "shows the rule under Name for name %s with destination %s",
+  async (name, destination, message, detail) => {
+    serve({
+      "GET /api/v1/settings/watches": noWatches,
+      "POST /api/v1/settings/watches": () => Response.json({ detail }, { status: 422 }),
+    });
+    open("watched-folders");
+    await addWatch(name, undefined, destination);
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(message);
+    expect(alert.id).toBe("watch-name-error");
+    const field = screen.getByLabelText("Name");
+    expect(field.closest(".field")?.contains(alert)).toBe(true);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.queryByText(/\[\[watch\]\]|validating settings/)).toBeNull();
+    expect(screen.getByLabelText("Source")).toHaveProperty("value", "/imports");
+    expect(screen.getByLabelText("Destination")).toHaveProperty("value", destination);
+    expect(screen.getByLabelText("Destination").getAttribute("aria-invalid")).not.toBe("true");
+
+    await fireEvent.input(field, { target: { value: "my-documents" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(field.getAttribute("aria-invalid")).not.toBe("true");
+  },
+);
+
+it.each([
+  ["inbox", nameDetail("Old Name")],
+  ["My Documents", sourceDetail("archive", "relative")],
+  ["My Documents", nameDetail("My Documents"), "Other Name"],
+])(
+  "shows the server's own error, off Name, when saving name %s",
+  async (name, detail, retyped?) => {
+    let finish!: (response: Response) => void;
+    serve({
+      "GET /api/v1/settings/watches": noWatches,
+      "POST /api/v1/settings/watches": () => new Promise<Response>((resolve) => (finish = resolve)),
+    });
+    open("watched-folders");
+    await addWatch(name);
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const field = screen.getByLabelText("Name");
+    if (retyped) await fireEvent.input(field, { target: { value: retyped } });
+    finish(Response.json({ detail }, { status: 422 }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(detail);
+    expect(field.closest(".field")?.contains(alert)).toBe(false);
+    expect(field.getAttribute("aria-invalid")).not.toBe("true");
+  },
+);

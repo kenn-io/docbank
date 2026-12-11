@@ -64,6 +64,7 @@ type CompiledQuery struct {
 	roleMatches       []compiledRoleMatch
 	safePeople        bool
 	safeDates         bool
+	captureSeek       bool
 	eventState        DocumentEventState
 }
 
@@ -87,6 +88,7 @@ type queryCompiler struct {
 	// predicates read its current version without looking the display up.
 	photoDisplayNode     bool
 	photoMetadataDensity func(string) (bool, error)
+	captureSeek          bool
 	pdfOnly              bool
 	photoHidden          bool
 	safePeople           bool
@@ -120,9 +122,17 @@ func (c queryCompiler) compile(
 		return CompiledQuery{}, err
 	}
 	zone, defaulted := resolveDocumentDateZones(&resolved, QueryDefaultZone(ctx))
-	if r, ok := resolver.(queryResolver); ok && !c.postgres && c.photoDisplayMetadata && c.photoMetadataSet {
-		c.photoMetadataDensity = func(value string) (bool, error) {
-			return r.photoMetadataHeadsFirst(ctx, value)
+	if r, ok := resolver.(queryResolver); ok && !c.postgres && c.photoDisplayMetadata {
+		if c.photoMetadataSet {
+			c.photoMetadataDensity = func(value string) (bool, error) {
+				return r.photoMetadataHeadsFirst(ctx, value)
+			}
+		}
+		// A capture range covering most of the timeline gains nothing from a seek.
+		if seek, args := captureSeekTerms(resolved.Query.Filters); seek != "" {
+			if c.captureSeek, err = r.photoCaptureNarrow(ctx, seek, args); err != nil {
+				return CompiledQuery{}, err
+			}
 		}
 	}
 	predicate, err := c.compileResolvedQuery(resolved)
@@ -142,6 +152,7 @@ func (c queryCompiler) compile(
 		eventState:        c.eventState,
 		safePeople:        c.safePeople,
 		safeDates:         c.safeDates,
+		captureSeek:       c.captureSeek,
 	}
 	compiled.roleMatches, err = c.collectRoleMatches(resolved)
 	if err != nil {

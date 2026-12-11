@@ -33,25 +33,32 @@ func TestBrowserRestart(t *testing.T) {
 		name             string
 		localText, watch bool
 		localTextErr     bool
+		body             any
+		wantWindow       bool
 		config           string   // written to config.toml before the request
 		maxZoom          int      // running web.map_tiles.max_zoom
 		providers        []string // saved in order through PUT /settings
 		status           int
 	}{
 		{name: "no changes", status: http.StatusConflict},
-		{name: "local text", localText: true, status: http.StatusAccepted},
-		{name: "watch", watch: true, status: http.StatusAccepted},
-		{name: "map saved but not running", providers: []string{"usgs"}, status: http.StatusAccepted},
+		{name: "local text", localText: true, wantWindow: true, status: http.StatusAccepted},
+		{name: "no field", localText: true, body: map[string]any{}, wantWindow: true, status: http.StatusAccepted},
+		{name: "host view", localText: true, body: map[string]any{"open_window": false}, status: http.StatusAccepted},
+		{name: "watch", watch: true, wantWindow: true, status: http.StatusAccepted},
+		{name: "map saved but not running", providers: []string{"usgs"}, wantWindow: true, status: http.StatusAccepted},
 		{name: "map reverted while off", config: "[web.map_tiles]\nmax_zoom = 7\n", maxZoom: 7, providers: []string{"usgs", "off"}, status: http.StatusConflict},
-		{name: "map status fails", localTextErr: true, providers: []string{"usgs"}, status: http.StatusAccepted},
+		{name: "map status fails", localTextErr: true, providers: []string{"usgs"}, wantWindow: true, status: http.StatusAccepted},
 		{name: "map syntax error", config: "[web\n", status: http.StatusInternalServerError},
 		{name: "map invalid hand edit", config: customTiles, status: http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			called := false
+			var got []bool
 			ts, _ := newTestServer(t, func(d *api.Deps) {
-				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
+				d.RestartForSettings = func(_ context.Context, openWindow bool) (string, error) {
+					got = append(got, openWindow)
+					return "", nil
+				}
 				d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
 					if tc.localTextErr {
 						return api.LocalTextStatus{}, errors.New("status unavailable")
@@ -74,9 +81,13 @@ func TestBrowserRestart(t *testing.T) {
 				res, body := do(t, ts, http.MethodPut, "/api/v1/settings", headers, map[string]any{"map_provider": provider})
 				require.Equal(t, http.StatusOK, res.StatusCode, body)
 			}
-			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
+			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, tc.body)
 			require.Equal(t, tc.status, res.StatusCode, body)
-			require.Equal(t, tc.status == http.StatusAccepted, called)
+			if tc.status == http.StatusAccepted {
+				require.Equal(t, []bool{tc.wantWindow}, got)
+			} else {
+				require.Empty(t, got)
+			}
 		})
 	}
 	t.Run("remote", func(t *testing.T) {

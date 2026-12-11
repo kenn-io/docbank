@@ -72,20 +72,24 @@ actions to **Upload files**, **Upload folder**, **Import mailbox**, or **Watch a
 folder** (which opens **Settings → Watched folders**), alongside a copyable
 terminal import command and coding-agent prompt. If you add documents from a
 terminal or an agent and return to the window, the empty-vault view reloads the
-file listing automatically. Each file shows an icon and a plain type name, so
-you do not need to recognize its media type.
+file listing automatically. An open folder or tag also updates when you return.
+Each file shows an icon and a plain type name, so you do not need to recognize
+its media type.
 
 - Click a row once to inspect it. The authority card updates without opening
   or downloading the file.
 - To open a folder, double-click it, select it and press **Enter**, or choose
   **Open** in the authority card.
 - Use the back arrow to return to the previous folder or search view, with its
-  inspected row and sort order intact.
+  inspected row intact. Search results also keep their own sort order.
 - Click **Document**, **Type**, **Size**, or **Modified** to sort, and click
-  the active heading again to reverse the order. Directories stay grouped ahead
-  of files in folder views. Narrow windows hide **Type** first, then
-  **Modified**. Deep folder paths show the first folder and the last two, with
-  the folders in between tucked into the **…** menu.
+  the active heading again to reverse the order. Every folder and tag opens in
+  that order, or the one you pick with **Sort by** under **Advanced**, until
+  you pick another. Closing Advanced re-sorts the open folder or tag; **Cancel**
+  keeps the old order. Directories stay grouped ahead of files in folder views.
+  Narrow windows hide **Type** first, then **Modified**. Deep folder paths show
+  the first folder and the last two, with the folders in between tucked into
+  the **…** menu.
 - Use refresh to reload the current directory by its ID. If another client
   renamed or moved that directory, the browser adopts its current canonical
   path.
@@ -964,7 +968,8 @@ external-content pinning are not browser workflows.
 
 To enable text search by meaning, open **Settings → Search by meaning**, review
 the download size, and choose **Turn on** to approve setup. Choose **Restart Docbank**
-when prompted. A new window opens while Docbank restarts and signs you in. Indexing starts
+when prompted. A new window opens while Docbank restarts and signs you in. In a host
+app that embeds Docbank, no window opens, and the host brings its Docbank view back. Indexing starts
 after the restart and covers existing documents and new imports. The
 search-results hint opens this section when search by meaning is off. A successful
 built-in Turn on records the choice for other tools on this computer that share
@@ -1156,7 +1161,9 @@ other changes take effect immediately.
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
   the change. Removing a folder leaves its archived documents in place. A reused
   watch name keeps adding versions to its archived documents, as
-  [Watched inboxes](../configuration.md#watched-inboxes) explains.
+  [Watched inboxes](../configuration.md#watched-inboxes) explains. As with
+  search by meaning, a host app that embeds Docbank brings its view back after
+  the restart instead of opening a new window.
 
 Only a browser on Docbank's own computer can change the backup folder, manage
 watched folders, or trigger **Restart Docbank**. Such a browser can create a

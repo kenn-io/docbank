@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"time"
 
@@ -88,7 +89,7 @@ var readToolDefinitions = []toolDefinition{
 	{name: "list_changes", title: "List changes", description: "Without a cursor, return an empty page and the current checkpoint. Save next_cursor before scanning documents, then resume from it. Later calls return up to 500 changes; repeat while has_more is true.", schemas: listChangesSchemas},
 	{name: "list_documents", title: "List documents", description: "Page through current, live documents with bounded stable ordering.", schemas: listDocumentsSchemas},
 	{name: "answer_question", openWorld: true, title: "Answer question", description: "Return matched evidence and coverage without synthesizing an answer. Content passages require every prepared word and exact quoted phrase in one segment; common words may be dropped and regular word forms match. Use key terms, or pass terms to search separately. Open sources to verify excerpts. coverage_complete includes embedding coverage and PDF pages without text. OCR can read scanned pages. Page gaps are bounded; narrow the scope or call get_processing_coverage with specific content_version_ids to list more. INCOMPLETE_COVERAGE can also reflect missing passage text or omitted evidence.", schemas: answerQuestionSchemas},
-	{name: "search_documents", title: "Search documents", description: "Search current live documents matching metadata filters, or an exact list of up to 4,096 versions, and report coverage. Omit profile to use answer_question's profile selection; results name the profile used. Skipped reasons can include failure codes and setup guidance. With no profile, auto may send query text to a query-capable provider under existing query-text consent and falls back to lexical results when search by meaning is unavailable. Opt-in reranking sends the query and bounded candidate excerpts to the configured provider under the profile's consent.", schemas: searchDocumentsSchemas, openWorld: true},
+	{name: "search_documents", title: "Search documents", description: "Search current live documents matching metadata filters, or an exact list of up to 4,096 versions, and report coverage. Requires one scope: filters ({} searches the whole vault) or content_version_ids. Omit profile to use answer_question's profile selection; results name the profile used. Skipped reasons can include failure codes and setup guidance. With no profile, auto may send query text to a query-capable provider under existing query-text consent and falls back to lexical results when search by meaning is unavailable. Opt-in reranking sends the query and bounded candidate excerpts to the configured provider under the profile's consent.", schemas: searchDocumentsSchemas, openWorld: true},
 	findConflictsTool,
 	{name: "get_document", title: "Get document", description: "Read metadata for one exact current document identity.", schemas: getDocumentSchemas},
 	{name: "list_document_versions", title: "List document versions", description: "Page through immutable content versions for one stable document node.", schemas: listDocumentVersionsSchemas},
@@ -323,12 +324,42 @@ func validateToolInputs(tools []*sdkmcp.Tool) func(sdkmcp.MethodHandler) sdkmcp.
 				return next(ctx, method, request)
 			}
 			arguments, err := decodeToolArguments(call.Params.Arguments)
-			if err != nil || validator.Validate(&arguments) != nil || !validToolSemantics(call.Params.Name, arguments) {
+			if err != nil {
 				return nil, invalidToolArgumentsError()
+			}
+			if rejected := rejectToolArguments(validator, call.Params.Name, arguments); rejected != nil {
+				return nil, rejected
 			}
 			return next(ctx, method, request)
 		}
 	}
+}
+
+// rejectToolArguments returns the error for arguments the tool refuses, or nil
+// when they are valid. Daemon and embedded hosts share it.
+func rejectToolArguments(validator *jsonschema.Resolved, name string, arguments map[string]any) *jsonrpc.Error {
+	if validator.Validate(&arguments) == nil && validToolSemantics(name, arguments) {
+		return nil
+	}
+	if missingSearchScope(validator, name, arguments) {
+		return missingSearchScopeError()
+	}
+	return invalidToolArgumentsError()
+}
+
+// missingSearchScope reports a search_documents call whose only problem is a
+// missing scope, so the error can name both selectors. A blank query is a
+// second problem, so it keeps the generic error.
+func missingSearchScope(validator *jsonschema.Resolved, name string, arguments map[string]any) bool {
+	_, filters := arguments["filters"]
+	_, versions := arguments["content_version_ids"]
+	query, _ := arguments["query"].(string)
+	if name != "search_documents" || filters || versions || strings.TrimSpace(query) == "" {
+		return false
+	}
+	scoped := maps.Clone(arguments)
+	scoped["filters"] = map[string]any{}
+	return validator.Validate(&scoped) == nil && validToolSemantics(name, scoped)
 }
 
 func decodeToolArguments(raw jsontext.Value) (map[string]any, error) {
@@ -449,6 +480,11 @@ func mustResolveSchema(raw any) *jsonschema.Resolved {
 
 func invalidToolArgumentsError() *jsonrpc.Error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "invalid tool arguments"}
+}
+
+func missingSearchScopeError() *jsonrpc.Error {
+	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams,
+		Message: "invalid tool arguments: search_documents needs filters ({} searches the whole vault) or content_version_ids"}
 }
 
 func normalizeToolCatalog(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {

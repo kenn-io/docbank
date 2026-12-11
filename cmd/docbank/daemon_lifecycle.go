@@ -149,7 +149,7 @@ var daemonStopCmd = &cobra.Command{
 	},
 }
 
-var daemonRestartOpenWeb bool
+var daemonRestartOpenWeb, daemonRestartKeepLifetime bool
 
 var daemonRestartCmd = &cobra.Command{
 	Example: `  docbank daemon restart`,
@@ -163,7 +163,7 @@ daemon was running.`,
 		if err != nil {
 			return err
 		}
-		rec, wasRunning, err := daemonconn.Restart(cmd.Context(), layout.Root, !daemonRestartOpenWeb)
+		rec, wasRunning, err := daemonconn.Restart(cmd.Context(), layout.Root, !daemonRestartOpenWeb && !daemonRestartKeepLifetime)
 		if err != nil {
 			return err
 		}
@@ -189,6 +189,8 @@ daemon was running.`,
 func init() {
 	daemonRestartCmd.Flags().BoolVar(&daemonRestartOpenWeb, "open-web", false, "open the web application after restarting")
 	_ = daemonRestartCmd.Flags().MarkHidden("open-web")
+	daemonRestartCmd.Flags().BoolVar(&daemonRestartKeepLifetime, "keep-lifetime", false, "keep an automatic daemon automatic after restarting")
+	_ = daemonRestartCmd.Flags().MarkHidden("keep-lifetime")
 	daemonStatusCmd.Flags().BoolVar(&daemonStatusJSON, "json", false, "print JSON to stdout")
 	daemonCmd.AddCommand(daemonRunCmd, daemonStartCmd, daemonStatusCmd, daemonStopCmd, daemonRestartCmd)
 	rootCmd.AddCommand(daemonCmd)

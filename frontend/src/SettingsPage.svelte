@@ -104,6 +104,10 @@
   let restartTimedOut = $state(false);
   // Set when the server only restarts for the computer running Docbank.
   let restartHint = $state("");
+  // A host app that embeds Docbank brings its view back after a restart, so no window opens.
+  const embedded =
+    (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
+    true;
   let watchRefresh = $state(0);
 
   $effect(() => {
@@ -134,7 +138,7 @@
     restartError = "";
     restartHint = "";
     try {
-      await generated.restartForSettings({ session });
+      await generated.restartForSettings({ open_window: !embedded }, { session });
       restartStarted = true;
     } catch (cause) {
       if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
@@ -165,6 +169,7 @@
           {restarting}
           {restartStarted}
           {restartTimedOut}
+          {embedded}
           {watchRefresh}
           onrestart={restart}
         />
@@ -236,12 +241,16 @@
       onclick={() => void restart()}>Restart Docbank</Button
     >
   {/if}
-  {#if restartTimedOut}
+  {#if restartTimedOut && embedded}
+    <p class="error" role="alert">Docbank is taking longer than usual to restart.</p>
+  {:else if restartTimedOut}
     <p class="error" role="alert">
       If a new window didn't open, open Docbank from Kenn or run <code>docbank web</code>.
     </p>
   {:else if restartStarted}
-    <p class="status" role="status">Continuing in a new window</p>
+    <p class="status" role="status">
+      {embedded ? "Docbank is restarting" : "Continuing in a new window"}
+    </p>
   {/if}
   {#if restartError}
     <p class="error" role="alert">{restartError}</p>

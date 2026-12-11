@@ -53,6 +53,7 @@ function setup(scope: string[] = [versionID], bindings = ["semantic"], failFirst
     scopeVersionIDs: scope,
     onclose: vi.fn(),
     onauthfailure: vi.fn(),
+    onsetup: vi.fn(),
   };
   return { ...render(SimilarDrawer, props), props };
 }
@@ -116,10 +117,15 @@ describe("similar documents drawer", () => {
 
   it("reports a failed similar search once", async () => {
     const failure = vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
-    vi.spyOn(processingAPI, "documentSimilar").mockRejectedValue(new Error("Similar failed"));
+    vi.spyOn(processingAPI, "documentSimilar")
+      .mockRejectedValueOnce(new Error("Similar failed"))
+      .mockResolvedValue(report);
     setup();
     expect(await screen.findByText("Similar failed")).toBeTruthy();
     expect(failure).toHaveBeenCalledExactlyOnceWith("short-lived", "search", expect.any(Error));
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(report.results[0]!.path)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("asks to narrow a view above the comparison limit", async () => {
@@ -129,11 +135,23 @@ describe("similar documents drawer", () => {
     expect(similar).not.toHaveBeenCalled();
   });
 
-  it("points to setup when no profile stores vectors", async () => {
-    setup([versionID], []);
-    expect((await screen.findByRole("link", { name: "Set one up" })).getAttribute("href")).toBe(
-      "https://docbank.ai/docs/configuration/",
+  it("loads setups again after they fail", async () => {
+    vi.spyOn(processingAPI, "documentSimilar").mockResolvedValue(report);
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    fetchMock.mockImplementationOnce(async () =>
+      Response.json({ detail: "Daemon busy" }, { status: 503 }),
     );
+    setup();
+    expect(await screen.findByText("Daemon busy")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(report.results[0]!.path)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("offers setup when no profile stores vectors", async () => {
+    const { props } = setup([versionID], []);
+    await fireEvent.click(await screen.findByRole("button", { name: "Set up search by meaning" }));
+    expect(props.onsetup).toHaveBeenCalledOnce();
   });
 
   it("ignores a result that arrives after close", async () => {

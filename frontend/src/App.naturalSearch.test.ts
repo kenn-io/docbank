@@ -29,6 +29,7 @@ const localPlan = { fingerprint: "f".repeat(64), server: "local", flow: [] };
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -1572,18 +1573,25 @@ it("ignores an aborted natural search completion", async () => {
 
 it("shows why natural search controls could not load instead of the off hint", async () => {
   const file = node(2, "report.txt", baseVersion);
-  installHarness({
+  const options: HarnessOptions = {
     profiles: [],
     profilesStatus: 503,
     files: [file],
     baseReport: report("lexical", []),
     tagSearch: { hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 },
-  });
+  };
+  installHarness(options);
   render(App);
   expect(await screen.findByText(/Natural-language search unavailable.*503/)).toBeTruthy();
   await submitSearch("report");
   await screen.findByText("/report.txt");
   expect(screen.queryByText(/Search by meaning is off/)).toBeNull();
+  const banner = screen
+    .getByText(/Natural-language search unavailable/)
+    .closest(".banner") as HTMLElement;
+  options.profilesStatus = undefined;
+  await fireEvent.click(within(banner).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByText(/Natural-language search unavailable/)).toBeNull());
 });
 
 it.each([500, 401])(
@@ -2365,4 +2373,38 @@ it("records an empty natural search once and skips refreshes", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
   await waitFor(() => expect(harness.postBodies).toHaveLength(2));
   expect(harness.misses).toHaveLength(1);
+});
+
+it("keeps a Sort by change run as a ranked search from the search box", async () => {
+  const file = node(2, "report.txt", baseVersion);
+  installHarness({
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        embedding_bindings: ["embed"],
+        reranking_available: false,
+      },
+    ],
+    files: [file],
+    baseReport: report("hybrid", [result(file, 1, "ranked excerpt")]),
+  });
+  render(App);
+  const input = await screen.findByRole("searchbox", { name: "Search documents" });
+  await fireEvent.input(input, { target: { value: "annual report" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Size" }));
+  await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
+  await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
+  await fireEvent.keyDown(window, { key: "Escape" });
+  await fireEvent.submit(input.closest("form")!);
+  await screen.findByText("ranked excerpt");
+  await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  await waitFor(() => expect(screen.queryByText("ranked excerpt")).toBeNull());
+  await screen.findByRole("cell", { name: "report.txt" });
+  expect(screen.getByRole("columnheader", { name: /Size/ }).getAttribute("aria-sort")).toBe(
+    "descending",
+  );
 });

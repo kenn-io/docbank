@@ -67,7 +67,14 @@ func loadSavedForRestart(root string) (config.Config, error) {
 
 func registerSettingsRoutes(api huma.API, d Deps) {
 	registerSettingsWatches(api, d)
-	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning, watched folders, or the photo map", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
+	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning, watched folders, or the photo map", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, in *struct {
+		Body *struct {
+			// OpenWindow false restarts without opening a browser window, for a
+			// host app that embeds Docbank and brings its own view back.
+			OpenWindow *bool `json:"open_window,omitzero"`
+		} `required:"false"`
+	},
+	) (*struct{}, error) {
 		if err := requireLoopbackPeer(ctx, "Run docbank daemon restart on the computer running Docbank, then sign in again."); err != nil {
 			return nil, err
 		}
@@ -91,7 +98,8 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 		if d.RestartForSettings == nil {
 			return nil, processingUnavailable()
 		}
-		_, err = d.RestartForSettings(ctx)
+		openWindow := in.Body == nil || in.Body.OpenWindow == nil || *in.Body.OpenWindow
+		_, err = d.RestartForSettings(ctx, openWindow)
 		if err != nil {
 			return nil, NewError(http.StatusBadGateway, "restart_launch_failed", err.Error())
 		}

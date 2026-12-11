@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 import type { Node } from "./generated/docbank.js";
-import { orderRows, reconcileSearchView } from "./rows.js";
+import { orderRows, readSavedSort, reconcileSearchView, saveSort } from "./rows.js";
 
 function node(id: number, name: string, kind: Node["kind"] = "file"): Node {
   return {
@@ -81,5 +81,22 @@ describe("orderRows", () => {
     expect(view.sortField).toBe("relevance");
     expect(view.sortDirection).toBe("asc");
     expect(view.selectedID).toBe(2);
+  });
+});
+
+describe("saved sort", () => {
+  afterEach(() => localStorage.clear());
+
+  it.each(["", "modified", "relevance:asc", "path:asc", "size:up", "size:asc:x"])(
+    "ignores the malformed value %j",
+    (value) => {
+      localStorage.setItem("docbank.fileListSort", value);
+      expect(readSavedSort()).toBeUndefined();
+    },
+  );
+
+  it("reads back the saved sort", () => {
+    saveSort({ field: "modified", direction: "desc" });
+    expect(readSavedSort()).toEqual({ field: "modified", direction: "desc" });
   });
 });

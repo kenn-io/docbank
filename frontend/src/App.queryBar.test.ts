@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import App from "./App.svelte";
 import { canonicalQuery, parseQuery } from "./query.js";
 import { snapshotEnvelope } from "./snapshot-test-fixtures.js";
-import { root } from "./version-test-fixtures.js";
+import { node, root } from "./version-test-fixtures.js";
 
 const query = {
   v: 1,
@@ -16,13 +16,14 @@ const query = {
 };
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   history.replaceState(null, "", "/");
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-function start(withQuery = true, withSimilar = false) {
+function start(withQuery = true, withSimilar = false, mount = true) {
   history.replaceState(
     null,
     "",
@@ -85,7 +86,7 @@ function start(withQuery = true, withSimilar = false) {
         : { items: [], total: 0, limit: url.includes("saved-queries") ? 100 : 1000, offset: 0 };
     return new Response(JSON.stringify(value));
   });
-  render(App);
+  if (mount) render(App);
   return fetch;
 }
 
@@ -375,4 +376,323 @@ it("mounts a large result list in steps while every action sees all rows", async
 
   await submit("results");
   expect(document.querySelectorAll("tr[data-live-node]")).toHaveLength(50);
+});
+
+const tagID = "33333333-3333-4333-8333-333333333333";
+const reports = { ...root, id: 2, parent_id: root.id, name: "Reports", path: "/Reports" };
+const fileA = {
+  ...node,
+  id: 3,
+  parent_id: reports.id,
+  name: "alpha.txt",
+  path: "/Reports/alpha.txt",
+};
+const fileZ = { ...fileA, id: 4, name: "zulu.txt", path: "/Reports/zulu.txt" };
+const modifiedDescending = canonicalQuery(
+  parseQuery(
+    JSON.stringify({
+      v: 1,
+      text: "",
+      syntax: "simple",
+      mode: "lexical",
+      filters: {},
+      sort: { field: "modified_at", direction: "desc" },
+    }),
+  ),
+);
+
+// A vault with one folder, one tag on it, and one saved search sorted by Modified, newest first.
+function startWithFolder() {
+  const fetch = start(false, false, false);
+  const backend = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.includes(`/nodes/${reports.id}/children?`))
+      return Response.json({
+        directory: reports,
+        items: [fileA, fileZ],
+        total: 2,
+        limit: 1000,
+        offset: 0,
+      });
+    if (url.includes("/children?"))
+      return Response.json({ directory: root, items: [reports], total: 1, limit: 1000, offset: 0 });
+    if (url === "/api/v1/tags?limit=1000&offset=0")
+      return Response.json({
+        items: [{ id: tagID, name: "tax", revision: 1, assignment_count: 1 }],
+        total: 1,
+        limit: 1000,
+        offset: 0,
+      });
+    if (url === `/api/v1/tags/${tagID}/nodes?limit=1000&offset=0&live_only=true`)
+      return Response.json({
+        items: [{ node: reports, path: "/Reports" }],
+        total: 1,
+        limit: 1000,
+        offset: 0,
+        omitted_trashed: 0,
+      });
+    if (url.includes("saved-queries"))
+      return Response.json({
+        items: [
+          {
+            id: "44444444-4444-4444-8444-444444444444",
+            name: "Newest",
+            kind: "query",
+            description: "",
+            payload: JSON.parse(modifiedDescending),
+            revision: 1,
+            fingerprint: `sha256:${createHash("sha256").update(modifiedDescending).digest("hex")}`,
+            created_at: "2026-01-01T00:00:00Z",
+            updated_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+        total: 1,
+        limit: 100,
+        offset: 0,
+      });
+    if (url === "/api/v1/workspace/queries") {
+      const request = JSON.parse(String(init?.body));
+      return Response.json(
+        await snapshotEnvelope(
+          parseQuery(JSON.stringify(request.query)),
+          [
+            {
+              node_id: fileA.id,
+              content_version_id: fileA.current_version_id!,
+              blob_hash: fileA.blob_hash!,
+              size: fileA.size,
+              revision: fileA.revision,
+              name: fileA.name,
+              path: fileA.path,
+              mime_type: fileA.mime_type!,
+              media_family: "document" as const,
+              modified_at: fileA.modified_at,
+              sort_key: fileA.name,
+              tags: [],
+              collection_ids: [],
+            },
+          ],
+          {
+            page_size: request.page_size ?? 100,
+            facets: (request.facets ?? []).map((dimension: string) => ({
+              dimension,
+              available: true,
+              total: 1,
+              missing: 1,
+              other: 0,
+              values: [],
+            })),
+          },
+        ),
+      );
+    }
+    return backend(input, init);
+  });
+  render(App);
+  return fetch;
+}
+
+const sortOf = (name: RegExp) =>
+  screen.getByRole("columnheader", { name }).getAttribute("aria-sort");
+const advanced = () => fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+const changeFilter = () =>
+  fireEvent.input(screen.getByLabelText("Filters JSON"), { target: { value: '{"size_min":2}' } });
+
+async function chooseModifiedDescending() {
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Modified" }));
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Direction:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
+}
+
+async function searchInDialog() {
+  const dialog = screen.getByRole("dialog", { name: "Filters and sort" });
+  const button = within(dialog).getByRole("button", { name: "Search" }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  await fireEvent.click(button);
+  await screen.findByRole("region", { name: "Frozen query results" });
+}
+
+async function searchFromBox() {
+  await fireEvent.submit(
+    screen.getByRole("searchbox", { name: "Search documents" }).closest("form")!,
+  );
+  await screen.findByRole("region", { name: "Frozen query results" });
+}
+
+async function clearToFolder() {
+  await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  await screen.findByRole("cell", { name: "Reports" });
+}
+
+async function openTax() {
+  await fireEvent.click(
+    screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+  );
+  await fireEvent.click(await screen.findByRole("option", { name: "tax (1)" }));
+  await screen.findByRole("cell", { name: "/Reports" });
+}
+
+it("keeps an Advanced order run in a tag, then a column clicked on Advanced results", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await openTax();
+  await advanced();
+  await chooseModifiedDescending();
+  await searchInDialog();
+  await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  await screen.findByRole("cell", { name: "/Reports" });
+  expect(sortOf(/Modified/)).toBe("descending");
+  await advanced();
+  await changeFilter();
+  await searchInDialog();
+  await fireEvent.click(
+    within(screen.getByRole("columnheader", { name: /Size/ })).getByRole("button"),
+  );
+  await waitFor(() => expect(sortOf(/Size/)).toBe("descending"));
+  await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  await screen.findByRole("cell", { name: "/Reports" });
+  expect(sortOf(/Size/)).toBe("descending");
+});
+
+it("keeps an Advanced order run from the search box, unless a column is clicked after it", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await chooseModifiedDescending();
+  await changeFilter();
+  await escape();
+  // Other edits keep the draft pending; the pick sorts the list already.
+  expect(screen.getByRole("button", { name: "Advanced" }).textContent).toContain("•");
+  expect(sortOf(/Modified/)).toBe("descending");
+  // A column clicked after the pick wins over it.
+  await fireEvent.click(
+    within(screen.getByRole("columnheader", { name: /Size/ })).getByRole("button"),
+  );
+  await searchFromBox();
+  await clearToFolder();
+  expect(sortOf(/Size/)).toBe("descending");
+  // A pick still pending when the search runs is the one kept.
+  await advanced();
+  await chooseModifiedDescending();
+  await changeFilter();
+  await searchFromBox();
+  await clearToFolder();
+  expect(sortOf(/Modified/)).toBe("descending");
+});
+
+it("keeps the old order after a cancelled Sort by change and a later search", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await chooseModifiedDescending();
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await advanced();
+  await changeFilter();
+  await searchInDialog();
+  await clearToFolder();
+  expect(sortOf(/Document/)).toBe("ascending");
+  expect(localStorage.getItem("docbank.fileListSort")).toBeNull();
+});
+
+it("re-sorts the open folder, tag, and folder opened from a tag when Advanced closes", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  // A folder re-sorts on close, and the next folder opens in that order.
+  await advanced();
+  await chooseModifiedDescending();
+  await escape();
+  expect(sortOf(/Modified/)).toBe("descending");
+  await fireEvent.dblClick(screen.getByRole("cell", { name: "Reports" }));
+  await waitFor(() => expect(sortOf(/Modified/)).toBe("descending"));
+  // A tag re-sorts on close.
+  await openTax();
+  await advanced();
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Size" }));
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Direction:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
+  await escape();
+  expect(sortOf(/Size/)).toBe("descending");
+  // A folder opened from a tag sorts by name, not path.
+  await fireEvent.dblClick(screen.getByRole("cell", { name: "/Reports" }));
+  await waitFor(() => expect(screen.queryByRole("cell", { name: "/Reports" })).toBeNull());
+  await screen.findByRole("cell", { name: "alpha.txt" });
+  const names = () =>
+    [...document.querySelectorAll("tr[data-live-node]")].map((row) => row.textContent ?? "");
+  const order = () => {
+    const [a, z] = [
+      names().findIndex((t) => t.includes("alpha.txt")),
+      names().findIndex((t) => t.includes("zulu.txt")),
+    ];
+    return a < z ? "a-z" : "z-a";
+  };
+  await advanced();
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Name" }));
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Direction:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
+  await escape();
+  expect(sortOf(/Document/)).toBe("descending");
+  expect(order()).toBe("z-a");
+});
+
+it("leaves a sort-only Advanced draft out of a later plain search", async () => {
+  const fetch = startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await chooseModifiedDescending();
+  await escape();
+  expect(screen.getByRole("button", { name: "Advanced" }).textContent).not.toContain("•");
+  const searchBox = screen.getByRole("searchbox", { name: "Search documents" });
+  await fireEvent.input(searchBox, { target: { value: "receipt" } });
+  await fireEvent.submit(searchBox.closest("form")!);
+  const requested = () =>
+    fetch.mock.calls.map(([input]) =>
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
+  await waitFor(() =>
+    expect(requested().some((url) => url.startsWith("/api/v1/search?"))).toBe(true),
+  );
+  expect(requested()).not.toContain("/api/v1/workspace/queries");
+});
+
+it("keeps a Document date pick pending in Advanced, which has no list column", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Document date" }));
+  await escape();
+  expect(screen.getByRole("button", { name: "Advanced" }).textContent).toContain("•");
+  await advanced();
+  expect(screen.getByRole("combobox", { name: "Sort by: Document date" })).toBeTruthy();
+});
+
+it("keeps the Sort by pick when Filters JSON is invalid", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await fireEvent.input(screen.getByLabelText("Filters JSON"), { target: { value: "{" } });
+  await chooseModifiedDescending();
+  await escape();
+  await fireEvent.dblClick(screen.getByRole("cell", { name: "Reports" }));
+  await waitFor(() => expect(sortOf(/Modified/)).toBe("descending"));
+  expect(localStorage.getItem("docbank.fileListSort")).toBe("modified:desc");
+});
+
+it("drops a Sort by change that a saved search replaced", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await chooseModifiedDescending();
+  await fireEvent.click(screen.getByRole("button", { name: "Save…" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Run Newest" }));
+  await screen.findByRole("region", { name: "Frozen query results" });
+  await searchFromBox();
+  await clearToFolder();
+  expect(sortOf(/Document/)).toBe("ascending");
+  expect(localStorage.getItem("docbank.fileListSort")).toBeNull();
 });

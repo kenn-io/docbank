@@ -8580,6 +8580,13 @@ export interface ResolvedTextCitation {
   text_sha256: string;
 }
 
+export interface RestartForSettingsRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @nullable */
+  open_window?: boolean | null;
+}
+
 export interface RevertNodeContentRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -22477,14 +22484,28 @@ export const getRestartForSettingsUrl = () => {
 /**
  * @summary Restart Docbank after changing search by meaning, watched folders, or the photo map
  */
-export const restartForSettings = async ( options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
+export const restartForSettings = async (restartForSettingsRequest?: RestartForSettingsRequest, options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
 
-  return sessionEmpty<void>(getRestartForSettingsUrl(),
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionEmpty<void>(getRestartForSettingsUrl(),
   {
     ...options,
-    method: 'POST'
-
-
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(restartForSettingsRequest)
   }
 );}
 

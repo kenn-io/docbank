@@ -277,9 +277,14 @@ describe("audited history drawer", () => {
   });
 
   it("does not present a failed initial load as empty history", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response("history unavailable", { status: 500 }),
-    );
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("history unavailable", { status: 500 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(page([event({})], "")), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
 
     render(AuditHistoryDrawer, {
       session: "short-lived",
@@ -291,6 +296,9 @@ describe("audited history drawer", () => {
 
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.queryByText("No events on this page")).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("/Taxes/draft.pdf → /Taxes/return.pdf")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("paginates immutable events and exposes complete typed details", async () => {
