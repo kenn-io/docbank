@@ -142,9 +142,9 @@ func chooseProviderVault(vaults []provider.Vault, name, wanted string) (provider
 	case 1:
 		return found[0], nil
 	case 0:
-		names := make([]string, len(vaults))
-		for i, vault := range vaults {
-			names[i] = vault.Name
+		names := make(map[uuid.UUID]string, len(vaults))
+		for _, vault := range vaults {
+			names[vault.ID] = vault.Name
 		}
 		return provider.Vault{}, unknownVaultError(name, wanted, names)
 	default:

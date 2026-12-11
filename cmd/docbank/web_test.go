@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -215,6 +216,17 @@ func TestRunWebHostedProviderAndVaultTargets(t *testing.T) {
 		var out bytes.Buffer
 		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "work", vault: "x"}, nil)
 		require.EqualError(t, err, `provider work has no vault "x"; vaults: "Archive", "Studio documents"`)
+	})
+
+	t.Run("vaults sharing a name are listed with their IDs", func(t *testing.T) {
+		c, _ := newServer("", []map[string]string{
+			{"id": vaultB, "name": "Shared"},
+			{"id": vaultA, "name": "Shared"},
+		}, http.StatusOK)
+		var out bytes.Buffer
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "work", vault: "x"}, nil)
+		require.EqualError(t, err, fmt.Sprintf(`provider work has no vault "x"; vaults: "Shared" (ID %s), "Shared" (ID %s)`,
+			min(vaultA, vaultB), max(vaultA, vaultB)))
 	})
 
 	t.Run("unknown vault name on a provider without vaults says so", func(t *testing.T) {

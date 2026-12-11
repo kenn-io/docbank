@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -203,11 +204,26 @@ func unknownProviderError(wanted string, names []string) error {
 	return fmt.Errorf("no provider named %q; providers: %s", wanted, quotedNames(names))
 }
 
-func unknownVaultError(providerName, wanted string, names []string) error {
+// unknownVaultError lists the vaults by name, adding the ID where two share one.
+func unknownVaultError(providerName, wanted string, names map[uuid.UUID]string) error {
 	if len(names) == 0 {
 		return fmt.Errorf("provider %s has no vault %q; it lists no vaults", providerName, wanted)
 	}
-	return fmt.Errorf("provider %s has no vault %q; vaults: %s", providerName, wanted, quotedNames(names))
+	shared := make(map[string]int, len(names))
+	for _, name := range names {
+		shared[name]++
+	}
+	ids := slices.SortedFunc(maps.Keys(names), func(a, b uuid.UUID) int {
+		return cmp.Or(strings.Compare(names[a], names[b]), strings.Compare(a.String(), b.String()))
+	})
+	choices := make([]string, len(ids))
+	for i, id := range ids {
+		choices[i] = strconv.Quote(names[id])
+		if shared[names[id]] > 1 {
+			choices[i] += " (ID " + id.String() + ")"
+		}
+	}
+	return fmt.Errorf("provider %s has no vault %q; vaults: %s", providerName, wanted, strings.Join(choices, ", "))
 }
 
 // quotedNames sorts names and lists them, each in quotes.

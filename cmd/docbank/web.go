@@ -199,9 +199,9 @@ func chooseDiscoveredVault(vaults []hostedvault.VaultSummary, providerName, want
 	case 1:
 		return matched[0], nil
 	case 0:
-		names := make([]string, len(vaults))
-		for i, v := range vaults {
-			names[i] = v.Name
+		names := make(map[uuid.UUID]string, len(vaults))
+		for _, v := range vaults {
+			names[v.ID] = v.Name
 		}
 		return hostedvault.VaultSummary{}, unknownVaultError(providerName, wanted, names)
 	default:
