@@ -131,7 +131,7 @@
     {:else if profiles.length === 0}
       <div class="tool-heading">
         <p>No profile stores search vectors.</p>
-        <Button size="sm" tone="info" onclick={openSetup.onclick}>Set up search by meaning</Button>
+        <a class="settings-link" {...openSetup}>Set up search by meaning</a>
       </div>
     {:else}
       {#if profiles.length > 1}
@@ -209,6 +209,13 @@
   }
   .error {
     color: var(--accent-red);
+  }
+  .settings-link {
+    color: var(--accent-blue);
+    font-weight: var(--font-weight-medium);
+    font-size: var(--font-size-sm);
+    text-underline-offset: 0.2em;
+    white-space: nowrap;
   }
   .warning {
     color: var(--kit-tone-ink);

@@ -149,7 +149,8 @@ describe("similar documents drawer", () => {
 
   it("offers setup when no profile stores vectors", async () => {
     setup([versionID], []);
-    expect(await screen.findByRole("button", { name: "Set up search by meaning" })).toBeTruthy();
+    const link = await screen.findByRole("link", { name: "Set up search by meaning" });
+    expect(link.getAttribute("href")).toBe("/settings#search-by-meaning");
   });
 
   it("ignores a result that arrives after close", async () => {
