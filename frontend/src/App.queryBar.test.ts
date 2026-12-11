@@ -693,6 +693,18 @@ it("keeps other Advanced edits pending when the sort is also picked", async () =
   expect(sortOf(/Modified/)).toBe("descending");
 });
 
+it("keeps a Document date pick pending in Advanced, which has no list column", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Document date" }));
+  await escape();
+  expect(screen.getByRole("button", { name: "Advanced" }).textContent).toContain("•");
+  await advanced();
+  expect(screen.getByRole("combobox", { name: "Sort by: Document date" })).toBeTruthy();
+});
+
 it("keeps the Sort by pick when Filters JSON is invalid", async () => {
   startWithFolder();
   await screen.findByRole("cell", { name: "Reports" });
