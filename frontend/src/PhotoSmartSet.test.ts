@@ -276,6 +276,12 @@ it("refreshes expired frozen results from the toolbar", async () => {
   } as SavedQueryRunResult);
   const albums = new PhotoAlbums("session", vi.fn());
   render(PhotoSmartSet, { photos, albums, onnavigate: vi.fn() });
+  await tick();
+  photos.setFrozen({
+    run: { total: 2, expires_at: new Date(Date.now() + 60_000).toISOString() },
+    snapshot: { snapshot_id: "a".repeat(32), member_hash: "b".repeat(64) },
+  } as SavedQueryRunResult);
+  await tick();
   photos.expireFrozen();
   await tick();
   expect(screen.getByText("Frozen results expired.")).toBeTruthy();

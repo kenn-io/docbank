@@ -42,13 +42,15 @@ it("offers the API key and clears it after rejected sign-in", async () => {
 
 it("offers the docbank web command when API-key sign-in is off", async () => {
   history.replaceState(null, "", "/");
+  const reply = new Response(JSON.stringify({ enabled: false }));
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    if (String(input) === "/api/daemon/web-auth")
-      return new Response(JSON.stringify({ enabled: false }));
+    if (String(input) === "/api/daemon/web-auth") return reply;
     return new Response(JSON.stringify({ detail: "unauthorized" }), { status: 401 });
   });
   render(App);
-  expect(await screen.findByRole("button", { name: "Copy command: docbank web" })).toBeTruthy();
+  await waitFor(() => expect(reply.bodyUsed).toBe(true));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(screen.getByRole("button", { name: "Copy command: docbank web" })).toBeTruthy();
   expect(screen.queryByLabelText("API key")).toBeNull();
 });
 
