@@ -80,6 +80,7 @@ type ProfileConfig struct {
 	RerankingDisclosure       RuntimeDisclosure
 	RerankingDeadline         time.Duration
 	RerankingFailurePolicy    retrieval.ProviderFailurePolicy
+	AutomaticVideoBindings    map[string]struct{}
 	EmbeddingProviders        map[string]document.EmbeddingProvider
 	EmbeddingSimilarityFloors map[string]float64
 	EmbeddingDisclosures      map[string]RuntimeDisclosure
@@ -649,6 +650,12 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 				return nil, err
 			}
 			runtime.catalog = config.Catalog
+			if _, automatic := supplied.AutomaticVideoBindings[binding.Name]; automatic {
+				if binding.InputKind != document.EmbeddingInputOriginalFile {
+					return nil, fmt.Errorf("processing profile %q embedding %q automatic video requires original_file", name, binding.Name)
+				}
+				service.embeddings.automaticVideoBindings[configured.record.Fingerprint+"/"+binding.Name] = struct{}{}
+			}
 			service.embeddings.profiles[configured.record.Fingerprint] = configured.record
 			if existing, exists := registeredEmbeddings[descriptor.Fingerprint]; !exists {
 				if err := service.embeddings.Register(descriptor.Fingerprint, runtime); err != nil {
@@ -896,12 +903,20 @@ func (service *Service) planForSource(ctx context.Context, selector Selector, no
 			plan.RetainedClasses = append(plan.RetainedClasses, "typed_artifacts")
 		}
 	}
+	hasAutomaticVideo := false
 	for _, binding := range profile.portable.Embeddings {
 		disclosure := profile.embedDisclosures[binding.Name]
 		plan.Flow = append(plan.Flow, FlowHop{Capability: "embedding", ProviderID: binding.Descriptor.ID,
 			TrustBoundary: binding.TrustBoundary, InputClasses: []string{string(binding.InputKind)},
 			RuntimeDisclosure: disclosure})
 		plan.DisclosedClasses = append(plan.DisclosedClasses, string(binding.InputKind))
+		if service.embeddings.hasAutomaticVideo(profile.record.Fingerprint, binding.Name) {
+			hasAutomaticVideo = true
+			plan.Flow = append(plan.Flow, FlowHop{Capability: "embedding",
+				ProviderID: binding.Descriptor.ID, TrustBoundary: binding.TrustBoundary,
+				InputClasses: []string{store.AutomaticOriginalFileConsentClass}, RuntimeDisclosure: disclosure})
+			plan.DisclosedClasses = append(plan.DisclosedClasses, store.AutomaticOriginalFileConsentClass)
+		}
 		plan.Estimate.ProviderCalls++
 		plan.RetainedClasses = append(plan.RetainedClasses, "embedding_vector_set")
 		if profile.embedders[binding.Name].Descriptor().SupportsTextQuery {
@@ -913,6 +928,9 @@ func (service *Service) planForSource(ctx context.Context, selector Selector, no
 				RuntimeDisclosure: queryDisclosure})
 			plan.DisclosedClasses = append(plan.DisclosedClasses, "query_text")
 		}
+	}
+	if hasAutomaticVideo {
+		plan.Estimate.Scope = strings.TrimSpace(plan.Estimate.Scope + " " + automaticVideoScope)
 	}
 	if profile.rerankingProvider != nil {
 		plan.Flow = append(plan.Flow, FlowHop{Capability: "reranking",
@@ -1295,6 +1313,12 @@ func (service *Service) profileConsentRequests(profile configuredProfile) []stor
 	for _, binding := range profile.portable.Embeddings {
 		request := embeddingConsentRequest(profile, binding, service.principal, service.scope, false)
 		requests = append(requests, request)
+		if service.embeddings.hasAutomaticVideo(profile.record.Fingerprint, binding.Name) {
+			automaticRequest := request
+			automaticRequest.DisclosureFingerprint = store.AutomaticOriginalFileDisclosureFingerprint(binding)
+			automaticRequest.InputClasses = []string{store.AutomaticOriginalFileConsentClass}
+			requests = append(requests, automaticRequest)
+		}
 		if profile.embedders[binding.Name].Descriptor().SupportsTextQuery {
 			request.InputClasses = []string{"query_text"}
 			request.RetainedArtifactClasses = nil
@@ -1530,7 +1554,7 @@ func (service *Service) profileStatus(ctx context.Context, jobID, profileFingerp
 	if (configuredProfile{portable: profile}).hasFaces() {
 		return Status{}, ErrProfileNotConfigured
 	}
-	embeddings = selectedMediaJobs(profile, jobID, embeddings)
+	embeddings = selectBindingJobs(jobID, selectedMediaJobs(profile, jobID, embeddings))
 	status := aggregateStatus(jobID, rendition, embeddings)
 	if status.State == "completed" && missingRequiredEmbedding(profile, embeddings) {
 		status.State, status.Phase = "partial", "embedding"
@@ -1565,6 +1589,37 @@ func selectedMediaJobs(profile document.ProcessingProfileV1, jobID string, jobs 
 		}
 	}
 	return jobs
+}
+
+func selectBindingJobs(jobID string, jobs []store.EmbeddingJobStatus) []store.EmbeddingJobStatus {
+	if len(jobs) < 2 {
+		return jobs
+	}
+	selected := make([]store.EmbeddingJobStatus, 0, len(jobs))
+	indexByBinding := make(map[string]int, len(jobs))
+	rank := func(job store.EmbeddingJobStatus) int {
+		switch {
+		case job.ID == jobID:
+			return 3
+		case job.State == statusCompleted || embeddingJobSatisfied(job):
+			return 2
+		case job.State != statusAbandoned:
+			return 1
+		default:
+			return 0
+		}
+	}
+	for _, job := range jobs {
+		if idx, exists := indexByBinding[job.BindingID]; exists {
+			if rank(job) > rank(selected[idx]) {
+				selected[idx] = job
+			}
+			continue
+		}
+		indexByBinding[job.BindingID] = len(selected)
+		selected = append(selected, job)
+	}
+	return selected
 }
 
 func missingRequiredEmbedding(profile document.ProcessingProfileV1, embeddings []store.EmbeddingJobStatus) bool {
@@ -2104,7 +2159,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 				return jobIDs, err
 			}
 		case document.EmbeddingInputOriginalFile:
-			generation = directEmbeddingGeneration(version, profile.record.Fingerprint,
+			generation = store.DirectEmbeddingGeneration(version, profile.record.Fingerprint,
 				fingerprints.EmbeddingInput[binding.Name], binding)
 		case document.EmbeddingInputRenditionChunk:
 			generation, err = service.chunkEmbeddingGeneration(ctx, version, profile, binding)
@@ -2117,9 +2172,9 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 		default:
 			return jobIDs, fmt.Errorf("embedding binding %q has an unsupported input kind", binding.Name)
 		}
-		if binding.InputKind == document.EmbeddingInputRenditionChunk {
+		if binding.InputKind == document.EmbeddingInputRenditionChunk || binding.InputKind == document.EmbeddingInputOriginalFile {
 			generation.AdmissionOrigin = store.EmbeddingAdmissionOriginExplicit
-			if options.watchChunks {
+			if options.watchChunks && binding.InputKind == document.EmbeddingInputRenditionChunk {
 				generation.AdmissionOrigin = store.EmbeddingAdmissionOriginAutomaticWatch
 			}
 		}
@@ -2408,22 +2463,6 @@ func (service *Service) chunkEmbeddingGeneration(ctx context.Context, version st
 		ChunkPolicyFingerprint: generated.PolicyFingerprint, FormatterFingerprint: sha256Text(binding.Chunk.Formatter),
 		AttachmentID: view.Attachment.ID, Inputs: inputs, CreatedAt: view.Attachment.AttachedAt,
 	}, nil
-}
-
-func directEmbeddingGeneration(version store.ContentVersion, profileFingerprint,
-	embeddingInputFingerprint string, binding document.EmbeddingBindingV1,
-) store.EmbeddingInputGenerationRecord {
-	id := store.LengthPrefixedSHA256("docbank/direct-file-input-generation/v1", version.ID, version.BlobHash,
-		profileFingerprint, binding.Name, embeddingInputFingerprint)
-	return store.EmbeddingInputGenerationRecord{ID: id, SourceVersionID: version.ID,
-		ProcessingProfileFingerprint: profileFingerprint,
-		EvidenceFingerprint:          store.LengthPrefixedSHA256("docbank/direct-file-evidence/v1", version.BlobHash),
-		TokenizerFingerprint:         store.LengthPrefixedSHA256("docbank/direct-file-tokenizer/v1", "none"),
-		ChunkPolicyFingerprint:       embeddingInputFingerprint,
-		FormatterFingerprint:         store.LengthPrefixedSHA256("docbank/direct-file-formatter/v1", binding.DocumentFormatter, binding.ModelInput.Fingerprint),
-		GenerationChecksum:           version.BlobHash,
-		Inputs:                       []store.EmbeddingInputReference{{ID: version.ID, RenderedChecksum: version.BlobHash}},
-		CreatedAt:                    version.RecordedAt}
 }
 
 func sha256Text(value string) string {

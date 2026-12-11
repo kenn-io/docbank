@@ -383,7 +383,9 @@ Historical versions and trash do not inflate live duplicate groups. To inspect
 all retained references for one hash, call `GET /api/v1/content-references` with
 `sha256`, `limit`, and `offset`. The lookup distinguishes current versions, live
 history, and trash. Duplicate discovery is a separate HTTP read and does not
-change text-search results or automatically collapse them.
+change text-search results or automatically collapse them. To find any live
+current file by hash, including a single copy, add `live_current=true`, or use
+the MCP tool `find_documents_by_hash`.
 
 ## Export search counts
 
@@ -416,6 +418,8 @@ vault's metadata, and a separate run endpoint executes a saved query. Saved
 definitions and run receipts survive backup and restore, whereas snapshot rows
 do not. You can also manage saved definitions in the
 [web management screen](web.md#saved-queries-and-highlights).
+
+Empty submitted searches can be kept in the opt-in [private search miss log](../configuration.md#private-search-miss-log). The log keeps query receipts without document excerpts and stays out of backups and portable bundles.
 
 A query payload uses `QueryV1`, a JSON object with version `v: 1`, search text,
 filters, and optional syntax, mode, and sort choices. A saved mode such as

@@ -434,7 +434,7 @@ export class Photos {
   private readonly lifetime = new AbortController();
   private controller = new AbortController();
   private facetsController = new AbortController();
-  private needsFacets = false;
+  private needsFacets = true;
   private rejectsController = new AbortController();
   private disposed = false;
 
@@ -790,7 +790,7 @@ export class Photos {
     this.cursor = undefined;
     this.relevanceAvailable = false;
     this.facetsError = "";
-    this.needsFacets = false;
+    this.needsFacets = true;
     this.started = false;
     this.error = "";
     this.expired = false;
@@ -840,6 +840,7 @@ export class Photos {
     let signal = controller.signal;
     try {
       const first = !this.started;
+      if (first && this.needsFacets) void this.retryFacets();
       let pages = 0;
       do {
         signal = this.projection
@@ -902,8 +903,7 @@ export class Photos {
       );
       if (first && !controller.signal.aborted) {
         if (this.fallbackReason && !this.timeline) void this.loadTimeline();
-        this.needsFacets = true;
-        void this.retryFacets();
+        if (this.needsFacets) void this.retryFacets();
       }
       if (!controller.signal.aborted) return { accepted: true, empty: this.total === 0 };
     } catch (cause) {
@@ -1632,8 +1632,11 @@ export class Photos {
     return this.withoutCounts || !this.filtersOpen;
   }
 
+  // Lexical counts don't depend on the first page, so they may start while it loads.
   async retryFacets() {
-    if (this.disposed || !this.started || this.facetsLoading || this.countsHidden) return;
+    const ready =
+      this.started || ((this.loading || Boolean(this.error)) && this.query.mode === "lexical");
+    if (this.disposed || !ready || this.facetsLoading || this.countsHidden) return;
     if (this.snapshotID || (this.query.mode !== "lexical" && !this.fallbackReason)) {
       this.needsFacets = false;
       return;

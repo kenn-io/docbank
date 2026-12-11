@@ -474,7 +474,17 @@ curl --fail-with-body --get \
 The response returns one page ordered with live current references first, then
 live prior versions, then trash. A result includes a path only when the node is
 live. An empty result means no content version currently references the hash,
-even if GC has not yet swept the unreferenced bytes.
+even if GC has not yet swept the unreferenced bytes. Set `live_current=true` to
+return only live current documents, or pass an optional exact nonnegative
+`size`. MCP agents can use `find_documents_by_hash` with `sha256` and optional
+`size` for the same bounded lookup.
+
+MCP pages can shorten to fit the response limit. Pass `next_offset` as the
+nonnegative `offset` to continue. An oversized single match has
+`metadata_truncated=true` and a bare media type; its media type or path can be
+empty to fit. Use HTTP `getNode` with the returned node ID for full current path
+metadata and `getContentVersion` with the version ID for the full immutable
+media type.
 
 ### Open an exact version in the browser
 

@@ -34,21 +34,23 @@ var supportedProtocolVersions = []string{
 
 // Server owns the Docbank MCP server and its daemon lease.
 type Server struct {
-	sdk    *sdkmcp.Server
-	daemon *daemonLease
-	plans  *processingPlanRegistry
+	sdk          *sdkmcp.Server
+	daemon       *daemonLease
+	plans        *processingPlanRegistry
+	hostedVaults bool
 }
 
 // ServerOptions fixes process-wide capabilities before the MCP server starts.
 // The catalog never changes during the lifetime of a server.
 type ServerOptions struct {
-	AllowProcessing    bool
-	AllowPackageWrites bool
-	AllowPhotoEdits    bool
-	AllowExportWrites  bool
-	AllowReportWrites  bool
-	AllowKataWrites    bool
-	Logger             *slog.Logger
+	AllowProcessing     bool
+	AllowPackageWrites  bool
+	AllowPhotoEdits     bool
+	AllowExportWrites   bool
+	AllowReportWrites   bool
+	AllowKataWrites     bool
+	DisableHostedVaults bool
+	Logger              *slog.Logger
 }
 
 // NewServer creates a read-only Docbank MCP server.
@@ -121,7 +123,7 @@ func newServerWithOptionsAndDaemon(
 	sdk.AddReceivingMiddleware(normalizeToolCatalog)
 	sdk.AddReceivingMiddleware(normalizeResourceCatalogs)
 	sdk.AddReceivingMiddleware(enforcePrivateResultCap(implementation, logger))
-	return &Server{sdk: sdk, daemon: daemon, plans: plans}
+	return &Server{sdk: sdk, daemon: daemon, plans: plans, hostedVaults: !options.DisableHostedVaults}
 }
 
 func enforcePrivateResultCap(implementation *sdkmcp.Implementation, logger *slog.Logger) sdkmcp.Middleware {

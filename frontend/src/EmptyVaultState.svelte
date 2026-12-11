@@ -88,15 +88,14 @@
           surface={index === 0 ? "solid" : undefined}
           disabled={!!uploadDisabledReason}
           title={uploadDisabledReason || undefined}
+          label={item.label}
           onclick={() => choose(item.choice)}
         >
           <item.icon size="14" aria-hidden="true" />
-          {item.label}
         </Button>
       {/each}
-      <Button size="sm" onclick={onwatchfolder}>
+      <Button size="sm" label="Watch a folder" onclick={onwatchfolder}>
         <FolderSyncIcon size="14" aria-hidden="true" />
-        Watch a folder
       </Button>
     </EmptyState>
 
@@ -106,13 +105,12 @@
 
     <Card level="inset" padding="md" title="Set up with your coding agent">
       {#snippet actions()}
-        <Button size="sm" onclick={copyPrompt}>
+        <Button size="sm" label={promptFeedback || "Copy prompt"} onclick={copyPrompt}>
           {#if promptFeedback === "Copied"}
             <CheckIcon size="14" aria-hidden="true" />
           {:else}
             <CopyIcon size="14" aria-hidden="true" />
           {/if}
-          {promptFeedback || "Copy prompt"}
         </Button>
         <span class="kit-sr-only" role="status">{promptFeedback}</span>
       {/snippet}

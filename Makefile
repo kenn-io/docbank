@@ -29,13 +29,12 @@ LDFLAGS = -X go.kenn.io/docbank/internal/version.Version=$(VERSION) \
 # fts5: enable the SQLite FTS5 full-text search extension
 BUILD_TAGS := fts5
 
-# gotestsum writes gotestsum/<suite>.json. Linux, pure-Go, and macOS jobs upload
-# every run; other Go jobs upload failures and reruns. CI sets PG_SUITE so each
-# PostgreSQL version has its own files.
+# gotestsum writes gotestsum/<suite>.json, which CI uploads on every run for its
+# shuffle seeds. CI sets PG_SUITE so each PostgreSQL version has its own files.
 PG_SUITE ?= postgres
 gotestsum = mkdir -p gotestsum && scripts/with-test-tmpdir.sh go tool gotestsum --format pkgname-and-test-fails --format-icons text \
-	--jsonfile gotestsum/$(1).json --rerun-fails=2 --rerun-fails-report gotestsum/$(1)-reruns.txt \
-	--packages "$(2)" --
+	--jsonfile gotestsum/$(1).json \
+	--packages "$(2)" -- -shuffle=on
 
 # Output directory for make homebrew.
 BINDIR ?= bin
@@ -60,7 +59,7 @@ override GOFLAGS += -trimpath
 endif
 export GOFLAGS
 
-.PHONY: build homebrew install clean test test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test theme-contrast-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci check-timing-suppressions tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-assets-sync docs-build docs-serve docs-link docs-deploy help
+.PHONY: build homebrew install clean test test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test theme-contrast-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci check-timing-suppressions tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve docs-link docs-deploy help
 
 build: frontend
 	CGO_ENABLED=1 go build -tags "$(BUILD_TAGS)" -ldflags="$(LDFLAGS)" -o bin/ ./cmd/docbank
@@ -241,9 +240,6 @@ bridge-contract:
 docs-assets-test:
 	bash scripts/docs-assets-sync.test.sh
 
-docs-assets-sync:
-	./scripts/sync-docs-assets.sh
-
 docs-build: bridge-contract docs-subpath-test
 	node scripts/docs/build.mjs
 
@@ -267,7 +263,7 @@ docs-deploy:
 	./scripts/deploy-docs.sh
 
 help:
-	@echo "Targets: build homebrew install clean test test-pg backend-coverage test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test redaction-review-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-assets-sync docs-build docs-serve docs-link docs-deploy"
+	@echo "Targets: build homebrew install clean test test-pg backend-coverage test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test redaction-review-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve docs-link docs-deploy"
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:

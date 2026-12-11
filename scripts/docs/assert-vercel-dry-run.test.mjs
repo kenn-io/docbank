@@ -15,7 +15,6 @@ const required = [
   "scripts/vercel-install-docs.sh",
   "scripts/vercel-build-docs.sh",
   "scripts/sync-docs-assets.sh",
-  "scripts/docs-assets.ref",
   "scripts/docs-assets.txt",
   "scripts/docs/build.mjs",
   "scripts/docs/verify-site.mjs",

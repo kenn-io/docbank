@@ -536,8 +536,8 @@
     </dl>
     <div class="tool-actions">
       {#if onhide}<Button disabled={busy} onclick={onhide}>Close</Button>{/if}
-      <Button disabled={busy} onclick={() => void refreshExport(item)}
-        ><RefreshCwIcon size="14" aria-hidden="true" /> Refresh receipt</Button
+      <Button disabled={busy} label="Refresh receipt" onclick={() => void refreshExport(item)}
+        ><RefreshCwIcon size="14" aria-hidden="true" /></Button
       >
       <Button tone="info" surface="solid" disabled={busy} onclick={() => void download(item)}
         >Download PDF</Button

@@ -4,19 +4,51 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"uuid"
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/processing"
 )
 
 // API uses generated operations with this daemon's ownership-proven connection.
 func (c *Connection) API() *apiclient.Client {
 	return apiclient.NewClient(apiTransport{connection: c})
+}
+
+// maxHostedAPIResponseBytes and maxHostedAPIErrorBytes bound JSON responses
+// forwarded from a remote hosted vault, matching the hosted browser path.
+const (
+	maxHostedAPIResponseBytes = 16 << 20
+	maxHostedAPIErrorBytes    = 16 << 10
+)
+
+// HostedAPI uses the same generated operations against one hosted vault, which
+// the daemon serves below /hosted/<provider>/<vault ID> with its own credential.
+func (c *Connection) HostedAPI(provider string, vault uuid.UUID) (*apiclient.Client, error) {
+	prefix, err := hostedPrefix(provider, vault)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.NewClient(apiTransport{connection: c, prefix: prefix}), nil
+}
+
+func hostedPrefix(provider string, vault uuid.UUID) (string, error) {
+	if !config.ValidHostedProviderName(provider) {
+		return "", fmt.Errorf("invalid provider name %q", provider)
+	}
+	if vault == uuid.Nil() {
+		return "", errors.New("hosted vault ID is required")
+	}
+	return hostedvault.Prefix + "/" + url.PathEscape(provider) + "/" + vault.String(), nil
 }
 
 // apiWithResponse retains HTTP metadata for receipt validation and stream ownership.
@@ -37,11 +69,13 @@ type apiTransport struct {
 	connection *Connection
 	response   **http.Response
 	errorLimit int64
+	// prefix addresses a hosted vault below the daemon's base URL.
+	prefix string
 }
 
 func (t apiTransport) OwnsResponseBody() bool { return t.response != nil }
 
-func (t apiTransport) GetBaseURL() string { return t.connection.base }
+func (t apiTransport) GetBaseURL() string { return t.connection.base + t.prefix }
 
 type bodylessOptions struct{ runtime.RequestOptions }
 
@@ -99,7 +133,11 @@ func (t apiTransport) ExecuteRequest(ctx context.Context, req *http.Request, ope
 		defer func() { _ = resp.Body.Close() }()
 		limit := t.errorLimit
 		if limit == 0 {
-			limit = maxErrorResponseBytes
+			if t.prefix != "" {
+				limit = maxHostedAPIErrorBytes
+			} else {
+				limit = maxErrorResponseBytes
+			}
 		}
 		return nil, decodeErrorLimit(resp, limit)
 	}
@@ -112,7 +150,14 @@ func (t apiTransport) ExecuteRequest(ctx context.Context, req *http.Request, ope
 	if notModified {
 		return result, nil
 	}
-	result.Content, err = io.ReadAll(resp.Body)
+	if t.prefix != "" {
+		result.Content, err = io.ReadAll(io.LimitReader(resp.Body, maxHostedAPIResponseBytes+1))
+		if err == nil && int64(len(result.Content)) > maxHostedAPIResponseBytes {
+			return nil, &responseDecodeError{err: fmt.Errorf("hosted vault response exceeds %d bytes", maxHostedAPIResponseBytes)}
+		}
+	} else {
+		result.Content, err = io.ReadAll(resp.Body)
+	}
 	if err == nil && len(result.Content) == 0 && resp.StatusCode != http.StatusNoContent && (resp.StatusCode != http.StatusAccepted || req.Method != http.MethodPost || (req.URL.Path != "/api/daemon/shutdown" && req.URL.Path != "/api/v1/settings/restart")) {
 		err = io.EOF
 	}

@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/mcp"
+	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -235,6 +236,39 @@ var searchCmd = &cobra.Command{
 		defer func() {
 			if retErr == nil {
 				reportSearch(cmd, c, searchType, empty, searchAgent)
+				if empty {
+					receipt := api.MissLogRequest{
+						Query:         query,
+						RequestedMode: "lexical",
+						ActualMode:    "lexical",
+						Filters: api.BuildMissLogFilters(api.MissLogFilters{
+							TagID:          rep.TagID,
+							MIMEType:       rep.MIMEType,
+							UnderPath:      rep.UnderPath,
+							UnderNodeID:    rep.UnderNodeID,
+							ModifiedSince:  rep.ModifiedSince,
+							ModifiedBefore: rep.ModifiedBefore,
+							PDFFilter:      rep.PDFFilter,
+							SourcePresent:  rep.SourcePresent,
+							AsOf:           searchAsOf,
+						}),
+					}
+					if rep.Fuzzy != nil {
+						receipt.RequestedMode = "fuzzy"
+						if rep.Fuzzy.Status != store.FuzzyStatusNotRun {
+							receipt.ActualMode = "fuzzy"
+						}
+					}
+					if automatic.report != nil {
+						receipt.RequestedMode = automatic.report.RequestedMode
+						receipt.ActualMode = automatic.report.ActualMode
+						receipt.Profile = automatic.profile
+					} else if automatic.reason != "" {
+						receipt.RequestedMode = "hybrid"
+						receipt.Profile = automatic.profile
+					}
+					c.RecordMiss(cmd.Context(), receipt)
+				}
 			}
 		}()
 		var hints []searchHint
@@ -466,6 +500,22 @@ func runDocumentSearch(cmd *cobra.Command, c *daemonconn.Connection, query strin
 	defer func() {
 		if retErr == nil {
 			reportSearch(cmd, c, report.ActualMode, len(report.Results) == 0, searchAgent)
+			if len(report.Results) == 0 {
+				var fingerprint string
+				if len(options.ContentVersionIDs) > 0 {
+					fingerprint, _ = processing.SourceFenceFingerprint(processing.SourceFence{
+						VaultUID: info.VaultID, ContentVersionIDs: options.ContentVersionIDs,
+					})
+				}
+				c.RecordMiss(cmd.Context(), api.MissLogRequest{
+					Query:            query,
+					RequestedMode:    report.RequestedMode,
+					ActualMode:       report.ActualMode,
+					Profile:          options.Profile,
+					FenceFingerprint: fingerprint,
+					Filters:          api.BuildMissLogFilters(api.MissLogFilters{AsOf: options.AsOf}),
+				})
+			}
 		}
 	}()
 	if options.JSON {

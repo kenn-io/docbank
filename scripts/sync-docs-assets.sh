@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
+# Hydrate the published docs screenshots from the tip of the docs-assets orphan
+# branch. Accepting a reviewed capture publishes to that branch, so the build
+# asks the remote for its current tip instead of trusting any local ref.
+# DOCBANK_DOCS_USE_LOCAL_ASSET_BRANCHES=1 uses this repository's local
+# docs-assets branch instead, for testing an unpublished set.
+# Prints the hydrated directory on stdout.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 remote="${DOCBANK_DOCS_ASSETS_REMOTE:-https://github.com/kenn-io/docbank.git}"
 manifest="${DOCBANK_DOCS_ASSETS_MANIFEST:-$script_dir/docs-assets.txt}"
-ref_file="${DOCBANK_DOCS_ASSETS_REF:-$script_dir/docs-assets.ref}"
+use_local_branch="${DOCBANK_DOCS_USE_LOCAL_ASSET_BRANCHES:-false}"
+branch_ref=refs/heads/docs-assets
 cache_root="${DOCBANK_DOCS_ASSETS_CACHE:-$repo_root/.cache/docs-assets}"
 max_png_bytes=$((10 * 1024 * 1024))
 
@@ -22,16 +29,6 @@ fi
 
 if [[ ! -f "$manifest" ]]; then
   printf 'docs asset manifest is missing: %s\n' "$manifest" >&2
-  exit 1
-fi
-if [[ ! -f "$ref_file" ]]; then
-  printf 'docs asset ref is missing: %s\n' "$ref_file" >&2
-  exit 1
-fi
-
-asset_ref="$(tr -d '\r\n' < "$ref_file")"
-if [[ ! "$asset_ref" =~ ^[0-9a-f]{40}$ ]]; then
-  printf 'docs asset ref must be one full lowercase commit SHA\n' >&2
   exit 1
 fi
 if [[ ! -s "$manifest" ]] || grep -q '^$' "$manifest"; then
@@ -53,6 +50,44 @@ while IFS= read -r name; do
   fi
 done < "$manifest"
 
+scratch="$(mktemp -d)"
+staging=""
+cleanup() {
+  rm -rf -- "$scratch"
+  if [[ -n "${staging:-}" ]]; then
+    rm -rf -- "$staging"
+  fi
+}
+trap cleanup EXIT INT TERM
+
+export GIT_CONFIG_GLOBAL="$scratch/gitconfig"
+export GIT_CONFIG_NOSYSTEM=1
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE
+
+source_name="$remote docs-assets"
+asset_ref=""
+if [[ "$use_local_branch" == "1" || "$use_local_branch" == "true" ]]; then
+  if asset_ref="$(git -C "$repo_root" rev-parse --verify --quiet "$branch_ref^{commit}")"; then
+    remote="file://$repo_root"
+    source_name="local docs-assets"
+  else
+    printf 'local docs-assets branch not found; using %s\n' "$source_name" >&2
+  fi
+fi
+if [[ -z "$asset_ref" ]]; then
+  if ! remote_tip="$(${DOWNLOAD_RETRY:-} git ls-remote "$remote" "$branch_ref")"; then
+    printf 'could not read the docs-assets tip from %s\n' "$remote" >&2
+    exit 1
+  fi
+  asset_ref="${remote_tip%%[[:space:]]*}"
+fi
+if [[ ! "$asset_ref" =~ ^[0-9a-f]{40}$ ]]; then
+  printf 'could not resolve docs-assets tip from %s\n' "$source_name" >&2
+  exit 1
+fi
+printf 'docs assets from %s %s\n' "$source_name" "$asset_ref" >&2
+
 destination="$cache_root/$asset_ref"
 
 cache_is_valid() {
@@ -69,33 +104,19 @@ cache_is_valid() {
 }
 
 if cache_is_valid; then
-  printf 'docs assets ready at %s\n' "$destination"
+  printf '%s\n' "$destination"
   exit 0
 fi
 
 mkdir -p "$cache_root"
-scratch="$(mktemp -d)"
-staging="$cache_root/.${asset_ref}.next.$$"
 previous="$cache_root/.${asset_ref}.previous"
-cleanup() {
-  rm -rf -- "$scratch"
-  if [[ -n "${staging:-}" ]]; then
-    rm -rf -- "$staging"
-  fi
-}
-trap cleanup EXIT INT TERM
-
-export GIT_CONFIG_GLOBAL="$scratch/gitconfig"
-export GIT_CONFIG_NOSYSTEM=1
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
-unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE
 
 git_repo="$scratch/repository.git"
 git init --bare --quiet "$git_repo"
 ${DOWNLOAD_RETRY:-} git -C "$git_repo" fetch --quiet --depth=1 "$remote" "$asset_ref"
 fetched="$(git -C "$git_repo" rev-parse 'FETCH_HEAD^{commit}')"
 if [[ "$fetched" != "$asset_ref" ]]; then
-  printf 'fetched docs asset commit differs from pinned ref\n' >&2
+  printf 'fetched docs asset commit differs from the docs-assets tip\n' >&2
   exit 1
 fi
 if [[ -n "$(git -C "$git_repo" show -s --format='%P' "$asset_ref")" ]]; then
@@ -114,6 +135,7 @@ if git -C "$git_repo" ls-tree -r "$asset_ref" | awk '$1 != "100644" { found=1 } 
   exit 1
 fi
 
+staging="$cache_root/.${asset_ref}.next.$$"
 mkdir "$staging"
 while IFS= read -r name; do
   git -C "$git_repo" show "$asset_ref:$name" > "$staging/$name"
@@ -145,4 +167,4 @@ if ! mv "$staging" "$destination"; then
 fi
 staging=""
 rm -rf -- "$previous"
-printf 'docs assets ready at %s\n' "$destination"
+printf '%s\n' "$destination"

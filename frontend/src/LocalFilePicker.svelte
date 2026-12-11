@@ -61,17 +61,19 @@
   size="sm"
   surface="soft"
   {disabled}
+  label="Choose files"
   onclick={() => {
     onopen?.();
     choose("files");
-  }}><FileUpIcon size="14" />Choose files</Button
+  }}><FileUpIcon size="14" /></Button
 >
 <Button
   size="sm"
   surface="soft"
   {disabled}
+  label="Choose folder"
   onclick={() => {
     onopen?.();
     choose("folder");
-  }}><FolderOpenIcon size="14" />Choose folder</Button
+  }}><FolderOpenIcon size="14" /></Button
 >

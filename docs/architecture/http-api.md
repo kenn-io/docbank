@@ -1038,7 +1038,9 @@ The response returns `requested_mode`, `actual_mode`, `coverage`,
 `degradations`, `results`, `truncated`, and `trace` (populated when
 `explain: true`). When you opt into reranking, the response also returns a
 `reranking` receipt with `applied`, `degraded`, or `skipped`, a bounded
-candidate count, and a degradation cause if applicable. Each result carries its
+candidate count, and a degradation cause if applicable. Applied receipts also
+include `profile_id`, the identity of the reranker that produced the scores;
+skipped and degraded receipts omit it. Each result carries its
 vault, node, and content-version identity with bounded evidence references. The
 source fence runs before retrieval, and vector scoring uses only eligible rows
 from current, live attachments. When reranking is applied, each reranked result
@@ -2691,6 +2693,12 @@ carries the complete immutable version, its current node projection, whether
 that version is the node's current head, and a path only while the node is
 live. Results are bounded and deterministic: live current references, then live
 history, then trashed references.
+
+Set `live_current=true` to return only live current documents. Optional `size`
+matches the exact nonnegative byte size, and omitting it differs from
+`size=0`. Totals and paging apply after filtering. An unknown hash or size
+mismatch returns HTTP 200 with an empty `items` array. These filters use daemon
+protocol revision 141.
 
 `GET /duplicates` finds hashes shared by at least two live current file nodes,
 returning `items`, `total`, and `total_references` for that population while

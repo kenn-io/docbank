@@ -146,14 +146,13 @@
     size="sm"
     tone={controller ? "danger" : "info"}
     surface={controller ? "soft" : surface}
+    label={controller ? "Cancel" : "Download"}
     onclick={() => void download()}
   >
     {#if controller}
       <XIcon size="14" aria-hidden="true" />
-      Cancel
     {:else}
       <DownloadIcon size="14" aria-hidden="true" />
-      Download
     {/if}
   </Button>
   {#if progress}

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-07
+last_edited: 2026-12-09
 title: Configuration
 description: Vault location, data layout, config.toml, and environment variables.
 ---
@@ -55,6 +55,7 @@ Docbank creates this directory layout on first use:
 │   ├── <aa>/<sha256>.zst # managed compressed loose representation
 │   └── tmp/             # staging for in-flight writes
 ├── email-pdf-spool/     # isolated email PDF input/output staging
+├── miss-log/            # optional private empty-search receipts
 ├── logs/                # JSON logs from background daemons
 ├── web-launch/          # owner-private browser authentication handoff
 ├── web-downloads/       # private, temporary verified browser downloads
@@ -1608,6 +1609,22 @@ retry immediately after fixing it.
 Startup still fails for an undefined legacy credential binding, invalid runtime
 configuration, or mismatched descriptor.
 
+#### Automatic MP4 embeddings
+
+Set `auto_discover_video = true` in an `[embedding_profiles.<name>]` binding
+with `input_kind = "original_file"` and the Voyage runtime. The capability
+manifest must record a passing `video_mp4` probe. Configuration rejects a
+`max_input_bytes` above 20,000,000 bytes, [Voyage's per-video limit](https://docs.voyageai.com/reference/multimodal-embeddings-api),
+and discovery skips larger files. Allow for request encoding in the runtime's
+`max_request_bytes`.
+
+Docbank's MP4 byte inspection caps input at 20 MiB. The daemon wires Voyage
+for automatic video uploads. Gemini's adapter is available to Go applications.
+
+Vault-wide discovery requires its own consent for the binding. A grant for
+explicit builds covers only the files the operator selects. Follow the
+[automatic MP4 setup](usage/document-processing.md#embed-mp4s-automatically) to review it.
+
 #### Local text indexing
 
 To approve Nomic indexing for the vault and future imports, run
@@ -2000,3 +2017,43 @@ cached. On provider failures, Docbank logs only a status code or error class,
 never the URL. Choose a provider that permits this setup; the
 [public OpenStreetMap tile service requires a Referer](https://operations.osmfoundation.org/policies/tiles/)
 and is incompatible with this policy.
+
+## Private search miss log
+
+The operator can enable a local log of searches that return no hits. It is off
+by default. On a shared daemon, enabling it lets the operator read every
+caller's recorded queries. Records live as owner-private files in the vault's
+`miss-log/` directory.
+
+```toml
+[miss_log]
+enabled = false
+retention_days = 90
+max_records = 5000
+```
+
+The daemon reads `[miss_log]` at startup; run `docbank daemon restart` after
+changing it. `retention_days` accepts 1–365 days and `max_records` accepts
+1–100000 unlabeled records (0 selects the default). Operator-labeled receipts
+are exempt from count pruning but still expire after `retention_days`.
+
+The CLI, web app, TUI, and daemon-backed MCP (`search_documents`,
+`find_conflicts`, and `answer_question`) report submitted searches that show no
+results. Name and folder matches count as results. Errors, refreshes, saved
+searches, hidden photo searches, bare API calls, and embedded library calls
+create no record.
+
+Not in the latest release yet: manage and export retained receipts with
+`docbank miss-log list`, `label <id>`, `export <file>`, `delete <id>`, and
+`purge`. Management requires the master API credential and stays available when
+recording is disabled. Browser sessions can only submit misses, and MCP has no
+miss-log management tools.
+
+Labeling marks a retained miss as `missing` (requiring a live `--expected` node
+ID whose current version the daemon pins) or `none_in_vault`. `export` writes
+labeled misses as JSONL (`source_record_id`, `question`, `verdict`, and
+optional `expected`) to a new owner-only local file and prints only counts.
+
+The log stays out of telemetry, logical backups, and portable bundles. An
+overwrite restore leaves the target's own miss records in place. Filesystem
+snapshots and copies of the vault directory can still retain deleted records.

@@ -59,7 +59,6 @@
   .panel-resizer {
     display: flex;
     align-self: stretch;
-    margin-inline-start: calc(1px - var(--split-handle-size));
   }
 
   .panel-resizer :global(.kit-split-resize-handle) {

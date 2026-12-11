@@ -219,10 +219,10 @@
           tone="info"
           surface="solid"
           disabled={disabled || pending || newName === ""}
+          label="Create"
           onclick={() => void create()}
         >
           {#if pending && !editingID}<Spinner size={13} />{:else}<PlusIcon size="14" />{/if}
-          Create
         </Button>
       </form>
 
@@ -324,9 +324,10 @@
         tone="danger"
         surface="solid"
         disabled={disabled || pending}
+        label={pending ? "Deleting…" : "Delete tag"}
         onclick={() => void confirmDelete()}
       >
-        {#if pending}<Spinner size={14} /> Deleting…{:else}<Trash2Icon size="14" /> Delete tag{/if}
+        {#if pending}<Spinner size={14} />{:else}<Trash2Icon size="14" />{/if}
       </Button>
     {:else}
       <Button surface="soft" disabled={pending} onclick={close}>Done</Button>

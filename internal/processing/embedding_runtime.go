@@ -230,7 +230,7 @@ func (runtime *ProviderEmbeddingRuntime) prepareJPEG(ctx context.Context, data [
 }
 
 func embeddingSourceLimit(work EmbeddingWork) int64 {
-	if work.Descriptor.ID == openaicompat.ProviderID {
+	if work.Descriptor.ID == openaicompat.ProviderID || work.Automatic() {
 		return min(work.Binding.MaxInputBytes, media.MaxBytes)
 	}
 	return work.Binding.MaxInputBytes

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media"
 )
 
 // ImagePreparationError distinguishes retryable input/runtime failures from a
@@ -47,6 +48,7 @@ type EmbeddingReconcileRequest struct {
 	ImageRejections        map[ImagePreparationRejectionKey]struct{}
 	MaxImageRejections     int
 	ImageProfiles          []ProcessingProfileRecord
+	AutomaticVideoBindings map[string]struct{}
 	ImageAfter             ImageReconcilePosition
 	PrepareImageGeneration func(context.Context, ProcessingProfileRecord, document.EmbeddingBindingV1, string) (EmbeddingInputGenerationRecord, document.EmbeddingDescriptor, error)
 	After                  string
@@ -110,9 +112,9 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 		return EmbeddingReconcileResult{}, err
 	}
 	result := EmbeddingReconcileResult{}
-	if !request.SkipImages && request.PrepareImageGeneration != nil {
+	if !request.SkipImages && (request.PrepareImageGeneration != nil || len(request.AutomaticVideoBindings) != 0) {
 		var err error
-		result.ImageNext, err = s.discoverImageEmbeddingJobs(ctx, request, executable, &result.ConsentExpiresAt)
+		result.ImageNext, err = s.discoverMediaEmbeddingJobs(ctx, request, executable, &result.ConsentExpiresAt)
 		if err != nil {
 			return result, err
 		}
@@ -205,10 +207,11 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 				if err == nil && suppression.active {
 					continue
 				}
-				if binding.InputKind == document.EmbeddingInputRenditionChunk && generation.AdmissionOrigin == EmbeddingAdmissionOriginAutomaticWatch {
-					// A watch-admitted generation may enter explicit recovery only
-					// when durable explicit-request intent was recorded. Watch-only
-					// recovery stays with the watch backfill lane using live routing.
+				if (binding.InputKind == document.EmbeddingInputRenditionChunk || binding.InputKind == document.EmbeddingInputOriginalFile) &&
+					generation.AdmissionOrigin == EmbeddingAdmissionOriginAutomaticWatch {
+					// Automatic generations enter explicit recovery only when
+					// durable explicit-request intent was recorded; otherwise
+					// automatic discovery re-admits them under live settings.
 					requested, err := generationHasExplicitRequestTx(ctx, tx, generation.ID, binding.Name)
 					if err != nil {
 						return err
@@ -232,20 +235,11 @@ func (s *Store) ReconcileEmbeddingJobs(ctx context.Context, request EmbeddingRec
 				jobID := embeddingJobID(s.vaultID, generation.SourceVersionID, profile.Fingerprint,
 					binding.Name, binding.InputKind, generation.ID, prior.GrantID,
 					prior.ProcessingIncarnationID, prior.RevocationFence)
-				var state string
-				var failure sql.NullString
-				err = tx.QueryRowContext(ctx, `SELECT state,failure_code
-					FROM embedding_jobs WHERE job_id=$1`, jobID).Scan(&state, &failure)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				enqueue, err := embeddingReconcileJobNeedsEnqueueTx(ctx, tx, jobID, binding, request.ObserveEligibleBinding)
+				if err != nil {
 					return err
 				}
-				const failedState = "failed"
-				recoverableAuthorization := state == failedState && failure.Valid &&
-					EmbeddingFailureCode(failure.String) == EmbeddingFailureAuthorization
-				if request.ObserveEligibleBinding != nil && (state != failedState || recoverableAuthorization) && state != "completed" {
-					request.ObserveEligibleBinding(binding)
-				}
-				if err == nil && state != "abandoned" && !recoverableAuthorization {
+				if !enqueue {
 					continue
 				}
 				candidates = append(candidates, embeddingReconcileCandidate{request: EmbeddingJobRequest{
@@ -381,7 +375,7 @@ func embeddingReconcileConsentTx(ctx context.Context, tx *sql.Tx, vaultID, profi
 	return ProviderOperationAuthorizationRequest{}, false, nil
 }
 
-func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request EmbeddingReconcileRequest, executable map[string]struct{}, consentExpiry *time.Time) (ImageReconcilePosition, error) {
+func (s *Store) discoverMediaEmbeddingJobs(ctx context.Context, request EmbeddingReconcileRequest, executable map[string]struct{}, consentExpiry *time.Time) (ImageReconcilePosition, error) {
 	type target struct {
 		version  string
 		profile  ProcessingProfileRecord
@@ -398,8 +392,14 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 		profiles[profile.Fingerprint] = profile
 	}
 	var targets []target
-	type pair struct{ profile, version string }
+	type pair struct {
+		profile string
+		version ContentVersion
+		kind    string
+	}
 	var pairs []pair
+	var jobs []EmbeddingJobRequest
+	postgres := s.postgresSchema != ""
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		names := slices.Sorted(maps.Keys(profiles))
 		for _, name := range names {
@@ -411,18 +411,30 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 				return err
 			}
 			var eligibility []string
+			videoMaxBytes := int64(0)
 			for _, binding := range portable.Embeddings {
 				if _, ok := executable[binding.Descriptor.Fingerprint]; !ok {
 					continue
 				}
 				switch binding.InputKind {
 				case document.EmbeddingInputImage:
-					eligibility = append(eligibility, "(a.display_file_id=f.file_id AND "+photoDescriptionEligibility+")")
+					if request.PrepareImageGeneration != nil {
+						eligibility = append(eligibility, "(a.display_file_id=f.file_id AND "+photoDescriptionEligibility+")")
+					}
 				case document.EmbeddingInputFace:
-					eligibility = append(eligibility, "("+liveFaceEmbeddingSourcePredicate+" AND EXISTS(SELECT 1 FROM photo_faces face WHERE face.content_version_id=v.version_id))")
-				case document.EmbeddingInputQueryText, document.EmbeddingInputOriginalFile, document.EmbeddingInputRenditionChunk:
+					if request.PrepareImageGeneration != nil {
+						eligibility = append(eligibility, "("+liveFaceEmbeddingSourcePredicate+" AND EXISTS(SELECT 1 FROM photo_faces face WHERE face.content_version_id=v.version_id))")
+					}
+				case document.EmbeddingInputOriginalFile:
+					if _, automatic := request.AutomaticVideoBindings[name+"/"+binding.Name]; automatic {
+						videoMaxBytes = max(videoMaxBytes, min(binding.MaxInputBytes, media.MaxBytes))
+					}
+				case document.EmbeddingInputQueryText, document.EmbeddingInputRenditionChunk:
 					continue
 				}
+			}
+			if videoMaxBytes > 0 {
+				eligibility = append(eligibility, "(a.display_file_id=f.file_id AND "+videoEmbeddingEligibility(postgres)+" AND v.size<=$2)")
 			}
 			if len(eligibility) == 0 {
 				continue
@@ -431,12 +443,34 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 			if name == request.ImageAfter.ProfileFingerprint {
 				after = request.ImageAfter.ContentVersionID
 			}
-			versions, err := stringColumnTx(ctx, tx, "image reconciliation versions", `SELECT v.version_id FROM content_versions v JOIN nodes n ON n.id=v.node_id JOIN photo_files f ON f.node_id=n.id JOIN photo_assets a ON a.asset_id=f.asset_id WHERE v.version_id>$1 AND n.current_version_id=v.version_id AND (`+strings.Join(eligibility, " OR ")+`) ORDER BY v.version_id LIMIT $2`, after, request.Limit+1-len(pairs))
-			if err != nil {
-				return err
+			args := []any{after}
+			limitPlaceholder := "$2"
+			if videoMaxBytes > 0 {
+				args = append(args, videoMaxBytes)
+				limitPlaceholder = "$3"
 			}
-			for _, version := range versions {
-				pairs = append(pairs, pair{name, version})
+			args = append(args, request.Limit+1-len(pairs))
+			if err := func() error {
+				rows, err := tx.QueryContext(ctx, `SELECT v.version_id,v.blob_hash,v.size,v.recorded_at,a.kind
+					FROM content_versions v JOIN nodes n ON n.id=v.node_id
+					JOIN photo_files f ON f.node_id=n.id JOIN photo_assets a ON a.asset_id=f.asset_id
+					WHERE v.version_id>$1 AND n.current_version_id=v.version_id
+					AND (`+strings.Join(eligibility, " OR ")+`)
+					ORDER BY v.version_id LIMIT `+limitPlaceholder, args...)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = rows.Close() }()
+				for rows.Next() {
+					p := pair{profile: name}
+					if err := rows.Scan(&p.version.ID, &p.version.BlobHash, &p.version.Size, &p.version.RecordedAt, &p.kind); err != nil {
+						return err
+					}
+					pairs = append(pairs, p)
+				}
+				return rows.Err()
+			}(); err != nil {
+				return err
 			}
 			if len(pairs) > request.Limit {
 				break
@@ -451,18 +485,46 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 			if err := json.Unmarshal(profile.CanonicalProfile, &portable); err != nil {
 				return err
 			}
+			var fingerprints document.FingerprintSet
+			if p.kind == "video" {
+				if _, fingerprints, err = document.CanonicalProfile(portable); err != nil {
+					return err
+				}
+			}
 			for _, binding := range portable.Embeddings {
-				if binding.InputKind != document.EmbeddingInputImage && binding.InputKind != document.EmbeddingInputFace {
+				if _, ok := executable[binding.Descriptor.Fingerprint]; !ok {
 					continue
 				}
-				if _, ok := executable[binding.Descriptor.Fingerprint]; !ok {
+				if p.kind == "video" {
+					key := profile.Fingerprint + "/" + binding.Name
+					if _, automatic := request.AutomaticVideoBindings[key]; !automatic || binding.InputKind != document.EmbeddingInputOriginalFile ||
+						p.version.Size > min(binding.MaxInputBytes, media.MaxBytes) {
+						continue
+					}
+					space := request.VectorSpaces[key]
+					if space.ID == "" || space.Descriptor.Fingerprint != binding.Descriptor.Fingerprint {
+						continue
+					}
+					generation := DirectEmbeddingGeneration(p.version, profile.Fingerprint, fingerprints.EmbeddingInput[binding.Name], binding)
+					generation.AdmissionOrigin = EmbeddingAdmissionOriginAutomaticWatch
+					job, found, err := s.discoverAutomaticVideoJobTx(ctx, tx, generation, profile, binding, space.ID, space.Descriptor, request.At, consentExpiry, request.ObserveEligibleBinding)
+					if err != nil {
+						return err
+					}
+					if found {
+						jobs = append(jobs, job)
+					}
+					continue
+				}
+				if request.PrepareImageGeneration == nil ||
+					(binding.InputKind != document.EmbeddingInputImage && binding.InputKind != document.EmbeddingInputFace) {
 					continue
 				}
 				var missing bool
 				if binding.InputKind == document.EmbeddingInputFace {
-					missing, err = faceEmbeddingMissingTx(ctx, tx, p.version, profile.Fingerprint, binding, quality.GridRecipe)
+					missing, err = faceEmbeddingMissingTx(ctx, tx, p.version.ID, profile.Fingerprint, binding, quality.GridRecipe)
 				} else {
-					missing, err = imageEmbeddingMissingTx(ctx, tx, p.version, profile.Fingerprint, binding, quality.GridRecipe)
+					missing, err = imageEmbeddingMissingTx(ctx, tx, p.version.ID, profile.Fingerprint, binding, quality.GridRecipe)
 				}
 				if err != nil {
 					return err
@@ -470,15 +532,15 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 				if !missing {
 					continue
 				}
-				preview, err := visualPreviewGenerationByRecipeTx(ctx, tx, p.version, quality.GridRecipe)
+				preview, err := visualPreviewGenerationByRecipeTx(ctx, tx, p.version.ID, quality.GridRecipe)
 				if err != nil {
 					return err
 				}
-				key := ImagePreparationRejectionKey{profile.Fingerprint, binding.Name, p.version, preview.Checksum}
+				key := ImagePreparationRejectionKey{profile.Fingerprint, binding.Name, p.version.ID, preview.Checksum}
 				if _, rejected := request.ImageRejections[key]; rejected {
 					continue
 				}
-				consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint, binding.DisclosureFingerprint, []string{string(binding.InputKind)}, request.At, consentExpiry, s.postgresSchema != "")
+				consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint, binding.DisclosureFingerprint, []string{string(binding.InputKind)}, request.At, consentExpiry, postgres)
 				if err != nil {
 					return err
 				}
@@ -486,7 +548,7 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 					if request.ObserveEligibleBinding != nil {
 						request.ObserveEligibleBinding(binding)
 					}
-					targets = append(targets, target{version: p.version, profile: profile, binding: binding, checksum: preview.Checksum, consent: consent})
+					targets = append(targets, target{version: p.version.ID, profile: profile, binding: binding, checksum: preview.Checksum, consent: consent})
 				}
 			}
 		}
@@ -494,6 +556,17 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 	})
 	if err != nil {
 		return ImageReconcilePosition{}, err
+	}
+	enqueue := func(job EmbeddingJobRequest) error {
+		err := request.Mutate(ctx, func() error {
+			_, err := s.EnqueueEmbeddingJob(ctx, job)
+			return err
+		})
+		if errors.Is(err, ErrEmbeddingJobFenced) || errors.Is(err, ErrProcessingConsentRevoked) ||
+			errors.Is(err, ErrProcessingConsentExpired) || errors.Is(err, ErrProcessingConsentRequired) {
+			return nil
+		}
+		return err
 	}
 	for _, target := range targets {
 		generation, descriptor, err := request.PrepareImageGeneration(ctx, target.profile, target.binding, target.version)
@@ -517,19 +590,90 @@ func (s *Store) discoverImageEmbeddingJobs(ctx context.Context, request Embeddin
 			}
 			continue
 		}
-		err = request.Mutate(ctx, func() error {
-			_, err := s.EnqueueEmbeddingJob(ctx, EmbeddingJobRequest{ContentVersionID: target.version, Profile: target.profile, BindingID: target.binding.Name, VectorSpaceID: request.VectorSpaces[target.profile.Fingerprint+"/"+target.binding.Name].ID, Descriptor: descriptor, InputGeneration: generation, Authorization: target.consent})
-			return err
-		})
-		if err != nil && !errors.Is(err, ErrEmbeddingJobFenced) && !errors.Is(err, ErrProcessingConsentRevoked) && !errors.Is(err, ErrProcessingConsentExpired) && !errors.Is(err, ErrProcessingConsentRequired) {
+		if err := enqueue(EmbeddingJobRequest{ContentVersionID: target.version, Profile: target.profile, BindingID: target.binding.Name, VectorSpaceID: request.VectorSpaces[target.profile.Fingerprint+"/"+target.binding.Name].ID, Descriptor: descriptor, InputGeneration: generation, Authorization: target.consent}); err != nil {
+			return ImageReconcilePosition{}, err
+		}
+	}
+	for _, job := range jobs {
+		if err := enqueue(job); err != nil {
 			return ImageReconcilePosition{}, err
 		}
 	}
 	if len(pairs) > request.Limit {
 		p := pairs[request.Limit-1]
-		return ImageReconcilePosition{ProfileFingerprint: p.profile, ContentVersionID: p.version}, nil
+		return ImageReconcilePosition{ProfileFingerprint: p.profile, ContentVersionID: p.version.ID}, nil
 	}
 	return ImageReconcilePosition{}, nil
+}
+
+func (s *Store) discoverAutomaticVideoJobTx(ctx context.Context, tx *sql.Tx, generation EmbeddingInputGenerationRecord,
+	profile ProcessingProfileRecord, binding document.EmbeddingBindingV1, spaceID string,
+	descriptor document.EmbeddingDescriptor, at time.Time, expiry *time.Time, observe func(document.EmbeddingBindingV1),
+) (EmbeddingJobRequest, bool, error) {
+	satisfied, err := exactEmbeddingHeadExistsTx(ctx, tx, generation.SourceVersionID, profile.Fingerprint, binding, generation.ID, spaceID)
+	if err != nil || satisfied {
+		return EmbeddingJobRequest{}, false, err
+	}
+	suppression, err := loadEmbeddingPurgeSuppressionTx(ctx, tx,
+		EmbeddingHeadKey{generation.SourceVersionID, binding.Name, binding.InputKind}, profile.Fingerprint)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return EmbeddingJobRequest{}, false, err
+	}
+	if err == nil && suppression.active {
+		return EmbeddingJobRequest{}, false, nil
+	}
+	var live bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM embedding_jobs
+		WHERE content_version_id=$1 AND profile_fingerprint=$2 AND binding_id=$3 AND input_kind='original_file'
+		AND generation_id=$4 AND vector_space_id=$5
+		AND (state IN ('queued','retry_wait','running') OR (state='failed' AND failure_code='provider_unavailable')))`,
+		generation.SourceVersionID, profile.Fingerprint, binding.Name, generation.ID, spaceID).Scan(&live); err != nil || live {
+		return EmbeddingJobRequest{}, false, err
+	}
+	consent, found, err := embeddingReconcileConsentTx(ctx, tx, s.vaultID, profile.Fingerprint,
+		AutomaticOriginalFileDisclosureFingerprint(binding), []string{AutomaticOriginalFileConsentClass}, at.UTC(), expiry, s.postgresSchema != "")
+	if err != nil || !found {
+		return EmbeddingJobRequest{}, false, err
+	}
+	prior := consent.PriorAuthorization
+	if prior == nil {
+		return EmbeddingJobRequest{}, false, errors.New("embedding reconciliation consent lacks admission authority")
+	}
+	jobID := embeddingJobID(s.vaultID, generation.SourceVersionID, profile.Fingerprint,
+		binding.Name, binding.InputKind, generation.ID, prior.GrantID,
+		prior.ProcessingIncarnationID, prior.RevocationFence)
+	enqueue, err := embeddingReconcileJobNeedsEnqueueTx(ctx, tx, jobID, binding, observe)
+	if err != nil || !enqueue {
+		return EmbeddingJobRequest{}, false, err
+	}
+	return EmbeddingJobRequest{
+		ContentVersionID: generation.SourceVersionID, Profile: profile, BindingID: binding.Name,
+		VectorSpaceID: spaceID, Descriptor: descriptor, InputGeneration: generation, Authorization: consent,
+	}, true, nil
+}
+
+func embeddingReconcileJobNeedsEnqueueTx(ctx context.Context, tx *sql.Tx, jobID string,
+	binding document.EmbeddingBindingV1, observe func(document.EmbeddingBindingV1),
+) (bool, error) {
+	var state string
+	var failure sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT state,failure_code FROM embedding_jobs WHERE job_id=$1`, jobID).Scan(&state, &failure)
+	if errors.Is(err, sql.ErrNoRows) {
+		if observe != nil {
+			observe(binding)
+		}
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	const failedState = "failed"
+	recoverableAuthorization := state == failedState && failure.Valid &&
+		EmbeddingFailureCode(failure.String) == EmbeddingFailureAuthorization
+	if observe != nil && (state != failedState || recoverableAuthorization) && state != "completed" {
+		observe(binding)
+	}
+	return state == "abandoned" || recoverableAuthorization, nil
 }
 
 // imageEmbeddingMissingTx reports whether the version's ready preview still
@@ -594,6 +738,28 @@ func validateImageEmbeddingPreviewTx(ctx context.Context, tx *sql.Tx, generation
 		return err
 	}
 	if preview.Preview.State != document.VisualPreviewReady || generation.EvidenceFingerprint != preview.Checksum || generation.AttachmentID != "" || generation.GenerationBlobHash != "" || len(generation.Inputs) != 1 || generation.Inputs[0] != (EmbeddingInputReference{ID: generation.SourceVersionID, RenderedChecksum: generation.GenerationChecksum}) {
+		return ErrEmbeddingJobFenced
+	}
+	return nil
+}
+
+func videoEmbeddingEligibility(postgres bool) string {
+	return `a.kind='video' AND ` + liveIncludedDisplayPredicate +
+		` AND a.hidden_at IS NULL AND ` + mimeBaseSQL(postgres, "v.mime_type") + `='video/mp4' AND v.size>0`
+}
+
+// validateAutomaticVideoEligibilityTx enforces the media inspection ceiling as
+// well as the binding limit. Daemon configuration caps automatic bindings at
+// Voyage's 20,000,000 bytes, while Go callers may pass stored profiles up to 1 GiB.
+func validateAutomaticVideoEligibilityTx(ctx context.Context, tx *sql.Tx, versionID string, maxBytes int64, postgres bool) error {
+	var eligible bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM content_versions v JOIN nodes n ON n.id=v.node_id
+		JOIN photo_files f ON f.node_id=n.id JOIN photo_assets a ON a.asset_id=f.asset_id
+		WHERE v.version_id=$1 AND n.current_version_id=v.version_id AND a.display_file_id=f.file_id AND `+
+		videoEmbeddingEligibility(postgres)+` AND v.size<=$2)`, versionID, min(maxBytes, media.MaxBytes)).Scan(&eligible); err != nil {
+		return err
+	}
+	if !eligible {
 		return ErrEmbeddingJobFenced
 	}
 	return nil

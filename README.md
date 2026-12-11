@@ -1,7 +1,7 @@
 <h1 align="center">docbank</h1>
 
 <p align="center">
-  <a href="https://go.dev"><img src="https://img.shields.io/badge/Go-1.27.4+-00ADD8?logo=go" alt="Go 1.27.4+"></a>
+  <a href="https://go.dev"><img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?logo=go" alt="Go 1.27.5+"></a>
   <a href="https://github.com/kenn-io/docbank/actions/workflows/ci.yml"><img src="https://github.com/kenn-io/docbank/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/kenn-io/docbank/releases"><img src="https://img.shields.io/github/v/release/kenn-io/docbank?include_prereleases" alt="Release"></a>
   <a href="https://docbank.ai"><img src="https://img.shields.io/badge/Docs-docbank.ai-blue" alt="Docs"></a>
@@ -73,7 +73,7 @@ release's `SHA256SUMS`. You can also download the archives from
 [GitHub Releases](https://github.com/kenn-io/docbank/releases) and verify them
 yourself.
 
-To build from source, install Go 1.27.4 or newer, CGO, a C compiler, Node 24+, and npm. Linux builds also need the SQLite development header, such as `libsqlite3-dev`:
+To build from source, install Go 1.27.5 or newer, CGO, a C compiler, Node 24+, and npm. Linux builds also need the SQLite development header, such as `libsqlite3-dev`:
 
 ```bash
 git clone https://github.com/kenn-io/docbank.git

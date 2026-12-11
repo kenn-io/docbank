@@ -34,7 +34,7 @@ test("folders added in Settings import their files after restart", async ({ page
     await page.getByRole("button", { name: "Watched folders" }).click();
     await page.getByRole("button", { name: "Add folder" }).click();
     await page.getByLabel("Name").fill("inbox");
-    await page.getByLabel("Source").fill(source);
+    await page.getByLabel("Source").fill(`"${source}"`);
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByText("Restart required")).toBeVisible();
     const configPath = path.join(workspace, "vault", "config.toml");

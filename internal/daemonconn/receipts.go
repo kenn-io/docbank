@@ -33,12 +33,14 @@ import (
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
 
+	"go.kenn.io/docbank/docbank/provider"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/query"
@@ -202,7 +204,10 @@ type problemError struct {
 	code               string
 	observedScopeCount int
 	detail             string
-	err                error
+	// approvalURL is the page where a person approves this computer, from a
+	// hosted vault's approval_required refusal.
+	approvalURL string
+	err         error
 }
 
 func (e *problemError) Error() string {
@@ -231,6 +236,8 @@ type ProblemFacts struct {
 	Code               string
 	MappedError        error
 	ObservedScopeCount int
+	// ApprovalURL is set for a hosted vault's approval_required refusal.
+	ApprovalURL string
 }
 
 // ExtractProblemFacts copies stable problem metadata without exposing the
@@ -242,8 +249,19 @@ func ExtractProblemFacts(err error) (ProblemFacts, bool) {
 	}
 	return ProblemFacts{
 		Code: problem.code, MappedError: codeToTypedErr[problem.code],
-		ObservedScopeCount: problem.observedScopeCount,
+		ObservedScopeCount: problem.observedScopeCount, ApprovalURL: problem.approvalURL,
 	}, true
+}
+
+// validHostedApprovalURL accepts a bounded https URL without userinfo or a
+// fragment, matching the provider contract's structural bounds.
+func validHostedApprovalURL(raw string) bool {
+	if raw == "" || len(raw) > provider.MaxApprovalURLBytes || strings.HasSuffix(raw, "#") {
+		return false
+	}
+	parsed, err := url.Parse(raw)
+	return err == nil && parsed.Scheme == "https" && parsed.Hostname() != "" &&
+		parsed.User == nil && parsed.Fragment == "" && parsed.Opaque == ""
 }
 
 func validProblemCode(code string) bool {
@@ -494,6 +512,18 @@ func decodeErrorLimit(resp *http.Response, limit int64) error {
 			err: fmt.Errorf("daemon returned %s: %s", resp.Status, string(body))}
 	}
 	cause := apiProblemError(e)
+	if problem, ok := errors.AsType[*problemError](cause); ok && e.Code == "approval_required" &&
+		resp.Header.Get(hostedvault.RefusalHeader) == "1" {
+		// Only refusals stamped by the daemon's hosted-vault forwarder may
+		// carry an approval_url; upstream vault responses have the header
+		// stripped so they cannot spoof the approval flow.
+		var approval struct {
+			ApprovalURL string `json:"approval_url"`
+		}
+		if json.Unmarshal(body, &approval) == nil && validHostedApprovalURL(approval.ApprovalURL) {
+			problem.approvalURL = approval.ApprovalURL
+		}
+	}
 	if lockout, ok := errors.AsType[*store.HiddenLockoutError](cause); ok {
 		retryAfter := resp.Header.Get("Retry-After")
 		if seconds, err := strconv.ParseUint(retryAfter, 10, 31); err == nil {
@@ -723,11 +753,31 @@ func (c *Connection) VersionContent(ctx context.Context, id string) (*ContentStr
 
 // VersionContentRange streams a non-empty half-open window of an immutable version.
 func (c *Connection) VersionContentRange(ctx context.Context, id string, start, end int64) (*ContentStream, error) {
+	return versionContentRange(ctx, c.apiWithResponse, maxErrorResponseBytes, id, start, end)
+}
+
+// HostedVersionContentRange reads the same byte range from a version in one
+// hosted vault.
+func (c *Connection) HostedVersionContentRange(
+	ctx context.Context, providerName string, vault uuid.UUID, id string, start, end int64,
+) (*ContentStream, error) {
+	prefix, err := hostedPrefix(providerName, vault)
+	if err != nil {
+		return nil, err
+	}
+	return versionContentRange(ctx, func(response **http.Response) *apiclient.Client {
+		return apiclient.NewClient(apiTransport{connection: c, response: response, prefix: prefix})
+	}, maxHostedAPIErrorBytes, id, start, end)
+}
+
+func versionContentRange(
+	ctx context.Context, client func(**http.Response) *apiclient.Client, errorLimit int64, id string, start, end int64,
+) (*ContentStream, error) {
 	if start < 0 || end <= start {
 		return nil, errors.New("content range must be a non-empty half-open interval")
 	}
 	var responseHTTP *http.Response
-	_, err := c.apiWithResponse(&responseHTTP).GetContentVersionBytes(runtime.WithStreamingResponse(ctx), &apiclient.GetContentVersionBytesRequestOptions{
+	_, err := client(&responseHTTP).GetContentVersionBytes(runtime.WithStreamingResponse(ctx), &apiclient.GetContentVersionBytesRequestOptions{
 		PathParams: &apiclient.GetContentVersionBytesPath{VersionID: id},
 		Header:     &apiclient.GetContentVersionBytesHeaders{Range: new(fmt.Sprintf("bytes=%d-%d", start, end-1))},
 	})
@@ -736,7 +786,7 @@ func (c *Connection) VersionContentRange(ctx context.Context, id string, start, 
 	}
 	if responseHTTP.StatusCode != http.StatusPartialContent {
 		defer func() { _ = responseHTTP.Body.Close() }()
-		return nil, decodeError(responseHTTP)
+		return nil, decodeErrorLimit(responseHTTP, errorLimit)
 	}
 	stream, err := decodeContent(responseHTTP, "content version "+id)
 	if err != nil {
@@ -930,7 +980,7 @@ func validVersionPruneVersion(version api.ContentVersion) bool {
 // ContentReferences returns one bounded page of logical version references to
 // canonical SHA-256 content. It never infers authority from physical files.
 func (c *Connection) ContentReferences(
-	ctx context.Context, hash string, limit, offset int,
+	ctx context.Context, hash string, limit, offset int, filter store.ContentReferenceOptions,
 ) (api.ContentReferencePage, error) {
 	var page api.ContentReferencePage
 	if !validSHA256Hex(hash) {
@@ -942,18 +992,18 @@ func (c *Connection) ContentReferences(
 	if offset < 0 {
 		return page, errors.New("content-reference offset must not be negative")
 	}
-	apiResponse, err := c.API().LookupContentReferences(ctx, &apiclient.LookupContentReferencesRequestOptions{Query: &apiclient.LookupContentReferencesQuery{Sha256: hash, Limit: new(int64(limit)), Offset: new(int64(offset))}})
+	apiResponse, err := c.API().LookupContentReferences(ctx, &apiclient.LookupContentReferencesRequestOptions{Query: &apiclient.LookupContentReferencesQuery{Sha256: hash, Limit: new(int64(limit)), Offset: new(int64(offset)), LiveCurrent: new(filter.LiveCurrent), Size: filter.Size}})
 	if err != nil {
 		return page, err
 	}
 	page = *apiResponse
-	if err := validateContentReferencePage(page, hash, limit, offset); err != nil {
+	if err := validateContentReferencePage(page, hash, limit, offset, filter); err != nil {
 		return api.ContentReferencePage{}, err
 	}
 	return page, nil
 }
 
-func validateContentReferencePage(page api.ContentReferencePage, hash string, limit, offset int) error {
+func validateContentReferencePage(page api.ContentReferencePage, hash string, limit, offset int, filter store.ContentReferenceOptions) error {
 	if page.Limit != limit || page.Offset != offset || page.Total < 0 ||
 		len(page.Items) > limit ||
 		(len(page.Items) == 0 && offset < page.Total) ||
@@ -973,6 +1023,10 @@ func validateContentReferencePage(page api.ContentReferencePage, hash string, li
 			return fmt.Errorf("content-reference response repeats version %s", ref.Version.ID)
 		}
 		seen[ref.Version.ID] = struct{}{}
+		if (filter.LiveCurrent && (!ref.IsCurrent || ref.Node.TrashedAt != "")) ||
+			(filter.Size != nil && ref.Version.Size != *filter.Size) {
+			return fmt.Errorf("content-reference response item %d escaped its filter", i)
+		}
 		current := ref.Version.ID == ref.Node.CurrentVersionID
 		if ref.IsCurrent != current {
 			return fmt.Errorf("content-reference response item %d has inconsistent current state", i)

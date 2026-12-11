@@ -42,7 +42,7 @@ test("documentation deployment checks working-tree uploads before publishing", a
   const files = [
     "vercel.json", "website/index.html", "docs/zensical.toml", "docs/uv.lock",
     "scripts/vercel-install-docs.sh", "scripts/vercel-build-docs.sh",
-    "scripts/sync-docs-assets.sh", "scripts/docs-assets.ref", "scripts/docs-assets.txt",
+    "scripts/sync-docs-assets.sh", "scripts/docs-assets.txt",
     "scripts/docs/build.mjs", "scripts/docs/verify-site.mjs", "scripts/install.sh", "scripts/install.ps1",
   ].map((entry) => ({ path: entry, size: 1 }));
   for (const { path: relative } of files) {

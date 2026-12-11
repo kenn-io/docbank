@@ -39,9 +39,11 @@ func TestToolSchemas(t *testing.T) {
 	require.NoError(t, mcptoolschema.Check(t.Context(), server.sdk))
 }
 
+// Budgets fit the current catalog exactly; a larger catalog needs a reviewed
+// raise.
 const (
-	defaultToolCatalogBudget  = 152_652
-	allWriteToolCatalogBudget = 250_735
+	defaultToolCatalogBudget  = 164_565
+	allWriteToolCatalogBudget = 262_648
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
@@ -117,25 +119,22 @@ func TestToolCatalogBudget(t *testing.T) {
 func TestToolCatalogBudgetRejectsOversize(t *testing.T) {
 	server := NewServerWithOptions(ServerOptions{})
 	baseline := listCatalogThroughClient(t, server)
-	// Replace a description so the fixture needs no spare bytes in the production catalog.
+	// Replace a description so the measured size covers unescaped HTML characters.
 	fixture := *baseline.Tools[0]
 	fixture.Description = "<>&"
-	register := func() {
-		server.sdk.AddTool(&fixture, func(context.Context, *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
-			return &sdkmcp.CallToolResult{}, nil
-		})
-	}
-	register()
-	data := catalogJSON(t, listCatalogThroughClient(t, server))
-	fixture.Description += strings.Repeat("x", defaultToolCatalogBudget+1-len(data))
-	register()
+	server.sdk.AddTool(&fixture, func(context.Context, *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
+		return &sdkmcp.CallToolResult{}, nil
+	})
 	result := listCatalogThroughClient(t, server)
-	data = catalogJSON(t, result)
-	require.Len(t, data, defaultToolCatalogBudget+1)
+	data := catalogJSON(t, result)
 	wire := catalogWireJSON(t, server)
-	require.Len(t, wire, defaultToolCatalogBudget+1)
-	err := toolCatalogBudgetError(t, result, defaultToolCatalogBudget)
-	require.ErrorContains(t, err, fmt.Sprintf("%d bytes exceeds %d-byte budget", defaultToolCatalogBudget+1, defaultToolCatalogBudget))
+	require.Len(t, wire, len(data))
+	// Derive the ceiling from the measured catalog so the check never depends on
+	// headroom under the production budget.
+	require.NoError(t, toolCatalogBudgetError(t, result, len(data)))
+	ceiling := len(data) - 1
+	err := toolCatalogBudgetError(t, result, ceiling)
+	require.ErrorContains(t, err, fmt.Sprintf("%d bytes exceeds %d-byte budget", len(data), ceiling))
 	var catalog struct {
 		Tools []json.RawMessage `json:"tools"`
 	}
@@ -147,6 +146,8 @@ func TestDefaultToolCatalogIsFixedBoundedAndReadOnly(t *testing.T) {
 	tools := toolCatalog(ServerOptions{})
 	wantNames := []string{
 		"docbank_skills",
+		"list_hosted_vaults", "search_hosted_vault", "list_hosted_folder", "read_hosted_document",
+		"match_answer_cards",
 		"read_document_content", "get_original_download_url",
 		"resolve_text_citation", "check_answer", "get_text_outline", "read_text_section",
 		"get_kata_context",
@@ -154,7 +155,7 @@ func TestDefaultToolCatalogIsFixedBoundedAndReadOnly(t *testing.T) {
 		"get_report_summary", "get_report_dates",
 		"get_export_status",
 		"get_vault_info", "list_changes", "list_documents", "answer_question", "search_documents", "find_conflicts", "get_document",
-		"list_document_versions", "read_rendition_text", "get_processing_plan",
+		"list_document_versions", "find_documents_by_hash", "read_rendition_text", "get_processing_plan",
 		"get_processing_status", "get_processing_coverage", "get_package_import",
 		"get_package_preflight", "list_package_preflight_diagnostics",
 		"list_package_custodians", "find_people", "get_document_dates", "get_document_people", "get_person",
@@ -170,7 +171,9 @@ func TestDefaultToolCatalogIsFixedBoundedAndReadOnly(t *testing.T) {
 		assert.True(t, tool.Annotations.ReadOnlyHint)
 		assert.Equal(t, tool.Name != "get_original_download_url", tool.Annotations.IdempotentHint)
 		assert.Equal(t, new(false), tool.Annotations.DestructiveHint)
-		assert.Equal(t, new(tool.Name == "get_kata_context" || tool.Name == "search_documents" || tool.Name == "answer_question"), tool.Annotations.OpenWorldHint)
+		openWorld := tool.Name == "get_kata_context" || tool.Name == "search_documents" || tool.Name == "answer_question" ||
+			strings.Contains(tool.Name, "_hosted_")
+		assert.Equal(t, new(openWorld), tool.Annotations.OpenWorldHint, tool.Name)
 		assertSchemaContract(t, tool.InputSchema)
 		assertSchemaContract(t, tool.OutputSchema)
 		assert.Equal(t, map[string]any{"maxResponseBytes": maxToolResponseBytes}, tool.Meta["io.docbank/bounds"])
@@ -455,6 +458,17 @@ func TestToolSchemasPinInputsBoundsAndStableIdentities(t *testing.T) {
 	delete(missingDisclosure, "backup_consequence")
 	assertSchemaRejects(t, plan.OutputSchema, missingDisclosure)
 
+	find := tools["find_documents_by_hash"]
+	assertSchemaAccepts(t, find.InputSchema, map[string]any{"sha256": strings.Repeat("a", 64), "size": 0})
+	for _, args := range []map[string]any{
+		{"sha256": "ABC"},
+		{"sha256": strings.Repeat("a", 64), "size": -1},
+		{"sha256": strings.Repeat("a", 64), "limit": 101},
+		{"sha256": strings.Repeat("a", 64), "offset": -1},
+	} {
+		assertSchemaRejects(t, find.InputSchema, args)
+	}
+
 	for name, tool := range tools {
 		assertOutputIdentityProperties(t, name, tool.OutputSchema)
 	}
@@ -621,6 +635,7 @@ func assertOutputIdentityProperties(t *testing.T, name string, raw any) {
 		"search_documents":        {"fence_fingerprint", "content_version_ids", "node_id"},
 		"get_document":            {"node_id", "content_version_id", "attachment_id"},
 		"list_document_versions":  {"node_id", "content_version_id"},
+		"find_documents_by_hash":  {"node_id", "content_version_id", "blob_hash"},
 		"read_rendition_text":     {"node_id", "content_version_id", "attachment_id", "build_id"},
 		"get_processing_plan":     {"content_version_id", "fingerprint"},
 		"get_processing_status":   {"job_id"},

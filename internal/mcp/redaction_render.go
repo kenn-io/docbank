@@ -226,9 +226,9 @@ func renderNativePDFSchemas() (schema, schema) {
 		"review_path": path, destinationPathField: path,
 	}, schemaVaultIDField, "preparation_path", "masks_path", "review_path", destinationPathField)
 	output := rootObjectSchema(withPrivateCache(schema{
-		"review_sha256": sha256Schema(), "verification": enumSchema(renderVerifies), "sha256": sha256Schema(),
+		"review_sha256": sha256Schema(), "verification": enumSchema(renderVerifies), schemaSHA256Field: sha256Schema(),
 		destinationPathField: path, schemaSizeField: integerSchema(1, processing.MaxRedactionArchiveBytes),
 		schemaStateField: enumSchema("published", "published_durability_unknown"), "cleanup_failed": booleanSchema(),
-	}), cacheRequired("review_sha256", "verification", "sha256", destinationPathField, schemaSizeField, schemaStateField, "cleanup_failed")...)
+	}), cacheRequired("review_sha256", "verification", schemaSHA256Field, destinationPathField, schemaSizeField, schemaStateField, "cleanup_failed")...)
 	return input, output
 }

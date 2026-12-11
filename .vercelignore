@@ -42,7 +42,6 @@
 /scripts/docs/*
 !/scripts/docs/build.mjs
 !/scripts/docs/verify-site.mjs
-!/scripts/docs-assets.ref
 !/scripts/docs-assets.txt
 !/scripts/install.ps1
 !/scripts/install.sh

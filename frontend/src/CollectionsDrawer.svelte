@@ -314,8 +314,11 @@
               ariaExpanded={qualityOpen}
               onclick={() => (qualityOpen = !qualityOpen)}>Quality</Button
             >
-            {#if onnewquery}<Button size="sm" onclick={() => onnewquery?.(current.id)}
-                ><SearchIcon size="14" aria-hidden="true" /> Search this import</Button
+            {#if onnewquery}<Button
+                size="sm"
+                label="Search this import"
+                onclick={() => onnewquery?.(current.id)}
+                ><SearchIcon size="14" aria-hidden="true" /></Button
               >{/if}
           </div>
         </div>

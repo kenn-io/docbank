@@ -2,7 +2,6 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-sync_script="$script_dir/sync-docs-assets.sh"
 test_root="$(mktemp -d)"
 trap 'rm -rf -- "$test_root"' EXIT INT TERM
 
@@ -13,8 +12,12 @@ export GIT_CONFIG_GLOBAL="$test_root/gitconfig"
 export GIT_CONFIG_NOSYSTEM=1
 
 manifest="$test_root/docs-assets.txt"
-ref_file="$test_root/docs-assets.ref"
 cache="$test_root/cache"
+# The script reads local branches from the repository it lives in.
+local_repo="$test_root/repo"
+sync_script="$local_repo/scripts/sync-docs-assets.sh"
+mkdir -p "$local_repo/scripts"
+cp "$script_dir/sync-docs-assets.sh" "$sync_script"
 remote="$test_root/remote.git"
 fixture="$test_root/fixture"
 if command -v sha256sum >/dev/null 2>&1; then
@@ -42,21 +45,26 @@ fail() {
 
 write_png() {
   local destination="$1"
+  local payload="${2:-synthetic png payload}"
   mkdir -p "$(dirname "$destination")"
   printf '\211PNG\r\n\032\n' > "$destination"
-  printf 'synthetic png payload\n' >> "$destination"
+  printf '%s\n' "$payload" >> "$destination"
 }
 
-create_remote() {
+# Publishes a new orphan docs-assets commit, replacing the branch like an
+# accepted capture does.
+publish() {
   local mode="$1"
-  rm -rf -- "$remote" "$fixture"
-  git init --bare --quiet "$remote"
+  rm -rf -- "$fixture"
   git init --quiet "$fixture"
   git -C "$fixture" config user.name "Docbank Test"
   git -C "$fixture" config user.email "docbank-test@example.invalid"
   case "$mode" in
     valid)
       write_png "$fixture/one.png"
+      ;;
+    updated)
+      write_png "$fixture/one.png" "updated synthetic png payload"
       ;;
     extra)
       write_png "$fixture/one.png"
@@ -80,18 +88,32 @@ create_remote() {
   git -C "$fixture" add .
   git -C "$fixture" commit --quiet -m "docs assets fixture"
   fixture_commit="$(git -C "$fixture" rev-parse HEAD)"
-  git -C "$fixture" push --quiet "$remote" "HEAD:refs/heads/docs-assets-candidate"
-  printf '%s\n' "$fixture_commit" > "$ref_file"
+  git -C "$fixture" push --quiet --force "$remote" "HEAD:refs/heads/docs-assets"
+}
+
+create_remote() {
+  rm -rf -- "$remote"
+  git init --bare --quiet "$remote"
+  publish "$1"
 }
 
 run_sync() {
   DOCBANK_DOCS_ASSETS_REMOTE="$remote" \
   DOCBANK_DOCS_ASSETS_MANIFEST="$manifest" \
-  DOCBANK_DOCS_ASSETS_REF="$ref_file" \
   DOCBANK_DOCS_ASSETS_CACHE="$cache" \
   DOWNLOAD_RETRY='' \
   PATH="$sync_bin" \
     "$sync_script"
+}
+
+expect_synced() {
+  local label="$1"
+  local commit="$2"
+  local source="$3"
+  local synced
+  synced="$(run_sync)" || fail "$label failed"
+  test "$synced" = "$cache/$commit" || fail "$label synced $synced, not $commit"
+  cmp "$source" "$synced/one.png" || fail "$label cached PNG differs from the source"
 }
 
 expect_failure() {
@@ -103,16 +125,28 @@ expect_failure() {
 
 printf 'one.png\n' > "$manifest"
 create_remote valid
-run_sync
+expect_synced "valid tip" "$fixture_commit" "$fixture/one.png"
 destination="$cache/$fixture_commit"
-test -f "$destination/one.png" || fail "valid PNG was not cached"
 test -f "$destination/.sha256" || fail "checksum record was not cached"
-cmp "$fixture/one.png" "$destination/one.png" || fail "cached PNG differs from the source"
-before_checksum="$(checksum "$destination/one.png")"
+expect_synced "cached tip" "$fixture_commit" "$fixture/one.png"
 
-printf 'docs-assets-candidate\n' > "$ref_file"
-expect_failure "mutable ref"
-printf '%s\n' "$fixture_commit" > "$ref_file"
+publish updated
+updated_commit="$fixture_commit"
+cp "$fixture/one.png" "$test_root/updated.png"
+expect_synced "new tip" "$updated_commit" "$test_root/updated.png"
+
+# A local docs-assets branch is used only when asked for.
+git init --quiet "$local_repo"
+git -C "$local_repo" fetch --quiet "$remote" "refs/heads/docs-assets:refs/heads/docs-assets"
+publish valid
+local_commit="$(git -C "$local_repo" rev-parse refs/heads/docs-assets)"
+test "$local_commit" = "$updated_commit" || fail "local branch fixture is wrong"
+expect_synced "stale local branch" "$fixture_commit" "$fixture/one.png"
+export DOCBANK_DOCS_USE_LOCAL_ASSET_BRANCHES=1
+expect_synced "local branch" "$local_commit" "$test_root/updated.png"
+unset DOCBANK_DOCS_USE_LOCAL_ASSET_BRANCHES
+destination="$cache/$fixture_commit"
+before_checksum="$(checksum "$destination/one.png")"
 
 printf 'one.png\ntwo.png\n' > "$manifest"
 expect_failure "missing manifest member"
@@ -143,5 +177,9 @@ expect_failure "oversized PNG"
 
 create_remote nested
 expect_failure "nested tree entry"
+
+rm -rf -- "$remote"
+git init --bare --quiet "$remote"
+expect_failure "missing docs-assets branch"
 
 printf 'docs asset sync tests passed\n'

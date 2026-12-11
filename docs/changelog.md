@@ -12,6 +12,16 @@ later are within the
 
 ## Unreleased
 
+### New features
+
+- Local MCP agents (over stdio or a direct loopback HTTP listener) can list,
+  search, browse, and read hosted vaults with `list_hosted_vaults`,
+  `search_hosted_vault`, `list_hosted_folder`, and `read_hosted_document`,
+  using this computer's approval. An approval request returns `approval_url`
+  for the person to open.
+
+## [v0.20.0](https://github.com/kenn-io/docbank/releases/tag/v0.20.0) — 2026-12-08
+
 ### Upgrading
 
 - Opening a v0.17.0–v0.19.0 SQLite vault automatically upgrades storage schema

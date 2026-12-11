@@ -383,19 +383,18 @@
     <UploadChannelNotice state={connectionState} message={disabledReason} size="md" {onreconnect} />
   {/if}
   {#if running}
-    <Button tone="danger" surface="soft" onclick={cancel}>
+    <Button tone="danger" surface="soft" label="Cancel current upload" onclick={cancel}>
       <XIcon size="14" aria-hidden="true" />
-      Cancel current upload
     </Button>
   {:else if items.length}
     <Button
       tone="info"
       surface="solid"
       disabled={pending === 0 || Boolean(disabledReason) || !channel}
+      label={pending > 0 ? `Upload ${pending} file${pending === 1 ? "" : "s"}` : "Upload"}
       onclick={() => void start()}
     >
       <FileUpIcon size="14" aria-hidden="true" />
-      {pending > 0 ? `Upload ${pending} file${pending === 1 ? "" : "s"}` : "Upload"}
     </Button>
   {/if}
 {/snippet}

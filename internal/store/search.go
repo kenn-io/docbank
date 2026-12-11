@@ -3844,43 +3844,32 @@ func photoAssetTextCandidates(tier int, index, evidenceJoin, extra string) strin
 
 // photoEvidenceCandidates ranks filename, tag-name, authored-text, and suggestion
 // matches, which precede technical metadata and retained content evidence.
-func photoEvidenceCandidates(namesMatch, textMatch string) (sqlquery.Query, error) {
-	names, err := nameSearchCandidates(namesMatch)
-	if err != nil {
-		return sqlquery.Query{}, err
-	}
-	result := sqlquery.Query{SQL: `SELECT doc_key node_id,5 tier,score FROM (` + names.SQL + `)`, Args: names.Args}
+// The ranking query orders the matches, so these index reads leave them unsorted.
+func photoEvidenceCandidates(namesMatch, textMatch string) sqlquery.Query {
+	result := sqlquery.Query{SQL: `SELECT rowid node_id,5 tier,-bm25(nodes_fts) score FROM nodes_fts WHERE nodes_fts MATCH ?`, Args: []any{namesMatch}}
 	if textMatch == "" {
-		return result, nil
+		return result
 	}
 	result.SQL += photoAssetTextCandidates(4, "photo_authored_fts", `JOIN photo_files evidence ON evidence.node_id=photo_authored_fts.rowid`, ``) +
 		photoAssetTextCandidates(4, "tag_fts", `JOIN tags t ON t.id=tag_fts.tag_id JOIN node_tags nt ON nt.tag_id=t.id JOIN photo_files evidence ON evidence.node_id=nt.node_id`, ``) +
 		photoAssetTextCandidates(3, "photo_suggestion_fts", `JOIN photo_suggestions s ON s.id=photo_suggestion_fts.rowid JOIN content_versions sv ON sv.version_id=s.content_version_id JOIN photo_files evidence ON evidence.node_id=sv.node_id`,
 			` AND s.content_version_id=sibling.current_version_id AND evidence.file_id=(SELECT display_file_id FROM photo_assets WHERE asset_id=evidence.asset_id)`)
 	result.Args = append(result.Args, textMatch, textMatch, textMatch)
-	return result, nil
+	return result
 }
 
 // photoSearchCandidates adds technical metadata and retained content evidence.
-func photoSearchCandidates(namesMatch, textMatch, generation string, profile *string) (sqlquery.Query, error) {
-	result, err := photoEvidenceCandidates(namesMatch, textMatch)
-	if err != nil || textMatch == "" {
-		return result, err
+func photoSearchCandidates(namesMatch, textMatch, generation string, profile *string) sqlquery.Query {
+	result := photoEvidenceCandidates(namesMatch, textMatch)
+	if textMatch == "" {
+		return result
 	}
-	helper, err := sqlitefts.New(sqlitefts.WithIndexTable("photo_metadata_fts"), sqlitefts.WithIndexKey("generation_id"), sqlitefts.WithSourceTable("photo_technical_metadata"), sqlitefts.WithSourceKey("generation_id"))
-	if err != nil {
-		return sqlquery.Query{}, fmt.Errorf("creating photo metadata search: %w", err)
-	}
-	metadata, err := helper.Build(sqlitefts.Request{Match: "text : (" + textMatch + ")", CandidateLimit: math.MaxInt})
-	if err != nil {
-		return sqlquery.Query{}, fmt.Errorf("building photo metadata search: %w", err)
-	}
-	result.SQL += ` UNION ALL SELECT n.id node_id,2 tier,matched.score FROM (` + metadata.SQL + `) matched
-  JOIN source_metadata_heads h ON h.generation_id=matched.doc_key
+	result.SQL += ` UNION ALL SELECT n.id node_id,2 tier,matched.score FROM (SELECT generation_id,-bm25(photo_metadata_fts) score FROM photo_metadata_fts WHERE photo_metadata_fts MATCH ?) matched
+  JOIN source_metadata_heads h ON h.generation_id=matched.generation_id
   JOIN content_versions cv ON cv.blob_hash=h.source_sha256 JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id`
-	result.Args = append(result.Args, metadata.Args...)
+	result.Args = append(result.Args, "text : ("+textMatch+")")
 	cte, from, rank, args := contentSearchMatches(textMatch, generation, profile)
 	result.SQL += ` UNION ALL SELECT node_id,1 tier,score FROM (WITH ` + cte + ` SELECT n.id node_id,-` + rank + ` score FROM ` + from + `)`
 	result.Args = append(result.Args, args...)
-	return result, nil
+	return result
 }

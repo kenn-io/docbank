@@ -23,9 +23,10 @@ const (
 // attempt fell back to lexical search. An empty reason means hybrid search was
 // not attempted. err keeps a failure that has no stable daemon problem code.
 type automaticSearchOutcome struct {
-	report *api.DocumentSearchReport
-	reason string
-	err    error
+	report  *api.DocumentSearchReport
+	profile string
+	reason  string
+	err     error
 }
 
 // automaticSearchJSON adds folder name matches to the hybrid report, because
@@ -62,13 +63,14 @@ func tryAutomaticSearch(ctx context.Context, c *daemonconn.Connection, query str
 		report, searchErr := c.SearchDocuments(ctx, api.DocumentSearchRequest{Query: query, Mode: "hybrid",
 			AsOf: asOf, Profile: candidate.Profile, BindingID: candidate.Binding, Limit: limit, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 		if searchErr == nil {
-			return automaticSearchOutcome{report: &report}, nil
+			return automaticSearchOutcome{report: &report, profile: candidate.Profile}, nil
 		}
 		lastErr = searchErr
 		outcome, err := automaticSearchFallback(ctx, searchErr)
 		if err != nil {
 			return automaticSearchOutcome{}, err
 		}
+		outcome.profile = candidate.Profile
 		if first.reason == "" {
 			first = outcome
 		}

@@ -23,8 +23,8 @@
 
 <div class="chooser">
   <input bind:this={input} type="file" hidden {accept} aria-label={label} {disabled} {onchange} />
-  <Button {disabled} onclick={() => input?.click()}
-    ><Icon size="14" aria-hidden="true" /> {file ? "Choose another" : label}</Button
+  <Button {disabled} label={file ? "Choose another" : label} onclick={() => input?.click()}
+    ><Icon size="14" aria-hidden="true" /></Button
   >
   {#if file}<span class="file"
       ><strong title={file.name}>{file.name}</strong><span>{formatBytes(file.size)}</span></span

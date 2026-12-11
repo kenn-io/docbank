@@ -199,6 +199,7 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 		documents    []api.DocumentSummary
 		pageCoverage api.CoverageReport
 	}
+	var daemon daemonDocumentClient
 	result, err := documentRead(ctx, session, func(ctx context.Context, c answerClient) (response, error) {
 		filters := input.Filters
 		if filters == nil && len(input.ContentVersionIDs) == 0 {
@@ -277,6 +278,7 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 				pageCoverage.PageCoverageUnavailable = true
 			}
 		}
+		daemon, _ = c.(daemonDocumentClient)
 		return response{fence: fence, profile: selected, binding: binding, report: report, hits: hits, failure: failure, executed: len(fence.Fence.ContentVersionIDs) > 0, truncated: truncated, documents: docs, pageCoverage: pageCoverage}, nil
 	})
 	if err != nil {
@@ -440,6 +442,20 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 			return answerOutput{}, nil, err
 		}
 		if envelope <= maxToolResponseBytes-(4<<10) {
+			if daemon.Connection != nil && len(result.hits) == 0 {
+				requestedMode := result.report.RequestedMode
+				if result.failure != "" {
+					requestedMode = "hybrid"
+				}
+				daemon.RecordMiss(ctx, api.MissLogRequest{
+					Query:            input.Question,
+					RequestedMode:    requestedMode,
+					ActualMode:       result.report.ActualMode,
+					Profile:          result.profile.Name,
+					FenceFingerprint: result.fence.FenceFingerprint,
+					Filters:          missLogFiltersFromDocumentSearch(input.Filters, ""),
+				})
+			}
 			return out, links, nil
 		}
 		if len(out.PagesWithoutText) > 0 {

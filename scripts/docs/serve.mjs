@@ -236,7 +236,6 @@ export async function startDocsServer({
     for (const [source, recursive, ignore] of [
       [path.join(repoRoot, "website"), true, () => false],
       [path.join(repoRoot, "docs"), true, isGeneratedDocsPath],
-      [path.join(repoRoot, "scripts", "docs-assets.ref"), false, () => false],
       [path.join(repoRoot, "scripts", "docs-assets.txt"), false, () => false],
     ]) {
       const watcher = watchFactory(source, { recursive }, (_event, filename) => {

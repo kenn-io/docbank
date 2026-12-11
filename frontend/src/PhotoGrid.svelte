@@ -121,6 +121,26 @@
     scrollTop = container.scrollTop;
   }
 
+  function contentWidth(grid: HTMLElement) {
+    const style = getComputedStyle(grid);
+    return Math.max(
+      1,
+      (Number.parseFloat(style.width) || grid.clientWidth) -
+        Number.parseFloat(style.paddingRight) -
+        (Number.parseFloat(style.borderRightWidth) || 0),
+    );
+  }
+
+  // A side panel can resize the grid before the observer reports it. Call this before restoring
+  // a position, or the observer re-anchors from a half-updated grid.
+  export async function resize() {
+    const grid = container?.querySelector<HTMLElement>(".grid");
+    if (!container || !grid) return;
+    width = contentWidth(grid);
+    viewport = container.clientHeight;
+    await tick();
+  }
+
   $effect(() => {
     if (!container) return;
     const element = container;
@@ -128,13 +148,7 @@
     const savedTop = untrack(() => scrollTop);
     let current = true;
     const measure = () => {
-      const style = getComputedStyle(grid);
-      const nextWidth = Math.max(
-        1,
-        (Number.parseFloat(style.width) || grid.clientWidth) -
-          Number.parseFloat(style.paddingRight) -
-          (Number.parseFloat(style.borderRightWidth) || 0),
-      );
+      const nextWidth = contentWidth(grid);
       const restore = untrack(() =>
         initialized && nextWidth !== width ? preservePosition() : undefined,
       );
@@ -142,9 +156,9 @@
       viewport = element.clientHeight;
       void restore?.();
     };
-    const resize = new ResizeObserver(measure);
-    resize.observe(element);
-    resize.observe(grid);
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    observer.observe(grid);
     measure();
     void tick().then(() => {
       if (!current) return;
@@ -153,7 +167,7 @@
     });
     return () => {
       current = false;
-      resize.disconnect();
+      observer.disconnect();
     };
   });
   $effect(() => {

@@ -261,6 +261,7 @@ a binary predating that coverage format. Older binaries refuse publication
 with a statistics mismatch, and the manifest's physical reader version does
 not express this application requirement.
 
+The private search miss log stays out of backups and coverage counts.
 Coverage excludes browser sessions, hidden unlock sessions, transient storage
 operations, checkout destination bindings, and rebuildable search indexes,
 photo timelines, quality signals, `photo_technical_metadata`, vector indexes,

@@ -194,6 +194,8 @@
     }
   }
   function move(direction: -1 | 1) {
+    // Swipes have no disabled state, so they stop here when the buttons would.
+    if (!(direction === 1 ? next : previous)) return;
     dialog?.focus({ preventScroll: true });
     onmove(direction);
   }
@@ -260,9 +262,10 @@
     <Button
       size="sm"
       disabled={!originalAllowed || busy || loader.quality === "original"}
+      label="View original"
+      children={busy ? spinner : undefined}
       onclick={original}
-      >{#if busy}<Spinner size={14} />{/if}View original</Button
-    >
+    />
     {#if photo?.kind === "photo"}<Button
         size="sm"
         disabled={faces.loading || faces.busy || !imageReady}
@@ -422,6 +425,8 @@
         </div>{/each}
     </nav>{/if}
 </div>
+
+{#snippet spinner()}<Spinner size={14} />{/snippet}
 
 <style>
   .photo-loupe {

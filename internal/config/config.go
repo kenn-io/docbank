@@ -182,6 +182,13 @@ type BackupConfig struct {
 	KeepLast  int      `toml:"keep_last"`
 }
 
+// MissLogConfig controls the optional private search miss log.
+type MissLogConfig struct {
+	Enabled       bool `toml:"enabled"`
+	RetentionDays int  `toml:"retention_days"`
+	MaxRecords    int  `toml:"max_records"`
+}
+
 // StorageConfig controls optional daemon-owned physical storage work. Packing
 // is non-destructive to logical document authority; GC and repack remain
 // explicit operator actions.
@@ -392,6 +399,7 @@ type EmbeddingProfileConfig struct {
 	// Embedder is the preferred text-service configuration. The overlapping
 	// flat fields remain supported for legacy configurations.
 	Embedder                 *embedconfig.Embedder     `toml:"embedder" sensitive:"true"`
+	AutoDiscoverVideo        bool                      `toml:"auto_discover_video"`
 	Activation               string                    `toml:"activation"`
 	AuthorizationFingerprint string                    `toml:"authorization_fingerprint"`
 	Chunk                    EmbeddingChunkConfig      `toml:"chunk"`
@@ -497,6 +505,7 @@ type Config struct {
 	Web                WebConfig                          `toml:"web"`
 	MCP                MCPConfig                          `toml:"mcp"`
 	Backup             BackupConfig                       `toml:"backup"`
+	MissLog            MissLogConfig                      `toml:"miss_log"`
 	Storage            StorageConfig                      `toml:"storage"`
 	StoreBindings      map[string]StoreBindingConfig      `toml:"store_bindings"`
 	RenditionProfiles  map[string]RenditionProfileConfig  `toml:"rendition_profiles"`
@@ -522,6 +531,7 @@ func Default() Config {
 		},
 		Web:                WebConfig{Enabled: true, MapTiles: MapTilesConfig{MaxZoom: 19}},
 		Storage:            StorageConfig{PackMaxBytes: 256 << 20},
+		MissLog:            MissLogConfig{RetentionDays: 90, MaxRecords: 5000},
 		RenditionProfiles:  make(map[string]RenditionProfileConfig),
 		EmbeddingProfiles:  make(map[string]EmbeddingProfileConfig),
 		CredentialBindings: make(map[string]CredentialBindingConfig),
@@ -813,6 +823,12 @@ func resolveBackupRepo(root string, backup *BackupConfig) error {
 // exposes credentials and contents to the selected network; operators must
 // provide a trusted transport or network. Loopback can use an ephemeral key.
 func (c Config) Validate() error {
+	if c.MissLog.RetentionDays < 0 || c.MissLog.RetentionDays > 365 {
+		return errors.New("[miss_log] retention_days must be between 1 and 365 (or 0 for default)")
+	}
+	if c.MissLog.MaxRecords < 0 || c.MissLog.MaxRecords > 100000 {
+		return errors.New("[miss_log] max_records must be between 1 and 100000 (or 0 for default)")
+	}
 	if c.Media.MaxSourceBytes < 0 || c.Media.MaxSourceBytes > media.MaxMediaSourceBytes {
 		return fmt.Errorf("[media] max_source_bytes must be between 1 and %d (or 0 for default)", media.MaxMediaSourceBytes)
 	}
@@ -1414,6 +1430,10 @@ func validateProviderEgressConfig(runtime ProviderEgressConfig, prefix string) (
 	return parsed, nil
 }
 
+// AutoDiscoverVideoMaxInputBytes is Voyage's per-video request limit. It is
+// below Docbank's 20 MiB MP4 inspection limit, so discovery follows it.
+const AutoDiscoverVideoMaxInputBytes = 20_000_000
+
 func validateEmbeddingProfileConfig(profile EmbeddingProfileConfig, prefix string) error {
 	for field, value := range map[string]string{
 		"compatibility_id": profile.CompatibilityID, "descriptor_id": profile.DescriptorID,
@@ -1445,6 +1465,10 @@ func validateEmbeddingProfileConfig(profile EmbeddingProfileConfig, prefix strin
 	if profile.InputKind != string(document.EmbeddingInputOriginalFile) && profile.InputKind != string(document.EmbeddingInputRenditionChunk) && profile.InputKind != string(document.EmbeddingInputImage) {
 		return fmt.Errorf("%s input_kind must be original_file, image, or rendition_chunk", prefix)
 	}
+	if profile.AutoDiscoverVideo && (profile.InputKind != string(document.EmbeddingInputOriginalFile) ||
+		profile.Runtime == nil || profile.Runtime.AdapterContract != "docbank-voyage-embeddings/v1") {
+		return fmt.Errorf("%s auto_discover_video requires an original_file Voyage runtime", prefix)
+	}
 	if profile.Dimensions <= 0 || profile.Dimensions > 1_000_000 {
 		return fmt.Errorf("%s dimensions must be between 1 and 1000000", prefix)
 	}
@@ -1453,6 +1477,9 @@ func validateEmbeddingProfileConfig(profile EmbeddingProfileConfig, prefix strin
 	}
 	if profile.MaxInputBytes <= 0 || profile.MaxInputBytes > 1<<30 {
 		return fmt.Errorf("%s max input bytes must be between 1 and %d", prefix, int64(1<<30))
+	}
+	if profile.AutoDiscoverVideo && profile.MaxInputBytes > AutoDiscoverVideoMaxInputBytes {
+		return fmt.Errorf("%s auto_discover_video requires max_input_bytes at or below %d", prefix, int64(AutoDiscoverVideoMaxInputBytes))
 	}
 	if profile.MaxResponseBytes <= 0 || profile.MaxResponseBytes > 1<<30 {
 		return fmt.Errorf("%s max response bytes must be between 1 and %d", prefix, int64(1<<30))

@@ -303,6 +303,12 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	rec.Metadata[metaProtocolVersion] = "139" // Before watch embedding consent.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 139 daemons without watch embedding consent must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 139 daemons")
+	rec.Metadata[metaProtocolVersion] = "140" // Before live_current and size content-reference filters.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 140 daemons that ignore hash-lookup filters must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 140 daemons")
+	rec.Metadata[metaProtocolVersion] = "141" // Before private miss-log routes.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 141 daemons without miss-log routes must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 141 daemons")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion
 	assert.True(t, discoverOptions(true).Accept(rec, info), "the current protocol must be accepted")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"

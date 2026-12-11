@@ -181,6 +181,11 @@ or separate `[mcp.http] port` as `--listen` when printing configuration. For
 example, `--listen 127.0.0.1:7341` targets the daemon when its API port is 7341.
 Start the daemon with the same bearer binding available in its environment;
 printing configuration leaves starting the listener to you.
+Empty `search_documents`, `find_conflicts`, and `answer_question` searches from
+daemon-backed MCP can enter the opt-in
+[private search miss log](../configuration.md#private-search-miss-log),
+including searches with no documents in scope. Embedded library calls create no
+record. MCP has no miss-log management tools.
 
 Both transports expose the fixed read catalog described below. Standalone MCP
 also accepts six independent write flags that you can combine at startup:
@@ -206,8 +211,11 @@ vault data over the selected network. This transport uses plain HTTP; use a
 trusted private container network, an encrypted tunnel, or an HTTPS proxy. The
 bearer grants the read-only catalog, with extra tools available only through
 standalone MCP's startup flags, and stays separate from the daemon's
-full-authority API key. The MCP process still connects to its local daemon;
-remote-daemon configuration is not supported.
+full-authority API key. Listeners exposed beyond direct loopback—non-loopback
+binds, or listeners configured with `allowed_hosts` or `public_origin`—omit the
+hosted-vault tools so the network bearer stays scoped to the local vault. The
+MCP process still connects to its local daemon; remote-daemon configuration is
+not supported.
 
 You can start the listener without `config.toml` by pointing to a mounted bearer
 file:
@@ -305,8 +313,8 @@ rejects unknown fields. Every successful tool result includes both structured
 content and its JSON text representation, with the complete result, including
 resource links, capped at 1 MiB.
 
-Tests cap the default catalog at 152,652 bytes and the catalog with all write
-flags enabled at 250,735 bytes.
+Tests cap the default catalog at 164,565 bytes and the catalog with all write
+flags enabled at 262,648 bytes.
 They measure compact JSON of the complete client-decoded `tools/list` result
 with HTML escaping disabled to match the SDK, including output schemas,
 metadata, and cache fields; a larger catalog requires a reviewed budget edit.
@@ -314,6 +322,10 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | Tool | Contract and important bounds |
 | --- | --- |
 | `docbank_skills` | Lists bundled guides or returns one named guide as Markdown, without daemon or vault access. |
+| `list_hosted_vaults` | Lists the connected hosting providers and, for each, the vaults it lets this computer open (`vault_id` and `name`). A provider that cannot list its vaults appears with `unavailable_code`, such as `sign_in_required`, and no vaults. |
+| `search_hosted_vault` | Requires `provider`, `vault_id`, and a 1–1,024-character `query`. Searches the hosted vault's current documents by name and by the words in text files. `limit` defaults to 20 and is capped at 100. |
+| `list_hosted_folder` | Requires `provider` and `vault_id`. Lists one page of a folder; `path` defaults to `/`, `limit` defaults to 100 and is capped at 250, and `offset` pages through. Returns the items and `total`. |
+| `read_hosted_document` | Requires `provider`, `vault_id`, and a file's `node_id`. Reads a window of the file's current bytes as base64; `max_bytes` defaults to 64 KiB and is capped at 256 KiB. Returns `size`, `blob_hash`, `next_offset`, and `eof`. Pass `next_offset` as `offset` and `blob_hash` on later windows until `eof` (a mid-read change returns `stale_version`), then check the assembled size and SHA-256 against `blob_hash`. |
 | `get_report_summary` | Reads an owned frozen report by its 48-character lowercase hexadecimal ID. If the full summary exceeds the result cap, returns `report_limit`; the handle remains usable. |
 | `get_report_dates` | Reads frozen date evidence with an optional opaque cursor and 1–100 members, default 50. Requests a 256 KiB page; candidates can continue on the next page. |
 | `get_export_plan` | Reads the complete frozen plan header by `plan_id`, including its admission deadline. |
@@ -323,12 +335,14 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `list_changes` | Returns up to 500 retained events with `cursor`, `kind`, `node_id`, and `revision`. Pass the saved `next_cursor` to resume; call again while `has_more` is true. |
 | `list_documents` | Lists current, live files. `path_prefix` defaults to `/` and is capped at 16,384 Unicode characters and 16 KiB of UTF-8. Sorts are `path`, `name`, `modified_at`, `size`, and `media_type`, in `asc` or `desc` order. Page size defaults to 50 and is capped at 250. |
 | `answer_question` | Searches for evidence with a question and returns passages, leads, coverage, and a receipt. Optional caller key terms add separate lexical searches. Optional filters, including a daemon-resolved `under_path`, narrow the scope; profile, binding, reranking, and output limits can be selected explicitly. |
+| `match_answer_cards` | Matches a 1–300-character question to freshly verified approved cards. Optional `root` defaults to `/answer-cards`; `limit` defaults to 3 and is capped at 10. See [approved answers](#approved-answers). |
 | `search_documents` | Requires a 1–8,192-character query and exactly one source selector: 1–4,096 unique content-version IDs or metadata filters, including `under_path`, selecting every matching live file without a 4,096-file cap. The optional profile name is 1–128 characters. Omitting it uses the same profile and binding retries as `answer_question`. Results include the profile used. Mode defaults to `auto` and may be `auto`, `lexical`, `semantic`, or `hybrid`; result limit defaults to 20 and is capped at 100. Optional `as_of` is a calendar `YYYY-MM-DD` date; omission uses the daemon's local date. Optional binding IDs are capped at 128 characters and require an explicit profile. Optional `rerank` is a boolean that requests the profile's configured reranker. |
 | `find_conflicts` | Requires a processing profile and uses the query, limit, and source selectors (including `under_path`) from `search_documents`. Retrieval is lexical only, with at most 20 hits. Compares money, percentages, and durations in whole source sentences and returns source dates and evidence IDs. |
 | `get_document` | Requires an exact positive node ID and current content-version UUID. A stale, trashed, moved-to-another-version, or mismatched identity is rejected. |
 | `get_original_download_url` | Returns a single-use URL for an exact original selection, without the 32 MiB read limit. The URL expires after two minutes. [Download originals](#download-originals). |
 | `read_document_content` | Reads original bytes from a selected immutable version as base64. Requires the vault ID from `get_vault_info` and the node, version, SHA-256 and size from `list_document_versions`. Originals are limited to 32 MiB; byte windows default to 64 KiB and are capped at 256 KiB. Returns offset, next offset and EOF. Verify the assembled size and SHA-256 before using the bytes. No export job or local file is created. |
 | `list_document_versions` | Lists immutable versions, including each original's `blob_hash` and size, for one live file. Limit defaults to 100 and is capped at 250; offset is capped at 1,000,000. |
+| `find_documents_by_hash` | Finds live current documents by canonical lowercase `sha256`, with optional exact byte `size`. Returns node and version IDs, path, size, media type, and hash. Limit defaults to 50 and is capped at 100. Pass the nonnegative `next_offset` as `offset` to continue a shortened page. An oversized single match has `metadata_truncated=true` and a bare media type; its media type or path can be empty to fit. Use the HTTP `getNode` operation with the node ID for full current path metadata and `getContentVersion` with the version ID for the full immutable media type. Unknown hashes return an empty page. |
 | `resolve_text_citation` | Reopens a [saved quotation](#saved-text-citations) from exact retained rendition text. |
 | `check_answer` | Checks [answer figures](#check-figures-in-an-answer) against saved citations. |
 | `get_kata_context` | Reads an issue's [Docbank evidence and current source states](kata-evidence.md). |
@@ -353,6 +367,16 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `lookup_bates_label` | Finds bounded package-scoped matches for an exact received or assigned label. |
 | `get_photo_faces` | Reads up to 100 face boxes and depicted-person assertions per page, plus canonical `people` with `person_id`, `display_name`, and `state` for that page. Pages shrink together to fit the response byte limit. Pass `next_offset` as `offset` to continue. |
 | `get_photo_asset` | Reads one photo asset by asset UUID or positive node ID. Returns the selected display source, `total_files`, `file_offset`, and a page of complete file decisions. Pass `next_file_offset` as `file_offset` to continue. Pages are live; restart if the asset revision or a member's file revision changes. |
+
+`list_hosted_vaults`, `search_hosted_vault`, `list_hosted_folder`, and
+`read_hosted_document` read a [hosted vault](providers.md#use-a-hosted-vault)
+that a hosting provider serves, through the running daemon, using the same
+approval as Docbank on this computer. When the hosting provider needs a person
+to approve this computer, the tool returns an error with code
+`approval_required` and `approval_url`, the page where that person approves.
+After they approve, call the tool again. Other provider refusals return their
+code, such as `sign_in_required` or `access_ended`. These tools only read; they
+do not upload.
 
 The browser applies
 [name visibility and namesake recognition rules](people.md#browser-names-and-visibility),
@@ -478,7 +502,9 @@ the query and bounded candidate excerpts to the provider only under your
 existing reranking consent grant. `search_documents` reports
 `openWorldHint: true` because a reranked search can send the query and excerpts
 to a provider. The optional `reranking` receipt reports `applied`, `skipped`, or
-`degraded`, the candidate count, and any failure cause. When the receipt is
+`degraded`, the candidate count, and any failure cause. An applied receipt
+includes `profile_id`, the identity of the reranker that produced the scores;
+skipped and degraded receipts omit it. When the receipt is
 `applied`, `candidate_count` counts the reranked pool before validity ordering
 and the final result limit, so it can exceed the returned hit count. Returned
 reranked hits include `rerank_relevance` equal to their `score`, including zero;
@@ -637,7 +663,11 @@ audit rather than exact reproduction. Search can send the question to a query
 embedding provider under the daemon's existing consent policy, and optional
 reranking can disclose excerpts under that policy. When present, `relevance`
 preserves the applied reranker's score on its own scale and is not necessarily
-normalized to 0–1.
+normalized to 0–1. When reranking is requested, `receipt.reranking` uses the
+same receipt shape as `search_documents`: an applied receipt names the reranker
+in `receipt.reranking.profile_id`, skipped and degraded receipts omit
+`profile_id`, and unrequested calls omit `receipt.reranking`. A degraded receipt
+includes its `cause` and adds `reranking_degraded` to `receipt.degradations`.
 
 Omit `profile` for automatic profile and binding retries, including when a
 vector index is stale or a query provider fails. If every binding fails, lexical
@@ -729,6 +759,21 @@ source identities. `read_rendition_text` returns the same window data with the
 tool error codes above. Resource reads report unavailable identities and invalid
 windows as resource-not-found errors and are capped at 1 MiB.
 
+## Approved answers
+
+Call `match_answer_cards` before raw passage search. On `matched`, answer from
+the returned card and show its source quotes. On `no_match`, use
+`search_documents`. Raw search results under the card root are card text, not
+independent evidence for an answer.
+
+This default read-only tool shares the [CLI matcher](../cli-reference.md#docbank-cards-match).
+Only approved, unchanged cards with current live sources and resolvable quotes
+can match. Results carry a private cache scope. Source freshness and card
+identity are checked live on every call as sequential observations, not an
+atomic snapshot. A `card_limit` failure returns no partial answers; narrow the
+root and retry. Approval remains an owner-directed
+[CLI operation](../cli-reference.md#docbank-cards-approve).
+
 ## Saved text citations
 
 `resolve_text_citation` is a default read-only tool on stdio and HTTP. It
@@ -776,8 +821,12 @@ If a call fails, the error code tells you what to do next:
   retry of the same reference.
 
 The read helper retries a disconnected daemon only before any response starts,
-never after a domain failure. The
-[HTTP contract](../architecture/http-api.md#retained-text-citations) owns the
+never after a domain failure.
+
+Use saved citations in [answer cards](../cli-reference.md#docbank-cards-check)
+to check whether their sources remain current.
+
+The [HTTP contract](../architecture/http-api.md#retained-text-citations) owns the
 complete field and error table. Current/live rendition resources and windows
 keep their existing behavior.
 

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/answercard"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/kataevidence"
@@ -71,7 +71,12 @@ type toolDefinition struct {
 	nonIdempotent bool
 }
 
+var hostedReadToolDefinitions = []toolDefinition{
+	hostedVaultsTool, hostedSearchTool, hostedFolderTool, hostedReadTool,
+}
+
 var readToolDefinitions = []toolDefinition{
+	answerCardsTool,
 	originalContentTool,
 	originalDownloadTool,
 	textCitationTool, checkAnswerTool, textOutlineTool, textSectionTool,
@@ -87,6 +92,7 @@ var readToolDefinitions = []toolDefinition{
 	findConflictsTool,
 	{name: "get_document", title: "Get document", description: "Read metadata for one exact current document identity.", schemas: getDocumentSchemas},
 	{name: "list_document_versions", title: "List document versions", description: "Page through immutable content versions for one stable document node.", schemas: listDocumentVersionsSchemas},
+	{name: "find_documents_by_hash", title: "Find documents by hash", description: "Find live current documents by SHA-256 and optional exact size.", schemas: findDocumentsByHashSchemas},
 	{name: "read_rendition_text", title: "Read rendition text", description: "Read a bounded Unicode window from an active sanitized Markdown rendition.", schemas: readRenditionTextSchemas},
 	{name: "get_processing_plan", title: "Get processing plan", description: "Preview the exact provider disclosure and consent state for one document version.", schemas: getProcessingPlanSchemas},
 	{name: "get_processing_status", title: "Get processing status", description: "Read the current state of one stable processing job.", schemas: getProcessingStatusSchemas},
@@ -199,7 +205,11 @@ var photoWriteToolDefinitions = []toolDefinition{
 }
 
 func toolCatalog(options ServerOptions) []*sdkmcp.Tool {
-	definitions := slices.Clone(readToolDefinitions)
+	var definitions []toolDefinition
+	if !options.DisableHostedVaults {
+		definitions = append(definitions, hostedReadToolDefinitions...)
+	}
+	definitions = append(definitions, readToolDefinitions...)
 	if options.AllowProcessing {
 		definitions = append(definitions, processingToolDefinition)
 	}
@@ -461,6 +471,9 @@ type toolErrorOutput struct {
 	Code               string `json:"code"`
 	Message            string `json:"message"`
 	ObservedScopeCount int    `json:"observed_scope_count,omitzero"`
+	// ApprovalURL is the page where a person approves this computer for a
+	// hosted vault.
+	ApprovalURL string `json:"approval_url,omitzero"`
 }
 
 type searchProfileError struct{ code, message string }
@@ -499,8 +512,12 @@ func domainToolErrorResult(code string, observed int) (*sdkmcp.CallToolResult, b
 }
 
 func toolErrorResult(output toolErrorOutput) (*sdkmcp.CallToolResult, bool) {
+	return toolErrorResultWithLimit(output, maxToolErrorBytes)
+}
+
+func toolErrorResultWithLimit(output toolErrorOutput, limit int) (*sdkmcp.CallToolResult, bool) {
 	encoded, marshalErr := json.Marshal(output)
-	if marshalErr != nil || len(encoded) > maxToolErrorBytes {
+	if marshalErr != nil || len(encoded) > limit {
 		return nil, false
 	}
 	return &sdkmcp.CallToolResult{
@@ -542,6 +559,8 @@ func stableDomainError(err error) (string, int) {
 	}
 	var scope *daemonconn.SourceFenceScopeTooLargeError
 	switch {
+	case errors.Is(err, answercard.ErrCardLimit):
+		return "card_limit", 0
 	case errors.Is(err, errPreparationLocalIO):
 		return preparationLocalIO, 0
 	case errors.As(err, &scope):
@@ -736,6 +755,8 @@ func domainErrorMessage(code string) string {
 		return "The Kata operation failed; inspect the issue before deliberately retrying the same request."
 	case "kata_outcome_unknown":
 		return "The Kata write may have succeeded without a usable reply. Do not retry automatically; inspect the issue and deliberately retry the same create key or exact append selection."
+	case "card_limit":
+		return "Answer card discovery or response exceeds its limit; narrow the card root."
 	case "invalid_text_navigation":
 		return "Fetch the outline for this rendition and correct the section bounds or offset."
 	case "text_navigation_limit":

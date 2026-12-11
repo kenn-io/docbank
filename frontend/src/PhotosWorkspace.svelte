@@ -724,7 +724,10 @@
     const record = photos.viewerReturn!;
     await tick();
     if (photoID || photos.viewerReturn !== record) return;
+    await grid?.resize();
     if (record === localReturn) await restorePosition?.();
+    // History can reopen a photo after the grid was rebuilt, leaving only the saved offset.
+    else photos.scrollTop = record.scrollTop;
     await tick();
     if (record.control === "marker") {
       map?.focus(record.assetID);
@@ -813,7 +816,10 @@
       else open(id, event.currentTarget as HTMLElement);
     } else photos.select(id, event, orderedIDs);
   }
-  let grid = $state<{ preservePosition: () => () => Promise<void> }>();
+  let grid = $state<{
+    preservePosition: () => () => Promise<void>;
+    resize: () => Promise<void>;
+  }>();
   let rejectsOpen = $state(false);
   const preserve = () => grid?.preservePosition();
   const reread = (owner = photos) =>
@@ -1353,7 +1359,8 @@
                   surface="solid"
                   disabled={!onadd}
                   title={uploadChannelError || undefined}
-                  onclick={onadd}><PlusIcon size="14" aria-hidden="true" />Add photos</Button
+                  label="Add photos"
+                  onclick={onadd}><PlusIcon size="14" aria-hidden="true" /></Button
                 >{/if}
               <Menu align="end">
                 <MenuTrigger ariaLabel="More photo actions"><EllipsisIcon size="16" /></MenuTrigger>
@@ -2034,9 +2041,6 @@
     .photos-workspace:has(.grid-inspector) {
       overflow: auto;
     }
-    .library-grid:has(.grid-inspector) {
-      flex: none;
-    }
     .photo-browser {
       flex-direction: column;
     }
@@ -2049,7 +2053,7 @@
     }
     .photo-browser:has(.grid-inspector) .photo-results {
       flex: none;
-      height: 180px;
+      height: 60dvh;
       overflow: auto;
     }
     .photo-facets {

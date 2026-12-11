@@ -90,10 +90,16 @@ async function defaultBuildDocs({ repoRoot, output }) {
 
 
 async function defaultSyncAssets({ repoRoot }) {
-  await execFileAsync(path.join(repoRoot, "scripts", "sync-docs-assets.sh"), [], {
-    cwd: repoRoot,
-    maxBuffer: 10 * 1024 * 1024,
-  });
+  const { stdout, stderr } = await execFileAsync(
+    path.join(repoRoot, "scripts", "sync-docs-assets.sh"),
+    [],
+    { cwd: repoRoot, maxBuffer: 10 * 1024 * 1024 },
+  );
+  // Report which docs-assets commit the site was built from.
+  process.stderr.write(stderr);
+  const directory = stdout.trim();
+  if (!directory) throw new Error("docs asset sync did not report a directory");
+  return directory;
 }
 
 
@@ -105,9 +111,7 @@ async function readManifest(repoRoot) {
 }
 
 
-async function copyGeneratedAssets(repoRoot, staging, names) {
-  const ref = (await readFile(path.join(repoRoot, "scripts", "docs-assets.ref"), "utf8")).trim();
-  const source = path.join(repoRoot, ".cache", "docs-assets", ref);
+async function copyGeneratedAssets(source, staging, names) {
   const destination = path.join(staging, "assets", "generated");
   await mkdir(destination, { recursive: true });
   for (const name of names) {
@@ -172,9 +176,9 @@ export async function buildSite({
     await copyWebsite(repoRoot, staging);
     await copyFile(path.join(repoRoot, "scripts", "install.sh"), path.join(staging, "install.sh"));
     await copyFile(path.join(repoRoot, "scripts", "install.ps1"), path.join(staging, "install.ps1"));
-    await syncAssets({ repoRoot });
+    const assetsDirectory = await syncAssets({ repoRoot });
     const assets = await readManifest(repoRoot);
-    await copyGeneratedAssets(repoRoot, staging, assets);
+    await copyGeneratedAssets(assetsDirectory, staging, assets);
 
     const docsOutput = path.join(staging, "docs");
     await buildDocs({ repoRoot, output: docsOutput });

@@ -340,7 +340,16 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	if mcpToken != "" {
 		connection := daemonconn.New("http://"+addr, apiKey)
 		defer func() { _ = connection.Close() }()
-		mcpServer := docmcp.NewServerWithConnection(connection, docmcp.ServerOptions{Logger: logger})
+		mcpListenHost := cfg.Server.BindAddr
+		if !cfg.MCPHTTPSharesAPIListener() {
+			if host, _, err := net.SplitHostPort(cfg.MCPHTTPListenAddr()); err == nil {
+				mcpListenHost = host
+			}
+		}
+		mcpServer := docmcp.NewServerWithConnection(connection, docmcp.ServerOptions{
+			DisableHostedVaults: !docmcp.LocalOnlyHTTP(mcpListenHost, cfg.MCP.HTTP.AllowedHosts, cfg.MCP.HTTP.PublicOrigin),
+			Logger:              logger,
+		})
 		options := docmcp.HTTPOptions{
 			BearerToken: mcpToken, AllowedHosts: cfg.MCP.HTTP.AllowedHosts, PublicOrigin: cfg.MCP.HTTP.PublicOrigin, Logger: logger,
 		}

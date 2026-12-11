@@ -167,10 +167,10 @@
               <Button
                 size="sm"
                 disabled={loading || restoring !== 0}
+                label="Restore"
                 onclick={() => void restore(node)}
               >
                 <RotateCcwIcon size="14" aria-hidden="true" />
-                Restore
               </Button>
             </li>
           {/each}

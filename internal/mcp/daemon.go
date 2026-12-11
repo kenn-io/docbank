@@ -353,6 +353,9 @@ func sanitizedDaemonError(message, cause error) error {
 			facts = daemonconn.ProblemFacts{Code: native.Code}
 		}
 	}
+	if own, ok := errors.AsType[*hostedError](cause); ok {
+		facts = daemonconn.ProblemFacts{Code: own.code}
+	}
 	diagnostic := "daemon_request_failed"
 	switch {
 	case daemonconn.IsTransportError(cause):

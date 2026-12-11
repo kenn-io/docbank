@@ -221,12 +221,16 @@
     </ul>
   {/if}
   {#if nextCursor}<div class="tool-actions">
-      <Button disabled={loading} onclick={() => void loadPage(nextCursor)}>
-        {#if loading}<span aria-hidden="true"><Spinner size={14} /></span> Loading more…{:else}Load
-          more{/if}
-      </Button>
+      <Button
+        disabled={loading}
+        label={loading ? "Loading more…" : "Load more"}
+        children={loading ? spinner : undefined}
+        onclick={() => void loadPage(nextCursor)}
+      />
     </div>{/if}
 </section>
+
+{#snippet spinner()}<span aria-hidden="true"><Spinner size={14} /></span>{/snippet}
 
 <style>
   form {

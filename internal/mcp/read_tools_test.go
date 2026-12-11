@@ -499,8 +499,8 @@ func TestSearchReadScopedEmptySearchSkipsVaultInfo(t *testing.T) {
 		{name: "reranked empty result", query: "synthetic", profile: "local", rerank: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			searchCalls := 0
-			infoCalls := 0
+			searchCalls, infoCalls := 0, 0
+			var misses []api.MissLogRequest
 			daemon := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 				switch request.URL.Path {
 				case "/api/v1/processing/profiles":
@@ -525,6 +525,11 @@ func TestSearchReadScopedEmptySearchSkipsVaultInfo(t *testing.T) {
 						report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped"}
 					}
 					writeDaemonJSON(t, response, report)
+				case "/api/v1/miss-log":
+					var receipt api.MissLogRequest
+					assert.NoError(t, json.UnmarshalRead(request.Body, &receipt))
+					misses = append(misses, receipt)
+					response.WriteHeader(http.StatusNoContent)
 				default:
 					http.NotFound(response, request)
 				}
@@ -540,6 +545,11 @@ func TestSearchReadScopedEmptySearchSkipsVaultInfo(t *testing.T) {
 			})
 			assert.Equal(t, 1, searchCalls)
 			assert.Zero(t, infoCalls)
+			require.Len(t, misses, 1)
+			require.NotNil(t, misses[0].Filters)
+			assert.True(t, misses[0].Filters.SourcePresent)
+			assert.Equal(t, []string{"source_present"}, misses[0].Filters.ActiveFields)
+			assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, misses[0].Filters.ScopeFingerprint)
 			require.NoError(t, err)
 			output := structuredMap(t, result.StructuredContent)
 			assert.Equal(t, []any{}, output["results"])
@@ -555,7 +565,7 @@ func TestSearchReadScopedEmptySearchSkipsVaultInfo(t *testing.T) {
 }
 
 func TestSearchReadWithNonEmptyFenceAndNoHitsSkipsDocumentResolution(t *testing.T) {
-	resolveCalls := 0
+	resolveCalls, missCalls := 0, 0
 	daemon := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
 		case "/api/v1/processing/profiles":
@@ -568,6 +578,10 @@ func TestSearchReadWithNonEmptyFenceAndNoHitsSkipsDocumentResolution(t *testing.
 			writeDaemonJSON(t, response, api.DocumentSearchReport{RequestedMode: "lexical", ActualMode: "lexical",
 				Coverage:     api.DocumentSearchCoverage{ScopedDocuments: 1, CompleteDocuments: 1, State: "complete"},
 				Degradations: []string{}, Results: []api.DocumentSearchResult{}})
+		case "/api/v1/miss-log":
+			missCalls++
+			// A rejected miss receipt must still leave the empty search page intact.
+			response.WriteHeader(http.StatusServiceUnavailable)
 		case "/api/v1/documents/resolve":
 			resolveCalls++
 			t.Fatal("zero-hit search must not resolve document summaries")
@@ -586,9 +600,98 @@ func TestSearchReadWithNonEmptyFenceAndNoHitsSkipsDocumentResolution(t *testing.
 	})
 	require.NoError(t, err)
 	assert.Zero(t, resolveCalls)
+	assert.Equal(t, 1, missCalls)
 	assert.Empty(t, resourceLinkURIs(result))
 	assert.Equal(t, []any{}, structuredMap(t, result.StructuredContent)["results"])
 	assert.Equal(t, testVaultID, structuredMap(t, result.StructuredContent)["vault_id"])
+}
+
+func TestFilteredAgentEmptyMissesRetainTypedFiltersAndDistinctScopeFingerprints(t *testing.T) {
+	var misses []api.MissLogRequest
+	daemon := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/api/v1/processing/profiles":
+			writeReadToolProfiles(t, response)
+		case "/api/v1/search":
+			var body api.DocumentSearchRequest
+			assert.NoError(t, json.UnmarshalRead(request.Body, &body))
+			writeDaemonJSON(t, response, api.DocumentSearchReport{
+				AsOf:          body.AsOf,
+				RequestedMode: "lexical", ActualMode: "lexical",
+				Coverage:     api.DocumentSearchCoverage{State: "complete"},
+				Degradations: []string{}, Results: []api.DocumentSearchResult{},
+			})
+		case "/api/v1/miss-log":
+			var receipt api.MissLogRequest
+			assert.NoError(t, json.UnmarshalRead(request.Body, &receipt))
+			misses = append(misses, receipt)
+			response.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(response, request)
+		}
+	}))
+	t.Cleanup(daemon.Close)
+	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+		return daemonconn.New(daemon.URL, ""), nil
+	}, func(*daemonconn.Connection) error { return nil })
+
+	for _, call := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{
+			tool: "search_documents",
+			args: map[string]any{
+				"query": "missing", "mode": "lexical", "profile": "local", "as_of": "2026-01-15",
+				"filters": map[string]any{"under_path": "/legal", "mime_type": "Application/PDF"},
+			},
+		},
+		{
+			tool: "search_documents",
+			args: map[string]any{
+				"query": "missing", "mode": "lexical", "profile": "local",
+				"filters": map[string]any{"under_path": "/finance"},
+			},
+		},
+		{
+			tool: "find_conflicts",
+			args: map[string]any{
+				"query": "missing", "profile": "local",
+				"filters": map[string]any{"under_path": "/contracts", "source_present": true},
+			},
+		},
+		{
+			tool: "search_documents",
+			args: map[string]any{
+				"query": "missing", "mode": "lexical", "profile": "local",
+				"filters": map[string]any{},
+			},
+		},
+	} {
+		_, err := invokeReadTool(t.Context(), lease, call.tool, call.args)
+		require.NoError(t, err)
+	}
+
+	require.Len(t, misses, 4)
+	require.NotNil(t, misses[0].Filters)
+	assert.Equal(t, "/legal", misses[0].Filters.UnderPath)
+	assert.Equal(t, "application/pdf", misses[0].Filters.MIMEType)
+	assert.Equal(t, "2026-01-15", misses[0].Filters.AsOf)
+	assert.Equal(t, []string{"as_of", "mime_type", "under_path"}, misses[0].Filters.ActiveFields)
+	assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, misses[0].Filters.ScopeFingerprint)
+
+	require.NotNil(t, misses[1].Filters)
+	assert.Equal(t, "/finance", misses[1].Filters.UnderPath)
+	assert.NotEqual(t, misses[0].Filters.ScopeFingerprint, misses[1].Filters.ScopeFingerprint)
+
+	require.NotNil(t, misses[2].Filters)
+	assert.Equal(t, "/contracts", misses[2].Filters.UnderPath)
+	assert.True(t, misses[2].Filters.SourcePresent)
+	assert.Equal(t, []string{"source_present", "under_path"}, misses[2].Filters.ActiveFields)
+	assert.Regexp(t, `^sha256:[0-9a-f]{64}$`, misses[2].Filters.ScopeFingerprint)
+	assert.NotEqual(t, misses[1].Filters.ScopeFingerprint, misses[2].Filters.ScopeFingerprint)
+
+	assert.Nil(t, misses[3].Filters)
 }
 
 func TestSearchReadResolvesOneBoundedBatchOfCurrentDocumentsForResourceLinks(t *testing.T) {
@@ -923,7 +1026,7 @@ func TestSearchReadRerankOutputAndFalseBaseline(t *testing.T) {
 					if tc.outcome == "applied" {
 						hit["score"], hit["rerank_relevance"] = 0.0, 0.0
 						report["results"] = []any{hit, map[string]any{"vault_uid": testVaultID, "node_id": 8, "content_version_id": secondVersionID, "rank": 2, "score": 1.0 / 62, "path": "/second.md", "lexical_rank": 2, "evidence": []any{map[string]any{"kind": "node_name"}}}}
-						report["reranking"] = map[string]any{"outcome": "applied", "candidate_count": 1}
+						report["reranking"] = map[string]any{"outcome": "applied", "candidate_count": 1, "profile_id": "synthetic-reranker/v2"}
 					}
 					if tc.outcome == "degraded" {
 						report["reranking"] = map[string]any{"outcome": "degraded", "cause": "authorization_denied", "candidate_count": 1}
@@ -959,6 +1062,7 @@ func TestSearchReadRerankOutputAndFalseBaseline(t *testing.T) {
 				assert.Equal(t, tc.outcome, receipt["outcome"])
 				if tc.outcome == "applied" {
 					assert.EqualValues(t, 1, receipt["candidate_count"])
+					assert.Equal(t, "synthetic-reranker/v2", receipt["profile_id"])
 					require.Contains(t, hit, "rerank_relevance")
 					assert.EqualValues(t, 0, hit["rerank_relevance"])
 					secondHit, ok := hits[1].(map[string]any)

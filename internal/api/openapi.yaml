@@ -4665,6 +4665,8 @@ components:
           type: string
         outcome:
           type: string
+        profile_id:
+          type: string
       required:
         - outcome
         - candidate_count
@@ -10386,6 +10388,247 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/mailbox
         name: mailbox
+    MissLogExpectedDocument:
+      additionalProperties: false
+      properties:
+        content_version_id:
+          format: uuid
+          type: string
+        node_id:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - node_id
+        - content_version_id
+      type: object
+      x-go-type: api.MissLogExpectedDocument
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    MissLogFilters:
+      additionalProperties: false
+      properties:
+        active_fields:
+          items:
+            maxLength: 64
+            type: string
+          maxItems: 64
+          type: array
+          uniqueItems: true
+        as_of:
+          maxLength: 32
+          type: string
+        corpus:
+          maxLength: 32
+          type: string
+        mime_type:
+          maxLength: 128
+          type: string
+        modified_before:
+          maxLength: 64
+          type: string
+        modified_since:
+          maxLength: 64
+          type: string
+        pdf_filter:
+          maxLength: 256
+          type: string
+        scope_fingerprint:
+          maxLength: 128
+          type: string
+        source_present:
+          type: boolean
+        syntax:
+          maxLength: 32
+          type: string
+        tag_id:
+          maxLength: 128
+          type: string
+        under_node_id:
+          format: int64
+          minimum: 0
+          type: integer
+        under_path:
+          maxLength: 512
+          type: string
+      type: object
+      x-go-type: api.MissLogFilters
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    MissLogLabel:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/MissLogLabel.json
+          format: uri
+          readOnly: true
+          type: string
+        expected:
+          $ref: "#/components/schemas/MissLogExpectedDocument"
+        verdict:
+          enum:
+            - missing
+            - none_in_vault
+          type: string
+      required:
+        - verdict
+      type: object
+      x-go-type: api.MissLogLabel
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    MissLogLabelRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/MissLogLabelRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        expected_node_id:
+          format: int64
+          minimum: 1
+          type: integer
+        verdict:
+          enum:
+            - missing
+            - none_in_vault
+          type: string
+      required:
+        - verdict
+      type: object
+      x-go-type: api.MissLogLabelRequest
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    MissLogPage:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/MissLogPage.json
+          format: uri
+          readOnly: true
+          type: string
+        items:
+          items:
+            $ref: "#/components/schemas/MissLogReceipt"
+          type: array
+        limit:
+          format: int64
+          type: integer
+        next_before:
+          maxLength: 128
+          type: string
+      required:
+        - items
+        - limit
+      type: object
+      x-go-type: api.MissLogPage
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    MissLogReceipt:
+      additionalProperties: false
+      properties:
+        actual_mode:
+          enum:
+            - auto
+            - lexical
+            - semantic
+            - hybrid
+            - fuzzy
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        fence_fingerprint:
+          maxLength: 128
+          type: string
+        filters:
+          $ref: "#/components/schemas/MissLogFilters"
+        id:
+          type: string
+        label:
+          $ref: "#/components/schemas/MissLogLabel"
+        profile:
+          maxLength: 128
+          type: string
+        query:
+          maxLength: 32768
+          type: string
+        requested_mode:
+          enum:
+            - auto
+            - lexical
+            - semantic
+            - hybrid
+            - fuzzy
+          type: string
+      required:
+        - id
+        - created_at
+        - query
+        - requested_mode
+        - actual_mode
+      type: object
+      x-go-type: api.MissLogReceipt
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    MissLogRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/MissLogRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        actual_mode:
+          enum:
+            - auto
+            - lexical
+            - semantic
+            - hybrid
+            - fuzzy
+          type: string
+        fence_fingerprint:
+          maxLength: 128
+          type: string
+        filters:
+          $ref: "#/components/schemas/MissLogFilters"
+        profile:
+          maxLength: 128
+          type: string
+        query:
+          maxLength: 32768
+          type: string
+        requested_mode:
+          enum:
+            - auto
+            - lexical
+            - semantic
+            - hybrid
+            - fuzzy
+          type: string
+      required:
+        - query
+        - requested_mode
+        - actual_mode
+      type: object
+      x-go-type: api.MissLogRequest
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
     MkdirPathRequest:
       additionalProperties: false
       properties:
@@ -25574,7 +25817,7 @@ paths:
       summary: Inspect bounded current collection quality and text coverage
   /api/v1/content-references:
     get:
-      description: Results are logical content-version references, not physical loose or pack entries. Live current references sort first, followed by live history and trashed references.
+      description: Results are logical content-version references, not physical loose or pack entries. Live current references sort first, followed by live history and trashed references. Set live_current=true to return only live current documents; size optionally matches exact bytes.
       operationId: lookupContentReferences
       parameters:
         - explode: false
@@ -25584,6 +25827,19 @@ paths:
           schema:
             pattern: ^[0-9a-f]{64}$
             type: string
+        - explode: false
+          in: query
+          name: live_current
+          schema:
+            default: false
+            type: boolean
+        - explode: false
+          in: query
+          name: size
+          schema:
+            format: int64
+            minimum: 0
+            type: integer
         - explode: false
           in: query
           name: limit
@@ -27872,6 +28128,125 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Read one exact retained media transcript
+  /api/v1/miss-log:
+    delete:
+      operationId: deleteMissLog
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Purge private search misses (operator only)
+    get:
+      operationId: listMissLog
+      parameters:
+        - explode: false
+          in: query
+          name: limit
+          schema:
+            default: 20
+            format: int64
+            maximum: 100
+            minimum: 1
+            type: integer
+        - description: next_before from the previous page
+          explode: false
+          in: query
+          name: before
+          schema:
+            description: next_before from the previous page
+            maxLength: 128
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MissLogPage"
+          description: OK
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: List private search misses (operator only)
+    post:
+      operationId: recordMiss
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MissLogRequest"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Record a submitted empty search
+  /api/v1/miss-log/{id}:
+    delete:
+      operationId: deleteMissLogRecord
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            maxLength: 128
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Delete one private search miss (operator only)
+  /api/v1/miss-log/{id}/label:
+    put:
+      operationId: labelMissLogRecord
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            maxLength: 128
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MissLogLabelRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MissLogLabel"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Replace the label of one private search miss (operator only)
   /api/v1/nodes:
     post:
       description: kind must be "dir"; file creation is POST /api/v1/ingest for server-side paths or digest-checked POST /api/v1/uploads for remote bytes.

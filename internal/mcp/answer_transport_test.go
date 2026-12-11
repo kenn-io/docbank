@@ -290,6 +290,7 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 			fingerprint, err := processing.SourceFenceFingerprint(processing.SourceFence{VaultUID: fence.VaultUID, ContentVersionIDs: fence.ContentVersionIDs})
 			require.NoError(t, err)
 			var attempts []string
+			var misses []api.MissLogRequest
 			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v1/processing/source-fences/resolve":
@@ -324,6 +325,11 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 						report.Reranking = &api.DocumentSearchRerankingReceipt{Outcome: "skipped"}
 					}
 					writeDaemonJSON(t, w, report)
+				case "/api/v1/miss-log":
+					var miss api.MissLogRequest
+					assert.NoError(t, json.UnmarshalRead(r.Body, &miss))
+					misses = append(misses, miss)
+					w.WriteHeader(http.StatusNoContent)
 				default:
 					t.Errorf("unexpected request: %s", r.URL.Path)
 					http.NotFound(w, r)
@@ -342,8 +348,11 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 			require.Equal(t, tc.wantAttempts, attempts)
 			if tc.wantProfile == "" {
 				require.Equal(t, tc.wantFailure, output["code"])
+				require.Empty(t, misses)
 				return
 			}
+			require.Len(t, misses, 1)
+			require.Equal(t, tc.wantProfile, misses[0].Profile)
 			receipt := schemaMap(t, output["receipt"])
 			profile := schemaMap(t, receipt["profile"])
 			require.Equal(t, tc.wantProfile, profile["name"])

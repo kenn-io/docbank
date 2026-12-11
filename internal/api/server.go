@@ -62,6 +62,7 @@ type Deps struct {
 	LocalText             *processing.LocalTextSetup
 	Faces                 *processing.FaceSetup
 	FaceDownloadBytes     func(context.Context) (int64, error)
+	MissLog               *MissLogService
 	Store                 *store.Store
 	Blobs                 *blob.Store
 	VaultRoot             string // live vault root; backup restore must remain disjoint
@@ -81,6 +82,7 @@ type Deps struct {
 	APIAddress            string           // concrete loopback backend authority
 	WebURL                string           // fresh per-daemon loopback origin; empty disables browser sessions
 	BlobRegistry          *blob.Registry   // nil keeps storage-registry routes read-only to the primary
+	PhotoGroupBodyBytes   int64            // 0 → the 16 MiB bound that fits a full Cull run
 	Processing            *processing.Service
 	PDFText               *processing.PDFTextRunner
 	RequestEmailPDF       func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error)
@@ -157,6 +159,7 @@ type Server struct {
 	masterOwner   string
 
 	stopPhotoEvents context.CancelFunc
+	stopMissLog     func()
 }
 
 // newHumaConfig returns the Huma settings every Docbank API shares: its schema
@@ -204,6 +207,10 @@ func NewServer(d Deps) *Server {
 	if d.StartedAt.IsZero() {
 		d.StartedAt = time.Now()
 	}
+	if d.MissLog == nil && d.Store != nil && d.VaultRoot != "" {
+		// The miss log belongs to the server lifetime rather than a request.
+		d.MissLog = NewMissLogService(context.Background(), d.VaultRoot, d.Cfg.MissLog, d.Logger)
+	}
 	mux := http.NewServeMux()
 	cfg := newHumaConfig()
 	// Every /api/v1 operation sits behind authMiddleware; the document-level
@@ -230,6 +237,10 @@ func NewServer(d Deps) *Server {
 		snapshots: snapshots, masterOwner: masterOwner,
 		webDownloads:  newWebDownloadRegistry(d.VaultRoot),
 		hostedStaging: newHostedDownloadStaging(d.HostedStagingDir, hostedDownloadMaxConcurrent, d.HostedStagingMaxBytes),
+	}
+	if d.MissLog != nil {
+		// Periodic retention cleanup belongs to the server lifetime, not a request.
+		s.stopMissLog = d.MissLog.StartPruner(context.Background(), missLogPruneInterval)
 	}
 	if d.Store != nil {
 		s.reportBudget = report.NewBudget(report.DefaultBudgetBytes)
@@ -271,6 +282,7 @@ func NewServer(d Deps) *Server {
 
 	s.webSessions.login = newWebLoginPolicy(d)
 
+	registerMissLogRoutes(humaAPI, d)
 	registerReadRoutes(humaAPI, d) // Task 5 (stat-by-id lands in this task)
 	registerCollectionRoutes(humaAPI, d, g)
 	registerPeopleRebuildRoutes(humaAPI, d, g)
@@ -431,6 +443,9 @@ func (s *Server) Close() {
 // Shutdown revokes browser credentials, closes every accepted upload
 // connection, cancels processing, and waits for their executions to return.
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.stopMissLog != nil {
+		s.stopMissLog()
+	}
 	if s.stopPhotoEvents != nil {
 		s.stopPhotoEvents()
 	}

@@ -486,6 +486,13 @@ func (b *tuiDaemonBackend) ReportAction(ctx context.Context, event, searchType, 
 	return err
 }
 
+func (b *tuiDaemonBackend) RecordMiss(ctx context.Context, receipt api.MissLogRequest) {
+	_, _ = withTUIMutationClient(ctx, b, func(c *daemonconn.Connection) (struct{}, error) {
+		c.RecordMiss(ctx, receipt)
+		return struct{}{}, nil
+	})
+}
+
 func init() {
 	rootCmd.AddCommand(tuiCmd)
 }

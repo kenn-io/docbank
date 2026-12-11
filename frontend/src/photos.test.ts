@@ -2609,6 +2609,177 @@ it("publishes and pages rows before optional counts, and isolates count retry, c
   await vi.waitFor(() => expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-5"]));
 });
 
+describe("counts overlapping the first page", () => {
+  const facetResponse = () => new Response(JSON.stringify({ facets: [facet] }));
+
+  it("sends counts before the first page lands and sends them once", async () => {
+    const { rows, counts } = stubDeferredPhotoFetch();
+    const photos = new Photos("scope", vi.fn());
+    photos.filtersOpen = true;
+    const load = photos.loadMore();
+    await vi.waitFor(() => expect(counts).toHaveLength(1));
+    expect(photos.started).toBe(false);
+    counts[0](facetResponse());
+    await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
+    rows[0](response([photo(1)]));
+    await load;
+    expect(photos.items).toHaveLength(1);
+    expect(photos.facets).toEqual([facet]);
+    expect(counts).toHaveLength(1);
+    photos.dispose();
+  });
+
+  it("lets pending counts finish when the first page fails", async () => {
+    const { rowFails, counts, countSignals } = stubDeferredPhotoFetch();
+    const photos = new Photos("scope", vi.fn());
+    photos.filtersOpen = true;
+    const load = photos.loadMore();
+    await vi.waitFor(() => expect(counts).toHaveLength(1));
+    rowFails[0](new Error("page failed"));
+    await load;
+    expect(countSignals[0].aborted).toBe(false);
+    counts[0](facetResponse());
+    await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
+    photos.dispose();
+  });
+
+  it("leaves pending counts alone when the sort changes", async () => {
+    const { rows, counts, countSignals } = stubDeferredPhotoFetch();
+    const photos = new Photos("scope", vi.fn());
+    photos.filtersOpen = true;
+    const first = photos.loadMore();
+    await vi.waitFor(() => expect(counts).toHaveLength(1));
+    rows[0](response([photo(1)]));
+    await first;
+    const sorted = photos.setSort({ field: "import_time", direction: "desc" });
+    await vi.waitFor(() => expect(rows).toHaveLength(2));
+    rows[1](response([photo(2)]));
+    await sorted;
+    expect(countSignals[0].aborted).toBe(false);
+    expect(counts).toHaveLength(1);
+    photos.dispose();
+  });
+
+  it("does not refetch valid counts when Retry reloads a failed first page", async () => {
+    const { rows, rowFails, counts } = stubDeferredPhotoFetch();
+    const photos = new Photos("scope", vi.fn());
+    photos.filtersOpen = true;
+    const load = photos.loadMore();
+    await vi.waitFor(() => expect(counts).toHaveLength(1));
+    counts[0](facetResponse());
+    await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
+    rowFails[0](new Error("page failed"));
+    await load;
+    const retry = photos.retry();
+    await vi.waitFor(() => expect(rows).toHaveLength(2));
+    rows[1](response([photo(1)]));
+    await retry;
+    expect(counts).toHaveLength(1);
+    photos.dispose();
+  });
+
+  it("keeps pending counts when a later page fails", async () => {
+    const { rows, rowFails, counts, countSignals } = stubDeferredPhotoFetch();
+    const photos = new Photos("scope", vi.fn());
+    photos.filtersOpen = true;
+    const first = photos.loadMore();
+    await vi.waitFor(() => expect(counts).toHaveLength(1));
+    rows[0](response([photo(1)], "p2"));
+    await first;
+    const next = photos.loadMore();
+    await vi.waitFor(() => expect(rowFails).toHaveLength(2));
+    rowFails[1](new Error("page failed"));
+    await next;
+    expect(countSignals[0].aborted).toBe(false);
+    counts[0](facetResponse());
+    await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
+    expect(counts).toHaveLength(1);
+    photos.dispose();
+  });
+
+  it("keeps valid counts when a sort change's page fails", async () => {
+    const { rows, rowFails, counts } = stubDeferredPhotoFetch();
+    const photos = new Photos("scope", vi.fn());
+    photos.filtersOpen = true;
+    const first = photos.loadMore();
+    await vi.waitFor(() => expect(counts).toHaveLength(1));
+    counts[0](facetResponse());
+    rows[0](response([photo(1)]));
+    await first;
+    await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
+    const sorted = photos.setSort({ field: "import_time", direction: "desc" });
+    await vi.waitFor(() => expect(rows).toHaveLength(2));
+    rowFails[1](new Error("page failed"));
+    await sorted;
+    expect(photos.error).toBe("page failed");
+    expect(photos.facets).toEqual([facet]);
+    photos.dispose();
+  });
+
+  it.each(["counts first", "page first"])(
+    "offers a working Retry counts when counts and the first page both fail (%s)",
+    async (order) => {
+      const { rowFails, counts } = stubDeferredPhotoFetch();
+      const photos = new Photos("scope", vi.fn());
+      photos.filtersOpen = true;
+      const load = photos.loadMore();
+      await vi.waitFor(() => expect(counts).toHaveLength(1));
+      const failCounts = () =>
+        counts[0](new Response(JSON.stringify({ detail: "nope" }), { status: 503 }));
+      if (order === "counts first") {
+        failCounts();
+        await vi.waitFor(() => expect(photos.facetsError).toBeTruthy());
+        rowFails[0](new Error("page failed"));
+        await load;
+      } else {
+        rowFails[0](new Error("page failed"));
+        await load;
+        photos.reloadCounts();
+        await vi.waitFor(() => expect(counts).toHaveLength(2));
+        counts[1](new Response(JSON.stringify({ detail: "nope" }), { status: 503 }));
+        await vi.waitFor(() => expect(photos.facetsError).toBeTruthy());
+      }
+      expect(photos.error).toBe("page failed");
+      expect(photos.facetsRetryable).toBe(true);
+      const before = counts.length;
+      void photos.retryFacets();
+      await vi.waitFor(() => expect(counts).toHaveLength(before + 1));
+      photos.dispose();
+    },
+  );
+
+  it("starts counts when Filters opens while the first page loads", async () => {
+    const { rows, counts } = stubDeferredPhotoFetch();
+    const photos = new Photos("scope", vi.fn());
+    const load = photos.loadMore();
+    await vi.waitFor(() => expect(rows).toHaveLength(1));
+    expect(counts).toHaveLength(0);
+    photos.toggleFilters();
+    await vi.waitFor(() => expect(counts).toHaveLength(1));
+    rows[0](response([photo(1)]));
+    await load;
+    expect(counts).toHaveLength(1);
+    photos.dispose();
+  });
+
+  it("restarts counts a reload aborted before the first page landed", async () => {
+    const { rows, counts, countSignals } = stubDeferredPhotoFetch();
+    const photos = new Photos("scope", vi.fn());
+    photos.filtersOpen = true;
+    const load = photos.loadMore();
+    await vi.waitFor(() => expect(counts).toHaveLength(1));
+    photos.reloadCounts();
+    await vi.waitFor(() => expect(counts).toHaveLength(2));
+    expect(countSignals[0].aborted).toBe(true);
+    counts[1](facetResponse());
+    rows[0](response([photo(1)]));
+    await load;
+    await vi.waitFor(() => expect(photos.facets).toEqual([facet]));
+    expect(counts).toHaveLength(2);
+    photos.dispose();
+  });
+});
+
 it.each([
   {
     reason: "time_budget_exceeded",

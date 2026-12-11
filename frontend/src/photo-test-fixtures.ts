@@ -17,15 +17,23 @@ type SmartSetOverrides = Partial<Omit<SavedQuery, "kind" | "payload" | "fingerpr
 export function stubDeferredPhotoFetch() {
   const rows: ((response: Response) => void)[] = [];
   const counts: ((response: Response) => void)[] = [];
+  const rowFails: ((cause: unknown) => void)[] = [];
+  const countSignals: AbortSignal[] = [];
   const fetcher = vi.fn(
     (url: string, init: RequestInit) =>
       photoMetadataResponse(url, init) ??
-      new Promise<Response>((resolve) =>
-        (JSON.parse(String(init.body)).facets?.length ? counts : rows).push(resolve),
-      ),
+      new Promise<Response>((resolve, reject) => {
+        if (JSON.parse(String(init.body)).facets?.length) {
+          counts.push(resolve);
+          countSignals.push(init.signal!);
+        } else {
+          rows.push(resolve);
+          rowFails.push(reject);
+        }
+      }),
   );
   vi.stubGlobal("fetch", fetcher);
-  return { rows, counts, fetcher };
+  return { rows, counts, rowFails, countSignals, fetcher };
 }
 
 export function savedSmartSet(

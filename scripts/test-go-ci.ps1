@@ -50,8 +50,7 @@ function Invoke-GoTest([string[]]$Packages) {
     $name = "$suite-part-$script:part"
     go tool gotestsum --format pkgname-and-test-fails --format-icons text `
         --jsonfile "gotestsum/$name.json" `
-        --rerun-fails=2 --rerun-fails-report "gotestsum/$name-reruns.txt" `
-        --packages ($Packages -join ' ') -- -timeout 30m -tags fts5 @goTestArgs
+        --packages ($Packages -join ' ') -- '-shuffle=on' -timeout 30m -tags fts5 @goTestArgs
 }
 
 # Git Bash enables backup privileges for its children, which lets reads bypass exclusive file locks.

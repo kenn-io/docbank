@@ -2,10 +2,20 @@ package daemonconn
 
 import (
 	"cmp"
+	"context"
 	"slices"
+	"time"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/apiclient"
 )
+
+// RecordMiss sends a best-effort empty-search receipt within a short deadline.
+func (c *Connection) RecordMiss(ctx context.Context, receipt api.MissLogRequest) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, _ = c.API().RecordMiss(ctx, &apiclient.RecordMissRequestOptions{Body: &receipt})
+}
 
 type SearchCandidate struct{ Profile, Binding string }
 

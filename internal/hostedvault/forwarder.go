@@ -27,6 +27,11 @@ import (
 // API is at Prefix/<provider>/<vault ID>/api/v1.
 const Prefix = "/hosted"
 
+// RefusalHeader marks JSON problem responses written by the daemon's hosted
+// vault forwarder. Upstream vault responses have this header stripped so a
+// vault cannot impersonate a daemon refusal such as approval_required.
+const RefusalHeader = "Docbank-Hosted-Refusal"
+
 // handshakeLimit bounds the handshake document a service returns.
 const handshakeLimit = 16 << 10
 
@@ -270,6 +275,7 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ModifyResponse: func(response *http.Response) error {
 			response.Header.Del("Set-Cookie")
 			response.Header.Del("WWW-Authenticate")
+			response.Header.Del(RefusalHeader)
 			switch {
 			case response.StatusCode >= 300 && response.StatusCode < 400:
 				// A caller that follows redirects would send its daemon key
@@ -350,6 +356,7 @@ func writeRefusal(w http.ResponseWriter, refused *RefusalError) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set(RefusalHeader, "1")
 	w.WriteHeader(refused.Status)
 	_, _ = w.Write(body)
 }

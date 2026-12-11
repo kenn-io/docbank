@@ -23,7 +23,7 @@ test("checks included local files and their sizes, including untracked inputs", 
   const required = [
     "docs/zensical.toml", "docs/uv.lock", "scripts/vercel-install-docs.sh",
     "scripts/vercel-build-docs.sh", "scripts/sync-docs-assets.sh",
-    "scripts/docs-assets.ref", "scripts/docs-assets.txt", "scripts/docs/build.mjs",
+    "scripts/docs-assets.txt", "scripts/docs/build.mjs",
     "scripts/docs/verify-site.mjs", "scripts/install.sh", "scripts/install.ps1",
   ].map((file) => ({ path: file, size: 1 }));
   const valid = [...required, ...await collectUploadInputs(root)];

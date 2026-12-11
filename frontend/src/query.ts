@@ -3,6 +3,7 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import {
   SavedQueryFiltersSchemaFlagsItem,
   SavedQueryFiltersSchemaLabelsItem,
+  type MissLogFilters,
 } from "./generated/docbank.js";
 import { timestampComparable } from "./format.js";
 
@@ -349,6 +350,33 @@ function canonicalForm(value: Query): { body: Query; encoded: string } {
 
 export async function queryFingerprint(value: Query): Promise<string> {
   return `sha256:${bytesToHex(sha256(utf8ToBytes(canonicalQuery(value))))}`;
+}
+
+function truncateCodePoints(value: string, max: number): string {
+  const points = Array.from(value);
+  return points.length > max ? points.slice(0, max).join("") : value;
+}
+
+export function missLogFiltersFromQuery(value: Query, corpus?: "photos"): MissLogFilters {
+  const canonical = canonicalQueryBody(value);
+  const filters = canonical.filters;
+  const activeFields = Object.keys(filters);
+  const out: MissLogFilters = {
+    ...(corpus ? { corpus } : {}),
+    syntax: canonical.syntax,
+  };
+  if (filters.tag_ids?.length === 1) out.tag_id = truncateCodePoints(filters.tag_ids[0], 128);
+  if (filters.mime_types?.length === 1)
+    out.mime_type = truncateCodePoints(filters.mime_types[0], 128);
+  if (filters.paths?.length === 1) out.under_path = truncateCodePoints(filters.paths[0], 512);
+  if (filters.modified_after) out.modified_since = truncateCodePoints(filters.modified_after, 64);
+  if (filters.modified_before)
+    out.modified_before = truncateCodePoints(filters.modified_before, 64);
+  if (activeFields.length > 0) {
+    out.active_fields = activeFields;
+    out.scope_fingerprint = `sha256:${bytesToHex(sha256(utf8ToBytes(JSON.stringify(filters))))}`;
+  }
+  return out;
 }
 
 export function parseHighlightSet(raw: string): HighlightSet {

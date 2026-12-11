@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"uuid"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -48,6 +49,16 @@ func executeReadTool(
 	var links []*sdkmcp.ResourceLink
 	var err error
 	switch name {
+	case answerCardsTool.name:
+		output, err = matchAnswerCards(ctx, lease, raw)
+	case hostedVaultsTool.name:
+		output, err = listHostedVaults(ctx, lease, raw)
+	case hostedSearchTool.name:
+		output, err = searchHostedVault(ctx, lease, raw)
+	case hostedFolderTool.name:
+		output, err = listHostedFolder(ctx, lease, raw)
+	case hostedReadTool.name:
+		output, err = readHostedDocument(ctx, lease, raw)
 	case originalDownloadTool.name:
 		output, err = getOriginalDownloadURL(ctx, lease, raw)
 	case originalContentTool.name:
@@ -74,6 +85,8 @@ func executeReadTool(
 		output, links, err = findConflicts(ctx, lease, raw)
 	case "get_document":
 		output, links, err = getDocument(ctx, lease, raw)
+	case "find_documents_by_hash":
+		output, err = findDocumentsByHash(ctx, lease, raw)
 	case "list_document_versions":
 		output, err = listDocumentVersions(ctx, lease, raw)
 	case "read_rendition_text":
@@ -532,6 +545,16 @@ func searchDocuments(
 			}
 		}
 		result.report.RequestedMode, result.profile = input.Mode, attempt.profile.Name
+		if daemon, ok := c.(daemonDocumentClient); ok && len(result.report.Results) == 0 {
+			daemon.RecordMiss(ctx, api.MissLogRequest{
+				Query:            input.Query,
+				RequestedMode:    result.report.RequestedMode,
+				ActualMode:       result.report.ActualMode,
+				Profile:          result.profile,
+				FenceFingerprint: result.resolution.FenceFingerprint,
+				Filters:          missLogFiltersFromDocumentSearch(input.Filters, input.AsOf),
+			})
+		}
 		return result, nil
 	})
 	if err != nil {
@@ -634,6 +657,33 @@ func effectiveEmptySearchMode(mode string) string {
 		return mode
 	}
 	return "lexical"
+}
+
+func missLogFiltersFromDocumentSearch(filters *api.DocumentSourceFenceFilters, asOf string) *api.MissLogFilters {
+	var normalized api.DocumentSourceFenceFilters
+	if filters != nil {
+		normalized = *filters
+		if normalized.MIMEType != "" {
+			if canonical, err := store.NormalizeSearchMIMEType(normalized.MIMEType); err == nil {
+				normalized.MIMEType = canonical
+			}
+		}
+		if normalized.ModifiedSince != "" || normalized.ModifiedBefore != "" {
+			if since, before, err := store.NormalizeSearchTimeBounds(normalized.ModifiedSince, normalized.ModifiedBefore); err == nil {
+				normalized.ModifiedSince, normalized.ModifiedBefore = since, before
+			}
+		}
+	}
+	return api.BuildMissLogFilters(api.MissLogFilters{
+		TagID:          normalized.TagID,
+		MIMEType:       normalized.MIMEType,
+		UnderPath:      normalized.UnderPath,
+		UnderNodeID:    normalized.UnderNodeID,
+		ModifiedSince:  normalized.ModifiedSince,
+		ModifiedBefore: normalized.ModifiedBefore,
+		SourcePresent:  normalized.SourcePresent,
+		AsOf:           asOf,
+	})
 }
 
 type getDocumentInput struct {
@@ -1093,4 +1143,85 @@ func availableProfilesError(profiles []api.ProcessingProfileSummary) *searchProf
 		problem.message = message
 	}
 	return problem
+}
+
+type findDocumentsByHashInput struct {
+	SHA256 string `json:"sha256"`
+	Size   *int64 `json:"size"`
+	Limit  int    `json:"limit"`
+	Offset int    `json:"offset"`
+}
+
+type documentByHashOutput struct {
+	NodeID            int64  `json:"node_id"`
+	ContentVersionID  string `json:"content_version_id"`
+	Path              string `json:"path"`
+	Size              int64  `json:"size"`
+	MediaType         string `json:"media_type"`
+	BlobHash          string `json:"blob_hash"`
+	MetadataTruncated bool   `json:"metadata_truncated,omitzero"`
+}
+
+type findDocumentsByHashOutput struct {
+	privateCache
+
+	Items      []documentByHashOutput `json:"items"`
+	Total      int                    `json:"total"`
+	Limit      int                    `json:"limit"`
+	Offset     int                    `json:"offset"`
+	NextOffset *int                   `json:"next_offset,omitzero"`
+}
+
+func findDocumentsByHash(ctx context.Context, lease *daemonLease, raw []byte) (findDocumentsByHashOutput, error) {
+	var input findDocumentsByHashInput
+	if err := decodeReadArguments(raw, &input); err != nil {
+		return findDocumentsByHashOutput{}, err
+	}
+	if input.Limit == 0 {
+		input.Limit = 50
+	}
+	page, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (api.ContentReferencePage, error) {
+		return c.ContentReferences(ctx, input.SHA256, input.Limit, input.Offset,
+			store.ContentReferenceOptions{LiveCurrent: true, Size: input.Size})
+	})
+	if err != nil {
+		return findDocumentsByHashOutput{}, err
+	}
+	out := findDocumentsByHashOutput{privateCache: newPrivateCache(),
+		Items: make([]documentByHashOutput, len(page.Items)), Total: page.Total, Limit: page.Limit, Offset: page.Offset}
+	for i, ref := range page.Items {
+		out.Items[i] = documentByHashOutput{NodeID: ref.Node.ID, ContentVersionID: ref.Version.ID,
+			Path: ref.Path, Size: ref.Version.Size, MediaType: ref.Version.MimeType, BlobHash: ref.Version.BlobHash}
+	}
+	updateNext := func() {
+		out.NextOffset = nil
+		if next := out.Offset + len(out.Items); next < out.Total {
+			out.NextOffset = &next
+		}
+	}
+	updateNext()
+	err = fitToolPage(&out, func() int { return len(out.Items) }, func(end int) {
+		out.Items = out.Items[:end]
+		updateNext()
+	})
+	if errors.Is(err, errToolResultTooLarge) && len(out.Items) == 1 {
+		item := &out.Items[0]
+		bareType := strings.TrimSpace(strings.SplitN(item.MediaType, ";", 2)[0])
+		item.MetadataTruncated = true
+		for _, apply := range []func(){
+			func() { item.MediaType = bareType },
+			func() { item.MediaType = "" },
+			func() { item.MediaType = bareType; item.Path = "" },
+			func() { item.MediaType = "" },
+		} {
+			apply()
+			var envelope int
+			envelope, err = toolEnvelopeBytes(&out, nil)
+			if err != nil || envelope <= personEnvelopeBudget {
+				break
+			}
+			err = errToolResultTooLarge
+		}
+	}
+	return out, err
 }

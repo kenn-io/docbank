@@ -1660,6 +1660,17 @@ the same epoch, and preserve retry counts when another worker resumes them.
 Reconciliation checks current source and rendition authority, purge suppression,
 executable providers and current consent before scheduling retained inputs.
 
+Image, face, and opted-in original-file MP4 discovery share a bounded
+profile/version scan. Discovery uses a separate consent class
+(`original_file_automatic`) scoped per binding and shares the same direct-file
+generation ID as explicit builds. Automatic generations record
+`automatic_watch` as their admission origin, while explicit builds record an
+`embedding_explicit_requests` row so restore recovery skips automatic-only
+generations until discovery is re-enabled. Admission and provider egress recheck
+current visible, included display membership, and the direct-file worker
+inspects and seals the MP4 bytes. Because automatic and explicit jobs share one
+generation ID, publishing either job satisfies the other.
+
 Vector spaces, input generations, vector sets and their ordered row manifests
 are immutable. Vector values and rendered inputs stay in blob artifacts; the
 database retains their checksums, references and bounded projections. The
@@ -2822,15 +2833,17 @@ Go-only jobs). Branch protection requires `CI gate` and the separate
 changes need no ruleset update.
 
 Go test jobs run `go test` through gotestsum, which the module pins as a Go
-tool. gotestsum reruns each failed test up to two more times. A test that passes
-on a rerun lets the job pass, and gotestsum lists it in
-`gotestsum/<suite>-reruns.txt`. Linux, pure-Go, and macOS jobs upload the
-`gotestsum/*.json` reports on every run and list the ten slowest tests per report
-in the job summary. Other Go jobs upload when a test fails or is rerun, or the
-job itself is a rerun attempt. Reports use the
-`gotestsum-<suite>-attempt-<n>` artifact name and stay for 14 days. A flaky test
-therefore stays visible after the job passes, and a passing rerun attempt can
-be matched with the earlier failure.
+tool. A failed test fails the job without a retry, because a retry runs the test
+alone and hides a failure that depends on test order. The untagged modernc
+restore test is not shuffled and still retries up to two more times. Go jobs
+upload the `gotestsum/*.json` reports on every run, and Linux, pure-Go, and macOS
+jobs list the ten slowest tests per report in the job summary. Reports use the
+`gotestsum-<suite>-attempt-<n>` artifact name and stay for 14 days.
+
+These jobs and `make test-pg` run tests in random order. A failed package names
+its seed as `(-test.shuffle <seed>)`, and the JSON report records every
+package's seed. A job rerun gets a new seed, so a test that fails only in some
+orders can pass then.
 
 In CI, Vitest and Playwright also retry a failed test up to two more times and
 write JSON reports under `frontend/test-results/`. Each test step uploads its

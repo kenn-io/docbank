@@ -76,6 +76,7 @@
     onbacktolocal,
     onrefreshvaults,
     onlock,
+    lockLabel = "Lock web session",
   }: {
     session: string;
     vault: HostedVaultTarget;
@@ -91,6 +92,7 @@
     onbacktolocal: () => void;
     onrefreshvaults: () => void;
     onlock?: () => void;
+    lockLabel?: string;
   } = $props();
 
   let directory = $state<Node | null>(null);
@@ -566,7 +568,7 @@
         {/if}
         <ThemeToggle />
         {#if onlock}
-          <IconAction ariaLabel="Lock web session" onclick={onlock}>
+          <IconAction ariaLabel={lockLabel} onclick={onlock}>
             <LogOutIcon size="16" aria-hidden="true" />
           </IconAction>
         {/if}
@@ -676,10 +678,10 @@
                   size="sm"
                   tone="info"
                   disabled={Boolean(uploadChannelError) || !directory}
+                  label="Upload files"
                   onclick={() => openAddChoice("files")}
                 >
                   <FileUpIcon size="14" aria-hidden="true" />
-                  Upload files
                 </Button>
               </EmptyState>
             {:else}
@@ -795,10 +797,10 @@
                   size="sm"
                   surface="soft"
                   disabled={verifying}
+                  label={verifying ? "Verifying…" : "Verify"}
                   onclick={() => void verifySelected()}
                 >
                   <ShieldCheckIcon size="14" aria-hidden="true" />
-                  {verifying ? "Verifying…" : "Verify"}
                 </Button>
               {/if}
               {#if verification}

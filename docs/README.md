@@ -31,10 +31,11 @@ use the locked `uv` environment.
 ## How is the site assembled?
 
 `scripts/docs/build.mjs` builds the three tiers into one `site/` directory.
-It copies the explicit website inputs and installers, materializes the pinned
-screenshot set, and invokes `zensical-docs.sh` to render the documentation under
-`/docs/`. The website uses static HTML, CSS, and small JavaScript modules;
-building it does not require the product frontend or its npm dependencies.
+It copies the explicit website inputs and installers, materializes the
+screenshot set from the tip of the `docs-assets` branch, and invokes
+`zensical-docs.sh` to render the documentation under `/docs/`. The website uses
+static HTML, CSS, and small JavaScript modules; building it does not require the
+product frontend or its npm dependencies.
 
 The build stages its output before replacing the previous site. Verification
 checks local links and anchors, canonical URLs, metadata, assets, and the
@@ -105,11 +106,11 @@ Run commands from the repository root:
    make docs-serve
    ```
 
-   Open `http://127.0.0.1:8000`. The server rebuilds when website, docs, or
-   pinned screenshot sources change. A failed rebuild leaves the last
-   successful `site/` available to inspect.
+   Open `http://127.0.0.1:8000`. The server rebuilds when website sources,
+   docs sources, or the screenshot manifest change. A failed rebuild leaves the
+   last successful `site/` available to inspect.
 
-3. After the final source or asset-pin edit, run the strict build:
+3. After the final source edit, run the strict build:
 
    ```bash
    make docs-build
@@ -187,17 +188,34 @@ enters the published set.
 
 ### Publish a new set
 
-1. Run `make docs-screenshots`. The harness starts a real daemon with a
-   temporary synthetic vault and writes the complete capture set beneath
-   `.superpowers/screenshots/`.
-2. Inspect every generated image and its metadata.
-3. Publish the complete reviewed set as one orphan `docs-assets` commit.
-4. Put that exact commit in `scripts/docs-assets.ref` and run
-   `make docs-assets-sync`.
-5. Run `make docs-build` after the final source or asset-pin edit.
+Kennel captures the published set on its managed worker. Accepting a reviewed
+capture is the review gate: it publishes exactly the reviewed images as a new
+orphan commit on the `docs-assets` branch.
 
-Never capture a developer vault, publish a partial set, or point the build at a
-mutable branch head.
+1. Queue a capture of the revision to document:
+   `kennel captures request --project docbank --revision <commit>`.
+2. Review every image against the published version with
+   `kennel captures compare <run>`.
+3. Accept the reviewed attempt with
+   `kennel captures accept <run> --attempt-id <attempt> --manifest-sha256 <checksum>`.
+4. [Deploy](#how-do-i-deploy-documentation). Every documentation build fetches
+   the current `docs-assets` tip from GitHub, so publishing needs no source
+   change.
+
+Each build checks the fetched tip before using it. The commit must be an orphan
+whose tree holds exactly the PNG files in `scripts/docs-assets.txt`, each a
+valid PNG of at most 10 MiB. While a manifest change and the published set
+disagree, documentation builds fail, so accept a capture of the revision that
+changes the manifest before deploying it.
+
+To build against a set you have not published, commit it as an orphan commit on
+a local `docs-assets` branch and run
+`DOCBANK_DOCS_USE_LOCAL_ASSET_BRANCHES=1 make docs-build`. Without that
+variable, builds ignore local branches.
+
+Run `make docs-screenshots` to check capture changes locally; it writes the
+complete set beneath `.superpowers/screenshots/`. Never capture a developer
+vault or publish a partial set.
 
 ## How do I deploy documentation?
 

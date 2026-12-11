@@ -72,8 +72,9 @@ test("photo inspector keeps Apply reachable at 400×480", async ({ page }) => {
       .click();
     await page.getByRole("button", { name: "Select loaded photos", exact: true }).click();
     await page.getByRole("button", { name: "Select all 12 photos", exact: true }).click();
-    await page.getByRole("button", { name: "Metadata", exact: true }).click();
+    // Selecting photos shows their metadata; the Metadata button would hide it.
     const inspector = page.getByRole("region", { name: "Photo metadata" });
+    await expect(inspector).toBeVisible();
     await mkdir(output!, { recursive: true });
     await page.setViewportSize({ width: 400, height: 480 });
     const panel = page.locator(".grid-inspector");
@@ -334,11 +335,25 @@ test("Hidden photos lock, unlock, unhide, expire, and discard previews", async (
 });
 
 test("timeline keeps a six-digit year count inside its rail", async ({ page }) => {
-  test.setTimeout(600_000);
   await withPhotoFixture(
-    123456,
+    12,
     "rail-count",
     async (run) => {
+      // Seeding six figures of photos takes about half an hour, so only the reported count is large.
+      await page.route("**/api/v1/photos/assets/timeline", async (route) => {
+        const url = new URL(route.request().url());
+        const host = url.host;
+        url.hostname = "127.0.0.1";
+        const response = await route.fetch({
+          url: url.href,
+          headers: { ...(await route.request().allHeaders()), host },
+        });
+        const body = await response.json();
+        const [facet] = body.facets;
+        facet.values = [{ ...facet.values[0], count: 123_456 }];
+        facet.total = 123_456 + facet.missing;
+        await route.fulfill({ response, json: body });
+      });
       const url = new URL(await run("web", "--no-browser"));
       url.pathname = "/photos";
       await page.goto(url.href);
@@ -407,7 +422,7 @@ test("timeline scrolls to an unloaded year without filtering", async ({ page }) 
     await expect(page.locator('[data-month^="2018"]').first()).toBeInViewport({ timeout: 90_000 });
     await expect(chosen).toHaveCount(1);
     await expect(rail.locator(".rail-month.active")).toBeVisible();
-    await expect(page.locator(".toolbar-actions > span")).toHaveText("10,000 photos");
+    await expect(page.locator(".toolbar-actions > span[title]")).toHaveText("10,000 photos");
     for (const theme of ["light", "dark"]) {
       await page.evaluate(
         (value) => document.documentElement.classList.toggle("dark", value === "dark"),
@@ -429,7 +444,7 @@ test("closing a photo from the sidebar, then choosing a month, scrolls without f
     const url = new URL(await run("web", "--no-browser"));
     url.pathname = "/photos";
     await page.goto(url.href);
-    const count = page.locator(".toolbar-actions > span");
+    const count = page.locator(".toolbar-actions > span[title]");
     const scroll = page.getByTestId("photo-scroll");
     const sidebar = page.getByRole("navigation", { name: "Docbank navigation" });
     // Below 640px the sidebar is a drawer.
@@ -496,7 +511,7 @@ test("closing a photo from the sidebar, then choosing a month, scrolls without f
         await expect(count).toHaveText(total!);
         if (scope === "Paris walks") await expect(sort).toContainText("Captured");
         await expect(scroll.locator("img").first()).toBeVisible();
-        await page.waitForLoadState("networkidle");
+        await waitForPhotoRequests(page);
         await page.evaluate(() => document.fonts.ready);
         await page.screenshot({
           path: path.join(
@@ -531,7 +546,7 @@ test("a jump to the oldest year of 50,000 photos pages there and is timed", asyn
     });
     const seconds = (Date.now() - started) / 1000;
     console.log(`jump to ${year} of 50,000 photos: ${seconds.toFixed(1)}s, ${requests} pages`);
-    await expect(page.locator(".toolbar-actions > span")).toHaveText("50,000 photos");
+    await expect(page.locator(".toolbar-actions > span[title]")).toHaveText("50,000 photos");
   });
 });
 
@@ -551,7 +566,8 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
   page.on("response", async (response) => {
     if (!response.url().endsWith("/photos/assets/query") || !response.ok()) return;
     const request = response.request().postDataJSON();
-    if (request.facets?.length) return;
+    // A read filtered to one asset looks up that photo and isn't the grid's listing.
+    if (request.facets?.length || request.query.filters?.asset_ids) return;
     const body = await response.json();
     if (!request.cursor) loadedAssets.clear();
     for (const item of body.items ?? []) loadedAssets.add(item.asset_id);
@@ -607,6 +623,7 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
       await route.fulfill({ response });
     };
     await page.route("**/api/v1/photos/assets/query", smallPages);
+    await silencePhotoEvents(page);
     await page.goto(webURL.href);
     await expect(page.getByText("10,000 photos", { exact: true })).toBeVisible();
     await expect(
@@ -728,6 +745,8 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
           )!;
           return { id: cell.dataset.asset!, offset: cell.getBoundingClientRect().top - top };
         });
+        // Coming back from Documents reads the timeline, then a live refresh reads it again.
+        let liveRefresh: Promise<unknown> | undefined;
         if (interrupting) {
           interrupted = true;
           let resumePage!: () => void;
@@ -766,6 +785,11 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
           });
           await page.getByRole("button", { name: "Documents", exact: true }).click();
           release();
+          let timelines = 0;
+          liveRefresh = page.waitForRequest(
+            (request) => request.url().endsWith("/photos/assets/timeline") && ++timelines === 2,
+            { timeout: 120_000 },
+          );
           await page.getByRole("button", { name: "Photos", exact: true }).click();
           await pending;
           await expect(page.getByTestId("photo-scroll")).toHaveCount(0);
@@ -802,6 +826,10 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
               element.closest(".photo-scroll")!.getBoundingClientRect().top,
           );
         expect(offset).toBeCloseTo(anchor.offset, 0);
+        if (interrupting) {
+          await liveRefresh;
+          await waitForPhotoRequests(page);
+        }
         const settled = listings;
         await page.waitForTimeout(300);
         expect(listings).toBe(settled);
@@ -824,7 +852,7 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
     expect(retried, "failed-page retry ran after loading at least 2,750 photos").toBe(true);
     expect(loadedAssets.size).toBe(10_000);
     await expect(page.getByText("10,000 photos")).toBeVisible();
-    await page.waitForLoadState("networkidle");
+    await waitForPhotoRequests(page);
     await expect(page.getByRole("button", { name: "Load more", exact: true })).toHaveCount(0);
     await expect(
       page.getByRole("navigation", { name: "Timeline" }).getByRole("button", { name: /^2022, / }),
@@ -919,7 +947,7 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
     await page.getByRole("button", { name: "Clear selection", exact: true }).click();
     await scroll.evaluate((element) => (element.scrollTop = 0));
     await expect(page.locator(`[data-asset="${firstAsset}"] img`)).toBeVisible();
-    await page.waitForLoadState("networkidle");
+    await waitForPhotoRequests(page);
     const retained = await page.evaluate(async () => {
       const names = (await caches.keys()).filter((name) =>
         name.startsWith("docbank-photo-previews-"),
@@ -932,10 +960,10 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
     });
     const seen = new Map([...requests].filter(([url]) => retained.includes(url)));
     await scroll.evaluate((element) => (element.scrollTop = 15_000));
-    await page.waitForLoadState("networkidle");
+    await waitForPhotoRequests(page);
     await scroll.evaluate((element) => (element.scrollTop = 0));
     await expect(page.locator(`[data-asset="${firstAsset}"] img`)).toBeVisible();
-    await page.waitForLoadState("networkidle");
+    await waitForPhotoRequests(page);
     for (const [url, count] of seen) expect(requests.get(url)).toBe(count);
     expect(
       await page.evaluate(
@@ -966,7 +994,7 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
           page.getByRole("combobox", { name: /^Jump to date: \w+ 2022$/ }),
         ).toBeVisible();
       }
-      await page.waitForLoadState("networkidle");
+      await waitForPhotoRequests(page);
       for (const theme of ["light", "dark"]) {
         await page.evaluate((value) => {
           localStorage.setItem("docbank-theme", value);
@@ -991,7 +1019,7 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
     ).toHaveCount(9);
     for (const width of [1440, 400]) {
       await page.setViewportSize({ width, height: 960 });
-      await page.waitForLoadState("networkidle");
+      await waitForPhotoRequests(page);
       for (const theme of ["light", "dark"]) {
         await page.evaluate((value) => {
           localStorage.setItem("docbank-theme", value);
@@ -1189,7 +1217,10 @@ test("photo loupe keeps painted geometry and crop through delayed resolution upg
             2,
           ),
         );
-        expect(current.transform).toBe(grid.transform);
+        // Each preview size rounds its height to whole pixels, so the pan can shift by a fraction.
+        const pan = (transform: string) => transform.match(/-?[\d.]+/g)!.map(Number);
+        for (const [i, value] of pan(grid.transform).entries())
+          expect(Math.abs(pan(current.transform)[i]! - value)).toBeLessThan(0.1);
         expect(current.aspect).toBeCloseTo(grid.aspect, 2);
         for (let i = 0; i < grid.crop.length; i++)
           expect(Math.abs(current.crop[i] - grid.crop[i])).toBeLessThan(0.002);
@@ -1268,6 +1299,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     );
     const webURL = new URL(await run("web", "--no-browser"));
     webURL.pathname = "/photos";
+    await silencePhotoEvents(page);
     await page.goto(webURL.href);
     const scroll = page.getByTestId("photo-scroll");
     await expect(scroll.locator("img").first()).toBeVisible();
@@ -1361,15 +1393,15 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     );
     const aOpen = scroll.locator(`[data-asset="${aID}"] .open-photo`);
     await aOpen.focus();
-    await aOpen.press("Enter");
     const aPosition = await scroll.evaluate((element) => element.scrollTop);
-    await page.getByRole("button", { name: "Background jobs", exact: true }).click();
-    await expect(page.getByRole("dialog", { name: "Daemon background jobs" })).toBeVisible();
-    const jobsURL = page.url();
+    await aOpen.press("Enter");
+    await page.getByRole("button", { name: "System", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "System" })).toBeVisible();
+    const systemURL = page.url();
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog", { name: "Daemon background jobs" })).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: "System" })).toHaveCount(0);
     await expect(page.getByRole("dialog", { name: /^Photo viewer/ })).toBeFocused();
-    await expect(page).toHaveURL(jobsURL);
+    await expect(page).toHaveURL(systemURL);
     await page.getByRole("button", { name: "Documents", exact: true }).click();
     await page.goBack();
     await expect(page.getByRole("navigation", { name: "Photos in current result" })).toBeVisible();
@@ -1397,8 +1429,8 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     );
     const cOpen = scroll.locator(`[data-asset="${cID}"] .open-photo`);
     await cOpen.focus();
-    await cOpen.press("Enter");
     const cPosition = await scroll.evaluate((element) => element.scrollTop);
+    await cOpen.press("Enter");
     await page.keyboard.press("Escape");
     await expect
       .poll(() => scroll.evaluate((element) => element.scrollTop))
@@ -1414,6 +1446,12 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       .poll(() => scroll.evaluate((element) => element.scrollTop))
       .toBeCloseTo(aPosition, 0);
     await expect(aOpen).toBeFocused();
+    // A late refresh would clear the failed page below before the test can retry it.
+    const pagingURL = new URL(await run("web", "--no-browser"));
+    pagingURL.pathname = "/photos";
+    await page.goto("about:blank");
+    await openAndRefresh(page, pagingURL.href);
+    await expect(scroll.locator("img").first()).toBeVisible();
     let releaseContinuation!: () => void;
     let continuationRequested!: () => void;
     const continuationHold = new Promise<void>((resolve) => (releaseContinuation = resolve));
@@ -1487,16 +1525,14 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     await expect(page.locator(".caption strong")).toHaveText(before);
     await page.keyboard.press("ArrowRight");
     await expect(page.locator(".caption strong")).not.toHaveText(before);
-    await expect(page.locator(".photo-bar .toolbar-actions > span")).toHaveText("300 photos");
+    await expect(page.locator(".photo-bar .toolbar-actions > span[title]")).toHaveText(
+      "300 photos",
+    );
     await expect(page.locator(".photo-pill")).toHaveCount(0);
     await page.getByRole("button", { name: "View original", exact: true }).click();
     await expect(page.getByText("Original", { exact: true })).toBeVisible({ timeout: 60_000 });
-    await page.keyboard.press("i");
-    await expect(
-      page
-        .getByRole("complementary", { name: "Photo details" })
-        .getByText(/^(Canon Canon EOS R6|Nikon Nikon Z6)$/),
-    ).toBeVisible();
+    const details = page.getByRole("complementary", { name: "Photo details" });
+    await expect(details.getByText(/^(Canon Canon EOS R6|Nikon Nikon Z6)$/)).toBeVisible();
     for (const width of [1440, 400]) {
       await page.setViewportSize({ width, height: 960 });
       for (const theme of ["light", "dark"]) {
@@ -1538,16 +1574,16 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     lookupURL.hash += `&photo=${firstLoadedID}`;
     await page.goto("about:blank");
     await page.goto(lookupURL.href);
-    await expect(page.locator(".photo-loupe [role=alert]")).toContainText("Failed to fetch");
+    await expect(page.locator(".photo-loupe .loupe-error")).toContainText("Failed to fetch");
     releaseListing();
     await expect(page.getByText("300 photos", { exact: true })).toBeVisible();
     await expect(page.locator(".photo-pill")).toHaveCount(0);
-    await expect(page.locator(".photo-loupe [role=alert]")).toContainText("Failed to fetch");
+    await expect(page.locator(".photo-loupe .loupe-error")).toContainText("Failed to fetch");
     await expect(page.getByText("Fit preview", { exact: true })).toHaveCount(0);
     await page.unroute("**/api/v1/photos/assets/query", listingRoute);
     await page.getByRole("button", { name: "Reload photo" }).click();
     await expect(page.getByText("Fit preview", { exact: true })).toBeVisible({ timeout: 60_000 });
-    await expect(page.locator(".photo-loupe [role=alert]")).toHaveCount(0);
+    await expect(page.locator(".photo-loupe .loupe-error")).toHaveCount(0);
     const reloadURL = new URL(await run("web", "--no-browser"));
     reloadURL.pathname = "/photos";
     await page.goto("about:blank");
@@ -1562,7 +1598,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       history.pushState(null, "", `/photos#photo=${id}`);
       window.dispatchEvent(new PopStateEvent("popstate"));
     }, assetID);
-    await expect(page.locator(".photo-loupe [role=alert]")).toContainText("Failed to fetch");
+    await expect(page.locator(".photo-loupe .loupe-error")).toContainText("Failed to fetch");
     const failedDirectURL = page.url();
     await page.screenshot({
       path: path.join(output!, "web-photo-loupe-reload-400-dark.png"),
@@ -1577,24 +1613,25 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       const freshURL = new URL(await run("web", "--no-browser"));
       freshURL.pathname = "/photos";
       let staleID = "";
-      await page.route(
-        "**/api/v1/photos/assets/query",
-        async (route) => {
-          const url = new URL(route.request().url()),
-            host = url.host;
-          url.hostname = "127.0.0.1";
-          const response = await route.fetch({
-            url: url.href,
-            headers: { ...(await route.request().allHeaders()), host },
-          });
-          const body = await response.json();
-          staleID = body.items[0].asset_id;
-          body.items[0].content_version_id = "00000000-0000-4000-8000-000000000001";
-          if (operation === "preview") body.items[0].previews.fit = { state: "missing" };
-          await route.fulfill({ response, json: body });
-        },
-        { times: 1 },
-      );
+      // Every listing stays stale until Reload, including the refresh that follows opening.
+      const staleListing = async (route: Route) => {
+        const url = new URL(route.request().url()),
+          host = url.host;
+        url.hostname = "127.0.0.1";
+        const response = await route.fetch({
+          url: url.href,
+          headers: { ...(await route.request().allHeaders()), host },
+        });
+        const body = await response.json();
+        staleID ||= body.items[0].asset_id;
+        for (const item of body.items) {
+          if (item.asset_id !== staleID) continue;
+          item.content_version_id = "00000000-0000-4000-8000-000000000001";
+          if (operation === "preview") item.previews.fit = { state: "missing" };
+        }
+        await route.fulfill({ response, json: body });
+      };
+      await page.route("**/api/v1/photos/assets/query", staleListing);
       await page.goto("about:blank");
       await page.goto(freshURL.href);
       await expect(scroll.locator("img").first()).toBeVisible();
@@ -1604,8 +1641,9 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
         await page.getByRole("button", { name: "View original", exact: true }).click();
       await expect(page.getByRole("button", { name: "Reload photo" })).toBeVisible();
       if (operation === "original")
-        await expect(page.locator(".photo-loupe [role=alert]")).toContainText("Reload this photo");
+        await expect(page.locator(".photo-loupe .loupe-error")).toContainText("Reload this photo");
       const staleURL = page.url();
+      await page.unroute("**/api/v1/photos/assets/query", staleListing);
       await page.getByRole("button", { name: "Reload photo" }).click();
       await expect(page.getByText("Fit preview", { exact: true })).toBeVisible({ timeout: 60_000 });
       await expect(page).toHaveURL(staleURL);
@@ -1615,11 +1653,13 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     }
     const replacementURL = new URL(await run("web", "--no-browser"));
     replacementURL.pathname = "/photos";
+    // Leave first, so the wait cannot catch a response whose page is about to go.
+    await page.goto("about:blank");
     const replacementListing = page.waitForResponse(
       (response) => response.url().endsWith("/photos/assets/query") && response.ok(),
     );
-    await page.goto("about:blank");
-    await page.goto(replacementURL.href);
+    // The refresh has to read the old version, before the replacement below.
+    await openAndRefresh(page, replacementURL.href);
     const replacementRow = (await (await replacementListing).json()).items[0];
     const replacementCell = scroll.locator(
       `[data-asset="${replacementRow.asset_id}"] .photo-image`,
@@ -1682,7 +1722,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     await expect(page).toHaveURL(replacedURL);
     await expect(oldThumbnail).toHaveAttribute("src", /^blob:/);
     await expect(oldThumbnail).not.toHaveAttribute("src", oldThumbnailURL!);
-    await expect(page.locator(".photo-loupe [role=alert]")).toHaveCount(0);
+    await expect(page.locator(".photo-loupe .loupe-error")).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(replacementCell).toBeFocused();
     await expect(page.getByText("1 selected photo", { exact: true })).toBeVisible();
@@ -1735,7 +1775,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       await progressive.locator(`[data-asset="${selectedID}"] .photo-image`).press("Enter");
       if (!delayed) {
         releaseGrid();
-        await expect(progressive.locator(".photo-loupe [role=alert]")).toContainText(
+        await expect(progressive.locator(".photo-loupe .loupe-error")).toContainText(
           "Failed to fetch",
         );
       }
@@ -1751,7 +1791,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
         releaseGrid();
         await failed;
       }
-      await expect(progressive.locator(".photo-loupe [role=alert]")).toHaveCount(0);
+      await expect(progressive.locator(".photo-loupe .loupe-error")).toHaveCount(0);
       await progressive.close();
     }
     const recovery = await page.context().newPage();
@@ -1763,7 +1803,8 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     const recoveryListing = recovery.waitForResponse(
       (response) => response.url().endsWith("/photos/assets/query") && response.ok(),
     );
-    await recovery.goto(recoveryURL.href);
+    await silencePhotoEvents(recovery);
+    await openAndRefresh(recovery, recoveryURL.href);
     const recoveryRows = (await (await recoveryListing).json()).items;
     const retained = recoveryRows[0],
       neighbor = recoveryRows[1];
@@ -1834,7 +1875,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     );
     await recovery.locator(`[data-asset="${retained.asset_id}"] .photo-image`).press("Enter");
     releaseRefresh();
-    const recoveryAlert = recovery.locator(".photo-loupe [role=alert]");
+    const recoveryAlert = recovery.locator(".photo-loupe .loupe-error");
     await expect(recoveryAlert).toContainText("This photo is no longer in the refreshed result.");
     await expect(recoveryAlert).toContainText("Failed to fetch");
     await expect(recovery.getByRole("button", { name: "Reload photo" })).toBeVisible();
@@ -1853,7 +1894,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       times: 1,
     });
     await recovery.getByRole("button", { name: "Reload photo" }).click();
-    await expect(recoveryAlert.locator("span")).toHaveCount(3);
+    await expect(recoveryAlert.locator(":scope > span")).toHaveCount(3);
     failRetainedFit = false;
     await recovery.getByRole("button", { name: "Retry preview", exact: true }).click();
     await expect(recovery.getByText("Fit preview", { exact: true })).toBeVisible({
@@ -1862,7 +1903,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     await expect(recoveryAlert).toContainText("This photo is no longer in the refreshed result.");
     await expect(recoveryAlert).toContainText("Failed to fetch");
     await recovery.getByRole("button", { name: "Reload photo" }).click();
-    await expect(recoveryAlert.locator("span")).toHaveCount(1);
+    await expect(recoveryAlert.locator(":scope > span")).toHaveCount(1);
     await writeFile(
       path.join(output!, "browserproof.json"),
       JSON.stringify(
@@ -1885,7 +1926,8 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       staleScroll = stalePaging.getByTestId("photo-scroll");
     const stalePagingURL = new URL(await run("web", "--no-browser"));
     stalePagingURL.pathname = "/photos";
-    await stalePaging.goto(stalePagingURL.href);
+    await silencePhotoEvents(stalePaging);
+    await openAndRefresh(stalePaging, stalePagingURL.href);
     await expect(stalePaging.getByText("300 photos", { exact: true })).toBeVisible();
     await expect(stalePaging.locator(".photo-pill")).toHaveCount(0);
     await stalePaging.route("**/api/v1/photos/assets/query", (route) => route.abort("failed"), {
@@ -1899,7 +1941,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     const stalePageURL = stalePaging.url(),
       staleName = await stalePaging.locator(".caption strong").innerText();
     await stalePaging.getByRole("button", { name: "Retry navigation" }).click();
-    await expect(stalePaging.locator(".photo-bar .toolbar-actions > span")).toHaveText(
+    await expect(stalePaging.locator(".photo-bar .toolbar-actions > span[title]")).toHaveText(
       "300 photos",
     );
     await expect(stalePaging.locator(".photo-pill")).toHaveCount(0);
@@ -1914,8 +1956,9 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       deviceScaleFactor: Number(process.env.DOCBANK_SCREENSHOT_SCALE ?? 1),
       colorScheme: "dark",
     });
-    const touch = await touchContext.newPage();
+    let touch = await touchContext.newPage();
     touch.setDefaultTimeout(15_000);
+    await silencePhotoEvents(touch);
     const touchURL = new URL(await run("web", "--no-browser"));
     touchURL.pathname = "/photos";
     await touch.goto(touchURL.href);
@@ -1980,12 +2023,17 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     const standalone = new URL(await run("web", "--no-browser"));
     standalone.pathname = "/photos";
     standalone.hash += `&photo=${retryID}`;
-    await touch.goto("about:blank");
-    await touch.route(
-      "**/api/v1/photos/assets/*/preview",
-      async (route) =>
-        route.request().postDataJSON().size === "fit" ? route.abort("failed") : route.continue(),
-      { times: 1 },
+    // A fresh tab, because leaving the used one sometimes brings its old page back.
+    await touch.close();
+    touch = await touchContext.newPage();
+    touch.setDefaultTimeout(15_000);
+    await silencePhotoEvents(touch);
+    // The viewer retries on its own refreshes, so keep failing until Retry.
+    let failFit = true;
+    await touch.route(`**/api/v1/photos/assets/${retryID}/preview`, async (route) =>
+      failFit && route.request().postDataJSON().size === "fit"
+        ? route.abort("failed")
+        : route.continue(),
     );
     await touch.goto(standalone.href);
     await expect(touch.getByRole("button", { name: "Retry preview" })).toBeVisible();
@@ -2000,6 +2048,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       path: path.join(output!, "web-photo-loupe-fit-retry-400-dark.png"),
       animations: "disabled",
     });
+    failFit = false;
     await touch.getByRole("button", { name: "Retry preview" }).tap();
     await expect(touch.getByText("Fit preview", { exact: true })).toBeVisible({ timeout: 60_000 });
     const standaloneURL = touch.url();
@@ -2023,11 +2072,12 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
     await touchContext.close();
     const displayURL = new URL(await run("web", "--no-browser"));
     displayURL.pathname = "/photos";
+    await page.goto("about:blank");
     const displayListing = page.waitForResponse(
       (response) => response.url().endsWith("/photos/assets/query") && response.ok(),
     );
-    await page.goto("about:blank");
-    await page.goto(displayURL.href);
+    // A late refresh would pick up the display change below and take away "Reload photo".
+    await openAndRefresh(page, displayURL.href);
     const displayRows = (await (await displayListing).json()).items,
       oldDisplay = displayRows[0],
       newDisplay = displayRows[2];
@@ -2097,6 +2147,88 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
   }
 });
 
+// Photos reads its timeline and list again about a second after it opens. This waits for that
+// second list read, so it cannot overtake whatever the test stages next. The timeline read marks
+// where it starts; the app may cancel that one, so nothing waits for it to finish.
+async function openAndRefresh(page: Page, url: string) {
+  let timelines = 0;
+  const refresh = new Set<import("@playwright/test").Request>();
+  const collect = (request: import("@playwright/test").Request) => {
+    if (request.url().endsWith("/photos/assets/timeline")) timelines++;
+    if (timelines > 1) refresh.add(request);
+  };
+  page.on("request", collect);
+  const listed = page.waitForEvent("requestfinished", {
+    predicate: (request) => refresh.has(request) && request.url().endsWith("/photos/assets/query"),
+    timeout: 60_000,
+  });
+  await page.goto(url);
+  await listed;
+  page.off("request", collect);
+}
+
+const pendingPhotoRequests = new WeakMap<Page, Set<import("@playwright/test").Request>>();
+
+test.beforeEach(({ page }) => {
+  const pending = new Set<import("@playwright/test").Request>();
+  pendingPhotoRequests.set(page, pending);
+  page.on("request", (request) => {
+    // A new document drops the old one's requests, which may never report an end.
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) pending.clear();
+    if (request.url().includes("/api/v1/photos/assets/")) pending.add(request);
+  });
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame() && frame.url() === "about:blank") pending.clear();
+  });
+  page.on("requestfinished", (request) => pending.delete(request));
+  page.on("requestfailed", (request) => pending.delete(request));
+});
+
+// The event stream stays open, so Playwright's "networkidle" never arrives. This waits until every
+// photo request has ended and half a second passes without a new one.
+async function waitForPhotoRequests(page: Page) {
+  const pending = pendingPhotoRequests.get(page)!;
+  await expect
+    .poll(
+      async () => {
+        const started = await page
+          .waitForRequest(/\/api\/v1\/photos\/assets\//, { timeout: 500 })
+          .then(
+            () => true,
+            () => false,
+          );
+        return !started && pending.size === 0;
+      },
+      { timeout: 60_000 },
+    )
+    .toBe(true);
+  await expect(page.getByText("Loading preview", { exact: true })).toHaveCount(0, {
+    timeout: 60_000,
+  });
+}
+
+// Keeps lists still while a test stages a failed or outdated one, or counts list requests: building
+// a preview or replacing a file announces a change, and the live refresh that follows repairs the
+// list. photo-tabs.screenshot.ts covers the event stream.
+async function silencePhotoEvents(page: Page) {
+  await page.addInitScript(() => {
+    const fetcher = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      if (!String(input instanceof Request ? input.url : input).endsWith("/api/v1/photos/events"))
+        return fetcher(input, init);
+      let beat: ReturnType<typeof setInterval>;
+      return new Response(
+        new ReadableStream({
+          start: (stream) => {
+            beat = setInterval(() => stream.enqueue(new TextEncoder().encode(":\n\n")), 10_000);
+          },
+          cancel: () => clearInterval(beat),
+        }),
+      );
+    };
+  });
+}
+
 async function expectToolbarContained(page: Page) {
   await expect
     .poll(() =>
@@ -2135,7 +2267,7 @@ test("compact photo actions wrap with full labels and normal gaps", async ({ pag
     await page.goto(url.href);
     await expect(page.locator(".photo-cell img").first()).toBeVisible();
     const actions = page.locator(".photo-bar .toolbar-actions");
-    await expect(actions.locator(":scope > span")).toHaveText("400 photos");
+    await expect(actions.locator(":scope > span[title]")).toHaveText("400 photos");
     for (const [scope, width] of [
       ["library", 400],
       ["library", 320],
@@ -2194,11 +2326,8 @@ test("photo layout keeps search and actions above Library with date navigation",
     url.pathname = "/photos";
     await page.goto(url.href);
     const capture = async (name: string) => {
-      await expect(page.getByText("Loading preview", { exact: true })).toHaveCount(0, {
-        timeout: 60_000,
-      });
       await expect(page.locator(".photo-cell img").first()).toBeVisible();
-      await page.waitForLoadState("networkidle");
+      await waitForPhotoRequests(page);
       await expect(page.locator(".photo-facets .photo-loading")).toHaveCount(0);
       await page.evaluate(() => document.fonts.ready);
       await page.screenshot({
@@ -2218,7 +2347,7 @@ test("photo layout keeps search and actions above Library with date navigation",
           }),
         )
         .toBe(true);
-      const count = actions.locator(":scope > span");
+      const count = actions.locator(":scope > span[title]");
       await expect(count).toHaveAttribute("title", (await count.textContent())!);
       expect(
         await count.evaluate((element) => {
@@ -2265,7 +2394,7 @@ test("photo layout keeps search and actions above Library with date navigation",
     await capture("library-1440");
     await page.setViewportSize({ width: 320, height: 800 });
     await capture("library-320");
-    const count = page.locator(".photo-bar .toolbar-actions > span");
+    const count = page.locator(".photo-bar .toolbar-actions > span[title]");
     expect(
       await count.evaluate((element) => {
         const value = element.firstElementChild ?? element;
@@ -2332,7 +2461,8 @@ test("photo layout keeps search and actions above Library with date navigation",
       .getByRole("button", { name: /^Paris walks/ })
       .click();
     await expect(page.getByRole("heading", { name: "Paris walks", exact: true })).toBeVisible();
-    await expect(page.getByRole("searchbox", { name: "Search photos" })).toHaveCount(0);
+    // Library search stays in the top bar on albums.
+    await expect(page.getByRole("searchbox", { name: "Search photos" })).toBeVisible();
     await expect(page.locator(".photo-cell img").first()).toBeVisible();
     await expect(page.getByRole("combobox", { name: /^Sort photos/ })).toContainText("Added");
     await expect(rail.getByRole("button", { name: /^2024, / })).toBeDisabled();
@@ -2354,7 +2484,7 @@ test("photo layout keeps search and actions above Library with date navigation",
     await page.getByRole("combobox", { name: /^Jump to date/ }).click();
     await page.getByRole("option", { name: /^Dec 2025 ·/ }).click();
     await expect(page.getByRole("combobox", { name: "Jump to date: Dec 2025" })).toBeVisible();
-    await expect(bar.locator(".toolbar-actions > span")).toHaveText("10,000 photos");
+    await expect(bar.locator(".toolbar-actions > span[title]")).toHaveText("10,000 photos");
     await expectCompactActions();
     await capture("library-month-400");
   });
