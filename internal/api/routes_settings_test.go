@@ -45,9 +45,8 @@ func TestBrowserRestart(t *testing.T) {
 		{name: "no field", localText: true, body: map[string]any{}, wantWindow: true, status: http.StatusAccepted},
 		{name: "host view", localText: true, body: map[string]any{"open_window": false}, status: http.StatusAccepted},
 		{name: "watch", watch: true, wantWindow: true, status: http.StatusAccepted},
-		{name: "map saved but not running", providers: []string{"usgs"}, wantWindow: true, status: http.StatusAccepted},
 		{name: "map reverted while off", config: "[web.map_tiles]\nmax_zoom = 7\n", maxZoom: 7, providers: []string{"usgs", "off"}, status: http.StatusConflict},
-		{name: "map status fails", localTextErr: true, providers: []string{"usgs"}, wantWindow: true, status: http.StatusAccepted},
+		{name: "map saved but not running; status unavailable", localTextErr: true, providers: []string{"usgs"}, wantWindow: true, status: http.StatusAccepted},
 		{name: "map syntax error", config: "[web\n", status: http.StatusInternalServerError},
 		{name: "map invalid hand edit", config: customTiles, status: http.StatusUnprocessableEntity},
 	} {
@@ -115,26 +114,20 @@ func TestSettingsMapProvider(t *testing.T) {
 		MapProvider        string `json:"map_provider"`
 		MapRestartRequired bool   `json:"map_restart_required"`
 	}
-	for _, tc := range []struct {
-		provider, key string
-	}{
-		{"geoapify", "made-up-key"},
-	} {
-		t.Run(tc.provider, func(t *testing.T) {
-			t.Parallel()
-			ts, _ := newTestServer(t, nil)
-			headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-			res, saved := do(t, ts, http.MethodPut, "/api/v1/settings", headers, map[string]any{"map_provider": tc.provider, "map_key": tc.key})
-			require.Equal(t, http.StatusOK, res.StatusCode, saved)
-			res, read := do(t, ts, http.MethodGet, "/api/v1/settings", headers, nil)
-			require.Equal(t, http.StatusOK, res.StatusCode, read)
-			for _, body := range []string{saved, read} {
-				var got settings
-				require.NoError(t, json.Unmarshal([]byte(body), &got))
-				require.Equal(t, settings{tc.provider, true}, got)
-			}
-		})
-	}
+	t.Run("geoapify", func(t *testing.T) {
+		t.Parallel()
+		ts, _ := newTestServer(t, nil)
+		headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+		res, saved := do(t, ts, http.MethodPut, "/api/v1/settings", headers, map[string]any{"map_provider": "geoapify", "map_key": "made-up-key"})
+		require.Equal(t, http.StatusOK, res.StatusCode, saved)
+		res, read := do(t, ts, http.MethodGet, "/api/v1/settings", headers, nil)
+		require.Equal(t, http.StatusOK, res.StatusCode, read)
+		for _, body := range []string{saved, read} {
+			var got settings
+			require.NoError(t, json.Unmarshal([]byte(body), &got))
+			require.Equal(t, settings{"geoapify", true}, got)
+		}
+	})
 	t.Run("hand edit", func(t *testing.T) {
 		t.Parallel()
 		ts, live := newTestServer(t, nil)

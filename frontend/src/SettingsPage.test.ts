@@ -675,7 +675,7 @@ it("saves a Geoapify key for maps and asks for a restart", async () => {
   expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
 });
 
-it("saves USGS maps without a key and shows the server's refusal", async () => {
+it("offers USGS over a custom map without a key and shows the server's refusal", async () => {
   serve({
     "GET /api/v1/settings": () => Response.json(windowSettings({ map_provider: "custom" })),
     "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision: 1 }),

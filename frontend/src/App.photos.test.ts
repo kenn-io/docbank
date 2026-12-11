@@ -5532,7 +5532,7 @@ it("clears the live update alert once the event stream opens again", async () =>
   expect(screen.queryByText("Failed to fetch")).toBeNull();
 });
 
-it("keeps the search bar on Albums and Map navigation without tiles, and hides empty Albums", async () => {
+it("shows Map navigation when tiles are unavailable", async () => {
   history.replaceState(null, "", "/photos/albums#web_session=synthetic&web_upload_secret=proof");
   storage();
   stubPhotoFetch(
