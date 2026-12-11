@@ -16,23 +16,27 @@ import (
 	"go.kenn.io/docbank/internal/query"
 )
 
-func BenchmarkPhotoBrowse10K(b *testing.B) { benchmarkPhotoBrowse(b, 10000, 0, 0) }
+func BenchmarkPhotoBrowse10K(b *testing.B) { benchmarkPhotoBrowse(b, 10000, 0, 0, false) }
 
-func BenchmarkPhotoBrowse100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 0, 0) }
+func BenchmarkPhotoBrowse100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 0, 0, false) }
 
 // BenchmarkPhotoBrowseCopies100K gives every tenth photo a copy of the photo
 // before it, so duplicate collapse has real sets to rank.
-func BenchmarkPhotoBrowseCopies100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 10, 0) }
+func BenchmarkPhotoBrowseCopies100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 10, 0, false) }
 
 // BenchmarkPhotoBrowseHistory100K gives every second photo two edited versions
 // before its current one, so versions outnumber live files.
-func BenchmarkPhotoBrowseHistory100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 0, 2) }
+func BenchmarkPhotoBrowseHistory100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 0, 2, false) }
+
+// BenchmarkPhotoBrowseReverted100K reverts those edits, so each photo's older
+// versions include one with its own current content.
+func BenchmarkPhotoBrowseReverted100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 0, 2, true) }
 
 // benchmarkPhotoBrowse builds assetCount photos. With copyEvery above zero,
 // every copyEvery-th photo is a second file sharing the previous photo's content.
 // With historyEvery above zero, every historyEvery-th photo gains two older
 // versions with other content.
-func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery, historyEvery int) {
+func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery, historyEvery int, reverted bool) {
 	b.Helper()
 	b.StopTimer()
 	s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
@@ -50,7 +54,7 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery, historyEvery int)
 		hash := browseHash(fmt.Sprintf("benchmark-source-%d", source))
 		history := historyEvery > 0 && i%historyEvery == 0
 		created := hash
-		if history {
+		if history && !reverted {
 			created = browseHash(fmt.Sprintf("benchmark-edit-%d-0", i))
 		}
 		node, err := s.CreateFile(ctx, s.RootID(), name, created, 20, "image/jpeg")
@@ -116,6 +120,7 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery, historyEvery int)
 		// Only copy files match, so each is its own representative.
 		{"copies_filtered", `{"syntax":"advanced","text":"name:copy","sort":{"field":"capture_time","direction":"asc"},"filters":{"collapse_duplicates":true}}`},
 		{"capture_range", `{"sort":{"field":"capture_time","direction":"asc"},"filters":{"capture_after":"2024-03-01","capture_before":"2024-04-01"}}`},
+		{"capture_range_collapsed", `{"sort":{"field":"capture_time","direction":"asc"},"filters":{"capture_after":"2024-03-01","capture_before":"2024-04-01","collapse_duplicates":true}}`},
 	} {
 		wantTotal := int64(assetCount)
 		switch tc.name {
@@ -126,7 +131,7 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery, historyEvery int)
 				continue
 			}
 			wantTotal = int64(copies)
-		case "capture_range":
+		case "capture_range", "capture_range_collapsed":
 			if copyEvery > 0 {
 				continue
 			}
@@ -223,7 +228,7 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery, historyEvery int)
 		require.NoError(b, err)
 		require.Len(b, first.Items, 50)
 		require.NotNil(b, first.Next)
-		if tc.name != "capture_range" {
+		if tc.name != "capture_range" && tc.name != "capture_range_collapsed" {
 			require.Equal(b, wantTotal, first.Total)
 		} else {
 			require.Equal(b, int64(1488), first.Total)

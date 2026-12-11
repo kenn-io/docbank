@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/query"
@@ -596,6 +597,27 @@ func (s photoBrowseScope) bind(statement string, extra ...any) (string, []any, e
 	return bindCompiledRead(statement, s.postgres), args, err
 }
 
+// photoBrowseProfile is the coverage profile that content predicates bind to,
+// or nil to search every headed profile.
+func photoBrowseProfile(coverage CoverageSelection) *string {
+	if coverage.Configuration == photoBrowseConfiguredCoverage {
+		return &coverage.ProfileFingerprint
+	}
+	return nil
+}
+
+// withPhotoEligibleMembers limits a compiled query to files of live, visible
+// assets. A capture range also limits it to members of assets dated in the
+// range, so a ranking window does not cover every photo.
+func withPhotoEligibleMembers(compiled CompiledQuery) CompiledQuery {
+	parts := []compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}
+	if seek, args := photoCaptureSeekRange(compiled); seek != "" {
+		parts = append([]compiledQueryFragment{{sql: `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}}, parts...)
+	}
+	compiled.predicate = joinCompiledFragments(parts, ` AND `)
+	return compiled
+}
+
 // photoBrowsePopulation lists the matched files of live, visible assets. With
 // duplicates collapsed, a file stays only when no earlier matched copy exists.
 func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
@@ -610,12 +632,7 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 			relations: matched.relations | later.relations,
 		}, nil
 	}
-	var profile *string
-	if coverage.Configuration == photoBrowseConfiguredCoverage {
-		profile = &coverage.ProfileFingerprint
-	}
-	compiled.predicate = joinCompiledFragments([]compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}, ` AND `)
-	return matchedPopulation(compiled, generation, profile)
+	return matchedPopulation(withPhotoEligibleMembers(compiled), generation, photoBrowseProfile(coverage))
 }
 
 // photoBrowseCollapsedMatch binds the query predicate and the nodes that a
@@ -623,15 +640,11 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 // display file, so a matched file of that asset is already eligible; only the
 // ranking of copies needs the eligibility test, because it spans assets.
 func photoBrowseCollapsedMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (matched, later compiledQueryFragment, err error) {
-	var profile *string
-	if coverage.Configuration == photoBrowseConfiguredCoverage {
-		profile = &coverage.ProfileFingerprint
-	}
+	profile := photoBrowseProfile(coverage)
 	if matched, err = compiled.bind(generation, profile); err != nil {
 		return
 	}
-	compiled.predicate = joinCompiledFragments([]compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}, ` AND `)
-	eligible, err := compiled.bind(generation, profile)
+	eligible, err := withPhotoEligibleMembers(compiled).bind(generation, profile)
 	if err != nil {
 		return
 	}
@@ -644,11 +657,7 @@ func photoBrowseMatch(compiled CompiledQuery, generation string, coverage Covera
 	if compiled.Query.Filters.CollapseDuplicates {
 		predicate, later, err = photoBrowseCollapsedMatch(compiled, generation, coverage)
 	} else {
-		var profile *string
-		if coverage.Configuration == photoBrowseConfiguredCoverage {
-			profile = &coverage.ProfileFingerprint
-		}
-		predicate, err = compiled.bind(generation, profile)
+		predicate, err = compiled.bind(generation, photoBrowseProfile(coverage))
 	}
 	if err != nil {
 		return compiledQueryFragment{}, err
@@ -659,11 +668,68 @@ func photoBrowseMatch(compiled CompiledQuery, generation string, coverage Covera
 		where += ` AND n.id NOT IN (` + later.sql + `)`
 		args = append(append([]any(nil), args...), later.args...)
 	}
-	return compiledQueryFragment{
+	return withPhotoCaptureSeek(compiledQueryFragment{
 		sql:       `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + where + `)`,
 		args:      args,
 		relations: predicate.relations | later.relations,
-	}, nil
+	}, compiled), nil
+}
+
+// withPhotoCaptureSeek puts a seek on the timeline's sort-key index in front
+// of a capture date match, so SQLite starts from the dated photos instead of
+// testing every asset. The seek only narrows: the exact test still decides.
+// PostgreSQL has no seek: its text collation may order sort keys differently.
+func withPhotoCaptureSeek(match compiledQueryFragment, compiled CompiledQuery) compiledQueryFragment {
+	seek, args := photoCaptureSeekRange(compiled)
+	if seek == "" {
+		return match
+	}
+	seek = `a.display_file_id IN (SELECT pl.file_id FROM photo_timeline pl WHERE ` + seek + `)`
+	match.sql = seek + ` AND ` + match.sql
+	match.args = append(args, match.args...)
+	return match
+}
+
+// photoCaptureSeekRange is the sort-key range test on pl for the query's
+// capture dates, or "" when the backend or the query has none, or when the
+// range covers too much of the timeline for a seek to pay.
+func photoCaptureSeekRange(compiled CompiledQuery) (string, []any) {
+	if compiled.postgres || !compiled.captureSeek {
+		return "", nil
+	}
+	return captureSeekTerms(compiled.Query.Filters)
+}
+
+func captureSeekTerms(filters query.Filters) (string, []any) {
+	if filters.CaptureAfter == "" && filters.CaptureBefore == "" {
+		return "", nil
+	}
+	lower, upper := captureKeyBounds(filters.CaptureAfter, filters.CaptureBefore)
+	var terms []string
+	var args []any
+	if lower != "" {
+		terms = append(terms, `pl.sort_key>=?`)
+		args = append(args, lower)
+	}
+	if upper != "" {
+		terms = append(terms, `pl.sort_key<?`)
+		args = append(args, upper)
+	}
+	return strings.Join(terms, ` AND `), args
+}
+
+// captureKeyBounds turns capture_after and capture_before dates into timeline
+// sort-key bounds, padded by one day because a sort key is UTC for zoned
+// captures while the day is local. An empty bound is left open. The upper
+// bound is open for 9999-12-31, whose padded day has no key.
+func captureKeyBounds(after, before string) (lower, upper string) {
+	if t, err := time.Parse(time.DateOnly, after); err == nil {
+		lower = t.AddDate(0, 0, -1).Format(time.DateOnly)
+	}
+	if t, err := time.Parse(time.DateOnly, before); err == nil && t.Before(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)) {
+		upper = t.AddDate(0, 0, 1).Format(time.DateOnly)
+	}
+	return lower, upper
 }
 
 // photoTextOperands joins the matches of the non-negated text operands, all
@@ -748,10 +814,7 @@ func markSuggestionOnlyMatches(
 
 func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage CoverageSelection, pageSize int, snapshot, suggestions bool) (string, []any, error) {
 	names, content := photoTextOperands(compiled)
-	var profile *string
-	if coverage.Configuration == photoBrowseConfiguredCoverage {
-		profile = &coverage.ProfileFingerprint
-	}
+	profile := photoBrowseProfile(coverage)
 	var population compiledQueryFragment
 	var err error
 	if compiled.Query.Filters.CollapseDuplicates {
