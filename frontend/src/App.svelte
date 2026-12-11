@@ -1774,15 +1774,16 @@
       });
     return () => controller.abort();
   });
-  // An open folder or tag updates in place. A newer return, a navigation, or a local row change
-  // drops the pending read's answer and starts another. Neither check cancels its request, because
-  // canceling can get the replacement for the same URL rejected.
+  // An open folder or tag updates in place. A newer return, a navigation, a selection change, or a
+  // local row change drops the pending read's answer and starts another. Neither check cancels its
+  // request, because canceling can get the replacement for the same URL rejected.
   $effect(() => {
     const session = webSession;
     const returned = returns;
     const folder = directory;
     const tagID = activeTagID;
     void rows;
+    void selected;
     if (returned === handledReturns || !session || !folder || loading || emptyVault) return;
     if (hostedRoute || photoMode || docsPage || snapshotActive || activeQuery) return;
     if (document.visibilityState !== "visible") return;
@@ -1854,37 +1855,29 @@
       { limit: folderPageSize, offset: 0 },
       options,
     );
-    const { row, kept } = await keptSelection(async (row) => {
-      if (page.total <= page.items.length || rows.indexOf(row) >= folderPageSize) return undefined;
+    const row = selected;
+    let kept: Node | undefined;
+    if (row && page.total > page.items.length && rows.indexOf(row) < folderPageSize) {
       const node = await readUnlisted(row.node.id, page.items, options);
-      return node?.parent_id === folderID ? node : undefined;
-    });
+      if (node?.parent_id === folderID) kept = node;
+    }
     return { page, row, kept };
   }
 
   async function tagPage(tagID: string, options: { session: string }) {
     const params = { limit: 1000, offset: 0, live_only: true };
     const page = await generated.listTagNodes(tagID, params, options);
-    const { row, kept } = await keptSelection(async (row) => {
-      if (page.total <= page.items.length) return undefined;
+    const row = selected;
+    let kept: Node | undefined;
+    if (row && page.total > page.items.length) {
       const listed = page.items.map((item) => item.node);
       const node = await readUnlisted(row.node.id, listed, options);
-      if (!node) return undefined;
-      const tags = await liveNodeTags(options.session, node.id);
-      return tags.items.some((tag) => tag.id === tagID) ? node : undefined;
-    });
+      if (node) {
+        const tags = await liveNodeTags(options.session, node.id);
+        if (tags.items.some((tag) => tag.id === tagID)) kept = node;
+      }
+    }
     return { page, row, kept };
-  }
-
-  // Looks up the selected row, again when the selection changed while the lookup was pending.
-  async function keptSelection(lookup: (row: Row) => Promise<Node | undefined>) {
-    let row: Row | undefined;
-    let kept: Node | undefined;
-    do {
-      row = selected;
-      kept = row ? await lookup(row) : undefined;
-    } while (selected !== row);
-    return { row, kept };
   }
 
   // The node, when the page omits it and it is still live.

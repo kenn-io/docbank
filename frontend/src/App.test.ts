@@ -2643,14 +2643,21 @@ function holdFirstResponse(url: (value: string) => boolean) {
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
   let requested = false;
+  let held_: Response | undefined;
   fetchMock.mockImplementation(async (input, init) => {
     if (requested || !url(String(input))) return original(input, init);
     requested = true;
     const response = await original(input, init);
+    held_ = response;
     await held;
     return response;
   });
-  return { release, requested: () => requested };
+  return {
+    release,
+    requested: () => requested,
+    // True once the app has read the released response's body.
+    consumed: () => held_?.bodyUsed === true,
+  };
 }
 
 // Serves the keyboard root and its tax tag, each gaining march.txt once `added` is set.
@@ -2811,7 +2818,8 @@ it("replaces a pending read on a second return", async () => {
   // The older read answers last and must not replace the newer result.
   const count = listings().length;
   read.release();
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await waitFor(() => expect(read.consumed()).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.getByRole("cell", { name: "march.txt" })).toBeTruthy();
   expect(listings().length).toBe(count);
 });
