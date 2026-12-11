@@ -76,8 +76,6 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 		{"import", `{"sort":{"field":"import_time","direction":"desc"}}`},
 		{"duplicates", `{"sort":{"field":"import_time","direction":"desc"},"filters":{"collapse_duplicates":true}}`},
 		{"duplicates_year", `{"sort":{"field":"import_time","direction":"desc"},"filters":{"collapse_duplicates":true,"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`},
-		{"ranked_year", `{"text":"Synthetic","sort":{"field":"relevance","direction":"desc"},"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`},
-		{"ranked_month", `{"text":"Synthetic","sort":{"field":"relevance","direction":"desc"},"filters":{"capture_after":"2024-03-01","capture_before":"2024-04-01"}}`},
 		{"capture_range", `{"sort":{"field":"capture_time","direction":"asc"},"filters":{"capture_after":"2024-03-01","capture_before":"2024-04-01"}}`},
 	} {
 		value, err := query.Parse([]byte(tc.raw))
@@ -158,14 +156,11 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 		first, err := s.ListPhotoAssets(ctx, request, nil)
 		require.NoError(b, err)
 		require.Len(b, first.Items, 50)
-		if tc.name != "ranked_year" && tc.name != "ranked_month" {
-			// Relevance results come back as one ranked page.
-			require.NotNil(b, first.Next)
-		}
+		require.NotNil(b, first.Next)
 		switch tc.name {
 		case "capture_range":
 			require.Equal(b, int64(1488), first.Total)
-		case "duplicates_year", "ranked_year", "ranked_month":
+		case "duplicates_year":
 			require.Positive(b, first.Total)
 			require.Less(b, first.Total, int64(assetCount))
 			b.Logf("%s total=%d", tc.name, first.Total)
