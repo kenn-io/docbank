@@ -5782,14 +5782,11 @@
                       {:else}
                         <SearchByMeaningHint
                           labels={{
-                            hint: `${searchByMeaningOff} · ${
+                            hint: `${searchByMeaningOff} ${`· ${
                               status.download_bytes
-                                ? `Downloads ${formatSize(status.download_bytes)} once`.replaceAll(
-                                    " ",
-                                    "\u00a0",
-                                  )
+                                ? `Downloads ${formatSize(status.download_bytes)} once`
                                 : "Already on this computer"
-                            }`,
+                            }`.replaceAll(" ", "\u00a0")}`,
                           }}
                           onturnon={turnOnLocalText}
                         />
