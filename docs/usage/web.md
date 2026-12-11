@@ -72,8 +72,9 @@ actions to **Upload files**, **Upload folder**, **Import mailbox**, or **Watch a
 folder** (which opens **Settings → Watched folders**), alongside a copyable
 terminal import command and coding-agent prompt. If you add documents from a
 terminal or an agent and return to the window, the empty-vault view reloads the
-file listing automatically. Each file shows an icon and a plain type name, so
-you do not need to recognize its media type.
+file listing automatically. An open folder or tag also updates when you return.
+Each file shows an icon and a plain type name, so you do not need to recognize
+its media type.
 
 - Click a row once to inspect it. The authority card updates without opening
   or downloading the file.
