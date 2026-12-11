@@ -131,7 +131,7 @@
     {:else if profiles.length === 0}
       <div class="tool-heading">
         <p>No profile stores search vectors.</p>
-        <a class="settings-link" {...openSetup}>Set up search by meaning</a>
+        <a class="setup-button" {...openSetup}>Set up search by meaning</a>
       </div>
     {:else}
       {#if profiles.length > 1}
@@ -210,12 +210,34 @@
   .error {
     color: var(--accent-red);
   }
-  .settings-link {
-    color: var(--accent-blue);
-    font-weight: var(--font-weight-medium);
+  /* A link drawn as kit's small info outline Button, which renders only a
+   * <button> and so can't follow an href on a modified or middle click. */
+  .setup-button {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 30px;
+    padding: 5px 12px;
+    border: var(--border-width) solid
+      color-mix(in srgb, var(--accent-blue) 40%, var(--border-default));
+    border-radius: var(--kit-control-radius, var(--radius-md));
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-raised, none);
+    color: color-mix(in srgb, var(--accent-blue) 72%, var(--text-primary));
     font-size: var(--font-size-sm);
-    text-underline-offset: 0.2em;
+    font-weight: var(--font-weight-medium, 500);
+    line-height: normal;
+    text-decoration: none;
     white-space: nowrap;
+    transition: background-color var(--transition-fast) var(--transition-ease, ease);
+  }
+  .setup-button:hover {
+    background: color-mix(in srgb, var(--accent-blue) 8%, var(--bg-surface));
+  }
+  .setup-button:active {
+    background: var(--bg-inset);
+    box-shadow: var(--shadow-sunken, none);
   }
   .warning {
     color: var(--kit-tone-ink);
