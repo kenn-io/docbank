@@ -30,11 +30,22 @@ func TestBrowserRestart(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		localText, watch bool
-	}{{"no changes", false, false}, {"local text", true, false}, {"watch", false, true}} {
+		body             any
+		wantWindow       bool
+	}{
+		{"no changes", false, false, nil, false},
+		{"local text", true, false, nil, true},
+		{"no field", true, false, map[string]any{}, true},
+		{"host view", true, false, map[string]any{"open_window": false}, false},
+		{"watch", false, true, nil, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			called := false
+			var got []bool
 			ts, _ := newTestServer(t, func(d *api.Deps) {
-				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
+				d.RestartForSettings = func(_ context.Context, openWindow bool) (string, error) {
+					got = append(got, openWindow)
+					return "", nil
+				}
 				d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
 					return api.LocalTextStatus{RestartRequired: tc.localText}, nil
 				}
@@ -44,14 +55,18 @@ func TestBrowserRestart(t *testing.T) {
 				}
 			})
 			headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
+			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, tc.body)
 			if tc.localText || tc.watch {
 				require.Equal(t, http.StatusAccepted, res.StatusCode, body)
 				require.Empty(t, body)
 			} else {
 				require.Equal(t, http.StatusConflict, res.StatusCode, body)
 			}
-			require.Equal(t, tc.localText || tc.watch, called)
+			if tc.localText || tc.watch {
+				require.Equal(t, []bool{tc.wantWindow}, got)
+			} else {
+				require.Empty(t, got)
+			}
 		})
 	}
 	t.Run("remote", func(t *testing.T) {

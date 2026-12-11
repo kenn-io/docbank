@@ -31,6 +31,7 @@
     restarting,
     restartStarted,
     restartTimedOut,
+    embedded,
     watchRefresh,
   }: {
     session: string;
@@ -40,6 +41,7 @@
     restarting: boolean;
     restartStarted: boolean;
     restartTimedOut: boolean;
+    embedded: boolean;
     watchRefresh: number;
   } = $props();
   let saved = $state<api.SavedWatches>();
@@ -295,12 +297,16 @@
             disabled={restartStarted}
             onclick={() => void onrestart()}>Restart Docbank</Button
           >
-          {#if restartTimedOut}
+          {#if restartTimedOut && embedded}
+            <p class="error" role="alert">Docbank is taking longer than usual to restart.</p>
+          {:else if restartTimedOut}
             <p class="error" role="alert">
               If a new window didn't open, open Docbank from Kenn or run <code>docbank web</code>.
             </p>
           {:else if restartStarted}
-            <p class="secondary" role="status">Continuing in a new window</p>
+            <p class="secondary" role="status">
+              {embedded ? "Docbank is restarting" : "Continuing in a new window"}
+            </p>
           {/if}
         </div>{/if}
     {/if}

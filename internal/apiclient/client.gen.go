@@ -15341,11 +15341,13 @@ func (c *Client) SetSettings(ctx context.Context, options *SetSettingsRequestOpt
 }
 
 // RestartForSettings Restart Docbank after changing search by meaning or watched folders
-func (c *Client) RestartForSettings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
+func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
-		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/settings/restart",
-		Method:     "POST",
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/settings/restart",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
 	}
 
 	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
@@ -27669,6 +27671,34 @@ func (o *SetSettingsRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// RestartForSettingsRequestOptions is the options needed to make a request to RestartForSettings.
+type RestartForSettingsRequestOptions struct {
+	Body *RestartForSettingsBody
+}
+
+// GetPathParams returns the path params as a map.
+func (o *RestartForSettingsRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *RestartForSettingsRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *RestartForSettingsRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *RestartForSettingsRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // RemoveSettingsWatchRequestOptions is the options needed to make a request to RemoveSettingsWatch.
 type RemoveSettingsWatchRequestOptions struct {
 	Body   *RemoveSettingsWatchBody
@@ -30641,6 +30671,8 @@ type FindSimilarDocumentsBody = DocumentSimilarRequest
 type ValidateDocumentSearchBody = DocumentSearchValidationRequest
 
 type SetSettingsBody = SetSettingsRequest
+
+type RestartForSettingsBody = RestartForSettingsRequest
 
 type RemoveSettingsWatchBody = WatchSettings
 
@@ -34381,6 +34413,12 @@ type Resolution = kataevidence.Resolution
 type ResolvedDocumentSourceFence = api.ResolvedDocumentSourceFence
 
 type ResolvedTextCitation = document.ResolvedTextCitation
+
+type RestartForSettingsRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema     *string `json:"$schema,omitempty"`
+	OpenWindow *bool   `json:"open_window,omitempty"`
+}
 
 type RetentionDisclosurePolicyV1 = document.RetentionDisclosurePolicyV1
 
