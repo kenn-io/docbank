@@ -1729,6 +1729,13 @@ it("restores tag navigation and sort after opening folders or All files", async 
   expect(screen.getByRole("columnheader", { name: /Size/ }).getAttribute("aria-sort")).toBe(
     "descending",
   );
+  // A different order picked in the folder is the one the tag shows after Back.
+  await fireEvent.dblClick(screen.getByRole("cell", { name: "/Reports" }));
+  await screen.findByRole("cell", { name: "alpha.txt" });
+  await clickHeader(/Document/);
+  await fireEvent.click(screen.getByRole("button", { name: "Back to previous directory" }));
+  await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
+  expect(sortOf(/Document/)).toBe("ascending");
   const nav = screen.getByRole("navigation", { name: "Docbank navigation" });
   await fireEvent.click(within(nav).getByRole("button", { name: "All files" }));
   await screen.findByRole("cell", { name: "Reports" });
@@ -1812,11 +1819,14 @@ it("returns to search results after opening All files", async () => {
   await fireEvent.input(search, { target: { value: "alpha" } });
   await fireEvent.submit(search.closest("form")!);
   await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
+  // A column clicked in search results is the order the folders open in afterward.
+  await clickHeader(/Size/);
 
   const nav = screen.getByRole("navigation", { name: "Docbank navigation" });
   await fireEvent.click(within(nav).getByRole("button", { name: "All files" }));
   await screen.findByRole("cell", { name: "Reports" });
   await waitFor(() => expect(search.value).toBe(""));
+  expect(sortOf(/Size/)).toBe("descending");
 
   await fireEvent.click(screen.getByRole("button", { name: "Back to previous directory" }));
   await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
