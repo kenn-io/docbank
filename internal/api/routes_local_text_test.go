@@ -56,10 +56,8 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	var plan api.LocalTextPlan
 	require.NoError(t, json.Unmarshal([]byte(body), &plan))
-	t.Run("plan reports the status download size", func(t *testing.T) {
-		require.NotNil(t, plan.DownloadBytes, "plan must include the current download size")
-		require.Equal(t, int64(295000000), *plan.DownloadBytes)
-	})
+	require.NotNil(t, plan.DownloadBytes, "plan must include the current download size")
+	require.Equal(t, int64(295000000), *plan.DownloadBytes)
 	require.Equal(t, "this vault and new imports", plan.Scope)
 	require.NotEmpty(t, plan.VectorEffect)
 	require.Len(t, plan.Flow, 3)

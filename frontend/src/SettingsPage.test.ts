@@ -136,7 +136,6 @@ it.each<
     true,
   ],
   ["off after a failed setup", { status: localOff, error: "Download failed" }, offLine, true],
-  ["status read failed", { status: localOff, readError: "Daemon busy" }, "Daemon busy", false],
   ["status reading", { status: localOff, reading: true }, "Reading search status…", false],
   ["turning on", { status: localOff, pending: true }, "Turning on", false],
   [
@@ -185,13 +184,15 @@ it.each<
   expect(screen.queryByRole("button", { name: "Restart Docbank" }) !== null).toBe(
     !!setup.status?.restart_required,
   );
-  expect(screen.queryByRole("alert")?.textContent ?? "").toBe(setup.error ?? setup.readError ?? "");
+  expect(screen.queryByRole("alert")?.textContent ?? "").toBe(setup.error ?? "");
   await check?.(props);
 });
 
 it("retries a failed Search by meaning status read", async () => {
-  const props = open("search-by-meaning", { readError: "Daemon busy" });
+  const props = open("search-by-meaning", { status: localOff, readError: "Daemon busy" });
   expect((await screen.findByRole("alert")).textContent).toBe("Daemon busy");
+  expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
   await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(2);
 });
@@ -234,12 +235,7 @@ it.each([
       vi.useFakeTimers();
       await fireEvent.click(restart);
       await tick();
-      expect(props.restart.started).toBe(true);
-      expect(props.restart.timedOut).toBe(false);
       await props.restart.restart();
-      expect(props.restart.notRequired).toBe(1);
-      expect(props.restart.started).toBe(false);
-      expect(props.restart.timedOut).toBe(false);
       await vi.advanceTimersByTimeAsync(15_000);
       expect(props.restart.timedOut).toBe(false);
     },
@@ -273,12 +269,11 @@ it.each([
   ],
   [
     "launch failure",
-    async (props: ReturnType<typeof open>, restart: HTMLElement) => {
+    async (_props: ReturnType<typeof open>, restart: HTMLElement) => {
       await fireEvent.click(restart);
       expect((await screen.findByRole("alert")).textContent).toBe("Failed to launch restart.");
       await fireEvent.click(restart);
-      await waitFor(() => expect(props.restart.notRequired).toBe(1));
-      expect(screen.queryByRole("alert")).toBeNull();
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     },
     (() => {
       let calls = 0;

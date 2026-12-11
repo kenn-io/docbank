@@ -1392,7 +1392,7 @@ it("turns on search by meaning and restarts from the search hint", async () => {
   const harness = searchWithMeaningOff({
     status: () => status,
     apply: () => {
-      status = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
+      status = localSaved;
       return Promise.resolve(json(localPlan));
     },
   });
@@ -1415,13 +1415,13 @@ it("turns on search by meaning and restarts from the search hint", async () => {
 it.each(["pending", "failed"])("hides Turn on while a later search's read is %s", async (state) => {
   let release: () => void = () => {};
   let reads = 0;
+  const pending = state === "pending";
   const harness = searchWithMeaningOff({
     status: async () => {
-      if (reads++ === 1) {
-        if (state === "failed")
-          return new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
-        await new Promise<void>((resolve) => (release = resolve));
-      }
+      if (reads++ === 1)
+        return pending
+          ? new Promise((resolve) => (release = () => resolve(localOff)))
+          : new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
       return localOff;
     },
   });
@@ -1432,16 +1432,15 @@ it.each(["pending", "failed"])("hides Turn on while a later search's read is %s"
   await submitSearch("notes again");
   await waitFor(() => expect(reads).toBe(2));
   const hint = await meaningHint();
-  if (state === "failed") expect(await within(hint).findByText("Daemon busy")).toBeTruthy();
-  else expect(hint.textContent?.trim()).toBe("Search by meaning is off");
+  expect(
+    await within(hint).findByText(pending ? "Search by meaning is off" : "Daemon busy"),
+  ).toBeTruthy();
   expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
   expect(harness.localSetups).toHaveLength(0);
-  if (state === "failed")
-    expect(within(hint).getByRole("button", { name: "Try again" })).toBeTruthy();
-  else {
+  if (pending) {
     release();
     expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
-  }
+  } else expect(within(hint).getByRole("button", { name: "Try again" })).toBeTruthy();
 });
 
 it("keeps the hint usable after leaving Settings during a status read", async () => {
@@ -1601,6 +1600,7 @@ it("shows a failed status read in Settings after a failed setup", async () => {
   const drawer = await openSearchByMeaning();
   await fireEvent.click(await within(drawer).findByRole("button", { name: "Turn on" }));
   expect(await within(drawer).findByText("Daemon busy")).toBeTruthy();
+  expect(await within(drawer).findByText("Download failed")).toBeTruthy();
 });
 
 it("keeps the restart step after setup when the first re-read fails", async () => {
