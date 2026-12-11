@@ -47,6 +47,7 @@ function open() {
     showExpression: true,
     profile: "",
     onchange,
+    onsort: vi.fn(),
     onrun,
     onclose,
     oncancel,

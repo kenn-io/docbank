@@ -1,5 +1,7 @@
+import { localPreferenceStorage } from "./browser-storage.js";
 import type { Node } from "./generated/docbank.js";
 import { fileTypeLabel } from "./fileType.js";
+import type { Query } from "./query.js";
 
 export type SortDirection = "asc" | "desc";
 export type SortField = "relevance" | "name" | "path" | "type" | "size" | "modified";
@@ -9,6 +11,44 @@ export type SearchView = {
   sortDirection: SortDirection;
   selectedID: number | undefined;
 };
+
+export type KeptSort = { field: "name" | "type" | "size" | "modified"; direction: SortDirection };
+
+const sortKey = "docbank.fileListSort";
+
+// A saved sort is `field:direction` for a column a folder offers; anything else means Name order.
+export function readSavedSort(): KeptSort | undefined {
+  try {
+    const match = /^(name|type|size|modified):(asc|desc)$/.exec(
+      localPreferenceStorage()?.getItem(sortKey) ?? "",
+    );
+    return match
+      ? { field: match[1] as KeptSort["field"], direction: match[2] as SortDirection }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function saveSort(sort: KeptSort): void {
+  try {
+    localPreferenceStorage()?.setItem(sortKey, `${sort.field}:${sort.direction}`);
+  } catch {
+    /* Browser storage is optional. */
+  }
+}
+
+// The file list column for an Advanced sort field. Document date has none.
+export function columnSortField(field: Query["sort"]["field"]): SortField | undefined {
+  const fields: Partial<Record<Query["sort"]["field"], SortField>> = {
+    name: "name",
+    path: "path",
+    modified_at: "modified",
+    media_type: "type",
+    size: "size",
+  };
+  return fields[field];
+}
 
 export function orderRows<Row extends SortableRow>(
   rows: readonly Row[],
