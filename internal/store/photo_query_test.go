@@ -914,14 +914,13 @@ func checkPhotoBrowseDuplicateCopies(t *testing.T, open func(*testing.T) *Store)
 	// Text search ranks by relevance, which reads the collapsed population too.
 	// Lexical queries run on SQLite only.
 	if s.postgresSchema == "" {
-		for _, tc := range []struct {
-			text string
-			want int64
-		}{{"late", lateName.ID}, {"early", earlyName.ID}} {
-			page = browsePhotoPage(t, s, `{"text":"`+tc.text+`","sort":{"field":"relevance","direction":"desc"},"filters":{"collapse_duplicates":true}}`)
-			require.Equal(t, int64(1), page.Total, tc.text)
-			require.Equal(t, []int64{tc.want}, nodes(page), tc.text)
-		}
+		// "tie" matches all three tied copies; only the earliest may represent them.
+		page = browsePhotoPage(t, s, `{"text":"tie","sort":{"field":"relevance","direction":"desc"},"filters":{"collapse_duplicates":true}}`)
+		require.Equal(t, int64(1), page.Total)
+		require.Equal(t, []int64{tieFirst.ID}, nodes(page))
+		// "late" matches only the later copy, which then represents its photo.
+		page = browsePhotoPage(t, s, `{"text":"late","sort":{"field":"relevance","direction":"desc"},"filters":{"collapse_duplicates":true}}`)
+		require.Equal(t, []int64{lateName.ID}, nodes(page))
 		page = browsePhotoPage(t, s, `{"syntax":"advanced","text":"name:late","filters":{"collapse_duplicates":true}}`)
 		require.Equal(t, []int64{lateName.ID}, nodes(page))
 	}
