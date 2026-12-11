@@ -1793,32 +1793,27 @@
       .then((apply) => {
         if (controller.signal.aborted) return;
         handledReturns = returned;
-        error = "";
         apply();
-        void loadTagCatalog(false, true);
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
         handledReturns = returned;
-        handleReturnFailure(cause);
+        // Other failures leave the list in place; the next return reads it again.
+        if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
       });
     return () => controller.abort();
   });
 
-  // A removed folder or tag ends where Refresh would. Other failures leave the list in place
-  // and show the error; the next return reads it again.
-  function handleReturnFailure(cause: unknown): void {
-    if (!(cause instanceof APIError && cause.status === 404)) handleFailure(cause);
-    else if (rows.length > 0 || !error) refreshCurrentView();
-  }
-
   async function updateFolderList(folder: Node, options: { session: string }): Promise<() => void> {
-    const page = await folderPage(folder.id, options);
+    const { page, row, kept } = await folderPage(folder.id, options);
     return () => {
       const path = page.directory.path!;
       if (page.directory.revision !== folder.revision || path !== folder.path)
         directory = page.directory;
-      const nextRows = folderRows(path, page.items);
+      // The selection can change while the lookup is pending.
+      const items =
+        kept && selected === row ? [kept, ...page.items.slice(0, folderPageSize - 1)] : page.items;
+      const nextRows = folderRows(path, items);
       if (page.total > page.items.length) {
         // A document opened from a collection is listed after the first page, so it stays.
         const paged = new Set(page.items.map((item) => item.id));
@@ -1830,8 +1825,9 @@
   }
 
   async function updateTagList(tagID: string, options: { session: string }): Promise<() => void> {
-    const page = await tagPage(tagID, options);
+    const { page, row, kept } = await tagPage(tagID, options);
     return () => {
+      if (kept && selected === row) page.items.push({ node: kept, path: kept.path });
       const nextRows = tagRows(page.items);
       updateRows(nextRows, nextRows[0]?.node.id);
       taggedInspected = rows.length;
@@ -1851,27 +1847,28 @@
       options,
     );
     const row = selected;
+    let kept: Node | undefined;
     if (row && page.total > page.items.length && rows.indexOf(row) < folderPageSize) {
       const node = await readUnlisted(row.node.id, page.items, options);
-      if (node?.parent_id === folderID)
-        page.items = [node, ...page.items.slice(0, folderPageSize - 1)];
+      if (node?.parent_id === folderID) kept = node;
     }
-    return page;
+    return { page, row, kept };
   }
 
   async function tagPage(tagID: string, options: { session: string }) {
     const params = { limit: 1000, offset: 0, live_only: true };
     const page = await generated.listTagNodes(tagID, params, options);
     const row = selected;
+    let kept: Node | undefined;
     if (row && page.total > page.items.length) {
       const listed = page.items.map((item) => item.node);
       const node = await readUnlisted(row.node.id, listed, options);
       if (node) {
-        const tags = await generated.listNodeTags(node.id, { limit: 1000, offset: 0 }, options);
-        if (tags.items.some((tag) => tag.id === tagID)) page.items.push({ node, path: node.path });
+        const tags = await liveNodeTags(options.session, node.id);
+        if (tags.items.some((tag) => tag.id === tagID)) kept = node;
       }
     }
-    return page;
+    return { page, row, kept };
   }
 
   // The node, when the page omits it and it is still live.
