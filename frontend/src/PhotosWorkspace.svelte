@@ -97,7 +97,7 @@
     onhelp,
     title = "Library",
     mapMode = false,
-    tiles = { tile_url: "", host: "", attribution: "", max_zoom: 19 },
+    tiles = { tile_url: "", host: "", attribution: "", max_zoom: 19, provider: "off" },
     albums,
     albumID = "",
     onnavigate = () => {},

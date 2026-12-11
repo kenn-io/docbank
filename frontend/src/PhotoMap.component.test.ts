@@ -112,7 +112,7 @@ function frame() {
 function setup(
   items: PhotoMapRow[] = [{ ...mapPhoto(1), latitude: 1, longitude: 1 }],
   onauthfailure?: (cause: unknown) => void,
-  tiles: Partial<{ host: string; attribution: string }> = {},
+  tiles: Partial<{ host: string; attribution: string; provider: string }> = {},
 ) {
   vi.stubGlobal(
     "ResizeObserver",
@@ -130,6 +130,7 @@ function setup(
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 0,
+      provider: "custom",
       ...tiles,
     },
     onopen: vi.fn(),
@@ -208,6 +209,7 @@ it("restores and reports the map view", () => {
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 0,
+      provider: "custom",
     },
     view: { lat: 5, lng: 6, zoom: 7 },
     onopen: vi.fn(),
@@ -364,16 +366,20 @@ it("reports provider failures as tile errors and authentication failures to the 
   expect(expired.done).not.toHaveBeenCalled();
 });
 
-it.each(["maps.geoapify.com", "basemap.nationalmap.gov"])(
-  "sends %s tile failures to Maps in Settings",
-  async (host) => {
-    setup([], undefined, { host });
+it.each([
+  ["geoapify", "maps.geoapify.com", "Check Maps in Settings."],
+  ["usgs", "basemap.nationalmap.gov", "Check Maps in Settings."],
+  ["custom", "maps.geoapify.com", "Check tile_url in config.toml, then restart Docbank."],
+])(
+  "sends %s tile failures from %s to where the provider is set",
+  async (provider, host, advice) => {
+    setup([], undefined, { host, provider });
     mocks.tile.on.mock.calls.findLast(([name]) => name === "tileerror")![1]({
       coords: { z: 2, x: 1, y: 1 },
     });
     await tick();
     expect(screen.getByRole("alert").textContent).toBe(
-      `Map tiles from ${host} couldn't load. Check Maps in Settings.`,
+      `Map tiles from ${host} couldn't load. ${advice}`,
     );
   },
 );
@@ -489,6 +495,7 @@ it.each(["append", "hide", "trash"])(
         host: "tiles.example.org",
         attribution: "Example",
         max_zoom: 19,
+        provider: "custom",
       },
       cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
     });

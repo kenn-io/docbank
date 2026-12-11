@@ -73,7 +73,7 @@ vi.mock("./action-events.js", () => ({
   reportFailure: vi.fn(),
 }));
 
-const tiles = { tile_url: "", host: "", attribution: "", max_zoom: 19 };
+const tiles = { tile_url: "", host: "", attribution: "", max_zoom: 19, provider: "off" };
 
 beforeEach(() => {
   localStorage.setItem("docbank.photoMetadata", "closed");
@@ -151,6 +151,7 @@ it.each([false, true])(
         host: "tiles.example.org",
         attribution: "Example",
         max_zoom: 19,
+        provider: "custom",
       },
     };
     const view = render(PhotosWorkspace, props);
@@ -1220,6 +1221,7 @@ it.each(["edit", "Undo"] as const)(
         host: "tiles.example.org",
         attribution: "Example",
         max_zoom: 19,
+        provider: "custom",
       },
     });
     let notify: (receipt: PhotoAuthoredReceipt, tags: api.Tag[]) => Promise<void>;
@@ -2036,6 +2038,7 @@ it("shows the Map limit notice only for capped results and bounds loading progre
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
   });
@@ -2077,6 +2080,7 @@ it("reopens the map where it was after a remount", async () => {
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
     photoID: "",
@@ -2121,6 +2125,7 @@ function openMapViewerSetup(mapMode = true, hidden = false) {
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
     photoID: "",
@@ -2385,6 +2390,7 @@ it("viewer follows the Map query while the viewport filters its grid", async () 
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
     photoID: "",
@@ -2425,6 +2431,7 @@ function mapRecoverySetup() {
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
     photoID: "",
@@ -2528,6 +2535,7 @@ it.each(["library", "map", "hidden", "album"])(
         host: "tiles.example.org",
         attribution: "Example",
         max_zoom: 19,
+        provider: "custom",
       },
       albumID: scope === "album" ? "album-1" : "",
       onadd: add,
@@ -2656,6 +2664,7 @@ it("exports explicit Map selections without offering the broader Library query",
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
     onexport,
@@ -3332,6 +3341,7 @@ it.each([false, true])(
         host: "tiles.example.org",
         attribution: "Example",
         max_zoom: 19,
+        provider: "custom",
       },
     });
     if (mapMode) {
@@ -4517,6 +4527,7 @@ it("renders Map search status for a fallback", async () => {
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
   });

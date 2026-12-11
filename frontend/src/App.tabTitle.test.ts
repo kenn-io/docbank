@@ -140,6 +140,7 @@ it("names the current screen in the browser tab", async () => {
     host: "tiles.example.org",
     attribution: "Example",
     max_zoom: 19,
+    provider: "custom",
   });
   document.head.append(meta);
   const folder = { ...root, id: 2, parent_id: 1, name: "Taxes", path: "/Taxes" };

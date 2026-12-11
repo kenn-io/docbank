@@ -2147,6 +2147,7 @@ it.each([
     host: "tiles.example.org",
     attribution: "Example",
     max_zoom: 19,
+    provider: "custom",
   });
   document.head.append(meta);
   let finish!: (value: Response) => void,
@@ -2267,6 +2268,7 @@ it.each(["retry", "poll", "changed authority"])(
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     });
     document.head.append(meta);
     let changeID = "first",
@@ -2387,6 +2389,7 @@ it.each(["albums", "map"])("shows Album not found for an unknown %s", async (vie
     host: "tiles.example.org",
     attribution: "Example",
     max_zoom: 19,
+    provider: "custom",
   });
   document.head.append(meta);
   stubPhotoFetch(
@@ -2444,6 +2447,7 @@ it.each(["album", "direct album", "Hidden", "existing gps_bounds"])(
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     });
     document.head.append(meta);
     const queries: { projection?: string; hidden: boolean; query: Query }[] = [];
@@ -4147,6 +4151,7 @@ it("resume requests Map authored revalidation", async () => {
     host: "tiles.example.org",
     attribution: "Example",
     max_zoom: 19,
+    provider: "custom",
   });
   document.head.append(meta);
   const fetcher = vi.fn(async (url: string) => {
