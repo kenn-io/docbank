@@ -1101,3 +1101,53 @@ func TestDaemonStatusStopped(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, running)
 }
+
+func TestDaemonStatusDamagedRecord(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	root := t.TempDir()
+	t.Setenv("DOCBANK_HOME", root)
+	t.Setenv("DO_NOT_TRACK", "1")
+	stop, _ := startServeReady(t)
+	defer stop()
+	rec := waitForDaemon(t, root)
+	original, err := os.ReadFile(rec.SourcePath)
+	require.NoError(t, err)
+	defer func() { _ = os.WriteFile(rec.SourcePath, original, 0o600) }()
+	require.NoError(t, os.WriteFile(rec.SourcePath, []byte("{damaged"), 0o600))
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	previous := daemonStatusJSON
+	daemonStatusJSON = true
+	defer func() { daemonStatusJSON = previous }()
+	err = daemonStatusCmd.RunE(cmd, nil)
+	require.ErrorContains(t, err, "daemon runtime record is damaged")
+	require.Empty(t, output.String())
+	damaged, err := os.ReadFile(rec.SourcePath)
+	require.NoError(t, err)
+	require.Equal(t, "{damaged", string(damaged))
+}
+
+func TestDaemonStatusDamagedRecordWithUnrelatedPID(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DOCBANK_HOME", root)
+	record, err := daemonconn.RuntimeStore(root).Path(os.Getpid())
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(record, []byte("{damaged"), 0o600))
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	previous := daemonStatusJSON
+	daemonStatusJSON = true
+	defer func() { daemonStatusJSON = previous }()
+	err = daemonStatusCmd.RunE(cmd, nil)
+	require.ErrorContains(t, err, "daemon runtime record is damaged")
+	require.Empty(t, output.String())
+	damaged, err := os.ReadFile(record)
+	require.NoError(t, err)
+	require.Equal(t, "{damaged", string(damaged))
+}
