@@ -114,7 +114,7 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 			BackupFolder       *string `json:"backup_folder,omitzero"`
 			DateSearchTimezone *string `json:"date_search_timezone,omitzero"`
 			MapProvider        *string `json:"map_provider,omitzero" doc:"Photo map to save: off, geoapify, or usgs"`
-			MapKey             *string `json:"map_key,omitzero" writeOnly:"true" doc:"API key, required for geoapify"`
+			MapKey             *string `json:"map_key,omitzero" writeOnly:"true" dependentRequired:"map_provider" doc:"API key, required for geoapify"`
 		}
 	}) (*output, error) {
 		if in.Body.BackupFolder == nil && in.Body.DateSearchTimezone == nil && in.Body.MapProvider == nil {
