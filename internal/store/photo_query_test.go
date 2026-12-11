@@ -57,12 +57,9 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.ChangePhotoSetMembers(t.Context(), set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: ids[:1]})
 	require.NoError(t, err)
-	readDB := s.db
-	release := make(chan struct{})
-	close(release)
 	counts, matches, rechecked := 0, 0, 0
-	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
-		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
+	recordPhotoStatements(t, s, func(statement string) {
+		if isPhotoCount(statement) {
 			counts++
 		}
 		// Each statement that evaluates the text search reads the name index.
@@ -74,11 +71,7 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		if strings.Contains(statement, "json_each(?)") && strings.Contains(statement, "pa.kind=?") {
 			rechecked++
 		}
-	}})
-	defer func() {
-		require.NoError(t, s.db.Close())
-		s.db = readDB
-	}()
+	})
 	for _, tc := range []struct {
 		name, raw string
 		facets    []string

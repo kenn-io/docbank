@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/query"
@@ -601,7 +602,12 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 	if coverage.Configuration == photoBrowseConfiguredCoverage {
 		profile = &coverage.ProfileFingerprint
 	}
-	compiled.predicate = joinCompiledFragments([]compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}, ` AND `)
+	parts := []compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}
+	if seek, args := photoCaptureSeekRange(compiled); seek != "" {
+		// Rank only members of assets dated in the range, so the window does not cover every photo.
+		parts = append([]compiledQueryFragment{{sql: `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}}, parts...)
+	}
+	compiled.predicate = joinCompiledFragments(parts, ` AND `)
 	return matchedPopulation(compiled, generation, profile)
 }
 
@@ -615,13 +621,70 @@ func photoBrowseMatch(compiled CompiledQuery, generation string, coverage Covera
 		if err != nil {
 			return compiledQueryFragment{}, err
 		}
-		return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}, nil
+		return withPhotoCaptureSeek(compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}, compiled), nil
 	}
 	population, err := photoBrowsePopulation(compiled, generation, coverage)
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
 	return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member ` + photoJoins("CROSS JOIN", compiled.postgres) + ` (` + population.sql + `) matched ON matched.node_id=member.node_id WHERE member.asset_id=a.asset_id)`, args: population.args, relations: population.relations}, nil
+}
+
+// withPhotoCaptureSeek puts a seek on the timeline's sort-key index in front
+// of a capture date match, so SQLite starts from the dated photos instead of
+// testing every asset. The seek only narrows: the exact test still decides.
+// PostgreSQL has no seek: its text collation may order sort keys differently.
+func withPhotoCaptureSeek(match compiledQueryFragment, compiled CompiledQuery) compiledQueryFragment {
+	seek, args := photoCaptureSeekRange(compiled)
+	if seek == "" {
+		return match
+	}
+	seek = `a.display_file_id IN (SELECT pl.file_id FROM photo_timeline pl WHERE ` + seek + `)`
+	match.sql = seek + ` AND ` + match.sql
+	match.args = append(args, match.args...)
+	return match
+}
+
+// photoCaptureSeekRange is the sort-key range test on pl for the query's
+// capture dates, or "" when the backend or the query has none, or when the
+// range covers too much of the timeline for a seek to pay.
+func photoCaptureSeekRange(compiled CompiledQuery) (string, []any) {
+	if compiled.postgres || !compiled.captureSeek {
+		return "", nil
+	}
+	return captureSeekTerms(compiled.Query.Filters)
+}
+
+func captureSeekTerms(filters query.Filters) (string, []any) {
+	if filters.CaptureAfter == "" && filters.CaptureBefore == "" {
+		return "", nil
+	}
+	lower, upper := captureKeyBounds(filters.CaptureAfter, filters.CaptureBefore)
+	var terms []string
+	var args []any
+	if lower != "" {
+		terms = append(terms, `pl.sort_key>=?`)
+		args = append(args, lower)
+	}
+	if upper != "" {
+		terms = append(terms, `pl.sort_key<?`)
+		args = append(args, upper)
+	}
+	return strings.Join(terms, ` AND `), args
+}
+
+// captureKeyBounds turns capture_after and capture_before dates into timeline
+// sort-key bounds, padded by one day because a sort key is UTC for zoned
+// captures while the day is local. An empty bound is left open. The upper
+// bound is open for 9999-12-31, whose padded day has no key.
+func captureKeyBounds(after, before string) (lower, upper string) {
+	if t, err := time.Parse(time.DateOnly, after); err == nil {
+		lower = t.AddDate(0, 0, -1).Format(time.DateOnly)
+	}
+	if t, err := time.Parse(time.DateOnly, before); err == nil && t.Before(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)) {
+		upper = t.AddDate(0, 0, 1).Format(time.DateOnly)
+	}
+	return lower, upper
 }
 
 // photoTextOperands joins the matches of the non-negated text operands, all

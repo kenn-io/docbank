@@ -725,6 +725,7 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		if match.sql == "" {
 			match = trueCompiledFragment()
 		}
+		match = withPhotoCaptureSeek(match, resolved)
 	}
 	if list := options.SearchMatch; list != nil {
 		match.sql = list.sql + ` AND ` + match.sql
