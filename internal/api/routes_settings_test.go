@@ -163,6 +163,19 @@ func TestSettingsMapProvider(t *testing.T) {
 		require.Equal(t, http.StatusInternalServerError, res.StatusCode, body)
 		require.False(t, called)
 	})
+	t.Run("invalid hand-edited map refuses restart", func(t *testing.T) {
+		t.Parallel()
+		called := false
+		ts, live := newTestServer(t, func(d *api.Deps) {
+			d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
+		})
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"), []byte("[web.map_tiles]\ntile_url = \"https://tiles.example.org/{z}/{x}/{y}.png\"\n"), 0o600))
+		headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+		res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
+		require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, body)
+		require.Contains(t, body, "attribution is required")
+		require.False(t, called)
+	})
 	t.Run("restarts when search by meaning status fails", func(t *testing.T) {
 		t.Parallel()
 		called := false
