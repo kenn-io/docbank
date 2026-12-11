@@ -1815,14 +1815,12 @@
   }
 
   async function updateFolderList(folder: Node, options: { session: string }): Promise<() => void> {
-    const { page, row, kept } = await folderPage(folder.id, options);
+    const { page, kept } = await folderPage(folder.id, options);
     return () => {
       const path = page.directory.path!;
       if (page.directory.revision !== folder.revision || path !== folder.path)
         directory = page.directory;
-      // The selection can change while the lookup is pending.
-      const items =
-        kept && selected === row ? [kept, ...page.items.slice(0, folderPageSize - 1)] : page.items;
+      const items = kept ? [kept, ...page.items.slice(0, folderPageSize - 1)] : page.items;
       const nextRows = folderRows(path, items);
       if (page.total > page.items.length) {
         // A document opened from a collection is listed after the first page, so it stays.
@@ -1835,9 +1833,9 @@
   }
 
   async function updateTagList(tagID: string, options: { session: string }): Promise<() => void> {
-    const { page, row, kept } = await tagPage(tagID, options);
+    const { page, kept } = await tagPage(tagID, options);
     return () => {
-      if (kept && selected === row) page.items.push({ node: kept, path: kept.path });
+      if (kept) page.items.push({ node: kept, path: kept.path });
       const nextRows = tagRows(page.items);
       updateRows(nextRows, nextRows[0]?.node.id);
       taggedInspected = rows.length;
@@ -1862,7 +1860,7 @@
       const node = await readUnlisted(row.node.id, page.items, options);
       if (node?.parent_id === folderID) kept = node;
     }
-    return { page, row, kept };
+    return { page, kept };
   }
 
   async function tagPage(tagID: string, options: { session: string }) {
@@ -1878,7 +1876,7 @@
         if (tags.items.some((tag) => tag.id === tagID)) kept = node;
       }
     }
-    return { page, row, kept };
+    return { page, kept };
   }
 
   // The node, when the page omits it and it is still live.

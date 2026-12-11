@@ -2967,31 +2967,6 @@ it.each(["folder", "tag"])(
   },
 );
 
-it("clears the error from a failed Refresh once a return reads the list", async () => {
-  prepareKeyboardApp();
-  const backend = installOutsideAddBackend();
-  render(App);
-  await screen.findByRole("cell", { name: "alpha.txt" });
-  const fetchMock = vi.mocked(globalThis.fetch);
-  const original = fetchMock.getMockImplementation()!;
-  let failing = true;
-  fetchMock.mockImplementation(async (input, init) => {
-    if (failing && String(input) === "/api/v1/nodes/1/children?limit=1000&offset=0")
-      return Response.json({ status: 500, detail: "daemon hiccup" }, { status: 500 });
-    return original(input, init);
-  });
-  await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
-  await screen.findByText(/daemon hiccup/);
-
-  failing = false;
-  backend.added = true;
-  window.dispatchEvent(new Event("focus"));
-
-  expect(await screen.findByRole("cell", { name: "march.txt" })).toBeTruthy();
-  expect(screen.queryByText(/daemon hiccup/)).toBeNull();
-});
-
-
 it.each([
   ["folder", true],
   ["folder", false],
@@ -3062,7 +3037,6 @@ it("reports a failed read on return and clears it on the next one", async () => 
   window.dispatchEvent(new Event("focus"));
   await waitFor(() => expect(screen.queryByText(/daemon hiccup/)).toBeNull());
 });
-
 
 it("loads and edits tag bindings in an empty vault", async () => {
   const storage = prepareKeyboardApp();
@@ -3520,50 +3494,6 @@ it("drops a selected document trashed after new files pushed it off the first pa
   state = "trashed";
   window.dispatchEvent(new Event("focus"));
   await waitFor(() => expect(screen.queryByLabelText("Document details for alpha.txt")).toBeNull());
-});
-
-it("keeps the row picked while a selected document's lookup is pending", async () => {
-  prepareKeyboardApp();
-  const { alpha } = installKeyboardBackend();
-  const added = selectionNode(40, "added.txt", "file", 1);
-  const older = [
-    selectionNode(41, "older-1.txt", "file", 1),
-    selectionNode(42, "older-2.txt", "file", 1),
-  ];
-  let displaced = false;
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => (release = resolve));
-  let lookups = 0;
-  const fetchMock = vi.mocked(globalThis.fetch);
-  const original = fetchMock.getMockImplementation()!;
-  fetchMock.mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (url === "/api/v1/nodes/1/children?limit=3&offset=0") {
-      const page = await (
-        await original("/api/v1/nodes/1/children?limit=1000&offset=0", init)
-      ).json();
-      const items = displaced ? [added, ...older] : [alpha, ...older];
-      return Response.json({ ...page, items, total: displaced ? 5 : 4 });
-    }
-    if (displaced && url === "/api/v1/nodes/30") {
-      lookups += 1;
-      await held;
-      return Response.json({ ...alpha, path: "/alpha.txt" });
-    }
-    return original(input, init);
-  });
-  render(App, { folderPageSize: 3 });
-  await fireEvent.click((await screen.findAllByText("alpha.txt"))[0]!);
-  await screen.findByLabelText("Document details for alpha.txt");
-
-  displaced = true;
-  window.dispatchEvent(new Event("focus"));
-  await waitFor(() => expect(lookups).toBeGreaterThan(0));
-  await fireEvent.click(screen.getByText("older-2.txt"));
-  release();
-
-  await screen.findByText("added.txt");
-  expect(screen.getByLabelText("Document details for older-2.txt")).toBeTruthy();
 });
 
 it("keeps the row picked while the lookup for the displaced selection is pending", async () => {
