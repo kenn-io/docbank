@@ -44,23 +44,18 @@ func selectCompiledPopulation(predicate compiledQueryFragment, collapseDuplicate
 	}
 }
 
-// laterDuplicateCopies selects the nodes that a duplicate-collapsed browse
-// hides: matched files that share a blob hash with an earlier matched file in
-// DuplicateRepresentativeOrder. Only contents held by several versions are
-// ranked, so a library without copies ranks nothing. A file reverted to
-// content it held before counts as a copy of itself and is ranked too, which
-// costs time on such a library but never changes the result. The predicate is applied
-// before ranking, so the representative comes from the matched subset.
-func laterDuplicateCopies(predicate compiledQueryFragment) compiledQueryFragment {
+// noEarlierDuplicateCopy tests, for the node n holding content cv, that no
+// earlier matched file holds the same content, in DuplicateRepresentativeOrder.
+// The predicate is applied to each candidate copy before it counts, so the
+// representative comes from the matched subset. A content held by one file
+// costs one index lookup, and nothing else is read.
+func noEarlierDuplicateCopy(eligible compiledQueryFragment) compiledQueryFragment {
 	return compiledQueryFragment{
-		sql: `SELECT node_id FROM (
-			SELECT node_id,ROW_NUMBER() OVER (PARTITION BY blob_hash ORDER BY ` + DuplicateRepresentativeOrder + `) duplicate_rank
-			FROM (SELECT n.id AS node_id,cv.blob_hash,n.modified_at
-				FROM nodes n JOIN content_versions cv ON cv.node_id=n.id
-				WHERE cv.blob_hash IN (SELECT blob_hash FROM content_versions GROUP BY blob_hash HAVING COUNT(*)>1)
-				AND ` + predicate.sql + `) matched_members
-		) ranked_members WHERE duplicate_rank>1`,
-		args: predicate.args, relations: predicate.relations,
+		sql: `NOT EXISTS (SELECT 1 FROM content_versions other JOIN nodes copy ON copy.id=other.node_id
+			WHERE other.blob_hash=cv.blob_hash AND copy.id<>n.id AND copy.current_version_id=other.version_id
+			AND (copy.modified_at<n.modified_at OR (copy.modified_at=n.modified_at AND copy.id<n.id))
+			AND copy.id IN (SELECT n.id FROM nodes n CROSS JOIN content_versions cv WHERE n.id=copy.id AND ` + eligible.sql + `))`,
+		args: eligible.args, relations: eligible.relations,
 	}
 }
 

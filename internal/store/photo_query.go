@@ -622,56 +622,50 @@ func withPhotoEligibleMembers(compiled CompiledQuery) CompiledQuery {
 // duplicates collapsed, a file stays only when no earlier matched copy exists.
 func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
 	if compiled.Query.Filters.CollapseDuplicates {
-		matched, later, err := photoBrowseCollapsedMatch(compiled, generation, coverage)
+		matched, err := photoBrowseCollapsedMatch(compiled, generation, coverage)
 		if err != nil {
 			return compiledQueryFragment{}, err
 		}
-		return compiledQueryFragment{
-			sql:       `SELECT n.id AS node_id,cv.version_id AS content_version_id FROM nodes n JOIN content_versions cv ON cv.node_id=n.id WHERE ` + matched.sql + ` AND n.id NOT IN (` + later.sql + `)`,
-			args:      append(append([]any(nil), matched.args...), later.args...),
-			relations: matched.relations | later.relations,
-		}, nil
+		// The bound predicate joins each version to its node.
+		matched.sql = `SELECT n.id AS node_id,cv.version_id AS content_version_id FROM nodes n CROSS JOIN content_versions cv WHERE ` + matched.sql
+		return matched, nil
 	}
 	return matchedPopulation(withPhotoEligibleMembers(compiled), generation, photoBrowseProfile(coverage))
 }
 
-// photoBrowseCollapsedMatch binds the query predicate and the nodes that a
-// collapsed browse hides. Every caller restricts the asset to a live, visible
-// display file, so a matched file of that asset is already eligible; only the
-// ranking of copies needs the eligibility test, because it spans assets.
-func photoBrowseCollapsedMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (matched, later compiledQueryFragment, err error) {
+// photoBrowseCollapsedMatch binds the query predicate and the exclusion of
+// files that have an earlier matched copy. Every caller restricts the asset to
+// a live, visible display file, so a matched file of that asset is already
+// eligible; only the search for copies needs the eligibility test, because it
+// spans assets.
+func photoBrowseCollapsedMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
 	profile := photoBrowseProfile(coverage)
-	if matched, err = compiled.bind(generation, profile); err != nil {
-		return
+	matched, err := compiled.bind(generation, profile)
+	if err != nil {
+		return compiledQueryFragment{}, err
 	}
 	eligible, err := withPhotoEligibleMembers(compiled).bind(generation, profile)
 	if err != nil {
-		return
+		return compiledQueryFragment{}, err
 	}
-	return matched, laterDuplicateCopies(eligible), nil
+	return joinCompiledFragments([]compiledQueryFragment{matched, noEarlierDuplicateCopy(eligible)}, ` AND `), nil
 }
 
 func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
-	var predicate, later compiledQueryFragment
+	var predicate compiledQueryFragment
 	var err error
 	if compiled.Query.Filters.CollapseDuplicates {
-		predicate, later, err = photoBrowseCollapsedMatch(compiled, generation, coverage)
+		predicate, err = photoBrowseCollapsedMatch(compiled, generation, coverage)
 	} else {
 		predicate, err = compiled.bind(generation, photoBrowseProfile(coverage))
 	}
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	where := predicate.sql
-	args := predicate.args
-	if later.sql != "" {
-		where += ` AND n.id NOT IN (` + later.sql + `)`
-		args = append(append([]any(nil), args...), later.args...)
-	}
 	return withPhotoCaptureSeek(compiledQueryFragment{
-		sql:       `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + where + `)`,
-		args:      args,
-		relations: predicate.relations | later.relations,
+		sql:       `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id CROSS JOIN content_versions cv WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`,
+		args:      predicate.args,
+		relations: predicate.relations,
 	}, compiled), nil
 }
 
