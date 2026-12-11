@@ -67,6 +67,8 @@ vi.mock("./PhotoMap.svelte", () => ({
   },
 }));
 
+vi.mock("./photoMapLimit.js", () => ({ mapPhotoLimit: 3 }));
+
 vi.mock("./action-events.js", () => ({
   reportAction: vi.fn(),
   reportSearch: vi.fn(),
@@ -2062,7 +2064,11 @@ it("shows the Map limit notice only for capped results and bounds loading progre
   await waitFor(() => expect(screen.queryByText(/^Showing the newest /)).toBeNull());
   photos.cursor = undefined;
   await tick();
-  expect(screen.getByText(/^Showing the newest 19,999 of 21,000 located photos/)).toBeTruthy();
+  expect(
+    screen.getByText(
+      `Showing the newest ${(mapPhotoLimit - 1).toLocaleString()} of ${(mapPhotoLimit + 1000).toLocaleString()} located photos. Narrow your search to see the rest.`,
+    ),
+  ).toBeTruthy();
   photos.dispose();
 });
 
