@@ -244,7 +244,7 @@ it("opens search by meaning settings from Similar documents", async () => {
   await fireEvent.click(similarButton);
   const drawer = await screen.findByRole("region", { name: "Similar documents" });
   await fireEvent.click(
-    await within(drawer).findByRole("link", { name: "Set up search by meaning" }),
+    await within(drawer).findByRole("button", { name: "Set up search by meaning" }),
   );
   expect(location.pathname).toBe("/settings");
   expect(location.hash).toBe("#search-by-meaning");

@@ -6113,6 +6113,7 @@
             scopeVersionIDs={panel.scope}
             onclose={closePanel(panel)}
             onauthfailure={handleFailure}
+            onsetup={() => openSettings("search-by-meaning")}
           />
         {:else if panel.kind === "processing" && panel.target.node.kind === "file"}
           <ProcessingDialog

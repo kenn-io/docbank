@@ -53,6 +53,7 @@ function setup(scope: string[] = [versionID], bindings = ["semantic"], failFirst
     scopeVersionIDs: scope,
     onclose: vi.fn(),
     onauthfailure: vi.fn(),
+    onsetup: vi.fn(),
   };
   return { ...render(SimilarDrawer, props), props };
 }
@@ -148,9 +149,9 @@ describe("similar documents drawer", () => {
   });
 
   it("offers setup when no profile stores vectors", async () => {
-    setup([versionID], []);
-    const link = await screen.findByRole("link", { name: "Set up search by meaning" });
-    expect(link.getAttribute("href")).toBe("/settings#search-by-meaning");
+    const { props } = setup([versionID], []);
+    await fireEvent.click(await screen.findByRole("button", { name: "Set up search by meaning" }));
+    expect(props.onsetup).toHaveBeenCalledOnce();
   });
 
   it("ignores a result that arrives after close", async () => {
