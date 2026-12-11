@@ -72,7 +72,7 @@
       [
         { value: "off", label: "Off" },
         { value: "geoapify", label: "Geoapify" },
-        { value: "usgs", label: "USGS (United States only)" },
+        { value: "usgs", label: "USGS (US only)" },
       ],
       map?.map_provider || "off",
       "Custom (config.toml)",
@@ -231,16 +231,14 @@
         hint="Applies from the next unlock"
         error={errorAt === "unlock" ? error : ""}
       >
-        <div class="row">
-          <SelectDropdown
-            title="Hidden photos stay unlocked for"
-            value={String(photos.hidden_unlock_lifetime_seconds ?? 300)}
-            options={unlockOptions}
-            disabled={saving}
-            onchange={(value) =>
-              void savePhotos({ hidden_unlock_lifetime_seconds: Number(value) }, "unlock")}
-          />
-        </div>
+        <SelectDropdown
+          title="Hidden photos stay unlocked for"
+          value={String(photos.hidden_unlock_lifetime_seconds ?? 300)}
+          options={unlockOptions}
+          disabled={saving}
+          onchange={(value) =>
+            void savePhotos({ hidden_unlock_lifetime_seconds: Number(value) }, "unlock")}
+        />
       </SettingsField>
     {/if}
     {#if loadErrors.map}
@@ -254,7 +252,9 @@
     {:else if map}
       <SettingsField
         label="Maps"
-        hint="The map provider receives Docbank's IP address and viewed map areas."
+        hint={mapProvider === "off"
+          ? undefined
+          : "The map provider receives Docbank's IP address and viewed map areas."}
         error={errorAt === "map" ? error : ""}
       >
         <div class="row">
@@ -279,6 +279,7 @@
           {/if}
         </div>
         {#if mapProvider === "geoapify"}
+          <label class="key-label" for="map-key">API key</label>
           <form
             class="row key-row"
             onsubmit={(event) => {
@@ -288,11 +289,10 @@
           >
             <TextInput
               id="map-key"
-              ariaLabel="API key"
               type="password"
               autocomplete="off"
               bind:value={mapKey}
-              placeholder={map.map_provider === "geoapify" ? "Saved; type to replace" : "API key"}
+              placeholder={map.map_provider === "geoapify" ? "Saved; type to replace" : ""}
               disabled={saving}
             />
             <Button size="sm" type="submit" busy={saving} busyLabel="Saving" disabled={!canSaveMap}
@@ -353,25 +353,18 @@
     padding-block: 0;
   }
 
-  /* On a phone the selects fill the card so provider names show in full. */
   @media (max-width: 760px) {
-    .row {
-      width: 100%;
-    }
-
     .unreadable {
       padding-top: 0;
     }
+  }
 
-    /* Save wraps below the Maps select, which keeps the width of the select above it. */
-    .row :global(.kit-select-dropdown) {
-      flex: 1 1 100%;
-      --kit-select-dropdown-max-width: none;
-    }
-
-    form.key-row :global(.kit-text-input) {
-      flex: 1 1 0;
-    }
+  /* The key's label stays visible once the field is filled. */
+  .key-label {
+    margin-top: var(--space-2);
+    color: var(--text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
   }
 
   .key-note {

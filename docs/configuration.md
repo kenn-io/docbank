@@ -1999,7 +1999,7 @@ providers:
 - **Geoapify** needs a free API key from
   [Geoapify](https://myprojects.geoapify.com/). Its maps cover the world and
   zoom to level 20.
-- **USGS (United States only)** needs no key. It draws the United States to
+- **USGS (US only)** needs no key. It draws the United States to
   zoom level 16 and only a rough world map elsewhere.
 
 Saving sets `tile_url`, `attribution`, and `max_zoom` for `web.map_tiles` in

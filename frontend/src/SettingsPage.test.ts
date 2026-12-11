@@ -618,16 +618,19 @@ it("saves a Geoapify key for maps and restarts Docbank", async () => {
     },
     "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
   });
+  const privacy = "The map provider receives Docbank's IP address and viewed map areas.";
   open("photos");
-  expect(
-    await screen.findByText("The map provider receives Docbank's IP address and viewed map areas."),
-  ).toBeTruthy();
+  await screen.findByRole("combobox", { name: "Maps: Off" });
+  // With maps off, nothing is sent to a provider.
+  expect(screen.queryByText(privacy)).toBeNull();
   expect(screen.queryByLabelText("API key")).toBeNull();
   await choose("Maps", "Geoapify");
-  // The key sits under the provider it belongs to.
+  expect(screen.getByText(privacy)).toBeTruthy();
+  // The key sits under the provider it belongs to, named by a label that stays once it's filled.
   expect(
     within(screen.getByRole("group", { name: "Maps" })).getByLabelText("API key"),
   ).toBeTruthy();
+  expect(screen.getByText("API key", { selector: "label" })).toBeTruthy();
   const save = screen.getByRole("button", { name: "Save" });
   expect(save).toHaveProperty("disabled", true);
   expect(screen.getByRole("link", { name: "Get a key" }).getAttribute("href")).toBe(
@@ -663,7 +666,7 @@ it("saves USGS maps without a key and shows the server's refusal", async () => {
   open("photos");
   expect(await screen.findByRole("combobox", { name: "Maps: Custom (config.toml)" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-  await choose("Maps", "USGS (United States only)");
+  await choose("Maps", "USGS (US only)");
   expect(screen.queryByLabelText("API key")).toBeNull();
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   expect((await screen.findByRole("alert")).textContent).toBe(
@@ -687,9 +690,7 @@ it("reloads maps when a restart is no longer needed", async () => {
   open("photos");
   await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
   await waitFor(() => expect(screen.queryByText("Restart required")).toBeNull());
-  expect(
-    await screen.findByRole("combobox", { name: "Maps: USGS (United States only)" }),
-  ).toBeTruthy();
+  expect(await screen.findByRole("combobox", { name: "Maps: USGS (US only)" })).toBeTruthy();
 });
 
 it("replaces the Maps controls when config.toml can't be read", async () => {
