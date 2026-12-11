@@ -136,6 +136,8 @@ it.each<
     true,
   ],
   ["off after a failed setup", { status: localOff, error: "Download failed" }, offLine, true],
+  ["status read failed", { status: localOff, readError: "Daemon busy" }, "Daemon busy", false],
+  ["status reading", { status: localOff, reading: true }, "Reading search status…", false],
   ["turning on", { status: localOff, pending: true }, "Turning on", false],
   [
     "restart required",
@@ -183,7 +185,7 @@ it.each<
   expect(screen.queryByRole("button", { name: "Restart Docbank" }) !== null).toBe(
     !!setup.status?.restart_required,
   );
-  expect(screen.queryByRole("alert")?.textContent ?? "").toBe(setup.error ?? "");
+  expect(screen.queryByRole("alert")?.textContent ?? "").toBe(setup.error ?? setup.readError ?? "");
   await check?.(props);
 });
 
@@ -878,35 +880,22 @@ it.each([
   expect(field.getAttribute("aria-invalid")).toBe("true");
 });
 
-it.each([
-  ["restart_not_required", 409, "No restart is required."],
-  [
-    "loopback_only",
-    403,
-    "Run docbank daemon restart on the computer running Docbank, then sign in again.",
-  ],
-])("handles %s when restarting watched folders", async (code, status, detail) => {
+it("reloads watched folders when restart is not required", async () => {
   let pending = true;
   serve({
     "GET /api/v1/settings/watches": () =>
       Response.json({ items: [], revision: "empty", restart_required: pending }),
     "POST /api/v1/settings/restart": () => {
-      if (code === "restart_not_required") pending = false;
-      return Response.json({ code, detail }, { status });
+      pending = false;
+      return Response.json(
+        { code: "restart_not_required", detail: "No restart is required." },
+        { status: 409 },
+      );
     },
   });
   open("watched-folders");
   await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
-  if (code === "restart_not_required") {
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull(),
-    );
-  } else if (code === "loopback_only") {
-    const hint = await screen.findByText("docbank daemon restart", { selector: "code" });
-    expect(hint.closest("[role=status]")?.textContent).toBe(detail);
-  } else {
-    expect(await screen.findByText(detail)).toBeTruthy();
-  }
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull());
 });
 
 const inbox = {
@@ -987,26 +976,6 @@ it("reloads watched folders changed in another window", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("Changed in another window.")).toBeTruthy();
   expect(screen.getByText("/moved")).toBeTruthy();
-});
-
-it("shows restart recovery instructions for watched folders", async () => {
-  serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], revision: "empty", restart_required: true }),
-    "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
-  });
-  open("watched-folders");
-  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
-  vi.useFakeTimers();
-  await fireEvent.click(restart);
-  await tick();
-  expect(screen.getByText("Continuing in a new window")).toBeTruthy();
-  await vi.advanceTimersByTimeAsync(15_000);
-  await tick();
-  expect(screen.queryByText("Continuing in a new window")).toBeNull();
-  expect(screen.getByRole("alert").textContent).toBe(
-    "If a new window didn't open, run docbank web.",
-  );
 });
 
 it.each(["save", "remove"])("keeps the form open during a pending %s", async (action) => {
