@@ -159,11 +159,13 @@ func resolveWebHostedTarget(
 		return "", "", usageError(unknownProviderError(providerName, names))
 	}
 	if vaultRef != "" {
-		if parsed, parseErr := uuid.Parse(vaultRef); parseErr == nil && parsed != uuid.Nil() && parsed.String() == vaultRef {
-			return providerName, vaultRef, nil
-		}
 		discovery, err := c.DiscoverHostedVaults(ctx, providerName)
 		if err != nil {
+			// Discovery can fail while sign-in is pending; trust a canonical
+			// ID so the browser can complete sign-in.
+			if parsed, parseErr := uuid.Parse(vaultRef); parseErr == nil && parsed != uuid.Nil() && parsed.String() == vaultRef {
+				return providerName, vaultRef, nil
+			}
 			return "", "", err
 		}
 		vault, err := chooseDiscoveredVault(discovery.Vaults, providerName, vaultRef)
