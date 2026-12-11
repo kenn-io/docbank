@@ -11,6 +11,7 @@ afterEach(() => {
   cleanup();
   history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
+  localStorage.clear();
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -1705,6 +1706,15 @@ it("clears page selection across folder, Back, query, tag-filter, and session tr
   expect(screen.queryByText(/selected on this page/)).toBeNull();
 });
 
+const sortOf = (name: RegExp) =>
+  screen.getByRole("columnheader", { name }).getAttribute("aria-sort");
+const clickHeader = (name: RegExp) =>
+  fireEvent.click(within(screen.getByRole("columnheader", { name })).getByRole("button"));
+const openReports = async () => {
+  await fireEvent.dblClick(await screen.findByRole("cell", { name: "Reports" }));
+  await screen.findByRole("cell", { name: "alpha.txt" });
+};
+
 it("restores tag navigation and sort after opening folders or All files", async () => {
   prepareSelectionApp();
   installSelectionBackend();
@@ -1728,6 +1738,13 @@ it("restores tag navigation and sort after opening folders or All files", async 
   expect(screen.getByRole("columnheader", { name: /Size/ }).getAttribute("aria-sort")).toBe(
     "descending",
   );
+  // A different order picked in the folder is the one the tag shows after Back.
+  await fireEvent.dblClick(screen.getByRole("cell", { name: "/Reports" }));
+  await screen.findByRole("cell", { name: "alpha.txt" });
+  await clickHeader(/Modified/);
+  await fireEvent.click(screen.getByRole("button", { name: "Back to previous directory" }));
+  await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
+  expect(sortOf(/Modified/)).toBe("descending");
   const nav = screen.getByRole("navigation", { name: "Docbank navigation" });
   await fireEvent.click(within(nav).getByRole("button", { name: "All files" }));
   await screen.findByRole("cell", { name: "Reports" });
@@ -1736,6 +1753,61 @@ it("restores tag navigation and sort after opening folders or All files", async 
   await fireEvent.click(screen.getByRole("button", { name: "Back to previous directory" }));
   await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
   expect(screen.queryByRole("combobox", { name: "Browse or filter by tag: All tags" })).toBeNull();
+});
+
+it("keeps the picked sort across tags and a restart", async () => {
+  prepareSelectionApp();
+  installSelectionBackend();
+  const first = render(App);
+  await screen.findByRole("cell", { name: "Reports" });
+  expect(sortOf(/Document/)).toBe("ascending");
+  await clickHeader(/Modified/);
+  expect(sortOf(/Modified/)).toBe("descending");
+  await fireEvent.click(
+    screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+  );
+  await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
+  await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
+  expect(sortOf(/Modified/)).toBe("descending");
+  first.unmount();
+  prepareSelectionApp();
+  render(App);
+  await screen.findByRole("cell", { name: "Reports" });
+  expect(sortOf(/Modified/)).toBe("descending");
+});
+
+it("sorts a tag by full path until a sort is picked", async () => {
+  prepareSelectionApp();
+  installSelectionBackend();
+  render(App);
+  await screen.findByRole("cell", { name: "Reports" });
+  await fireEvent.click(
+    screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+  );
+  await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
+  await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
+  expect(sortOf(/Document/)).toBe("ascending");
+  expect(
+    screen
+      .getAllByRole("cell", { name: /^\/(readme\.txt|Reports\/alpha\.txt)$/ })
+      .map((cell) => cell.getAttribute("aria-label")),
+  ).toEqual(["/readme.txt", "/Reports/alpha.txt"]);
+});
+
+it("keeps the picked sort when browser storage can't save it", async () => {
+  vi.stubGlobal("localStorage", {
+    getItem: () => null,
+    setItem: () => {
+      throw new DOMException("Synthetic quota", "QuotaExceededError");
+    },
+  });
+  prepareSelectionApp();
+  installSelectionBackend();
+  render(App);
+  await screen.findByRole("cell", { name: "Reports" });
+  await clickHeader(/Size/);
+  await openReports();
+  expect(sortOf(/Size/)).toBe("descending");
 });
 
 it("returns to search results after opening All files", async () => {
@@ -1747,11 +1819,14 @@ it("returns to search results after opening All files", async () => {
   await fireEvent.input(search, { target: { value: "alpha" } });
   await fireEvent.submit(search.closest("form")!);
   await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
+  // A column clicked in search results is the order the folders open in afterward.
+  await clickHeader(/Size/);
 
   const nav = screen.getByRole("navigation", { name: "Docbank navigation" });
   await fireEvent.click(within(nav).getByRole("button", { name: "All files" }));
   await screen.findByRole("cell", { name: "Reports" });
   await waitFor(() => expect(search.value).toBe(""));
+  expect(sortOf(/Size/)).toBe("descending");
 
   await fireEvent.click(screen.getByRole("button", { name: "Back to previous directory" }));
   await screen.findByRole("cell", { name: "/Reports/alpha.txt" });

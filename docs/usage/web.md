@@ -81,12 +81,15 @@ its media type.
 - To open a folder, double-click it, select it and press **Enter**, or choose
   **Open** in the authority card.
 - Use the back arrow to return to the previous folder or search view, with its
-  inspected row and sort order intact.
+  inspected row intact. Search results also keep their own sort order.
 - Click **Document**, **Type**, **Size**, or **Modified** to sort, and click
-  the active heading again to reverse the order. Directories stay grouped ahead
-  of files in folder views. Narrow windows hide **Type** first, then
-  **Modified**. Deep folder paths show the first folder and the last two, with
-  the folders in between tucked into the **…** menu.
+  the active heading again to reverse the order. Every folder and tag opens in
+  that order, or the one you pick with **Sort by** under **Advanced**, until
+  you pick another. Closing Advanced re-sorts the open folder or tag; **Cancel**
+  keeps the old order. Directories stay grouped ahead of files in folder views.
+  Narrow windows hide **Type** first, then **Modified**. Deep folder paths show
+  the first folder and the last two, with the folders in between tucked into
+  the **…** menu.
 - Use refresh to reload the current directory by its ID. If another client
   renamed or moved that directory, the browser adopts its current canonical
   path.

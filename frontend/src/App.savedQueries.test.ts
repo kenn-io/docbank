@@ -131,7 +131,7 @@ it("restores a full query beside sign-in without running it as empty-text folder
   await fireEvent.click(screen.getByText("Edit as JSON"));
   expect(
     JSON.parse((screen.getByLabelText("Complete query JSON") as HTMLTextAreaElement).value).sort,
-  ).toEqual({ field: "name", direction: "asc" });
+  ).toEqual({ field: "path", direction: "asc" });
   expect(
     fetch.mock.calls.some(
       ([url]) =>

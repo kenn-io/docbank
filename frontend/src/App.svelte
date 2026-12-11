@@ -177,7 +177,14 @@
   } from "./generated/docbank.js";
   import { downloadVisiblePageCSV, selectedVisibleCSVRows } from "./csv.js";
   import { formatBytes, formatDate } from "./format.js";
-  import { orderRows, reconcileSearchView, type SortField } from "./rows.js";
+  import {
+    columnSortField,
+    orderRows,
+    readSavedSort,
+    reconcileSearchView,
+    saveSort,
+    type SortField,
+  } from "./rows.js";
   import { sortTags } from "./tagPresentation.js";
   import {
     isAppShortcutSuppressed,
@@ -1509,6 +1516,10 @@
   let truncated = $state(false);
   let sortField = $state<SortField>("name");
   let sortDirection = $state<SortDirection>("asc");
+  // The order folders and tags open in, kept even when browser storage fails.
+  let keptSort = readSavedSort();
+  // Whether the user changed Sort by in the search being edited.
+  let pickedSort: Query["sort"] | null = null;
   let selectedAudit = $state<AuditStatus | null>(null);
   let auditError = $state("");
 
@@ -2523,6 +2534,7 @@
     queryDraftSettings = null;
     queryDraftFromDefinition = false;
     queryDraftRevision++;
+    pickedSort = null;
     const url = new URL(location.href);
     const params = new URLSearchParams(url.hash.slice(1));
     url.hash = new URLSearchParams(
@@ -2687,7 +2699,6 @@
     nodeID: number,
     remember: boolean,
     preferredSelectedID?: number,
-    preserveSort = false,
     preferredRow?: Row,
   ): Promise<void> {
     invalidateTagHotkeyMutation();
@@ -2772,10 +2783,7 @@
       taggedTotal = 0;
       taggedTrashed = 0;
       truncated = page.total > rows.length;
-      if (!preserveSort) {
-        sortField = "name";
-        sortDirection = "asc";
-      }
+      applyKeptSort(false);
     } catch (cause) {
       if (request === generation) {
         if (cause instanceof APIError && cause.status === 404) {
@@ -3237,10 +3245,7 @@
       taggedTotal = page.total;
       taggedTrashed = page.omitted_trashed ?? 0;
       truncated = page.total > liveRows.length;
-      if (!refreshing) {
-        sortField = "name";
-        sortDirection = "asc";
-      }
+      applyKeptSort(true);
       selectNode(
         liveRows.some((row) => row.node.id === selectedToPreserve)
           ? selectedToPreserve
@@ -3286,7 +3291,7 @@
     else if (activeTagID) {
       void loadTaggedNodes(activeTagID, preferredSelectedID);
     } else {
-      void loadDirectory(directory.id, false, preferredSelectedID, true);
+      void loadDirectory(directory.id, false, preferredSelectedID);
     }
   }
 
@@ -3319,6 +3324,7 @@
         openQueryEditor();
         return;
       }
+      keepRunSort();
       querySettingsApplied ||= queryDraftChanged;
       leavePage();
       await submitSnapshot(
@@ -3328,6 +3334,7 @@
       return;
     }
     if (docsPage && !draft.text.trim()) return;
+    keepRunSort();
     leavePage();
     queryBarOpen = false;
     naturalSearchMode = naturalProfile ? "auto" : "names";
@@ -3341,7 +3348,6 @@
   // Whether the draft is the plain-words search plus an order, which the ranked search can run.
   // The ranked search always asks for 100 results from its own profile.
   function keepsNaturalSearch(query: Query, options?: SnapshotOptions): boolean {
-    const ordinary = { ...ordinaryQuery(), text: query.text };
     return !!(
       naturalProfile &&
       searchSyntax === "simple" &&
@@ -3349,8 +3355,14 @@
       query.text.trim() &&
       (options?.page_size ?? 100) === 100 &&
       (!options?.profile || options.profile === naturalProfile.name) &&
-      canonicalQuery({ ...query, sort: ordinary.sort }) === canonicalQuery(ordinary)
+      differsOnlyBySort(query)
     );
+  }
+
+  // Whether the draft is the ordinary query for this view, apart from its order.
+  function differsOnlyBySort(query: Query): boolean {
+    const ordinary = { ...ordinaryQuery(), text: query.text };
+    return canonicalQuery({ ...query, sort: ordinary.sort }) === canonicalQuery(ordinary);
   }
 
   async function runNaturalSearchSorted(query: Query): Promise<void> {
@@ -3370,15 +3382,27 @@
   }
 
   function applyResultSort(sort: Query["sort"]): void {
-    const fields: Partial<Record<Query["sort"]["field"], SortField>> = {
-      name: "name",
-      path: "path",
-      modified_at: "modified",
-      media_type: "type",
-      size: "size",
-    };
-    sortField = fields[sort.field] ?? "relevance";
+    sortField = columnSortField(sort.field) ?? "relevance";
     sortDirection = sort.direction;
+  }
+
+  // A folder or tag opens in the kept order; the Document column sorts by path in a tag.
+  function applyKeptSort(tag: boolean): void {
+    const field = keptSort?.field ?? "name";
+    sortField = tag && field === "name" ? "path" : field;
+    sortDirection = keptSort?.direction ?? "asc";
+  }
+
+  function keepSort(field: SortField | undefined, direction: SortDirection): void {
+    pickedSort = null;
+    if (!field || field === "relevance") return;
+    keptSort = { field: field === "path" ? "name" : field, direction };
+    saveSort(keptSort);
+  }
+
+  // A search keeps its order only when the user changed Sort by for it.
+  function keepRunSort(): void {
+    if (pickedSort) keepSort(columnSortField(pickedSort.field), pickedSort.direction);
   }
 
   function changeSearchSyntax(value: string): void {
@@ -3662,6 +3686,7 @@
       sortField = field;
       sortDirection = field === "name" || field === "path" || field === "type" ? "asc" : "desc";
     }
+    keepSort(sortField, sortDirection);
   }
 
   function refreshCurrentView(): void {
@@ -3674,7 +3699,7 @@
     if (snapshotActive) runSnapshotAgain();
     else if (activeQuery) void runSearch(selectedID, activeQuery);
     else if (activeTagID) void loadTaggedNodes(activeTagID);
-    else if (directory) void loadDirectory(directory.id, false, selectedID, true);
+    else if (directory) void loadDirectory(directory.id, false, selectedID);
     else void loadRoot();
   }
 
@@ -3845,6 +3870,7 @@
 
   function changeSnapshotQuery(query: Query): void {
     if (!snapshot.state.options) return;
+    pickedSort = null;
     querySettingsApplied = true;
     keepQueryDraft(query);
     void runSnapshot(query, snapshot.state.options);
@@ -3862,6 +3888,7 @@
           ? "asc"
           : "desc";
     changeSnapshotQuery(parseQuery(JSON.stringify({ ...query, sort: { field, direction } })));
+    keepSort(columnSortField(field), direction);
   }
 
   function openSelectedReport(): void {
@@ -4004,7 +4031,7 @@
     if (!current()) return;
     activePanel = null;
     leavePage();
-    await loadDirectory(parent.id, true, exact.id, false, { node: exact, path });
+    await loadDirectory(parent.id, true, exact.id, { node: exact, path });
   }
 
   function handleTrashed(receipt?: Node, source?: Photos): void {
@@ -4323,7 +4350,7 @@
     else if (activeTagID) {
       void loadTaggedNodes(activeTagID, preferredSelectedID);
     } else if (directory) {
-      void loadDirectory(directory.id, false, preferredSelectedID, true);
+      void loadDirectory(directory.id, false, preferredSelectedID);
     }
   }
 
@@ -4529,6 +4556,7 @@
     leavePage();
     try {
       if (value) {
+        pickedSort = null;
         queryEditorVersion++;
         queryDraftRevision++;
         queryDraftFromDefinition = true;
@@ -4544,6 +4572,7 @@
   }
 
   function closeQueryDraft(): void {
+    pickedSort = null;
     queryDraftRevision++;
     queryDraftFromDefinition = false;
     queryBarOpen = false;
@@ -4564,6 +4593,21 @@
 
   function closeQueryEditor(): void {
     queryBarOpen = false;
+    // Leaving Advanced keeps a Sort by change, except Document date (no list column); Cancel discards it.
+    const picked = pickedSort !== null && columnSortField(pickedSort.field) !== undefined;
+    keepRunSort();
+    if (picked && !activeQuery && !snapshotActive) {
+      applyKeptSort(tagBrowse);
+      // A draft that only holds the order is no pending search; the order lives in the list now.
+      const options = queryDraftSettings?.options;
+      if (
+        !queryDraftSettings?.invalid &&
+        (options?.page_size ?? 100) === 100 &&
+        !options?.profile &&
+        differsOnlyBySort(currentQueryDraft())
+      )
+        closeQueryDraft();
+    }
     if (!queryDraftChanged) {
       savedQueryDraft = snapshot.state.query ?? null;
       replaceQueryURL(savedQueryDraft);
@@ -4577,6 +4621,7 @@
     createSearch={create}
     initialQuery={queryEditorInitial}
     onload={(query) => {
+      pickedSort = null;
       queryEditorVersion++;
       queryDraftRevision++;
       queryDraftFromDefinition = true;
@@ -4584,6 +4629,7 @@
       queryDraftChanged = true;
     }}
     onopenquery={(query) => {
+      pickedSort = null;
       leavePage();
       onclose();
       querySettingsApplied = true;
@@ -5076,7 +5122,9 @@
                 queryDraftChanged = queryDraftFromDefinition || dirty;
                 queryDraftSettings = settings;
               }}
+              onsort={(sort) => (pickedSort = sort)}
               onrun={(query, options) => {
+                keepRunSort();
                 if (keepsNaturalSearch(query, options)) {
                   void runNaturalSearchSorted(query);
                   return;
@@ -6349,7 +6397,7 @@
                 !activeTagID &&
                 !tagFilterID &&
                 !snapshotActive
-                  ? loadDirectory(directory.id, false, selectedID, true)
+                  ? loadDirectory(directory.id, false, selectedID)
                   : undefined,
               ]);
             }}
