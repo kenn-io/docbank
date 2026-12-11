@@ -71,6 +71,7 @@ func TestPrepareWindowSettingsMapTiles(t *testing.T) {
 		{name: "web section", original: "[web]\n# keep\nenabled = true\n", keeps: "# keep"},
 		{name: "existing section", original: "[web.map_tiles]\n# keep\n" + custom + "max_zoom = 7\n", keeps: "# keep"},
 		{name: "mixed case section", original: "[Web.Map_Tiles]\nTile_URL = \"https://tiles.example.org/{z}/{x}/{y}.png\"\nAttribution = \"Example\"\nMax_Zoom = 7\n"},
+		{name: "case-distinct sections", original: "[web.map_tiles]\ntile_url = \"https://one.example.org/{z}/{x}/{y}.png\"\nattribution = \"One\"\nmax_zoom = 7\n[Web.Map_Tiles]\nTile_URL = \"https://two.example.org/{z}/{x}/{y}.png\"\nAttribution = \"Two\"\nMax_Zoom = 8\n"},
 		{name: "mixed case dotted", original: "Web.Map_Tiles.Max_Zoom = 7\n"},
 		{name: "mixed case inline", original: "Web = { Map_Tiles = { Max_Zoom = 7 } }\n"},
 		{name: "inline map_tiles", original: "[web]\nmap_tiles = { max_zoom = 7 }\n", omits: "[web.map_tiles]"},
