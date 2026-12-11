@@ -15,59 +15,76 @@ test.use({
   isMobile: true,
 });
 
-test("keeps the download size together in the phone search hint", async ({ page }) => {
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-search-hint-"));
-  const binary = process.env.DOCBANK_SCREENSHOT_BINARY ?? path.join(repository, "bin", "docbank");
-  const env = {
-    ...process.env,
-    HOME: workspace,
-    DOCBANK_HOME: path.join(workspace, "vault"),
-    DOCBANK_LOCK_DIR: path.join(workspace, "locks"),
-    DOCBANK_TELEMETRY_ENABLED: "0",
-  };
-  const run = async (...args: string[]) =>
-    (await exec(binary, args, { cwd: repository, env, timeout: 60_000 })).stdout.trim();
-  try {
-    const source = path.join(workspace, "garden.txt");
-    await writeFile(source, "Synthetic garden notes.\n");
-    await run("add", source, "--dest", "/");
-    await page.route("**/api/v1/processing/local/status", (route) =>
-      route.fulfill({
-        json: { active: false, provider: "", download_bytes: 295_000_000, restart_required: false },
-      }),
-    );
-    await page.goto(await run("web", "--no-browser"));
-    const search = page.getByRole("searchbox", { name: "Search documents" });
-    await search.fill("garden");
-    await search.press("Enter");
-    const hint = page.locator(".banner.search-note");
-    await expect(hint.getByRole("button", { name: "Turn on" })).toBeVisible();
-    await expect(hint).toContainText("Downloads 295 MB once");
-    const lineCount = await hint.evaluate((element) => {
-      const match = /Downloads\s+295\s+MB\s+once/.exec(element.textContent ?? "");
-      if (!match) throw new Error("download size text was not found");
-      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-      const range = document.createRange();
-      let offset = 0;
-      let started = false;
-      while (walker.nextNode()) {
-        const node = walker.currentNode;
-        const end = offset + (node.textContent?.length ?? 0);
-        if (!started && match.index < end) {
-          range.setStart(node, match.index - offset);
-          started = true;
-        }
-        if (started && match.index + match[0].length <= end) {
-          range.setEnd(node, match.index + match[0].length - offset);
-          return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
-        }
-        offset = end;
-      }
-      throw new Error("download size text was incomplete");
-    });
-    expect(lineCount, "the download size should remain on one line").toBe(1);
-  } finally {
-    await run("daemon", "stop");
-    await rm(workspace, { recursive: true, force: true });
-  }
-});
+for (const { state, bytes, phrase } of [
+  { state: "download", bytes: 295_000_000, phrase: "Downloads 295 MB once" },
+  { state: "cached", bytes: 0, phrase: "Already on this computer" },
+]) {
+  test(`keeps the ${state} phrase together in the phone search hint`, async ({ page }) => {
+    const workspace = await mkdtemp(path.join(tmpdir(), "docbank-search-hint-"));
+    const binary = process.env.DOCBANK_SCREENSHOT_BINARY ?? path.join(repository, "bin", "docbank");
+    const env = {
+      ...process.env,
+      HOME: workspace,
+      DOCBANK_HOME: path.join(workspace, "vault"),
+      DOCBANK_LOCK_DIR: path.join(workspace, "locks"),
+      DOCBANK_TELEMETRY_ENABLED: "0",
+    };
+    const run = async (...args: string[]) =>
+      (await exec(binary, args, { cwd: repository, env, timeout: 60_000 })).stdout.trim();
+    try {
+      const source = path.join(workspace, "garden.txt");
+      await writeFile(source, "Synthetic garden notes.\n");
+      await run("add", source, "--dest", "/");
+      await page.route("**/api/v1/processing/local/status", (route) =>
+        route.fulfill({
+          json: { active: false, provider: "", download_bytes: bytes, restart_required: false },
+        }),
+      );
+      await page.goto(await run("web", "--no-browser"));
+      const search = page.getByRole("searchbox", { name: "Search documents" });
+      await search.fill("garden");
+      await search.press("Enter");
+      const hint = page.locator(".banner.search-note");
+      await expect(hint.getByRole("button", { name: "Turn on" })).toBeVisible();
+      await expect(hint).toContainText(phrase);
+      const lines = await hint.evaluate((element, phrase) => {
+        const text = element.textContent ?? "";
+        const match = new RegExp(phrase.split(" ").join("\\s+")).exec(text);
+        if (!match) throw new Error("hint text was not found");
+        const tops = (start: number, finish: number) => {
+          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+          const range = document.createRange();
+          let offset = 0;
+          let started = false;
+          while (walker.nextNode()) {
+            const node = walker.currentNode;
+            const end = offset + (node.textContent?.length ?? 0);
+            if (!started && start < end) {
+              range.setStart(node, start - offset);
+              started = true;
+            }
+            if (started && finish <= end) {
+              range.setEnd(node, finish - offset);
+              return [...new Set([...range.getClientRects()].map((rect) => Math.round(rect.top)))];
+            }
+            offset = end;
+          }
+          throw new Error("hint text was incomplete");
+        };
+        const separator = text.lastIndexOf("·", match.index);
+        return {
+          phrase: tops(match.index, match.index + match[0].length),
+          separator: separator < 0 ? [] : tops(separator, separator + 1),
+        };
+      }, phrase);
+      expect(lines.phrase.length, "the hint phrase should remain on one line").toBe(1);
+      if (lines.separator.length)
+        expect(lines.separator[0], "the separator should stay with the phrase").toBe(
+          lines.phrase[0],
+        );
+    } finally {
+      await run("daemon", "stop");
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+}
