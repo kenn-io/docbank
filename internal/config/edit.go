@@ -67,8 +67,7 @@ func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string, ma
 			return nil, fmt.Errorf("parsing encoded setting: %w", err)
 		}
 		value := parsed.First("value").Value
-		if entry := firstFold(doc, edit.key); entry != nil {
-			entry.Value.X = value.X
+		if setFold(doc, edit.key, value) {
 			continue
 		}
 		// Add the key to the deepest table the file already has.
@@ -111,6 +110,20 @@ func firstFold(doc *tomledit.Document, key parser.Key) *tomledit.Entry {
 		return first == nil
 	})
 	return first
+}
+
+// setFold sets every entry with key, matching names without regard to case,
+// and reports whether any matched.
+func setFold(doc *tomledit.Document, key parser.Key, value parser.Value) bool {
+	var found bool
+	doc.Scan(func(full parser.Key, e *tomledit.Entry) bool {
+		if len(full) == len(key) && slices.EqualFunc(full, key, strings.EqualFold) {
+			e.Value.X = value.X
+			found = true
+		}
+		return true
+	})
+	return found
 }
 
 // renderSettings formats an edited file and validates the configuration it holds.
