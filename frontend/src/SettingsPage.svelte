@@ -45,7 +45,7 @@
     searchByMeaning: SearchByMeaningSetup;
     restart: DocbankRestart;
     onauthfailure: (cause: unknown) => void;
-    onreadsearchbymeaning: () => () => void;
+    onreadsearchbymeaning: () => void;
     onturnonsearchbymeaning: () => void;
   } = $props();
 
@@ -107,7 +107,7 @@
     ),
   );
   $effect(() => {
-    if (section === "search-by-meaning") return untrack(onreadsearchbymeaning);
+    if (section === "search-by-meaning") untrack(onreadsearchbymeaning);
   });
 
   function rowState(

@@ -1471,6 +1471,35 @@ it("hides Turn on in the hint and Settings while a later search's read is open",
   expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
+it("keeps the hint usable after leaving Settings during a status read", async () => {
+  let release: () => void = () => {};
+  let reads = 0;
+  searchWithMeaningOff({
+    status: async () => {
+      if (reads++ < 2) await new Promise<void>((resolve) => (release = resolve));
+      return localOff;
+    },
+  });
+  render(App);
+  await submitSearch("notes");
+  await waitFor(() => expect(reads).toBe(1));
+  await openSearchByMeaning();
+  await waitFor(() => expect(reads).toBe(2));
+  await closeSettings();
+  release();
+  const hint = await meaningHint();
+  expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
+});
+
+it("says what a failed status read was for", async () => {
+  searchWithMeaningOff({ status: () => new Response("", { status: 500 }) });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText("Couldn't check search by meaning:")).toBeTruthy();
+  expect(within(hint).getByText("HTTP 500")).toBeTruthy();
+});
+
 it("shows Already on this computer when nothing needs downloading", async () => {
   searchWithMeaningOff({ status: () => ({ ...localOff, download_bytes: 0 }) });
   render(App);

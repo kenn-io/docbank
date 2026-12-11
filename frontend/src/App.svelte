@@ -48,7 +48,6 @@
     MenuItem,
     MenuTrigger,
     Modal,
-    SearchByMeaningHint,
     SearchInput,
     FormField,
     formatSize,
@@ -2635,7 +2634,8 @@
     error = cause instanceof Error ? cause.message : String(cause);
   }
 
-  function readLocalTextStatus(): () => void {
+  // Settings and the search hint share one read; closing either leaves it to land. A session reset aborts it.
+  function readLocalTextStatus(): void {
     localTextRead?.abort();
     const controller = (localTextRead = new AbortController());
     const session = webSession;
@@ -2655,10 +2655,6 @@
         if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
         else localText.readError = cause instanceof Error ? cause.message : String(cause);
       });
-    return () => {
-      controller.abort();
-      if (localTextRead === controller) localText.reading = false;
-    };
   }
 
   // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
@@ -2689,7 +2685,7 @@
   // The hint needs the download size, and only Settings reads the status otherwise.
   // Each search reads again; Turn on stays hidden until that read lands.
   $effect(() => {
-    if (webSession && naturalSearchNote === searchByMeaningOff) return untrack(readLocalTextStatus);
+    if (webSession && naturalSearchNote === searchByMeaningOff) untrack(readLocalTextStatus);
   });
   $effect(() => {
     if (!restart.notRequired) return;
@@ -5770,22 +5766,27 @@
                         <!-- Another tab turned it on after this page loaded its search profiles. -->
                         Search by meaning is on. Reload this page to use it.
                       {:else if localText.readError}
-                        {localText.readError}
+                        <span>Couldn't check search by meaning:</span>
+                        <span>{localText.readError}</span>
                         <Button size="sm" onclick={() => readLocalTextStatus()}>Try again</Button>
                       {:else if localText.reading || !status}
                         {searchByMeaningOff}
                       {:else}
-                        <SearchByMeaningHint
-                          labels={{
-                            hint: `${searchByMeaningOff} · ${(status.download_bytes
+                        <p class="search-hint-line">
+                          <span>{searchByMeaningOff}</span>
+                          <span class="search-hint-actions">
+                            · {status.download_bytes
                               ? `Downloads ${formatSize(status.download_bytes)} once`
-                              : "Already on this computer"
-                            ).replaceAll(" ", "\u00a0")}`,
-                          }}
-                          onturnon={turnOnLocalText}
-                        />
+                              : "Already on this computer"} ·
+                            <button type="button" class="link" onclick={turnOnLocalText}
+                              >Turn on</button
+                            >
+                          </span>
+                        </p>
                       {/if}
-                      {#if localText.error}<span class="error" role="alert">{localText.error}</span
+                      {#if localText.error}<span class="error" role="alert"
+                          ><span>Couldn't turn on search by meaning:</span>
+                          <span>{localText.error}</span></span
                         >{/if}
                     </div>
                   {/if}
@@ -6696,6 +6697,43 @@
   .search-note {
     flex-wrap: wrap;
     row-gap: var(--space-2);
+    /* One height across the hint's states, so the rows below don't jump between them. */
+    min-height: calc(var(--control-height-sm) + 2 * var(--space-5));
+  }
+
+  .search-hint-line {
+    margin: 0;
+    color: var(--text-muted);
+  }
+
+  /* The separator and Turn on stay together, so a wrap never strands a "·" at a line end. */
+  .search-hint-actions {
+    white-space: nowrap;
+  }
+
+  .search-hint-actions .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent-blue);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .search-hint-actions .link:hover {
+    text-decoration: underline;
+  }
+
+  .search-hint-actions .link:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
+
+  @media (max-width: 600px) {
+    .search-note {
+      min-height: calc(2lh + 2 * var(--space-5));
+    }
   }
 
   .search-controls {
