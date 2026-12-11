@@ -612,7 +612,6 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 }
 
 func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
-	var match compiledQueryFragment
 	if !compiled.Query.Filters.CollapseDuplicates {
 		var profile *string
 		if coverage.Configuration == photoBrowseConfiguredCoverage {
@@ -622,15 +621,13 @@ func photoBrowseMatch(compiled CompiledQuery, generation string, coverage Covera
 		if err != nil {
 			return compiledQueryFragment{}, err
 		}
-		match = compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}
-	} else {
-		population, err := photoBrowsePopulation(compiled, generation, coverage)
-		if err != nil {
-			return compiledQueryFragment{}, err
-		}
-		match = compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member ` + photoJoins("CROSS JOIN", compiled.postgres) + ` (` + population.sql + `) matched ON matched.node_id=member.node_id WHERE member.asset_id=a.asset_id)`, args: population.args, relations: population.relations}
+		return withPhotoCaptureSeek(compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}, compiled), nil
 	}
-	return withPhotoCaptureSeek(match, compiled), nil
+	population, err := photoBrowsePopulation(compiled, generation, coverage)
+	if err != nil {
+		return compiledQueryFragment{}, err
+	}
+	return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member ` + photoJoins("CROSS JOIN", compiled.postgres) + ` (` + population.sql + `) matched ON matched.node_id=member.node_id WHERE member.asset_id=a.asset_id)`, args: population.args, relations: population.relations}, nil
 }
 
 // withPhotoCaptureSeek puts a seek on the timeline's sort-key index in front

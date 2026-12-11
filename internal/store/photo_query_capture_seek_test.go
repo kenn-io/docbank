@@ -40,6 +40,26 @@ func captureSeekVault(t *testing.T) *Store {
 	return s
 }
 
+// recordPhotoCounts routes s through a connection that records each photo
+// count statement it runs.
+func recordPhotoCounts(t *testing.T, s *Store) *[]string {
+	t.Helper()
+	readDB := s.db
+	release := make(chan struct{})
+	close(release)
+	var counts []string
+	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
+		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
+			counts = append(counts, statement)
+		}
+	}})
+	t.Cleanup(func() {
+		require.NoError(t, s.db.Close())
+		s.db = readDB
+	})
+	return &counts
+}
+
 func TestPhotoBrowseCaptureRangeMatchesExpectedPhotos(t *testing.T) {
 	t.Parallel()
 	s := captureSeekVault(t)
@@ -75,18 +95,7 @@ func TestPhotoBrowseYearPickKeepsPageTimelineAndFacets(t *testing.T) {
 	t.Parallel()
 	s := captureSeekVault(t)
 	readDB := s.db
-	release := make(chan struct{})
-	close(release)
-	var counts []string
-	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
-		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
-			counts = append(counts, statement)
-		}
-	}})
-	defer func() {
-		require.NoError(t, s.db.Close())
-		s.db = readDB
-	}()
+	counts := recordPhotoCounts(t, s)
 	for _, tc := range []struct {
 		collapse string
 		total    int64
@@ -97,13 +106,13 @@ func TestPhotoBrowseYearPickKeepsPageTimelineAndFacets(t *testing.T) {
 		{`,"collapse_duplicates":true`, 2, 2, 1},
 	} {
 		raw := `{"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"` + tc.collapse + `}}`
-		counts = nil
+		*counts = nil
 		page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}, nil)
 		require.NoError(t, err)
 		require.Equal(t, tc.total, page.Total, "collapse=%q", tc.collapse)
-		require.Len(t, counts, 1, "collapse=%q", tc.collapse)
+		require.Len(t, *counts, 1, "collapse=%q", tc.collapse)
 		var plan []string
-		rows, err := readDB.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+counts[0], make([]any, strings.Count(counts[0], "?"))...)
+		rows, err := readDB.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+(*counts)[0], make([]any, strings.Count((*counts)[0], "?"))...)
 		require.NoError(t, err)
 		for rows.Next() {
 			var id, parent, unused int
@@ -140,19 +149,7 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 		node := browsePhotoNode(t, s, name, browseHash(name), "image/jpeg")
 		browsePhotoMetadata(t, s, node, name, exifCapture("2019-03-04T12:00:00Z"))
 	}
-	readDB := s.db
-	release := make(chan struct{})
-	close(release)
-	var counts []string
-	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
-		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
-			counts = append(counts, statement)
-		}
-	}})
-	defer func() {
-		require.NoError(t, s.db.Close())
-		s.db = readDB
-	}()
+	counts := recordPhotoCounts(t, s)
 	for _, tc := range []struct {
 		name, filters string
 		seeks         bool
@@ -162,10 +159,10 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 		{"wide collapsed", `{"capture_after":"2000-01-01","collapse_duplicates":true}`, false},
 		{"year collapsed", `{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`, true},
 	} {
-		counts = nil
+		*counts = nil
 		_, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":`+tc.filters+`}`)}, nil)
 		require.NoError(t, err)
-		require.Len(t, counts, 1, tc.name)
-		require.Equal(t, tc.seeks, strings.Contains(counts[0], "FROM photo_timeline pl"), tc.name)
+		require.Len(t, *counts, 1, tc.name)
+		require.Equal(t, tc.seeks, strings.Contains((*counts)[0], "FROM photo_timeline pl"), tc.name)
 	}
 }
