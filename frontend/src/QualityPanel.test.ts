@@ -89,6 +89,17 @@ it("shows all states and opens a selected OR suggestion only on action", async (
   expect(p.onnewquery.mock.calls[0][0].text).toBe('(extension:"pdf" OR extension:"txt")');
   expect(fetch.mock.calls.every(([url]) => String(url).includes("/quality"))).toBe(true);
 });
+it("loads quality again after a failure", async () => {
+  vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response("quality unavailable", { status: 500 }))
+    .mockResolvedValueOnce(response(receipt()));
+  render(QualityPanel, props());
+  await screen.findByRole("alert");
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("Complete: 1");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "Refresh quality" })).toBeTruthy();
+});
 it("shows missing configuration without inventing zero counts", async () => {
   const value = receipt();
   Object.assign(value.collection.coverage, {

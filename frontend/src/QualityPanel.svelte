@@ -87,7 +87,9 @@
 <section aria-label="Collection quality" class="quality-panel">
   <div class="heading">
     <h3>Collection quality</h3>
-    <Button size="sm" onclick={() => revision++}>Refresh quality</Button>
+    <Button size="sm" onclick={() => revision++}
+      >{error && !result ? "Try again" : "Refresh quality"}</Button
+    >
   </div>
   {#if loading}<span role="status"><Spinner size={14} /> Loading quality…</span>{/if}
   {#if error}<p role="alert">{error}</p>{/if}

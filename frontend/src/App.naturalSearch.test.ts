@@ -1572,18 +1572,25 @@ it("ignores an aborted natural search completion", async () => {
 
 it("shows why natural search controls could not load instead of the off hint", async () => {
   const file = node(2, "report.txt", baseVersion);
-  installHarness({
+  const options: HarnessOptions = {
     profiles: [],
     profilesStatus: 503,
     files: [file],
     baseReport: report("lexical", []),
     tagSearch: { hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 },
-  });
+  };
+  installHarness(options);
   render(App);
   expect(await screen.findByText(/Natural-language search unavailable.*503/)).toBeTruthy();
   await submitSearch("report");
   await screen.findByText("/report.txt");
   expect(screen.queryByText(/Search by meaning is off/)).toBeNull();
+  const banner = screen
+    .getByText(/Natural-language search unavailable/)
+    .closest(".banner") as HTMLElement;
+  options.profilesStatus = undefined;
+  await fireEvent.click(within(banner).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByText(/Natural-language search unavailable/)).toBeNull());
 });
 
 it.each([500, 401])(

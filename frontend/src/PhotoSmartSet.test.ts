@@ -239,7 +239,7 @@ it.each(["server expiry", "a member leaves Library", "member hash mismatch"])(
         ? "A frozen photo left Library. Freeze again to use current matches."
         : mode === "member hash mismatch"
           ? "Frozen results could not be verified. Freeze again to save this album."
-          : "Frozen results expired. Freeze again to save this album.";
+          : "Frozen results expired. Refresh results to save this album.";
     expect(screen.getByText(recovery)).toBeTruthy();
     if (mode === "server expiry")
       expect(screen.getByText("query snapshot is missing, expired, or revoked")).toBeTruthy();
@@ -247,7 +247,11 @@ it.each(["server expiry", "a member leaves Library", "member hash mismatch"])(
     expect((screen.getByRole("textbox", { name: "Album name" }) as HTMLInputElement).value).toBe(
       "Delivery",
     );
-    await fireEvent.click(screen.getByRole("button", { name: "Freeze again" }));
+    await fireEvent.click(
+      screen.getByRole("button", {
+        name: mode === "server expiry" ? "Refresh results" : "Freeze again",
+      }),
+    );
     await vi.waitFor(() =>
       expect(photos.frozen?.snapshot.snapshot_id).toBe(replacement.snapshot.snapshot_id),
     );
@@ -261,6 +265,33 @@ it.each(["server expiry", "a member leaves Library", "member hash mismatch"])(
     albums.dispose();
   },
 );
+
+it("refreshes expired frozen results from the toolbar", async () => {
+  const photos = new Photos("session", vi.fn());
+  const payload = photos.savedPhotoQuery;
+  photos.smartSet = savedSmartSetFixture(payload, await queryFingerprint(payload));
+  const run = vi.spyOn(generated, "runSavedQuery").mockResolvedValue({
+    run: { total: 2, expires_at: new Date(Date.now() + 60_000).toISOString() },
+    snapshot: { snapshot_id: "c".repeat(32), member_hash: "d".repeat(64) },
+  } as SavedQueryRunResult);
+  const albums = new PhotoAlbums("session", vi.fn());
+  render(PhotoSmartSet, { photos, albums, onnavigate: vi.fn() });
+  await tick();
+  photos.setFrozen({
+    run: { total: 2, expires_at: new Date(Date.now() + 60_000).toISOString() },
+    snapshot: { snapshot_id: "a".repeat(32), member_hash: "b".repeat(64) },
+  } as SavedQueryRunResult);
+  await tick();
+  photos.expireFrozen();
+  await tick();
+  expect(screen.getByText("Frozen results expired.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Freeze again" })).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh results" }));
+  expect(run).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(photos.frozen?.snapshot.snapshot_id).toBe("c".repeat(32)));
+  photos.dispose();
+  albums.dispose();
+});
 
 it("refreshes a renamed definition through the subscription", async () => {
   const id = "00000000-0000-4000-8000-000000000001";
@@ -296,28 +327,28 @@ const freezeRecoveryCases = [
     kind: "error",
     code: "snapshot_gone",
     status: 410,
-    message: "Frozen results are unavailable. Try freezing again.",
+    message: "Frozen results are unavailable. Try again.",
   },
   {
     name: "snapshot capacity",
     kind: "error",
     code: "snapshot_capacity",
     status: 429,
-    message: "Photo searches are busy. Try freezing again in a moment.",
+    message: "Photo searches are busy. Try again in a moment.",
   },
   {
     name: "snapshot builders busy",
     kind: "error",
     code: "snapshot_busy",
     status: 429,
-    message: "Photo searches are busy. Try freezing again in a moment.",
+    message: "Photo searches are busy. Try again in a moment.",
   },
   {
     name: "photo leaving Library",
     kind: "error",
     code: "photo_snapshot_member_not_in_library",
     status: 412,
-    message: "A photo left Library while freezing. Try freezing again.",
+    message: "A photo left Library while freezing. Try again.",
   },
   {
     name: "deleted smart set",
