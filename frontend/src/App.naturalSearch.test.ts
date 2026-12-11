@@ -145,7 +145,7 @@ interface HarnessOptions {
   nodeFailure?: { id: number; status: number };
   tagSearch?: unknown;
   snapshotRows?: SnapshotRow[];
-  localText?: { status: () => unknown; apply: () => Promise<Response> };
+  localText?: { status: () => unknown; apply?: () => Promise<Response> };
 }
 
 function installHarness(options: HarnessOptions) {
@@ -353,7 +353,7 @@ function installHarness(options: HarnessOptions) {
     if (options.localText && url === "/api/v1/processing/local/plans") return json(localPlan);
     if (options.localText && url === "/api/v1/processing/local/setup") {
       localSetups.push(JSON.parse(String(init?.body)));
-      return options.localText.apply();
+      return options.localText.apply?.() ?? json(localPlan);
     }
     if (options.localText && url === "/api/v1/settings/restart") {
       restarts.push(JSON.parse(String(init?.body)));
@@ -1420,6 +1420,35 @@ it("offers no Turn on until the status read lands, and retries a failed read", a
   await fireEvent.click(within(hint).getByRole("button", { name: "Try again" }));
   expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
   expect(within(hint).getByRole("button", { name: "Turn on" })).toBeTruthy();
+});
+
+it("hides Turn on while a later search reads again, and shows a failed read", async () => {
+  let status: unknown = localOff;
+  let busy = false;
+  const harness = searchWithMeaningOff({
+    status: () =>
+      busy ? new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 }) : status,
+  });
+  render(App);
+  await submitSearch("notes");
+  expect(await within(await meaningHint()).findByRole("button", { name: "Turn on" })).toBeTruthy();
+
+  busy = true;
+  await submitSearch("notes again");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText("Daemon busy")).toBeTruthy();
+  expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
+  expect(within(hint).getByRole("button", { name: "Try again" })).toBeTruthy();
+  expect(harness.localSetups).toHaveLength(0);
+});
+
+it("guides a reload instead of offering Turn on when search by meaning is already on", async () => {
+  searchWithMeaningOff({ status: () => ({ ...localOff, active: true }) });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText(/Reload this page/)).toBeTruthy();
+  expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
 });
 
 it("shows a restart started from the search hint in Settings", async () => {

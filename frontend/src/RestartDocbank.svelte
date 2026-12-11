@@ -31,6 +31,14 @@
 {#if restart.error}<p class="error" role="alert">{restart.error}</p>{/if}
 
 <style>
+  p {
+    margin: 0;
+    max-width: 72ch;
+    color: var(--text-secondary);
+  }
+  .error {
+    color: var(--accent-red);
+  }
   code {
     padding: 0.1em 0.4em;
     border-radius: var(--radius-sm);

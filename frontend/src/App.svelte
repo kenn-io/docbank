@@ -2683,8 +2683,13 @@
   }
 
   // The hint needs the download size, and only Settings reads the status otherwise.
+  // Each search reads again, so Turn on never offers a download size from an earlier read.
   $effect(() => {
-    if (webSession && naturalSearchNote === searchByMeaningOff) return untrack(readLocalTextStatus);
+    if (webSession && naturalSearchNote === searchByMeaningOff)
+      return untrack(() => {
+        localText.status = undefined;
+        return readLocalTextStatus();
+      });
   });
   $effect(() => {
     if (restart.notRequired) untrack(readLocalTextStatus);
@@ -5756,11 +5761,14 @@
                         <RestartDocbank {restart} size="sm" />
                       {:else if localText.pending}
                         Turning on search by meaning…
+                      {:else if status?.active}
+                        <!-- Another tab turned it on after this page loaded its search profiles. -->
+                        Search by meaning is on. Reload this page to use it.
                       {:else if status}
                         <SearchByMeaningHint
                           labels={{
                             hint: status.download_bytes
-                              ? `${searchByMeaningOff} · Downloads ${formatSize(status.download_bytes)} once`
+                              ? `${searchByMeaningOff} · ${`Downloads ${formatSize(status.download_bytes)} once`.replaceAll(" ", "\u00a0")}`
                               : searchByMeaningOff,
                           }}
                           onturnon={turnOnLocalText}
@@ -6677,6 +6685,11 @@
   .shortcut-notice,
   .search-note {
     background: var(--bg-inset);
+  }
+
+  .search-note {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
   }
 
   .search-controls {
