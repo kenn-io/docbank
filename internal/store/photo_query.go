@@ -602,20 +602,17 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 	if coverage.Configuration == photoBrowseConfiguredCoverage {
 		profile = &coverage.ProfileFingerprint
 	}
-	compiled.predicate = joinCompiledFragments([]compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}, ` AND `)
+	parts := []compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}
+	if seek, args := photoCaptureSeekRange(compiled); seek != "" {
+		// Rank only members of assets dated in the range, so the window does not cover every photo.
+		parts = append([]compiledQueryFragment{{sql: `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}}, parts...)
+	}
+	compiled.predicate = joinCompiledFragments(parts, ` AND `)
 	return matchedPopulation(compiled, generation, profile)
 }
 
 func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
-	match, err := photoBrowseExactMatch(compiled, generation, coverage)
-	if err != nil || compiled.Query.Filters.CollapseDuplicates {
-		return match, err
-	}
-	return withPhotoCaptureSeek(match, compiled), nil
-}
-
-// photoBrowseExactMatch is the match without the capture seek.
-func photoBrowseExactMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
+	var match compiledQueryFragment
 	if !compiled.Query.Filters.CollapseDuplicates {
 		var profile *string
 		if coverage.Configuration == photoBrowseConfiguredCoverage {
@@ -625,22 +622,42 @@ func photoBrowseExactMatch(compiled CompiledQuery, generation string, coverage C
 		if err != nil {
 			return compiledQueryFragment{}, err
 		}
-		return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}, nil
+		match = compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}
+	} else {
+		population, err := photoBrowsePopulation(compiled, generation, coverage)
+		if err != nil {
+			return compiledQueryFragment{}, err
+		}
+		match = compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member ` + photoJoins("CROSS JOIN", compiled.postgres) + ` (` + population.sql + `) matched ON matched.node_id=member.node_id WHERE member.asset_id=a.asset_id)`, args: population.args, relations: population.relations}
 	}
-	population, err := photoBrowsePopulation(compiled, generation, coverage)
-	if err != nil {
-		return compiledQueryFragment{}, err
-	}
-	return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member ` + photoJoins("CROSS JOIN", compiled.postgres) + ` (` + population.sql + `) matched ON matched.node_id=member.node_id WHERE member.asset_id=a.asset_id)`, args: population.args, relations: population.relations}, nil
+	return withPhotoCaptureSeek(match, compiled), nil
 }
 
 // withPhotoCaptureSeek puts a seek on the timeline's sort-key index in front
 // of a capture date match, so SQLite starts from the dated photos instead of
 // testing every asset. The seek only narrows: the exact test still decides.
+// PostgreSQL has no seek: its text collation may order sort keys differently.
 func withPhotoCaptureSeek(match compiledQueryFragment, compiled CompiledQuery) compiledQueryFragment {
+	seek, args := photoCaptureSeekRange(compiled)
+	if seek == "" {
+		return match
+	}
+	seek = `a.display_file_id IN (SELECT pl.file_id FROM photo_timeline pl WHERE ` + seek + `)`
+	if match.sql != "" && match.sql != trueCompiledFragment().sql {
+		match.sql = seek + ` AND ` + match.sql
+		match.args = append(args, match.args...)
+	} else {
+		match.sql, match.args = seek, args
+	}
+	return match
+}
+
+// photoCaptureSeekRange is the sort-key range test on pl for the query's
+// capture dates, or "" when the backend or the query has none.
+func photoCaptureSeekRange(compiled CompiledQuery) (string, []any) {
 	filters := compiled.Query.Filters
 	if compiled.postgres || (filters.CaptureAfter == "" && filters.CaptureBefore == "") {
-		return match
+		return "", nil
 	}
 	lower, upper := captureKeyBounds(filters.CaptureAfter, filters.CaptureBefore)
 	var terms []string
@@ -653,17 +670,7 @@ func withPhotoCaptureSeek(match compiledQueryFragment, compiled CompiledQuery) c
 		terms = append(terms, `pl.sort_key<?`)
 		args = append(args, upper)
 	}
-	if len(terms) == 0 {
-		return match
-	}
-	seek := `a.display_file_id IN (SELECT pl.file_id FROM photo_timeline pl WHERE ` + strings.Join(terms, ` AND `) + `)`
-	if match.sql != "" && match.sql != trueCompiledFragment().sql {
-		match.sql = seek + ` AND ` + match.sql
-		match.args = append(args, match.args...)
-	} else {
-		match.sql, match.args = seek, args
-	}
-	return match
+	return strings.Join(terms, ` AND `), args
 }
 
 // captureKeyBounds turns capture_after and capture_before dates into timeline

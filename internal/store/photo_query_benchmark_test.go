@@ -70,6 +70,7 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 		{"capture_desc", `{"sort":{"field":"capture_time","direction":"desc"}}`},
 		{"import", `{"sort":{"field":"import_time","direction":"desc"}}`},
 		{"duplicates", `{"sort":{"field":"import_time","direction":"desc"},"filters":{"collapse_duplicates":true}}`},
+		{"duplicates_year", `{"sort":{"field":"import_time","direction":"desc"},"filters":{"collapse_duplicates":true,"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`},
 		{"capture_range", `{"sort":{"field":"capture_time","direction":"asc"},"filters":{"capture_after":"2024-03-01","capture_before":"2024-04-01"}}`},
 	} {
 		value, err := query.Parse([]byte(tc.raw))
@@ -151,10 +152,15 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 		require.NoError(b, err)
 		require.Len(b, first.Items, 50)
 		require.NotNil(b, first.Next)
-		if tc.name != "capture_range" {
-			require.Equal(b, int64(assetCount), first.Total)
-		} else {
+		switch tc.name {
+		case "capture_range":
 			require.Equal(b, int64(1488), first.Total)
+		case "duplicates_year":
+			require.Positive(b, first.Total)
+			require.Less(b, first.Total, int64(assetCount))
+			b.Logf("duplicates_year total=%d", first.Total)
+		default:
+			require.Equal(b, int64(assetCount), first.Total)
 		}
 		for _, page := range []struct {
 			name     string

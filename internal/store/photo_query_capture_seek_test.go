@@ -65,25 +65,71 @@ func TestPhotoBrowseCaptureRangeMatchesExpectedPhotos(t *testing.T) {
 	}
 }
 
+// The real browse count statement, built by the scope ListPhotoAssets uses,
+// must seek the timeline index for a year, with or without duplicates collapsed.
 func TestPhotoBrowseCaptureSeekReadsTimelineIndex(t *testing.T) {
 	t.Parallel()
 	s := captureSeekVault(t)
-	compiled := CompiledQuery{Query: snapshotTestQuery(t, `{"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`)}
-	match := withPhotoCaptureSeek(compiledQueryFragment{sql: "TRUE"}, compiled)
-	require.True(t, strings.HasPrefix(match.sql, "a.display_file_id IN"))
-	require.Equal(t, []any{"2023-12-31", "2025-01-02"}, match.args)
-	rows, err := s.db.QueryContext(t.Context(), `EXPLAIN QUERY PLAN SELECT a.asset_id FROM photo_assets a WHERE `+match.sql, match.args...)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, rows.Close()) }()
-	var plan []string
-	for rows.Next() {
-		var id, parent, unused int
-		var detail string
-		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-		plan = append(plan, detail)
+	for _, collapse := range []string{"", `,"collapse_duplicates":true`} {
+		request, err := normalizePhotoBrowseRequest(PhotoBrowseRequest{
+			Query: snapshotTestQuery(t, `{"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"`+collapse+`}}`),
+		})
+		require.NoError(t, err)
+		var plan []string
+		err = s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, generation LexicalGeneration) error {
+			compiled, err := (queryCompiler{photoDisplayMetadata: true}).compile(t.Context(), request.Query, queryResolver{q: q})
+			if err != nil {
+				return err
+			}
+			scope, err := newPhotoBrowseScope(t.Context(), q, compiled, generation.ID, request.Coverage, false)
+			if err != nil {
+				return err
+			}
+			statement, args, err := scope.bind(`SELECT COUNT(*) FROM ` + photoBrowseScopeFrom + ` WHERE ` + scope.where())
+			if err != nil {
+				return err
+			}
+			rows, err := q.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+statement, args...)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+					return err
+				}
+				plan = append(plan, detail)
+			}
+			return rows.Err()
+		})
+		require.NoError(t, err)
+		require.Contains(t, strings.Join(plan, "\n"), "photo_timeline_sort_key", "collapse=%q", collapse)
 	}
-	require.NoError(t, rows.Err())
-	require.Contains(t, strings.Join(plan, "\n"), "photo_timeline_sort_key")
+}
+
+// Picking a year keeps every photo in it, in the page, the timeline, and the
+// facets, and drops the year filter from the Year group only.
+func TestPhotoBrowseYearPickKeepsPageTimelineAndFacets(t *testing.T) {
+	t.Parallel()
+	s := captureSeekVault(t)
+	for _, collapse := range []string{"", `,"collapse_duplicates":true`} {
+		raw := `{"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"` + collapse + `}}`
+		page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{
+			Query: snapshotTestQuery(t, raw), Facets: []string{"year", "camera"},
+		}, nil)
+		require.NoError(t, err)
+		require.Equal(t, int64(2), page.Total, "collapse=%q", collapse)
+		years := facetCounts(facetByDimension(t, SnapshotProjection{Facets: page.Facets}, "year"))
+		require.Equal(t, map[string]int64{"2019": 1, "2023": 1, "2024": 2, "2025": 2, "9999": 2}, years, "collapse=%q", collapse)
+
+		timeline, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{
+			FacetsOnly: true, Query: snapshotTestQuery(t, raw), Facets: []string{"capture_day"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, map[string]int64{"2024-01-01": 1, "2024-01-02": 1}, facetCounts(facetByDimension(t, timeline, "capture_day")), "collapse=%q", collapse)
+	}
 }
 
 func TestCaptureKeyBounds(t *testing.T) {
@@ -97,4 +143,25 @@ func TestCaptureKeyBounds(t *testing.T) {
 	lower, upper = captureKeyBounds("0001-01-01", "")
 	require.Empty(t, lower)
 	require.Empty(t, upper)
+}
+
+// Collapsing duplicates inside a year keeps one representative of each
+// duplicate group dated in the year, and none from a group dated outside it.
+func TestPhotoBrowseYearPickCollapsesDuplicates(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	for _, tc := range []struct{ name, hash, stamp string }{
+		{"twin-a.jpg", "twin-in", "2024-05-05T12:00:00Z"},
+		{"twin-b.jpg", "twin-in", "2024-05-05T12:00:00Z"},
+		{"out-a.jpg", "twin-out", "2022-05-05T12:00:00Z"},
+		{"out-b.jpg", "twin-out", "2022-05-05T12:00:00Z"},
+	} {
+		node := browsePhotoNode(t, s, tc.name, browseHash(tc.hash), "image/jpeg")
+		browsePhotoMetadata(t, s, node, tc.hash, exifCapture(tc.stamp))
+	}
+	year := `"capture_after":"2024-01-01","capture_before":"2025-01-01"`
+	require.Equal(t, int64(2), browsePhotoPage(t, s, `{"filters":{`+year+`}}`).Total)
+	collapsed := browsePhotoPage(t, s, `{"filters":{`+year+`,"collapse_duplicates":true}}`)
+	require.Equal(t, int64(1), collapsed.Total)
+	require.Contains(t, []string{"twin-a.jpg", "twin-b.jpg"}, collapsed.Items[0].Name)
 }
