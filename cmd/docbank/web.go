@@ -201,7 +201,7 @@ func chooseDiscoveredVault(vaults []hostedvault.VaultSummary, providerName, want
 	case 0:
 		choices := make([]string, len(vaults))
 		for i, v := range vaults {
-			choices[i] = vaultChoice(v.Name, v.ID)
+			choices[i] = fmt.Sprintf("%q (ID %s)", v.Name, v.ID)
 		}
 		return hostedvault.VaultSummary{}, unknownVaultError(providerName, wanted, choices)
 	default:

@@ -205,11 +205,7 @@ func unknownProviderError(wanted string, names []string) error {
 	return fmt.Errorf("no provider named %q; providers: %s", wanted, cmp.Or(strings.Join(names, ", "), "none"))
 }
 
-// vaultChoice includes the ID because a name alone may not select the vault.
-func vaultChoice(name string, id uuid.UUID) string {
-	return fmt.Sprintf("%q (ID %s)", name, id)
-}
-
+// unknownVaultError takes one choice per vault, each with its ID, because a name alone may not select it.
 func unknownVaultError(providerName, wanted string, choices []string) error {
 	slices.Sort(choices)
 	return fmt.Errorf("provider %s has no vault %q; vaults: %s", providerName, wanted, cmp.Or(strings.Join(choices, ", "), "none"))
