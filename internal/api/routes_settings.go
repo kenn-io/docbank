@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -60,7 +61,7 @@ func loadSavedForRestart(root string) (config.Config, error) {
 		return saved, err
 	}
 	if err := saved.Validate(); err != nil {
-		return saved, huma.Error422UnprocessableEntity(err.Error())
+		return saved, NewError(http.StatusUnprocessableEntity, "validation", strings.ToValidUTF8(err.Error(), "\ufffd"))
 	}
 	return saved, nil
 }
