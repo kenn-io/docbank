@@ -1052,7 +1052,7 @@ it.each([
       profiles: [],
       profilesPending: true,
       legacyPending,
-      localText: { status: () => localOff, apply: () => Promise.resolve(json(localPlan)) },
+      localText: { status: () => localOff },
       files: [file],
       baseReport: report("lexical", []),
       tagSearch: { hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 },
