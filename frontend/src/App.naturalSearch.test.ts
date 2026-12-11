@@ -361,7 +361,7 @@ function installHarness(options: HarnessOptions) {
       return status instanceof Response ? status : json(status);
     }
     if (options.localText && url === "/api/v1/processing/local/plans")
-      return json(options.localText.plan?.() ?? localPlan);
+      return json(await (options.localText.plan?.() ?? localPlan));
     if (options.localText && url === "/api/v1/processing/local/setup") {
       localSetups.push(JSON.parse(String(init?.body)));
       return options.localText.apply?.() ?? json(localPlan);
@@ -1483,6 +1483,38 @@ it("turns on after showing the download size when the plan omits it", async () =
   await waitFor(() => expect(harness.localSetups).toHaveLength(1));
   expect(within(hint).queryByText(/Already on this computer/)).toBeNull();
   expect(await within(hint).findByText("Restart required")).toBeTruthy();
+});
+
+it("asks again when status changes while the setup plan is pending", async () => {
+  let status: unknown = { ...localOff, download_bytes: 0 };
+  let reads = 0;
+  let releasePlan: (plan: typeof localPlan) => void = () => {};
+  const pendingPlan = new Promise<typeof localPlan>((resolve) => (releasePlan = resolve));
+  const harness = searchWithMeaningOff({
+    status: () => {
+      reads++;
+      return status;
+    },
+    plan: () => pendingPlan,
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
+  await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
+  expect(await within(hint).findByText(/Turning on search by meaning/)).toBeTruthy();
+  status = localOff;
+  await submitSearch("notes again");
+  await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
+  releasePlan(localPlan);
+  const currentHint = await meaningHint();
+  await waitFor(() =>
+    expect(within(currentHint).queryByText(/Turning on search by meaning/)).toBeNull(),
+  );
+  expect(harness.localSetups).toHaveLength(0);
+  expect(await within(currentHint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+  await fireEvent.click(within(currentHint).getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
 });
 
 it("asks again when the cached download disappears before consent", async () => {
