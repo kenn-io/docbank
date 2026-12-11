@@ -38,6 +38,7 @@
     Card,
     Checkbox,
     Chip,
+    CopyCommand,
     EmptyState,
     KbdBadge,
     Menu,
@@ -4506,9 +4507,10 @@
           </p>
         {:else}
           <p>
-            Run <code>docbank web</code> to create a new scoped browser session. The vault API key is
-            never stored in the browser.
+            Run this to create a new browser session. The vault API key is never stored in the
+            browser.
           </p>
+          <CopyCommand command="docbank web" width="fill" />
         {/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         {#if queryURLError}<p class="error" role="alert">
@@ -5543,7 +5545,16 @@
                   </div>
                 {/if}
                 {#if naturalProfilesError}
-                  <div class="banner search-note" role="status">{naturalProfilesError}</div>
+                  <div class="banner search-note" role="status">
+                    <span>{naturalProfilesError}</span>
+                    <Button
+                      size="sm"
+                      onclick={() => {
+                        naturalProfilesError = "";
+                        void loadNaturalProfiles(webSession);
+                      }}>Try again</Button
+                    >
+                  </div>
                 {/if}
                 {#if naturalRerankPending}
                   <div class="banner search-note" role="status" aria-live="polite">

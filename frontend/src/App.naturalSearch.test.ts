@@ -1586,6 +1586,25 @@ it("shows why natural search controls could not load instead of the off hint", a
   expect(screen.queryByText(/Search by meaning is off/)).toBeNull();
 });
 
+it("loads search setups again after a failure", async () => {
+  const file = node(2, "report.txt", baseVersion);
+  const options: HarnessOptions = {
+    profiles: [],
+    profilesStatus: 503,
+    files: [file],
+    baseReport: report("lexical", []),
+    tagSearch: { hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 },
+  };
+  installHarness(options);
+  render(App);
+  const banner = (await screen.findByText(/Natural-language search unavailable.*503/)).closest(
+    ".banner",
+  ) as HTMLElement;
+  options.profilesStatus = undefined;
+  await fireEvent.click(within(banner).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByText(/Natural-language search unavailable/)).toBeNull());
+});
+
 it.each([500, 401])(
   "handles node lookup failures without a Names and text fallback (%i)",
   async (status) => {

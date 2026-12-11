@@ -293,6 +293,30 @@ describe("audited history drawer", () => {
     expect(screen.queryByText("No events on this page")).toBeNull();
   });
 
+  it("loads history again after the first page fails", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("history unavailable", { status: 500 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(page([event({})], "")), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    render(AuditHistoryDrawer, {
+      session: "short-lived",
+      node,
+      path: "/Taxes/return.pdf",
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    });
+
+    await screen.findByRole("alert");
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("/Taxes/draft.pdf → /Taxes/return.pdf")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("paginates immutable events and exposes complete typed details", async () => {
     const pathEvent = event({});
     const tagEvent = event({

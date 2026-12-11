@@ -10,7 +10,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function setup(entry: "header" | "text", deferCompletion = false) {
+function setup(entry: "header" | "text", deferCompletion = false, state = { vectors: true }) {
   history.replaceState(null, "", "/#web_session=short-lived&web_upload_secret=proof");
   vi.stubGlobal(
     "ResizeObserver",
@@ -132,7 +132,7 @@ function setup(entry: "header" | "text", deferCompletion = false) {
           name: "private",
           fingerprint,
           rendition: true,
-          embedding_bindings: entry === "header" ? ["embed"] : [],
+          embedding_bindings: entry === "header" && state.vectors ? ["embed"] : [],
         },
       ]);
     if (url === "/api/v1/processing/plans")
@@ -232,3 +232,21 @@ it.each([false, true])(
     ).toBeTruthy();
   },
 );
+
+it("opens search by meaning settings from Similar documents", async () => {
+  const state = { vectors: true };
+  setup("header", false, state);
+  await fireEvent.click(await screen.findByRole("cell", { name: "report.pdf" }));
+  const similarButton = await screen.findByRole("button", {
+    name: "Find documents similar to report.pdf",
+  });
+  state.vectors = false;
+  await fireEvent.click(similarButton);
+  const drawer = await screen.findByRole("region", { name: "Similar documents" });
+  await fireEvent.click(
+    await within(drawer).findByRole("button", { name: "Set up search by meaning" }),
+  );
+  expect(location.pathname).toBe("/settings");
+  expect(location.hash).toBe("#search-by-meaning");
+  expect(screen.queryByRole("region", { name: "Similar documents" })).toBeNull();
+});

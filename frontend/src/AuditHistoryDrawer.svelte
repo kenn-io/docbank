@@ -130,7 +130,10 @@
       {#if loading}
         <div class="loading"><Spinner size={16} /> Loading permanent history…</div>
       {:else if error && items.length === 0}
-        <p class="error" role="alert">{error}</p>
+        <div class="load-error">
+          <p class="error" role="alert">{error}</p>
+          <Button size="sm" onclick={() => void loadPage("", false)}>Try again</Button>
+        </div>
       {:else if items.length === 0}
         <EmptyState
           title="No events on this page"
@@ -499,6 +502,16 @@
   .error {
     color: var(--accent-red);
     font-size: var(--font-size-sm);
+  }
+
+  .load-error {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-4);
+  }
+
+  .load-error p {
+    margin: 0;
   }
 
   dl {

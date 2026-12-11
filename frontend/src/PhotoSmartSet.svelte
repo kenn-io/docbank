@@ -222,7 +222,7 @@
   {:else if photos.frozenExpired && !dialog}
     <span role="alert">Frozen results expired.</span>
     {#if saved}<Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}
-        >Freeze again</Button
+        >Refresh results</Button
       >{/if}
   {:else if saved}
     <span class="smart-set-summary">
@@ -265,11 +265,12 @@
       <TextInput ariaLabel={dialog === "smart" ? "Search name" : "Album name"} bind:value={name} />
       {#if error}<p role="alert">{error}</p>{/if}
       {#if dialog === "album" && photos.frozenExpired}<p role="alert">
-          Frozen results expired. Freeze again to save this album.
+          Frozen results expired. Refresh results to save this album.
         </p>{/if}
       {#if dialog === "album" && !frozen}<Button
           disabled={busy || !saved}
-          onclick={() => void freeze()}>Freeze again</Button
+          onclick={() => void freeze()}
+          >{photos.frozenExpired ? "Refresh results" : "Freeze again"}</Button
         >{/if}
       {#if dialog === "album"}<PhotoAlbumPending
           {albums}

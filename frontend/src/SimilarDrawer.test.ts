@@ -129,11 +129,34 @@ describe("similar documents drawer", () => {
     expect(similar).not.toHaveBeenCalled();
   });
 
-  it("points to setup when no profile stores vectors", async () => {
-    setup([versionID], []);
-    expect((await screen.findByRole("link", { name: "Set one up" })).getAttribute("href")).toBe(
-      "https://docbank.ai/docs/configuration/",
+  it("loads setups again after they fail", async () => {
+    vi.spyOn(processingAPI, "documentSimilar").mockResolvedValue(report);
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    setup();
+    fetchMock.mockImplementationOnce(async () =>
+      Response.json({ detail: "Daemon busy" }, { status: 503 }),
     );
+    expect(await screen.findByText("Daemon busy")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(report.results[0]!.path)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("searches again after a similar search fails", async () => {
+    vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
+    vi.spyOn(processingAPI, "documentSimilar")
+      .mockRejectedValueOnce(new Error("Similar failed"))
+      .mockResolvedValue(report);
+    setup();
+    expect(await screen.findByText("Similar failed")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(report.results[0]!.path)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("offers setup when no profile stores vectors", async () => {
+    setup([versionID], []);
+    expect(await screen.findByRole("button", { name: "Set up search by meaning" })).toBeTruthy();
   });
 
   it("ignores a result that arrives after close", async () => {
