@@ -333,15 +333,12 @@
     color: var(--text-secondary);
   }
 
+  /* Save and the key field match the Maps select in width and height. */
   .row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-3);
-  }
-
-  /* Save and the key field match the Maps select in width and height. */
-  .row {
     --kit-control-height: 28px;
   }
 

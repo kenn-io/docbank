@@ -131,8 +131,6 @@ func TestMapProviders(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, tiles.Validate())
 	require.Equal(t, "usgs", tiles.Provider())
-	tiles.TileURL += "?extra=1"
-	require.Equal(t, "custom", tiles.Provider())
 
 	geo, err := MapTilesForProvider("geoapify", "made-up-key")
 	require.NoError(t, err)

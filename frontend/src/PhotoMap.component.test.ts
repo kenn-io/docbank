@@ -15,10 +15,7 @@ const mocks = vi.hoisted(() => {
   const bounds = { latitude: 2 };
   const map = {
     fitBounds: vi.fn(),
-    project: vi.fn((position: number[]) => ({
-      lat: position[0],
-      lng: position[1],
-    })),
+    project: vi.fn((position: number[]) => ({ lat: position[0], lng: position[1] })),
     getPixelBounds: vi.fn(() => ({
       contains: (position: { lat: number }) => position.lat < bounds.latitude,
     })),
@@ -115,6 +112,7 @@ function frame() {
 function setup(
   items: PhotoMapRow[] = [{ ...mapPhoto(1), latitude: 1, longitude: 1 }],
   onauthfailure?: (cause: unknown) => void,
+  tiles: Partial<{ host: string; attribution: string }> = {},
 ) {
   vi.stubGlobal(
     "ResizeObserver",
@@ -132,6 +130,7 @@ function setup(
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 0,
+      ...tiles,
     },
     onopen: vi.fn(),
     onvisible: vi.fn(),
@@ -234,9 +233,7 @@ it("restores focus to a visible parent or the map without moving it", () => {
     expect.objectContaining({ autoPanOnFocus: false }),
   );
   const focus = vi.fn();
-  mocks.cluster.getVisibleParent.mockReturnValue({
-    getElement: () => ({ focus }),
-  });
+  mocks.cluster.getVisibleParent.mockReturnValue({ getElement: () => ({ focus }) });
   view.component.focus(second.asset_id);
   expect(mocks.cluster.getVisibleParent).toHaveBeenCalledWith(child);
   expect(focus).toHaveBeenCalledWith({ preventScroll: true });
@@ -270,25 +267,9 @@ it.each([
   ["maps.geoapify.com", true],
   ["tiles.example.org", false],
 ])("links credits only for %s tiles", (host, linked) => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  render(PhotoMap, {
-    items: [],
-    session: "tab",
-    tiles: {
-      tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-      host,
-      attribution: "Powered by Geoapify | © OpenStreetMap contributors <b>bold</b>",
-      max_zoom: 20,
-    },
-    onopen: vi.fn(),
-    onvisible: vi.fn(),
+  setup([], undefined, {
+    host,
+    attribution: "Powered by Geoapify | © OpenStreetMap contributors <b>bold</b>",
   });
   const [, options] = mocks.tileLayer.mock.calls.at(-1) as unknown as [
     string,
@@ -386,26 +367,7 @@ it("reports provider failures as tile errors and authentication failures to the 
 it.each(["maps.geoapify.com", "basemap.nationalmap.gov"])(
   "sends %s tile failures to Maps in Settings",
   async (host) => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    render(PhotoMap, {
-      items: [],
-      session: "tab",
-      tiles: {
-        tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-        host,
-        attribution: "",
-        max_zoom: 16,
-      },
-      onopen: vi.fn(),
-      onvisible: vi.fn(),
-    });
+    setup([], undefined, { host });
     mocks.tile.on.mock.calls.findLast(([name]) => name === "tileerror")![1]({
       coords: { z: 2, x: 1, y: 1 },
     });
@@ -470,10 +432,7 @@ it("scans only appended rows and recomputes replacements", async () => {
   expect(props.onvisible).toHaveBeenLastCalledWith([first, second]);
   mocks.map.project.mockClear();
   const replacement = { ...first, latitude: 3 };
-  await view.rerender({
-    items: [replacement, third, second],
-    appendedFrom: undefined,
-  });
+  await view.rerender({ items: [replacement, third, second], appendedFrom: undefined });
   expect(mocks.map.project).toHaveBeenCalledTimes(3);
   expect(position).toHaveBeenCalledOnce();
   expect(props.onvisible).toHaveBeenLastCalledWith([third, second]);
@@ -484,10 +443,7 @@ it("keeps unfinished marker batches when another page appends", async () => {
   const { view } = setup(items);
   frame();
   expect(mocks.marker).toHaveBeenCalledTimes(200);
-  await view.rerender({
-    items: [...items, mapPhoto(251)],
-    appendedFrom: items,
-  });
+  await view.rerender({ items: [...items, mapPhoto(251)], appendedFrom: items });
   frame();
   expect(mocks.marker).toHaveBeenCalledTimes(251);
   expect(mocks.frames.size).toBe(0);
@@ -519,17 +475,11 @@ it.each(["append", "hide", "trash"])(
       return body.cursor
         ? new Promise<Response>((resolve) => (finish = resolve))
         : Promise.resolve(
-            Response.json({
-              map_items: [first, second],
-              total: 3,
-              next_cursor: "page-two",
-            }),
+            Response.json({ map_items: [first, second], total: 3, next_cursor: "page-two" }),
           );
     });
     vi.stubGlobal("fetch", fetcher);
-    const photos = new Photos("scoped", vi.fn(), false, photoQuery, {
-      projection: "map",
-    });
+    const photos = new Photos("scoped", vi.fn(), false, photoQuery, { projection: "map" });
     vi.spyOn(photos, "resume").mockResolvedValue();
     render(PhotosWorkspace, {
       photos,
@@ -582,9 +532,7 @@ it("replaces an interior marker when its coordinates or name change", async () =
     second = { ...mapPhoto(2), latitude: 2, longitude: 2 };
   const { view } = setup([first, second]);
   frame();
-  await view.rerender({
-    items: [{ ...first, latitude: 4, name: "Moved photo.jpg" }, second],
-  });
+  await view.rerender({ items: [{ ...first, latitude: 4, name: "Moved photo.jpg" }, second] });
   frame();
   expect(mocks.marker).toHaveBeenLastCalledWith(
     [4, 1],

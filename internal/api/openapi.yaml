@@ -21083,9 +21083,6 @@ components:
         name: api
     SetSettingsRequest:
       additionalProperties: false
-      dependentRequired:
-        map_key:
-          - map_provider
       properties:
         $schema:
           description: A URL to the JSON Schema for this object.

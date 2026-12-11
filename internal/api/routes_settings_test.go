@@ -199,7 +199,6 @@ func TestSettingsMapProvider(t *testing.T) {
 			{"map_provider": "geoapify"},
 			{"map_provider": "geoapify", "map_key": " "},
 			{"map_provider": "custom"},
-			{"map_key": "abc"},
 		} {
 			res, result := do(t, ts, http.MethodPut, "/api/v1/settings", nil, body)
 			require.Equal(t, http.StatusUnprocessableEntity, res.StatusCode, result)
