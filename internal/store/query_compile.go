@@ -64,6 +64,7 @@ type CompiledQuery struct {
 	roleMatches       []compiledRoleMatch
 	safePeople        bool
 	safeDates         bool
+	captureSeek       bool
 	eventState        DocumentEventState
 }
 
@@ -87,6 +88,7 @@ type queryCompiler struct {
 	// predicates read its current version without looking the display up.
 	photoDisplayNode     bool
 	photoMetadataDensity func(string) (bool, error)
+	captureSeek          bool
 	pdfOnly              bool
 	photoHidden          bool
 	safePeople           bool
@@ -120,10 +122,9 @@ func (c queryCompiler) compile(
 		return CompiledQuery{}, err
 	}
 	zone, defaulted := resolveDocumentDateZones(&resolved, QueryDefaultZone(ctx))
-	if r, ok := resolver.(queryResolver); ok && !c.postgres && c.photoDisplayMetadata && c.photoMetadataSet {
-		c.photoMetadataDensity = func(value string) (bool, error) {
-			return r.photoMetadataHeadsFirst(ctx, value)
-		}
+	c, err = c.withPhotoProbes(ctx, resolver, resolved.Query.Filters)
+	if err != nil {
+		return CompiledQuery{}, err
 	}
 	predicate, err := c.compileResolvedQuery(resolved)
 	if err != nil {
@@ -142,6 +143,7 @@ func (c queryCompiler) compile(
 		eventState:        c.eventState,
 		safePeople:        c.safePeople,
 		safeDates:         c.safeDates,
+		captureSeek:       c.captureSeek,
 	}
 	compiled.roleMatches, err = c.collectRoleMatches(resolved)
 	if err != nil {
@@ -151,6 +153,27 @@ func (c queryCompiler) compile(
 		return CompiledQuery{}, err
 	}
 	return compiled, nil
+}
+
+// withPhotoProbes asks the read view how selective a photo query's metadata
+// text and capture dates are, so the compiled query picks the cheaper plan.
+func (c queryCompiler) withPhotoProbes(ctx context.Context, resolver query.Resolver, filters query.Filters) (queryCompiler, error) {
+	r, ok := resolver.(queryResolver)
+	if !ok || c.postgres || !c.photoDisplayMetadata {
+		return c, nil
+	}
+	if c.photoMetadataSet {
+		c.photoMetadataDensity = func(value string) (bool, error) {
+			return r.photoMetadataHeadsFirst(ctx, value)
+		}
+	}
+	seek, args := captureSeekTerms(filters)
+	if seek == "" {
+		return c, nil
+	}
+	var err error
+	c.captureSeek, err = r.photoCaptureNarrow(ctx, seek, args)
+	return c, err
 }
 
 // PositiveTextTerms returns the compiler-derived, bounded literal document

@@ -649,10 +649,17 @@ func withPhotoCaptureSeek(match compiledQueryFragment, compiled CompiledQuery) c
 }
 
 // photoCaptureSeekRange is the sort-key range test on pl for the query's
-// capture dates, or "" when the backend or the query has none.
+// capture dates, or "" when the backend or the query has none, or when the
+// range covers too much of the timeline for a seek to pay.
 func photoCaptureSeekRange(compiled CompiledQuery) (string, []any) {
-	filters := compiled.Query.Filters
-	if compiled.postgres || (filters.CaptureAfter == "" && filters.CaptureBefore == "") {
+	if compiled.postgres || !compiled.captureSeek {
+		return "", nil
+	}
+	return captureSeekTerms(compiled.Query.Filters)
+}
+
+func captureSeekTerms(filters query.Filters) (string, []any) {
+	if filters.CaptureAfter == "" && filters.CaptureBefore == "" {
 		return "", nil
 	}
 	lower, upper := captureKeyBounds(filters.CaptureAfter, filters.CaptureBefore)
