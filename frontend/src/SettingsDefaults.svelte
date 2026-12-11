@@ -279,26 +279,32 @@
           {/if}
         </div>
         {#if mapProvider === "geoapify"}
-          <label class="key-label" for="map-key">API key</label>
-          <form
-            class="row key-row"
-            onsubmit={(event) => {
-              event.preventDefault();
-              void saveMap();
-            }}
-          >
-            <TextInput
-              id="map-key"
-              type="password"
-              autocomplete="off"
-              bind:value={mapKey}
-              placeholder={map.map_provider === "geoapify" ? "Saved; type to replace" : ""}
-              disabled={saving}
-            />
-            <Button size="sm" type="submit" busy={saving} busyLabel="Saving" disabled={!canSaveMap}
-              >Save</Button
+          <div class="key-field">
+            <label class="key-label" for="map-key">API key</label>
+            <form
+              class="row key-row"
+              onsubmit={(event) => {
+                event.preventDefault();
+                void saveMap();
+              }}
             >
-          </form>
+              <TextInput
+                id="map-key"
+                type="password"
+                autocomplete="off"
+                bind:value={mapKey}
+                placeholder={map.map_provider === "geoapify" ? "Saved; type to replace" : ""}
+                disabled={saving}
+              />
+              <Button
+                size="sm"
+                type="submit"
+                busy={saving}
+                busyLabel="Saving"
+                disabled={!canSaveMap}>Save</Button
+              >
+            </form>
+          </div>
           <p class="key-note">
             {#if map.map_provider === "geoapify"}<span>Key saved</span><span aria-hidden="true"
                 >·</span
@@ -359,9 +365,16 @@
     }
   }
 
+  /* The label sits closer to its field than to the Maps select above. */
+  .key-field {
+    display: grid;
+    gap: var(--space-1);
+    margin-top: var(--space-4);
+  }
+
   /* The key's label stays visible once the field is filled. */
   .key-label {
-    margin-top: var(--space-2);
+    line-height: 1.2;
     color: var(--text-secondary);
     font-size: var(--font-size-xs);
     font-weight: var(--font-weight-medium);
