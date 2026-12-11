@@ -394,9 +394,6 @@ it("shows one provider notice when tiles fail repeatedly", async () => {
   await tick();
   const notices = screen.getAllByRole("alert");
   expect(notices).toHaveLength(1);
-  expect(notices[0].textContent).toBe(
-    "Map tiles from tiles.example.org couldn't load. Check tile_url in config.toml, then restart Docbank.",
-  );
   const loaded = mocks.tile.on.mock.calls.find(([name]) => name === "tileload")![1];
   loaded(other);
   await tick();

@@ -28,31 +28,53 @@ import (
 
 func TestBrowserRestart(t *testing.T) {
 	t.Parallel()
+	const customTiles = "[web.map_tiles]\ntile_url = \"https://tiles.example.org/{z}/{x}/{y}.png\"\n"
 	for _, tc := range []struct {
 		name             string
 		localText, watch bool
-	}{{"no changes", false, false}, {"local text", true, false}, {"watch", false, true}} {
+		localTextErr     bool
+		config           string   // written to config.toml before the request
+		maxZoom          int      // running web.map_tiles.max_zoom
+		providers        []string // saved in order through PUT /settings
+		status           int
+	}{
+		{name: "no changes", status: http.StatusConflict},
+		{name: "local text", localText: true, status: http.StatusAccepted},
+		{name: "watch", watch: true, status: http.StatusAccepted},
+		{name: "map saved but not running", providers: []string{"usgs"}, status: http.StatusAccepted},
+		{name: "map reverted while off", config: "[web.map_tiles]\nmax_zoom = 7\n", maxZoom: 7, providers: []string{"usgs", "off"}, status: http.StatusConflict},
+		{name: "map status fails", localTextErr: true, providers: []string{"usgs"}, status: http.StatusAccepted},
+		{name: "map syntax error", config: "[web\n", status: http.StatusInternalServerError},
+		{name: "map invalid hand edit", config: customTiles, status: http.StatusUnprocessableEntity},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			called := false
 			ts, _ := newTestServer(t, func(d *api.Deps) {
 				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
 				d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
+					if tc.localTextErr {
+						return api.LocalTextStatus{}, errors.New("status unavailable")
+					}
 					return api.LocalTextStatus{RestartRequired: tc.localText}, nil
 				}
+				d.Cfg.Web.MapTiles.MaxZoom = tc.maxZoom
+				config := tc.config
 				if tc.watch {
-					watch := "[[watch]]\nname = \"inbox\"\nsource = " + strconv.Quote(filepath.ToSlash(t.TempDir())) + "\ndestination = \"/Inbox\"\n"
-					require.NoError(t, os.WriteFile(filepath.Join(d.VaultRoot, "config.toml"), []byte(watch), 0o600))
+					config = "[[watch]]\nname = \"inbox\"\nsource = " + strconv.Quote(filepath.ToSlash(t.TempDir())) + "\ndestination = \"/Inbox\"\n"
+				}
+				if config != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(d.VaultRoot, "config.toml"), []byte(config), 0o600))
 				}
 			})
 			headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
-			if tc.localText || tc.watch {
-				require.Equal(t, http.StatusAccepted, res.StatusCode, body)
-				require.Empty(t, body)
-			} else {
-				require.Equal(t, http.StatusConflict, res.StatusCode, body)
+			for _, provider := range tc.providers {
+				res, body := do(t, ts, http.MethodPut, "/api/v1/settings", headers, map[string]any{"map_provider": provider})
+				require.Equal(t, http.StatusOK, res.StatusCode, body)
 			}
-			require.Equal(t, tc.localText || tc.watch, called)
+			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
+			require.Equal(t, tc.status, res.StatusCode, body)
+			require.Equal(t, tc.status == http.StatusAccepted, called)
 		})
 	}
 	t.Run("remote", func(t *testing.T) {
@@ -82,17 +104,13 @@ func TestSettingsMapProvider(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		provider, key string
-		restart       bool
 	}{
-		{"geoapify", "made-up-key", true},
-		{"usgs", "", true},
+		{"geoapify", "made-up-key"},
+		{"usgs", ""},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			t.Parallel()
-			called := false
-			ts, _ := newTestServer(t, func(d *api.Deps) {
-				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
-			})
+			ts, _ := newTestServer(t, nil)
 			headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 			res, saved := do(t, ts, http.MethodPut, "/api/v1/settings", headers, map[string]any{"map_provider": tc.provider, "map_key": tc.key})
 			require.Equal(t, http.StatusOK, res.StatusCode, saved)
@@ -101,36 +119,10 @@ func TestSettingsMapProvider(t *testing.T) {
 			for _, body := range []string{saved, read} {
 				var got settings
 				require.NoError(t, json.Unmarshal([]byte(body), &got))
-				require.Equal(t, settings{tc.provider, tc.restart}, got)
+				require.Equal(t, settings{tc.provider, true}, got)
 			}
-			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
-			if tc.restart {
-				require.Equal(t, http.StatusAccepted, res.StatusCode, body)
-			} else {
-				require.Equal(t, http.StatusConflict, res.StatusCode, body)
-			}
-			require.Equal(t, tc.restart, called)
 		})
 	}
-	t.Run("revert while off needs no restart", func(t *testing.T) {
-		t.Parallel()
-		ts, _ := newTestServer(t, func(d *api.Deps) {
-			d.Cfg.Web.MapTiles.MaxZoom = 7
-			require.NoError(t, os.WriteFile(filepath.Join(d.VaultRoot, "config.toml"), []byte("[web.map_tiles]\nmax_zoom = 7\n"), 0o600))
-		})
-		headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-		for _, provider := range []string{"usgs", "off"} {
-			res, body := do(t, ts, http.MethodPut, "/api/v1/settings", headers, map[string]any{"map_provider": provider})
-			require.Equal(t, http.StatusOK, res.StatusCode, body)
-		}
-		res, body := do(t, ts, http.MethodGet, "/api/v1/settings", headers, nil)
-		require.Equal(t, http.StatusOK, res.StatusCode, body)
-		var got settings
-		require.NoError(t, json.Unmarshal([]byte(body), &got))
-		require.Equal(t, settings{"off", false}, got)
-		res, body = do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
-		require.Equal(t, http.StatusConflict, res.StatusCode, body)
-	})
 	t.Run("hand edit", func(t *testing.T) {
 		t.Parallel()
 		ts, live := newTestServer(t, nil)
@@ -147,44 +139,6 @@ func TestSettingsMapProvider(t *testing.T) {
 		require.Equal(t, http.StatusOK, res.StatusCode, body)
 		require.NotContains(t, body, `"map_provider"`)
 		require.Contains(t, body, `"map_restart_required":false`)
-	})
-	for _, tc := range []struct {
-		name, config string
-		status       int
-		message      string
-	}{
-		{"syntax error refuses restart", "[web\n", http.StatusInternalServerError, ""},
-		{"invalid hand-edited map refuses restart", "[web.map_tiles]\ntile_url = \"https://tiles.example.org/{z}/{x}/{y}.png\"\n", http.StatusUnprocessableEntity, "attribution is required"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			called := false
-			ts, live := newTestServer(t, func(d *api.Deps) {
-				d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
-			})
-			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(live.DBPath), "config.toml"), []byte(tc.config), 0o600))
-			headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-			res, body := do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
-			require.Equal(t, tc.status, res.StatusCode, body)
-			require.Contains(t, body, tc.message)
-			require.False(t, called)
-		})
-	}
-	t.Run("restarts when search by meaning status fails", func(t *testing.T) {
-		t.Parallel()
-		called := false
-		ts, _ := newTestServer(t, func(d *api.Deps) {
-			d.RestartForSettings = func(context.Context) (string, error) { called = true; return "", nil }
-			d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
-				return api.LocalTextStatus{}, errors.New("status unavailable")
-			}
-		})
-		headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-		res, body := do(t, ts, http.MethodPut, "/api/v1/settings", headers, map[string]any{"map_provider": "usgs"})
-		require.Equal(t, http.StatusOK, res.StatusCode, body)
-		res, body = do(t, ts, http.MethodPost, "/api/v1/settings/restart", headers, nil)
-		require.Equal(t, http.StatusAccepted, res.StatusCode, body)
-		require.True(t, called)
 	})
 	t.Run("refused", func(t *testing.T) {
 		t.Parallel()

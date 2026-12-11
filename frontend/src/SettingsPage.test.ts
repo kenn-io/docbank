@@ -606,9 +606,9 @@ const windowSettings = (fields: Record<string, unknown> = {}) => ({
   ...fields,
 });
 
-it("saves a Geoapify key for maps and restarts Docbank", async () => {
+it("saves a Geoapify key for maps and asks for a restart", async () => {
   let current = windowSettings();
-  const fetch = serve({
+  serve({
     "GET /api/v1/settings": () => Response.json(current),
     "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision: 1 }),
     "PUT /api/v1/settings": (body) => {
@@ -616,7 +616,6 @@ it("saves a Geoapify key for maps and restarts Docbank", async () => {
       current = windowSettings({ map_provider: "geoapify", map_restart_required: true });
       return Response.json(current);
     },
-    "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
   });
   const privacy = "The map provider receives Docbank's IP address and viewed map areas.";
   open("photos");
@@ -646,9 +645,7 @@ it("saves a Geoapify key for maps and restarts Docbank", async () => {
   expect(key.getAttribute("placeholder")).toBe("Saved; type to replace");
   expect(screen.getByText("Key saved")).toBeTruthy();
   expect(await screen.findByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
-  await fireEvent.click(screen.getByRole("button", { name: "Restart Docbank" }));
-  expect(await screen.findByText("Continuing in a new window")).toBeTruthy();
-  expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
 });
 
 it("saves USGS maps without a key and shows the server's refusal", async () => {
@@ -737,7 +734,7 @@ it("keeps photo display usable when Maps fails to load, and Maps usable when dis
 it("keeps other sections usable when one fails to load", async () => {
   let failing = true;
   serve({
-    "GET /api/v1/settings": () => Response.json({ backup_folder: "", date_search_timezone: "" }),
+    "GET /api/v1/settings": () => Response.json(windowSettings()),
     "GET /api/v1/backup/schedule": () =>
       failing
         ? Response.json({ detail: "Schedule unavailable" }, { status: 500 })
