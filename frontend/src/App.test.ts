@@ -3611,3 +3611,38 @@ it("keeps the row picked while the lookup for the displaced selection is pending
   await screen.findByText("added.txt");
   expect(screen.getByLabelText("Document details for picked.txt")).toBeTruthy();
 });
+
+it("leaves an empty tag that failed a return read once the tag is removed", async () => {
+  prepareKeyboardApp();
+  installOutsideAddBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let phase: "open" | "empty" | "failing" | "removed" = "open";
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (phase === "removed" && url === "/api/v1/tags?limit=1000&offset=0")
+      return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
+    if (url.startsWith(`/api/v1/tags/${keyboardTagID}/nodes?`)) {
+      if (phase === "removed")
+        return Response.json({ status: 404, code: "not_found" }, { status: 404 });
+      if (phase === "failing")
+        return Response.json({ status: 500, detail: "daemon hiccup" }, { status: 500 });
+      if (phase === "empty") return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
+    }
+    return original(input, init);
+  });
+  render(App);
+  await screen.findByRole("cell", { name: "alpha.txt" });
+  await openTaxTag();
+
+  phase = "empty";
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(screen.queryByRole("cell", { name: "/alpha.txt" })).toBeNull());
+  phase = "failing";
+  window.dispatchEvent(new Event("focus"));
+  await screen.findByText(/daemon hiccup/);
+
+  phase = "removed";
+  window.dispatchEvent(new Event("focus"));
+  expect(await screen.findByRole("cell", { name: "zeta.txt" })).toBeTruthy();
+});

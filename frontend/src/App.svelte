@@ -1801,6 +1801,7 @@
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
         handledReturns = returned;
+        void loadTagCatalog(false, true);
         handleReturnFailure(cause);
       });
     return () => controller.abort();
