@@ -47,7 +47,9 @@ func selectCompiledPopulation(predicate compiledQueryFragment, collapseDuplicate
 // laterDuplicateCopies selects the nodes that a duplicate-collapsed browse
 // hides: matched files that share a blob hash with an earlier matched file in
 // DuplicateRepresentativeOrder. Only contents held by several versions are
-// ranked, so a library without copies ranks nothing. The predicate is applied
+// ranked, so a library without copies ranks nothing. A file reverted to
+// content it held before counts as a copy of itself and is ranked too, which
+// costs time on such a library but never changes the result. The predicate is applied
 // before ranking, so the representative comes from the matched subset.
 func laterDuplicateCopies(predicate compiledQueryFragment) compiledQueryFragment {
 	return compiledQueryFragment{
