@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"uuid"
 
@@ -198,10 +199,17 @@ var providerVaultsCmd = &cobra.Command{
 
 func unknownProviderError(wanted string, names []string) error {
 	slices.Sort(names)
+	for i, name := range names {
+		names[i] = strconv.Quote(name)
+	}
 	return fmt.Errorf("no provider named %q; providers: %s", wanted, cmp.Or(strings.Join(names, ", "), "none"))
 }
 
-// unknownVaultError takes one choice per vault, each with its ID, because a name alone may not select it.
+// vaultChoice includes the ID because a name alone may not select the vault.
+func vaultChoice(name string, id uuid.UUID) string {
+	return fmt.Sprintf("%q (ID %s)", name, id)
+}
+
 func unknownVaultError(providerName, wanted string, choices []string) error {
 	slices.Sort(choices)
 	return fmt.Errorf("provider %s has no vault %q; vaults: %s", providerName, wanted, cmp.Or(strings.Join(choices, ", "), "none"))

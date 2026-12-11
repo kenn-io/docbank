@@ -157,13 +157,13 @@ func TestUnknownProviderNameListsTheConfiguredOnes(t *testing.T) {
 	}
 
 	record := filepath.Join(t.TempDir(), "request.json")
-	for _, name := range []string{"work", "home"} {
+	for _, name := range []string{"work", "none"} {
 		out, err := configureProvider(t, providerDocument(t, name, "ready", record))
 		require.NoError(t, err, out)
 	}
 	for _, args := range commands {
 		out, err := runCLI(t, args...)
-		require.EqualError(t, err, `no provider named "wrok"; providers: home, work`, out)
+		require.EqualError(t, err, `no provider named "wrok"; providers: "none", "work"`, out)
 	}
 }
 

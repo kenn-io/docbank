@@ -197,14 +197,14 @@ func TestRunWebHostedProviderAndVaultTargets(t *testing.T) {
 		c, _ := newServer("", nil, http.StatusOK)
 		var out bytes.Buffer
 		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "Work"}, nil)
-		require.EqualError(t, err, `no provider named "Work"; providers: work`)
+		require.EqualError(t, err, `no provider named "Work"; providers: "work"`)
 	})
 
 	t.Run("unknown provider fails clearly", func(t *testing.T) {
 		c, _ := newServer("", nil, http.StatusOK)
 		var out bytes.Buffer
 		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "missing"}, nil)
-		require.EqualError(t, err, `no provider named "missing"; providers: work`)
+		require.EqualError(t, err, `no provider named "missing"; providers: "work"`)
 	})
 
 	t.Run("unknown vault name lists the vaults in order", func(t *testing.T) {
