@@ -590,14 +590,22 @@ it("keeps a column clicked after a Sort by change over that change", async () =>
   expect(sortOf(/Size/)).toBe("descending");
 });
 
-it("drops a Sort by change that a saved search replaced", async () => {
+it("keeps a Sort by change when Advanced is closed without searching", async () => {
   startWithFolder();
   await screen.findByRole("cell", { name: "Reports" });
   await advanced();
   await chooseModifiedDescending();
   await escape();
-  await fireEvent.click(screen.getByRole("button", { name: "Searches" }));
-  await screen.findByRole("main", { name: "Searches" });
+  await fireEvent.dblClick(screen.getByRole("cell", { name: "Reports" }));
+  await waitFor(() => expect(sortOf(/Modified/)).toBe("descending"));
+});
+
+it("drops a Sort by change that a saved search replaced", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await chooseModifiedDescending();
+  await fireEvent.click(screen.getByRole("button", { name: "Save…" }));
   await fireEvent.click(await screen.findByRole("button", { name: "Run Newest" }));
   await screen.findByRole("region", { name: "Frozen query results" });
   await searchFromBox();

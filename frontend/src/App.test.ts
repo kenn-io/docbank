@@ -1775,6 +1775,24 @@ it("keeps the picked sort across folders, tags, Back, and a restart", async () =
   expect(sortOf(/Modified/)).toBe("descending");
 });
 
+it("sorts a tag by full path until a sort is picked", async () => {
+  prepareSelectionApp();
+  installSelectionBackend();
+  render(App);
+  await screen.findByRole("cell", { name: "Reports" });
+  await fireEvent.click(
+    screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+  );
+  await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
+  await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
+  expect(sortOf(/Document/)).toBe("ascending");
+  expect(
+    screen
+      .getAllByRole("cell", { name: /^\/(readme\.txt|Reports\/alpha\.txt)$/ })
+      .map((cell) => cell.getAttribute("aria-label")),
+  ).toEqual(["/readme.txt", "/Reports/alpha.txt"]);
+});
+
 it("keeps the picked sort when browser storage can't save it", async () => {
   vi.stubGlobal("localStorage", {
     getItem: () => null,

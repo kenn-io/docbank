@@ -3248,7 +3248,8 @@
 
   // A folder or tag opens in the kept order; the Document column sorts by path in a tag.
   function applyKeptSort(tag: boolean): void {
-    sortField = tag && keptSort?.field === "name" ? "path" : (keptSort?.field ?? "name");
+    const field = keptSort?.field ?? "name";
+    sortField = tag && field === "name" ? "path" : field;
     sortDirection = keptSort?.direction ?? "asc";
   }
 
@@ -4452,6 +4453,8 @@
 
   function closeQueryEditor(): void {
     queryBarOpen = false;
+    // Leaving Advanced keeps a Sort by change; Cancel discards it.
+    if (savedQueryDraft) keepRunSort(savedQueryDraft.sort);
     if (!queryDraftChanged) {
       sortPicked = false;
       savedQueryDraft = snapshot.state.query ?? null;

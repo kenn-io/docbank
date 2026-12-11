@@ -83,8 +83,8 @@ you do not need to recognize its media type.
   inspected row intact. Search results also keep their own sort order.
 - Click **Document**, **Type**, **Size**, or **Modified** to sort, and click
   the active heading again to reverse the order. Every folder and tag opens in
-  that order, or the one you search with after changing **Sort by** under
-  **Advanced**, until you pick another. Directories stay grouped ahead
+  that order, or the one you pick with **Sort by** under **Advanced**, until
+  you pick another; **Cancel** in Advanced keeps the old order. Directories stay grouped ahead
   of files in folder views. Narrow windows hide **Type** first, then
   **Modified**. Deep folder paths show the first folder and the last two, with
   the folders in between tucked into the **…** menu.
