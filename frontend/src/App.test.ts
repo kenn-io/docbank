@@ -1706,6 +1706,15 @@ it("clears page selection across folder, Back, query, tag-filter, and session tr
   expect(screen.queryByText(/selected on this page/)).toBeNull();
 });
 
+const sortOf = (name: RegExp) =>
+  screen.getByRole("columnheader", { name }).getAttribute("aria-sort");
+const clickHeader = (name: RegExp) =>
+  fireEvent.click(within(screen.getByRole("columnheader", { name })).getByRole("button"));
+const openReports = async () => {
+  await fireEvent.dblClick(await screen.findByRole("cell", { name: "Reports" }));
+  await screen.findByRole("cell", { name: "alpha.txt" });
+};
+
 it("restores tag navigation and sort after opening folders or All files", async () => {
   prepareSelectionApp();
   installSelectionBackend();
@@ -1732,10 +1741,10 @@ it("restores tag navigation and sort after opening folders or All files", async 
   // A different order picked in the folder is the one the tag shows after Back.
   await fireEvent.dblClick(screen.getByRole("cell", { name: "/Reports" }));
   await screen.findByRole("cell", { name: "alpha.txt" });
-  await clickHeader(/Document/);
+  await clickHeader(/Modified/);
   await fireEvent.click(screen.getByRole("button", { name: "Back to previous directory" }));
   await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
-  expect(sortOf(/Document/)).toBe("ascending");
+  expect(sortOf(/Modified/)).toBe("descending");
   const nav = screen.getByRole("navigation", { name: "Docbank navigation" });
   await fireEvent.click(within(nav).getByRole("button", { name: "All files" }));
   await screen.findByRole("cell", { name: "Reports" });
@@ -1745,15 +1754,6 @@ it("restores tag navigation and sort after opening folders or All files", async 
   await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
   expect(screen.queryByRole("combobox", { name: "Browse or filter by tag: All tags" })).toBeNull();
 });
-
-const sortOf = (name: RegExp) =>
-  screen.getByRole("columnheader", { name }).getAttribute("aria-sort");
-const clickHeader = (name: RegExp) =>
-  fireEvent.click(within(screen.getByRole("columnheader", { name })).getByRole("button"));
-const openReports = async () => {
-  await fireEvent.dblClick(await screen.findByRole("cell", { name: "Reports" }));
-  await screen.findByRole("cell", { name: "alpha.txt" });
-};
 
 it("keeps the picked sort across tags and a restart", async () => {
   prepareSelectionApp();

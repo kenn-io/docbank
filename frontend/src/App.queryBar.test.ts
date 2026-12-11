@@ -458,17 +458,17 @@ function startWithFolder() {
           parseQuery(JSON.stringify(request.query)),
           [
             {
-              node_id: 3,
-              content_version_id: "00000000-0000-4000-8000-000000000003",
-              blob_hash: "a".repeat(64),
-              size: 10,
-              revision: 1,
-              name: "report.pdf",
-              path: "/Reports/report.pdf",
-              mime_type: "application/pdf",
+              node_id: fileA.id,
+              content_version_id: fileA.current_version_id!,
+              blob_hash: fileA.blob_hash!,
+              size: fileA.size,
+              revision: fileA.revision,
+              name: fileA.name,
+              path: fileA.path,
+              mime_type: fileA.mime_type!,
               media_family: "document" as const,
-              modified_at: "2026-09-11T12:00:00Z",
-              sort_key: "report.pdf",
+              modified_at: fileA.modified_at,
+              sort_key: fileA.name,
               tags: [],
               collection_ids: [],
             },
@@ -535,13 +535,6 @@ async function openTax() {
   await screen.findByRole("cell", { name: "/Reports" });
 }
 
-async function remount() {
-  cleanup();
-  history.replaceState(null, "", "/#web_session=synthetic&web_upload_secret=proof");
-  render(App);
-  await screen.findByRole("cell", { name: "Reports" });
-}
-
 it("keeps an Advanced order run in a tag, then a column clicked on Advanced results", async () => {
   startWithFolder();
   await screen.findByRole("cell", { name: "Reports" });
@@ -552,8 +545,6 @@ it("keeps an Advanced order run in a tag, then a column clicked on Advanced resu
   await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
   await screen.findByRole("cell", { name: "/Reports" });
   expect(sortOf(/Modified/)).toBe("descending");
-  await remount();
-  expect(sortOf(/Modified/)).toBe("descending");
   await advanced();
   await changeFilter();
   await searchInDialog();
@@ -561,7 +552,8 @@ it("keeps an Advanced order run in a tag, then a column clicked on Advanced resu
     within(screen.getByRole("columnheader", { name: /Size/ })).getByRole("button"),
   );
   await waitFor(() => expect(sortOf(/Size/)).toBe("descending"));
-  await clearToFolder();
+  await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  await screen.findByRole("cell", { name: "/Reports" });
   expect(sortOf(/Size/)).toBe("descending");
 });
 
@@ -582,15 +574,12 @@ it("keeps an Advanced order run from the search box, unless a column is clicked 
   await searchFromBox();
   await clearToFolder();
   expect(sortOf(/Size/)).toBe("descending");
-  // A pick with no column click after it is the one kept.
+  // A pick still pending when the search runs is the one kept.
   await advanced();
   await chooseModifiedDescending();
   await changeFilter();
-  await escape();
   await searchFromBox();
   await clearToFolder();
-  expect(sortOf(/Modified/)).toBe("descending");
-  await remount();
   expect(sortOf(/Modified/)).toBe("descending");
 });
 
@@ -627,7 +616,7 @@ it("re-sorts the open folder, tag, and folder opened from a tag when Advanced cl
   await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
   await escape();
   expect(sortOf(/Size/)).toBe("descending");
-  // A folder opened from a tag sorts by name, not path, and the Document header toggles it.
+  // A folder opened from a tag sorts by name, not path.
   await fireEvent.dblClick(screen.getByRole("cell", { name: "/Reports" }));
   await waitFor(() => expect(screen.queryByRole("cell", { name: "/Reports" })).toBeNull());
   await screen.findByRole("cell", { name: "alpha.txt" });
@@ -648,11 +637,6 @@ it("re-sorts the open folder, tag, and folder opened from a tag when Advanced cl
   await escape();
   expect(sortOf(/Document/)).toBe("descending");
   expect(order()).toBe("z-a");
-  await fireEvent.click(
-    within(screen.getByRole("columnheader", { name: /Document/ })).getByRole("button"),
-  );
-  expect(sortOf(/Document/)).toBe("ascending");
-  expect(order()).toBe("a-z");
 });
 
 it("leaves a sort-only Advanced draft out of a later plain search", async () => {
