@@ -2659,14 +2659,13 @@
   }
 
   // A plan whose download size differs from the one on screen isn't consented to: show the new size and stop.
-  async function applyConsentedLocalText(session: typeof webSession): Promise<boolean> {
+  async function applyConsentedLocalText(
+    session: typeof webSession,
+    shown: number | undefined,
+  ): Promise<boolean> {
     const plan = await generated.planLocalText({ server: "auto" }, { session });
-    if (
-      session === webSession &&
-      localText.status &&
-      (plan.download_bytes ?? localText.status.download_bytes) !== localText.status.download_bytes
-    ) {
-      localText.status.download_bytes = plan.download_bytes ?? 0;
+    if (session === webSession && shown !== undefined && (plan.download_bytes ?? shown) !== shown) {
+      if (localText.status) localText.status.download_bytes = plan.download_bytes ?? 0;
       return false;
     }
     await generated.applyLocalText(
@@ -2679,12 +2678,13 @@
   // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
   async function turnOnLocalText(): Promise<void> {
     const session = webSession;
+    const shown = localText.status?.download_bytes;
     localText.pending = true;
     localText.error = "";
     let error = "";
     let applied = false;
     try {
-      applied = await applyConsentedLocalText(session);
+      applied = await applyConsentedLocalText(session, shown);
     } catch (cause) {
       if (session !== webSession) return;
       if (cause instanceof APIError && cause.status === 401) return handleFailure(cause);
