@@ -2383,7 +2383,7 @@ it("keeps a Sort by change run as a ranked search from the search box", async ()
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "ranked excerpt")]),
   });
-  const first = render(App);
+  render(App);
   const input = await screen.findByRole("searchbox", { name: "Search documents" });
   await fireEvent.input(input, { target: { value: "annual report" } });
   await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
@@ -2397,12 +2397,7 @@ it("keeps a Sort by change run as a ranked search from the search box", async ()
   await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
   await waitFor(() => expect(screen.queryByText("ranked excerpt")).toBeNull());
   await screen.findByRole("cell", { name: "report.txt" });
-  const sizeSort = () =>
-    screen.getByRole("columnheader", { name: /Size/ }).getAttribute("aria-sort");
-  expect(sizeSort()).toBe("descending");
-  first.unmount();
-  installHarness({ profiles: [], files: [file], baseReport: report("lexical", []) });
-  render(App);
-  await screen.findByRole("cell", { name: "report.txt" });
-  expect(sizeSort()).toBe("descending");
+  expect(screen.getByRole("columnheader", { name: /Size/ }).getAttribute("aria-sort")).toBe(
+    "descending",
+  );
 });

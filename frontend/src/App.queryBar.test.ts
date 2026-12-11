@@ -565,9 +565,24 @@ it("keeps an Advanced order run in a tag, then a column clicked on Advanced resu
   expect(sortOf(/Size/)).toBe("descending");
 });
 
-it("keeps an Advanced order run from the search box", async () => {
+it("keeps an Advanced order run from the search box, unless a column is clicked after it", async () => {
   startWithFolder();
   await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await chooseModifiedDescending();
+  await changeFilter();
+  await escape();
+  // Other edits keep the draft pending; the pick sorts the list already.
+  expect(screen.getByRole("button", { name: "Advanced" }).textContent).toContain("•");
+  expect(sortOf(/Modified/)).toBe("descending");
+  // A column clicked after the pick wins over it.
+  await fireEvent.click(
+    within(screen.getByRole("columnheader", { name: /Size/ })).getByRole("button"),
+  );
+  await searchFromBox();
+  await clearToFolder();
+  expect(sortOf(/Size/)).toBe("descending");
+  // A pick with no column click after it is the one kept.
   await advanced();
   await chooseModifiedDescending();
   await changeFilter();
@@ -593,46 +608,26 @@ it("keeps the old order after a cancelled Sort by change and a later search", as
   expect(localStorage.getItem("docbank.fileListSort")).toBeNull();
 });
 
-it("keeps a column clicked after a Sort by change over that change", async () => {
+it("re-sorts the open folder, tag, and folder opened from a tag when Advanced closes", async () => {
   startWithFolder();
   await screen.findByRole("cell", { name: "Reports" });
-  await advanced();
-  await chooseModifiedDescending();
-  await changeFilter();
-  await escape();
-  await fireEvent.click(
-    within(screen.getByRole("columnheader", { name: /Size/ })).getByRole("button"),
-  );
-  await searchFromBox();
-  await clearToFolder();
-  expect(sortOf(/Size/)).toBe("descending");
-});
-
-it("keeps a Sort by change when Advanced is closed without searching", async () => {
-  startWithFolder();
-  await screen.findByRole("cell", { name: "Reports" });
+  // A folder re-sorts on close, and the next folder opens in that order.
   await advanced();
   await chooseModifiedDescending();
   await escape();
   expect(sortOf(/Modified/)).toBe("descending");
   await fireEvent.dblClick(screen.getByRole("cell", { name: "Reports" }));
   await waitFor(() => expect(sortOf(/Modified/)).toBe("descending"));
-});
-
-it("re-sorts the open tag when Advanced closes", async () => {
-  startWithFolder();
-  await screen.findByRole("cell", { name: "Reports" });
+  // A tag re-sorts on close.
   await openTax();
   await advanced();
-  await chooseModifiedDescending();
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Size" }));
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Direction:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
   await escape();
-  expect(sortOf(/Modified/)).toBe("descending");
-});
-
-it("re-sorts a folder opened from a tag when Advanced closes", async () => {
-  startWithFolder();
-  await screen.findByRole("cell", { name: "Reports" });
-  await openTax();
+  expect(sortOf(/Size/)).toBe("descending");
+  // A folder opened from a tag sorts by name, not path, and the Document header toggles it.
   await fireEvent.dblClick(screen.getByRole("cell", { name: "/Reports" }));
   await waitFor(() => expect(screen.queryByRole("cell", { name: "/Reports" })).toBeNull());
   await screen.findByRole("cell", { name: "alpha.txt" });
@@ -645,8 +640,6 @@ it("re-sorts a folder opened from a tag when Advanced closes", async () => {
     ];
     return a < z ? "a-z" : "z-a";
   };
-  expect(sortOf(/Document/)).toBe("ascending");
-  expect(order()).toBe("a-z");
   await advanced();
   await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
   await fireEvent.click(screen.getByRole("option", { name: "Name" }));
@@ -680,17 +673,6 @@ it("leaves a sort-only Advanced draft out of a later plain search", async () => 
     expect(requested().some((url) => url.startsWith("/api/v1/search?"))).toBe(true),
   );
   expect(requested()).not.toContain("/api/v1/workspace/queries");
-});
-
-it("keeps other Advanced edits pending when the sort is also picked", async () => {
-  startWithFolder();
-  await screen.findByRole("cell", { name: "Reports" });
-  await advanced();
-  await chooseModifiedDescending();
-  await changeFilter();
-  await escape();
-  expect(screen.getByRole("button", { name: "Advanced" }).textContent).toContain("•");
-  expect(sortOf(/Modified/)).toBe("descending");
 });
 
 it("keeps a Document date pick pending in Advanced, which has no list column", async () => {

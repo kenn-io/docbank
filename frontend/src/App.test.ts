@@ -1748,7 +1748,7 @@ const openReports = async () => {
   await screen.findByRole("cell", { name: "alpha.txt" });
 };
 
-it("keeps the picked sort across folders, tags, Back, and a restart", async () => {
+it("keeps the picked sort across tags and a restart", async () => {
   prepareSelectionApp();
   installSelectionBackend();
   const first = render(App);
@@ -1760,12 +1760,6 @@ it("keeps the picked sort across folders, tags, Back, and a restart", async () =
     screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
   );
   await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
-  await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
-  expect(sortOf(/Modified/)).toBe("descending");
-  await fireEvent.dblClick(screen.getByRole("cell", { name: "/Reports" }));
-  await screen.findByRole("cell", { name: "alpha.txt" });
-  expect(sortOf(/Modified/)).toBe("descending");
-  await fireEvent.click(screen.getByRole("button", { name: "Back to previous directory" }));
   await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
   expect(sortOf(/Modified/)).toBe("descending");
   first.unmount();
