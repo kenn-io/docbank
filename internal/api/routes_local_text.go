@@ -61,6 +61,24 @@ func fromLocalTextPlan(p processing.LocalTextPlan) LocalTextPlan {
 		Retained: p.Retained, Target: p.Target, Profiles: p.Profiles, RetainedClasses: p.RetainedClasses, Scope: p.Scope, Managed: p.Managed, Flow: fromProcessingPlan(processing.Plan{Flow: p.Flow}).Flow}
 }
 
+// localTextPlanWithSize reports the download size the status read shows, so the
+// plan a user consents to carries the size they saw.
+func localTextPlanWithSize(ctx context.Context, d Deps, target processing.LocalTextTarget) (LocalTextPlan, error) {
+	plan, err := d.LocalText.PlanTarget(ctx, target)
+	if err != nil {
+		return LocalTextPlan{}, err
+	}
+	body := fromLocalTextPlan(plan)
+	if d.LocalTextStatus != nil {
+		status, err := d.LocalTextStatus(ctx)
+		if err != nil {
+			return LocalTextPlan{}, err
+		}
+		body.DownloadBytes = &status.DownloadBytes
+	}
+	return body, nil
+}
+
 func registerLocalTextRoutes(api huma.API, d Deps) {
 	type statusOutput struct{ Body LocalTextStatus }
 	huma.Register(api, huma.Operation{OperationID: "getLocalTextStatus", Method: http.MethodGet,
@@ -86,11 +104,11 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			if d.LocalText == nil {
 				return nil, processingUnavailable()
 			}
-			plan, err := d.LocalText.PlanTarget(ctx, processing.LocalTextTarget{Server: input.Body.Server, EmbeddingServer: input.Body.EmbeddingServer, EmbeddingModel: input.Body.EmbeddingModel, EmbeddingDimensions: input.Body.EmbeddingDimensions})
+			plan, err := localTextPlanWithSize(ctx, d, processing.LocalTextTarget{Server: input.Body.Server, EmbeddingServer: input.Body.EmbeddingServer, EmbeddingModel: input.Body.EmbeddingModel, EmbeddingDimensions: input.Body.EmbeddingDimensions})
 			if err != nil {
 				return nil, fromProcessingError(err)
 			}
-			return &output{Body: fromLocalTextPlan(plan)}, nil
+			return &output{Body: plan}, nil
 		})
 	type lanesOutput struct {
 		Body struct {
