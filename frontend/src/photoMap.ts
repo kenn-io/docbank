@@ -7,19 +7,17 @@ export interface MapTiles {
   provider: string;
 }
 function isMapTiles(value: unknown): value is MapTiles {
+  const kinds = {
+    tile_url: "string",
+    host: "string",
+    attribution: "string",
+    max_zoom: "number",
+    provider: "string",
+  };
   return (
     typeof value === "object" &&
     value !== null &&
-    "tile_url" in value &&
-    typeof value.tile_url === "string" &&
-    "host" in value &&
-    typeof value.host === "string" &&
-    "attribution" in value &&
-    typeof value.attribution === "string" &&
-    "max_zoom" in value &&
-    typeof value.max_zoom === "number" &&
-    "provider" in value &&
-    typeof value.provider === "string"
+    Object.entries(kinds).every(([key, kind]) => typeof Reflect.get(value, key) === kind)
   );
 }
 export function mapTiles(): MapTiles {
