@@ -1407,6 +1407,21 @@ it("turns on search by meaning and restarts from the search hint", async () => {
   expect(harness.restarts).toEqual([{ open_window: true }]);
 });
 
+it("offers no Turn on until the status read lands, and retries a failed read", async () => {
+  let status: unknown = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
+  searchWithMeaningOff({ status: () => status });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText("Daemon busy")).toBeTruthy();
+  expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
+
+  status = localOff;
+  await fireEvent.click(within(hint).getByRole("button", { name: "Try again" }));
+  expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+  expect(within(hint).getByRole("button", { name: "Turn on" })).toBeTruthy();
+});
+
 it("shows a restart started from the search hint in Settings", async () => {
   const harness = searchWithMeaningOff({
     status: () => localSaved,

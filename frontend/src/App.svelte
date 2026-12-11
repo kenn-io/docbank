@@ -5756,15 +5756,18 @@
                         <RestartDocbank {restart} size="sm" />
                       {:else if localText.pending}
                         Turning on search by meaning…
-                      {:else if status || localText.readError}
+                      {:else if status}
                         <SearchByMeaningHint
                           labels={{
-                            hint: status?.download_bytes
+                            hint: status.download_bytes
                               ? `${searchByMeaningOff} · Downloads ${formatSize(status.download_bytes)} once`
                               : searchByMeaningOff,
                           }}
                           onturnon={turnOnLocalText}
                         />
+                      {:else if localText.readError}
+                        {localText.readError}
+                        <Button size="sm" onclick={() => readLocalTextStatus()}>Try again</Button>
                       {:else}
                         {searchByMeaningOff}
                       {/if}
