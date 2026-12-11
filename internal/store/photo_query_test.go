@@ -1202,13 +1202,18 @@ func checkPhotoBrowseLocalCaptureDate(t *testing.T, open func(*testing.T) *Store
 			photoTimestamp(tc.stamp, tc.stamp, document.SourceMetadataPrecisionMinute,
 				document.SourceMetadataTimezoneOffset, tc.offset)))
 	}
-	for _, raw := range []string{
-		`{"filters":{"capture_after":"2024-01-01","capture_before":"2024-01-02"}}`,
-		`{"syntax":"advanced","text":"capture_after:2024-01-01 AND capture_before:2024-01-02"}`,
+	for _, tc := range []struct{ want, filters, advanced string }{
+		{"january-1.jpg", `{"filters":{"capture_after":"2024-01-01","capture_before":"2024-01-02"}}`,
+			`{"syntax":"advanced","text":"capture_after:2024-01-01 AND capture_before:2024-01-02"}`},
+		// Its UTC instant falls on January 1, so a padded lower bound must still keep its local day.
+		{"january-2.jpg", `{"filters":{"capture_after":"2024-01-02","capture_before":"2024-01-03"}}`,
+			`{"syntax":"advanced","text":"capture_after:2024-01-02 AND capture_before:2024-01-03"}`},
 	} {
-		page := browsePhotoPage(t, s, raw)
-		require.Len(t, page.Items, 1)
-		require.Equal(t, "january-1.jpg", page.Items[0].Name)
+		for _, raw := range []string{tc.filters, tc.advanced} {
+			page := browsePhotoPage(t, s, raw)
+			require.Len(t, page.Items, 1, raw)
+			require.Equal(t, tc.want, page.Items[0].Name, raw)
+		}
 	}
 	page := browsePhotoPage(t, s, `{"sort":{"field":"capture_time","direction":"asc"}}`)
 	require.Equal(t, "january-2.jpg", page.Items[0].Name, "sorting still uses the recorded offset")
