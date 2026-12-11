@@ -639,26 +639,31 @@ func photoBrowseCollapsedMatch(compiled CompiledQuery, generation string, covera
 }
 
 func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
+	var predicate, later compiledQueryFragment
+	var err error
 	if compiled.Query.Filters.CollapseDuplicates {
-		matched, later, err := photoBrowseCollapsedMatch(compiled, generation, coverage)
-		if err != nil {
-			return compiledQueryFragment{}, err
+		predicate, later, err = photoBrowseCollapsedMatch(compiled, generation, coverage)
+	} else {
+		var profile *string
+		if coverage.Configuration == photoBrowseConfiguredCoverage {
+			profile = &coverage.ProfileFingerprint
 		}
-		return compiledQueryFragment{
-			sql:       `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + matched.sql + ` AND n.id NOT IN (` + later.sql + `))`,
-			args:      append(append([]any(nil), matched.args...), later.args...),
-			relations: matched.relations | later.relations,
-		}, nil
+		predicate, err = compiled.bind(generation, profile)
 	}
-	var profile *string
-	if coverage.Configuration == photoBrowseConfiguredCoverage {
-		profile = &coverage.ProfileFingerprint
-	}
-	predicate, err := compiled.bind(generation, profile)
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}, nil
+	where := predicate.sql
+	args := predicate.args
+	if later.sql != "" {
+		where += ` AND n.id NOT IN (` + later.sql + `)`
+		args = append(append([]any(nil), args...), later.args...)
+	}
+	return compiledQueryFragment{
+		sql:       `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + where + `)`,
+		args:      args,
+		relations: predicate.relations | later.relations,
+	}, nil
 }
 
 // photoTextOperands joins the matches of the non-negated text operands, all
