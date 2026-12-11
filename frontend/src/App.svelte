@@ -1793,16 +1793,24 @@
       .then((apply) => {
         if (controller.signal.aborted) return;
         handledReturns = returned;
+        error = "";
         apply();
+        void loadTagCatalog(false, true);
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted) return;
         handledReturns = returned;
-        // Other failures leave the list in place; the next return reads it again.
-        if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
+        handleReturnFailure(cause);
       });
     return () => controller.abort();
   });
+
+  // A removed folder or tag ends where Refresh would. Other failures leave the list in place
+  // and show the error; the next return reads it again.
+  function handleReturnFailure(cause: unknown): void {
+    if (!(cause instanceof APIError && cause.status === 404)) handleFailure(cause);
+    else if (rows.length > 0 || !error) refreshCurrentView();
+  }
 
   async function updateFolderList(folder: Node, options: { session: string }): Promise<() => void> {
     const { page, row, kept } = await folderPage(folder.id, options);
@@ -1846,29 +1854,37 @@
       { limit: folderPageSize, offset: 0 },
       options,
     );
-    const row = selected;
-    let kept: Node | undefined;
-    if (row && page.total > page.items.length && rows.indexOf(row) < folderPageSize) {
+    const { row, kept } = await keptSelection(async (row) => {
+      if (page.total <= page.items.length || rows.indexOf(row) >= folderPageSize) return undefined;
       const node = await readUnlisted(row.node.id, page.items, options);
-      if (node?.parent_id === folderID) kept = node;
-    }
+      return node?.parent_id === folderID ? node : undefined;
+    });
     return { page, row, kept };
   }
 
   async function tagPage(tagID: string, options: { session: string }) {
     const params = { limit: 1000, offset: 0, live_only: true };
     const page = await generated.listTagNodes(tagID, params, options);
-    const row = selected;
-    let kept: Node | undefined;
-    if (row && page.total > page.items.length) {
+    const { row, kept } = await keptSelection(async (row) => {
+      if (page.total <= page.items.length) return undefined;
       const listed = page.items.map((item) => item.node);
       const node = await readUnlisted(row.node.id, listed, options);
-      if (node) {
-        const tags = await liveNodeTags(options.session, node.id);
-        if (tags.items.some((tag) => tag.id === tagID)) kept = node;
-      }
-    }
+      if (!node) return undefined;
+      const tags = await liveNodeTags(options.session, node.id);
+      return tags.items.some((tag) => tag.id === tagID) ? node : undefined;
+    });
     return { page, row, kept };
+  }
+
+  // Looks up the selected row, again when the selection changed while the lookup was pending.
+  async function keptSelection(lookup: (row: Row) => Promise<Node | undefined>) {
+    let row: Row | undefined;
+    let kept: Node | undefined;
+    do {
+      row = selected;
+      kept = row ? await lookup(row) : undefined;
+    } while (selected !== row);
+    return { row, kept };
   }
 
   // The node, when the page omits it and it is still live.
