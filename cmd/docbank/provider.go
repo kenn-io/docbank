@@ -10,7 +10,6 @@ import (
 	"io"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"uuid"
 
@@ -198,41 +197,14 @@ var providerVaultsCmd = &cobra.Command{
 }
 
 func unknownProviderError(wanted string, names []string) error {
-	if len(names) == 0 {
-		return fmt.Errorf("no provider named %q; add one with docbank provider configure", wanted)
-	}
-	return fmt.Errorf("no provider named %q; providers: %s", wanted, quotedNames(names))
+	slices.Sort(names)
+	return fmt.Errorf("no provider named %q; providers: %s", wanted, cmp.Or(strings.Join(names, ", "), "none"))
 }
 
-// unknownVaultError lists the vaults by name, adding the ID where two share one.
-func unknownVaultError(providerName, wanted string, names map[uuid.UUID]string) error {
-	if len(names) == 0 {
-		return fmt.Errorf("provider %s has no vault %q; it lists no vaults", providerName, wanted)
-	}
-	shared := make(map[string]int, len(names))
-	for _, name := range names {
-		shared[name]++
-	}
-	ids := slices.SortedFunc(maps.Keys(names), func(a, b uuid.UUID) int {
-		return cmp.Or(strings.Compare(names[a], names[b]), strings.Compare(a.String(), b.String()))
-	})
-	choices := make([]string, len(ids))
-	for i, id := range ids {
-		choices[i] = strconv.Quote(names[id])
-		if shared[names[id]] > 1 {
-			choices[i] += " (ID " + id.String() + ")"
-		}
-	}
-	return fmt.Errorf("provider %s has no vault %q; vaults: %s", providerName, wanted, strings.Join(choices, ", "))
-}
-
-// quotedNames sorts names and lists them, each in quotes.
-func quotedNames(names []string) string {
-	quoted := make([]string, len(names))
-	for i, name := range slices.Sorted(slices.Values(names)) {
-		quoted[i] = strconv.Quote(name)
-	}
-	return strings.Join(quoted, ", ")
+// unknownVaultError takes one choice per vault, each with its ID, because a name alone may not select it.
+func unknownVaultError(providerName, wanted string, choices []string) error {
+	slices.Sort(choices)
+	return fmt.Errorf("provider %s has no vault %q; vaults: %s", providerName, wanted, cmp.Or(strings.Join(choices, ", "), "none"))
 }
 
 func loadProviders() (config.HostedProvidersFile, error) {

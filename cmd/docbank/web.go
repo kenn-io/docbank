@@ -199,11 +199,11 @@ func chooseDiscoveredVault(vaults []hostedvault.VaultSummary, providerName, want
 	case 1:
 		return matched[0], nil
 	case 0:
-		names := make(map[uuid.UUID]string, len(vaults))
-		for _, v := range vaults {
-			names[v.ID] = v.Name
+		choices := make([]string, len(vaults))
+		for i, v := range vaults {
+			choices[i] = fmt.Sprintf("%q (ID %s)", v.Name, v.ID)
 		}
-		return hostedvault.VaultSummary{}, unknownVaultError(providerName, wanted, names)
+		return hostedvault.VaultSummary{}, unknownVaultError(providerName, wanted, choices)
 	default:
 		return hostedvault.VaultSummary{}, fmt.Errorf("provider %s has %d vaults named %q; pass the vault ID from docbank provider vaults %s", providerName, len(matched), wanted, providerName)
 	}

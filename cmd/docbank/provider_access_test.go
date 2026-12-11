@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/require"
 
@@ -163,7 +164,16 @@ func TestProviderAccessNeedsApprovalThenOpensRenewsAndReleases(t *testing.T) {
 	require.ErrorContains(t, err, "waiting for your approval", out)
 	exampleService(t, state, "decline")
 	out, err = runCLI(t, "provider", "access", "work", "No such vault", "--wait", "0")
-	require.EqualError(t, err, `provider work has no vault "No such vault"; vaults: "Studio documents"`, out)
+	require.ErrorContains(t, err, `provider work has no vault "No such vault"; vaults: "Studio documents" (ID `, out)
+}
+
+func TestChooseProviderVaultPrefersAnIDOverAName(t *testing.T) {
+	studio := provider.Vault{ID: uuid.New(), Name: "Studio"}
+	lookalike := provider.Vault{ID: uuid.New(), Name: studio.ID.String()}
+
+	chosen, err := chooseProviderVault([]provider.Vault{lookalike, studio}, "work", studio.ID.String())
+	require.NoError(t, err)
+	require.Equal(t, studio, chosen)
 }
 
 func TestProviderAccessWaitsWhileThePersonDecides(t *testing.T) {

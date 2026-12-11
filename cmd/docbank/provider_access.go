@@ -134,7 +134,10 @@ func chooseProviderVault(vaults []provider.Vault, name, wanted string) (provider
 	id, _ := uuid.Parse(wanted)
 	var found []provider.Vault
 	for _, vault := range vaults {
-		if (id != uuid.Nil() && vault.ID == id) || vault.Name == wanted {
+		if id != uuid.Nil() && vault.ID == id {
+			return vault, nil
+		}
+		if vault.Name == wanted {
 			found = append(found, vault)
 		}
 	}
@@ -142,11 +145,11 @@ func chooseProviderVault(vaults []provider.Vault, name, wanted string) (provider
 	case 1:
 		return found[0], nil
 	case 0:
-		names := make(map[uuid.UUID]string, len(vaults))
-		for _, vault := range vaults {
-			names[vault.ID] = vault.Name
+		choices := make([]string, len(vaults))
+		for i, vault := range vaults {
+			choices[i] = fmt.Sprintf("%q (ID %s)", vault.Name, vault.ID)
 		}
-		return provider.Vault{}, unknownVaultError(name, wanted, names)
+		return provider.Vault{}, unknownVaultError(name, wanted, choices)
 	default:
 		return provider.Vault{}, fmt.Errorf("provider %s has %d vaults named %q; name one by its ID", name, len(found), wanted)
 	}
