@@ -26,7 +26,7 @@
     initialPageSize?: 50 | 100 | 250;
     runError?: string;
     onchange: (query: Query) => void;
-    onsort: () => void;
+    onsort: (sort: Query["sort"]) => void;
     onrun: (query: Query, options: SnapshotOptions) => void;
     onsave: () => void;
     onclose: () => void;
@@ -314,7 +314,7 @@
                   ...draft,
                   sort: { ...draft.sort, field: value as Query["sort"]["field"] },
                 };
-                onsort();
+                onsort(draft.sort);
                 validate(true);
               }}
             />
@@ -327,7 +327,7 @@
                   ...draft,
                   sort: { ...draft.sort, direction: value as Query["sort"]["direction"] },
                 };
-                onsort();
+                onsort(draft.sort);
                 validate(true);
               }}
             />

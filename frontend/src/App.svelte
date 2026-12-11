@@ -1517,7 +1517,7 @@
   // The order folders and tags open in, kept even when browser storage fails.
   let keptSort = readSavedSort();
   // Whether the user changed Sort by in the search being edited.
-  let sortPicked = false;
+  let pickedSort: Query["sort"] | null = null;
   let selectedAudit = $state<AuditStatus | null>(null);
   let auditError = $state("");
 
@@ -2407,7 +2407,7 @@
     queryDraftSettings = null;
     queryDraftFromDefinition = false;
     queryDraftRevision++;
-    sortPicked = false;
+    pickedSort = null;
     const url = new URL(location.href);
     const params = new URLSearchParams(url.hash.slice(1));
     url.hash = new URLSearchParams(
@@ -3189,7 +3189,7 @@
         openQueryEditor();
         return;
       }
-      keepRunSort(draft.sort);
+      keepRunSort();
       querySettingsApplied ||= queryDraftChanged;
       leavePage();
       await submitSnapshot(
@@ -3199,7 +3199,7 @@
       return;
     }
     if (docsPage && !draft.text.trim()) return;
-    keepRunSort(draft.sort);
+    keepRunSort();
     leavePage();
     queryBarOpen = false;
     naturalSearchMode = naturalProfile ? "auto" : "names";
@@ -3254,15 +3254,15 @@
   }
 
   function keepSort(field: SortField | undefined, direction: SortDirection): void {
-    sortPicked = false;
+    pickedSort = null;
     if (!field || field === "relevance") return;
     keptSort = { field: field === "path" ? "name" : field, direction };
     saveSort(keptSort);
   }
 
   // A search keeps its order only when the user changed Sort by for it.
-  function keepRunSort(sort: Query["sort"]): void {
-    if (sortPicked) keepSort(columnSortField(sort.field), sort.direction);
+  function keepRunSort(): void {
+    if (pickedSort) keepSort(columnSortField(pickedSort.field), pickedSort.direction);
   }
 
   function changeSearchSyntax(value: string): void {
@@ -3730,7 +3730,7 @@
 
   function changeSnapshotQuery(query: Query): void {
     if (!snapshot.state.options) return;
-    sortPicked = false;
+    pickedSort = null;
     querySettingsApplied = true;
     keepQueryDraft(query);
     void runSnapshot(query, snapshot.state.options);
@@ -4416,7 +4416,7 @@
     leavePage();
     try {
       if (value) {
-        sortPicked = false;
+        pickedSort = null;
         queryEditorVersion++;
         queryDraftRevision++;
         queryDraftFromDefinition = true;
@@ -4432,7 +4432,7 @@
   }
 
   function closeQueryDraft(): void {
-    sortPicked = false;
+    pickedSort = null;
     queryDraftRevision++;
     queryDraftFromDefinition = false;
     queryBarOpen = false;
@@ -4454,9 +4454,11 @@
   function closeQueryEditor(): void {
     queryBarOpen = false;
     // Leaving Advanced keeps a Sort by change; Cancel discards it.
-    if (savedQueryDraft) keepRunSort(savedQueryDraft.sort);
+    const picked = pickedSort !== null;
+    keepRunSort();
+    if (picked && !activeQuery && !snapshotActive) applyKeptSort(tagBrowse);
     if (!queryDraftChanged) {
-      sortPicked = false;
+      pickedSort = null;
       savedQueryDraft = snapshot.state.query ?? null;
       replaceQueryURL(savedQueryDraft);
     }
@@ -4469,7 +4471,7 @@
     createSearch={create}
     initialQuery={queryEditorInitial}
     onload={(query) => {
-      sortPicked = false;
+      pickedSort = null;
       queryEditorVersion++;
       queryDraftRevision++;
       queryDraftFromDefinition = true;
@@ -4477,7 +4479,7 @@
       queryDraftChanged = true;
     }}
     onopenquery={(query) => {
-      sortPicked = false;
+      pickedSort = null;
       leavePage();
       onclose();
       querySettingsApplied = true;
@@ -4963,9 +4965,9 @@
                 queryDraftChanged = queryDraftFromDefinition || dirty;
                 queryDraftSettings = settings;
               }}
-              onsort={() => (sortPicked = true)}
+              onsort={(sort) => (pickedSort = sort)}
               onrun={(query, options) => {
-                keepRunSort(query.sort);
+                keepRunSort();
                 if (keepsNaturalSearch(query, options)) {
                   void runNaturalSearchSorted(query);
                   return;

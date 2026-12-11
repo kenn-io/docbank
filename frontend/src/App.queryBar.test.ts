@@ -596,8 +596,31 @@ it("keeps a Sort by change when Advanced is closed without searching", async () 
   await advanced();
   await chooseModifiedDescending();
   await escape();
+  expect(sortOf(/Modified/)).toBe("descending");
   await fireEvent.dblClick(screen.getByRole("cell", { name: "Reports" }));
   await waitFor(() => expect(sortOf(/Modified/)).toBe("descending"));
+});
+
+it("re-sorts the open tag when Advanced closes", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await openTax();
+  await advanced();
+  await chooseModifiedDescending();
+  await escape();
+  expect(sortOf(/Modified/)).toBe("descending");
+});
+
+it("keeps the Sort by pick when Filters JSON is invalid", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await advanced();
+  await fireEvent.input(screen.getByLabelText("Filters JSON"), { target: { value: "{" } });
+  await chooseModifiedDescending();
+  await escape();
+  await fireEvent.dblClick(screen.getByRole("cell", { name: "Reports" }));
+  await waitFor(() => expect(sortOf(/Modified/)).toBe("descending"));
+  expect(localStorage.getItem("docbank.fileListSort")).toBe("modified:desc");
 });
 
 it("drops a Sort by change that a saved search replaced", async () => {
