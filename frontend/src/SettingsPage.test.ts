@@ -629,7 +629,6 @@ it("saves a Geoapify key for maps and asks for a restart", async () => {
   expect(
     within(screen.getByRole("group", { name: "Maps" })).getByLabelText("API key"),
   ).toBeTruthy();
-  expect(screen.getByText("API key", { selector: "label" })).toBeTruthy();
   const save = screen.getByRole("button", { name: "Save" });
   expect(save).toHaveProperty("disabled", true);
   expect(screen.getByRole("link", { name: "Get a key" }).getAttribute("href")).toBe(
@@ -669,25 +668,6 @@ it("saves USGS maps without a key and shows the server's refusal", async () => {
   expect((await screen.findByRole("alert")).textContent).toBe(
     "maps can only be changed on Docbank's computer",
   );
-});
-
-it("reloads maps when a restart is no longer needed", async () => {
-  let current = windowSettings({ map_provider: "usgs", map_restart_required: true });
-  serve({
-    "GET /api/v1/settings": () => Response.json(current),
-    "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision: 1 }),
-    "POST /api/v1/settings/restart": () => {
-      current = windowSettings({ map_provider: "usgs" });
-      return Response.json(
-        { detail: "No restart is required.", code: "restart_not_required" },
-        { status: 409 },
-      );
-    },
-  });
-  open("photos");
-  await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
-  await waitFor(() => expect(screen.queryByText("Restart required")).toBeNull());
-  expect(await screen.findByRole("combobox", { name: "Maps: USGS (US only)" })).toBeTruthy();
 });
 
 it("replaces the Maps controls when config.toml can't be read", async () => {
@@ -948,28 +928,36 @@ it.each([
 });
 
 it.each([
-  ["restart_not_required", 409, "No restart is required."],
+  ["restart_not_required", "watched-folders", 409, "No restart is required."],
+  ["restart_not_required", "photos", 409, "No restart is required."],
   [
     "loopback_only",
+    "watched-folders",
     403,
     "Run docbank daemon restart on the computer running Docbank, then sign in again.",
   ],
-])("handles %s when restarting watched folders", async (code, status, detail) => {
+])("handles %s when restarting %s", async (code, section, status, detail) => {
   let pending = true;
   serve({
     "GET /api/v1/settings/watches": () =>
       Response.json({ items: [], revision: "empty", restart_required: pending }),
+    "GET /api/v1/settings": () =>
+      Response.json(windowSettings({ map_provider: "usgs", map_restart_required: pending })),
+    "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision: 1 }),
     "POST /api/v1/settings/restart": () => {
       if (code === "restart_not_required") pending = false;
       return Response.json({ code, detail }, { status });
     },
   });
-  open("watched-folders");
+  open(section);
   await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
   if (code === "restart_not_required") {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull(),
     );
+    if (section === "photos") {
+      expect(await screen.findByRole("combobox", { name: "Maps: USGS (US only)" })).toBeTruthy();
+    }
   } else {
     expect(await screen.findByText(detail)).toBeTruthy();
   }

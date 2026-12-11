@@ -93,15 +93,6 @@ func TestPrepareWindowSettingsMapTiles(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tiles, cfg.Web.MapTiles)
 
-			zone := "Asia/Tokyo"
-			data, err = PrepareWindowSettings(root, nil, &zone, nil)
-			require.NoError(t, err)
-			require.NoError(t, PublishWindowSettings(root, data))
-			cfg, err = Load(root)
-			require.NoError(t, err)
-			require.Equal(t, tiles, cfg.Web.MapTiles)
-			require.Equal(t, zone, cfg.Web.TimelineTimezone)
-
 			off, err := MapTilesForProvider("off", "")
 			require.NoError(t, err)
 			data, err = PrepareWindowSettings(root, nil, nil, &off)

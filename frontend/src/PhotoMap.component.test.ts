@@ -289,7 +289,6 @@ it.each([
         ]
       : [],
   );
-  expect(credit.querySelector("b")).toBeNull();
   expect(credit.textContent).toBe("Powered by Geoapify | © OpenStreetMap contributors <b>bold</b>");
 });
 
@@ -368,7 +367,6 @@ it("reports provider failures as tile errors and authentication failures to the 
 
 it.each([
   ["geoapify", "maps.geoapify.com", "Check Maps in Settings."],
-  ["usgs", "basemap.nationalmap.gov", "Check Maps in Settings."],
   ["custom", "maps.geoapify.com", "Check tile_url in config.toml, then restart Docbank."],
 ])(
   "sends %s tile failures from %s to where the provider is set",

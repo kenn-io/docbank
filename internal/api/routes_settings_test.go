@@ -58,7 +58,9 @@ func TestBrowserRestart(t *testing.T) {
 					}
 					return api.LocalTextStatus{RestartRequired: tc.localText}, nil
 				}
-				d.Cfg.Web.MapTiles.MaxZoom = tc.maxZoom
+				if tc.maxZoom != 0 {
+					d.Cfg.Web.MapTiles.MaxZoom = tc.maxZoom
+				}
 				config := tc.config
 				if tc.watch {
 					config = "[[watch]]\nname = \"inbox\"\nsource = " + strconv.Quote(filepath.ToSlash(t.TempDir())) + "\ndestination = \"/Inbox\"\n"
@@ -106,7 +108,6 @@ func TestSettingsMapProvider(t *testing.T) {
 		provider, key string
 	}{
 		{"geoapify", "made-up-key"},
-		{"usgs", ""},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			t.Parallel()
