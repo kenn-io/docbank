@@ -2002,12 +2002,18 @@ providers:
 - **USGS (United States only)** needs no key. It draws the United States to
   zoom level 16 and only a rough world map elsewhere.
 
-Saving writes `tile_url`, `attribution`, and `max_zoom` to `[web.map_tiles]` in
-`config.toml`. Choosing **Off** clears the address and credit line. Settings
-changes maps only on the computer running Docbank.
+Saving sets `tile_url`, `attribution`, and `max_zoom` for `web.map_tiles` in
+`config.toml`. It updates those keys where the file already has them and adds
+the rest to the most specific table the file already has, so after a save they may sit under `[web]` as
+`map_tiles.tile_url` or at the top as `web.map_tiles.tile_url` rather than in a
+`[web.map_tiles]` section. Choosing **Off** clears the address and credit line.
+Settings changes maps only on the computer running Docbank.
 
 For any other provider, edit `config.toml` and restart the daemon; Settings
-then shows the map as **Custom (config.toml)**:
+then shows the map as **Custom (config.toml)**. If the file already sets any
+`map_tiles` key, change those keys where they are; adding a second
+`[web.map_tiles]` section, or one beside dotted `map_tiles` keys, makes the
+file invalid. A file with no map keys can use a section:
 
 ```toml
 [web.map_tiles]

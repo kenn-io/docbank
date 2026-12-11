@@ -624,6 +624,10 @@ it("saves a Geoapify key for maps and restarts Docbank", async () => {
   ).toBeTruthy();
   expect(screen.queryByLabelText("API key")).toBeNull();
   await choose("Maps", "Geoapify");
+  // The key sits under the provider it belongs to.
+  expect(
+    within(screen.getByRole("group", { name: "Maps" })).getByLabelText("API key"),
+  ).toBeTruthy();
   const save = screen.getByRole("button", { name: "Save" });
   expect(save).toHaveProperty("disabled", true);
   expect(screen.getByRole("link", { name: "Get a key" }).getAttribute("href")).toBe(
@@ -701,6 +705,32 @@ it("replaces the Maps controls when config.toml can't be read", async () => {
   expect(screen.getByText("Hidden photos stay unlocked for")).toBeTruthy();
   expect(screen.queryByRole("combobox", { name: /^Maps/ })).toBeNull();
   expect(screen.queryByText("Restart required")).toBeNull();
+});
+
+it("keeps photo display usable when Maps fails to load, and Maps usable when display fails", async () => {
+  let failing = "/api/v1/settings";
+  serve({
+    "GET /api/v1/settings": () =>
+      failing === "/api/v1/settings"
+        ? Response.json({ detail: "Settings unavailable" }, { status: 500 })
+        : Response.json(windowSettings()),
+    "GET /api/v1/photos/settings": () =>
+      failing === "/api/v1/photos/settings"
+        ? Response.json({ detail: "Photo settings unavailable" }, { status: 500 })
+        : Response.json({ burst_gap_seconds: 3, revision: 1 }),
+  });
+  open("photos");
+  expect((await screen.findByRole("alert")).textContent).toBe("Settings unavailable");
+  expect(screen.getByRole("radio", { name: "Automatic" })).toBeTruthy();
+  failing = "/api/v1/photos/settings";
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("combobox", { name: "Maps: Off" })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  cleanup();
+  open("photos");
+  expect((await screen.findByRole("alert")).textContent).toBe("Photo settings unavailable");
+  expect(screen.getByRole("combobox", { name: "Maps: Off" })).toBeTruthy();
+  expect(screen.queryByRole("radio", { name: "Automatic" })).toBeNull();
 });
 
 it("keeps other sections usable when one fails to load", async () => {

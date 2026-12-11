@@ -29,7 +29,12 @@
   } = $props();
 
   let loaded = $state(false);
-  let loadError = $state("");
+  // Each part loads and retries alone, so one failed request hides only its own controls.
+  let loadErrors = $state<Record<"zone" | "photos" | "map", string>>({
+    zone: "",
+    photos: "",
+    map: "",
+  });
   let saving = $state(false);
   let error = $state("");
   let errorAt = $state("");
@@ -92,23 +97,34 @@
   }
 
   async function load(): Promise<void> {
-    loadError = "";
     loaded = false;
+    await (section === "date-search"
+      ? attempt("zone", loadZone)
+      : Promise.all([attempt("photos", loadPhotos), attempt("map", loadMap)]));
+    loaded = true;
+  }
+
+  async function attempt(part: keyof typeof loadErrors, read: () => Promise<void>): Promise<void> {
+    loadErrors[part] = "";
     try {
-      if (section === "date-search")
-        zone = (await generated.getSettings({ session })).date_search_timezone;
-      else {
-        [photos, map] = await Promise.all([
-          generated.getPhotoSettings({ session }),
-          generated.getSettings({ session }),
-        ]);
-        mapProvider = map.map_provider || "off";
-        mapKey = "";
-      }
-      loaded = true;
+      await read();
     } catch (cause) {
-      loadError = failure(cause);
+      loadErrors[part] = failure(cause);
     }
+  }
+
+  async function loadZone(): Promise<void> {
+    zone = (await generated.getSettings({ session })).date_search_timezone;
+  }
+
+  async function loadPhotos(): Promise<void> {
+    photos = await generated.getPhotoSettings({ session });
+  }
+
+  async function loadMap(): Promise<void> {
+    map = await generated.getSettings({ session });
+    mapProvider = map.map_provider || "off";
+    mapKey = "";
   }
 
   async function save(write: () => Promise<void>, field = ""): Promise<void> {
@@ -153,14 +169,18 @@
   }
 </script>
 
+{#snippet retry(part: keyof typeof loadErrors, read: () => Promise<void>)}
+  <div class="state">
+    <p class="error" role="alert">{loadErrors[part]}</p>
+    <Button size="sm" onclick={() => void attempt(part, read)}>Try again</Button>
+  </div>
+{/snippet}
+
 <SettingsSection title={section === "date-search" ? "Date search" : "Photos"}>
-  {#if loadError}
-    <div class="state">
-      <p class="error" role="alert">{loadError}</p>
-      <Button size="sm" onclick={() => void load()}>Try again</Button>
-    </div>
-  {:else if !loaded}
+  {#if !loaded}
     <div class="state loading"><Spinner size={16} /> Loading…</div>
+  {:else if section === "date-search" && loadErrors.zone}
+    {@render retry("zone", loadZone)}
   {:else if section === "date-search"}
     <SettingsField label="Time zone" hint="Used when a search has no time zone." {error}>
       <div class="zone">
@@ -183,43 +203,51 @@
         />
       </div>
     </SettingsField>
-  {:else if photos}
-    <SettingsField
-      label="Display"
-      hint="Automatic shows the RAW file when there is one, else the processed image."
-      error={errorAt === "display" ? error : ""}
-    >
-      <SegmentedControl
-        ariaLabel="Display"
-        value={photos.preference ?? ""}
-        options={displayOptions}
-        disabled={saving}
-        onchange={(value) =>
-          void savePhotos(
-            value
-              ? { preference: value as generated.SetPhotoSettingsRequestPreference }
-              : { reset_preference: true },
-            "display",
-          )}
-      />
-    </SettingsField>
-    <SettingsField
-      label="Hidden photos stay unlocked for"
-      hint="Applies from the next unlock"
-      error={errorAt === "unlock" ? error : ""}
-    >
-      <SelectDropdown
-        title="Hidden photos stay unlocked for"
-        value={String(photos.hidden_unlock_lifetime_seconds ?? 300)}
-        options={unlockOptions}
-        disabled={saving}
-        onchange={(value) =>
-          void savePhotos({ hidden_unlock_lifetime_seconds: Number(value) }, "unlock")}
-      />
-    </SettingsField>
-    {#if map && !map.map_provider}
+  {:else}
+    {#if loadErrors.photos}
+      {@render retry("photos", loadPhotos)}
+    {:else if photos}
+      <SettingsField
+        label="Display"
+        hint="Automatic shows the RAW file when there is one, else the processed image."
+        error={errorAt === "display" ? error : ""}
+      >
+        <SegmentedControl
+          ariaLabel="Display"
+          value={photos.preference ?? ""}
+          options={displayOptions}
+          disabled={saving}
+          onchange={(value) =>
+            void savePhotos(
+              value
+                ? { preference: value as generated.SetPhotoSettingsRequestPreference }
+                : { reset_preference: true },
+              "display",
+            )}
+        />
+      </SettingsField>
+      <SettingsField
+        label="Hidden photos stay unlocked for"
+        hint="Applies from the next unlock"
+        error={errorAt === "unlock" ? error : ""}
+      >
+        <div class="row">
+          <SelectDropdown
+            title="Hidden photos stay unlocked for"
+            value={String(photos.hidden_unlock_lifetime_seconds ?? 300)}
+            options={unlockOptions}
+            disabled={saving}
+            onchange={(value) =>
+              void savePhotos({ hidden_unlock_lifetime_seconds: Number(value) }, "unlock")}
+          />
+        </div>
+      </SettingsField>
+    {/if}
+    {#if loadErrors.map}
+      {@render retry("map", loadMap)}
+    {:else if map && !map.map_provider}
       <SettingsField label="Maps">
-        <p class="error" role="alert">
+        <p class="error unreadable" role="alert">
           Docbank couldn't read config.toml. Fix the file, then reopen Settings.
         </p>
       </SettingsField>
@@ -227,7 +255,7 @@
       <SettingsField
         label="Maps"
         hint="The map provider receives Docbank's IP address and viewed map areas."
-        error={errorAt === "map" && mapProvider !== "geoapify" ? error : ""}
+        error={errorAt === "map" ? error : ""}
       >
         <div class="row">
           <SelectDropdown
@@ -250,9 +278,7 @@
             >
           {/if}
         </div>
-      </SettingsField>
-      {#if mapProvider === "geoapify"}
-        <SettingsField label="API key" id="map-key" error={errorAt === "map" ? error : ""}>
+        {#if mapProvider === "geoapify"}
           <form
             class="row key-row"
             onsubmit={(event) => {
@@ -262,10 +288,11 @@
           >
             <TextInput
               id="map-key"
+              ariaLabel="API key"
               type="password"
               autocomplete="off"
               bind:value={mapKey}
-              placeholder={map.map_provider === "geoapify" ? "Saved; type to replace" : ""}
+              placeholder={map.map_provider === "geoapify" ? "Saved; type to replace" : "API key"}
               disabled={saving}
             />
             <Button size="sm" type="submit" busy={saving} busyLabel="Saving" disabled={!canSaveMap}
@@ -280,8 +307,8 @@
               >Get a key</a
             >
           </p>
-        </SettingsField>
-      {/if}
+        {/if}
+      </SettingsField>
       {#if map.map_restart_required}<div class="restart">
           <Chip size="xs" uppercase={false} tone="warning">Restart required</Chip>
           {@render restart()}
@@ -329,15 +356,24 @@
     padding-block: 0;
   }
 
-  /* On a phone the Maps select fills the card so provider names show in full. */
+  /* On a phone the selects fill the card so provider names show in full. */
   @media (max-width: 760px) {
     .row {
       width: 100%;
     }
 
+    .unreadable {
+      padding-top: 0;
+    }
+
+    /* Save wraps below the Maps select, which keeps the width of the select above it. */
     .row :global(.kit-select-dropdown) {
-      flex: 1 1 0;
+      flex: 1 1 100%;
       --kit-select-dropdown-max-width: none;
+    }
+
+    form.key-row :global(.kit-text-input) {
+      flex: 1 1 0;
     }
   }
 
@@ -387,6 +423,11 @@
 
   .error {
     color: var(--accent-red);
+  }
+
+  /* Matches the field label's top padding so the two share a baseline. */
+  .unreadable {
+    padding-top: var(--space-2);
   }
 
   .notice {

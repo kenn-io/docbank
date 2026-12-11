@@ -15,7 +15,10 @@ const mocks = vi.hoisted(() => {
   const bounds = { latitude: 2 };
   const map = {
     fitBounds: vi.fn(),
-    project: vi.fn((position: number[]) => ({ lat: position[0], lng: position[1] })),
+    project: vi.fn((position: number[]) => ({
+      lat: position[0],
+      lng: position[1],
+    })),
     getPixelBounds: vi.fn(() => ({
       contains: (position: { lat: number }) => position.lat < bounds.latitude,
     })),
@@ -231,7 +234,9 @@ it("restores focus to a visible parent or the map without moving it", () => {
     expect.objectContaining({ autoPanOnFocus: false }),
   );
   const focus = vi.fn();
-  mocks.cluster.getVisibleParent.mockReturnValue({ getElement: () => ({ focus }) });
+  mocks.cluster.getVisibleParent.mockReturnValue({
+    getElement: () => ({ focus }),
+  });
   view.component.focus(second.asset_id);
   expect(mocks.cluster.getVisibleParent).toHaveBeenCalledWith(child);
   expect(focus).toHaveBeenCalledWith({ preventScroll: true });
@@ -378,6 +383,39 @@ it("reports provider failures as tile errors and authentication failures to the 
   expect(expired.done).not.toHaveBeenCalled();
 });
 
+it.each(["maps.geoapify.com", "basemap.nationalmap.gov"])(
+  "sends %s tile failures to Maps in Settings",
+  async (host) => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    render(PhotoMap, {
+      items: [],
+      session: "tab",
+      tiles: {
+        tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
+        host,
+        attribution: "",
+        max_zoom: 16,
+      },
+      onopen: vi.fn(),
+      onvisible: vi.fn(),
+    });
+    mocks.tile.on.mock.calls.findLast(([name]) => name === "tileerror")![1]({
+      coords: { z: 2, x: 1, y: 1 },
+    });
+    await tick();
+    expect(screen.getByRole("alert").textContent).toBe(
+      `Map tiles from ${host} couldn't load. Check Maps in Settings.`,
+    );
+  },
+);
+
 it("shows one provider notice when tiles fail repeatedly", async () => {
   setup();
   const failed = mocks.tile.on.mock.calls.find(([name]) => name === "tileerror")![1];
@@ -389,7 +427,7 @@ it("shows one provider notice when tiles fail repeatedly", async () => {
   const notices = screen.getAllByRole("alert");
   expect(notices).toHaveLength(1);
   expect(notices[0].textContent).toBe(
-    "Map tiles from tiles.example.org couldn't load. Check Maps in Settings.",
+    "Map tiles from tiles.example.org couldn't load. Check tile_url in config.toml, then restart Docbank.",
   );
   const loaded = mocks.tile.on.mock.calls.find(([name]) => name === "tileload")![1];
   loaded(other);
@@ -432,7 +470,10 @@ it("scans only appended rows and recomputes replacements", async () => {
   expect(props.onvisible).toHaveBeenLastCalledWith([first, second]);
   mocks.map.project.mockClear();
   const replacement = { ...first, latitude: 3 };
-  await view.rerender({ items: [replacement, third, second], appendedFrom: undefined });
+  await view.rerender({
+    items: [replacement, third, second],
+    appendedFrom: undefined,
+  });
   expect(mocks.map.project).toHaveBeenCalledTimes(3);
   expect(position).toHaveBeenCalledOnce();
   expect(props.onvisible).toHaveBeenLastCalledWith([third, second]);
@@ -443,7 +484,10 @@ it("keeps unfinished marker batches when another page appends", async () => {
   const { view } = setup(items);
   frame();
   expect(mocks.marker).toHaveBeenCalledTimes(200);
-  await view.rerender({ items: [...items, mapPhoto(251)], appendedFrom: items });
+  await view.rerender({
+    items: [...items, mapPhoto(251)],
+    appendedFrom: items,
+  });
   frame();
   expect(mocks.marker).toHaveBeenCalledTimes(251);
   expect(mocks.frames.size).toBe(0);
@@ -475,11 +519,17 @@ it.each(["append", "hide", "trash"])(
       return body.cursor
         ? new Promise<Response>((resolve) => (finish = resolve))
         : Promise.resolve(
-            Response.json({ map_items: [first, second], total: 3, next_cursor: "page-two" }),
+            Response.json({
+              map_items: [first, second],
+              total: 3,
+              next_cursor: "page-two",
+            }),
           );
     });
     vi.stubGlobal("fetch", fetcher);
-    const photos = new Photos("scoped", vi.fn(), false, photoQuery, { projection: "map" });
+    const photos = new Photos("scoped", vi.fn(), false, photoQuery, {
+      projection: "map",
+    });
     vi.spyOn(photos, "resume").mockResolvedValue();
     render(PhotosWorkspace, {
       photos,
@@ -532,7 +582,9 @@ it("replaces an interior marker when its coordinates or name change", async () =
     second = { ...mapPhoto(2), latitude: 2, longitude: 2 };
   const { view } = setup([first, second]);
   frame();
-  await view.rerender({ items: [{ ...first, latitude: 4, name: "Moved photo.jpg" }, second] });
+  await view.rerender({
+    items: [{ ...first, latitude: 4, name: "Moved photo.jpg" }, second],
+  });
   frame();
   expect(mocks.marker).toHaveBeenLastCalledWith(
     [4, 1],

@@ -41,6 +41,8 @@
   let built: PhotoMapRow[] = [];
   let pending: PhotoMapRow[] = [];
   let offset = 0;
+  // Settings can fix only the providers it offers; config.toml owns the rest.
+  const settingsHosts = ["maps.geoapify.com", "basemap.nationalmap.gov"];
   // Geoapify's terms ask for links to it and OpenStreetMap in the credit line.
   const creditLinks: Record<string, string> = {
     Geoapify: "https://www.geoapify.com/",
@@ -295,7 +297,9 @@
 
 <div class="photo-map-frame">
   {#if tileError}<div class="photo-error" role="alert">
-      Map tiles from {tiles.host} couldn't load. Check Maps in Settings.
+      Map tiles from {tiles.host} couldn't load. {settingsHosts.includes(tiles.host)
+        ? "Check Maps in Settings."
+        : "Check tile_url in config.toml, then restart Docbank."}
     </div>{/if}
   <div bind:this={container} class="photo-map" aria-label="Photo map"></div>
 </div>
