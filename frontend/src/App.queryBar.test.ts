@@ -672,10 +672,14 @@ it("leaves a sort-only Advanced draft out of a later plain search", async () => 
   const searchBox = screen.getByRole("searchbox", { name: "Search documents" });
   await fireEvent.input(searchBox, { target: { value: "receipt" } });
   await fireEvent.submit(searchBox.closest("form")!);
+  const requested = () =>
+    fetch.mock.calls.map(([input]) =>
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
   await waitFor(() =>
-    expect(fetch.mock.calls.some(([url]) => String(url).startsWith("/api/v1/search?"))).toBe(true),
+    expect(requested().some((url) => url.startsWith("/api/v1/search?"))).toBe(true),
   );
-  expect(fetch.mock.calls.some(([url]) => String(url) === "/api/v1/workspace/queries")).toBe(false);
+  expect(requested()).not.toContain("/api/v1/workspace/queries");
 });
 
 it("keeps other Advanced edits pending when the sort is also picked", async () => {
