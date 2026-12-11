@@ -4458,8 +4458,7 @@
 
   function closeQueryEditor(): void {
     queryBarOpen = false;
-    // Leaving Advanced keeps a Sort by change; Cancel discards it.
-    // A Document date pick has no list column, so it stays a pending search sort.
+    // Leaving Advanced keeps a Sort by change, except Document date (no list column); Cancel discards it.
     const picked = pickedSort !== null && columnSortField(pickedSort.field) !== undefined;
     keepRunSort();
     if (picked && !activeQuery && !snapshotActive) {
