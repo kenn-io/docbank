@@ -125,11 +125,11 @@
       <p class="muted"><Spinner size={14} /> Loading…</p>
     {:else if error && profiles.length === 0}
       <div class="tool-heading">
-        <p class="tool-error" role="alert">{error}</p>
+        <p class="error" role="alert">{error}</p>
         <Button size="sm" onclick={() => void load()}>Try again</Button>
       </div>
     {:else if profiles.length === 0}
-      <div class="setup">
+      <div class="tool-heading">
         <p>No profile stores search vectors.</p>
         <Button size="sm" tone="info" onclick={openSetup.onclick}>Set up search by meaning</Button>
       </div>
@@ -145,7 +145,7 @@
       {/if}
       {#if error}
         <div class="tool-heading">
-          <p class="tool-error" role="alert">{error}</p>
+          <p class="error" role="alert">{error}</p>
           <Button size="sm" onclick={() => void findSimilar()}>Try again</Button>
         </div>
       {:else if scopeVersionIDs.length > maxScope}
@@ -201,20 +201,14 @@
     color: var(--text-primary);
     font-size: var(--font-size-sm);
   }
-  /* The drawer's p color would otherwise outrank the shared .tool-error red. */
-  p.tool-error {
-    color: var(--accent-red);
-  }
   .muted {
     display: flex;
     align-items: center;
     gap: var(--space-2);
     color: var(--text-muted);
   }
-  .setup {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-4);
+  .error {
+    color: var(--accent-red);
   }
   .warning {
     color: var(--kit-tone-ink);

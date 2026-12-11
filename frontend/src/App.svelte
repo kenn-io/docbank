@@ -5546,13 +5546,9 @@
                 {/if}
                 {#if naturalProfilesError}
                   <div class="banner search-note" role="status">
-                    <span>{naturalProfilesError}</span>
-                    <Button
-                      size="sm"
-                      onclick={() => {
-                        naturalProfilesError = "";
-                        void loadNaturalProfiles(webSession);
-                      }}>Try again</Button
+                    {naturalProfilesError}
+                    <Button size="sm" onclick={() => void loadNaturalProfiles(webSession)}
+                      >Try again</Button
                     >
                   </div>
                 {/if}
