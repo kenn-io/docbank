@@ -53,7 +53,7 @@ func noEarlierDuplicateCopy(eligible compiledQueryFragment) compiledQueryFragmen
 	return compiledQueryFragment{
 		sql: `NOT EXISTS (SELECT 1 FROM content_versions other JOIN nodes copy ON copy.id=other.node_id
 			WHERE other.blob_hash=cv.blob_hash AND copy.id<>n.id AND copy.current_version_id=other.version_id
-			AND (copy.modified_at<n.modified_at OR (copy.modified_at=n.modified_at AND copy.id<n.id))
+			AND ` + duplicateEarlierThan("copy", "n") + `
 			AND copy.id IN (SELECT n.id FROM nodes n CROSS JOIN content_versions cv WHERE n.id=copy.id AND ` + eligible.sql + `))`,
 		args: eligible.args, relations: eligible.relations,
 	}
