@@ -261,6 +261,50 @@ it("bounds the map and tiles to one world", () => {
   );
 });
 
+it.each([
+  ["maps.geoapify.com", true],
+  ["tiles.example.org", false],
+])("links credits only for %s tiles", (host, linked) => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  render(PhotoMap, {
+    items: [],
+    session: "tab",
+    tiles: {
+      tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
+      host,
+      attribution: "Powered by Geoapify | © OpenStreetMap contributors <b>bold</b>",
+      max_zoom: 20,
+    },
+    onopen: vi.fn(),
+    onvisible: vi.fn(),
+  });
+  const [, options] = mocks.tileLayer.mock.calls.at(-1) as unknown as [
+    string,
+    { attribution: string },
+  ];
+  const credit = document.createElement("div");
+  credit.innerHTML = options.attribution;
+  expect(
+    [...credit.querySelectorAll("a")].map((link) => [link.textContent, link.href, link.rel]),
+  ).toEqual(
+    linked
+      ? [
+          ["Geoapify", "https://www.geoapify.com/", "noreferrer"],
+          ["OpenStreetMap", "https://www.openstreetmap.org/copyright", "noreferrer"],
+        ]
+      : [],
+  );
+  expect(credit.querySelector("b")).toBeNull();
+  expect(credit.textContent).toBe("Powered by Geoapify | © OpenStreetMap contributors <b>bold</b>");
+});
+
 function tileFlow(fetcher: ReturnType<typeof vi.fn>) {
   const onauthfailure = vi.fn();
   setup(undefined, onauthfailure);
@@ -345,7 +389,7 @@ it("shows one provider notice when tiles fail repeatedly", async () => {
   const notices = screen.getAllByRole("alert");
   expect(notices).toHaveLength(1);
   expect(notices[0].textContent).toBe(
-    "Map tiles from tiles.example.org couldn't load. Check [web.map_tiles], then restart Docbank.",
+    "Map tiles from tiles.example.org couldn't load. Check Maps in Settings.",
   );
   const loaded = mocks.tile.on.mock.calls.find(([name]) => name === "tileload")![1];
   loaded(other);

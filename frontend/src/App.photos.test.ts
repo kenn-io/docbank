@@ -5531,7 +5531,7 @@ it("clears the live update alert once the event stream opens again", async () =>
   expect(screen.queryByText("Failed to fetch")).toBeNull();
 });
 
-it("keeps the search bar on Albums and hides empty Albums and unconfigured Map navigation", async () => {
+it("keeps the search bar on Albums and Map navigation without tiles, and hides empty Albums", async () => {
   history.replaceState(null, "", "/photos/albums#web_session=synthetic&web_upload_secret=proof");
   storage();
   stubPhotoFetch(
@@ -5544,7 +5544,7 @@ it("keeps the search bar on Albums and hides empty Albums and unconfigured Map n
   render(App);
   await screen.findByText("No albums yet");
   const nav = screen.getByRole("navigation", { name: "Docbank navigation" });
-  expect(within(nav).queryByRole("button", { name: "Map" })).toBeNull();
+  expect(within(nav).getByRole("button", { name: "Map" })).toBeTruthy();
   expect(within(nav).queryByRole("heading", { name: "Albums" })).toBeNull();
   expect(within(nav).getAllByText("Albums")).toHaveLength(1);
   expect(screen.getByRole("searchbox", { name: "Search photos" })).toBeTruthy();

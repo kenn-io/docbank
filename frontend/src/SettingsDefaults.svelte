@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import {
     Button,
+    Chip,
     SegmentedControl,
     SelectDropdown,
     SettingsSection,
     Spinner,
+    TextInput,
     Typeahead,
   } from "@kenn-io/kit-ui";
   import * as generated from "./generated/docbank.js";
@@ -17,10 +19,13 @@
     section,
     session,
     onauthfailure,
+    restart,
   }: {
     section: "date-search" | "photos";
     session: string;
     onauthfailure: (cause: unknown) => void;
+    /** Settings' shared Restart Docbank button and its messages. */
+    restart: Snippet;
   } = $props();
 
   let loaded = $state(false);
@@ -31,6 +36,9 @@
   let notice = $state("");
   let zone = $state("");
   let photos = $state<generated.PhotoSettings | null>(null);
+  let map = $state<generated.WindowSettings>();
+  let mapProvider = $state("off");
+  let mapKey = $state("");
 
   // An empty zone and "UTC" both mean UTC, saved as empty. The browser's own
   // zone follows UTC, and a zone set elsewhere that Intl doesn't list stays.
@@ -54,6 +62,22 @@
       formatSeconds(photos?.hidden_unlock_lifetime_seconds ?? 300),
     ),
   );
+  const mapOptions = $derived(
+    withCurrent(
+      [
+        { value: "off", label: "Off" },
+        { value: "geoapify", label: "Geoapify" },
+        { value: "usgs", label: "USGS (United States only)" },
+      ],
+      map?.map_provider || "off",
+      "Custom (config.toml)",
+    ),
+  );
+  const canSaveMap = $derived(
+    !!map &&
+      !saving &&
+      (mapProvider === "geoapify" ? mapKey.trim() !== "" : mapProvider !== map.map_provider),
+  );
   const displayOptions = [
     { value: "", label: "Automatic" },
     { value: "raw", label: "RAW" },
@@ -73,7 +97,14 @@
     try {
       if (section === "date-search")
         zone = (await generated.getSettings({ session })).date_search_timezone;
-      else photos = await generated.getPhotoSettings({ session });
+      else {
+        [photos, map] = await Promise.all([
+          generated.getPhotoSettings({ session }),
+          generated.getSettings({ session }),
+        ]);
+        mapProvider = map.map_provider || "off";
+        mapKey = "";
+      }
       loaded = true;
     } catch (cause) {
       loadError = failure(cause);
@@ -105,6 +136,20 @@
         { session },
       );
     }, field);
+  }
+
+  function saveMap(): Promise<void> {
+    if (!canSaveMap) return Promise.resolve();
+    return save(async () => {
+      map = await generated.setSettings(
+        mapProvider === "geoapify"
+          ? { map_provider: mapProvider, map_key: mapKey.trim() }
+          : { map_provider: mapProvider },
+        { session },
+      );
+      mapProvider = map.map_provider || "off";
+      mapKey = "";
+    }, "map");
   }
 </script>
 
@@ -172,6 +217,76 @@
           void savePhotos({ hidden_unlock_lifetime_seconds: Number(value) }, "unlock")}
       />
     </SettingsField>
+    {#if map && !map.map_provider}
+      <SettingsField label="Maps">
+        <p class="error" role="alert">
+          Docbank couldn't read config.toml. Fix the file, then reopen Settings.
+        </p>
+      </SettingsField>
+    {:else if map}
+      <SettingsField
+        label="Maps"
+        hint="The map provider receives Docbank's IP address and viewed map areas."
+        error={errorAt === "map" && mapProvider !== "geoapify" ? error : ""}
+      >
+        <div class="row">
+          <SelectDropdown
+            title="Maps"
+            value={mapProvider}
+            options={mapOptions}
+            disabled={saving}
+            onchange={(value) => {
+              mapProvider = value;
+              if (errorAt === "map") error = "";
+            }}
+          />
+          {#if mapProvider !== "geoapify" && mapProvider !== map.map_provider}
+            <Button
+              size="sm"
+              busy={saving}
+              busyLabel="Saving"
+              disabled={!canSaveMap}
+              onclick={() => void saveMap()}>Save</Button
+            >
+          {/if}
+        </div>
+      </SettingsField>
+      {#if mapProvider === "geoapify"}
+        <SettingsField label="API key" id="map-key" error={errorAt === "map" ? error : ""}>
+          <form
+            class="row key-row"
+            onsubmit={(event) => {
+              event.preventDefault();
+              void saveMap();
+            }}
+          >
+            <TextInput
+              id="map-key"
+              type="password"
+              autocomplete="off"
+              bind:value={mapKey}
+              placeholder={map.map_provider === "geoapify" ? "Saved; type to replace" : ""}
+              disabled={saving}
+            />
+            <Button size="sm" type="submit" busy={saving} busyLabel="Saving" disabled={!canSaveMap}
+              >Save</Button
+            >
+          </form>
+          <p class="key-note">
+            {#if map.map_provider === "geoapify"}<span>Key saved</span><span aria-hidden="true"
+                >·</span
+              >{/if}
+            <a class="link" href="https://myprojects.geoapify.com/" target="_blank" rel="noreferrer"
+              >Get a key</a
+            >
+          </p>
+        </SettingsField>
+      {/if}
+      {#if map.map_restart_required}<div class="restart">
+          <Chip size="xs" uppercase={false} tone="warning">Restart required</Chip>
+          {@render restart()}
+        </div>{/if}
+    {/if}
   {/if}
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
 </SettingsSection>
@@ -189,6 +304,72 @@
     align-items: center;
     gap: var(--space-3);
     color: var(--text-secondary);
+  }
+
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  /* Save and the key field match the Maps select in width and height. */
+  .row {
+    --kit-control-height: 28px;
+  }
+
+  form.key-row :global(.kit-text-input) {
+    width: 12rem;
+    max-width: 100%;
+  }
+
+  .row :global(.kit-button) {
+    height: var(--kit-control-height);
+    min-height: 0;
+    padding-block: 0;
+  }
+
+  /* On a phone the Maps select fills the card so provider names show in full. */
+  @media (max-width: 760px) {
+    .row {
+      width: 100%;
+    }
+
+    .row :global(.kit-select-dropdown) {
+      flex: 1 1 0;
+      --kit-select-dropdown-max-width: none;
+    }
+  }
+
+  .key-note {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    line-height: 1.45;
+  }
+
+  .link {
+    color: var(--accent-blue);
+    font-weight: var(--font-weight-medium);
+    text-underline-offset: 0.2em;
+  }
+
+  .restart {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-4);
+    width: 100%;
+    border-top: 1px solid var(--border-muted);
+    padding-top: var(--space-4);
+    font-size: var(--font-size-sm);
+  }
+
+  /* Chip text sits about 1px above the pill's center; the extra top padding lowers it. */
+  .restart :global(.kit-chip) {
+    padding-top: var(--space-2);
   }
 
   .zone {

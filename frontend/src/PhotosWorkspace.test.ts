@@ -2010,6 +2010,10 @@ it("renders disabled maps without fetching and keeps the Library selection on Es
     onphotochange: vi.fn(),
   });
   await screen.findByText("Maps are disabled");
+  expect(screen.queryByText(/config\.toml/)).toBeNull();
+  expect(screen.getByRole("link", { name: "Set up maps" }).getAttribute("href")).toMatch(
+    /\/settings#photos$/,
+  );
   await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
   expect([...photos.selection.selectedIDs]).toEqual(["photo-1"]);
   expect(fetcher).not.toHaveBeenCalled();
