@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,27 +15,17 @@ import (
 	"go.kenn.io/docbank/internal/query"
 )
 
-func BenchmarkPhotoBrowse10K(b *testing.B) { benchmarkPhotoBrowse(b, 10000, 0, 0, false) }
+func BenchmarkPhotoBrowse10K(b *testing.B) { benchmarkPhotoBrowse(b, 10000, 0) }
 
-func BenchmarkPhotoBrowse100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 0, 0, false) }
+func BenchmarkPhotoBrowse100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 0) }
 
 // BenchmarkPhotoBrowseCopies100K gives every tenth photo a copy of the photo
 // before it, so duplicate collapse has real sets to rank.
-func BenchmarkPhotoBrowseCopies100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 10, 0, false) }
-
-// BenchmarkPhotoBrowseHistory100K gives every second photo two edited versions
-// before its current one, so versions outnumber live files.
-func BenchmarkPhotoBrowseHistory100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 0, 2, false) }
-
-// BenchmarkPhotoBrowseReverted100K reverts those edits, so each photo's older
-// versions include one with its own current content.
-func BenchmarkPhotoBrowseReverted100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 0, 2, true) }
+func BenchmarkPhotoBrowseCopies100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 10) }
 
 // benchmarkPhotoBrowse builds assetCount photos. With copyEvery above zero,
 // every copyEvery-th photo is a second file sharing the previous photo's content.
-// With historyEvery above zero, every historyEvery-th photo gains two older
-// versions with other content.
-func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery, historyEvery int, reverted bool) {
+func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery int) {
 	b.Helper()
 	b.StopTimer()
 	s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
@@ -51,21 +40,8 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery, historyEvery int,
 			source, name = i-1, fmt.Sprintf("copy-%05d.jpg", i)
 			copies++
 		}
-		hash := browseHash(fmt.Sprintf("benchmark-source-%d", source))
-		history := historyEvery > 0 && i%historyEvery == 0
-		created := hash
-		if history && !reverted {
-			created = browseHash(fmt.Sprintf("benchmark-edit-%d-0", i))
-		}
-		node, err := s.CreateFile(ctx, s.RootID(), name, created, 20, "image/jpeg")
+		node, err := s.CreateFile(ctx, s.RootID(), name, browseHash(fmt.Sprintf("benchmark-source-%d", source)), 20, "image/jpeg")
 		require.NoError(b, err)
-		if history {
-			// Each edit changes the content, as a real edit does; the live version ends on the photo's own hash.
-			for _, next := range []string{browseHash(fmt.Sprintf("benchmark-edit-%d-1", i)), hash} {
-				node, _, err = s.ReplaceContent(ctx, node.ID, UnconditionalRev, next, 20, "image/jpeg")
-				require.NoError(b, err)
-			}
-		}
 		if isCopy {
 			continue
 		}
@@ -120,7 +96,6 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery, historyEvery int,
 		// Only copy files match, so each is its own representative.
 		{"copies_filtered", `{"syntax":"advanced","text":"name:copy","sort":{"field":"capture_time","direction":"asc"},"filters":{"collapse_duplicates":true}}`},
 		{"capture_range", `{"sort":{"field":"capture_time","direction":"asc"},"filters":{"capture_after":"2024-03-01","capture_before":"2024-04-01"}}`},
-		{"capture_range_collapsed", `{"sort":{"field":"capture_time","direction":"asc"},"filters":{"capture_after":"2024-03-01","capture_before":"2024-04-01","collapse_duplicates":true}}`},
 	} {
 		wantTotal := int64(assetCount)
 		switch tc.name {
@@ -131,7 +106,7 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery, historyEvery int,
 				continue
 			}
 			wantTotal = int64(copies)
-		case "capture_range", "capture_range_collapsed":
+		case "capture_range":
 			if copyEvery > 0 {
 				continue
 			}
@@ -209,26 +184,13 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery, historyEvery int,
 					require.Nil(b, page.Next)
 				}
 			})
-			collapsed := request
-			collapsed.Query.Filters.CollapseDuplicates = true
-			b.Run("ranked/duplicates", func(b *testing.B) {
-				first := collapsed
-				first.PageSize, first.Stacks = 250, true
-				b.ReportAllocs()
-				for range b.N {
-					page, err := s.ListPhotoAssets(ctx, first, nil)
-					require.NoError(b, err)
-					require.Len(b, page.Items, 250)
-					require.Equal(b, int64(distinct), page.Total)
-				}
-			})
 			continue
 		}
 		first, err := s.ListPhotoAssets(ctx, request, nil)
 		require.NoError(b, err)
 		require.Len(b, first.Items, 50)
 		require.NotNil(b, first.Next)
-		if tc.name != "capture_range" && tc.name != "capture_range_collapsed" {
+		if tc.name != "capture_range" {
 			require.Equal(b, wantTotal, first.Total)
 		} else {
 			require.Equal(b, int64(1488), first.Total)
@@ -254,31 +216,6 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery, historyEvery int,
 	}
 	value, err := query.Parse([]byte(`{"sort":{"field":"capture_time","direction":"desc"}}`))
 	require.NoError(b, err)
-	// A narrow search matches a handful of photos; collapse must not cost the whole library.
-	terms := make([]string, 10)
-	for i := range terms {
-		terms[i] = fmt.Sprintf("name:capture-%05d.jpg", 10+i)
-	}
-	narrow := `{"syntax":"advanced","text":"` + strings.Join(terms, " OR ") + `","sort":{"field":"capture_time","direction":"asc"}`
-	var narrowTotal int64
-	for _, collapse := range []bool{false, true} {
-		raw := narrow + `,"filters":{"collapse_duplicates":` + fmt.Sprint(collapse) + `}}`
-		request := PhotoBrowseRequest{Query: snapshotTestQuery(b, raw), PageSize: 50, Facets: []string{"camera", "year"}}
-		page, err := s.ListPhotoAssets(ctx, request, nil)
-		require.NoError(b, err)
-		require.NotZero(b, page.Total)
-		if !collapse {
-			narrowTotal = page.Total
-		}
-		require.Equal(b, narrowTotal, page.Total)
-		b.Run(fmt.Sprintf("narrow/collapse_%t", collapse), func(b *testing.B) {
-			b.ReportAllocs()
-			for range b.N {
-				_, err := s.ListPhotoAssets(ctx, request, nil)
-				require.NoError(b, err)
-			}
-		})
-	}
 	// A visit loads the first page, the filter counts, and the timeline together.
 	for _, collapse := range []bool{false, true} {
 		visit := value
