@@ -2427,3 +2427,28 @@ func checkPhotoBrowseStructuredFilterPages(t *testing.T, open func(*testing.T) *
 		})
 	}
 }
+
+func TestPhotoYearSeekWithRawOutsideDisplayDate(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	asset := authoredPair(t, s)
+	for _, file := range asset.Files {
+		node, err := s.NodeByID(t.Context(), file.NodeID)
+		require.NoError(t, err)
+		stamp := "2024-06-10T12:00:00Z"
+		if file.ID == *asset.DisplayFileID {
+			stamp = "2023-06-10T12:00:00Z"
+		}
+		browsePhotoMetadata(t, s, node, "capture-"+file.ID, exifCapture(stamp))
+	}
+	for _, collapse := range []string{"false", "true"} {
+		for _, sort := range []string{"capture_time", "relevance"} {
+			raw := `{"sort":{"field":"` + sort + `"},"filters":{"collapse_duplicates":` + collapse + `,"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`
+			year2024 := browsePhotoPage(t, s, raw)
+			year2023 := browsePhotoPage(t, s, strings.NewReplacer("2024-01-01", "2023-01-01", "2025-01-01", "2024-01-01").Replace(raw))
+			// An asset is dated by its display file, whatever its other files carry.
+			require.Zero(t, year2024.Total, raw)
+			require.Equal(t, int64(1), year2023.Total, raw)
+		}
+	}
+}

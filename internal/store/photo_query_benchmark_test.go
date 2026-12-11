@@ -25,7 +25,12 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 	b.Cleanup(func() { require.NoError(b, s.Close()) })
 	ctx := b.Context()
 	for i := range assetCount {
-		node, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("capture-%05d.jpg", i), browseHash(fmt.Sprintf("benchmark-source-%d", i)), 20, "image/jpeg")
+		// Every tenth photo repeats the bytes of the one before it, forming duplicate groups.
+		source := i
+		if i%10 == 1 {
+			source = i - 1
+		}
+		node, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("capture-%05d.jpg", i), browseHash(fmt.Sprintf("benchmark-source-%d", source)), 20, "image/jpeg")
 		require.NoError(b, err)
 		fields := []document.SourceMetadataFieldV1{photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Synthetic Camera"))}
 		if i < assetCount*9/10 {
@@ -52,9 +57,9 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 	var assets, heads, projected, captured int
 	require.NoError(b, s.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM photo_assets), (SELECT count(*) FROM source_metadata_heads), (SELECT count(*) FROM photo_technical_metadata), (SELECT count(*) FROM photo_technical_metadata WHERE capture_time IS NOT NULL)`).Scan(&assets, &heads, &projected, &captured))
 	require.Equal(b, assetCount, assets)
-	require.Equal(b, assetCount, heads)
-	require.Equal(b, assetCount, projected)
-	require.Equal(b, assetCount*9/10, captured)
+	require.Equal(b, assetCount-assetCount/10, heads)
+	require.Equal(b, assetCount-assetCount/10, projected)
+	require.Equal(b, assetCount*9/10-assetCount/10*9/10, captured)
 	b.Logf("go=%s driver=%s assets=%d active_heads=%d projected=%d captured=%d missing=%d page_size=50 capture_mix=omitted_UTC_offset_fraction repeated_keys=pairs later_boundary=after_first_50", runtime.Version(), DefaultSQLiteDriver().Name(), assets, heads, projected, captured, assetCount-captured)
 	recipes := map[string]string{}
 	for size, edge := range map[string]int{"grid": 512, "fit": 2560, "large": 4096} {
@@ -71,6 +76,8 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 		{"import", `{"sort":{"field":"import_time","direction":"desc"}}`},
 		{"duplicates", `{"sort":{"field":"import_time","direction":"desc"},"filters":{"collapse_duplicates":true}}`},
 		{"duplicates_year", `{"sort":{"field":"import_time","direction":"desc"},"filters":{"collapse_duplicates":true,"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`},
+		{"ranked_year", `{"text":"Synthetic","sort":{"field":"relevance","direction":"desc"},"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`},
+		{"ranked_month", `{"text":"Synthetic","sort":{"field":"relevance","direction":"desc"},"filters":{"capture_after":"2024-03-01","capture_before":"2024-04-01"}}`},
 		{"capture_range", `{"sort":{"field":"capture_time","direction":"asc"},"filters":{"capture_after":"2024-03-01","capture_before":"2024-04-01"}}`},
 	} {
 		value, err := query.Parse([]byte(tc.raw))
@@ -151,14 +158,19 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 		first, err := s.ListPhotoAssets(ctx, request, nil)
 		require.NoError(b, err)
 		require.Len(b, first.Items, 50)
-		require.NotNil(b, first.Next)
+		if tc.name != "ranked_year" && tc.name != "ranked_month" {
+			// Relevance results come back as one ranked page.
+			require.NotNil(b, first.Next)
+		}
 		switch tc.name {
 		case "capture_range":
 			require.Equal(b, int64(1488), first.Total)
-		case "duplicates_year":
+		case "duplicates_year", "ranked_year", "ranked_month":
 			require.Positive(b, first.Total)
 			require.Less(b, first.Total, int64(assetCount))
-			b.Logf("duplicates_year total=%d", first.Total)
+			b.Logf("%s total=%d", tc.name, first.Total)
+		case "duplicates":
+			require.Equal(b, int64(assetCount-assetCount/10), first.Total)
 		default:
 			require.Equal(b, int64(assetCount), first.Total)
 		}
@@ -166,6 +178,9 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 			name     string
 			boundary *PhotoBrowsePosition
 		}{{"first", nil}, {"later", first.Next}} {
+			if page.boundary == nil && page.name == "later" {
+				continue
+			}
 			check, err := s.ListPhotoAssets(ctx, request, page.boundary)
 			require.NoError(b, err)
 			require.Len(b, check.Items, 50)

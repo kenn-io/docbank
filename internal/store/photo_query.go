@@ -602,13 +602,21 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 	if coverage.Configuration == photoBrowseConfiguredCoverage {
 		profile = &coverage.ProfileFingerprint
 	}
-	parts := []compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}
-	if seek, args := photoCaptureSeekRange(compiled); seek != "" {
-		// Rank only members of assets dated in the range, so the window does not cover every photo.
-		parts = append([]compiledQueryFragment{{sql: `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}}, parts...)
-	}
-	compiled.predicate = joinCompiledFragments(parts, ` AND `)
+	compiled.predicate = joinCompiledFragments([]compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}, ` AND `)
+	compiled = withPhotoMemberSeek(compiled)
 	return matchedPopulation(compiled, generation, profile)
+}
+
+// withPhotoMemberSeek restricts the population to members of assets dated in
+// the capture range, so ranking and the window do not cover every photo.
+func withPhotoMemberSeek(compiled CompiledQuery) CompiledQuery {
+	seek, args := photoCaptureSeekRange(compiled)
+	if seek == "" {
+		return compiled
+	}
+	member := compiledQueryFragment{sql: `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}
+	compiled.predicate = joinCompiledFragments([]compiledQueryFragment{member, compiled.predicate}, ` AND `)
+	return compiled
 }
 
 func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
@@ -643,12 +651,8 @@ func withPhotoCaptureSeek(match compiledQueryFragment, compiled CompiledQuery) c
 		return match
 	}
 	seek = `a.display_file_id IN (SELECT pl.file_id FROM photo_timeline pl WHERE ` + seek + `)`
-	if match.sql != "" && match.sql != trueCompiledFragment().sql {
-		match.sql = seek + ` AND ` + match.sql
-		match.args = append(args, match.args...)
-	} else {
-		match.sql, match.args = seek, args
-	}
+	match.sql = seek + ` AND ` + match.sql
+	match.args = append(args, match.args...)
 	return match
 }
 
@@ -779,7 +783,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 		// Only live, visible files may represent a set of duplicates.
 		population, err = photoBrowsePopulation(compiled, generation, coverage)
 	} else {
-		population, err = matchedPopulation(compiled, generation, profile)
+		population, err = matchedPopulation(withPhotoMemberSeek(compiled), generation, profile)
 	}
 	if err != nil {
 		return "", nil, err
