@@ -2664,7 +2664,7 @@
     if (
       session === webSession &&
       localText.status &&
-      (plan.download_bytes ?? 0) !== (localText.status.download_bytes ?? 0)
+      (plan.download_bytes ?? localText.status.download_bytes) !== localText.status.download_bytes
     ) {
       localText.status.download_bytes = plan.download_bytes ?? 0;
       return false;
