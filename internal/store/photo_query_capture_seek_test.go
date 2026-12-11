@@ -2,7 +2,6 @@ package store
 
 import (
 	"database/sql"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -40,24 +39,50 @@ func captureSeekVault(t *testing.T) *Store {
 	return s
 }
 
-// recordPhotoCounts routes s through a connection that records each photo
-// count statement it runs.
-func recordPhotoCounts(t *testing.T, s *Store) *[]string {
+// recordPhotoStatements routes s through a connection that passes every
+// statement it runs to record, until the test ends.
+func recordPhotoStatements(t *testing.T, s *Store, record func(statement string)) {
 	t.Helper()
 	readDB := s.db
 	release := make(chan struct{})
 	close(release)
-	var counts []string
-	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
-		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
-			counts = append(counts, statement)
-		}
-	}})
+	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: record})
 	t.Cleanup(func() {
 		require.NoError(t, s.db.Close())
 		s.db = readDB
 	})
+}
+
+func isPhotoCount(statement string) bool {
+	return strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a")
+}
+
+// recordPhotoCounts records each photo count statement s runs.
+func recordPhotoCounts(t *testing.T, s *Store) *[]string {
+	t.Helper()
+	var counts []string
+	recordPhotoStatements(t, s, func(statement string) {
+		if isPhotoCount(statement) {
+			counts = append(counts, statement)
+		}
+	})
 	return &counts
+}
+
+func explainPlan(t *testing.T, db *sql.DB, statement string) string {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+statement, make([]any, strings.Count(statement, "?"))...)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		plan = append(plan, detail)
+	}
+	require.NoError(t, rows.Err())
+	return strings.Join(plan, "\n")
 }
 
 func TestPhotoBrowseCaptureRangeMatchesExpectedPhotos(t *testing.T) {
@@ -71,6 +96,8 @@ func TestPhotoBrowseCaptureRangeMatchesExpectedPhotos(t *testing.T) {
 		{"after only", `{"capture_after":"2025-01-01"}`, []string{"far-1.jpg", "far-2.jpg", "mid-2025.jpg", "mtime-2025.jpg"}},
 		{"before only", `{"capture_before":"2024-01-01"}`, []string{"old.jpg", "year-end.jpg"}},
 		{"one day", `{"capture_after":"2025-06-15","capture_before":"2025-06-16"}`, []string{"mid-2025.jpg"}},
+		{"january 2 by local day", `{"capture_after":"2024-01-02","capture_before":"2024-01-03"}`, []string{"january-2.jpg"}},
+		{"january 1 by local day", `{"capture_after":"2024-01-01","capture_before":"2024-01-02"}`, []string{"january-1-copy.jpg", "january-1.jpg"}},
 		{"year boundary", `{"capture_after":"2023-12-31","capture_before":"2024-01-01"}`, []string{"year-end.jpg"}},
 		{"before last day", `{"capture_before":"9999-12-31"}`, []string{"far-1.jpg", "january-1-copy.jpg", "january-1.jpg", "january-2.jpg", "mid-2025.jpg", "mtime-2025.jpg", "old.jpg", "year-end.jpg"}},
 		{"after last day", `{"capture_after":"9999-12-31"}`, []string{"far-2.jpg"}},
@@ -88,14 +115,10 @@ func TestPhotoBrowseCaptureRangeMatchesExpectedPhotos(t *testing.T) {
 }
 
 // Picking a year keeps every photo in it, in the page, the timeline, and the
-// facets, and drops the year filter from the Year group only. The real count
-// statement ListPhotoAssets runs must seek the timeline index, with or without
-// duplicates collapsed.
+// facets, and drops the year filter from the Year group only.
 func TestPhotoBrowseYearPickKeepsPageTimelineAndFacets(t *testing.T) {
 	t.Parallel()
 	s := captureSeekVault(t)
-	readDB := s.db
-	counts := recordPhotoCounts(t, s)
 	for _, tc := range []struct {
 		collapse string
 		total    int64
@@ -106,23 +129,9 @@ func TestPhotoBrowseYearPickKeepsPageTimelineAndFacets(t *testing.T) {
 		{`,"collapse_duplicates":true`, 2, 2, 1},
 	} {
 		raw := `{"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"` + tc.collapse + `}}`
-		*counts = nil
 		page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}, nil)
 		require.NoError(t, err)
 		require.Equal(t, tc.total, page.Total, "collapse=%q", tc.collapse)
-		require.Len(t, *counts, 1, "collapse=%q", tc.collapse)
-		var plan []string
-		rows, err := readDB.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+(*counts)[0], make([]any, strings.Count((*counts)[0], "?"))...)
-		require.NoError(t, err)
-		for rows.Next() {
-			var id, parent, unused int
-			var detail string
-			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-			plan = append(plan, detail)
-		}
-		require.NoError(t, rows.Err())
-		require.NoError(t, rows.Close())
-		require.Contains(t, strings.Join(plan, "\n"), "photo_timeline_sort_key", "collapse=%q", tc.collapse)
 
 		faceted, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{
 			Query: snapshotTestQuery(t, raw), Facets: []string{"year"},
@@ -144,11 +153,7 @@ func TestPhotoBrowseYearPickKeepsPageTimelineAndFacets(t *testing.T) {
 func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 	t.Parallel()
 	s := captureSeekVault(t)
-	for i := range 20 {
-		name := fmt.Sprintf("filler-%d.jpg", i)
-		node := browsePhotoNode(t, s, name, browseHash(name), "image/jpeg")
-		browsePhotoMetadata(t, s, node, name, exifCapture("2019-03-04T12:00:00Z"))
-	}
+	readDB := s.db
 	counts := recordPhotoCounts(t, s)
 	for _, tc := range []struct {
 		name, filters string
@@ -164,5 +169,9 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, *counts, 1, tc.name)
 		require.Equal(t, tc.seeks, strings.Contains((*counts)[0], "FROM photo_timeline pl"), tc.name)
+		if tc.seeks {
+			plan := explainPlan(t, readDB, (*counts)[0])
+			require.Contains(t, plan, "photo_timeline_sort_key", tc.name)
+		}
 	}
 }

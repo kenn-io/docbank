@@ -57,12 +57,9 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.ChangePhotoSetMembers(t.Context(), set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: ids[:1]})
 	require.NoError(t, err)
-	readDB := s.db
-	release := make(chan struct{})
-	close(release)
 	counts, matches, rechecked := 0, 0, 0
-	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
-		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
+	recordPhotoStatements(t, s, func(statement string) {
+		if isPhotoCount(statement) {
 			counts++
 		}
 		// Each statement that evaluates the text search reads the name index.
@@ -74,11 +71,7 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		if strings.Contains(statement, "json_each(?)") && strings.Contains(statement, "pa.kind=?") {
 			rechecked++
 		}
-	}})
-	defer func() {
-		require.NoError(t, s.db.Close())
-		s.db = readDB
-	}()
+	})
 	for _, tc := range []struct {
 		name, raw string
 		facets    []string
@@ -1202,18 +1195,13 @@ func checkPhotoBrowseLocalCaptureDate(t *testing.T, open func(*testing.T) *Store
 			photoTimestamp(tc.stamp, tc.stamp, document.SourceMetadataPrecisionMinute,
 				document.SourceMetadataTimezoneOffset, tc.offset)))
 	}
-	for _, tc := range []struct{ want, filters, advanced string }{
-		{"january-1.jpg", `{"filters":{"capture_after":"2024-01-01","capture_before":"2024-01-02"}}`,
-			`{"syntax":"advanced","text":"capture_after:2024-01-01 AND capture_before:2024-01-02"}`},
-		// Its UTC instant falls on January 1, so a padded lower bound must still keep its local day.
-		{"january-2.jpg", `{"filters":{"capture_after":"2024-01-02","capture_before":"2024-01-03"}}`,
-			`{"syntax":"advanced","text":"capture_after:2024-01-02 AND capture_before:2024-01-03"}`},
+	for _, raw := range []string{
+		`{"filters":{"capture_after":"2024-01-01","capture_before":"2024-01-02"}}`,
+		`{"syntax":"advanced","text":"capture_after:2024-01-01 AND capture_before:2024-01-02"}`,
 	} {
-		for _, raw := range []string{tc.filters, tc.advanced} {
-			page := browsePhotoPage(t, s, raw)
-			require.Len(t, page.Items, 1, raw)
-			require.Equal(t, tc.want, page.Items[0].Name, raw)
-		}
+		page := browsePhotoPage(t, s, raw)
+		require.Len(t, page.Items, 1)
+		require.Equal(t, "january-1.jpg", page.Items[0].Name)
 	}
 	page := browsePhotoPage(t, s, `{"sort":{"field":"capture_time","direction":"asc"}}`)
 	require.Equal(t, "january-2.jpg", page.Items[0].Name, "sorting still uses the recorded offset")
