@@ -603,13 +603,8 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 		profile = &coverage.ProfileFingerprint
 	}
 	parts := []compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}
-	// A text search ranks its own candidates, and the seek made that slower, so only browsing without text seeks.
-	if names, _ := photoTextOperands(compiled); names != "" {
-		compiled.predicate = joinCompiledFragments(parts, ` AND `)
-		return matchedPopulation(compiled, generation, profile)
-	}
 	if seek, args := photoCaptureSeekRange(compiled); seek != "" {
-		// Members of assets dated in the range only, so the window does not cover every photo.
+		// Rank only members of assets dated in the range, so the window does not cover every photo.
 		parts = append([]compiledQueryFragment{{sql: `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}}, parts...)
 	}
 	compiled.predicate = joinCompiledFragments(parts, ` AND `)
