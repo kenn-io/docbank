@@ -52,14 +52,14 @@ func mapRestartRequired(saved, running config.MapTilesConfig) bool {
 	return saved != running && (saved.TileURL != "" || running.TileURL != "")
 }
 
-// loadSavedForRestart reads config.toml and refuses a hand-edited photo map
-// that the next start would reject, so a restart can't leave Docbank down.
+// loadSavedForRestart reads config.toml and refuses any hand-edited setting
+// that daemon startup would reject, so a restart can't leave Docbank down.
 func loadSavedForRestart(root string) (config.Config, error) {
 	saved, err := config.Load(root)
 	if err != nil {
 		return saved, err
 	}
-	if err := saved.Web.MapTiles.Validate(); err != nil {
+	if err := saved.Validate(); err != nil {
 		return saved, huma.Error422UnprocessableEntity(err.Error())
 	}
 	return saved, nil
