@@ -300,7 +300,7 @@
         </div>
       {/each}
       <Button size="sm" onclick={() => edit(blank(), true)}>Add folder</Button>
-      {#if saved.restart_required || restart.started}<div class="restart">
+      {#if saved.restart_required}<div class="restart">
           <Chip size="xs" uppercase={false} tone="warning">Restart required</Chip>
           <RestartDocbank {restart} size="sm" />
         </div>{/if}

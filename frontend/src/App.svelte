@@ -1517,7 +1517,7 @@
     error: "",
   });
   let localTextRead: AbortController | undefined;
-  // One restart serves the search hint and Settings, so each shows a restart started in the other.
+  // One restart serves the search hint and Settings, so a restart started in one is disabled in the other.
   const restart = new DocbankRestart(
     (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
       true,
@@ -2658,23 +2658,6 @@
       });
   }
 
-  // A plan whose download size differs from the one on screen isn't consented to: show the new size and stop.
-  async function applyConsentedLocalText(
-    session: typeof webSession,
-    shown: number | undefined,
-  ): Promise<boolean> {
-    const plan = await generated.planLocalText({ server: "auto" }, { session });
-    if (session === webSession && shown !== undefined && (plan.download_bytes ?? shown) !== shown) {
-      if (localText.status) localText.status.download_bytes = plan.download_bytes ?? 0;
-      return false;
-    }
-    await generated.applyLocalText(
-      { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
-      { session },
-    );
-    return true;
-  }
-
   // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
   async function turnOnLocalText(): Promise<void> {
     const session = webSession;
@@ -2682,9 +2665,18 @@
     localText.pending = true;
     localText.error = "";
     let error = "";
-    let applied = false;
     try {
-      applied = await applyConsentedLocalText(session, shown);
+      const plan = await generated.planLocalText({ server: "auto" }, { session });
+      // A plan whose download size differs from the one on screen isn't consented to: show the new size and stop.
+      if (session === webSession && (plan.download_bytes ?? 0) !== shown) {
+        localText.pending = false;
+        if (localText.status) localText.status.download_bytes = plan.download_bytes ?? 0;
+        return;
+      }
+      await generated.applyLocalText(
+        { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
+        { session },
+      );
     } catch (cause) {
       if (session !== webSession) return;
       if (cause instanceof APIError && cause.status === 401) return handleFailure(cause);
@@ -2693,7 +2685,6 @@
     if (session !== webSession) return;
     localText.pending = false;
     localText.error = error;
-    if (!applied && !error) return;
     // Saving always leaves a restart pending, so a failed re-read still shows the restart step.
     if (!error && localText.status) localText.status.restart_required = true;
     readLocalTextStatus();
@@ -5774,7 +5765,7 @@
                   {#if naturalProfilesLoaded && !naturalProfile}
                     {@const status = localText.status}
                     <div class="banner search-note" role="status" aria-live="polite">
-                      {#if status?.restart_required || restart.started}
+                      {#if status?.restart_required}
                         Restart required
                         <RestartDocbank {restart} size="sm" />
                       {:else if localText.pending}

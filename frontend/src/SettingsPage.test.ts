@@ -327,18 +327,6 @@ it.each([
   expect(post[1]?.body).toBe('{"open_window":false}');
 });
 
-it("shows a restart started elsewhere under Watched folders", async () => {
-  serve({
-    "GET /api/v1/settings/watches": () =>
-      Response.json({ items: [], revision: "empty", restart_required: false }),
-  });
-  const props = open("watched-folders", { status: { ...localOff, download_bytes: 0 } });
-  props.restart.started = true;
-  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
-  expect(restart.hasAttribute("disabled")).toBe(true);
-  expect(screen.getByText("Continuing in a new window")).toBeTruthy();
-});
-
 it("keeps the next folder typed while setup is pending", async () => {
   let finish: (response: Response) => void = () => {};
   serve({

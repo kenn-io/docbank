@@ -179,7 +179,7 @@
         <p class="error" role="alert">{searchByMeaning.readError}</p>
         <Button size="sm" onclick={() => onreadsearchbymeaning()}>Try again</Button>
       {/if}
-      {#if meaning?.restart_required || restart.started}
+      {#if meaning?.restart_required}
         <RestartDocbank {restart} />
       {/if}
     </div>

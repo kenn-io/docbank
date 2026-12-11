@@ -1465,26 +1465,6 @@ it("keeps the hint usable after leaving Settings during a status read", async ()
   expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
-it("turns on after showing the download size when the plan omits it", async () => {
-  let status: unknown = localOff;
-  const harness = searchWithMeaningOff({
-    status: () => status,
-    plan: () => ({ fingerprint: localPlan.fingerprint, server: "local", flow: [] }),
-    apply: () => {
-      status = localSaved;
-      return Promise.resolve(json(localPlan));
-    },
-  });
-  render(App);
-  await submitSearch("notes");
-  const hint = await meaningHint();
-  expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
-  await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
-  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
-  expect(within(hint).queryByText(/Already on this computer/)).toBeNull();
-  expect(await within(hint).findByText("Restart required")).toBeTruthy();
-});
-
 it("asks again when status changes while the setup plan is pending", async () => {
   let status: unknown = { ...localOff, download_bytes: 0 };
   let reads = 0;
@@ -1570,25 +1550,6 @@ it("guides a reload instead of offering Turn on when search by meaning is alread
   const hint = await meaningHint();
   expect(await within(hint).findByText(/Reload this page/)).toBeTruthy();
   expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
-});
-
-it("keeps a restart in progress when a search status read says none is pending", async () => {
-  let status: unknown = localSaved;
-  const harness = searchWithMeaningOff({
-    status: () => status,
-  });
-  render(App);
-  await submitSearch("notes");
-  const hint = await meaningHint();
-  await fireEvent.click(await within(hint).findByRole("button", { name: "Restart Docbank" }));
-  await within(hint).findByText("Continuing in a new window");
-
-  status = localOff;
-  const drawer = await openSearchByMeaningSettings();
-  const restart = await within(drawer).findByRole("button", { name: "Restart Docbank" });
-  expect(restart.hasAttribute("disabled")).toBe(true);
-  expect(within(drawer).getByText("Continuing in a new window")).toBeTruthy();
-  expect(harness.restarts).toHaveLength(1);
 });
 
 it("keeps setup running across Settings visits", async () => {
