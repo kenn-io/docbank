@@ -52,13 +52,26 @@ func mapRestartRequired(saved, running config.MapTilesConfig) bool {
 	return saved != running && (saved.TileURL != "" || running.TileURL != "")
 }
 
+// loadSavedForRestart reads config.toml and refuses a hand-edited photo map
+// that the next start would reject, so a restart can't leave Docbank down.
+func loadSavedForRestart(root string) (config.Config, error) {
+	saved, err := config.Load(root)
+	if err != nil {
+		return saved, err
+	}
+	if err := saved.Web.MapTiles.Validate(); err != nil {
+		return saved, huma.Error422UnprocessableEntity(err.Error())
+	}
+	return saved, nil
+}
+
 func registerSettingsRoutes(api huma.API, d Deps) {
 	registerSettingsWatches(api, d)
 	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning, watched folders, or the photo map", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
 		if err := requireLoopbackPeer(ctx, "Run docbank daemon restart on the computer running Docbank, then sign in again."); err != nil {
 			return nil, err
 		}
-		saved, err := config.Load(d.VaultRoot)
+		saved, err := loadSavedForRestart(d.VaultRoot)
 		if err != nil {
 			return nil, err
 		}
