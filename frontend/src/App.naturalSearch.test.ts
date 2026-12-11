@@ -1465,6 +1465,26 @@ it("keeps the hint usable after leaving Settings during a status read", async ()
   expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
+it("turns on after showing the download size when the plan omits it", async () => {
+  let status: unknown = localOff;
+  const harness = searchWithMeaningOff({
+    status: () => status,
+    plan: () => ({ fingerprint: localPlan.fingerprint, server: "local", flow: [] }),
+    apply: () => {
+      status = localSaved;
+      return Promise.resolve(json(localPlan));
+    },
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+  await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
+  expect(within(hint).queryByText(/Already on this computer/)).toBeNull();
+  expect(await within(hint).findByText("Restart required")).toBeTruthy();
+});
+
 it("asks again when the cached download disappears before consent", async () => {
   const harness = searchWithMeaningOff({
     status: () => ({ ...localOff, download_bytes: 0 }),
