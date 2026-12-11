@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/query"
@@ -606,6 +607,15 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 }
 
 func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
+	match, err := photoBrowseExactMatch(compiled, generation, coverage)
+	if err != nil || compiled.Query.Filters.CollapseDuplicates {
+		return match, err
+	}
+	return withPhotoCaptureSeek(match, compiled), nil
+}
+
+// photoBrowseExactMatch is the match without the capture seek.
+func photoBrowseExactMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
 	if !compiled.Query.Filters.CollapseDuplicates {
 		var profile *string
 		if coverage.Configuration == photoBrowseConfiguredCoverage {
@@ -622,6 +632,52 @@ func photoBrowseMatch(compiled CompiledQuery, generation string, coverage Covera
 		return compiledQueryFragment{}, err
 	}
 	return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member ` + photoJoins("CROSS JOIN", compiled.postgres) + ` (` + population.sql + `) matched ON matched.node_id=member.node_id WHERE member.asset_id=a.asset_id)`, args: population.args, relations: population.relations}, nil
+}
+
+// withPhotoCaptureSeek puts a seek on the timeline's sort-key index in front
+// of a capture date match, so SQLite starts from the dated photos instead of
+// testing every asset. The seek only narrows: the exact test still decides.
+func withPhotoCaptureSeek(match compiledQueryFragment, compiled CompiledQuery) compiledQueryFragment {
+	filters := compiled.Query.Filters
+	if compiled.postgres || (filters.CaptureAfter == "" && filters.CaptureBefore == "") {
+		return match
+	}
+	lower, upper := captureKeyBounds(filters.CaptureAfter, filters.CaptureBefore)
+	var terms []string
+	var args []any
+	if lower != "" {
+		terms = append(terms, `pl.sort_key>=?`)
+		args = append(args, lower)
+	}
+	if upper != "" {
+		terms = append(terms, `pl.sort_key<?`)
+		args = append(args, upper)
+	}
+	if len(terms) == 0 {
+		return match
+	}
+	seek := `a.display_file_id IN (SELECT pl.file_id FROM photo_timeline pl WHERE ` + strings.Join(terms, ` AND `) + `)`
+	if match.sql != "" && match.sql != trueCompiledFragment().sql {
+		match.sql = seek + ` AND ` + match.sql
+		match.args = append(args, match.args...)
+	} else {
+		match.sql, match.args = seek, args
+	}
+	return match
+}
+
+// captureKeyBounds turns capture_after and capture_before dates into timeline
+// sort-key bounds, padded by one day because a sort key is UTC for zoned
+// captures while the day is local. An empty bound is left open. The upper
+// bound is open for 9999-12-31, whose padded day has no key.
+func captureKeyBounds(after, before string) (lower, upper string) {
+	if t, err := time.Parse(time.DateOnly, after); err == nil && t.Year() > 1 {
+		lower = t.AddDate(0, 0, -1).Format(time.DateOnly)
+	}
+	if t, err := time.Parse(time.DateOnly, before); err == nil && t.Before(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)) {
+		upper = t.AddDate(0, 0, 1).Format(time.DateOnly)
+	}
+	return lower, upper
 }
 
 // photoTextOperands joins the matches of the non-negated text operands, all
