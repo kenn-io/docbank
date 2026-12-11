@@ -1343,9 +1343,9 @@ function searchWithMeaningOff(localText: HarnessOptions["localText"]) {
 
 async function meaningHint(): Promise<HTMLElement> {
   return waitFor(() => {
-    const line = document.querySelector<HTMLElement>(".search-note-line");
+    const line = document.querySelector<HTMLElement>(".search-note");
     if (!line) throw new Error("the search by meaning hint is not shown");
-    return line.closest<HTMLElement>(".banner")!;
+    return line;
   });
 }
 

@@ -1512,15 +1512,13 @@
   // Setup can outlast the Settings page, so its request and result belong to the session.
   let localText = $state<SearchByMeaningSetup>({ readError: "", pending: false, error: "" });
   let localTextRead: AbortController | undefined;
-  // A host app that embeds Docbank brings its view back after a restart, so no window opens.
   // One restart serves the search hint and Settings, so each shows a restart started in the other.
-  const restart = new DocbankRestart({
-    embedded:
-      (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
+  const restart = new DocbankRestart(
+    (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
       true,
-    session: () => webSession,
-    onauthfailure: (cause) => handleFailure(cause),
-  });
+    () => webSession,
+    (cause) => handleFailure(cause),
+  );
   let naturalRerankPending = $state(false);
   let naturalProfileDefaultPending = $state<{ request: number; session: string } | null>(null);
   let profileGeneration = 0;
@@ -2688,7 +2686,6 @@
   $effect(() => {
     if (webSession && naturalSearchNote === searchByMeaningOff) return untrack(readLocalTextStatus);
   });
-
   $effect(() => {
     if (restart.notRequired) untrack(readLocalTextStatus);
   });
@@ -5754,31 +5751,25 @@
                   {#if naturalProfilesLoaded && !naturalProfile}
                     {@const status = localText.status}
                     <div class="banner search-note" role="status" aria-live="polite">
-                      <div class="search-note-line">
-                        {#if status?.restart_required || restart.started}
-                          Restart required
-                          <RestartDocbank {restart} size="sm" />
-                        {:else if localText.pending}
-                          Turning on search by meaning…
-                        {:else if localText.readError}
-                          {localText.readError}
-                          <Button size="sm" onclick={() => readLocalTextStatus()}>Try again</Button>
-                        {:else if !status}
-                          {searchByMeaningOff}
-                        {:else}
-                          <SearchByMeaningHint
-                            labels={{
-                              hint: status.download_bytes
-                                ? `${searchByMeaningOff} · Downloads ${formatSize(status.download_bytes)} once`
-                                : searchByMeaningOff,
-                            }}
-                            onturnon={turnOnLocalText}
-                          />
-                        {/if}
-                      </div>
-                      {#if localText.error}
-                        <p class="search-note-error" role="alert">{localText.error}</p>
+                      {#if status?.restart_required || restart.started}
+                        Restart required
+                        <RestartDocbank {restart} size="sm" />
+                      {:else if localText.pending}
+                        Turning on search by meaning…
+                      {:else if status || localText.readError}
+                        <SearchByMeaningHint
+                          labels={{
+                            hint: status?.download_bytes
+                              ? `${searchByMeaningOff} · Downloads ${formatSize(status.download_bytes)} once`
+                              : searchByMeaningOff,
+                          }}
+                          onturnon={turnOnLocalText}
+                        />
+                      {:else}
+                        {searchByMeaningOff}
                       {/if}
+                      {#if localText.error}<span class="error" role="alert">{localText.error}</span
+                        >{/if}
                     </div>
                   {/if}
                 {:else if naturalSearchNote}
@@ -6683,18 +6674,6 @@
   .shortcut-notice,
   .search-note {
     background: var(--bg-inset);
-  }
-
-  .search-note-line {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-3);
-  }
-
-  .search-note-error {
-    margin: var(--space-2) 0 0;
-    color: var(--accent-red);
   }
 
   .search-controls {

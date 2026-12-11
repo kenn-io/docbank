@@ -82,13 +82,12 @@ function open(
       ...tags,
     },
     searchByMeaning: { readError: "", pending: false, error: "", ...searchByMeaning },
-    restart: new DocbankRestart({
-      embedded:
-        (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
+    restart: new DocbankRestart(
+      (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
         true,
-      session: () => "synthetic",
+      () => "synthetic",
       onauthfailure,
-    }),
+    ),
     onauthfailure,
     onreadsearchbymeaning: vi.fn(() => vi.fn()),
     onturnonsearchbymeaning: vi.fn(),

@@ -13,20 +13,12 @@ export class DocbankRestart {
   // Counts replies saying no restart was pending, so each view reloads what it showed.
   notRequired = $state(0);
 
-  private timer: ReturnType<typeof setTimeout> | undefined;
-
   constructor(
-    private readonly options: {
-      /** A host app that embeds Docbank brings its view back after a restart, so no window opens. */
-      embedded: boolean;
-      session: () => string;
-      onauthfailure: (cause: unknown) => void;
-    },
+    /** A host app that embeds Docbank brings its view back after a restart, so no window opens. */
+    readonly embedded: boolean,
+    private readonly session: () => string,
+    private readonly onauthfailure: (cause: unknown) => void,
   ) {}
-
-  get embedded(): boolean {
-    return this.options.embedded;
-  }
 
   async restart(): Promise<void> {
     this.restarting = true;
@@ -34,15 +26,14 @@ export class DocbankRestart {
     this.hint = "";
     try {
       await generated.restartForSettings(
-        { open_window: !this.options.embedded },
-        { session: this.options.session() },
+        { open_window: !this.embedded },
+        { session: this.session() },
       );
       this.started = true;
       this.timedOut = false;
-      clearTimeout(this.timer);
-      this.timer = setTimeout(() => (this.timedOut = true), 15_000);
+      setTimeout(() => (this.timedOut = true), 15_000);
     } catch (cause) {
-      if (cause instanceof APIError && cause.status === 401) this.options.onauthfailure(cause);
+      if (cause instanceof APIError && cause.status === 401) this.onauthfailure(cause);
       else if (cause instanceof APIError && cause.code === "restart_not_required")
         this.notRequired++;
       else if (cause instanceof APIError && cause.code === "loopback_only")
