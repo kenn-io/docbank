@@ -46,6 +46,7 @@ func checkVectorReaderAcceptedOwnersAndBookkeeping(t *testing.T, open func(*test
 	s, _, source := publishedVectorIndexFixture(t, open(t))
 	now := time.Now().UTC()
 	generation := publishVectorIndexForTest(t, s, source.VectorSpaceID, now, vectorIndexPublish{})
+	events := watchPhotoChanges(t, s)
 	revision := s.WriteRevision()
 	owner := "reader\\one\x00two"
 	lease, err := s.AcquireVectorIndexGeneration(t.Context(), source.VectorSpaceID, owner, now, time.Minute)
@@ -55,13 +56,16 @@ func checkVectorReaderAcceptedOwnersAndBookkeeping(t *testing.T, open func(*test
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT owner FROM vector_index_reader_leases WHERE lease_id=$1`, lease.ID).Scan(&stored))
 	require.Equal(t, owner, stored)
 	require.Equal(t, revision, s.WriteRevision(), "search acquisition keeps discovery settled")
+	require.Empty(t, events, "search acquisition keeps photo subscribers quiet")
 	require.NoError(t, s.ReleaseVectorIndexGeneration(t.Context(), lease.ID, lease.FencingToken, now))
 	require.Equal(t, revision, s.WriteRevision(), "search release keeps discovery settled")
+	require.Empty(t, events, "search release keeps photo subscribers quiet")
 	_, err = s.AcquireVectorIndexGeneration(t.Context(), source.VectorSpaceID, "expired-reader", now, time.Minute)
 	require.NoError(t, err)
 	_, err = s.ReclaimVectorIndexGenerations(t.Context(), now.Add(2*time.Minute))
 	require.NoError(t, err)
 	require.Equal(t, revision, s.WriteRevision(), "expired reader cleanup keeps discovery settled")
+	require.Empty(t, events, "expired reader cleanup keeps photo subscribers quiet")
 }
 
 func TestEmbeddingWriteRevisionIgnoresUnavailableCoverageBookkeeping(t *testing.T) {

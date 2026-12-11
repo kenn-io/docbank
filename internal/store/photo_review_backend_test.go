@@ -236,14 +236,17 @@ func checkPhotoReviewRetainedVectorsPostgres(t *testing.T) {
 		vectors[index.checksums[i]] = set.Vectors
 	}
 	publishVectorIndexForTest(t, s, index.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
+	events := watchPhotoChanges(t, s)
 	groups, unavailable, _, _, err := s.PhotoStackGroups(ctx, ids, false, "")
 	require.NoError(t, err)
 	require.Empty(t, unavailable)
 	require.Equal(t, [][]string{ids}, groups, "ten-second-separated frames require the retained vectors to group")
+	require.Empty(t, events, "photo browsing must not emit photo change signals for temporary vector reader leases")
 	request := bestShotRequest(t, s, ids)
 	request.Decision = "current"
 	_, err = s.DecidePhotoStack(ctx, request)
 	require.NoError(t, err)
+	requirePhotoSignal(t, events, "photo stack decision must still signal photo subscribers")
 
 	// Reopening readers inside decidePhotoStack's PostgreSQL write transaction
 	// after a concurrent image-index head replacement must not self-deadlock on

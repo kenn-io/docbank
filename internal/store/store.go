@@ -561,9 +561,10 @@ func (s *Store) isStorageWriterTx(q metadataQuerier) bool {
 	return held
 }
 
-// withBookkeepingTx keeps search reader leases from waking embedding discovery.
+// withBookkeepingTx keeps vector-index reader leases and maintenance
+// bookkeeping from waking embedding discovery or photo event subscribers.
 func (s *Store) withBookkeepingTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	return s.storageTx(ctx, false, true, fn)
+	return s.storageTx(ctx, false, false, fn)
 }
 
 // withSerializedReadTx runs a read-only check serialized with storage writers
