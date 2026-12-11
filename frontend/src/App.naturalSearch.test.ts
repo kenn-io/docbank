@@ -145,7 +145,11 @@ interface HarnessOptions {
   nodeFailure?: { id: number; status: number };
   tagSearch?: unknown;
   snapshotRows?: SnapshotRow[];
-  localText?: { status: () => unknown; apply?: () => Promise<Response> };
+  localText?: {
+    status: () => unknown;
+    apply?: () => Promise<Response>;
+    restart?: () => Response;
+  };
 }
 
 function installHarness(options: HarnessOptions) {
@@ -357,7 +361,7 @@ function installHarness(options: HarnessOptions) {
     }
     if (options.localText && url === "/api/v1/settings/restart") {
       restarts.push(JSON.parse(String(init?.body)));
-      return new Response(null, { status: 202 });
+      return options.localText.restart?.() ?? new Response(null, { status: 202 });
     }
     if (url.startsWith("/api/v1/audit/status?")) return json({ enabled: false, scopes: [] });
     if (url.startsWith("/api/v1/nodes/") && url.includes("/tags?"))
@@ -1439,7 +1443,82 @@ it("hides Turn on while a later search reads again, and shows a failed read", as
   expect(await within(hint).findByText("Daemon busy")).toBeTruthy();
   expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
   expect(within(hint).getByRole("button", { name: "Try again" })).toBeTruthy();
+  const drawer = await openSearchByMeaningSettings();
+  expect(await within(drawer).findByText("Daemon busy")).toBeTruthy();
+  expect(within(drawer).queryByRole("button", { name: "Turn on" })).toBeNull();
   expect(harness.localSetups).toHaveLength(0);
+});
+
+it("hides Turn on in the hint and Settings while a later search's read is open", async () => {
+  let release: () => void = () => {};
+  let reads = 0;
+  searchWithMeaningOff({
+    status: async () => {
+      if (reads++ === 1) await new Promise<void>((resolve) => (release = resolve));
+      return localOff;
+    },
+  });
+  render(App);
+  await submitSearch("notes");
+  expect(await within(await meaningHint()).findByRole("button", { name: "Turn on" })).toBeTruthy();
+
+  await submitSearch("notes again");
+  await waitFor(() => expect(reads).toBe(2));
+  const hint = await meaningHint();
+  expect(hint.textContent?.trim()).toBe("Search by meaning is off");
+  expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
+  release();
+  expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
+});
+
+it("shows Already on this computer when nothing needs downloading", async () => {
+  searchWithMeaningOff({ status: () => ({ ...localOff, download_bytes: 0 }) });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
+  expect(within(hint).getByRole("button", { name: "Turn on" })).toBeTruthy();
+});
+
+it("keeps Restart Docbank after a failed re-read and another search", async () => {
+  let status: unknown = localOff;
+  searchWithMeaningOff({
+    status: () => status,
+    apply: () => {
+      status = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
+      return Promise.resolve(json(localPlan));
+    },
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
+  await within(hint).findByText("Restart required");
+  await submitSearch("notes again");
+  expect(within(await meaningHint()).getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
+});
+
+it("shows the read error rather than Restart when no restart is pending and the re-read fails", async () => {
+  let status: unknown = localSaved;
+  searchWithMeaningOff({
+    status: () => status,
+    restart: () =>
+      Response.json(
+        { code: "restart_not_required", detail: "No restart is required." },
+        { status: 409 },
+      ),
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  status = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
+  await fireEvent.click(await within(hint).findByRole("button", { name: "Restart Docbank" }));
+  expect(await within(hint).findByText("Daemon busy")).toBeTruthy();
+  expect(within(hint).queryByRole("button", { name: "Restart Docbank" })).toBeNull();
+
+  status = localOff;
+  await fireEvent.click(within(hint).getByRole("button", { name: "Try again" }));
+  expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
 it("guides a reload instead of offering Turn on when search by meaning is already on", async () => {
@@ -1541,7 +1620,7 @@ it.each([
   expect(within(drawer).queryByRole("alert")).toBeNull();
 });
 
-it("keeps the last status and a failed setup while the re-read fails", async () => {
+it("keeps a failed setup and offers no Turn on while the re-read fails", async () => {
   let status: unknown = localOff;
   searchWithMeaningOff({
     status: () => status,
@@ -1558,7 +1637,7 @@ it("keeps the last status and a failed setup while the re-read fails", async () 
   await fireEvent.click(await within(drawer).findByRole("button", { name: "Turn on" }));
   expect(await within(drawer).findByText("Daemon busy")).toBeTruthy();
   expect(within(drawer).getByText("Download failed")).toBeTruthy();
-  expect(within(drawer).getByText("Off", { exact: true })).toBeTruthy();
+  expect(within(drawer).queryByRole("button", { name: "Turn on" })).toBeNull();
 });
 
 it("keeps the restart step after setup when the first re-read fails", async () => {

@@ -99,7 +99,13 @@
   });
 
   const meaning = $derived(searchByMeaning.status);
-  const meaningRow = $derived(rowState(meaning, searchByMeaning.pending));
+  const meaningRow = $derived(
+    rowState(
+      meaning,
+      searchByMeaning.pending,
+      searchByMeaning.reading || !!searchByMeaning.readError,
+    ),
+  );
   $effect(() => {
     if (section === "search-by-meaning") return untrack(onreadsearchbymeaning);
   });
@@ -107,11 +113,14 @@
   function rowState(
     status: generated.LocalTextStatus | undefined,
     pending: boolean,
+    stale: boolean,
   ): SearchByMeaningState | undefined {
     if (pending) return { kind: "downloading", doneBytes: 0, totalBytes: 0 };
     if (!status) return undefined;
     if (status.restart_required) return { kind: "on" };
     if (status.active) return status.provider === "ollama" ? { kind: "ollama" } : { kind: "on" };
+    // A read that is running or failed can't vouch for the download size, so Turn on waits.
+    if (stale) return undefined;
     return status.download_bytes > 0
       ? { kind: "off", downloadBytes: status.download_bytes }
       : { kind: "downloaded" };

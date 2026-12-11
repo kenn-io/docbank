@@ -81,7 +81,13 @@ function open(
       oncreated: vi.fn(),
       ...tags,
     },
-    searchByMeaning: { readError: "", pending: false, error: "", ...searchByMeaning },
+    searchByMeaning: {
+      reading: false,
+      readError: "",
+      pending: false,
+      error: "",
+      ...searchByMeaning,
+    },
     restart: new DocbankRestart(
       (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
         true,
@@ -304,6 +310,29 @@ it.each([
   );
   const post = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
   expect(post[1]?.body).toBe('{"open_window":false}');
+});
+
+it("clears a timed-out restart when the server says none is needed", async () => {
+  let calls = 0;
+  serve({
+    "POST /api/v1/settings/restart": () =>
+      ++calls === 1
+        ? new Response(null, { status: 202 })
+        : Response.json({ code: "restart_not_required", detail: "No restart." }, { status: 409 }),
+  });
+  const props = open("search-by-meaning", { status: restartPending });
+  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
+  vi.useFakeTimers();
+  await fireEvent.click(restart);
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(props.restart.timedOut).toBe(true);
+  await fireEvent.click(restart);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(props.restart.notRequired).toBe(1);
+  expect(props.restart.started).toBe(false);
+  expect(props.restart.timedOut).toBe(false);
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(props.restart.timedOut).toBe(false);
 });
 
 it("shows a restart started elsewhere in the search section and under Watched folders", async () => {

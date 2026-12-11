@@ -973,8 +973,8 @@ app that embeds Docbank, no window opens, and the host brings its Docbank view b
 after the restart and covers existing documents and new imports. Matches by
 meaning appear as documents are indexed, so early searches may match only names
 and text. When search by meaning is off, the hint above search results shows the
-download size, **Turn on**, and **Restart Docbank**, so you can turn it on
-without leaving your results. A successful
+download size (or "Already on this computer"), **Turn on**, and **Restart Docbank**,
+so you can turn it on without leaving your results. A successful
 built-in Turn on records the choice for other tools on this computer that share
 the built-in server. If another tool recorded it, Docbank installs any missing
 shared files and starts indexing at its next launch. If another tool recorded a

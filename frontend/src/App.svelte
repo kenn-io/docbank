@@ -1510,7 +1510,12 @@
   // Shown as the shared Turn on hint rather than as text.
   const searchByMeaningOff = "Search by meaning is off";
   // Setup can outlast the Settings page, so its request and result belong to the session.
-  let localText = $state<SearchByMeaningSetup>({ readError: "", pending: false, error: "" });
+  let localText = $state<SearchByMeaningSetup>({
+    reading: false,
+    readError: "",
+    pending: false,
+    error: "",
+  });
   let localTextRead: AbortController | undefined;
   // One restart serves the search hint and Settings, so each shows a restart started in the other.
   const restart = new DocbankRestart(
@@ -2601,7 +2606,7 @@
     naturalProfiles = [];
     naturalProfilesLoaded = false;
     localTextRead?.abort();
-    localText = { readError: "", pending: false, error: "" };
+    localText = { reading: false, readError: "", pending: false, error: "" };
     naturalSearchMode = "names";
     naturalRerank = false;
     submittedSearchQuery = "";
@@ -2635,19 +2640,25 @@
     const controller = (localTextRead = new AbortController());
     const session = webSession;
     localText.readError = "";
+    localText.reading = true;
     void generated
       .getLocalTextStatus({ session, signal: controller.signal })
       .then((status) => {
         if (controller.signal.aborted || session !== webSession) return;
         localText.status = status;
+        localText.reading = false;
         if (status.active || status.restart_required) localText.error = "";
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted || session !== webSession) return;
+        localText.reading = false;
         if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
         else localText.readError = cause instanceof Error ? cause.message : String(cause);
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (localTextRead === controller) localText.reading = false;
+    };
   }
 
   // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
@@ -2670,29 +2681,23 @@
     if (session !== webSession) return;
     localText.pending = false;
     localText.error = error;
-    // Saving always leaves a restart pending, so a failed or missing re-read still shows the restart step.
-    if (!error)
-      localText.status = {
-        active: false,
-        download_bytes: 0,
-        provider: "",
-        ...localText.status,
-        restart_required: true,
-      };
+    // Saving always leaves a restart pending, so a failed re-read still shows the restart step.
+    if (!error && localText.status) localText.status.restart_required = true;
     readLocalTextStatus();
   }
 
   // The hint needs the download size, and only Settings reads the status otherwise.
-  // Each search reads again, so Turn on never offers a download size from an earlier read.
+  // Each search reads again; Turn on stays hidden until that read lands.
   $effect(() => {
-    if (webSession && naturalSearchNote === searchByMeaningOff)
-      return untrack(() => {
-        localText.status = undefined;
-        return readLocalTextStatus();
-      });
+    if (webSession && naturalSearchNote === searchByMeaningOff) return untrack(readLocalTextStatus);
   });
   $effect(() => {
-    if (restart.notRequired) untrack(readLocalTextStatus);
+    if (!restart.notRequired) return;
+    untrack(() => {
+      // The server says nothing is pending; if the re-read fails, the hint must not offer a restart that can only repeat that reply.
+      if (localText.status) localText.status.restart_required = false;
+      readLocalTextStatus();
+    });
   });
 
   async function loadRoot(): Promise<void> {
@@ -5764,20 +5769,21 @@
                       {:else if status?.active}
                         <!-- Another tab turned it on after this page loaded its search profiles. -->
                         Search by meaning is on. Reload this page to use it.
-                      {:else if status}
-                        <SearchByMeaningHint
-                          labels={{
-                            hint: status.download_bytes
-                              ? `${searchByMeaningOff} · ${`Downloads ${formatSize(status.download_bytes)} once`.replaceAll(" ", "\u00a0")}`
-                              : searchByMeaningOff,
-                          }}
-                          onturnon={turnOnLocalText}
-                        />
                       {:else if localText.readError}
                         {localText.readError}
                         <Button size="sm" onclick={() => readLocalTextStatus()}>Try again</Button>
-                      {:else}
+                      {:else if localText.reading || !status}
                         {searchByMeaningOff}
+                      {:else}
+                        <SearchByMeaningHint
+                          labels={{
+                            hint: `${searchByMeaningOff} · ${(status.download_bytes
+                              ? `Downloads ${formatSize(status.download_bytes)} once`
+                              : "Already on this computer"
+                            ).replaceAll(" ", "\u00a0")}`,
+                          }}
+                          onturnon={turnOnLocalText}
+                        />
                       {/if}
                       {#if localText.error}<span class="error" role="alert">{localText.error}</span
                         >{/if}

@@ -21,6 +21,8 @@ export function settingsSectionFromHash(hash: string): SettingsSectionID {
 /** Search by meaning setup outlasts the page, so the app session owns it. */
 export type SearchByMeaningSetup = {
   status?: LocalTextStatus;
+  // True while a status read runs, so no view offers Turn on from an older read.
+  reading: boolean;
   readError: string;
   pending: boolean;
   error: string;

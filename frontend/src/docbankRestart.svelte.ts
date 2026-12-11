@@ -12,6 +12,7 @@ export class DocbankRestart {
   error = $state("");
   // Counts replies saying no restart was pending, so each view reloads what it showed.
   notRequired = $state(0);
+  private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     /** A host app that embeds Docbank brings its view back after a restart, so no window opens. */
@@ -31,12 +32,17 @@ export class DocbankRestart {
       );
       this.started = true;
       this.timedOut = false;
-      setTimeout(() => (this.timedOut = true), 15_000);
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => (this.timedOut = true), 15_000);
     } catch (cause) {
       if (cause instanceof APIError && cause.status === 401) this.onauthfailure(cause);
-      else if (cause instanceof APIError && cause.code === "restart_not_required")
+      else if (cause instanceof APIError && cause.code === "restart_not_required") {
+        // The server has nothing to restart, so a restart shown as started is over.
+        clearTimeout(this.timer);
+        this.started = false;
+        this.timedOut = false;
         this.notRequired++;
-      else if (cause instanceof APIError && cause.code === "loopback_only")
+      } else if (cause instanceof APIError && cause.code === "loopback_only")
         this.hint = errorText(cause);
       else this.error = errorText(cause);
     } finally {
