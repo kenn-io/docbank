@@ -4474,7 +4474,6 @@
         closeQueryDraft();
     }
     if (!queryDraftChanged) {
-      pickedSort = null;
       savedQueryDraft = snapshot.state.query ?? null;
       replaceQueryURL(savedQueryDraft);
     }
