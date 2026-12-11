@@ -1039,7 +1039,7 @@ func TestRunLocalTextPhase(t *testing.T) {
 				}
 				require.Equal(t, phaseReady, inheritedPhase(phase.Load()))
 				cancel()
-				<-done
+				require.ErrorIs(t, <-done, context.Canceled)
 			})
 		})
 	}
