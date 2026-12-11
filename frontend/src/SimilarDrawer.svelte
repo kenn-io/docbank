@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import { Button, Chip, SelectDropdown, Spinner } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
+  import "./toolForm.css";
   import { APIError } from "./api-transport.js";
   import { documentSimilar } from "./receipts.js";
   import { settingsLink } from "./settingsNavigation.js";
@@ -123,8 +124,8 @@
     {#if loading && profiles.length === 0}
       <p class="muted"><Spinner size={14} /> Loading…</p>
     {:else if error && profiles.length === 0}
-      <div class="load-error">
-        <p class="error" role="alert">{error}</p>
+      <div class="tool-heading">
+        <p class="tool-error" role="alert">{error}</p>
         <Button size="sm" onclick={() => void load()}>Try again</Button>
       </div>
     {:else if profiles.length === 0}
@@ -143,8 +144,8 @@
         />
       {/if}
       {#if error}
-        <div class="load-error">
-          <p class="error" role="alert">{error}</p>
+        <div class="tool-heading">
+          <p class="tool-error" role="alert">{error}</p>
           <Button size="sm" onclick={() => void findSimilar()}>Try again</Button>
         </div>
       {:else if scopeVersionIDs.length > maxScope}
@@ -206,10 +207,6 @@
     gap: var(--space-2);
     color: var(--text-muted);
   }
-  .error {
-    color: var(--accent-red);
-  }
-  .load-error,
   .setup {
     display: grid;
     justify-items: start;

@@ -188,7 +188,7 @@ After saving a smart set, choose **Freeze results** to capture its current match
 
 ![A saved photo search shown as a smart set, with Freeze results](https://docbank.ai/assets/generated/web-photo-smart-set.png)
 
-A frozen result holds at most 250,000 assets; larger freeze requests fail before saving a run receipt. A freeze also fails without a receipt if any matching photo leaves **Library** before the run is saved. Expired snapshots and assets that are missing, hidden, excluded, or trashed also fail before creating an album. Authored-field, tag, content, and display-file edits keep the frozen asset membership intact. If results expire while you are naming an album, choose **Freeze** again; the album name stays in the form.
+A frozen result holds at most 250,000 assets; larger freeze requests fail before saving a run receipt. A freeze also fails without a receipt if any matching photo leaves **Library** before the run is saved. Expired snapshots and assets that are missing, hidden, excluded, or trashed also fail before creating an album. Authored-field, tag, content, and display-file edits keep the frozen asset membership intact. If results expire while you are naming an album, choose **Refresh results**; the album name stays in the form.
 
 ## Hidden photos
 

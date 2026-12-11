@@ -174,14 +174,14 @@
             : cause instanceof APIError && cause.code === "stale_revision"
               ? "This smart set changed. Reopen it from Albums to use the latest version."
               : cause instanceof APIError && cause.code === "photo_snapshot_member_not_in_library"
-                ? "A photo left Library while freezing. Try freezing again."
+                ? "A photo left Library while freezing. Try again."
                 : cause instanceof APIError && cause.code === "snapshot_gone"
-                  ? "Frozen results are unavailable. Try freezing again."
+                  ? "Frozen results are unavailable. Try again."
                   : cause instanceof APIError && cause.code === "snapshot_too_large"
-                    ? "Too many photos. Narrow the search and freeze again."
+                    ? "Too many photos. Narrow the search and try again."
                     : cause instanceof APIError &&
                         ["snapshot_capacity", "snapshot_busy"].includes(cause.code)
-                      ? "Photo searches are busy. Try freezing again in a moment."
+                      ? "Photo searches are busy. Try again in a moment."
                       : cause instanceof Error
                         ? cause.message
                         : String(cause);

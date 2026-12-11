@@ -2476,7 +2476,7 @@
       resetLocalSessionUI();
       error = wasKeySession
         ? "The browser session expired or was rejected. Sign in again."
-        : "The browser session expired or was rejected. Run `docbank web` again.";
+        : "The browser session expired or was rejected.";
       return;
     }
     error = cause instanceof Error ? cause.message : String(cause);

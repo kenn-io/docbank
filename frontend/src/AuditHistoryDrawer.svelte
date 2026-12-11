@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
   import DrawerShell from "./DrawerShell.svelte";
+  import "./toolForm.css";
   import { CopyValue } from "@kenn-io/kit-ui";
   import {
     Button,
@@ -130,8 +131,8 @@
       {#if loading}
         <div class="loading"><Spinner size={16} /> Loading permanent history…</div>
       {:else if error && items.length === 0}
-        <div class="load-error">
-          <p class="error" role="alert">{error}</p>
+        <div class="tool-heading">
+          <p class="tool-error" role="alert">{error}</p>
           <Button size="sm" onclick={() => void loadPage("", false)}>Try again</Button>
         </div>
       {:else if items.length === 0}
@@ -502,16 +503,6 @@
   .error {
     color: var(--accent-red);
     font-size: var(--font-size-sm);
-  }
-
-  .load-error {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-4);
-  }
-
-  .load-error p {
-    margin: 0;
   }
 
   dl {
