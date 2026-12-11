@@ -88,9 +88,6 @@ func validateWebOptions(opts webOptions) error {
 	if opts.vault != "" && opts.provider == "" {
 		return usageError(errors.New("--vault requires --provider"))
 	}
-	if opts.provider != "" && !config.ValidHostedProviderName(opts.provider) {
-		return usageError(fmt.Errorf("invalid provider name %q", opts.provider))
-	}
 	return nil
 }
 
@@ -155,7 +152,11 @@ func resolveWebHostedTarget(
 	if !slices.ContainsFunc(providers, func(entry hostedvault.ProviderSummary) bool {
 		return entry.Name == providerName
 	}) {
-		return "", "", usageError(fmt.Errorf("no provider named %q; run docbank provider list", providerName))
+		names := make([]string, len(providers))
+		for i, entry := range providers {
+			names[i] = entry.Name
+		}
+		return "", "", usageError(unknownProviderError(providerName, names))
 	}
 	if vaultRef != "" {
 		if parsed, parseErr := uuid.Parse(vaultRef); parseErr == nil && parsed != uuid.Nil() && parsed.String() == vaultRef {
@@ -198,7 +199,9 @@ func chooseDiscoveredVault(vaults []hostedvault.VaultSummary, providerName, want
 	case 1:
 		return matched[0], nil
 	case 0:
-		return hostedvault.VaultSummary{}, fmt.Errorf("provider %s has no vault named %q; run docbank provider vaults %s", providerName, wanted, providerName)
+		return hostedvault.VaultSummary{}, unknownVaultError(providerName, wanted, vaults, func(v hostedvault.VaultSummary) (string, uuid.UUID) {
+			return v.Name, v.ID
+		})
 	default:
 		return hostedvault.VaultSummary{}, fmt.Errorf("provider %s has %d vaults named %q; pass the vault ID from docbank provider vaults %s", providerName, len(matched), wanted, providerName)
 	}

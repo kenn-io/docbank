@@ -163,7 +163,7 @@ func TestProviderAccessNeedsApprovalThenOpensRenewsAndReleases(t *testing.T) {
 	require.ErrorContains(t, err, "waiting for your approval", out)
 	exampleService(t, state, "decline")
 	out, err = runCLI(t, "provider", "access", "work", "No such vault", "--wait", "0")
-	require.ErrorContains(t, err, `has no vault "No such vault"`, out)
+	require.EqualError(t, err, `provider work has no vault "No such vault"; vaults: "Studio documents" (ID `+access.Vault.ID.String()+`)`, out)
 }
 
 func TestProviderAccessWaitsWhileThePersonDecides(t *testing.T) {
