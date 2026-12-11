@@ -201,6 +201,10 @@
     color: var(--text-primary);
     font-size: var(--font-size-sm);
   }
+  /* The drawer's p color would otherwise outrank the shared .tool-error red. */
+  p.tool-error {
+    color: var(--accent-red);
+  }
   .muted {
     display: flex;
     align-items: center;
