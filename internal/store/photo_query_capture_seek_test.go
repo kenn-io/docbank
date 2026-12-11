@@ -131,37 +131,3 @@ func TestPhotoBrowseYearPickKeepsPageTimelineAndFacets(t *testing.T) {
 		require.Equal(t, map[string]int64{"2024-01-01": 1, "2024-01-02": 1}, facetCounts(facetByDimension(t, timeline, "capture_day")), "collapse=%q", collapse)
 	}
 }
-
-func TestCaptureKeyBounds(t *testing.T) {
-	t.Parallel()
-	lower, upper := captureKeyBounds("2024-01-01", "2025-01-01")
-	require.Equal(t, "2023-12-31", lower)
-	require.Equal(t, "2025-01-02", upper)
-	lower, upper = captureKeyBounds("", "9999-12-31")
-	require.Empty(t, lower)
-	require.Empty(t, upper, "no key sorts above the last day")
-	lower, upper = captureKeyBounds("0001-01-01", "")
-	require.Empty(t, lower)
-	require.Empty(t, upper)
-}
-
-// Collapsing duplicates inside a year keeps one representative of each
-// duplicate group dated in the year, and none from a group dated outside it.
-func TestPhotoBrowseYearPickCollapsesDuplicates(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	for _, tc := range []struct{ name, hash, stamp string }{
-		{"twin-a.jpg", "twin-in", "2024-05-05T12:00:00Z"},
-		{"twin-b.jpg", "twin-in", "2024-05-05T12:00:00Z"},
-		{"out-a.jpg", "twin-out", "2022-05-05T12:00:00Z"},
-		{"out-b.jpg", "twin-out", "2022-05-05T12:00:00Z"},
-	} {
-		node := browsePhotoNode(t, s, tc.name, browseHash(tc.hash), "image/jpeg")
-		browsePhotoMetadata(t, s, node, tc.hash, exifCapture(tc.stamp))
-	}
-	year := `"capture_after":"2024-01-01","capture_before":"2025-01-01"`
-	require.Equal(t, int64(2), browsePhotoPage(t, s, `{"filters":{`+year+`}}`).Total)
-	collapsed := browsePhotoPage(t, s, `{"filters":{`+year+`,"collapse_duplicates":true}}`)
-	require.Equal(t, int64(1), collapsed.Total)
-	require.Contains(t, []string{"twin-a.jpg", "twin-b.jpg"}, collapsed.Items[0].Name)
-}

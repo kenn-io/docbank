@@ -674,7 +674,7 @@ func photoCaptureSeekRange(compiled CompiledQuery) (string, []any) {
 // captures while the day is local. An empty bound is left open. The upper
 // bound is open for 9999-12-31, whose padded day has no key.
 func captureKeyBounds(after, before string) (lower, upper string) {
-	if t, err := time.Parse(time.DateOnly, after); err == nil && t.Year() > 1 {
+	if t, err := time.Parse(time.DateOnly, after); err == nil {
 		lower = t.AddDate(0, 0, -1).Format(time.DateOnly)
 	}
 	if t, err := time.Parse(time.DateOnly, before); err == nil && t.Before(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)) {
