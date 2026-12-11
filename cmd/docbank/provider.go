@@ -205,8 +205,13 @@ func unknownProviderError(wanted string, names []string) error {
 	return fmt.Errorf("no provider named %q; providers: %s", wanted, cmp.Or(strings.Join(names, ", "), "none"))
 }
 
-// unknownVaultError takes one choice per vault, each with its ID, because a name alone may not select it.
-func unknownVaultError(providerName, wanted string, choices []string) error {
+// unknownVaultError lists each vault with its ID, because a name alone may not select it.
+func unknownVaultError[V any](providerName, wanted string, vaults []V, identify func(V) (string, uuid.UUID)) error {
+	choices := make([]string, len(vaults))
+	for i, vault := range vaults {
+		name, id := identify(vault)
+		choices[i] = fmt.Sprintf("%q (ID %s)", name, id)
+	}
 	slices.Sort(choices)
 	return fmt.Errorf("provider %s has no vault %q; vaults: %s", providerName, wanted, cmp.Or(strings.Join(choices, ", "), "none"))
 }
