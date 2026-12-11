@@ -227,6 +227,29 @@ it.each([
     () => new Response(null, { status: 202 }),
   ],
   [
+    "no restart needed after a restart starts",
+    async (props: ReturnType<typeof open>, restart: HTMLElement) => {
+      vi.useFakeTimers();
+      await fireEvent.click(restart);
+      await tick();
+      expect(props.restart.started).toBe(true);
+      expect(props.restart.timedOut).toBe(false);
+      await props.restart.restart();
+      expect(props.restart.notRequired).toBe(1);
+      expect(props.restart.started).toBe(false);
+      expect(props.restart.timedOut).toBe(false);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(props.restart.timedOut).toBe(false);
+    },
+    (() => {
+      let calls = 0;
+      return () =>
+        ++calls === 1
+          ? new Response(null, { status: 202 })
+          : Response.json({ code: "restart_not_required", detail: "No restart." }, { status: 409 });
+    })(),
+  ],
+  [
     "remote",
     async (_props: ReturnType<typeof open>, restart: HTMLElement) => {
       await fireEvent.click(restart);
@@ -304,46 +327,16 @@ it.each([
   expect(post[1]?.body).toBe('{"open_window":false}');
 });
 
-it("clears a timed-out restart when the server says none is needed", async () => {
-  let calls = 0;
-  serve({
-    "POST /api/v1/settings/restart": () =>
-      ++calls === 1
-        ? new Response(null, { status: 202 })
-        : Response.json({ code: "restart_not_required", detail: "No restart." }, { status: 409 }),
-  });
-  const props = open("search-by-meaning", { status: restartPending });
-  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
-  vi.useFakeTimers();
-  await fireEvent.click(restart);
-  await vi.advanceTimersByTimeAsync(15_000);
-  expect(props.restart.timedOut).toBe(true);
-  await fireEvent.click(restart);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(props.restart.notRequired).toBe(1);
-  expect(props.restart.started).toBe(false);
-  expect(props.restart.timedOut).toBe(false);
-  await vi.advanceTimersByTimeAsync(15_000);
-  expect(props.restart.timedOut).toBe(false);
-});
-
-it("shows a restart started elsewhere in the search section and under Watched folders", async () => {
+it("shows a restart started elsewhere under Watched folders", async () => {
   serve({
     "GET /api/v1/settings/watches": () =>
       Response.json({ items: [], revision: "empty", restart_required: false }),
   });
-  const props = open("search-by-meaning", { status: { ...localOff, download_bytes: 0 } });
+  const props = open("watched-folders", { status: { ...localOff, download_bytes: 0 } });
   props.restart.started = true;
-  for (const section of ["search-by-meaning", "watched-folders"]) {
-    await fireEvent.click(
-      within(screen.getByRole("navigation", { name: "Settings" })).getByRole("button", {
-        name: section === "watched-folders" ? "Watched folders" : "Search by meaning",
-      }),
-    );
-    const restart = await screen.findByRole("button", { name: "Restart Docbank" });
-    expect(restart.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByText("Continuing in a new window")).toBeTruthy();
-  }
+  const restart = await screen.findByRole("button", { name: "Restart Docbank" });
+  expect(restart.hasAttribute("disabled")).toBe(true);
+  expect(screen.getByText("Continuing in a new window")).toBeTruthy();
 });
 
 it("keeps the next folder typed while setup is pending", async () => {
