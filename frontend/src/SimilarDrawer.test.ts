@@ -2,6 +2,7 @@ import * as actions from "./action-events.js";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import SimilarDrawer from "./SimilarDrawer.svelte";
+import SimilarDrawerHost from "./SimilarDrawerHost.test.svelte";
 import * as processingAPI from "./receipts.js";
 import contract from "../../internal/daemonconn/testdata/processing_responses.json";
 import type { DocumentSimilarReport } from "./generated/docbank.js";
@@ -16,7 +17,12 @@ afterEach(() => {
 
 const report = contract.similar_report as DocumentSimilarReport;
 
-function setup(scope: string[] = [versionID], bindings = ["semantic"], failFirstProfile = false) {
+function setup(
+  scope: string[] = [versionID],
+  bindings = ["semantic"],
+  failFirstProfile = false,
+  openSettings?: (section: string) => void,
+) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === "/api/v1/processing/profiles")
@@ -54,7 +60,12 @@ function setup(scope: string[] = [versionID], bindings = ["semantic"], failFirst
     onclose: vi.fn(),
     onauthfailure: vi.fn(),
   };
-  return { ...render(SimilarDrawer, props), props };
+  return {
+    ...(openSettings
+      ? render(SimilarDrawerHost, { ...props, openSettings })
+      : render(SimilarDrawer, props)),
+    props,
+  };
 }
 
 describe("similar documents drawer", () => {
@@ -157,6 +168,13 @@ describe("similar documents drawer", () => {
   it("offers setup when no profile stores vectors", async () => {
     setup([versionID], []);
     expect(await screen.findByRole("button", { name: "Set up search by meaning" })).toBeTruthy();
+  });
+
+  it("opens Search by meaning settings from the setup button", async () => {
+    const openSettings = vi.fn();
+    setup([versionID], [], false, openSettings);
+    await fireEvent.click(await screen.findByRole("button", { name: "Set up search by meaning" }));
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith("search-by-meaning");
   });
 
   it("ignores a result that arrives after close", async () => {
