@@ -55,8 +55,7 @@ var providerAccessCmd = &cobra.Command{
 	Short: "Check that a provider lets this computer open a vault",
 	Long: `Asks the provider's helper to open one vault, renews the credential once,
 and ends the open. Name the vault by its ID or its exact name from
-docbank provider vaults. If the text matches one vault's ID and another's
-name, the ID wins.
+docbank provider vaults.
 
 When the provider needs your approval, the command prints the page where you
 decide and waits for --wait. It prints the vault's address and when your
@@ -135,10 +134,7 @@ func chooseProviderVault(vaults []provider.Vault, name, wanted string) (provider
 	id, _ := uuid.Parse(wanted)
 	var found []provider.Vault
 	for _, vault := range vaults {
-		if id != uuid.Nil() && vault.ID == id {
-			return vault, nil
-		}
-		if vault.Name == wanted {
+		if (id != uuid.Nil() && vault.ID == id) || vault.Name == wanted {
 			found = append(found, vault)
 		}
 	}

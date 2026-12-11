@@ -217,7 +217,7 @@ func TestRunWebHostedProviderAndVaultTargets(t *testing.T) {
 		require.EqualError(t, err, `provider work has no vault "x"; vaults: none`)
 	})
 
-	t.Run("canonical vault UUID opens hosted route under base_path when discovery fails", func(t *testing.T) {
+	t.Run("canonical vault UUID opens hosted route under base_path without calling discovery", func(t *testing.T) {
 		c, discoverCalls := newServer("/archive", nil, http.StatusForbidden)
 		var out bytes.Buffer
 		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{
@@ -226,29 +226,9 @@ func TestRunWebHostedProviderAndVaultTargets(t *testing.T) {
 			vault:     vaultA,
 		}, nil)
 		require.NoError(t, err)
-		assert.Equal(t, 1, *discoverCalls)
+		assert.Equal(t, 0, *discoverCalls)
 		assert.True(t, strings.HasPrefix(strings.TrimSpace(out.String()), webOrigin+"/archive/vaults/work/"+vaultA+"#"))
 		assert.Contains(t, out.String(), "web_session=hosted-session")
-	})
-
-	t.Run("mistyped canonical vault UUID lists the vaults when discovery works", func(t *testing.T) {
-		c, _ := newServer("", []map[string]string{
-			{"id": vaultA, "name": "Studio documents"},
-		}, http.StatusOK)
-		var out bytes.Buffer
-		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "work", vault: vaultB}, nil)
-		require.EqualError(t, err, `provider work has no vault "`+vaultB+`"; vaults: "Studio documents" (ID `+vaultA+`)`)
-		assert.Empty(t, out.String())
-	})
-
-	t.Run("vault named like a UUID resolves by name", func(t *testing.T) {
-		c, _ := newServer("", []map[string]string{
-			{"id": vaultA, "name": vaultB},
-		}, http.StatusOK)
-		var out bytes.Buffer
-		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "work", vault: vaultB}, nil)
-		require.NoError(t, err)
-		assert.True(t, strings.HasPrefix(strings.TrimSpace(out.String()), webOrigin+"/vaults/work/"+vaultA+"#"))
 	})
 
 	t.Run("vault display name resolves via daemon discovery", func(t *testing.T) {

@@ -43,8 +43,7 @@ docbank provider access work "Studio documents" --actions read,upload --json
 
 `provider access` asks the provider's helper to open one vault, renews the
 credential once, and ends the open. Name the vault by its ID or its exact
-name from `provider vaults`. If the text matches one vault's ID and another's
-name, the ID wins. Use it to confirm that the provider lets this
+name from `provider vaults`. Use it to confirm that the provider lets this
 computer use the vault. It opens no documents.
 
 - `--actions` is what to ask for: `read` (the default), `upload`, or
