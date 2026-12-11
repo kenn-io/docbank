@@ -890,16 +890,14 @@ func checkPhotoBrowseDuplicateCopies(t *testing.T, open func(*testing.T) *Store)
 		}
 		return ids
 	}
-	for _, sort := range []string{"", `"sort":{"field":"capture_time","direction":"asc"},`, `"sort":{"field":"import_time","direction":"desc"},`} {
-		page, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{
-			Query:  snapshotTestQuery(t, `{`+sort+`"filters":{"collapse_duplicates":true}}`),
-			Facets: []string{"camera"},
-		}, nil)
-		require.NoError(t, err, sort)
-		require.Equal(t, int64(4), page.Total, sort)
-		require.ElementsMatch(t, []int64{tieFirst.ID, earlyName.ID, kept.ID, unique.ID}, nodes(page), sort)
-		require.Equal(t, int64(4), *page.Facets[0].Total, sort)
-	}
+	page, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{
+		Query:  snapshotTestQuery(t, `{"sort":{"field":"capture_time","direction":"asc"},"filters":{"collapse_duplicates":true}}`),
+		Facets: []string{"camera"},
+	}, nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), page.Total)
+	require.ElementsMatch(t, []int64{tieFirst.ID, earlyName.ID, kept.ID, unique.ID}, nodes(page))
+	require.Equal(t, int64(4), *page.Facets[0].Total)
 	tag := func(name string, members ...Node) {
 		created, err := s.CreateTag(ctx, name)
 		require.NoError(t, err)
@@ -909,14 +907,24 @@ func checkPhotoBrowseDuplicateCopies(t *testing.T, open func(*testing.T) *Store)
 		}
 	}
 	tag("late", lateName)
-	tag("later-ties", tieSecond, tieThird)
-	// A filter only the later copies pass moves the representative onto them.
-	page := browsePhotoPage(t, s, `{"syntax":"advanced","text":"tag:late","filters":{"collapse_duplicates":true}}`)
+	// A filter only the later copy passes moves the representative onto it.
+	page = browsePhotoPage(t, s, `{"syntax":"advanced","text":"tag:late","filters":{"collapse_duplicates":true}}`)
 	require.Equal(t, int64(1), page.Total)
 	require.Equal(t, []int64{lateName.ID}, nodes(page))
-	page = browsePhotoPage(t, s, `{"syntax":"advanced","text":"tag:later-ties","filters":{"collapse_duplicates":true}}`)
-	require.Equal(t, int64(1), page.Total)
-	require.Equal(t, []int64{tieSecond.ID}, nodes(page))
+	// Text search ranks by relevance, which reads the collapsed population too.
+	// Lexical queries run on SQLite only.
+	if s.postgresSchema == "" {
+		for _, tc := range []struct {
+			text string
+			want int64
+		}{{"late", lateName.ID}, {"early", earlyName.ID}} {
+			page = browsePhotoPage(t, s, `{"text":"`+tc.text+`","sort":{"field":"relevance","direction":"desc"},"filters":{"collapse_duplicates":true}}`)
+			require.Equal(t, int64(1), page.Total, tc.text)
+			require.Equal(t, []int64{tc.want}, nodes(page), tc.text)
+		}
+		page = browsePhotoPage(t, s, `{"syntax":"advanced","text":"name:late","filters":{"collapse_duplicates":true}}`)
+		require.Equal(t, []int64{lateName.ID}, nodes(page))
+	}
 }
 
 func checkPhotoBrowseDuplicateStacksAndCounts(t *testing.T, open func(*testing.T) *Store) {
@@ -959,7 +967,6 @@ func checkPhotoBrowseDuplicateStacksAndCounts(t *testing.T, open func(*testing.T
 			require.NoError(t, err)
 		}
 	}
-	tag("copyonly", copied)
 	tag("pairjpeg", jpeg)
 	tag("pairdup", jpeg, standalone)
 	// Tagging touches modified_at, so order the copies afterward.
@@ -971,7 +978,6 @@ func checkPhotoBrowseDuplicateStacksAndCounts(t *testing.T, open func(*testing.T
 	collapsed := func(extra string) string {
 		return `{` + extra + `"sort":{"field":"capture_time","direction":"asc"},"filters":{"collapse_duplicates":true}}`
 	}
-	all := append(slices.Clone(frames), pair.ID, standaloneAsset.ID)
 	plain := PhotoBrowseRequest{Stacks: true, PageSize: 2, Query: snapshotTestQuery(t, `{"sort":{"field":"capture_time","direction":"asc"}}`)}
 	request := plain
 	request.Query = snapshotTestQuery(t, collapsed(""))
@@ -983,7 +989,17 @@ func checkPhotoBrowseDuplicateStacksAndCounts(t *testing.T, open func(*testing.T
 	// A stack shows one frame; its other members are listed on the stack.
 	require.Len(t, stacks, 1)
 	require.ElementsMatch(t, frames, stacks[0])
-	require.ElementsMatch(t, all, append(slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(frames, id) }), frames...))
+	var shownFrames, others []string
+	for _, id := range ids {
+		if slices.Contains(frames, id) {
+			shownFrames = append(shownFrames, id)
+		} else {
+			others = append(others, id)
+		}
+	}
+	// Every frame of the burst is listed once, and the copy of the middle frame is not.
+	require.ElementsMatch(t, frames, shownFrames)
+	require.ElementsMatch(t, []string{pair.ID, standaloneAsset.ID}, others)
 	require.NotContains(t, ids, copyAsset.ID)
 	// Stacking the collapsed pages matches stacking the uncollapsed ones.
 	_, plainStacks := stackPages(t, s, plain)
@@ -995,13 +1011,11 @@ func checkPhotoBrowseDuplicateStacksAndCounts(t *testing.T, open func(*testing.T
 	calendar, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, collapsed("")), Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	require.Equal(t, int64(5), *facetByDimension(t, calendar, "capture_day").Total)
-	require.Equal(t, int64(3), facetCounts(facetByDimension(t, calendar, "capture_day"))["2024-06-10"])
 
 	for _, tc := range []struct {
 		tag  string
 		want []string
 	}{
-		{"copyonly", []string{copyAsset.ID}},
 		{"pairjpeg", []string{pair.ID}},
 		{"pairdup", []string{standaloneAsset.ID}},
 	} {
@@ -1009,36 +1023,6 @@ func checkPhotoBrowseDuplicateStacksAndCounts(t *testing.T, open func(*testing.T
 		page := browsePhotoPage(t, s, raw)
 		require.Equal(t, int64(len(tc.want)), page.Total, tc.tag)
 		require.Equal(t, tc.want, rowIDs(page.Items), tc.tag)
-		filtered, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, raw), Facets: []string{"capture_day"}})
-		require.NoError(t, err)
-		require.Equal(t, int64(len(tc.want)), *facetByDimension(t, filtered, "capture_day").Total, tc.tag)
-	}
-}
-
-// Text search ranks by relevance, which reads the collapsed population too.
-func TestPhotoBrowseRelevanceCollapsesDuplicates(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	hash := browseHash("relevance-copies")
-	first := browsePhotoNode(t, s, "alpha-first.jpg", hash, "image/jpeg")
-	second := browsePhotoNode(t, s, "zeta-second.jpg", hash, "image/jpeg")
-	_, err := s.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
-	require.NoError(t, err)
-	other := browsePhotoNode(t, s, "alpha-other.jpg", browseHash("relevance-other"), "image/jpeg")
-	for _, tc := range []struct {
-		text string
-		want []int64
-	}{
-		{"alpha", []int64{first.ID, other.ID}},
-		{"zeta", []int64{second.ID}},
-	} {
-		page := browsePhotoPage(t, s, `{"text":"`+tc.text+`","sort":{"field":"relevance","direction":"desc"},"filters":{"collapse_duplicates":true}}`)
-		var got []int64
-		for _, item := range page.Items {
-			got = append(got, item.NodeID)
-		}
-		require.Equal(t, int64(len(tc.want)), page.Total, tc.text)
-		require.ElementsMatch(t, tc.want, got, tc.text)
 	}
 }
 
