@@ -25,7 +25,12 @@ const localOff = {
   restart_required: false,
 };
 const localSaved = { ...localOff, download_bytes: 0, restart_required: true };
-const localPlan = { fingerprint: "f".repeat(64), server: "local", flow: [] };
+const localPlan = {
+  fingerprint: "f".repeat(64),
+  server: "local",
+  flow: [],
+  download_bytes: 290_000_000,
+};
 
 afterEach(() => {
   cleanup();
@@ -355,7 +360,8 @@ function installHarness(options: HarnessOptions) {
       const status = await options.localText.status();
       return status instanceof Response ? status : json(status);
     }
-    if (options.localText && url === "/api/v1/processing/local/plans") return json(options.localText.plan?.() ?? localPlan);
+    if (options.localText && url === "/api/v1/processing/local/plans")
+      return json(options.localText.plan?.() ?? localPlan);
     if (options.localText && url === "/api/v1/processing/local/setup") {
       localSetups.push(JSON.parse(String(init?.body)));
       return options.localText.apply?.() ?? json(localPlan);
@@ -1513,14 +1519,19 @@ it("shows Already on this computer when nothing needs downloading", async () => 
 it("asks again when the cached download disappears before consent", async () => {
   const harness = searchWithMeaningOff({
     status: () => ({ ...localOff, download_bytes: 0 }),
-    plan: () => ({ ...localPlan, download_bytes: 290_000_000 }),
   });
   render(App);
   await submitSearch("notes");
   const hint = await meaningHint();
   expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
   await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
-  await waitFor(() => expect(harness.fetchMock.mock.calls.some(([input]) => String(input) === "/api/v1/processing/local/plans")).toBe(true));
+  await waitFor(() =>
+    expect(
+      harness.fetchMock.mock.calls.some(
+        ([input]) => String(input) === "/api/v1/processing/local/plans",
+      ),
+    ).toBe(true),
+  );
   await waitFor(() => expect(within(hint).queryByText(/Turning on search by meaning/)).toBeNull());
   expect(harness.localSetups).toHaveLength(0);
   expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();

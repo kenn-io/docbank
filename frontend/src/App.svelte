@@ -2657,18 +2657,33 @@
       });
   }
 
+  // A plan whose download size differs from the one on screen isn't consented to: show the new size and stop.
+  async function applyConsentedLocalText(session: typeof webSession): Promise<boolean> {
+    const plan = await generated.planLocalText({ server: "auto" }, { session });
+    if (
+      session === webSession &&
+      localText.status &&
+      (plan.download_bytes ?? 0) !== (localText.status.download_bytes ?? 0)
+    ) {
+      localText.status.download_bytes = plan.download_bytes ?? 0;
+      return false;
+    }
+    await generated.applyLocalText(
+      { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
+      { session },
+    );
+    return true;
+  }
+
   // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
   async function turnOnLocalText(): Promise<void> {
     const session = webSession;
     localText.pending = true;
     localText.error = "";
     let error = "";
+    let applied = false;
     try {
-      const plan = await generated.planLocalText({ server: "auto" }, { session });
-      await generated.applyLocalText(
-        { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
-        { session },
-      );
+      applied = await applyConsentedLocalText(session);
     } catch (cause) {
       if (session !== webSession) return;
       if (cause instanceof APIError && cause.status === 401) return handleFailure(cause);
@@ -2677,6 +2692,7 @@
     if (session !== webSession) return;
     localText.pending = false;
     localText.error = error;
+    if (!applied && !error) return;
     // Saving always leaves a restart pending, so a failed re-read still shows the restart step.
     if (!error && localText.status) localText.status.restart_required = true;
     readLocalTextStatus();
