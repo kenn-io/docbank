@@ -5784,7 +5784,10 @@
                           labels={{
                             hint: `${searchByMeaningOff} · ${
                               status.download_bytes
-                                ? `Downloads ${formatSize(status.download_bytes)} once`
+                                ? `Downloads ${formatSize(status.download_bytes)} once`.replaceAll(
+                                    " ",
+                                    "\u00a0",
+                                  )
                                 : "Already on this computer"
                             }`,
                           }}
