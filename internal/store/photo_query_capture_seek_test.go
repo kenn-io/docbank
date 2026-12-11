@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -126,5 +127,45 @@ func TestPhotoBrowseYearPickKeepsPageTimelineAndFacets(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{"2024-01-01": tc.january1, "2024-01-02": 1}, facetCounts(facetByDimension(t, timeline, "capture_day")), "collapse=%q", tc.collapse)
+	}
+}
+
+// A range covering most of the library gains nothing from the sort-key seek
+// and costs a second pass, so only a narrow range seeks the timeline index.
+func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
+	t.Parallel()
+	s := captureSeekVault(t)
+	for i := range 20 {
+		name := fmt.Sprintf("filler-%d.jpg", i)
+		node := browsePhotoNode(t, s, name, browseHash(name), "image/jpeg")
+		browsePhotoMetadata(t, s, node, name, exifCapture("2019-03-04T12:00:00Z"))
+	}
+	readDB := s.db
+	release := make(chan struct{})
+	close(release)
+	var counts []string
+	s.db = sql.OpenDB(photoSearchBeginConnector{db: readDB, start: func() {}, release: release, query: func(statement string) {
+		if strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a") {
+			counts = append(counts, statement)
+		}
+	}})
+	defer func() {
+		require.NoError(t, s.db.Close())
+		s.db = readDB
+	}()
+	for _, tc := range []struct {
+		name, filters string
+		seeks         bool
+	}{
+		{"year", `{"capture_after":"2024-01-01","capture_before":"2025-01-01"}`, true},
+		{"wide", `{"capture_after":"2000-01-01"}`, false},
+		{"wide collapsed", `{"capture_after":"2000-01-01","collapse_duplicates":true}`, false},
+		{"year collapsed", `{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`, true},
+	} {
+		counts = nil
+		_, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":`+tc.filters+`}`)}, nil)
+		require.NoError(t, err)
+		require.Len(t, counts, 1, tc.name)
+		require.Equal(t, tc.seeks, strings.Contains(counts[0], "FROM photo_timeline pl"), tc.name)
 	}
 }
