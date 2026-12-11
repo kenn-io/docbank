@@ -137,6 +137,7 @@ embedding server and listed Docbank among the apps that use it, Docbank indexes
 through that server at its next launch instead, and **Search by meaning** shows
 the server's address. If setup fails, choose **Turn on** to try again. Existing
 configured providers keep their settings and win over both shared choices.
+`docbank daemon status --json` reports whether search by meaning is on, off, awaiting a restart, starting, failed, or unreadable.
 
 For other processing, configure a profile along with its referenced rendition,
 embedding, and retrieval profiles, then pick a name listed by

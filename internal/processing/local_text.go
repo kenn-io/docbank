@@ -673,6 +673,11 @@ func (setup *LocalTextSetup) inheritedStartup(ctx context.Context, managed bool)
 	return setup.Startup(ctx, managed, "local")
 }
 
+// ConsentRevoked reports whether a revocation fence exists for this service.
+func (s *Service) ConsentRevoked(ctx context.Context) (bool, error) {
+	return s.catalog.HasConsentRevocation(ctx, s.principal, s.scope)
+}
+
 // ProfileConsentActive reports whether every operation in a profile has current consent.
 func (s *Service) ProfileConsentActive(ctx context.Context, name string) (bool, error) {
 	profile, ok := s.profiles[name]

@@ -2253,6 +2253,7 @@ launch intent is recorded, and `idle_timeout` as the effective duration string
 when recorded, while older records omit unavailable fields. Foreground daemons
 report `explicit_start: false` without `idle_timeout`. Depending on the prior
 state, `restart` prints `restarted: ...` or `started (was not running): ...`.
+For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider and an `off` state may include `reason: "consent_withdrawn"`.
 
 Data commands start a daemon automatically when needed. Use `daemon start` for
 explicit control, such as inspecting logs before sending data commands. It

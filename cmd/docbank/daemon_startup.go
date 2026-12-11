@@ -300,7 +300,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, fmt.Errorf("configuring executable processing profiles: %w", err)
 	}
 
+	configured := hasTextEmbedding(processingProfiles)
 	choice, err := readLocalText(layout.Root)
+	startupChoice := choice
 	if err != nil {
 		if choice.Targets != nil {
 			return nil, fmt.Errorf("read embedding server selection: %w", err)
@@ -428,7 +430,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, fmt.Errorf("configuring processing service: %w", err)
 	}
 
-	var restartPending, inheritedReady atomic.Bool
+	var restartPending atomic.Bool
+	var phase atomic.Int32
+	if inherited && choice.Profile == "" {
+		phase.Store(int32(phaseFailed))
+	}
 	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
 		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
 		Startup: localTextStartup,
@@ -565,7 +571,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		WebLoginEnabled: p.webLoginEnabled, APIAddress: p.apiAddr,
 		Processing: processingService, LocalText: localText, PDFText: pdfText, Faces: faces,
 		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
-			return localTextStatus(ctx, processingProfiles, processingService, restartPending.Load(), inherited, inheritedReady.Load())
+			return localTextStatus(ctx, processingProfiles, processingService, localText, layout.Root, startupChoice, restartPending.Load(), configured, inherited, inheritedPhase(phase.Load()))
 		}, EnsureEmail: processing.EnsureEmailTarget,
 		PublishEmailDocuments: processing.PublishEmailDocuments,
 		PageRuntimeProvider:   pageRuntime.Wait,
@@ -757,8 +763,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		}
 	}
 	if choice.Profile != "" {
+		if inherited {
+			phase.Store(int32(phaseStarting))
+		}
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
-			return runLocalText(ctx, localText, inherited, !inheritedServer, &inheritedReady, logger)
+			return runLocalText(ctx, localText, inherited, !inheritedServer, &phase, logger)
 		}); err != nil {
 			return nil, err
 		}

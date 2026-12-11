@@ -9008,9 +9008,23 @@ components:
             - ollama
             - configured
           type: string
+        reason:
+          enum:
+            - ""
+            - consent_withdrawn
+          type: string
         restart_required:
           type: boolean
         server:
+          type: string
+        state:
+          enum:
+            - "on"
+            - "off"
+            - awaiting_restart
+            - starting
+            - failed
+            - unreadable
           type: string
       required:
         - active

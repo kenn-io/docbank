@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -82,6 +83,17 @@ var daemonStatusCmd = &cobra.Command{
 		}
 		rec, info, ok, err := daemonconn.Find(cmd.Context(), layout.Root)
 		out := map[string]any{"running": ok}
+		if daemonStatusJSON {
+			var unreachable *kitdaemon.UnreachableError
+			live := rec.PID != 0 || (errors.As(err, &unreachable) && unreachable.Record.PID != 0)
+			if !ok && live {
+				out["running"] = true
+				err = nil
+			}
+			if ok || live {
+				out["search_by_meaning"] = readMeaningStatus(cmd.Context(), ok)
+			}
+		}
 		switch {
 		case err != nil:
 			return err
@@ -106,6 +118,30 @@ var daemonStatusCmd = &cobra.Command{
 		}
 		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  ")), out)
 	},
+}
+
+type meaningStatus struct {
+	State    string `json:"state"`
+	Reason   string `json:"reason,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Server   string `json:"server,omitempty"`
+}
+
+func readMeaningStatus(ctx context.Context, discovered bool) meaningStatus {
+	unreadable := meaningStatus{State: "unreadable"}
+	if !discovered {
+		return unreadable
+	}
+	connection, found, err := daemonconn.Running(ctx)
+	if err != nil || !found {
+		return unreadable
+	}
+	defer func() { _ = connection.Close() }()
+	status, err := connection.API().GetLocalTextStatus(ctx)
+	if err != nil || status == nil || status.State == "" {
+		return unreadable
+	}
+	return meaningStatus{State: status.State, Reason: status.Reason, Provider: status.Provider, Server: status.Server}
 }
 
 // daemonLifetime is empty for a foreground daemon, which has no idle exit.
