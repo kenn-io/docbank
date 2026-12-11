@@ -44,6 +44,21 @@ func selectCompiledPopulation(predicate compiledQueryFragment, collapseDuplicate
 	}
 }
 
+// noEarlierDuplicateCopy tests, for the node n holding content cv, that no
+// earlier matched file holds the same content, in DuplicateRepresentativeOrder.
+// The predicate is applied to each candidate copy before it counts, so the
+// representative comes from the matched subset. A content held by one file
+// costs one index lookup, and nothing else is read.
+func noEarlierDuplicateCopy(eligible compiledQueryFragment) compiledQueryFragment {
+	return compiledQueryFragment{
+		sql: `NOT EXISTS (SELECT 1 FROM content_versions other JOIN nodes copy ON copy.id=other.node_id
+			WHERE other.blob_hash=cv.blob_hash AND copy.id<>n.id AND copy.current_version_id=other.version_id
+			AND ` + duplicateEarlierThan("copy", "n") + `
+			AND copy.id IN (SELECT n.id FROM nodes n CROSS JOIN content_versions cv WHERE n.id=copy.id AND ` + eligible.sql + `))`,
+		args: eligible.args, relations: eligible.relations,
+	}
+}
+
 // bindQueryPopulation supplies every shared relation requested by a population
 // fragment. Processing coverage has a distinct configured-profile binding;
 // generation arguments inside compiled predicates are already bound by
