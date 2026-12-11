@@ -611,6 +611,27 @@ it("re-sorts the open tag when Advanced closes", async () => {
   expect(sortOf(/Modified/)).toBe("descending");
 });
 
+it("re-sorts a folder opened from a tag when Advanced closes", async () => {
+  startWithFolder();
+  await screen.findByRole("cell", { name: "Reports" });
+  await openTax();
+  await fireEvent.dblClick(screen.getByRole("cell", { name: "/Reports" }));
+  await waitFor(() => expect(screen.queryByRole("cell", { name: "/Reports" })).toBeNull());
+  await screen.findByRole("columnheader", { name: /Document/ });
+  expect(sortOf(/Document/)).toBe("ascending");
+  await advanced();
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Name" }));
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Direction:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
+  await escape();
+  expect(sortOf(/Document/)).toBe("descending");
+  await fireEvent.click(
+    within(screen.getByRole("columnheader", { name: /Document/ })).getByRole("button"),
+  );
+  expect(sortOf(/Document/)).toBe("ascending");
+});
+
 it("keeps the Sort by pick when Filters JSON is invalid", async () => {
   startWithFolder();
   await screen.findByRole("cell", { name: "Reports" });
