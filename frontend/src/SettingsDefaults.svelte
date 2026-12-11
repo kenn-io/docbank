@@ -359,12 +359,6 @@
     padding-block: 0;
   }
 
-  @media (max-width: 760px) {
-    .unreadable {
-      padding-top: 0;
-    }
-  }
-
   /* The label sits closer to its field than to the Maps select above. */
   .key-field {
     display: grid;
@@ -431,6 +425,13 @@
   /* Matches the field label's top padding so the two share a baseline. */
   .unreadable {
     padding-top: var(--space-2);
+  }
+
+  /* Labels stack above fields on phones and drop their top padding. */
+  @media (max-width: 760px) {
+    .unreadable {
+      padding-top: 0;
+    }
   }
 
   .notice {
