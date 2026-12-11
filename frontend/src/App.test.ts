@@ -2316,6 +2316,7 @@ it.each(["Albums", "Map", "People"])(
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     });
     document.head.append(tiles);
     try {
