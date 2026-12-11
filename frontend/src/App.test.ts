@@ -2636,6 +2636,421 @@ it("signs out when the empty vault root check finds the session expired", async 
   expect(screen.queryByText("No documents yet")).toBeNull();
 });
 
+// Holds the first response matching `url`, answered with the data from before its release.
+function holdFirstResponse(url: (value: string) => boolean) {
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let requested = false;
+  fetchMock.mockImplementation(async (input, init) => {
+    if (requested || !url(String(input))) return original(input, init);
+    requested = true;
+    const response = await original(input, init);
+    await held;
+    return response;
+  });
+  return { release, requested: () => requested };
+}
+
+// Serves the keyboard root and its tax tag, each gaining march.txt once `added` is set.
+function installOutsideAddBackend() {
+  const { alpha } = installKeyboardBackend();
+  const march = selectionNode(40, "march.txt", "file", 1);
+  const backend = { added: false, listingReads: 0, detailReads: 0, removeAlpha: false };
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/v1/nodes/30" || url.startsWith("/api/v1/nodes/30/")) backend.detailReads += 1;
+    if (url === "/api/v1/nodes/1/children?limit=1000&offset=0") {
+      backend.listingReads += 1;
+      const response = await original(input, init);
+      const page = await response.json();
+      let items = backend.added ? [...page.items, march] : page.items;
+      if (backend.removeAlpha) items = items.filter((item: { id: number }) => item.id !== 30);
+      return Response.json({ ...page, items, total: items.length });
+    }
+    if (url === `/api/v1/tags/${keyboardTagID}/nodes?limit=1000&offset=0&live_only=true`) {
+      const nodes = backend.removeAlpha ? [march] : backend.added ? [alpha, march] : [alpha];
+      const items = nodes.map((node) => ({ node, path: `/${node.name}` }));
+      return Response.json({ items, total: items.length, limit: 1000, offset: 0 });
+    }
+    return original(input, init);
+  });
+  return backend;
+}
+
+async function openTaxTag() {
+  await fireEvent.click(
+    screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+  );
+  await fireEvent.click(screen.getByRole("option", { name: /^tax \(\d+\)$/ }));
+  await screen.findByRole("cell", { name: "/alpha.txt" });
+}
+
+it("lists a file added from outside on return, keeping the selection, checked boxes, and sort", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideAddBackend();
+  render(App);
+  await fireEvent.click(await screen.findByRole("cell", { name: "alpha.txt" }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Select zeta.txt" }));
+  await fireEvent.click(
+    within(screen.getByRole("columnheader", { name: "Size" })).getByRole("button"),
+  );
+
+  backend.added = true;
+  window.dispatchEvent(new Event("focus"));
+
+  expect(await screen.findByRole("cell", { name: "march.txt" })).toBeTruthy();
+  expect(screen.getByLabelText("Document details for alpha.txt")).toBeTruthy();
+  expect(
+    (screen.getByRole("checkbox", { name: "Select zeta.txt" }) as HTMLInputElement).checked,
+  ).toBe(true);
+  expect(screen.getByRole("columnheader", { name: /Size/ }).getAttribute("aria-sort")).toBe(
+    "descending",
+  );
+});
+
+it("leaves an unchanged list as it is on return", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideAddBackend();
+  render(App);
+  const cell = await screen.findByRole("cell", { name: "alpha.txt" });
+  await fireEvent.click(cell);
+  // Opening alpha.txt reads its node, versions, and provenance twice, and its tags once.
+  await waitFor(() => expect(backend.detailReads).toBe(7));
+  const detailReads = backend.detailReads;
+  const reads = backend.listingReads;
+
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(backend.listingReads).toBe(reads + 1));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(screen.getByRole("cell", { name: "alpha.txt" })).toBe(cell);
+  expect(backend.detailReads).toBe(detailReads);
+});
+
+it("lists a newly tagged document on return to a tag", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideAddBackend();
+  render(App);
+  await screen.findByRole("cell", { name: "alpha.txt" });
+  await openTaxTag();
+
+  backend.added = true;
+  window.dispatchEvent(new Event("focus"));
+
+  expect(await screen.findByRole("cell", { name: "/march.txt" })).toBeTruthy();
+  expect(screen.getByText(/2 shown/)).toBeTruthy();
+});
+
+it("marks the item count as partial when a full folder gains a file that sorts last", async () => {
+  prepareKeyboardApp();
+  installKeyboardBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let total = 3;
+  fetchMock.mockImplementation(async (input, init) => {
+    if (String(input) !== "/api/v1/nodes/1/children?limit=3&offset=0") return original(input, init);
+    const items = Array.from({ length: 3 }, (_, index) =>
+      selectionNode(100 + index, `f${String(index).padStart(4, "0")}.txt`, "file", 1),
+    );
+    return Response.json({
+      directory: selectionNode(1, "", "dir", undefined),
+      items,
+      total,
+      limit: 3,
+      offset: 0,
+    });
+  });
+  render(App, { folderPageSize: 3 });
+  expect(await screen.findByText("3 items")).toBeTruthy();
+
+  total = 4;
+  window.dispatchEvent(new Event("focus"));
+
+  expect(await screen.findByText("3+ items")).toBeTruthy();
+});
+
+it("checks a return made during a listing load once the load ends", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideAddBackend();
+  render(App);
+  await screen.findByRole("cell", { name: "alpha.txt" });
+  const load = holdFirstResponse((url) => url.endsWith("/nodes/1/children?limit=1000&offset=0"));
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
+  await waitFor(() => expect(load.requested()).toBe(true));
+
+  backend.added = true;
+  window.dispatchEvent(new Event("focus"));
+  load.release();
+
+  expect(await screen.findByRole("cell", { name: "march.txt" })).toBeTruthy();
+});
+
+it("replaces a pending read on a second return", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideAddBackend();
+  render(App);
+  await screen.findByRole("cell", { name: "alpha.txt" });
+  const read = holdFirstResponse((url) => url.endsWith("/nodes/1/children?limit=1000&offset=0"));
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(read.requested()).toBe(true));
+
+  backend.added = true;
+  window.dispatchEvent(new Event("focus"));
+
+  expect(await screen.findByRole("cell", { name: "march.txt" })).toBeTruthy();
+  // Canceling one request can get its replacement for the same URL rejected.
+  const signals = vi
+    .mocked(globalThis.fetch)
+    .mock.calls.filter(([url]) => String(url).endsWith("/nodes/1/children?limit=1000&offset=0"))
+    .map(([, init]) => init?.signal);
+  expect(signals.some((signal) => signal?.aborted)).toBe(false);
+  read.release();
+});
+
+it("selects nothing in a folder, and the first row in a tag, when the selected file is removed", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideAddBackend();
+  render(App);
+  await fireEvent.click(await screen.findByRole("cell", { name: "alpha.txt" }));
+  await screen.findByLabelText("Document details for alpha.txt");
+
+  backend.removeAlpha = true;
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(screen.queryByRole("cell", { name: "alpha.txt" })).toBeNull());
+  expect(screen.queryByLabelText(/^Document details for /)).toBeNull();
+
+  backend.removeAlpha = false;
+  window.dispatchEvent(new Event("focus"));
+  await screen.findByRole("cell", { name: "alpha.txt" });
+  await openTaxTag();
+  await fireEvent.click(screen.getByRole("cell", { name: "/alpha.txt" }));
+  backend.removeAlpha = true;
+  window.dispatchEvent(new Event("focus"));
+
+  await waitFor(() => expect(screen.queryByRole("cell", { name: "/alpha.txt" })).toBeNull());
+  expect(await screen.findByLabelText("Document details for march.txt")).toBeTruthy();
+});
+
+it("reloads the tags of a selected folder whose revision changed", async () => {
+  prepareKeyboardApp();
+  const backend = installKeyboardBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let revision = 1;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/v1/nodes/20")
+      return Response.json({ ...(await (await original(input, init)).json()), revision });
+    if (url !== "/api/v1/nodes/1/children?limit=1000&offset=0") return original(input, init);
+    const response = await original(input, init);
+    const page = await response.json();
+    const items = page.items.map((item: { id: number }) =>
+      item.id === 20 ? { ...item, revision } : item,
+    );
+    return Response.json({ ...page, items });
+  });
+  render(App);
+  await fireEvent.click(await screen.findByRole("cell", { name: "Reports" }));
+  await waitFor(() => expect(backend.getTagReads()).toBeGreaterThan(0));
+  const reads = backend.getTagReads();
+
+  revision = 2;
+  window.dispatchEvent(new Event("focus"));
+
+  await waitFor(() => expect(backend.getTagReads()).toBe(reads + 1));
+});
+
+it("checks a return made during the empty vault's first load", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideImportBackend();
+  const load = holdFirstResponse((url) => url.endsWith("/nodes/1/children?limit=1000&offset=0"));
+  render(App);
+  await waitFor(() => expect(load.requested()).toBe(true));
+
+  backend.imported = true;
+  window.dispatchEvent(new Event("focus"));
+  load.release();
+
+  expect(await screen.findByRole("cell", { name: "invoice.txt" })).toBeTruthy();
+});
+
+it("rechecks the empty vault after a return made during a pending check", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideImportBackend();
+  let releaseCheck!: () => void;
+  backend.heldCheck = new Promise((resolve) => (releaseCheck = resolve));
+  render(App);
+  await screen.findByText("No documents yet");
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(vi.mocked(globalThis.fetch).mock.calls.some(isRootCheck)).toBe(true));
+
+  backend.imported = true;
+  backend.heldCheck = undefined;
+  window.dispatchEvent(new Event("focus"));
+
+  expect(await screen.findByRole("cell", { name: "invoice.txt" })).toBeTruthy();
+  const checks = vi.mocked(globalThis.fetch).mock.calls.filter(isRootCheck);
+  expect(checks.some(([, init]) => init?.signal?.aborted)).toBe(false);
+  releaseCheck();
+});
+
+it.each(["folder", "tag"])(
+  "ends where Refresh would when the open %s is removed outside",
+  async (open) => {
+    prepareKeyboardApp();
+    installOutsideAddBackend();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    let removed = false;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (removed && url === "/api/v1/tags?limit=1000&offset=0")
+        return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
+      if (
+        removed &&
+        (url === "/api/v1/nodes/20/children?limit=1000&offset=0" ||
+          url.startsWith(`/api/v1/tags/${keyboardTagID}/nodes?`))
+      )
+        return Response.json({ status: 404, code: "not_found" }, { status: 404 });
+      if (url === "/api/v1/nodes/20/children?limit=1000&offset=0") {
+        const page = await (await original(input, init)).json();
+        const items = [selectionNode(40, "march.txt", "file", 20)];
+        return Response.json({
+          ...page,
+          directory: { ...page.directory, path: "/Reports" },
+          items,
+          total: 1,
+        });
+      }
+      return original(input, init);
+    });
+    render(App);
+    await screen.findByRole("cell", { name: "alpha.txt" });
+    if (open === "tag") await openTaxTag();
+    else {
+      await fireEvent.dblClick(screen.getByRole("cell", { name: "Reports" }));
+      await screen.findByRole("cell", { name: "march.txt" });
+    }
+
+    removed = true;
+    window.dispatchEvent(new Event("focus"));
+
+    if (open === "tag") expect(await screen.findByRole("cell", { name: "zeta.txt" })).toBeTruthy();
+    else {
+      expect(await screen.findByText(/This directory was moved to trash or removed/)).toBeTruthy();
+      expect(screen.queryByRole("cell", { name: "march.txt" })).toBeNull();
+      const reads = () =>
+        fetchMock.mock.calls.filter(([url]) => String(url).startsWith("/api/v1/nodes/20/children"))
+          .length;
+      const before = reads();
+      window.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() => expect(reads()).toBe(before + 1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reads()).toBe(before + 1);
+    }
+  },
+);
+
+it("clears the error from a failed Refresh once a return reads the list", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideAddBackend();
+  render(App);
+  await screen.findByRole("cell", { name: "alpha.txt" });
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let failing = true;
+  fetchMock.mockImplementation(async (input, init) => {
+    if (failing && String(input) === "/api/v1/nodes/1/children?limit=1000&offset=0")
+      return Response.json({ status: 500, detail: "daemon hiccup" }, { status: 500 });
+    return original(input, init);
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
+  await screen.findByText(/daemon hiccup/);
+
+  failing = false;
+  backend.added = true;
+  window.dispatchEvent(new Event("focus"));
+
+  expect(await screen.findByRole("cell", { name: "march.txt" })).toBeTruthy();
+  expect(screen.queryByText(/daemon hiccup/)).toBeNull();
+});
+
+it.each([
+  ["folder", true],
+  ["folder", false],
+  ["tag", true],
+  ["tag", false],
+])(
+  "keeps a selected %s document pushed off the first page only while it is there: %s",
+  async (open, stillThere) => {
+    prepareKeyboardApp();
+    const backend = installOutsideAddBackend();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    let displaced = false;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (displaced && url === "/api/v1/nodes/30") {
+        const node = await (await original(input, init)).json();
+        const trashed_at = stillThere || open === "tag" ? undefined : "2026-09-09T00:01:00Z";
+        return Response.json({ ...node, path: "/alpha.txt", trashed_at });
+      }
+      if (displaced && url === "/api/v1/nodes/30/tags?limit=1000&offset=0") {
+        const items = stillThere ? [{ id: keyboardTagID, name: "tax", revision: 2 }] : [];
+        return Response.json({ items, total: items.length, limit: 1000, offset: 0 });
+      }
+      const response = await original(input, init);
+      if (!displaced || !/\/(children|nodes)\?limit=1000&offset=0/.test(url)) return response;
+      const page = await response.json();
+      const items = page.items.filter(
+        (item: { id?: number; node?: { id: number } }) => (item.node ?? item).id !== 30,
+      );
+      return Response.json({ ...page, items, total: 1001 });
+    });
+    render(App);
+    await screen.findByRole("cell", { name: "alpha.txt" });
+    if (open === "tag") await openTaxTag();
+    const name = open === "tag" ? "/alpha.txt" : "alpha.txt";
+    await fireEvent.click(screen.getByRole("cell", { name }));
+    await screen.findByLabelText("Document details for alpha.txt");
+
+    displaced = true;
+    backend.added = true;
+    window.dispatchEvent(new Event("focus"));
+    await screen.findByRole("cell", { name: open === "tag" ? "/march.txt" : "march.txt" });
+
+    expect(screen.queryByRole("cell", { name }) !== null).toBe(stillThere);
+    if (stillThere) expect(screen.getByLabelText("Document details for alpha.txt")).toBeTruthy();
+  },
+);
+
+it("reports a failed read on return and clears it on the next one", async () => {
+  prepareKeyboardApp();
+  installOutsideAddBackend();
+  render(App);
+  await screen.findByRole("cell", { name: "alpha.txt" });
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let failing = true;
+  fetchMock.mockImplementation(async (input, init) => {
+    if (failing && String(input) === "/api/v1/nodes/1/children?limit=1000&offset=0")
+      return Response.json({ status: 500, detail: "daemon hiccup" }, { status: 500 });
+    return original(input, init);
+  });
+
+  window.dispatchEvent(new Event("focus"));
+  expect(await screen.findByText(/daemon hiccup/)).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "alpha.txt" })).toBeTruthy();
+
+  failing = false;
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(screen.queryByText(/daemon hiccup/)).toBeNull());
+});
+
 it("loads and edits tag bindings in an empty vault", async () => {
   const storage = prepareKeyboardApp();
   const key = `docbank:tag-hotkeys:v1:${keyboardVaultID}`;
@@ -3053,3 +3468,43 @@ it.each(["before", "after"] as const)(
     expect(await screen.findByText("Added tax to zeta.txt.")).toBeTruthy();
   },
 );
+
+it("drops a selected document trashed after new files pushed it off the first page", async () => {
+  prepareKeyboardApp();
+  const { alpha } = installKeyboardBackend();
+  const added = selectionNode(40, "added.txt", "file", 1);
+  const older = [
+    selectionNode(41, "older-1.txt", "file", 1),
+    selectionNode(42, "older-2.txt", "file", 1),
+  ];
+  let state: "before" | "displaced" | "trashed" = "before";
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/v1/nodes/1/children?limit=3&offset=0") {
+      const page = await (
+        await original("/api/v1/nodes/1/children?limit=1000&offset=0", init)
+      ).json();
+      const items = state === "before" ? [alpha, ...older] : [added, ...older];
+      return Response.json({ ...page, items, total: state === "displaced" ? 5 : 4 });
+    }
+    if (state !== "before" && url === "/api/v1/nodes/30") {
+      const trashed_at = state === "trashed" ? "2026-09-09T00:01:00Z" : undefined;
+      return Response.json({ ...alpha, path: "/alpha.txt", trashed_at });
+    }
+    return original(input, init);
+  });
+  render(App, { folderPageSize: 3 });
+  await fireEvent.click((await screen.findAllByText("alpha.txt"))[0]!);
+  await screen.findByLabelText("Document details for alpha.txt");
+
+  state = "displaced";
+  window.dispatchEvent(new Event("focus"));
+  await screen.findByText("added.txt");
+  expect(screen.getByLabelText("Document details for alpha.txt")).toBeTruthy();
+
+  state = "trashed";
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(screen.queryByLabelText("Document details for alpha.txt")).toBeNull());
+});
