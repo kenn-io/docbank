@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import App from "./App.svelte";
 import { canonicalQuery, parseQuery } from "./query.js";
 import { snapshotEnvelope } from "./snapshot-test-fixtures.js";
-import { root } from "./version-test-fixtures.js";
+import { node, root } from "./version-test-fixtures.js";
 
 const query = {
   v: 1,
@@ -380,6 +380,14 @@ it("mounts a large result list in steps while every action sees all rows", async
 
 const tagID = "33333333-3333-4333-8333-333333333333";
 const reports = { ...root, id: 2, parent_id: root.id, name: "Reports", path: "/Reports" };
+const fileA = {
+  ...node,
+  id: 3,
+  parent_id: reports.id,
+  name: "alpha.txt",
+  path: "/Reports/alpha.txt",
+};
+const fileZ = { ...fileA, id: 4, name: "zulu.txt", path: "/Reports/zulu.txt" };
 const modifiedDescending = canonicalQuery(
   parseQuery(
     JSON.stringify({
@@ -399,6 +407,14 @@ function startWithFolder() {
   const backend = fetch.getMockImplementation()!;
   fetch.mockImplementation(async (input, init) => {
     const url = String(input);
+    if (url.includes(`/nodes/${reports.id}/children?`))
+      return Response.json({
+        directory: reports,
+        items: [fileA, fileZ],
+        total: 2,
+        limit: 1000,
+        offset: 0,
+      });
     if (url.includes("/children?"))
       return Response.json({ directory: root, items: [reports], total: 1, limit: 1000, offset: 0 });
     if (url === "/api/v1/tags?limit=1000&offset=0")
@@ -617,8 +633,18 @@ it("re-sorts a folder opened from a tag when Advanced closes", async () => {
   await openTax();
   await fireEvent.dblClick(screen.getByRole("cell", { name: "/Reports" }));
   await waitFor(() => expect(screen.queryByRole("cell", { name: "/Reports" })).toBeNull());
-  await screen.findByRole("columnheader", { name: /Document/ });
+  await screen.findByRole("cell", { name: "alpha.txt" });
+  const names = () =>
+    [...document.querySelectorAll("tr[data-live-node]")].map((row) => row.textContent ?? "");
+  const order = () => {
+    const [a, z] = [
+      names().findIndex((t) => t.includes("alpha.txt")),
+      names().findIndex((t) => t.includes("zulu.txt")),
+    ];
+    return a < z ? "a-z" : "z-a";
+  };
   expect(sortOf(/Document/)).toBe("ascending");
+  expect(order()).toBe("a-z");
   await advanced();
   await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
   await fireEvent.click(screen.getByRole("option", { name: "Name" }));
@@ -626,10 +652,12 @@ it("re-sorts a folder opened from a tag when Advanced closes", async () => {
   await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
   await escape();
   expect(sortOf(/Document/)).toBe("descending");
+  expect(order()).toBe("z-a");
   await fireEvent.click(
     within(screen.getByRole("columnheader", { name: /Document/ })).getByRole("button"),
   );
   expect(sortOf(/Document/)).toBe("ascending");
+  expect(order()).toBe("a-z");
 });
 
 it("keeps the Sort by pick when Filters JSON is invalid", async () => {
