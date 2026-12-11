@@ -193,11 +193,11 @@ func TestRunWebHostedProviderAndVaultTargets(t *testing.T) {
 		require.ErrorContains(t, err, "--vault requires --provider")
 	})
 
-	t.Run("invalid provider name fails validation", func(t *testing.T) {
+	t.Run("badly formed provider name lists the providers", func(t *testing.T) {
 		c, _ := newServer("", nil, http.StatusOK)
 		var out bytes.Buffer
-		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "Bad Name"}, nil)
-		require.ErrorContains(t, err, "invalid provider name")
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "Work"}, nil)
+		require.EqualError(t, err, `no provider named "Work"; providers: "work"`)
 	})
 
 	t.Run("unknown provider fails clearly", func(t *testing.T) {

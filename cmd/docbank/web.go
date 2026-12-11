@@ -88,9 +88,6 @@ func validateWebOptions(opts webOptions) error {
 	if opts.vault != "" && opts.provider == "" {
 		return usageError(errors.New("--vault requires --provider"))
 	}
-	if opts.provider != "" && !config.ValidHostedProviderName(opts.provider) {
-		return usageError(fmt.Errorf("invalid provider name %q", opts.provider))
-	}
 	return nil
 }
 
