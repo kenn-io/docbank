@@ -322,10 +322,6 @@ func TestPhotoSearchSuggestionBadgeCandidates(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					request.Query = snapshotTestQuery(t, tc.raw)
-					compiled := mustPhotoCompiled(t, s, request.Query)
-					statement, _, err := rankedPhotoStatement(compiled, "", CoverageSelection{}, 1, false, true, nil, true)
-					require.NoError(t, err)
-					require.NotContains(t, statement, "suggested AS MATERIALIZED")
 					queries = 0
 					page, err := s.ListPhotoAssets(ctx, request, nil)
 					require.NoError(t, err)

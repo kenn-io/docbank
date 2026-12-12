@@ -958,10 +958,16 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	} else if content != "" && suggestions {
 		withoutSuggestion := compiled
 		withoutSuggestion.withoutSuggestion = true
-		if fill && !compiled.Query.Filters.CollapseDuplicates && photoCanLimitSuggestionCandidates(compiled) {
-			// Restrict the suggestion-free pass to photos whose suggestion contains
-			// an operand; other photos cannot change when suggestions are excluded.
+		if fill && photoCanLimitSuggestionCandidates(compiled) {
+			// Compare suggested photos and any files competing to represent them.
 			candidates := compiledQueryFragment{sql: `n.id IN (SELECT pf.node_id FROM photo_files pf JOIN suggested ON suggested.asset_id=pf.asset_id)`}
+			if compiled.Query.Filters.CollapseDuplicates {
+				// Keep every competing file until duplicate representatives are chosen.
+				candidates.sql = `cv.blob_hash IN (SELECT sv.blob_hash FROM suggested JOIN photo_files sf ON sf.asset_id=suggested.asset_id JOIN nodes sn ON sn.id=sf.node_id JOIN content_versions sv ON sv.version_id=sn.current_version_id AND sv.node_id=sn.id)`
+				// The compiled predicate already applies the dates. A timeline seek
+				// makes the smaller candidate comparison slower.
+				withoutSuggestion.captureSeek = false
+			}
 			withoutSuggestion.predicate = joinCompiledFragments([]compiledQueryFragment{candidates, withoutSuggestion.predicate}, ` AND `)
 			if plain, err = photoBrowsePopulation(withoutSuggestion, generation, coverage); err != nil {
 				return "", nil, err
