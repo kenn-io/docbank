@@ -539,7 +539,7 @@ func meaningState(f meaningFacts) (string, string) {
 func trialLocalTextConsent(ctx context.Context, setup *processing.LocalTextSetup, choice config.LocalTextConfig) (bool, error) {
 	check := func(service *processing.Service, err error, name string) (bool, error) {
 		if err != nil {
-			return false, nil
+			return false, err
 		}
 		defer service.Stop()
 		return service.ProfileConsentActive(ctx, name)

@@ -969,8 +969,8 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 				calls++
 				return nil, nil, errors.New("invalid target")
 			}
-			status = read()
-			require.Equal(t, "consent_withdrawn", status.Reason)
+			_, err = localTextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{}, false, configured, false, phaseNone)
+			require.ErrorContains(t, err, "invalid target")
 			require.Equal(t, 1, calls)
 			saved, err := readLocalText(layout.Root)
 			require.NoError(t, err)
@@ -1150,4 +1150,21 @@ func TestDaemonStatusDamagedRecordWithUnrelatedPID(t *testing.T) {
 	damaged, err := os.ReadFile(record)
 	require.NoError(t, err)
 	require.Equal(t, "{damaged", string(damaged))
+}
+
+func TestDaemonStatusUnknownMeaningState(t *testing.T) {
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/processing/local/status", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":"future","active":false,"provider":"","download_bytes":0,"restart_required":false}`))
+	})
+	out, err := runCLI(t, "daemon", "status", "--json")
+	require.NoError(t, err)
+	var result struct {
+		Running bool          `json:"running"`
+		Meaning meaningStatus `json:"search_by_meaning"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &result))
+	require.True(t, result.Running)
+	require.Equal(t, "unreadable", result.Meaning.State)
 }
