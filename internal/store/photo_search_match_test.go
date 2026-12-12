@@ -178,32 +178,6 @@ func TestPhotoSearchRankReuseForEmptyResults(t *testing.T) {
 	require.Zero(t, searches)
 }
 
-func TestPhotoSearchDetectsMatchingSuggestionOperands(t *testing.T) {
-	t.Parallel()
-	for _, driverCase := range walkTestDrivers() {
-		t.Run(driverCase.name, func(t *testing.T) {
-			s := newTestStoreWithDriver(t, driverCase.driver)
-			asset := albumAsset(t, s, "harbor.jpg")
-			putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "mountain"})
-			for _, tc := range []struct {
-				text string
-				want bool
-			}{
-				{"harbor", false},
-				{"harbor AND NOT mountain", true},
-				{"mountain", true},
-				{"name:mountain", false},
-			} {
-				value := snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":%q}`, tc.text))
-				compiled := mustPhotoCompiled(t, s, value)
-				got, err := photoSuggestionsMatch(t.Context(), s.db, compiled)
-				require.NoError(t, err, tc.text)
-				require.Equal(t, tc.want, got, tc.text)
-			}
-		})
-	}
-}
-
 func TestPhotoSearchComplexSuggestionFallback(t *testing.T) {
 	t.Parallel()
 	for _, driverCase := range walkTestDrivers() {

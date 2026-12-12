@@ -14,7 +14,7 @@ func photoSnapshotPopulation(compiled CompiledQuery, generation string, coverage
 		return compiledQueryFragment{}, err
 	}
 	if compiled.Query.Sort.Field == "relevance" {
-		statement, args, err := rankedPhotoStatement(compiled, generation, coverage, int(limit+1), true, suggestions, nil, false, false)
+		statement, args, err := rankedPhotoStatement(compiled, generation, coverage, int(limit+1), true, suggestions, nil, false)
 		return compiledQueryFragment{sql: statement, args: args}, err
 	}
 	key := photoBrowseMissingKeyForBackend(compiled.Query.Sort.Field, compiled.postgres)

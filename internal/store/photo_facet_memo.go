@@ -13,7 +13,6 @@ type photoFacetMemoValue struct {
 	Counts                           map[string]int64
 	Labels                           map[string]string
 	Total, Missing, Bytes, Projected int64
-	Reason                           string
 }
 
 func photoFacetKey(options snapshotMaterializeOptions, compiled CompiledQuery, coverage CoverageSelection, dimension string) ([32]byte, error) {
@@ -65,16 +64,10 @@ func photoFacetMemoLoad(ctx context.Context, q metadataQuerier, compiled Compile
 	if bytes > options.MaxSerializedBytes {
 		reason = "byte_budget_exceeded"
 	}
-	if reason != "" {
-		for i := range stored {
-			stored[i].Reason = reason
-		}
-	}
-
 	facets := make([]SnapshotFacet, 0, len(stored))
 	for _, value := range stored {
-		if value.Reason != "" {
-			facets = append(facets, unavailableSnapshotFacet(value.Dimension, value.Reason))
+		if reason != "" {
+			facets = append(facets, unavailableSnapshotFacet(value.Dimension, reason))
 			continue
 		}
 		observation := snapshotFacetObservation{counts: value.Counts, labels: value.Labels, total: value.Total, missing: value.Missing}
@@ -87,14 +80,11 @@ func photoFacetMemoLoad(ctx context.Context, q metadataQuerier, compiled Compile
 	return facets, true, nil
 }
 
-func photoFacetMemoStore(ctx context.Context, compiled CompiledQuery, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions, observations map[string]*snapshotFacetAccumulator, charges map[string]int64, projected int64, reason string) error {
+func photoFacetMemoStore(ctx context.Context, compiled CompiledQuery, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions, observations map[string]*snapshotFacetAccumulator, charges map[string]int64, projected int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if options.SearchRead == nil {
-		return nil
-	}
-	if reason != "" {
 		return nil
 	}
 	for _, dimension := range dimensions {
