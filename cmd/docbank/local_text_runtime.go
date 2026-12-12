@@ -513,8 +513,8 @@ func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherit
 }
 
 type meaningFacts struct {
-	unreadable, fence, consentActive, followed, own, shared bool
-	phase                                                   inheritedPhase
+	unreadable, fence, consentActive, followed, own, shared, pending bool
+	phase                                                            inheritedPhase
 }
 
 func meaningState(f meaningFacts) (string, string) {
@@ -527,6 +527,8 @@ func meaningState(f meaningFacts) (string, string) {
 		return "starting", ""
 	case f.followed && f.phase == phaseFailed:
 		return "failed", ""
+	case f.pending:
+		return "awaiting_restart", ""
 	case f.followed:
 		return "off", ""
 	case !f.own && f.shared:
@@ -561,12 +563,12 @@ func trialLocalTextConsent(ctx context.Context, setup *processing.LocalTextSetup
 
 func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, setup *processing.LocalTextSetup, root string, startupChoice config.LocalTextConfig, restartPending, configured, followed bool, phase inheritedPhase) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
-	facts := meaningFacts{followed: followed, phase: phase}
+	facts := meaningFacts{followed: followed, phase: phase, pending: restartPending}
 	for _, profile := range service.Profiles() {
 		if len(profile.QueryEmbeddingBindings) == 0 {
 			continue
 		}
-		active, err := service.ProfileConsentActive(ctx, profile.Name)
+		active, err := service.ProfileQueryConsentActive(ctx, profile.Name, profile.QueryEmbeddingBindings[0])
 		if err != nil {
 			return status, err
 		}

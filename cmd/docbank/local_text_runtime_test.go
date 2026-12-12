@@ -626,7 +626,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Profiles: profiles, Gate: api.NewOperationGate(), Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
 			require.NoError(t, err)
 			defer service.Stop()
-			if !tc.inherited && tc.provider != "" {
+			if (!tc.inherited && tc.provider != "") || tc.startupFailed {
 				for _, profile := range service.Profiles() {
 					if len(profile.QueryEmbeddingBindings) == 0 {
 						continue
@@ -938,9 +938,17 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 			status = read()
 			require.Equal(t, "off", status.State)
 			require.Empty(t, status.Reason)
+			status, err = localTextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{}, true, configured, false, phaseNone)
+			require.NoError(t, err)
+			require.Equal(t, "awaiting_restart", status.State)
+			require.True(t, status.RestartRequired)
 			_, err = service.RevokeConsent(t.Context())
 			require.NoError(t, err)
 			status = read()
+			require.Equal(t, "consent_withdrawn", status.Reason)
+			status, err = localTextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{}, true, configured, false, phaseNone)
+			require.NoError(t, err)
+			require.Equal(t, "off", status.State)
 			require.Equal(t, "consent_withdrawn", status.Reason)
 			targetChoice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{config.LocalTextProfile: {Target: config.LocalTextServer{Server: "http://127.0.0.1:4600", Model: "synthetic", Dimensions: 2}}}}
 			require.NoError(t, saveLocalText(layout.Root, targetChoice))
@@ -1111,4 +1119,59 @@ func readDaemonMeaning(t *testing.T) meaningStatus {
 	require.NoError(t, json.Unmarshal([]byte(out), &result))
 	require.True(t, result.Running)
 	return result.Meaning
+}
+
+func TestLocalTextStatusWithUnapprovedReranker(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	layout := home.Layout{Root: t.TempDir()}
+	require.NoError(t, layout.Ensure())
+	catalog, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, catalog.Close()) }()
+	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, blobs.Close()) }()
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "synthetic", "prefix-free", "DOCBANK_TEST_STATUS_KEY")
+	bundle, err := configureEmbeddingRuntimeBundle(cfg)
+	require.NoError(t, err)
+	profiles, err := executableProcessingProfiles(cfg, bundle)
+	require.NoError(t, err)
+	gate := api.NewOperationGate()
+	newService := func(p map[string]processing.ProfileConfig) *processing.Service {
+		t.Helper()
+		service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Profiles: p, Gate: gate, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
+		require.NoError(t, err)
+		return service
+	}
+	approved := newService(profiles)
+	setup := &processing.LocalTextSetup{Service: approved, Selected: "archive", Startup: func(context.Context, bool, string) error { return nil }}
+	active, err := setup.InitializeInherited(t.Context(), false)
+	require.NoError(t, err)
+	require.True(t, active)
+	approved.Stop()
+	ranking := validDaemonRerankingConfig("zeroentropy")
+	ranking.CredentialBinding = "credential:status-rerank"
+	cfg.CredentialBindings["status-rerank"] = config.CredentialBindingConfig{EnvironmentVariable: "DOCBANK_TEST_RERANK_KEY"}
+	recipe := cfg.ProcessingProfiles["archive"]
+	recipe.Reranking = &ranking
+	cfg.ProcessingProfiles["archive"] = recipe
+	profiles, err = executableProcessingProfiles(cfg, bundle)
+	require.NoError(t, err)
+	service := newService(profiles)
+	defer service.Stop()
+	full, err := service.ProfileConsentActive(t.Context(), "archive")
+	require.NoError(t, err)
+	require.False(t, full, "reranking has not been approved")
+	status, err := localTextStatus(t.Context(), profiles, service, &processing.LocalTextSetup{Service: service}, layout.Root, config.LocalTextConfig{}, false, true, false, phaseNone)
+	require.NoError(t, err)
+	require.Equal(t, "on", status.State)
+	require.Equal(t, "configured", status.Provider)
+	_, err = service.RevokeConsent(t.Context())
+	require.NoError(t, err)
+	status, err = localTextStatus(t.Context(), profiles, service, &processing.LocalTextSetup{Service: service}, layout.Root, config.LocalTextConfig{}, false, true, false, phaseNone)
+	require.NoError(t, err)
+	require.Equal(t, "off", status.State)
+	require.Equal(t, "consent_withdrawn", status.Reason)
 }
