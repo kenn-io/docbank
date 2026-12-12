@@ -525,10 +525,10 @@ func meaningState(f meaningFacts) (string, string) {
 		return "off", "consent_withdrawn"
 	case f.followed && f.phase == phaseStarting:
 		return "starting", ""
-	case f.followed && f.phase == phaseFailed:
-		return "failed", ""
 	case f.pending:
 		return "awaiting_restart", ""
+	case f.followed && f.phase == phaseFailed:
+		return "failed", ""
 	case f.followed:
 		return "off", ""
 	case !f.own && f.shared:
@@ -561,6 +561,19 @@ func trialLocalTextConsent(ctx context.Context, setup *processing.LocalTextSetup
 	return check(trial, err, choice.Profile)
 }
 
+// firstConsentedQueryBinding returns the first query binding of the profile with
+// active query consent, or "" when none has it. Automatic search falls through
+// bindings the same way.
+func firstConsentedQueryBinding(ctx context.Context, service *processing.Service, profile processing.ProfileSummary) (string, error) {
+	for _, name := range profile.QueryEmbeddingBindings {
+		active, err := service.ProfileQueryConsentActive(ctx, profile.Name, name)
+		if err != nil || active {
+			return name, err
+		}
+	}
+	return "", nil
+}
+
 func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, setup *processing.LocalTextSetup, root string, startupChoice config.LocalTextConfig, restartPending, configured, followed bool, phase inheritedPhase) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
 	facts := meaningFacts{followed: followed, phase: phase, pending: restartPending}
@@ -568,15 +581,14 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 		if len(profile.QueryEmbeddingBindings) == 0 {
 			continue
 		}
-		active, err := service.ProfileQueryConsentActive(ctx, profile.Name, profile.QueryEmbeddingBindings[0])
+		name, err := firstConsentedQueryBinding(ctx, service, profile)
 		if err != nil {
 			return status, err
 		}
-		facts.consentActive = facts.consentActive || active
-		if !active || (followed && profile.Name == config.LocalTextProfile && phase != phaseReady) {
+		facts.consentActive = facts.consentActive || name != ""
+		if name == "" || (followed && profile.Name == config.LocalTextProfile && phase != phaseReady) {
 			continue
 		}
-		name := profile.QueryEmbeddingBindings[0]
 		binding := profiles[profile.Name].EmbeddingDisclosures[name]
 		status.Active, status.Provider, status.State = true, "configured", "on"
 		if endpoint, err := url.Parse(binding.Endpoint); err == nil {

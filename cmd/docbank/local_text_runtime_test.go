@@ -659,6 +659,10 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			require.Equal(t, tc.provider != "", status.Active)
 			if tc.startupFailed {
 				require.Equal(t, "failed", status.State)
+				status, err = localTextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{}, true, false, true, phaseFailed)
+				require.NoError(t, err)
+				require.Equal(t, "awaiting_restart", status.State)
+				require.True(t, status.RestartRequired)
 			} else if tc.inherited {
 				require.Equal(t, "off", status.State)
 				require.Equal(t, "consent_withdrawn", status.Reason)
@@ -841,7 +845,9 @@ func TestMeaningState(t *testing.T) {
 		{"unreadable precedes withdrawal", meaningFacts{unreadable: true, fence: true}, "unreadable", ""},
 		{"withdrawal precedes starting", meaningFacts{fence: true, followed: true, phase: phaseStarting}, "off", "consent_withdrawn"},
 		{"withdrawal precedes failed", meaningFacts{fence: true, followed: true, phase: phaseFailed}, "off", "consent_withdrawn"},
+		{"withdrawal precedes pending", meaningFacts{fence: true, pending: true}, "off", "consent_withdrawn"},
 		{"starting", meaningFacts{followed: true, phase: phaseStarting}, "starting", ""},
+		{"starting precedes pending", meaningFacts{followed: true, phase: phaseStarting, pending: true}, "starting", ""},
 		{"failed", meaningFacts{followed: true, phase: phaseFailed}, "failed", ""},
 		{"declined", meaningFacts{followed: true, phase: phaseDeclined}, "off", ""},
 		{"shared", meaningFacts{shared: true}, "awaiting_restart", ""},
@@ -1174,4 +1180,55 @@ func TestLocalTextStatusWithUnapprovedReranker(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "off", status.State)
 	require.Equal(t, "consent_withdrawn", status.Reason)
+}
+
+func TestLocalTextStatusWithLaterApprovedBinding(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	layout := home.Layout{Root: t.TempDir()}
+	require.NoError(t, layout.Ensure())
+	catalog, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, catalog.Close()) }()
+	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, blobs.Close()) }()
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "synthetic", "prefix-free", "DOCBANK_TEST_STATUS_KEY")
+	earlier := localTextSourceConfig(t, "http://127.0.0.1:11434", "synthetic", "prefix-free", "DOCBANK_TEST_STATUS_KEY")
+	first, second := earlier.EmbeddingProfiles["semantic"], cfg.EmbeddingProfiles["semantic"]
+	first.DisclosureFingerprint = processingHashForRuntimeTest("first-disclosure")
+	second.DisclosureFingerprint = processingHashForRuntimeTest("second-disclosure")
+	cfg.EmbeddingProfiles = map[string]config.EmbeddingProfileConfig{"a": first, "b": second}
+	recipe := cfg.ProcessingProfiles["archive"]
+	recipe.Embeddings = []string{"a", "b"}
+	cfg.ProcessingProfiles["archive"] = recipe
+	bundle, err := configureEmbeddingRuntimeBundle(cfg)
+	require.NoError(t, err)
+	profiles, err := executableProcessingProfiles(cfg, bundle)
+	require.NoError(t, err)
+	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Profiles: profiles, Gate: api.NewOperationGate(), Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
+	require.NoError(t, err)
+	defer service.Stop()
+	summary := service.Profiles()[0]
+	require.Equal(t, []string{"a", "b"}, summary.QueryEmbeddingBindings)
+	var disclosure string
+	for _, binding := range profiles["archive"].Profile.Embeddings {
+		if binding.Name == "b" {
+			disclosure = binding.DisclosureFingerprint
+		}
+	}
+	require.NotEmpty(t, disclosure)
+	_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: summary.Fingerprint, DisclosureFingerprint: disclosure, InputClasses: []string{"query_text"}})
+	require.NoError(t, err)
+	firstActive, err := service.ProfileQueryConsentActive(t.Context(), "archive", "a")
+	require.NoError(t, err)
+	require.False(t, firstActive)
+	secondActive, err := service.ProfileQueryConsentActive(t.Context(), "archive", "b")
+	require.NoError(t, err)
+	require.True(t, secondActive)
+	status, err := localTextStatus(t.Context(), profiles, service, &processing.LocalTextSetup{Service: service}, layout.Root, config.LocalTextConfig{}, false, true, false, phaseNone)
+	require.NoError(t, err)
+	require.Equal(t, "on", status.State)
+	require.Equal(t, "configured", status.Provider)
 }
