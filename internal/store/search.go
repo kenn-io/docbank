@@ -2440,6 +2440,9 @@ func (s *Store) withLexicalGenerationReadLease(
 	ctx context.Context, retainLease bool,
 	fn func(queryer metadataQuerier, generation LexicalGeneration) error,
 ) (retLease *LexicalGenerationLease, needsConfirm bool, retErr error) {
+	if s.beforeLexicalReadHook != nil {
+		s.beforeLexicalReadHook()
+	}
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return nil, false, fmt.Errorf("acquiring lexical generation connection: %w", err)
@@ -2491,6 +2494,9 @@ func (s *Store) withLexicalGenerationReadLease(
 		var seqAfter uint64
 		lease, activeAfter, seqAfter = s.pinLexicalGeneration(generation, retainLease)
 		needsConfirm = retainLease && (activeBefore || activeAfter || seqBefore != seqAfter)
+	}
+	if s.afterLexicalPinHook != nil {
+		s.afterLexicalPinHook()
 	}
 	if err := fn(conn, generation); err != nil {
 		return nil, false, err

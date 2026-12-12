@@ -150,7 +150,9 @@ func (s *Store) ListPhotoAssets(
 	postgres := s.postgresSchema != ""
 	var page PhotoBrowsePage
 	ctx = s.snapshotVectorCache(ctx)
+	revision, idle := s.writeStamp()
 	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) error {
+		read := s.photoSearchRead(revision, idle)
 		if request.Hidden {
 			if _, err := s.hiddenSession(ctx, q); err != nil {
 				return err
@@ -198,6 +200,19 @@ func (s *Store) ListPhotoAssets(
 		scope, err := newPhotoBrowseScope(ctx, q, compiled, generation.ID, coverage, request.Hidden)
 		if err != nil {
 			return err
+		}
+		useSearch := read != nil && !postgres && compiled.Query.Text != "" && !compiled.Query.Filters.CollapseDuplicates && !photoXMPQueueRestricted(compiled.Query) && len(request.assetIDs) == 0
+		if useSearch && ok {
+			unpicked := photoSearchUnpicked(compiled.Query)
+			listed, err := listPhotoSearchMatch(ctx, q, unpicked, request.Hidden, generation.ID, coverage, read)
+			if err != nil {
+				return err
+			}
+			remaining, err := photoSearchRemainder(ctx, q, compiled.Query, unpicked.Filters, request.Hidden, generation.ID, coverage)
+			if err != nil {
+				return err
+			}
+			scope.match = combinePhotoSearch(listed, remaining)
 		}
 		displayFrom := photoJoins(photoBrowseDisplayFrom, postgres)
 		countFrom := photoJoins(photoBrowseScopeFrom, postgres)
@@ -253,6 +268,9 @@ func (s *Store) ListPhotoAssets(
 		}
 		if boundary == nil && len(dimensions) > 0 {
 			options := defaultSnapshotMaterializeOptions()
+			if useSearch {
+				options.SearchRead = read
+			}
 			var matched compiledQueryFragment
 			// A page sorted by a stored key matches the same photos as its
 			// facets. Relevance ranking and the XMP queue match on their own.
@@ -278,7 +296,7 @@ func (s *Store) ListPhotoAssets(
 		// Stored-key sorts count here; relevance ranking counts the matches it ranks.
 		if boundary == nil && !counted && ok {
 			countScope := scope
-			if len(request.assetIDs) == 0 {
+			if len(request.assetIDs) == 0 && !useSearch {
 				countCompiled, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: request.Hidden}).compile(ctx, request.Query, queryResolver{q: q, postgres: postgres})
 				if err != nil {
 					return err
@@ -300,7 +318,15 @@ func (s *Store) ListPhotoAssets(
 			page.Total = boundary.Total
 		}
 		if sortField == "relevance" {
-			items, total, err := rankedPhotoRows(ctx, q, compiled, generation.ID, coverage, request.PageSize)
+			var population *compiledQueryFragment
+			if useSearch {
+				matched, err := photoSearchRankPopulation(ctx, q, compiled, generation.ID, coverage, read)
+				if err != nil {
+					return err
+				}
+				population = &matched
+			}
+			items, total, err := rankedPhotoRows(ctx, q, compiled, generation.ID, coverage, request.PageSize, population)
 			if err != nil {
 				return err
 			}
@@ -767,7 +793,7 @@ func markSuggestionOnlyMatches(
 	return nil
 }
 
-func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage CoverageSelection, pageSize int, snapshot, suggestions bool) (string, []any, error) {
+func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage CoverageSelection, pageSize int, snapshot, suggestions bool, cached *compiledQueryFragment) (string, []any, error) {
 	names, content := photoTextOperands(compiled)
 	var profile *string
 	if coverage.Configuration == photoBrowseConfiguredCoverage {
@@ -775,7 +801,9 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	}
 	var population compiledQueryFragment
 	var err error
-	if compiled.Query.Filters.CollapseDuplicates {
+	if cached != nil {
+		population = *cached
+	} else if compiled.Query.Filters.CollapseDuplicates {
 		// Only live, visible files may represent a set of duplicates.
 		population, err = photoBrowsePopulation(compiled, generation, coverage)
 	} else {
@@ -853,12 +881,12 @@ func photoSuggestionsExist(ctx context.Context, q metadataQuerier) (bool, error)
 }
 
 // rankedPhotoRows returns the best matches and the number of matching photos.
-func rankedPhotoRows(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, pageSize int) ([]PhotoBrowseRow, int64, error) {
+func rankedPhotoRows(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, pageSize int, population *compiledQueryFragment) ([]PhotoBrowseRow, int64, error) {
 	suggestions, err := photoSuggestionsExist(ctx, q)
 	if err != nil {
 		return nil, 0, err
 	}
-	statement, args, err := rankedPhotoStatement(compiled, generation, coverage, pageSize, false, suggestions)
+	statement, args, err := rankedPhotoStatement(compiled, generation, coverage, pageSize, false, suggestions, population)
 	if err != nil {
 		return nil, 0, err
 	}

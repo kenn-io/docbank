@@ -145,6 +145,7 @@ type SnapshotProjection struct {
 }
 
 type snapshotMaterializeOptions struct {
+	SearchRead              *photoSearchRead
 	PhotoRanking            *PhotoRanking
 	MaterializeFacet        func(context.Context, string) (SnapshotFacet, error)
 	MaxRows                 int64
@@ -249,7 +250,11 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 	defer cancel()
 
 	var projection SnapshotProjection
+	revision, idle := s.writeStamp()
 	lease, needsConfirm, err := s.withLexicalGenerationReadLease(ctx, retainLease, func(q metadataQuerier, generation LexicalGeneration) error {
+		if request.FacetsOnly {
+			options.SearchRead = s.photoSearchRead(revision, idle)
+		}
 		if postgres && request.PhotoRanking != nil {
 			return fmt.Errorf("%w: ranked photo snapshots require SQLite", ErrInvalidPhotoQuery)
 		}

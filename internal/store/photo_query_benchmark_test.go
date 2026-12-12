@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -266,5 +267,53 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// BenchmarkPhotoSearchFollowUp uses the synthetic vault prepared for search timing.
+func BenchmarkPhotoSearchFollowUp(b *testing.B) {
+	path := os.Getenv("SCOUT5_DB")
+	if path == "" {
+		b.Skip("SCOUT5_DB is not set")
+	}
+	s, err := Open(b.Context(), path)
+	require.NoError(b, err)
+	b.Cleanup(func() { require.NoError(b, s.Close()) })
+	value, err := query.Parse([]byte(`{"text":"Synthetic","filters":{"cameras":["Synthetic Camera 01"]},"sort":{"field":"relevance","direction":"desc"}}`))
+	require.NoError(b, err)
+	counts := value
+	counts.Sort.Field = "capture_time"
+	zero := 0
+	for _, part := range []string{"page", "counts", "timeline"} {
+		for _, enabled := range []bool{false, true} {
+			label := "uncached"
+			if enabled {
+				label = "cached"
+				s.photoSearchMemoBudget = nil
+			} else {
+				s.photoSearchMemoBudget = &zero
+			}
+			b.Run(part+"/"+label, func(b *testing.B) {
+				run := func() error {
+					switch part {
+					case "page":
+						_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: value, PageSize: 250}, nil)
+						return err
+					case "counts":
+						_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: counts, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}}, nil)
+						return err
+					default:
+						_, err := s.MaterializeQuerySnapshot(b.Context(), SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
+						return err
+					}
+				}
+				require.NoError(b, run())
+				b.ReportAllocs()
+				b.ResetTimer()
+				for range b.N {
+					require.NoError(b, run())
+				}
+			})
+		}
 	}
 }
