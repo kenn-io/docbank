@@ -1376,7 +1376,7 @@ func TestLocalTextRetriesFailedJobOncePerStart(t *testing.T) {
 				}
 				time.Sleep(time.Second)
 			}
-			require.True(t, len(setup.FailedDocuments()) > 0)
+			require.Positive(t, len(setup.FailedDocuments()))
 			require.Equal(t, attempt, calls.Load())
 			time.Sleep(time.Minute)
 			synctest.Wait()
