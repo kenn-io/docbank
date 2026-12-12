@@ -1384,6 +1384,16 @@ func TestLocalTextBuildingWaitsForConsent(t *testing.T) {
 	})
 }
 
+func TestLocalTextFailedDocumentsNamesBlockers(t *testing.T) {
+	t.Parallel()
+	setup := &LocalTextSetup{}
+	require.Empty(t, setup.FailedDocuments())
+	setup.skip(store.DocumentSummary{ContentVersionID: "a", Name: "synthetic-unreadable.pdf"}, string(store.EmbeddingFailureInputRejected))
+	setup.skip(store.DocumentSummary{ContentVersionID: "b", Name: "synthetic-unreadable.pdf"}, string(store.EmbeddingFailureInvalidResponse))
+	setup.skip(store.DocumentSummary{ContentVersionID: "c", Name: "synthetic-ineligible.bin"}, "")
+	require.Equal(t, []string{"synthetic-unreadable.pdf"}, setup.FailedDocuments())
+}
+
 func TestLocalTextBuildingRejectsUnknownBinding(t *testing.T) {
 	t.Parallel()
 	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))

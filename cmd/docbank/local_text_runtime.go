@@ -501,6 +501,15 @@ func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherit
 	return setup.Backfill(ctx, logger)
 }
 
+// localTextRebuildStatus adds the index rebuild a running search is still waiting on.
+func localTextRebuildStatus(ctx context.Context, setup *processing.LocalTextSetup, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending, inherited, inheritedReady bool, choice config.LocalTextConfig) (api.LocalTextStatus, error) {
+	status, err := localTextStatus(ctx, profiles, service, restartPending, inherited, inheritedReady, choice)
+	if status.Active && service.Building() {
+		status.Building, status.FailedDocuments = true, setup.FailedDocuments()
+	}
+	return status, err
+}
+
 func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending, inherited, inheritedReady bool, choice config.LocalTextConfig) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
 	status.SmallerModel = !inherited && !restartPending && choice.Profile == config.LocalTextProfile && choice.Model == ""

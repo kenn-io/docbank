@@ -16,6 +16,10 @@ type LocalTextStatus struct {
 	Server          string `json:"server,omitempty"`
 	DownloadBytes   int64  `json:"download_bytes"`
 	RestartRequired bool   `json:"restart_required"`
+	// Building means the index is still rebuilding, so search answers by keyword.
+	Building bool `json:"building,omitempty"`
+	// FailedDocuments names documents that can't be indexed and hold the rebuild open.
+	FailedDocuments []string `json:"failed_documents,omitempty"`
 }
 
 type LocalTextPlanRequest struct {

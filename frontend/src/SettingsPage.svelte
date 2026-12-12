@@ -98,6 +98,27 @@
 
   const meaning = $derived(searchByMeaning.status);
   const meaningRow = $derived(rowState(meaning, searchByMeaning.pending));
+  const meaningLabels = $derived(
+    meaning?.restart_required
+      ? { name: "", on: "Restart required" }
+      : {
+          name: "",
+          keepsIndex: "",
+          ...(meaning?.server && { on: `On · ${meaning.server}` }),
+          ...(meaning?.smaller_model && {
+            ollama: "On",
+            rebuild:
+              "A smaller built-in model is ready. Switching rebuilds the index; keyword search works meanwhile.",
+            useBuiltIn: "Switch",
+          }),
+          ...(meaning?.building && {
+            turningOn: "Rebuilding",
+            meanwhile: meaning.failed_documents?.length
+              ? `Can't read ${meaning.failed_documents.join(", ")}. Keyword search works meanwhile.`
+              : "Keyword search works meanwhile",
+          }),
+        },
+  );
   let restarting = $state(false);
   let restartError = $state("");
   let restartStarted = $state(false);
@@ -126,6 +147,11 @@
     if (searchByMeaning.status?.restart_required && !searchByMeaning.error) await restart();
   }
 
+  function activeState(status: generated.LocalTextStatus): SearchByMeaningState {
+    if (status.building) return { kind: "indexing", done: 0, total: 0 };
+    return status.provider === "ollama" ? { kind: "ollama" } : { kind: "on" };
+  }
+
   function rowState(
     status: generated.LocalTextStatus | undefined,
     pending: boolean,
@@ -134,7 +160,7 @@
     if (!status) return undefined;
     if (status.restart_required) return { kind: "on" };
     if (status.smaller_model) return { kind: "ollama-other", itemCount: 0, rebuildMs: 0 };
-    if (status.active) return status.provider === "ollama" ? { kind: "ollama" } : { kind: "on" };
+    if (status.active) return activeState(status);
     return status.download_bytes > 0
       ? { kind: "off", downloadBytes: status.download_bytes }
       : { kind: "downloaded" };
@@ -208,19 +234,7 @@
           <SearchByMeaningRow
             state={meaningRow}
             itemNoun="documents"
-            labels={meaning?.restart_required
-              ? { name: "", on: "Restart required" }
-              : {
-                  name: "",
-                  keepsIndex: "",
-                  ...(meaning?.server && { on: `On · ${meaning.server}` }),
-                  ...(meaning?.smaller_model && {
-                    ollama: "On",
-                    rebuild:
-                      "A smaller built-in model is ready. Switching rebuilds the index; keyword search works meanwhile.",
-                    useBuiltIn: "Switch",
-                  }),
-                }}
+            labels={meaningLabels}
             readonly={meaningRow.kind === "ollama"}
             onturnon={onturnonsearchbymeaning}
             onusebuiltin={switchModel}

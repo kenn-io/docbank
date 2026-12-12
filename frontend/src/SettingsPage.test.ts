@@ -198,7 +198,7 @@ it("identifies a document blocking the search rebuild", async () => {
     active: true,
     provider: "local" as const,
     building: true,
-    failed_documents: [{ name: "synthetic-unreadable.pdf" }],
+    failed_documents: ["synthetic-unreadable.pdf"],
   };
   open("search-by-meaning", { status });
 
