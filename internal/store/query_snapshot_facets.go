@@ -78,7 +78,7 @@ func materializeSnapshotFacets(
 		case dimension == "person_role":
 			facet, err = materializePersonRoleFacet(facetCtx, q, compiled, generationID, coverage, options.FacetMemberLimit)
 		case dimension == "capture_day":
-			facet, err = materializeCaptureDayFacet(facetCtx, q, compiled, generationID, coverage, options.FacetMemberLimit, options.MaxSerializedBytes, options.SearchRead)
+			facet, err = materializeCaptureDayFacet(facetCtx, q, compiled, generationID, coverage, options.FacetMemberLimit, options.SearchRead)
 		case options.MaterializeFacet != nil:
 			facet, err = options.MaterializeFacet(facetCtx, dimension)
 		default:
@@ -211,7 +211,7 @@ func materializeSnapshotFacet(
 // not photos, so large libraries still get a timeline.
 func materializeCaptureDayFacet(
 	ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string,
-	coverage CoverageSelection, dayLimit, maxBytes int64, read *photoSearchRead,
+	coverage CoverageSelection, dayLimit int64, read *photoSearchRead,
 ) (SnapshotFacet, error) {
 	// The counts below cover Library photos only, so duplicate eligibility must too.
 	compiled.photoHidden = false
@@ -219,21 +219,11 @@ func materializeCaptureDayFacet(
 	if err != nil {
 		return SnapshotFacet{}, err
 	}
-	var yearKey [32]byte
-	seedYear := false
 	if read != nil {
 		unpicked := photoSearchUnpicked(compiled.Query)
-		listed, searchKey, hit, err := lookupPhotoSearchMatch(ctx, q, unpicked, false, generation, coverage, read)
+		listed, _, hit, err := lookupPhotoSearchMatch(ctx, q, unpicked, false, generation, coverage, read)
 		if err != nil {
 			return SnapshotFacet{}, err
-		}
-		if reflect.DeepEqual(queryWithoutSnapshotFacet(compiled.Query, snapshotFacetYear).Filters, compiled.Query.Filters) {
-			options := snapshotMaterializeOptions{SearchKey: searchKey, SearchFilters: unpicked.Filters, FacetMemberLimit: dayLimit, MaxSerializedBytes: maxBytes}
-			yearKey, err = photoFacetKey(options, compiled, coverage, snapshotFacetYear)
-			if err != nil {
-				return SnapshotFacet{}, err
-			}
-			seedYear = true
 		}
 		if !hit && !reflect.DeepEqual(unpicked.Filters, compiled.Query.Filters) {
 			listed, err = listPhotoSearchMatch(ctx, q, unpicked, false, generation, coverage, read)
@@ -266,13 +256,7 @@ func materializeCaptureDayFacet(
 	}
 	defer func() { _ = rows.Close() }()
 	values := make([]SnapshotFacetValue, 0)
-	var total, missing, yearBytes int64
-	var yearCounts map[string]int64
-	var yearLabels map[string]string
-	if seedYear {
-		yearCounts = make(map[string]int64)
-		yearLabels = make(map[string]string)
-	}
+	var total, missing int64
 	for rows.Next() {
 		var day string
 		var count int64
@@ -288,33 +272,12 @@ func materializeCaptureDayFacet(
 			return unavailableSnapshotFacet("capture_day", "member_budget_exceeded"), nil
 		}
 		values = append(values, SnapshotFacetValue{Key: day, Label: day, Count: count})
-		if seedYear {
-			runes := []rune(day)
-			if len(runes) > 4 {
-				runes = runes[:4]
-			}
-			year := string(runes)
-			yearCounts[year] += count
-			yearLabels[year] = year
-			yearBytes += count * int64(len(year))
-		}
 	}
 	if err := rows.Err(); err != nil {
 		return SnapshotFacet{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return SnapshotFacet{}, err
-	}
-	if seedYear && total <= dayLimit && 36*total+yearBytes <= maxBytes {
-		value := photoFacetMemoValue{Dimension: snapshotFacetYear, Counts: yearCounts, Labels: yearLabels, Total: total, Missing: missing, Bytes: yearBytes}
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			return SnapshotFacet{}, err
-		}
-		if err := ctx.Err(); err != nil {
-			return SnapshotFacet{}, err
-		}
-		read.remember(yearKey, string(encoded))
 	}
 	other := int64(0)
 	return SnapshotFacet{
