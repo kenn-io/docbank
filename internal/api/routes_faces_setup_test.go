@@ -85,11 +85,12 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 			require.Zero(t, starts.Load(), "refusing HTTP consent must precede runtime startup")
 		}
 	}
-	startupErr = fmt.Errorf("start helper: %w", &embedlocal.RestartRequiredError{PID: 1234})
+	restartErr := &embedlocal.RestartRequiredError{PID: 1234}
+	startupErr = fmt.Errorf("start helper: %w", restartErr)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.Equal(t, http.StatusConflict, response.StatusCode, body)
 	require.Contains(t, body, `"code":"embedding_restart_required"`)
-	require.Contains(t, body, "restart kennembed PID 1234 to enable face embeddings")
+	require.Contains(t, body, restartErr.Error())
 	startupErr = fmt.Errorf("install: %w", &processing.FaceDownloadChangedError{Bytes: 1234})
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/faces/setup", nil, api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true, DownloadBytes: 1})
 	require.Equal(t, http.StatusConflict, response.StatusCode, body)

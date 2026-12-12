@@ -537,11 +537,13 @@ func runLocalProcessingNoninteractive(t *testing.T, model string, args ...string
 }
 
 func TestLocalProcessingEnablesNoninteractivelyAndRestartsExplicitDaemon(t *testing.T) {
-	root, before, output := runLocalProcessingNoninteractive(t, embedlocal.TextModel, "processing", "local", "--server", "local")
+	root, before, output := runLocalProcessingNoninteractive(t, embedlocal.ArcticXSModel, "processing", "local", "--server", "local")
 	require.Contains(t, output, "Text indexing enabled for this vault and new imports.")
+	require.NotContains(t, output, "Downloading local embeddings")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, choice.Profile)
+	require.Equal(t, embedlocal.ArcticXSModel, choice.Model)
 	after := waitForDaemon(t, root)
 	require.NotEqual(t, before.PID, after.PID)
 	require.True(t, daemonconn.Explicit(after))
