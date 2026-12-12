@@ -86,6 +86,15 @@
     return JSON.stringify({ name, description, rawQuery, terms });
   }
 
+  // A restored draft keeps the revision it was typed against.
+  function storedRevision(): number | undefined {
+    try {
+      return JSON.parse(definitionDrafts.get(editorKey) ?? "null")?.revision;
+    } catch {
+      return undefined;
+    }
+  }
+
   // Typed text comes back when the same form opens again.
   function restore(): void {
     try {
@@ -119,7 +128,7 @@
     const value = snapshot();
     untrack(() => {
       if (value !== baseline) {
-        const revision = selected?.revision;
+        const revision = storedRevision() ?? selected?.revision;
         definitionDrafts.set(editorKey, JSON.stringify({ ...JSON.parse(value), v: 1, revision }));
         writtenKey = editorKey;
       } else if (writtenKey === editorKey) {
