@@ -57,18 +57,6 @@ func isPhotoCount(statement string) bool {
 	return strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a")
 }
 
-// recordPhotoCounts records each photo count statement s runs.
-func recordPhotoCounts(t *testing.T, s *Store) *[]string {
-	t.Helper()
-	var counts []string
-	recordPhotoStatements(t, s, func(statement string) {
-		if isPhotoCount(statement) {
-			counts = append(counts, statement)
-		}
-	})
-	return &counts
-}
-
 func explainPlan(t *testing.T, db *sql.DB, statement string) string {
 	t.Helper()
 	rows, err := db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+statement, make([]any, strings.Count(statement, "?"))...)
@@ -191,7 +179,7 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 		if tc.seeks {
 			require.Contains(t, plan, "SEARCH candidates USING AUTOMATIC COVERING INDEX", tc.name)
 			plain := strings.SplitN(plan, "MATERIALIZE plain", 2)[1]
-			firstStep := strings.SplitN(plain, "LIST SUBQUERY", 2)[0]
+			firstStep, _, _ := strings.Cut(plain, "LIST SUBQUERY")
 			require.Contains(t, firstStep, "SCAN n USING INDEX nodes_live_children", tc.name)
 		} else {
 			require.NotContains(t, plan, "photo_timeline_sort_key", tc.name)
