@@ -27,7 +27,11 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 	for i := range assetCount {
 		node, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("capture-%05d.jpg", i), browseHash(fmt.Sprintf("benchmark-source-%d", i)), 20, "image/jpeg")
 		require.NoError(b, err)
-		fields := []document.SourceMetadataFieldV1{photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Synthetic Camera"))}
+		camera := "Synthetic Camera"
+		if i%40 == 0 {
+			camera = "Synthetic Selective Camera"
+		}
+		fields := []document.SourceMetadataFieldV1{photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(camera))}
 		if i < assetCount*9/10 {
 			stamp := time.Date(2024, 1, 1, 3, 4, 5, 0, time.UTC).Add(time.Duration(i/2) * time.Hour).Format("2006-01-02T15:04:05")
 			precision, zone, offset := document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneOmitted, ""
@@ -143,6 +147,31 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 					require.Equal(b, int64(assetCount), page.Total)
 					require.Empty(b, page.Facets)
 					require.Nil(b, page.Next)
+				}
+			})
+			b.Run("ranked/first/capture_range", func(b *testing.B) {
+				first := request
+				first.PageSize, first.Stacks = 250, true
+				first.Query.Filters = query.Filters{CaptureAfter: "2024-03-01", CaptureBefore: "2024-04-01"}
+				b.ReportAllocs()
+				for range b.N {
+					page, err := s.ListPhotoAssets(ctx, first, nil)
+					require.NoError(b, err)
+					require.Len(b, page.Items, 250)
+					require.Equal(b, int64(1488), page.Total)
+				}
+			})
+			b.Run("ranked/first/year_camera", func(b *testing.B) {
+				first := request
+				first.PageSize, first.Stacks = 250, true
+				first.Query.Filters = query.Filters{CaptureAfter: "2024-01-01", CaptureBefore: "2025-01-01", Cameras: []string{"Synthetic Selective Camera"}}
+				b.ReportAllocs()
+				for range b.N {
+					page, err := s.ListPhotoAssets(ctx, first, nil)
+					require.NoError(b, err)
+					require.NotEmpty(b, page.Items)
+					require.LessOrEqual(b, len(page.Items), 250)
+					require.Positive(b, page.Total)
 				}
 			})
 			continue

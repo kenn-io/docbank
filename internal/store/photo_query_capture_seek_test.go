@@ -57,18 +57,6 @@ func isPhotoCount(statement string) bool {
 	return strings.HasPrefix(statement, "SELECT COUNT(*) FROM ") && strings.Contains(statement, "photo_assets a")
 }
 
-// recordPhotoCounts records each photo count statement s runs.
-func recordPhotoCounts(t *testing.T, s *Store) *[]string {
-	t.Helper()
-	var counts []string
-	recordPhotoStatements(t, s, func(statement string) {
-		if isPhotoCount(statement) {
-			counts = append(counts, statement)
-		}
-	})
-	return &counts
-}
-
 func explainPlan(t *testing.T, db *sql.DB, statement string) string {
 	t.Helper()
 	rows, err := db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+statement, make([]any, strings.Count(statement, "?"))...)
@@ -154,7 +142,17 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 	t.Parallel()
 	s := captureSeekVault(t)
 	readDB := s.db
-	counts := recordPhotoCounts(t, s)
+	suggested := albumAsset(t, s, "suggested.jpg")
+	putPhotoSuggestion(t, s, suggested, document.PhotoDescription{Caption: "january"})
+	var counts, statements []string
+	recordPhotoStatements(t, s, func(statement string) {
+		if isPhotoCount(statement) {
+			counts = append(counts, statement)
+		}
+		if strings.Contains(statement, "candidates AS MATERIALIZED") {
+			statements = append(statements, statement)
+		}
+	})
 	for _, tc := range []struct {
 		name, filters string
 		seeks         bool
@@ -164,14 +162,77 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 		{"wide collapsed", `{"capture_after":"2000-01-01","collapse_duplicates":true}`, false},
 		{"year collapsed", `{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`, true},
 	} {
-		*counts = nil
+		counts = nil
 		_, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":`+tc.filters+`}`)}, nil)
 		require.NoError(t, err)
-		require.Len(t, *counts, 1, tc.name)
-		require.Equal(t, tc.seeks, strings.Contains((*counts)[0], "FROM photo_timeline pl"), tc.name)
+		require.Len(t, counts, 1, tc.name)
+		require.Equal(t, tc.seeks, strings.Contains(counts[0], "FROM photo_timeline pl"), tc.name)
 		if tc.seeks {
-			plan := explainPlan(t, readDB, (*counts)[0])
+			plan := explainPlan(t, readDB, counts[0])
 			require.Contains(t, plan, "photo_timeline_sort_key", tc.name)
 		}
+		statements = nil
+		browsePhotoPage(t, s, `{"text":"january","sort":{"field":"relevance","direction":"desc"},"filters":`+tc.filters+`}`)
+		require.Len(t, statements, 1, tc.name)
+		plan := explainPlan(t, readDB, statements[0])
+		require.Contains(t, plan, "MATERIALIZE plain", tc.name)
+		if tc.seeks {
+			require.Contains(t, plan, "SEARCH candidates USING AUTOMATIC COVERING INDEX", tc.name)
+			plain := strings.SplitN(plan, "MATERIALIZE plain", 2)[1]
+			firstStep, _, _ := strings.Cut(plain, "LIST SUBQUERY")
+			require.Contains(t, firstStep, "SCAN n USING INDEX nodes_live_children", tc.name)
+		} else {
+			require.NotContains(t, plan, "photo_timeline_sort_key", tc.name)
+		}
+	}
+}
+
+func TestPhotoRankedYearMatchesUnfilteredOrder(t *testing.T) {
+	t.Parallel()
+	s := captureSeekVault(t)
+	photos := browsePhotoPage(t, s, `{}`)
+	for _, item := range photos.Items {
+		if !strings.HasPrefix(item.Name, "january-") {
+			continue
+		}
+		asset, err := s.PhotoAssetForNode(t.Context(), item.NodeID)
+		require.NoError(t, err)
+		file := fileByRole(asset.Files, PhotoRoleImage)
+		_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: PhotoAuthoredPatch{Caption: new("harbor")}}})
+		require.NoError(t, err)
+	}
+	raw, err := s.CreateFile(t.Context(), s.RootID(), "harbor.cr2", fakeHash("a1"), 4, "application/octet-stream")
+	require.NoError(t, err)
+	jpg, err := s.CreateFile(t.Context(), s.RootID(), "display.jpg", fakeHash("b2"), 4, "image/jpeg")
+	require.NoError(t, err)
+	owned, err := s.PhotoAssetForNode(t.Context(), jpg.ID)
+	require.NoError(t, err)
+	_, err = s.DetachPhotoFile(t.Context(), owned.ID, owned.Revision, owned.Files[0].ID, PhotoDetachOptions{})
+	require.NoError(t, err)
+	asset, err := s.PromotePhotoNode(t.Context(), raw.ID, nil, PhotoRoleRAW, "")
+	require.NoError(t, err)
+	asset, err = s.AttachPhotoFile(t.Context(), asset.ID, asset.Revision, jpg.ID, PhotoRoleImage, nil)
+	require.NoError(t, err)
+	_, err = s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{Preference: new("image")})
+	require.NoError(t, err)
+	display := fileByRole(asset.Files, PhotoRoleImage)
+	node, err := s.NodeByID(t.Context(), display.NodeID)
+	require.NoError(t, err)
+	browsePhotoMetadata(t, s, node, "pair-date", exifCapture("2024-06-01T12:00:00Z"))
+	for _, collapse := range []string{"", `,"collapse_duplicates":true`} {
+		all := browsePhotoPage(t, s, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"},"filters":{`+strings.TrimPrefix(collapse, ",")+`}}`)
+		filtered := browsePhotoPage(t, s, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"},"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"`+collapse+`}}`)
+		var want, got []string
+		for _, item := range all.Items {
+			if item.AssetID == asset.ID || strings.HasPrefix(item.Name, "january-") {
+				want = append(want, item.AssetID)
+			}
+		}
+		for _, item := range filtered.Items {
+			got = append(got, item.AssetID)
+		}
+		require.Contains(t, got, asset.ID)
+		require.Equal(t, int64(len(want)), filtered.Total)
+		require.Equal(t, want, got)
 	}
 }

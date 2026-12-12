@@ -597,18 +597,31 @@ func (s photoBrowseScope) bind(statement string, extra ...any) (string, []any, e
 	return bindCompiledRead(statement, s.postgres), args, err
 }
 
-func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
+func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage CoverageSelection, ranked bool) (compiledQueryFragment, error) {
 	var profile *string
 	if coverage.Configuration == photoBrowseConfiguredCoverage {
 		profile = &coverage.ProfileFingerprint
 	}
 	parts := []compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}
-	if seek, args := photoCaptureSeekRange(compiled); seek != "" {
+	if members := photoCaptureMembers(compiled, ranked); members.sql != "" {
 		// Rank only members of assets dated in the range, so the window does not cover every photo.
-		parts = append([]compiledQueryFragment{{sql: `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}}, parts...)
+		parts = append([]compiledQueryFragment{members}, parts...)
 	}
 	compiled.predicate = joinCompiledFragments(parts, ` AND `)
 	return matchedPopulation(compiled, generation, profile)
+}
+
+func photoCaptureMembers(compiled CompiledQuery, ranked bool) compiledQueryFragment {
+	seek, args := photoCaptureSeekRange(compiled)
+	if seek == "" {
+		return compiledQueryFragment{}
+	}
+	prefix := ""
+	if ranked {
+		// A leading seek makes SQLite scan search hits once per dated file.
+		prefix = "+"
+	}
+	return compiledQueryFragment{sql: prefix + `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}
 }
 
 func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
@@ -623,7 +636,7 @@ func photoBrowseMatch(compiled CompiledQuery, generation string, coverage Covera
 		}
 		return withPhotoCaptureSeek(compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}, compiled), nil
 	}
-	population, err := photoBrowsePopulation(compiled, generation, coverage)
+	population, err := photoBrowsePopulation(compiled, generation, coverage, false)
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
@@ -777,9 +790,13 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	var err error
 	if compiled.Query.Filters.CollapseDuplicates {
 		// Only live, visible files may represent a set of duplicates.
-		population, err = photoBrowsePopulation(compiled, generation, coverage)
+		population, err = photoBrowsePopulation(compiled, generation, coverage, true)
 	} else {
-		population, err = matchedPopulation(compiled, generation, profile)
+		ranked := compiled
+		if members := photoCaptureMembers(ranked, true); members.sql != "" {
+			ranked.predicate = joinCompiledFragments([]compiledQueryFragment{members, ranked.predicate}, ` AND `)
+		}
+		population, err = matchedPopulation(ranked, generation, profile)
 	}
 	if err != nil {
 		return "", nil, err
@@ -796,7 +813,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	if content != "" && suggestions {
 		withoutSuggestion := compiled
 		withoutSuggestion.withoutSuggestion = true
-		if plain, err = photoBrowsePopulation(withoutSuggestion, generation, coverage); err != nil {
+		if plain, err = photoBrowsePopulation(withoutSuggestion, generation, coverage, true); err != nil {
 			return "", nil, err
 		}
 		// Excluding suggestions can change which file in the photo matches.
