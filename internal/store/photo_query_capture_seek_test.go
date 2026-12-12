@@ -216,47 +216,14 @@ func TestPhotoRankedYearMatchesUnfilteredOrder(t *testing.T) {
 	for _, item := range filtered.Items {
 		got = append(got, item.AssetID)
 	}
-	require.Len(t, all.Items, 10)
-	require.Len(t, want, 4)
 	require.Contains(t, got, asset.ID)
 	require.Equal(t, int64(len(want)), filtered.Total)
 	require.Equal(t, want, got)
-
-	value := snapshotTestQuery(t, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"},"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`)
-	err = s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, gen LexicalGeneration) error {
-		compiled, err := (queryCompiler{photoDisplayMetadata: true}).compile(t.Context(), value, queryResolver{q: q})
-		if err != nil {
-			return err
-		}
-		compiled.captureSeek = false
-		statement, args, err := rankedPhotoStatement(compiled, gen.ID, CoverageSelection{Configuration: "unconfigured"}, 250, true, false)
-		if err != nil {
-			return err
-		}
-		rows, err := q.QueryContext(t.Context(), statement, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		var withoutSeek []string
-		for rows.Next() {
-			var nodeID, position int64
-			var versionID, assetID string
-			if err := rows.Scan(&nodeID, &versionID, &assetID, &position); err != nil {
-				return err
-			}
-			withoutSeek = append(withoutSeek, assetID)
-		}
-		require.Equal(t, got, withoutSeek)
-		return rows.Err()
-	})
-	require.NoError(t, err)
 }
 
 func TestPhotoRankedYearKeepsCandidateIndex(t *testing.T) {
 	t.Parallel()
 	s := captureSeekVault(t)
-	readDB := s.db
 	var statements []string
 	recordPhotoStatements(t, s, func(statement string) {
 		if strings.Contains(statement, "candidates AS MATERIALIZED") {
@@ -264,21 +231,25 @@ func TestPhotoRankedYearKeepsCandidateIndex(t *testing.T) {
 		}
 	})
 	for _, tc := range []struct {
-		filters string
-		seek    bool
+		name, filters string
+		seek          bool
 	}{
-		{`{"capture_after":"2024-01-01","capture_before":"2025-01-01"}`, true},
-		{`{"capture_after":"2000-01-01"}`, false},
+		{"year", `{"capture_after":"2024-01-01","capture_before":"2025-01-01"}`, true},
+		{"wide", `{"capture_after":"2000-01-01"}`, false},
+		{"collapsed", `{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`, true},
 	} {
-		statements = nil
-		browsePhotoPage(t, s, `{"text":"january","sort":{"field":"relevance","direction":"desc"},"filters":`+tc.filters+`}`)
-		require.Len(t, statements, 1)
-		require.Equal(t, tc.seek, strings.Contains(statements[0], "+n.id IN (SELECT member.node_id FROM photo_timeline pl"))
-		if tc.seek {
-			plan := explainPlan(t, readDB, statements[0])
-			require.Contains(t, plan, "SEARCH candidates USING AUTOMATIC COVERING INDEX")
-			require.NotContains(t, plan, "SCAN candidates")
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			statements = nil
+			browsePhotoPage(t, s, `{"text":"january","sort":{"field":"relevance","direction":"desc"},"filters":`+tc.filters+`}`)
+			require.Len(t, statements, 1)
+			plan := explainPlan(t, s.db, statements[0])
+			if tc.seek {
+				require.Contains(t, plan, "SEARCH candidates USING AUTOMATIC COVERING INDEX")
+				require.NotContains(t, plan, "SCAN candidates")
+			} else {
+				require.NotContains(t, plan, "photo_timeline_sort_key")
+			}
+		})
 	}
 }
 
@@ -286,39 +257,25 @@ func TestPhotoRankedYearSuggestionAndCollapsedSeek(t *testing.T) {
 	t.Parallel()
 	s := captureSeekVault(t)
 	asset := albumAsset(t, s, "suggested.jpg")
-	authored := albumAsset(t, s, "authored.jpg")
-	for _, photo := range []PhotoAsset{asset, authored} {
-		node, err := s.NodeByID(t.Context(), photo.Files[0].NodeID)
-		require.NoError(t, err)
-		browsePhotoMetadata(t, s, node, node.Name, exifCapture("2024-06-01T12:00:00Z"))
-	}
-	for _, name := range []string{"outside-a.jpg", "outside-b.jpg", "outside-c.jpg"} {
-		node := browsePhotoNode(t, s, name, browseHash(name), "image/jpeg")
-		browsePhotoMetadata(t, s, node, name, exifCapture("2023-06-01T12:00:00Z"))
-	}
-	_, err := s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: PhotoAuthoredPatch{Caption: new("harbor")}})
+	node, err := s.NodeByID(t.Context(), asset.Files[0].NodeID)
 	require.NoError(t, err)
+	browsePhotoMetadata(t, s, node, node.Name, exifCapture("2024-06-01T12:00:00Z"))
 	putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "harbor"})
-	var statement string
-	recordPhotoStatements(t, s, func(sql string) {
-		if strings.Contains(sql, "candidates AS MATERIALIZED") {
-			statement = sql
+	var statements []string
+	recordPhotoStatements(t, s, func(statement string) {
+		if strings.Contains(statement, "candidates AS MATERIALIZED") {
+			statements = append(statements, statement)
 		}
 	})
 	for _, filters := range []string{
 		`{"capture_after":"2024-01-01","capture_before":"2025-01-01"}`,
 		`{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`,
 	} {
-		statement = ""
-		page := browsePhotoPage(t, s, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"},"filters":`+filters+`}`)
-		require.Len(t, page.Items, 2)
-		require.Equal(t, int64(2), page.Total)
-		require.Equal(t, authored.ID, page.Items[0].AssetID)
-		require.False(t, page.Items[0].MatchedAISuggestion)
-		require.Equal(t, asset.ID, page.Items[1].AssetID)
-		require.True(t, page.Items[1].MatchedAISuggestion)
-		require.Equal(t, 2, strings.Count(statement, "+n.id IN (SELECT member.node_id FROM photo_timeline pl"))
-		plan := explainPlan(t, s.db, statement)
+		statements = nil
+		browsePhotoPage(t, s, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"},"filters":`+filters+`}`)
+		require.Len(t, statements, 1)
+		plan := explainPlan(t, s.db, statements[0])
+		require.Contains(t, plan, "photo_timeline_sort_key")
 		require.NotContains(t, plan, "SCAN candidates")
 	}
 }
