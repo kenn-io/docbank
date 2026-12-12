@@ -322,7 +322,7 @@
     try {
       const removed = await deleteSavedQuery(session, deleting);
       forget(`item:${removed.id}`);
-      if (!alive) return showToast(`Deleted ${removed.name}.`);
+      if (!alive) return void showToast(`Deleted ${removed.name}.`);
       if (selected?.id === removed.id) {
         selected = null;
         editorOpen = false;

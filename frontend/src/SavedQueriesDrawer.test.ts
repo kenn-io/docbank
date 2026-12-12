@@ -404,8 +404,10 @@ it("keeps restored edits and allows a refreshed definition to resolve a revision
   open();
   expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "My edits");
   await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    "Changed elsewhere. Refresh searches and reopen the definition to keep your edits.",
+  await vi.waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Changed elsewhere. Refresh searches and reopen the definition to keep your edits.",
+    ),
   );
   await fireEvent.click(screen.getByRole("button", { name: "Refresh searches" }));
   await fireEvent.click(await screen.findByRole("button", { name: "Rename Updated elsewhere" }));
