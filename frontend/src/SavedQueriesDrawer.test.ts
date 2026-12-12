@@ -417,3 +417,61 @@ it("keeps restored edits and allows a refreshed definition to resolve a revision
   await fireEvent.click(await screen.findByRole("button", { name: "Rename Newer server name" }));
   expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Newer server name");
 });
+
+it("does not submit a draft twice while its first save is pending", async () => {
+  const finish: Array<(response: Response) => void> = [];
+  let posts = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
+    if (request?.method === "POST") {
+      posts++;
+      return new Promise<Response>((resolve) => {
+        finish.push(resolve);
+      });
+    }
+    return json({ items: [], total: 0, limit: 100, offset: 0 });
+  });
+  const openNew = () =>
+    render(SavedQueriesDrawer, {
+      session: "session",
+      initialQuery: parseQuery("{}"),
+      createSearch: true,
+      onload: vi.fn(),
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    });
+  openNew();
+  await fireEvent.input(screen.getByLabelText("Definition name"), {
+    target: { value: "Draft search" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Save as new" }));
+  await vi.waitFor(() => expect(posts).toBe(1));
+  cleanup();
+  openNew();
+  await fireEvent.click(screen.getByRole("button", { name: "Save as new" }));
+  const sent = posts;
+  for (const resolve of finish)
+    resolve(new Response(JSON.stringify({ detail: "Could not save" }), { status: 500 }));
+  expect(sent).toBe(1);
+});
+
+it("does not reopen the editor for a deleted definition", async () => {
+  let deleted = false;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
+    if (request?.method === "DELETE") {
+      deleted = true;
+      return json(record);
+    }
+    return json({ items: deleted ? [] : [record], total: deleted ? 0 : 1, limit: 100, offset: 0 });
+  });
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
+  await fireEvent.input(screen.getByLabelText("Definition name"), {
+    target: { value: "Draft rename" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Delete Review PDFs" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }));
+  await screen.findByText("Deleted Review PDFs.");
+  cleanup();
+  open();
+  expect(screen.queryByRole("region", { name: "Definition editor" })).toBeNull();
+});

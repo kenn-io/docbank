@@ -926,7 +926,73 @@ it.each(["same", "different", "all"])(
     );
     await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
     await waitFor(() => expect(submitted).toBeDefined());
-    expect(submitted?.all_documents).toBe(scope === "all");
-    expect(submitted?.selected_documents).toEqual(documents ? { documents } : undefined);
+    expect(submitted?.all_documents).toBe(false);
+    expect(submitted?.selected_documents).toEqual({ documents: documents ?? [first] });
   },
 );
+
+it("keeps the chosen imports when a report draft is reopened", async () => {
+  const submissions: unknown[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (String(url).startsWith("/api/v1/collections?"))
+      return json({ items: [collection], total: 1, limit: 100, offset: 0 });
+    if (init?.method === "POST") {
+      submissions.push(JSON.parse(String(init.body)));
+      return json(oldSummary);
+    }
+    return json({ items: [], total: 0 });
+  });
+  const open = () =>
+    render(TermReportDrawer, {
+      session: "session",
+      initialExpression: "alpha",
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    });
+  open();
+  await fireEvent.click(screen.getByText("Options", { exact: true }));
+  await fireEvent.click(screen.getByRole("radio", { name: "Selected imports" }));
+  await fireEvent.click(await screen.findByRole("checkbox", { name: /New source/ }));
+  cleanup();
+  open();
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  await waitFor(() => expect(submissions).toHaveLength(1));
+  expect(submissions[0]).toMatchObject({ all_documents: false, collection_ids: [collectionID] });
+});
+
+it("keeps the selected documents of a history draft when reopened", async () => {
+  const documents = [
+    { node_id: 1, version_id: "20000000-0000-4000-8000-000000000001", sha256: "a".repeat(64) },
+  ];
+  const submissions: unknown[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (String(url).startsWith("/api/v1/collections?")) return json({ items: [], total: 0 });
+    if (init?.method === "POST") {
+      submissions.push(JSON.parse(String(init.body)));
+      return json(oldSummary);
+    }
+    return json({
+      items: [
+        {
+          request: { ...original, all_documents: false, selected_documents: { documents } },
+          summary: oldSummary,
+        },
+      ],
+      total: 1,
+    });
+  });
+  const open = () =>
+    render(TermReportDrawer, {
+      session: "session",
+      initialExpression: "",
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    });
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Use as draft" }));
+  cleanup();
+  open();
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  await waitFor(() => expect(submissions).toHaveLength(1));
+  expect(submissions[0]).toMatchObject({ all_documents: false, selected_documents: { documents } });
+});
