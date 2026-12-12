@@ -343,7 +343,7 @@ func (s *Store) ListPhotoAssets(
 		if sortField == "relevance" {
 			var population *compiledQueryFragment
 			var fill *photoSearchFill
-			suggestions, err := photoSuggestionsExist(ctx, q)
+			suggestions, err := photoSuggestionsMatch(ctx, q, compiled)
 			if err != nil {
 				return err
 			}
@@ -780,7 +780,7 @@ func markSuggestionOnlyMatches(
 	if _, content := photoTextOperands(compiled); content == "" || len(items) == 0 {
 		return nil
 	}
-	if suggestions, err := photoSuggestionsExist(ctx, q); err != nil || !suggestions {
+	if suggestions, err := photoSuggestionsMatch(ctx, q, compiled); err != nil || !suggestions {
 		return err
 	}
 	matching := func(withoutSuggestion bool) (map[string]bool, error) {
@@ -938,6 +938,26 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 func photoSuggestionsExist(ctx context.Context, q metadataQuerier) (bool, error) {
 	var exists bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM photo_suggestion_fts)`).Scan(&exists)
+	return exists, err
+}
+
+// photoSuggestionsMatch detects whether suggestion text can affect this query,
+// including operands under NOT, before building the suggestion-free ranking.
+func photoSuggestionsMatch(ctx context.Context, q metadataQuerier, compiled CompiledQuery) (bool, error) {
+	if compiled.postgres {
+		return photoSuggestionsExist(ctx, q)
+	}
+	var operands []string
+	for _, operand := range compiled.predicate.lexical {
+		if operand.content {
+			operands = append(operands, "("+operand.match+")")
+		}
+	}
+	if len(operands) == 0 {
+		return false, nil
+	}
+	var exists bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM photo_suggestion_fts WHERE photo_suggestion_fts MATCH ?)`, strings.Join(operands, " OR ")).Scan(&exists)
 	return exists, err
 }
 
