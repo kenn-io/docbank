@@ -183,6 +183,30 @@ it.each<
   await check?.(props);
 });
 
+it("explains that search by meaning is rebuilding", async () => {
+  const status = { ...localOff, active: true, provider: "local" as const, building: true };
+  open("search-by-meaning", { status });
+
+  expect(await screen.findByText(/(building|rebuilding|indexing)/i)).toBeTruthy();
+  expect(screen.getByText(/(keyword|text) search/i)).toBeTruthy();
+  expect(screen.queryByText(/^On$/)).toBeNull();
+});
+
+it("identifies a document blocking the search rebuild", async () => {
+  const status = {
+    ...localOff,
+    active: true,
+    provider: "local" as const,
+    building: true,
+    failed_documents: [{ name: "synthetic-unreadable.pdf" }],
+  };
+  open("search-by-meaning", { status });
+
+  expect(await screen.findByText(/synthetic-unreadable\.pdf/i)).toBeTruthy();
+  expect(screen.getByText(/(keyword|text) search/i)).toBeTruthy();
+  expect(screen.queryByText(/^On$/)).toBeNull();
+});
+
 it("retries a failed Search by meaning status read", async () => {
   const props = open("search-by-meaning", { readError: "Daemon busy" });
   expect((await screen.findByRole("alert")).textContent).toBe("Daemon busy");
