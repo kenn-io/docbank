@@ -170,7 +170,8 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 					page, err := s.ListPhotoAssets(ctx, first, nil)
 					require.NoError(b, err)
 					require.Len(b, page.Items, 250)
-					require.Equal(b, int64(min(assetCount*9/10, 17568)), page.Total)
+					// Offset capture times at the year boundary fall outside the range.
+					require.Equal(b, int64(min(assetCount*9/10, 17562)), page.Total)
 				}
 			})
 			b.Run("ranked/first/year_camera", func(b *testing.B) {
