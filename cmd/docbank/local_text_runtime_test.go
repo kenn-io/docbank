@@ -594,7 +594,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			defer func() { require.NoError(t, blobs.Close()) }()
 			cfg := config.Default()
 			if tc.inherited {
-				cfg, err = cfg.WithLocalText()
+				cfg, err = cfg.WithLocalText("")
 				require.NoError(t, err)
 			}
 			if tc.endpoint != "" {
