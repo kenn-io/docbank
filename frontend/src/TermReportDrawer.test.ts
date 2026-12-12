@@ -953,6 +953,35 @@ it("keeps report drafts for two searches independently", async () => {
   expect(term2()).toHaveProperty("value", "beta");
 });
 
+it("keeps the previous search draft when history opens a closed form for another search", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+    String(url).startsWith("/api/v1/search-exports?")
+      ? json({ items: [{ request: original, summary: oldSummary }], total: 1 })
+      : json({ items: [], total: 0 }),
+  );
+  openReport("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "alpha draft" } });
+  cleanup();
+
+  const report = openReport("alpha", true);
+  await report.rerender({ initialExpression: "beta" });
+  await fireEvent.click(await screen.findByRole("button", { name: "Use as draft" }));
+  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 1" }), {
+    target: { value: "history edit" },
+  });
+  cleanup();
+
+  openReport("alpha");
+  expect(term2()).toHaveProperty("value", "alpha draft");
+  cleanup();
+  openReport("beta");
+  expect(screen.getByRole("textbox", { name: "Expression for term 1" })).toHaveProperty(
+    "value",
+    "history edit",
+  );
+});
+
 it("keeps each search's report draft when the search changes while editing", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
   openReport("other");
