@@ -496,10 +496,17 @@ func TestPhotoSearchMatchSnapshotRaces(t *testing.T) {
 					require.EqualValues(t, 2, page.Total)
 				case "after pin":
 					s.photoSearchMemo = photoSearchMemo{}
+					revision, idle := s.writeStamp()
+					oldRead := s.photoSearchRead(revision, idle)
+					oldKey, err := photoSearchKey("after-pin-stale")
+					require.NoError(t, err)
 					s.photoSearchTest.afterLexicalPinHook = func() { s.photoSearchTest.afterLexicalPinHook = nil; require.NoError(t, add()) }
 					page, err = s.ListPhotoAssets(ctx, request, nil)
 					require.NoError(t, err)
 					require.EqualValues(t, 1, page.Total)
+					oldRead.remember(oldKey, "stale")
+					_, hit := oldRead.lookup(oldKey)
+					require.False(t, hit)
 					for _, facet := range page.Facets {
 						require.EqualValues(t, 1, *facet.Total)
 					}
@@ -513,7 +520,7 @@ func TestPhotoSearchMatchSnapshotRaces(t *testing.T) {
 					go func() { done <- add() }()
 					<-committed
 					revision, idle := s.writeStamp()
-					inFlightRead := s.photoSearchRead(revision, true)
+					inFlightRead := s.photoSearchRead(revision, idle)
 					page, err = s.ListPhotoAssets(ctx, request, nil)
 					close(release)
 					require.NoError(t, <-done)
@@ -843,6 +850,12 @@ func TestPhotoSearchRelevanceWithoutPositiveText(t *testing.T) {
 	coastAsset, err := s.PhotoAssetForNode(ctx, coast.ID)
 	require.NoError(t, err)
 	zero := 0
+	searches := 0
+	recordPhotoStatements(t, s, func(statement string) {
+		if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
+			searches++
+		}
+	})
 	for text, expected := range map[string]string{"NOT name:harbor": coastAsset.ID, "iso:100": harborAsset.ID} {
 		value := snapshotTestQuery(t, `{"syntax":"advanced","text":"`+text+`","sort":{"field":"relevance","direction":"desc"}}`)
 		request := PhotoBrowseRequest{Query: value}
@@ -855,6 +868,11 @@ func TestPhotoSearchRelevanceWithoutPositiveText(t *testing.T) {
 		require.Equal(t, want, got, text)
 		require.Len(t, got.Items, 1, text)
 		require.Equal(t, expected, got.Items[0].AssetID, text)
+		searches = 0
+		again, err := s.ListPhotoAssets(ctx, request, nil)
+		require.NoError(t, err, text)
+		require.Equal(t, want, again, text)
+		require.Zero(t, searches, text)
 	}
 }
 
@@ -895,7 +913,7 @@ func TestPhotoSearchFacetMemoGroupBudget(t *testing.T) {
 	}
 }
 
-func TestPhotoSearchFacetMemoGroupMemberBudget(t *testing.T) {
+func TestPhotoSearchFacetGroupMemberBudget(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
@@ -1011,14 +1029,18 @@ func TestPhotoSearchRelevanceCachesScoredMembers(t *testing.T) {
 	s := newTestStore(t)
 	s.photoSearchTest = &photoSearchTestHooks{}
 	ctx := t.Context()
-	browsePhotoNode(t, s, "harbor.jpg", browseHash("score-list-harbor"), "image/jpeg")
-	browsePhotoNode(t, s, "longer-harbor-name.jpg", browseHash("score-list-long"), "image/jpeg")
+	short := browsePhotoNode(t, s, "harbor.jpg", browseHash("score-list-harbor"), "image/jpeg")
+	long := browsePhotoNode(t, s, "longer-harbor-name.jpg", browseHash("score-list-long"), "image/jpeg")
+	browsePhotoMetadata(t, s, short, "score-short", exifCapture("2023-01-01T12:00:00Z"))
+	browsePhotoMetadata(t, s, long, "score-long", exifCapture("2024-01-01T12:00:00Z"))
 	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor","sort":{"field":"relevance","direction":"desc"}}`)
 	request := PhotoBrowseRequest{Query: value}
 	zero := 0
 	s.photoSearchTest.budget = &zero
 	want, err := s.ListPhotoAssets(ctx, request, nil)
 	require.NoError(t, err)
+	require.Len(t, want.Items, 2)
+	require.Equal(t, short.ID, want.Items[0].NodeID)
 	s.photoSearchTest.budget = nil
 	lists := 0
 	recordPhotoStatements(t, s, func(statement string) {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"fmt"
 	"strings"
 	"sync"
@@ -17,6 +18,19 @@ type cancelCaptureDayQuery struct {
 	metadataQuerier
 
 	cancel context.CancelFunc
+}
+
+type captureSuggestionQuery struct {
+	metadataQuerier
+
+	args []any
+}
+
+func (q *captureSuggestionQuery) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
+	if strings.HasPrefix(statement, "SELECT a.asset_id FROM photo_assets a WHERE") {
+		q.args = append([]any(nil), args...)
+	}
+	return q.metadataQuerier.QueryContext(ctx, statement, args...)
 }
 
 func (q cancelCaptureDayQuery) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
@@ -116,7 +130,7 @@ func TestPhotoSearchTimelineYearLimitsAndCancellation(t *testing.T) {
 				cancelled, cancel := context.WithCancel(ctx)
 				defer cancel()
 				_, err = materializeCaptureDayFacet(cancelled, cancelCaptureDayQuery{metadataQuerier: s.db, cancel: cancel}, compiled, "", CoverageSelection{}, tc.members, tc.bytes, read)
-				require.Error(t, err)
+				require.ErrorIs(t, err, context.Canceled)
 			} else {
 				facet, err := materializeCaptureDayFacet(ctx, s.db, compiled, "", CoverageSelection{}, tc.members, tc.bytes, read)
 				require.NoError(t, err)
@@ -149,6 +163,7 @@ func TestPhotoSearchTimelineYearHiddenAndConcurrent(t *testing.T) {
 	selected := value
 	selected.Filters.CaptureAfter, selected.Filters.CaptureBefore = "2024-01-01", "2025-01-01"
 	var timelineErr, pageErr error
+	var timeline SnapshotProjection
 	var page PhotoBrowsePage
 	var pinned atomic.Bool
 	entered, resume := make(chan struct{}), make(chan struct{})
@@ -165,7 +180,7 @@ func TestPhotoSearchTimelineYearHiddenAndConcurrent(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		_, timelineErr = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
+		timeline, timelineErr = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
 	})
 	<-entered
 	page, pageErr = s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
@@ -174,6 +189,36 @@ func TestPhotoSearchTimelineYearHiddenAndConcurrent(t *testing.T) {
 	s.photoSearchTest.afterLexicalPinHook = nil
 	require.NoError(t, timelineErr)
 	require.NoError(t, pageErr)
+	day := facetByDimension(t, timeline, "capture_day")
+	require.True(t, day.Available)
+	require.Len(t, day.Values, 1)
+	require.Equal(t, "2023-01-01", day.Values[0].Key)
+	hiddenValue := value
+	hiddenValue.Filters.CollapseDuplicates = true
+	hiddenCompiled, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: true}).compile(ctx, hiddenValue, queryResolver{q: s.db})
+	require.NoError(t, err)
+	libraryDay, err := materializeCaptureDayFacet(ctx, s.db, hiddenCompiled, "", CoverageSelection{}, 100, 1<<20, nil)
+	require.NoError(t, err)
+	require.Len(t, libraryDay.Values, 1)
+	require.Equal(t, "2023-01-01", libraryDay.Values[0].Key)
+	revision, idle := s.writeStamp()
+	read := s.photoSearchRead(revision, idle)
+	options := defaultSnapshotMaterializeOptions()
+	options.SearchRead = read
+	options.SearchFilters = value.Filters
+	visibleCompiled := hiddenCompiled
+	visibleCompiled.photoHidden = false
+	visibleKey, err := photoFacetKey(options, visibleCompiled, CoverageSelection{}, "year")
+	require.NoError(t, err)
+	encoded, err := json.Marshal(photoFacetMemoValue{Dimension: "year", Counts: map[string]int64{"2023": 1}, Labels: map[string]string{"2023": "2023"}, Total: 1})
+	require.NoError(t, err)
+	read.remember(visibleKey, string(encoded))
+	_, hit, err := photoFacetMemoLoad(ctx, s.db, visibleCompiled, CoverageSelection{}, []string{"year"}, options)
+	require.NoError(t, err)
+	require.True(t, hit)
+	_, hit, err = photoFacetMemoLoad(ctx, s.db, hiddenCompiled, CoverageSelection{}, []string{"year"}, options)
+	require.NoError(t, err)
+	require.False(t, hit)
 	zero := 0
 	s.photoSearchTest.budget = &zero
 	want, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
@@ -209,6 +254,11 @@ func TestPhotoSearchSuggestionBadgeCandidates(t *testing.T) {
 			for _, item := range page.Items {
 				require.Equal(t, item.AssetID == machine.ID, item.MatchedAISuggestion)
 			}
+			capture := &captureSuggestionQuery{metadataQuerier: s.db}
+			compiled := mustPhotoCompiled(t, s, query)
+			require.NoError(t, markSuggestionOnlyMatches(ctx, capture, compiled, "", CoverageSelection{}, false, page.Items, false))
+			require.Contains(t, fmt.Sprint(capture.args), machine.ID)
+			require.NotContains(t, fmt.Sprint(capture.args), plain.ID)
 			request.PageSize = 1
 			queries := 0
 			recordPhotoStatements(t, s, func(statement string) {

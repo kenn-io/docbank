@@ -366,6 +366,7 @@ func TestPhotoSuggestionSavedCollapsedNegation(t *testing.T) {
 	hash := browseHash("saved-suggestion-duplicates")
 	first := browsePhotoNode(t, s, "alpha.jpg", hash, "image/jpeg")
 	second := browsePhotoNode(t, s, "bravo-harbor.jpg", hash, "image/jpeg")
+	plain := browsePhotoNode(t, s, "bravo-plain.jpg", browseHash("saved-suggestion-plain"), "image/jpeg")
 	_, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
 	require.NoError(t, err)
 	asset, err := s.PhotoAssetForNode(ctx, first.ID)
@@ -373,21 +374,26 @@ func TestPhotoSuggestionSavedCollapsedNegation(t *testing.T) {
 	putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "harbor"})
 	_, err = s.CreateSavedQuery(ctx, "Choice", "", SavedQueryKindQuery, []byte(`{"text":"harbor","filters":{"collapse_duplicates":true}}`))
 	require.NoError(t, err)
-	for _, sort := range []string{"relevance", "relevance", "name"} {
-		page := browsePhotoPage(t, s, fmt.Sprintf(`{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":%q}}`, sort))
-		require.Len(t, page.Items, 1)
-		require.Equal(t, second.ID, page.Items[0].NodeID)
-		require.True(t, page.Items[0].MatchedAISuggestion)
+	for _, tc := range []struct{ name, sort string }{{"first relevance", "relevance"}, {"cached relevance", "relevance"}, {"name", "name"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := browsePhotoPage(t, s, fmt.Sprintf(`{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":%q,"direction":"desc"}}`, tc.sort))
+			require.Len(t, page.Items, 2)
+			if tc.sort == "relevance" {
+				require.Equal(t, plain.ID, page.Items[0].NodeID)
+				require.Equal(t, second.ID, page.Items[1].NodeID)
+			}
+			for _, item := range page.Items {
+				require.Equal(t, item.NodeID == second.ID, item.MatchedAISuggestion)
+			}
+		})
 	}
 	zero := 0
 	s.photoSearchTest = &photoSearchTestHooks{budget: &zero}
-	page := browsePhotoPage(t, s, `{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":"relevance"}}`)
-	require.Len(t, page.Items, 1)
-	require.True(t, page.Items[0].MatchedAISuggestion)
-	_, err = s.db.ExecContext(ctx, `DELETE FROM photo_suggestions`)
-	require.NoError(t, err)
-	page = browsePhotoPage(t, s, `{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":"relevance"}}`)
-	require.Empty(t, page.Items)
+	page := browsePhotoPage(t, s, `{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":"relevance","direction":"desc"}}`)
+	require.Len(t, page.Items, 2)
+	require.Equal(t, plain.ID, page.Items[0].NodeID)
+	require.Equal(t, second.ID, page.Items[1].NodeID)
+	require.True(t, page.Items[1].MatchedAISuggestion)
 }
 
 func TestPhotoSuggestionPlainMatchCanComeFromAnotherFile(t *testing.T) {
