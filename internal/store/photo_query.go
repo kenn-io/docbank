@@ -813,7 +813,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	if content != "" && suggestions {
 		withoutSuggestion := compiled
 		withoutSuggestion.withoutSuggestion = true
-		if plain, err = photoBrowsePopulation(withoutSuggestion, generation, coverage, true); err != nil {
+		if plain, err = photoBrowsePopulation(withoutSuggestion, generation, coverage, false); err != nil {
 			return "", nil, err
 		}
 		// Excluding suggestions can change which file in the photo matches.
