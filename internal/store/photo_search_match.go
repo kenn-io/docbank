@@ -50,6 +50,10 @@ func (s *Store) writeStamp() (uint64, bool) {
 	return s.writeRevision.Load(), idle
 }
 
+func photoSearchEligible(compiled CompiledQuery) bool {
+	return !compiled.postgres && compiled.Query.Text != "" && !compiled.Query.Filters.CollapseDuplicates && !photoXMPQueueRestricted(compiled.Query)
+}
+
 func (s *Store) photoSearchRead(revision uint64, idle bool) *photoSearchRead {
 	current, stillIdle := s.writeStamp()
 	if !idle || !stillIdle || current != revision || s.photoSearchMemoBudget != nil && *s.photoSearchMemoBudget <= 0 {

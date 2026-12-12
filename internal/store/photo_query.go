@@ -201,7 +201,7 @@ func (s *Store) ListPhotoAssets(
 		if err != nil {
 			return err
 		}
-		useSearch := read != nil && !postgres && compiled.Query.Text != "" && !compiled.Query.Filters.CollapseDuplicates && !photoXMPQueueRestricted(compiled.Query) && len(request.assetIDs) == 0
+		useSearch := read != nil && photoSearchEligible(compiled) && len(request.assetIDs) == 0
 		var searchKey [32]byte
 		var searchMatch *compiledQueryFragment
 		unpicked := photoSearchUnpicked(compiled.Query)
