@@ -157,6 +157,18 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 					require.Equal(b, int64(1488), page.Total)
 				}
 			})
+			b.Run("ranked/first/year_camera", func(b *testing.B) {
+				first := request
+				first.PageSize, first.Stacks = 250, true
+				first.Query.Filters = query.Filters{CaptureAfter: "2024-01-01", CaptureBefore: "2025-01-01", Cameras: []string{"Synthetic Camera"}}
+				b.ReportAllocs()
+				for range b.N {
+					page, err := s.ListPhotoAssets(ctx, first, nil)
+					require.NoError(b, err)
+					require.Len(b, page.Items, 250)
+					require.Equal(b, int64(min(assetCount*9/10, 17568)), page.Total)
+				}
+			})
 			continue
 		}
 		first, err := s.ListPhotoAssets(ctx, request, nil)
