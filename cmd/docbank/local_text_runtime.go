@@ -493,7 +493,7 @@ func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherit
 	if inherited {
 		active, err := setup.InitializeInherited(ctx, managed)
 		if err != nil || !active {
-			setup.Service.SetBuilding(false)
+			setup.Service.SetBuilding(err != nil && managed && setup.Selected == config.LocalTextProfile)
 			return err
 		}
 		ready.Store(true)
