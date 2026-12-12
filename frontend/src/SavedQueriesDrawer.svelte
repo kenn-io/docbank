@@ -1,3 +1,10 @@
+<script module lang="ts">
+  import { Drafts } from "@kenn-io/kit-ui";
+  import { sha256 } from "@noble/hashes/sha2.js";
+  import { bytesToHex } from "@noble/hashes/utils.js";
+  const definitionDrafts = new Drafts("docbank-definitions");
+</script>
+
 <script lang="ts">
   import DrawerShell from "./DrawerShell.svelte";
   import { onMount, untrack } from "svelte";
@@ -7,7 +14,7 @@
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import Trash2Icon from "@lucide/svelte/icons/trash-2";
   import XIcon from "@lucide/svelte/icons/x";
-  import { Disclosure, Button, IconButton, Spinner, TextInput } from "@kenn-io/kit-ui";
+  import { Disclosure, Button, IconButton, Notice, Spinner, TextInput } from "@kenn-io/kit-ui";
   import "./toolForm.css";
   import { APIError } from "./api-transport.js";
   import { showToast } from "./toast.svelte.js";
@@ -56,7 +63,15 @@
   let failure = $state("");
   let receiptFailed = $state(false);
   let notice = $state("");
+  let staleDraft = $state(false);
   let editorOpen = $state(untrack(() => createSearch));
+  // Each search to save has its own draft, so starting a second one keeps the first.
+  function newKey(nextKind: SavedQueryKind): string {
+    if (nextKind !== "query") return "new:highlight_set";
+    const text = new TextEncoder().encode(JSON.stringify(initialQuery));
+    return `new:query:${bytesToHex(sha256(text))}`;
+  }
+  let editorKey = $state(untrack(() => (createSearch ? newKey("query") : "")));
   let selected = $state<SavedQuery | null>(null);
   let deleting = $state<SavedQuery | null>(null);
   let kind = $state<SavedQueryKind>("query");
@@ -64,6 +79,65 @@
   let description = $state("");
   let rawQuery = $state(untrack(() => JSON.stringify(initialQuery, null, 2)));
   let terms = $state<HighlightTerm[]>([{ text: "", color: "#ffcc00" }]);
+  let baseline = "";
+  let writtenKey = "";
+
+  function snapshot(): string {
+    return JSON.stringify({ name, description, rawQuery, terms });
+  }
+
+  // A restored draft keeps the revision it was typed against.
+  function storedRevision(): number | undefined {
+    try {
+      return JSON.parse(definitionDrafts.get(editorKey) ?? "null")?.revision;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Typed text comes back when the same form opens again.
+  function restore(): void {
+    try {
+      const value = JSON.parse(definitionDrafts.get(editorKey) ?? "null");
+      if (
+        value?.v !== 1 ||
+        typeof value.name !== "string" ||
+        typeof value.description !== "string" ||
+        typeof value.rawQuery !== "string" ||
+        !Array.isArray(value.terms) ||
+        !value.terms.every(
+          (term: HighlightTerm) => typeof term?.text === "string" && typeof term.color === "string",
+        )
+      )
+        return;
+      ({ name, description, rawQuery, terms } = value);
+      if (selected && typeof value.revision === "number" && value.revision !== selected.revision)
+        staleDraft = true;
+    } catch {
+      // A damaged draft is ignored.
+    }
+  }
+
+  untrack(() => {
+    baseline = snapshot();
+    if (createSearch) restore();
+  });
+
+  $effect(() => {
+    if (!editorOpen || !editorKey) return;
+    const value = snapshot();
+    untrack(() => {
+      if (value !== baseline) {
+        const revision = storedRevision() ?? selected?.revision;
+        definitionDrafts.set(editorKey, JSON.stringify({ ...JSON.parse(value), v: 1, revision }));
+        writtenKey = editorKey;
+      } else if (writtenKey === editorKey) {
+        definitionDrafts.discard(editorKey);
+        writtenKey = "";
+      }
+    });
+  });
+
   let generation = 0;
   let alive = true;
 
@@ -123,6 +197,10 @@
     else terms = item.payload.terms.map((term) => ({ ...term }));
     failure = "";
     notice = "";
+    staleDraft = false;
+    editorKey = `item:${item.id}`;
+    baseline = snapshot();
+    restore();
   }
 
   function fresh(nextKind: SavedQueryKind): void {
@@ -137,6 +215,10 @@
     terms = [{ text: "", color: "#ffcc00" }];
     failure = "";
     notice = "";
+    staleDraft = false;
+    editorKey = newKey(nextKind);
+    baseline = snapshot();
+    restore();
   }
 
   function definition(): Definition {
@@ -163,11 +245,18 @@
     failure = "";
     notice = "";
     pending = true;
+    const savingKey = editorKey;
+    const submitted = definitionDrafts.get(savingKey);
+    // Text typed after a reopened form's first save started must outlive that save.
+    const discardSubmitted = () => {
+      if (definitionDrafts.get(savingKey) === submitted) definitionDrafts.discard(savingKey);
+    };
     try {
       const value = definition();
       const saved = asNew
         ? await createSavedQuery(session, { ...value, name, description })
         : await updateSavedQuery(session, selected!, { name, description, payload: value.payload });
+      discardSubmitted();
       if (!alive) {
         showToast(`Saved ${saved.name}.`);
         return;
@@ -176,6 +265,8 @@
       notice = `Saved ${saved.name}.`;
       await refresh(0);
     } catch (cause) {
+      // The server committed a different name, so the typed one no longer applies.
+      if (cause instanceof SavedQueryReceiptError) discardSubmitted();
       await mutationFailed(cause);
     } finally {
       if (alive) pending = false;
@@ -352,8 +443,21 @@
               </div>
             {/if}
           </div>
+          {#if staleDraft}
+            <Notice
+              tone="warning"
+              title="Newer version saved"
+              message="This edit was typed against an older version. Saving replaces the newer one."
+            />
+          {/if}
           <div class="tool-actions">
-            <Button disabled={pending} onclick={() => (editorOpen = false)}>Cancel</Button>
+            <Button
+              disabled={pending}
+              onclick={() => {
+                definitionDrafts.discard(editorKey);
+                editorOpen = false;
+              }}>Cancel</Button
+            >
             <Button
               tone={selected ? "neutral" : "info"}
               surface={selected ? "outline" : "solid"}
