@@ -958,7 +958,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	} else if content != "" && suggestions {
 		withoutSuggestion := compiled
 		withoutSuggestion.withoutSuggestion = true
-		if fill && photoCanLimitSuggestionCandidates(compiled) {
+		if fill && !compiled.Query.Filters.CollapseDuplicates && photoCanLimitSuggestionCandidates(compiled) {
 			// Restrict the suggestion-free pass to photos whose suggestion contains
 			// an operand; other photos cannot change when suggestions are excluded.
 			candidates := compiledQueryFragment{sql: `n.id IN (SELECT pf.node_id FROM photo_files pf JOIN suggested ON suggested.asset_id=pf.asset_id)`}

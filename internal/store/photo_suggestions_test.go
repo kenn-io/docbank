@@ -383,6 +383,51 @@ func requireSuggestionOnlyRankFill(t *testing.T, s *Store, compiled CompiledQuer
 	require.Equal(t, []string{asset.ID}, suggestionOnly)
 }
 
+func TestPhotoSuggestionCollapsedSharedRAW(t *testing.T) {
+	t.Parallel()
+	for _, dc := range walkTestDrivers() {
+		t.Run(dc.name, func(t *testing.T) {
+			s := newTestStoreWithDriver(t, dc.driver)
+			s.photoSearchTest = &photoSearchTestHooks{}
+			ctx := t.Context()
+			_, err := s.SetPhotoSettings(ctx, 1, PhotoSettingsUpdate{Preference: new("image")})
+			require.NoError(t, err)
+			suggested := albumAsset(t, s, "suggested.jpg")
+			plain := albumAsset(t, s, "plain.jpg")
+			hash := browseHash("shared-raw-suggestion")
+			suggestedRAW := browsePhotoNode(t, s, "harbor-suggested.cr2", hash, "application/octet-stream")
+			plainRAW := browsePhotoNode(t, s, "harbor-plain.cr2", hash, "application/octet-stream")
+			suggested, err = s.AttachPhotoFile(ctx, suggested.ID, suggested.Revision, suggestedRAW.ID, PhotoRoleRAW, nil)
+			require.NoError(t, err)
+			_, err = s.AttachPhotoFile(ctx, plain.ID, plain.Revision, plainRAW.ID, PhotoRoleRAW, nil)
+			require.NoError(t, err)
+			_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, plainRAW.ID)
+			require.NoError(t, err)
+			putPhotoSuggestion(t, s, suggested, document.PhotoDescription{Caption: "harbor"})
+			value := snapshotTestQuery(t, `{"text":"harbor","filters":{"collapse_duplicates":true},"sort":{"field":"relevance","direction":"desc"}}`)
+			requireSuggestionOnlyRankFill(t, s, mustPhotoCompiled(t, s, value), suggestedRAW.ID)
+			request := PhotoBrowseRequest{Query: value}
+			check := func(t *testing.T) {
+				t.Helper()
+				page, err := s.ListPhotoAssets(ctx, request, nil)
+				require.NoError(t, err)
+				require.Len(t, page.Items, 2)
+				for _, item := range page.Items {
+					require.Equal(t, item.AssetID == suggested.ID, item.MatchedAISuggestion)
+				}
+			}
+			t.Run("first relevance", check)
+			searches := 0
+			recordPhotoFTSSearches(t, s, &searches)
+			t.Run("cached relevance", check)
+			require.Zero(t, searches)
+			zero := 0
+			s.photoSearchTest.budget = &zero
+			t.Run("uncached relevance", check)
+		})
+	}
+}
+
 func TestPhotoSuggestionCollapsedPositive(t *testing.T) {
 	t.Parallel()
 	for _, dc := range walkTestDrivers() {
