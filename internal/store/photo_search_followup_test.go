@@ -316,6 +316,24 @@ func TestPhotoSearchSuggestionBadgeCandidates(t *testing.T) {
 			require.Len(t, page.Items, 1)
 			require.Equal(t, plain.ID, page.Items[0].AssetID)
 			require.Zero(t, queries)
+			for _, tc := range []struct{ name, raw string }{
+				{"positive", `{"text":"harbor","filters":{"collapse_duplicates":true},"sort":{"field":"name","direction":"asc"}}`},
+				{"negative name", `{"syntax":"advanced","text":"harbor AND NOT name:other","filters":{"collapse_duplicates":true},"sort":{"field":"name","direction":"asc"}}`},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					request.Query = snapshotTestQuery(t, tc.raw)
+					compiled := mustPhotoCompiled(t, s, request.Query)
+					statement, _, err := rankedPhotoStatement(compiled, "", CoverageSelection{}, 1, false, true, nil, true)
+					require.NoError(t, err)
+					require.Contains(t, statement, "suggested AS MATERIALIZED")
+					queries = 0
+					page, err := s.ListPhotoAssets(ctx, request, nil)
+					require.NoError(t, err)
+					require.Len(t, page.Items, 1)
+					require.Equal(t, plain.ID, page.Items[0].AssetID)
+					require.Zero(t, queries)
+				})
+			}
 		})
 	}
 }

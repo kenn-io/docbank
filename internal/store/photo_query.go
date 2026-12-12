@@ -809,6 +809,22 @@ func photoTextOperands(compiled CompiledQuery) (names, content string) {
 	return strings.Join(all, " OR "), strings.Join(retained, " OR ")
 }
 
+// Candidate restriction is safe when removing suggestions cannot make a new
+// duplicate match and take the place of a suggested photo.
+func photoCanLimitSuggestionCandidates(compiled CompiledQuery) bool {
+	if compiled.predicate.collapsedSaved {
+		return false
+	}
+	if compiled.Query.Filters.CollapseDuplicates {
+		for _, operand := range compiled.predicate.lexical {
+			if operand.content && operand.negated {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // markSuggestionOnlyMatches marks the rows of a page that match the whole
 // query only because of a pending suggestion: they drop out when the query
 // is evaluated without suggestion text.
@@ -823,9 +839,8 @@ func markSuggestionOnlyMatches(
 		return err
 	}
 	var candidates map[string]bool
-	// Collapsing duplicates can change another photo's membership when a
-	// suggestion changes its representative, including under negation.
-	if !compiled.postgres && !compiled.predicate.collapsedSaved && !compiled.Query.Filters.CollapseDuplicates {
+	// Negated suggestion text can change which duplicate represents a match.
+	if !compiled.postgres && photoCanLimitSuggestionCandidates(compiled) {
 		ids := make([]string, len(items))
 		for i, item := range items {
 			ids[i] = item.AssetID
@@ -943,7 +958,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	} else if content != "" && suggestions {
 		withoutSuggestion := compiled
 		withoutSuggestion.withoutSuggestion = true
-		if fill && !compiled.predicate.collapsedSaved && !compiled.Query.Filters.CollapseDuplicates {
+		if fill && photoCanLimitSuggestionCandidates(compiled) {
 			// Restrict the suggestion-free pass to photos whose suggestion contains
 			// an operand; other photos cannot change when suggestions are excluded.
 			candidates := compiledQueryFragment{sql: `n.id IN (SELECT pf.node_id FROM photo_files pf JOIN suggested ON suggested.asset_id=pf.asset_id)`}
