@@ -309,6 +309,9 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	rec.Metadata[metaProtocolVersion] = "141" // Before private miss-log routes.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "protocol 141 daemons without miss-log routes must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 141 daemons")
+	rec.Metadata[metaProtocolVersion] = "143" // Before the Arctic local-text setup.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "setup must replace daemons that still select Nomic")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 143 daemons")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion
 	assert.True(t, discoverOptions(true).Accept(rec, info), "the current protocol must be accepted")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"
@@ -518,9 +521,9 @@ func TestEnsureReplacesIncompatibleDaemon(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	rec.Address = strings.TrimPrefix(server.URL, "http://")
-	// Protocol 135 has no document validity search fields, even with the same dev version.
+	// Protocol 143 keeps the old local-text setup, even with the same dev version.
 	rec.Metadata[MetaExplicitStart] = "true"
-	rec.Metadata[metaProtocolVersion] = "135"
+	rec.Metadata[metaProtocolVersion] = "143"
 	_, err := RuntimeStore(root).Write(rec)
 	require.NoError(t, err)
 	result, err := ensureDaemon(t.Context(), root, false,
