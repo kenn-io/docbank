@@ -301,6 +301,21 @@ it.each([
   expect(post[1]?.body).toBe('{"open_window":false}');
 });
 
+it("restarts after switching to the smaller built-in model", async () => {
+  const fetch = serve({
+    "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
+  });
+  const props = open("search-by-meaning", {
+    status: { ...localOff, active: true, provider: "local", smaller_model: true },
+  });
+  props.onturnonsearchbymeaning.mockImplementation(() => {
+    props.searchByMeaning.status!.restart_required = true;
+  });
+  await fireEvent.click(await screen.findByRole("button", { name: "Switch" }));
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  expect(props.onturnonsearchbymeaning).toHaveBeenCalledOnce();
+});
+
 it("keeps the next folder typed while setup is pending", async () => {
   let finish: (response: Response) => void = () => {};
   serve({
