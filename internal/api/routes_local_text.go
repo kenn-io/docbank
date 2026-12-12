@@ -15,6 +15,8 @@ type LocalTextStatus struct {
 	Server          string `json:"server,omitempty"`
 	DownloadBytes   int64  `json:"download_bytes"`
 	RestartRequired bool   `json:"restart_required"`
+	// FailedDocuments identifies documents omitted from search by meaning.
+	FailedDocuments []processing.LocalTextFailure `json:"failed_documents,omitempty"`
 }
 
 type LocalTextPlanRequest struct {

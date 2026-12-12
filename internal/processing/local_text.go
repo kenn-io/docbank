@@ -25,7 +25,15 @@ import (
 const localTextSkipLimit = 262_144
 
 type localTextSkipKey struct{ version, name string }
-type localTextSkip struct{ seen, failed bool }
+type localTextSkip struct {
+	seen, failed bool
+	nodeID       int64
+}
+
+type LocalTextFailure struct {
+	NodeID int64  `json:"node_id"`
+	Name   string `json:"name"`
+}
 
 type LocalTextRetainedError struct{ Reasons []string }
 
@@ -967,11 +975,23 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) bool 
 	}
 	limit := cmp.Or(setup.skipLimit, localTextSkipLimit)
 	if len(setup.skips) < limit {
-		setup.skips[key] = &localTextSkip{seen: true, failed: failed}
+		setup.skips[key] = &localTextSkip{seen: true, failed: failed, nodeID: item.NodeID}
 		if code != "" {
 			logger.Warn(cmp.Or(setup.lane, "local-text")+" document skipped", "version", item.ContentVersionID, "code", code)
 		}
 		return false
+	}
+	if failed {
+		for oldKey, entry := range setup.skips {
+			if !entry.failed {
+				delete(setup.skips, oldKey)
+				setup.skips[key] = &localTextSkip{seen: true, failed: true, nodeID: item.NodeID}
+				if code != "" {
+					logger.Warn(cmp.Or(setup.lane, "local-text")+" document skipped", "version", item.ContentVersionID, "code", code)
+				}
+				return false
+			}
+		}
 	}
 	if !setup.skipWarned {
 		logger.Warn(cmp.Or(setup.lane, "local-text")+" skip limit reached; additional ineligible files will be inspected again", "limit", limit)
@@ -980,15 +1000,23 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) bool 
 	return !failed
 }
 
-func (setup *LocalTextSetup) failedSkips() bool {
+// FailedDocuments lists documents that could not be indexed by the current lane.
+func (setup *LocalTextSetup) FailedDocuments() []LocalTextFailure {
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
-	for _, entry := range setup.skips {
+	var failures []LocalTextFailure
+	for key, entry := range setup.skips {
 		if entry.failed {
-			return true
+			failures = append(failures, LocalTextFailure{NodeID: entry.nodeID, Name: key.name})
 		}
 	}
-	return false
+	slices.SortFunc(failures, func(a, b LocalTextFailure) int {
+		if n := strings.Compare(a.Name, b.Name); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.NodeID, b.NodeID)
+	})
+	return failures
 }
 
 // Pending checks current work before idle shutdown, including imports admitted
@@ -1027,7 +1055,7 @@ func (setup *LocalTextSetup) publicationPending(ctx context.Context) (bool, erro
 
 func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) error {
 	setup.logger = logger
-	setup.retryFailed = !setup.rendered && setup.Selected == config.LocalTextProfile && setup.Service.building.Load()
+	setup.retryFailed = !setup.rendered && setup.Selected == config.LocalTextProfile
 	holding := false
 	release := func() {
 		if holding {
@@ -1055,7 +1083,7 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 				covered = after == "" || overflowOnly
 				if covered {
 					pending, err = setup.publicationPending(ctx)
-					if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile && !setup.failedSkips() {
+					if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile {
 						var active bool
 						active, err = setup.Service.ProfileConsentActive(ctx, setup.Selected)
 						if err == nil && active {

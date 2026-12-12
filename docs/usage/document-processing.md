@@ -34,15 +34,19 @@ in name order, then moves it to the shared server with its extractor, chunks,
 comparison metric, normalization setting, and existing vectors. Only new or
 changed content needs embedding.
 
-If another model, text format, or formatted input limit above 2,046 rune tokens
-requires a separate built-in index, the preview tells you before downloading or
-starting work, and your original index stays intact. Vaults without compatible
-indexed recipes use the built-in `local-text` profile with Granite 30M and the
-plaintext extractor. Saved and inherited built-in Nomic setups move automatically on the next daemon start. Configured profiles and `--embedding-server` selections keep their model. Docbank rebuilds
-the index in the background; names and text remain searchable until the new
-index covers the vault. During the rebuild, hybrid and automatic searches use
+If another model, text format, or input limit requires a separate built-in
+index, the preview tells you before downloading or starting work, and your
+original index stays intact. Vaults without compatible indexed recipes use the
+built-in `local-text` profile with Granite 30M and the plaintext extractor. Its
+chunks contain up to 510 characters. Saved and inherited built-in Nomic setups
+move automatically on the next daemon start. Configured profiles and
+`--embedding-server` selections keep their model. Docbank rebuilds the index
+in the background; names and text remain searchable until the first pass
+finishes. During the rebuild, hybrid and automatic searches use
 names and text, and explicit semantic searches report that meaning search is
-unavailable. The previous Nomic vectors remain stored but unused. A moved
+unavailable. Settings lists documents that could not be indexed by meaning;
+they remain searchable by name and text. Docbank retries them after a daemon
+restart. The previous Nomic vectors remain stored but unused. A moved
 recipe replaces the built-in selection for new imports. Mixed recipes keep image and other bindings
 on their configured providers. Local setup moves one profile; other configured
 profiles still need their providers. Restarting the daemon restores the saved

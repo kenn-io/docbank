@@ -876,7 +876,11 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 		}
 		data := make([]map[string]any, len(req.Input))
 		for i := range data {
-			vector := make([]float32, dimensions)
+			width := dimensions
+			if req.Model == embedlocal.Granite30MModel && strings.Contains(req.Input[i], "broken") {
+				width = 1
+			}
+			vector := make([]float32, width)
 			vector[0] = 1
 			data[i] = map[string]any{"index": i, "object": "embedding", "embedding": vector}
 		}
@@ -902,6 +906,12 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
 	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "needle.txt", written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+	require.NoError(t, err)
+	badWritten, err := blobs.WriteDetailedContext(t.Context(), strings.NewReader("broken synthetic document"))
+	require.NoError(t, err)
+	badEncoding, err := badWritten.EncodingName()
+	require.NoError(t, err)
+	bad, err := catalog.CreateFile(t.Context(), catalog.RootID(), "broken.txt", badWritten.Hash, badWritten.Size, "text/plain", store.BlobPhysical{Encoding: badEncoding, StoredBytes: badWritten.StoredSize})
 	require.NoError(t, err)
 	cfg, err := config.Default().WithLocalText(embedlocal.TextModel)
 	require.NoError(t, err)
@@ -948,6 +958,9 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	require.NotEmpty(t, result.Results)
 	require.Equal(t, "hybrid", result.ActualMode)
 	require.Equal(t, node.ID, result.Results[0].NodeID)
+	status, err := connection.API().GetLocalTextStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []processing.LocalTextFailure{{NodeID: bad.ID, Name: "broken.txt"}}, status.FailedDocuments)
 	queryInput := <-inputs
 	info, _ := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 	require.Equal(t, info.QueryPrefix+"needle", queryInput)

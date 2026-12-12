@@ -4046,6 +4046,17 @@
     applySnapshotReceipt(receipt);
   }
 
+  async function openFailedDocument(nodeID: number): Promise<void> {
+    const session = webSession;
+    try {
+      const node = await generated.getNode(nodeID, { session });
+      if (session !== webSession) return;
+      await openCollectionMember(node, () => session === webSession);
+    } catch (cause) {
+      if (session === webSession) handleFailure(cause);
+    }
+  }
+
   async function openCollectionMember(member: Node, current: () => boolean): Promise<void> {
     const path = member.path;
     if (!path || !path.startsWith("/") || path === "/") {
@@ -5412,6 +5423,7 @@
                 onauthfailure={handleFailure}
                 onreadsearchbymeaning={readLocalTextStatus}
                 onturnonsearchbymeaning={turnOnLocalText}
+                onopenfailed={(id) => void openFailedDocument(id)}
               />
             {/if}
           </ToolPage>
