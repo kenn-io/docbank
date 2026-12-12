@@ -194,6 +194,16 @@ func combinePhotoSearch(listed, remaining compiledQueryFragment) compiledQueryFr
 	return joinCompiledFragments([]compiledQueryFragment{listed, remaining}, ` AND `)
 }
 
+func photoSearchRankKey(compiled CompiledQuery, generation string, coverage CoverageSelection, suggestions bool) ([32]byte, error) {
+	return photoSearchKey(struct {
+		Kind                string
+		Query               query.Query
+		Generation          string
+		Coverage            CoverageSelection
+		Hidden, Suggestions bool
+	}{"rank", photoSearchUnpicked(compiled.Query), generation, coverage, compiled.photoHidden, suggestions})
+}
+
 func photoSearchRankPopulation(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, read *photoSearchRead, suggestions bool) (compiledQueryFragment, error) {
 	unpicked := photoSearchUnpicked(compiled.Query)
 	base, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: compiled.photoHidden}).compile(ctx, unpicked, queryResolver{q: q})
@@ -237,9 +247,16 @@ func photoSearchRankPopulation(ctx context.Context, q metadataQuerier, compiled 
 		args = append(args, candidate.Args...)
 	}
 	statement := `WITH matched AS MATERIALIZED (` + matched + `)` + plainCTE + `, candidates AS MATERIALIZED (` + candidates + `) SELECT json_group_array(json_array(matched.node_id,candidates.tier,CASE WHEN candidates.score IS NULL THEN NULL ELSE json(printf('%!.17g',candidates.score)) END,` + plainValue + `)) FROM matched LEFT JOIN candidates ON candidates.node_id=matched.node_id` + plainJoin
-	listed, err := read.list(ctx, q, statement, args)
+	key, err := photoSearchRankKey(compiled, generation, coverage, suggestions)
 	if err != nil {
 		return compiledQueryFragment{}, err
+	}
+	listed, hit := read.lookup(key)
+	if !hit {
+		if err := q.QueryRowContext(ctx, statement, args...).Scan(&listed); err != nil {
+			return compiledQueryFragment{}, err
+		}
+		read.remember(key, listed)
 	}
 	_, assetKey, hit, err := lookupPhotoSearchMatch(ctx, q, unpicked, compiled.photoHidden, generation, coverage, read)
 	if err != nil {
