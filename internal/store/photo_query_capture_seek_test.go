@@ -289,6 +289,29 @@ func TestPhotoRankedYearKeepsCandidateIndex(t *testing.T) {
 	}
 }
 
+func TestPhotoRankedYearSuggestionAndCollapsedSeek(t *testing.T) {
+	t.Parallel()
+	s := captureSeekVault(t)
+	asset := albumAsset(t, s, "suggested.jpg")
+	putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "january"})
+	var statement string
+	recordPhotoStatements(t, s, func(sql string) {
+		if strings.Contains(sql, "candidates AS MATERIALIZED") {
+			statement = sql
+		}
+	})
+	for _, filters := range []string{
+		`{"capture_after":"2024-01-01","capture_before":"2025-01-01"}`,
+		`{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`,
+	} {
+		statement = ""
+		browsePhotoPage(t, s, `{"text":"january","sort":{"field":"relevance","direction":"desc"},"filters":`+filters+`}`)
+		require.Equal(t, 2, strings.Count(statement, "+n.id IN (SELECT member.node_id FROM photo_timeline pl"))
+		plan := explainPlan(t, s.db, statement)
+		require.NotContains(t, plan, "SCAN candidates")
+	}
+}
+
 func TestPhotoRankedYearAndCamera(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

@@ -597,13 +597,17 @@ func (s photoBrowseScope) bind(statement string, extra ...any) (string, []any, e
 	return bindCompiledRead(statement, s.postgres), args, err
 }
 
-func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
+func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage CoverageSelection, ranked bool) (compiledQueryFragment, error) {
 	var profile *string
 	if coverage.Configuration == photoBrowseConfiguredCoverage {
 		profile = &coverage.ProfileFingerprint
 	}
 	parts := []compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}
 	if members := photoCaptureMembers(compiled); members.sql != "" {
+		if ranked {
+			// A leading seek makes SQLite scan search hits once per dated file.
+			members.sql = "+" + members.sql
+		}
 		// Rank only members of assets dated in the range, so the window does not cover every photo.
 		parts = append([]compiledQueryFragment{members}, parts...)
 	}
@@ -631,7 +635,7 @@ func photoBrowseMatch(compiled CompiledQuery, generation string, coverage Covera
 		}
 		return withPhotoCaptureSeek(compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}, compiled), nil
 	}
-	population, err := photoBrowsePopulation(compiled, generation, coverage)
+	population, err := photoBrowsePopulation(compiled, generation, coverage, false)
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
@@ -785,7 +789,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	var err error
 	if compiled.Query.Filters.CollapseDuplicates {
 		// Only live, visible files may represent a set of duplicates.
-		population, err = photoBrowsePopulation(compiled, generation, coverage)
+		population, err = photoBrowsePopulation(compiled, generation, coverage, true)
 	} else {
 		ranked := compiled
 		if members := photoCaptureMembers(ranked); members.sql != "" {
@@ -810,7 +814,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	if content != "" && suggestions {
 		withoutSuggestion := compiled
 		withoutSuggestion.withoutSuggestion = true
-		if plain, err = photoBrowsePopulation(withoutSuggestion, generation, coverage); err != nil {
+		if plain, err = photoBrowsePopulation(withoutSuggestion, generation, coverage, true); err != nil {
 			return "", nil, err
 		}
 		// Excluding suggestions can change which file in the photo matches.
