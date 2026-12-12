@@ -98,8 +98,10 @@ type LocalTextSetup struct {
 	Model         string
 	mu            sync.Mutex
 	// mu also guards the skip cache during the daemon's final idle check.
-	skips              map[localTextSkipKey]*localTextSkip
-	skipWarned         bool
+	skips      map[localTextSkipKey]*localTextSkip
+	skipWarned bool
+	// failedOmitted marks a failed document the full skip cache couldn't hold, until the next sweep.
+	failedOmitted      bool
 	pageSize           int
 	logger             *slog.Logger
 	strict             bool
@@ -771,7 +773,7 @@ func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, l
 		}
 		if done {
 			if len(result) == 0 && sweep {
-				for key, skip := range setup.skips {
+				for key, skip := range setup.sweepSkips() {
 					if !skip.seen {
 						delete(setup.skips, key)
 					} else {
@@ -984,7 +986,13 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) bool 
 		logger.Warn(cmp.Or(setup.lane, "local-text")+" skip limit reached; additional ineligible files will be inspected again", "limit", limit)
 		setup.skipWarned = true
 	}
-	return !failed
+	return !setup.omit(failed)
+}
+
+// omit records a failed document the skip cache dropped and returns whether it did.
+func (setup *LocalTextSetup) omit(failed bool) bool {
+	setup.failedOmitted = setup.failedOmitted || failed
+	return failed
 }
 
 func (setup *LocalTextSetup) failedSkips() bool {
@@ -998,10 +1006,14 @@ func (setup *LocalTextSetup) failedSkips() bool {
 	return false
 }
 
-// FailedDocuments names, up to five, the documents that can't be indexed and so hold the rebuild open.
-func (setup *LocalTextSetup) FailedDocuments() []string {
-	setup.mu.Lock()
-	defer setup.mu.Unlock()
+// sweepSkips returns the skip cache at the end of a sweep, which re-finds any omitted failure.
+func (setup *LocalTextSetup) sweepSkips() map[localTextSkipKey]*localTextSkip {
+	setup.failedOmitted = false
+	return setup.skips
+}
+
+// failedNames lists every failed document by name.
+func (setup *LocalTextSetup) failedNames() []string {
 	var names []string
 	for key, entry := range setup.skips {
 		if entry.failed {
@@ -1009,8 +1021,22 @@ func (setup *LocalTextSetup) FailedDocuments() []string {
 		}
 	}
 	slices.Sort(names)
-	names = slices.Compact(names)
+	return slices.Compact(names)
+}
+
+// FailedDocuments names, up to five, the documents that can't be indexed and so hold the rebuild open.
+func (setup *LocalTextSetup) FailedDocuments() []string {
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	names := setup.failedNames()
 	return names[:min(len(names), 5)]
+}
+
+// FailedDocumentsIncomplete reports that FailedDocuments leaves out some failed documents.
+func (setup *LocalTextSetup) FailedDocumentsIncomplete() bool {
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	return setup.failedOmitted || len(setup.failedNames()) > 5
 }
 
 // Pending checks current work before idle shutdown, including imports admitted

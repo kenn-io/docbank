@@ -9007,6 +9007,8 @@ components:
           items:
             type: string
           type: array
+        failed_documents_incomplete:
+          type: boolean
         provider:
           enum:
             - ""
