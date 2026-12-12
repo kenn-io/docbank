@@ -787,12 +787,13 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 		// Only live, visible files may represent a set of duplicates.
 		population, err = photoBrowsePopulation(compiled, generation, coverage)
 	} else {
-		if members := photoCaptureMembers(compiled); members.sql != "" {
+		ranked := compiled
+		if members := photoCaptureMembers(ranked); members.sql != "" {
 			// A leading seek makes SQLite scan search hits once per dated file.
 			members.sql = "+" + members.sql
-			compiled.predicate = joinCompiledFragments([]compiledQueryFragment{members, compiled.predicate}, ` AND `)
+			ranked.predicate = joinCompiledFragments([]compiledQueryFragment{members, ranked.predicate}, ` AND `)
 		}
-		population, err = matchedPopulation(compiled, generation, profile)
+		population, err = matchedPopulation(ranked, generation, profile)
 	}
 	if err != nil {
 		return "", nil, err

@@ -175,3 +175,107 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 		}
 	}
 }
+
+func TestPhotoRankedYearMatchesUnfilteredOrder(t *testing.T) {
+	s := captureSeekVault(t)
+	photos := browsePhotoPage(t, s, `{}`)
+	for _, item := range photos.Items {
+		asset, err := s.PhotoAssetForNode(t.Context(), item.NodeID)
+		require.NoError(t, err)
+		file := fileByRole(asset.Files, PhotoRoleImage)
+		_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: PhotoAuthoredPatch{Caption: new("harbor")}}})
+		require.NoError(t, err)
+	}
+	raw, err := s.CreateFile(t.Context(), s.RootID(), "harbor.cr2", fakeHash("a1"), 4, "application/octet-stream")
+	require.NoError(t, err)
+	jpg, err := s.CreateFile(t.Context(), s.RootID(), "display.jpg", fakeHash("b2"), 4, "image/jpeg")
+	require.NoError(t, err)
+	owned, err := s.PhotoAssetForNode(t.Context(), jpg.ID)
+	require.NoError(t, err)
+	_, err = s.DetachPhotoFile(t.Context(), owned.ID, owned.Revision, owned.Files[0].ID, PhotoDetachOptions{})
+	require.NoError(t, err)
+	asset, err := s.PromotePhotoNode(t.Context(), raw.ID, nil, PhotoRoleRAW, "")
+	require.NoError(t, err)
+	asset, err = s.AttachPhotoFile(t.Context(), asset.ID, asset.Revision, jpg.ID, PhotoRoleImage, nil)
+	require.NoError(t, err)
+	_, err = s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{Preference: new("image")})
+	require.NoError(t, err)
+	display := fileByRole(asset.Files, PhotoRoleImage)
+	node, err := s.NodeByID(t.Context(), display.NodeID)
+	require.NoError(t, err)
+	browsePhotoMetadata(t, s, node, "pair-date", exifCapture("2024-06-01T12:00:00Z"))
+	all := browsePhotoPage(t, s, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"}}`)
+	filtered := browsePhotoPage(t, s, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"},"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`)
+	var want, got []string
+	for _, item := range all.Items {
+		if item.AssetID == asset.ID || strings.HasPrefix(item.Name, "january-") {
+			want = append(want, item.AssetID)
+		}
+	}
+	for _, item := range filtered.Items {
+		got = append(got, item.AssetID)
+	}
+	require.Len(t, all.Items, 10)
+	require.Len(t, want, 4)
+	require.Contains(t, got, asset.ID)
+	require.Equal(t, int64(len(want)), filtered.Total)
+	require.Equal(t, want, got)
+
+	value := snapshotTestQuery(t, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"},"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`)
+	err = s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, gen LexicalGeneration) error {
+		compiled, err := (queryCompiler{photoDisplayMetadata: true}).compile(t.Context(), value, queryResolver{q: q})
+		if err != nil {
+			return err
+		}
+		compiled.captureSeek = false
+		statement, args, err := rankedPhotoStatement(compiled, gen.ID, CoverageSelection{Configuration: "unconfigured"}, 250, true, false)
+		if err != nil {
+			return err
+		}
+		rows, err := q.QueryContext(t.Context(), statement, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var withoutSeek []string
+		for rows.Next() {
+			var nodeID, position int64
+			var versionID, assetID string
+			if err := rows.Scan(&nodeID, &versionID, &assetID, &position); err != nil {
+				return err
+			}
+			withoutSeek = append(withoutSeek, assetID)
+		}
+		require.Equal(t, got, withoutSeek)
+		return rows.Err()
+	})
+	require.NoError(t, err)
+}
+
+func TestPhotoRankedYearKeepsCandidateIndex(t *testing.T) {
+	s := captureSeekVault(t)
+	readDB := s.db
+	var statements []string
+	recordPhotoStatements(t, s, func(statement string) {
+		if strings.Contains(statement, "candidates AS MATERIALIZED") {
+			statements = append(statements, statement)
+		}
+	})
+	for _, tc := range []struct {
+		filters string
+		seek    bool
+	}{
+		{`{"capture_after":"2024-01-01","capture_before":"2025-01-01"}`, true},
+		{`{"capture_after":"2000-01-01"}`, false},
+	} {
+		statements = nil
+		browsePhotoPage(t, s, `{"text":"january","sort":{"field":"relevance","direction":"desc"},"filters":`+tc.filters+`}`)
+		require.Len(t, statements, 1)
+		require.Equal(t, tc.seek, strings.Contains(statements[0], "+n.id IN (SELECT member.node_id FROM photo_timeline pl"))
+		if tc.seek {
+			plan := explainPlan(t, readDB, statements[0])
+			require.Contains(t, plan, "SEARCH candidates USING AUTOMATIC COVERING INDEX")
+			require.NotContains(t, plan, "SCAN candidates")
+		}
+	}
+}
