@@ -20,6 +20,7 @@ import (
 	"testing/iotest"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -73,7 +74,7 @@ func TestLocalTextInstallWithoutPrompt(t *testing.T) {
 			output := new(bytes.Buffer)
 			cmd.SetOut(output)
 			installed := false
-			err := installLocalTextWithRuntime(cmd, true, tc.model, func(_ context.Context, opts embedlocal.Options) (string, error) {
+			err := installLocalTextWithRuntime(cmd, tc.model, func(_ context.Context, opts embedlocal.Options) (string, error) {
 				require.True(t, opts.SkipOllama)
 				require.Equal(t, tc.model, opts.Model)
 				if tc.ready || installed {
@@ -89,7 +90,7 @@ func TestLocalTextInstallWithoutPrompt(t *testing.T) {
 					require.True(t, approved, "running the command approves the download")
 				}
 				return embedlocal.Installation{Executable: "synthetic-kennembed", DataDir: t.TempDir()}, nil
-			})
+			}, func(context.Context, int) error { t.Fatal("unexpected restart"); return nil })
 			require.NoError(t, err)
 			require.Equal(t, tc.installed, installed)
 			require.Equal(t, tc.output, output.String())
@@ -200,7 +201,7 @@ func TestLocalTextSaveRestartRequired(t *testing.T) {
 			choice, err := readLocalText(root)
 			require.NoError(t, err)
 			if tc.published {
-				require.Equal(t, config.LocalTextConfig{Version: 1, Profile: config.LocalTextProfile, Server: "local"}, choice)
+				require.Equal(t, config.LocalTextConfig{Version: 1, Profile: config.LocalTextProfile, Server: "local", Model: embedlocal.ArcticXSModel}, choice)
 			} else {
 				require.Empty(t, choice.Profile)
 			}
@@ -211,6 +212,7 @@ func TestLocalTextSaveRestartRequired(t *testing.T) {
 func TestLocalTextSelectionFormat(t *testing.T) {
 	t.Parallel()
 	for _, data := range []string{`{"version":1`, `{"version":1,"profile":"local-text","server":"invalid"}`, `{"profile":"local-text","server":"local"}`, `{"version":2,"profile":"local-text","server":"local"}`, `{"version":1,"profile":"local-text","server":"local","typo":true}`,
+		`{"version":1,"profile":"local-text","server":"local","model":"unknown"}`,
 		`{"version":1,"targets":{}}`,
 		`{"version":1,"targets":null}`,
 		`{"version":1,"targets":[]}`,
@@ -340,7 +342,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 				blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
 				require.NoError(t, err)
 				defer func() { require.NoError(t, blobs.Close()) }()
-				cfg, err := localTextCandidate(config.Default(), "local", "")
+				cfg, err := localTextCandidate(config.Default(), "local", "", "")
 				require.NoError(t, err)
 				bundle, err := configureEmbeddingRuntimeBundle(cfg)
 				require.NoError(t, err)
@@ -490,7 +492,7 @@ func TestLocalTextAutoSendsOnlyToOwnerEndpoint(t *testing.T) {
 	}
 	http.DefaultTransport = transport
 	defer func() { http.DefaultTransport = original; transport.CloseIdleConnections() }()
-	cfg, err := localTextCandidate(config.Default(), "auto", "")
+	cfg, err := localTextCandidate(config.Default(), "auto", "", "")
 	require.NoError(t, err)
 	bundle, err := configureEmbeddingRuntimeBundle(cfg)
 	require.NoError(t, err)
@@ -554,10 +556,10 @@ func TestFacesEnableNoninteractively(t *testing.T) {
 func TestLocalTextCandidateRejections(t *testing.T) {
 	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_RESERVED_KEY")
 	cfg.ProcessingProfiles = map[string]config.ProcessingProfileConfig{config.LocalTextProfile: cfg.ProcessingProfiles["archive"]}
-	_, err := localTextCandidate(cfg, "local", config.LocalTextProfile)
+	_, err := localTextCandidate(cfg, "local", config.LocalTextProfile, "")
 	require.ErrorContains(t, err, "reserved for local text")
 	cfg = localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "revision-header", "DOCBANK_TEST_REVISION_KEY")
-	_, err = localTextCandidate(cfg, "local", "archive")
+	_, err = localTextCandidate(cfg, "local", "archive", "")
 	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
 }
 
@@ -612,7 +614,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			profiles, err := executableProcessingProfiles(cfg, bundle)
 			require.NoError(t, err)
 			if tc.moveFirst {
-				candidate, err := localTextCandidate(cfg, "local", "archive")
+				candidate, err := localTextCandidate(cfg, "local", "archive", "")
 				require.NoError(t, err)
 				selectedBundle, err := configureEmbeddingRuntimeBundle(candidate)
 				require.NoError(t, err)
@@ -645,7 +647,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			var restartPending atomic.Bool
 			restartPending.Store(tc.pending)
 
-			status, err := localTextStatus(t.Context(), profiles, service, restartPending.Load(), tc.inherited, inheritedReady)
+			status, err := localTextStatus(t.Context(), profiles, service, restartPending.Load(), tc.inherited, inheritedReady, config.LocalTextConfig{})
 			require.NoError(t, err)
 			require.Equal(t, tc.provider, status.Provider)
 			require.Equal(t, tc.shown, status.Server)
@@ -653,6 +655,24 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			require.Equal(t, tc.provider != "", status.Active)
 			if tc.provider == "" {
 				require.Positive(t, status.DownloadBytes)
+			}
+			if tc.name == "off" {
+				for _, offer := range []struct {
+					choice    config.LocalTextConfig
+					inherited bool
+					pending   bool
+					want      bool
+				}{
+					{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}, want: true},
+					{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}, inherited: true},
+					{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}, pending: true},
+					{choice: config.LocalTextConfig{Profile: config.LocalTextProfile, Model: embedlocal.ArcticXSModel}},
+					{choice: config.LocalTextConfig{Profile: "archive"}},
+				} {
+					status, err := localTextStatus(t.Context(), profiles, service, offer.pending, offer.inherited, false, offer.choice)
+					require.NoError(t, err)
+					require.Equal(t, offer.want, status.SmallerModel)
+				}
 			}
 		})
 	}
@@ -674,7 +694,7 @@ func TestLocalTextStartupActivatesAfterRestart(t *testing.T) {
 			if shared {
 				require.NoError(t, embedlocal.RecordChoice())
 			}
-			server := httptest.NewServer(localTextDiscoveryHandler(embedlocal.TextModel))
+			server := httptest.NewServer(localTextDiscoveryHandler(embedlocal.ArcticXSModel))
 			defer server.Close()
 			dir, err := embedlocal.DefaultDir()
 			require.NoError(t, err)
@@ -733,6 +753,7 @@ func TestInheritedLocalText(t *testing.T) {
 	choice, err = inheritedLocalText(nil)
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, choice.Profile)
+	require.Equal(t, embedlocal.ArcticXSModel, choice.Model)
 	server := embedlocal.Server{URL: "http://127.0.0.1:4600", Model: "text-model", Dimensions: 2, Apps: []string{sharedChoiceApp}}
 	require.NoError(t, embedlocal.RecordServer(t.Context(), server))
 	choice, err = inheritedLocalText(profiles)
@@ -784,4 +805,250 @@ func TestFaceStartupReusesSelectedModel(t *testing.T) {
 	origin, err := localEmbeddingOrigin(t.Context(), embedlocal.FaceModel, nil)
 	require.NoError(t, err)
 	require.Equal(t, server.URL, origin)
+}
+
+func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
+	calls, stopped := 0, 0
+	origin := func(_ context.Context, model string, _ func(context.Context, int64) (bool, error)) (string, error) {
+		require.Equal(t, embedlocal.ArcticXSModel, model)
+		calls++
+		if calls == 1 {
+			return "", &embedlocal.RestartRequiredError{PID: 123}
+		}
+		return "http://127.0.0.1", nil
+	}
+	start := localTextStartupWith(origin, func(_ context.Context, pid int) error { stopped = pid; return nil })
+	require.NoError(t, start(t.Context(), true, embedlocal.ArcticXSModel))
+	require.Equal(t, 2, calls)
+	require.Equal(t, 123, stopped)
+}
+
+func TestLocalTextInstallRestartsOldHelper(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	calls, stopped := 0, 0
+	err := installLocalTextWithRuntime(cmd, embedlocal.ArcticXSModel,
+		func(_ context.Context, opts embedlocal.Options) (string, error) {
+			require.Equal(t, embedlocal.ArcticXSModel, opts.Model)
+			calls++
+			if calls == 1 {
+				return "", &embedlocal.RestartRequiredError{PID: 123}
+			}
+			return "http://127.0.0.1/v1", nil
+		},
+		func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+			require.Equal(t, embedlocal.ArcticXSModel, opts.Model)
+			return embedlocal.Installation{Executable: "synthetic", DataDir: t.TempDir()}, nil
+		},
+		func(_ context.Context, pid int) error { stopped = pid; return nil })
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
+	require.Equal(t, 123, stopped)
+}
+
+func TestLocalTextCandidateRejectsMixedTextModels(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "revision", "prefix-free", "DOCBANK_TEST_STATUS_KEY")
+	other := cfg.EmbeddingProfiles["semantic"]
+	other.Model = embedlocal.ArcticXSModel
+	info, ok := embedlocal.TextInfoFor(other.Model)
+	require.True(t, ok)
+	other.Dimensions = info.Dimensions
+	cfg.EmbeddingProfiles["other"] = other
+	recipe := cfg.ProcessingProfiles["archive"]
+	recipe.Embeddings = append(recipe.Embeddings, "other")
+	cfg.ProcessingProfiles["archive"] = recipe
+	_, err := localTextCandidate(cfg, "local", "archive", "")
+	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
+	other.InputKind = string(document.EmbeddingInputImage)
+	cfg.EmbeddingProfiles["other"] = other
+	_, err = localTextCandidate(cfg, "local", "archive", "")
+	require.NoError(t, err)
+}
+
+func TestLocalTextInheritedArcticBuild(t *testing.T) {
+	homeDir, root := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("DOCBANK_HOME", root)
+	t.Setenv("DO_NOT_TRACK", "1")
+	started, release := make(chan struct{}), make(chan struct{})
+	releaseRequest := sync.OnceFunc(func() { close(release) })
+	var startedOnce sync.Once
+	inputs := make(chan string, 20)
+	discovery := localTextDiscoveryHandler(embedlocal.ArcticXSModel)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": []string{embedlocal.TextModel, embedlocal.ArcticXSModel}}))
+			return
+		}
+		if r.URL.Path != "/v1/embeddings" {
+			discovery.ServeHTTP(w, r)
+			return
+		}
+		var req struct {
+			Model string   `json:"model"`
+			Input []string `json:"input"`
+		}
+		if !assert.NoError(t, json.UnmarshalRead(r.Body, &req)) {
+			return
+		}
+		if req.Model == embedlocal.ArcticXSModel {
+			for _, input := range req.Input {
+				inputs <- input
+			}
+			startedOnce.Do(func() { close(started) })
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		dimensions := 768
+		if req.Model == embedlocal.ArcticXSModel {
+			dimensions = 384
+		}
+		data := make([]map[string]any, len(req.Input))
+		for i := range data {
+			vector := make([]float32, dimensions)
+			vector[0] = 1
+			data[i] = map[string]any{"index": i, "object": "embedding", "embedding": vector}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.MarshalWrite(w, map[string]any{"object": "list", "model": req.Model, "data": data}))
+	}))
+	defer server.Close()
+	defer releaseRequest()
+	dir, err := embedlocal.DefaultDir()
+	require.NoError(t, err)
+	endpoint, err := kitdaemon.ParseEndpoint(server.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
+	require.NoError(t, err)
+	_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
+	require.NoError(t, err)
+	layout := home.Layout{Root: root}
+	require.NoError(t, layout.Ensure())
+	catalog, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
+	require.NoError(t, err)
+	written, err := blobs.WriteDetailedContext(t.Context(), strings.NewReader("synthetic needle document "+strings.Repeat("漢", 1024)+" finalmarker"))
+	require.NoError(t, err)
+	encoding, err := written.EncodingName()
+	require.NoError(t, err)
+	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "needle.txt", written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+	require.NoError(t, err)
+	cfg, err := config.Default().WithLocalText(embedlocal.TextModel)
+	require.NoError(t, err)
+	bundle, err := configureEmbeddingRuntimeBundle(cfg)
+	require.NoError(t, err)
+	configured, err := executableProcessingProfiles(cfg, bundle)
+	require.NoError(t, err)
+	oldService, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: configured, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
+	require.NoError(t, err)
+	selector := processing.Selector{Profile: config.LocalTextProfile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+	plan, err := oldService.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	_, err = oldService.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	require.NoError(t, err)
+	oldService.Stop()
+	require.NoError(t, blobs.Close())
+	require.NoError(t, catalog.Close())
+	require.NoError(t, embedlocal.RecordChoice())
+	stop, _ := startServeReady(t)
+	defer stop()
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Arctic indexing did not start")
+	}
+	connection, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, connection.Close()) }()
+	for _, mode := range []string{"auto", "hybrid"} {
+		report, searchErr := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, BindingID: config.LocalTextProfile, Query: "needle", Mode: mode, Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+		require.NoError(t, searchErr)
+		require.Equal(t, "lexical", report.ActualMode)
+	}
+	_, err = connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, BindingID: config.LocalTextProfile, Query: "needle", Mode: "semantic", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+	require.Error(t, err)
+	code, _ := daemonconn.ProblemCode(err)
+	require.Equal(t, "semantic_unavailable", code)
+	lexical, err := connection.Search(t.Context(), "needle", 10)
+	require.NoError(t, err)
+	require.NotEmpty(t, lexical.Hits)
+	documentInput := <-inputs
+	require.Contains(t, documentInput, "synthetic needle document")
+	require.LessOrEqual(t, utf8.RuneCountInString(documentInput), 510)
+	releaseRequest()
+	settleDaemon(t)
+	documents := []string{documentInput}
+	for len(inputs) > 0 {
+		documents = append(documents, <-inputs)
+	}
+	require.Greater(t, len(documents), 1)
+	for _, input := range documents {
+		require.LessOrEqual(t, utf8.RuneCountInString(input), 510)
+	}
+	require.Contains(t, strings.Join(documents, ""), "finalmarker")
+	result, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: "needle", Mode: "hybrid", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+	require.NoError(t, err)
+	require.NotEmpty(t, result.Results)
+	require.Equal(t, node.ID, result.Results[0].NodeID)
+	queryInput := <-inputs
+	info, _ := embedlocal.TextInfoFor(embedlocal.ArcticXSModel)
+	require.Equal(t, info.QueryPrefix+"needle", queryInput)
+	retained, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	oldVectors, err := retained.HasEmbeddingHeads(t.Context(), plan.ProfileFingerprint, config.LocalTextProfile)
+	require.NoError(t, err)
+	require.True(t, oldVectors, "the previous Nomic vectors remain retained")
+	require.NoError(t, retained.Close())
+}
+
+func TestLocalTextSavedNomicOffersArctic(t *testing.T) {
+	homeDir, root := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("DOCBANK_HOME", root)
+	t.Setenv("DO_NOT_TRACK", "1")
+	server := httptest.NewServer(localTextDiscoveryHandler(embedlocal.ArcticXSModel))
+	defer server.Close()
+	dir, err := embedlocal.DefaultDir()
+	require.NoError(t, err)
+	endpoint, err := kitdaemon.ParseEndpoint(server.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
+	require.NoError(t, err)
+	_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
+	require.NoError(t, err)
+	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
+	stop, _ := startServeReady(t)
+	defer stop()
+	connection, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, connection.Close()) }()
+	status, err := connection.API().GetLocalTextStatus(t.Context())
+	require.NoError(t, err)
+	require.True(t, status.Active)
+	require.True(t, status.SmallerModel)
+	plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
+	require.NoError(t, err)
+	require.Equal(t, config.LocalTextProfile, plan.Profile)
+	require.Contains(t, plan.Models, embedlocal.ArcticXSModel)
+	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: "local", PlanFingerprint: plan.Fingerprint, Consent: true}})
+	require.NoError(t, err)
+	choice, err := readLocalText(root)
+	require.NoError(t, err)
+	require.Equal(t, embedlocal.ArcticXSModel, choice.Model)
+}
+
+func TestLocalTextPlanSelectsChunkModel(t *testing.T) {
+	t.Parallel()
+	for _, model := range []string{embedlocal.TextModel, embedlocal.ArcticXSModel} {
+		plan := api.LocalTextPlan{Flow: []api.ProcessingFlowHop{
+			{Capability: "embedding", InputClasses: []string{"image"}, RuntimeDisclosure: api.ProcessingRuntimeDisclosure{Model: "image-model"}},
+			{Capability: "embedding", InputClasses: []string{"rendition_chunk"}, RuntimeDisclosure: api.ProcessingRuntimeDisclosure{Model: model}},
+		}}
+		require.Equal(t, model, localTextPlanModel(plan))
+	}
+	require.Empty(t, localTextPlanModel(api.LocalTextPlan{}))
 }

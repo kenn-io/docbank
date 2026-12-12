@@ -4104,6 +4104,7 @@ export interface LocalTextStatus {
   provider: LocalTextStatusProvider;
   restart_required: boolean;
   server?: string;
+  smaller_model: boolean;
 }
 
 export interface LookupPhotoFlagsRequest {

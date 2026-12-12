@@ -127,6 +127,7 @@
     if (pending) return { kind: "downloading", doneBytes: 0, totalBytes: 0 };
     if (!status) return undefined;
     if (status.restart_required) return { kind: "on" };
+    if (status.smaller_model) return { kind: "ollama-other", itemCount: 0, rebuildMs: 0 };
     if (status.active) return status.provider === "ollama" ? { kind: "ollama" } : { kind: "on" };
     return status.download_bytes > 0
       ? { kind: "off", downloadBytes: status.download_bytes }
@@ -203,10 +204,16 @@
                   name: "",
                   keepsIndex: "",
                   ...(meaning?.server && { on: `On · ${meaning.server}` }),
+                  ...(meaning?.smaller_model && {
+                    ollama: "On",
+                    rebuild:
+                      "A smaller built-in model is ready. Switching rebuilds the index; keyword search works meanwhile.",
+                    useBuiltIn: "Switch",
+                  }),
                 }}
             readonly={meaningRow.kind === "ollama"}
             onturnon={onturnonsearchbymeaning}
-            onusebuiltin={() => {}}
+            onusebuiltin={onturnonsearchbymeaning}
           />
         </div>
       {:else if !searchByMeaning.readError}

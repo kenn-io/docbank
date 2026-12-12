@@ -1627,7 +1627,8 @@ After saving, `probe` prints the profile's `descriptor_fingerprint` and
 provider disclosures, then enables it without a prompt and downloads any
 missing server and model files. An indexed compatible Nomic profile keeps its
 extractor, chunks, and vectors when it moves to the shared server, while setup
-previews a rebuild when another model requires a new built-in index. It saves
+previews a rebuild with Arctic XS when a new built-in index is needed. Names
+and text remain searchable while that index builds. It saves
 the selected profile and server outside `config.toml`, then restarts and
 reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).

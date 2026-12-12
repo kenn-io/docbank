@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -57,7 +59,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			if err := closeClient(); err != nil {
 				return err
 			}
-			if err := installLocalText(cmd, plan.Managed); err != nil {
+			if err := installLocalText(cmd, *plan); err != nil {
 				return err
 			}
 			if err := applyLocalText(cmd.Context(), *plan); err != nil {
@@ -157,23 +159,43 @@ func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
 // installLocalText installs the shared embeddings server when it is missing.
 // Running the command is the approval, so Kit's pre-download callback only
 // reports the download size.
-func installLocalText(cmd *cobra.Command, managed bool) error {
-	return installLocalTextWithRuntime(cmd, managed, embedlocal.TextModel, embedlocal.Endpoint, embedlocal.Install)
-}
-
-func installLocalTextWithRuntime(cmd *cobra.Command, managed bool, model string,
-	endpoint func(context.Context, embedlocal.Options) (string, error),
-	install func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error),
-) error {
-	if !managed {
+func installLocalText(cmd *cobra.Command, plan api.LocalTextPlan) error {
+	if !plan.Managed {
 		return nil
 	}
+	model := localTextPlanModel(plan)
+	if model == "" {
+		return nil
+	}
+	return installLocalTextWithRuntime(cmd, model, embedlocal.Endpoint, embedlocal.Install, stopOldEmbeddingServer)
+}
+
+func localTextPlanModel(plan api.LocalTextPlan) string {
+	for _, hop := range plan.Flow {
+		if hop.Capability == "embedding" && slices.Contains(hop.InputClasses, string(document.EmbeddingInputRenditionChunk)) {
+			return hop.RuntimeDisclosure.Model
+		}
+	}
+	return ""
+}
+
+func installLocalTextWithRuntime(cmd *cobra.Command, model string,
+	endpoint func(context.Context, embedlocal.Options) (string, error),
+	install func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error),
+	stop func(context.Context, int) error,
+) error {
 	confirm := func(_ context.Context, bytes int64) (bool, error) {
 		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Downloading local embeddings: %d bytes\n", bytes); err != nil {
 			return false, fmt.Errorf("write download size: %w", err)
 		}
 		return true, nil
 	}
-	_, err := localEmbeddingOriginWithRuntime(cmd.Context(), model, confirm, endpoint, install)
-	return err
+	origin := func(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
+		return localEmbeddingOriginWithRuntime(ctx, model, confirm, endpoint, install)
+	}
+	if stop == nil {
+		_, err := origin(cmd.Context(), model, confirm)
+		return err
+	}
+	return startWithRestart(cmd.Context(), origin, stop, model, confirm)
 }

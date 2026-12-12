@@ -43,6 +43,7 @@ const localOff = {
   provider: "",
   download_bytes: 290000000,
   restart_required: false,
+  smaller_model: false,
 } as const;
 const restartPending = { ...localOff, download_bytes: 0, restart_required: true } as const;
 
@@ -123,6 +124,16 @@ it.each<
   ],
   ["off after a failed setup", { status: localOff, error: "Download failed" }, offLine, true],
   ["turning on", { status: localOff, pending: true }, "Turning on", false],
+  [
+    "a smaller built-in model",
+    { status: { ...localOff, active: true, provider: "local", smaller_model: true } },
+    "A smaller built-in model is ready. Switching rebuilds the index; keyword search works meanwhile.",
+    false,
+    async (props) => {
+      await fireEvent.click(screen.getByRole("button", { name: "Switch" }));
+      expect(props.onturnonsearchbymeaning).toHaveBeenCalledOnce();
+    },
+  ],
   [
     "restart required",
     { status: restartPending },

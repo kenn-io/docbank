@@ -93,4 +93,9 @@ func TestLocalTextEmptyModelPreservesNomic(t *testing.T) {
 	saved, err := Default().WithLocalText("")
 	require.NoError(t, err)
 	require.Equal(t, old, saved)
+	profile, err := saved.ProcessingProfile(LocalTextProfile)
+	require.NoError(t, err)
+	_, fingerprints, err := document.CanonicalProfile(profile.Document)
+	require.NoError(t, err)
+	require.Equal(t, "d1f826046b2db49311c21df0b54e24d11d51116250749ab71c89c49aa84c86ff", fingerprints.Profile)
 }
