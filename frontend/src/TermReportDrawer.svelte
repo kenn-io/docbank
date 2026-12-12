@@ -113,7 +113,8 @@
         )
       )
         return;
-      const { all_documents, collection_ids, selected_documents } = newDraft();
+      const { all_documents, collection_ids, selected_documents } =
+        initialDocuments === undefined ? value : newDraft();
       return { ...value, all_documents, collection_ids, selected_documents } as Request;
     } catch {
       return;

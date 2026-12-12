@@ -1,6 +1,12 @@
 <script module lang="ts">
   import { Drafts } from "@kenn-io/kit-ui";
   const definitionDrafts = new Drafts("docbank-definitions");
+  // Saves in flight in any drawer instance, so a reopened drawer can't repeat one.
+  const saving = new Set<string>();
+  function forget(key: string): void {
+    definitionDrafts.discard(key);
+    if (definitionDrafts.get("active") === key) definitionDrafts.discard("active");
+  }
 </script>
 
 <script lang="ts">
@@ -276,21 +282,19 @@
   }
 
   async function save(asNew: boolean): Promise<void> {
-    if (pending || receiptFailed || (!asNew && !selected)) return;
+    if (pending || saving.has(editorKey) || receiptFailed || (!asNew && !selected)) return;
     failure = "";
     notice = "";
     pending = true;
     const savingKey = editorKey;
+    saving.add(savingKey);
     const savingDraft = JSON.stringify(snapshot());
     try {
       const value = definition();
       const saved = asNew
         ? await createSavedQuery(session, { ...value, name, description })
         : await updateSavedQuery(session, selected!, { name, description, payload: value.payload });
-      if (definitionDrafts.get(savingKey) === savingDraft) {
-        definitionDrafts.discard(savingKey);
-        if (definitionDrafts.get("active") === savingKey) definitionDrafts.discard("active");
-      }
+      if (definitionDrafts.get(savingKey) === savingDraft) forget(savingKey);
       if (!alive) {
         showToast(`Saved ${saved.name}.`);
         return;
@@ -305,6 +309,7 @@
       if (alive && conflictedID && cause instanceof APIError && cause.status === 412)
         failure += " Refresh searches and reopen the definition to keep your edits.";
     } finally {
+      saving.delete(savingKey);
       if (alive) pending = false;
     }
   }
@@ -316,10 +321,8 @@
     notice = "";
     try {
       const removed = await deleteSavedQuery(session, deleting);
-      if (!alive) {
-        showToast(`Deleted ${removed.name}.`);
-        return;
-      }
+      forget(`item:${removed.id}`);
+      if (!alive) return showToast(`Deleted ${removed.name}.`);
       if (selected?.id === removed.id) {
         selected = null;
         editorOpen = false;
