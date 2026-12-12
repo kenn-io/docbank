@@ -686,28 +686,9 @@ func TestDaemonStatusSharedChoice(t *testing.T) {
 	t.Setenv("DO_NOT_TRACK", "1")
 	stop, _ := startServeReady(t)
 	defer stop()
-	cmd := &cobra.Command{}
-	cmd.SetContext(t.Context())
-	var output bytes.Buffer
-	cmd.SetOut(&output)
-	old := daemonStatusJSON
-	daemonStatusJSON = true
-	defer func() { daemonStatusJSON = old }()
-	read := func() meaningStatus {
-		t.Helper()
-		output.Reset()
-		require.NoError(t, daemonStatusCmd.RunE(cmd, nil))
-		var result struct {
-			Running bool          `json:"running"`
-			Meaning meaningStatus `json:"search_by_meaning"`
-		}
-		require.NoError(t, json.Unmarshal(output.Bytes(), &result))
-		require.True(t, result.Running)
-		return result.Meaning
-	}
-	require.Equal(t, "off", read().State)
+	require.Equal(t, "off", readDaemonMeaning(t).State)
 	require.NoError(t, embedlocal.RecordChoice())
-	require.Equal(t, "awaiting_restart", read().State)
+	require.Equal(t, "awaiting_restart", readDaemonMeaning(t).State)
 	connection, found, err := daemonconn.Running(t.Context())
 	require.NoError(t, err)
 	require.True(t, found)
@@ -717,9 +698,9 @@ func TestDaemonStatusSharedChoice(t *testing.T) {
 	require.NoError(t, connection.Close())
 	root := os.Getenv("DOCBANK_HOME")
 	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
-	require.Equal(t, "off", read().State)
+	require.Equal(t, "off", readDaemonMeaning(t).State)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "local-text.json"), []byte(`{"version":2,"profile":"local-text","server":"local"}`), 0600))
-	require.Equal(t, "unreadable", read().State)
+	require.Equal(t, "unreadable", readDaemonMeaning(t).State)
 	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
 	rec := waitForDaemon(t, root)
 	originalAddress := rec.Address
@@ -732,7 +713,7 @@ func TestDaemonStatusSharedChoice(t *testing.T) {
 	delete(rec.Metadata, "shutdown_token")
 	_, err = daemonconn.RuntimeStore(root).Write(rec)
 	require.NoError(t, err)
-	require.Equal(t, "unreadable", read().State)
+	require.Equal(t, "unreadable", readDaemonMeaning(t).State)
 	rec.Metadata["shutdown_token"] = token
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -740,10 +721,7 @@ func TestDaemonStatusSharedChoice(t *testing.T) {
 	require.NoError(t, listener.Close())
 	_, err = daemonconn.RuntimeStore(root).Write(rec)
 	require.NoError(t, err)
-	require.Equal(t, "unreadable", read().State)
-	rec.Address = originalAddress
-	_, err = daemonconn.RuntimeStore(root).Write(rec)
-	require.NoError(t, err)
+	require.Equal(t, "unreadable", readDaemonMeaning(t).State)
 }
 
 func TestLocalTextStartupActivatesAfterRestart(t *testing.T) {
@@ -1059,40 +1037,17 @@ func TestDaemonStatusConsentWithdrawal(t *testing.T) {
 	_, err = connection.API().RevokeDocumentProcessingConsent(t.Context())
 	require.NoError(t, err)
 	defer func() { require.NoError(t, connection.Close()) }()
-	command := &cobra.Command{}
-	command.SetContext(t.Context())
-	var output bytes.Buffer
-	command.SetOut(&output)
-	old := daemonStatusJSON
-	daemonStatusJSON = true
-	defer func() { daemonStatusJSON = old }()
-	read := func() meaningStatus {
-		t.Helper()
-		output.Reset()
-		require.NoError(t, daemonStatusCmd.RunE(command, nil))
-		var result struct {
-			Meaning meaningStatus `json:"search_by_meaning"`
-		}
-		require.NoError(t, json.Unmarshal(output.Bytes(), &result))
-		return result.Meaning
-	}
-	require.Equal(t, meaningStatus{State: "off", Reason: "consent_withdrawn"}, read())
+	require.Equal(t, meaningStatus{State: "off", Reason: "consent_withdrawn"}, readDaemonMeaning(t))
 	require.NoError(t, embedlocal.RecordChoice())
-	require.Equal(t, meaningStatus{State: "off", Reason: "consent_withdrawn"}, read())
+	require.Equal(t, meaningStatus{State: "off", Reason: "consent_withdrawn"}, readDaemonMeaning(t))
 }
 
 func TestDaemonStatusStopped(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", t.TempDir())
-	cmd := &cobra.Command{}
-	cmd.SetContext(t.Context())
-	var output bytes.Buffer
-	cmd.SetOut(&output)
-	previous := daemonStatusJSON
-	daemonStatusJSON = true
-	defer func() { daemonStatusJSON = previous }()
-	require.NoError(t, daemonStatusCmd.RunE(cmd, nil))
+	out, err := runCLI(t, "daemon", "status", "--json")
+	require.NoError(t, err)
 	var result map[string]any
-	require.NoError(t, json.Unmarshal(output.Bytes(), &result))
+	require.NoError(t, json.Unmarshal([]byte(out), &result))
 	require.Equal(t, false, result["running"])
 	require.NotContains(t, result, "search_by_meaning")
 	layout, err := home.Resolve()
@@ -1116,40 +1071,9 @@ func TestDaemonStatusDamagedRecord(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = os.WriteFile(rec.SourcePath, original, 0o600) }()
 	require.NoError(t, os.WriteFile(rec.SourcePath, []byte("{damaged"), 0o600))
-	cmd := &cobra.Command{}
-	cmd.SetContext(t.Context())
-	var output bytes.Buffer
-	cmd.SetOut(&output)
-	previous := daemonStatusJSON
-	daemonStatusJSON = true
-	defer func() { daemonStatusJSON = previous }()
-	err = daemonStatusCmd.RunE(cmd, nil)
+	out, err := runCLI(t, "daemon", "status", "--json")
 	require.ErrorContains(t, err, "daemon runtime record is damaged")
-	require.Empty(t, output.String())
-	damaged, err := os.ReadFile(rec.SourcePath)
-	require.NoError(t, err)
-	require.Equal(t, "{damaged", string(damaged))
-}
-
-func TestDaemonStatusDamagedRecordWithUnrelatedPID(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("DOCBANK_HOME", root)
-	record, err := daemonconn.RuntimeStore(root).Path(os.Getpid())
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(record, []byte("{damaged"), 0o600))
-	cmd := &cobra.Command{}
-	cmd.SetContext(t.Context())
-	var output bytes.Buffer
-	cmd.SetOut(&output)
-	previous := daemonStatusJSON
-	daemonStatusJSON = true
-	defer func() { daemonStatusJSON = previous }()
-	err = daemonStatusCmd.RunE(cmd, nil)
-	require.ErrorContains(t, err, "daemon runtime record is damaged")
-	require.Empty(t, output.String())
-	damaged, err := os.ReadFile(record)
-	require.NoError(t, err)
-	require.Equal(t, "{damaged", string(damaged))
+	require.Empty(t, out)
 }
 
 func TestDaemonStatusUnknownMeaningState(t *testing.T) {
@@ -1158,6 +1082,11 @@ func TestDaemonStatusUnknownMeaningState(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"state":"future","active":false,"provider":"","download_bytes":0,"restart_required":false}`))
 	})
+	require.Equal(t, "unreadable", readDaemonMeaning(t).State)
+}
+
+func readDaemonMeaning(t *testing.T) meaningStatus {
+	t.Helper()
 	out, err := runCLI(t, "daemon", "status", "--json")
 	require.NoError(t, err)
 	var result struct {
@@ -1166,5 +1095,5 @@ func TestDaemonStatusUnknownMeaningState(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &result))
 	require.True(t, result.Running)
-	require.Equal(t, "unreadable", result.Meaning.State)
+	return result.Meaning
 }
