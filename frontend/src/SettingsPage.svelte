@@ -113,6 +113,8 @@
           }),
           ...(meaning?.building && {
             turningOn: "Rebuilding",
+            ollama: "Rebuild needs attention",
+            keepsIndex: rebuildNote(meaning.failed_documents, meaning.failed_documents_incomplete),
             meanwhile: rebuildNote(meaning.failed_documents, meaning.failed_documents_incomplete),
           }),
         },
@@ -158,8 +160,14 @@
     return `${failure && `Couldn't index ${failure}. `}Keyword search works meanwhile${failure && "."}`;
   }
 
+  // The kit has no failure state, so a stalled rebuild uses its settled row, which has no spinner.
+  function rebuildState(status: generated.LocalTextStatus): SearchByMeaningState {
+    const stalled = status.failed_documents?.length || status.failed_documents_incomplete;
+    return stalled ? { kind: "ollama" } : { kind: "indexing", done: 0, total: 0 };
+  }
+
   function activeState(status: generated.LocalTextStatus): SearchByMeaningState {
-    if (status.building) return { kind: "indexing", done: 0, total: 0 };
+    if (status.building) return rebuildState(status);
     return status.provider === "ollama" ? { kind: "ollama" } : { kind: "on" };
   }
 
@@ -355,7 +363,8 @@
   }
 
   /* A pending restart is an action still owed, not a healthy state. */
-  .restart :global(.kit-chip--tone-success) {
+  .restart :global(.kit-chip--tone-success),
+  .building :global(.kit-chip--tone-success) {
     background: color-mix(in srgb, var(--accent-amber) 15%, transparent);
     color: color-mix(in srgb, var(--accent-amber) 65%, var(--text-primary));
   }
