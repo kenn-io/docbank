@@ -127,6 +127,13 @@ func startVectorIndexWorker(starter embeddingJobStarter,
 	return starter.StartWorker("process:vector-indexes", worker.Run)
 }
 
+// vectorIndexTransientError reports store errors that a later attempt fixes.
+// The index worker stops a scan on them instead of reporting one space, and
+// does not replace a generation because of them.
+func vectorIndexTransientError(isBusy func(error) bool) func(error) bool {
+	return processing.VectorIndexTransientError(isBusy)
+}
+
 func vectorIndexRetryPolicy() func(error) bool {
 	return func(err error) bool {
 		if errors.Is(err, packstore.ErrPhysicalCorrupt) || errors.Is(err, packstore.ErrStoreFenced) {

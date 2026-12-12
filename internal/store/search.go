@@ -827,12 +827,12 @@ type SemanticSearchResolution struct {
 }
 
 // SemanticSearchAuthority pins the exact persisted vector-space descriptor and
-// one active local index generation for a query. WholeSpace permits scoring the
+// one published index generation for a query. WholeSpace permits searching the
 // entire generation; otherwise ANNRows limits scoring to the source-fenced scope.
-// Lease.Generation.Bytes is empty; Opened contains the validated index.
+// Opened reads the leased generation.
 type SemanticSearchAuthority struct {
 	VectorSpace     EmbeddingVectorSpaceRecord
-	Opened          *vectorindex.Generation
+	Opened          *VectorIndexView
 	Lease           VectorIndexReaderLease
 	InputKind       document.EmbeddingInputKind
 	BindingRequired bool
@@ -854,6 +854,11 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 	normalized, err := s.NormalizeSearchOptions(ctx, opts)
 	if err != nil {
 		return SemanticSearchAuthority{}, err
+	}
+	if available, err := s.VectorIndexAvailable(ctx); err != nil {
+		return SemanticSearchAuthority{}, err
+	} else if !available {
+		return SemanticSearchAuthority{}, ErrVectorIndexBackendUnavailable
 	}
 	binding, fingerprints, err := embeddingProfileBindingAuthority(ctx, s.db, profileFingerprint, bindingID)
 	if errors.Is(err, ErrNotFound) && fingerprints.Profile == "" {
@@ -889,12 +894,7 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 		space.QueryFormatter != binding.QueryFormatter || space.ModelInputFingerprint != binding.ModelInput.Fingerprint {
 		return SemanticSearchAuthority{}, errors.New("semantic search vector space does not match profile binding authority")
 	}
-	var opened photoStackOpenedGeneration
-	lease, err := s.acquireVectorIndexGeneration(ctx, vectorSpaceID, owner, at, duration, func(ctx context.Context, q metadataQuerier, id string) (VectorIndexGenerationRecord, error) {
-		var err error
-		opened, err = s.openVectorGeneration(ctx, q, vectorSpaceID, id)
-		return opened.record, err
-	})
+	lease, err := s.AcquireVectorIndexGeneration(ctx, vectorSpaceID, owner, at, duration)
 	if errors.Is(err, ErrNotFound) {
 		return SemanticSearchAuthority{}, ErrVectorIndexUnavailable
 	}
@@ -903,6 +903,11 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 	}
 	release := func() {
 		_ = s.ReleaseVectorIndexGeneration(context.WithoutCancel(ctx), lease.ID, lease.FencingToken, at)
+	}
+	opened, err := s.OpenVectorIndexView(ctx, lease.Generation)
+	if err != nil {
+		release()
+		return SemanticSearchAuthority{}, err
 	}
 	current, annRows, wholeSpace, err := s.semanticSearchAuthorityFence(ctx,
 		profileFingerprint, bindingID, binding.InputKind, vectorSpaceID, normalized, similar)
@@ -921,7 +926,7 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 		}
 		space.Descriptor = descriptor
 	}
-	return SemanticSearchAuthority{VectorSpace: space, Opened: opened.index, Lease: lease, InputKind: binding.InputKind,
+	return SemanticSearchAuthority{VectorSpace: space, Opened: opened, Lease: lease, InputKind: binding.InputKind,
 		BindingRequired: binding.Activation == document.EmbeddingRequired,
 		ANNRows:         annRows, WholeSpace: wholeSpace}, nil
 }
@@ -2440,19 +2445,8 @@ func (s *Store) withLexicalGenerationReadLease(
 	ctx context.Context, retainLease bool,
 	fn func(queryer metadataQuerier, generation LexicalGeneration) error,
 ) (retLease *LexicalGenerationLease, needsConfirm bool, retErr error) {
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
-		return nil, false, fmt.Errorf("acquiring lexical generation connection: %w", err)
-	}
-	active := false
 	var lease *LexicalGenerationLease
 	defer func() {
-		if active {
-			// Roll back even when ctx is canceled so the pooled connection is clean.
-			_, err := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-			retErr = errors.Join(retErr, err)
-		}
-		retErr = errors.Join(retErr, conn.Close())
 		if lease != nil && (retLease == nil || retErr != nil) {
 			retErr = errors.Join(retErr, lease.Release())
 			retLease = nil
@@ -2464,41 +2458,32 @@ func (s *Store) withLexicalGenerationReadLease(
 	if retainLease {
 		activeBefore, seqBefore = s.lexicalCollectionState()
 	}
-	begin := "BEGIN DEFERRED"
-	if s.postgresSchema != "" {
-		begin = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-	}
-	if _, err := conn.ExecContext(ctx, begin); err != nil {
-		return nil, false, fmt.Errorf("starting lexical generation read: %w", err)
-	}
-	active = true
-	generation, err := readActiveLexicalGeneration(ctx, conn)
-	if errors.Is(err, ErrNotFound) {
-		generationID, generationErr := collectionGenerationTx(ctx, conn)
-		if generationErr != nil {
-			return nil, false, generationErr
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		generation, err := readActiveLexicalGeneration(ctx, tx)
+		if errors.Is(err, ErrNotFound) {
+			generationID, generationErr := collectionGenerationTx(ctx, tx)
+			if generationErr != nil {
+				return generationErr
+			}
+			if generationID != "" {
+				return errors.New("lexical generation changed inside one read snapshot")
+			}
+		} else if err != nil {
+			return err
+		} else {
+			if retainLease && s.beforeLexicalPinHook != nil {
+				s.beforeLexicalPinHook()
+			}
+			var activeAfter bool
+			var seqAfter uint64
+			lease, activeAfter, seqAfter = s.pinLexicalGeneration(generation, retainLease)
+			needsConfirm = retainLease && (activeBefore || activeAfter || seqBefore != seqAfter)
 		}
-		if generationID != "" {
-			return nil, false, errors.New("lexical generation changed inside one read snapshot")
-		}
-	} else if err != nil {
-		return nil, false, err
-	} else {
-		if retainLease && s.beforeLexicalPinHook != nil {
-			s.beforeLexicalPinHook()
-		}
-		var activeAfter bool
-		var seqAfter uint64
-		lease, activeAfter, seqAfter = s.pinLexicalGeneration(generation, retainLease)
-		needsConfirm = retainLease && (activeBefore || activeAfter || seqBefore != seqAfter)
-	}
-	if err := fn(conn, generation); err != nil {
+		return fn(tx, generation)
+	})
+	if err != nil {
 		return nil, false, err
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return nil, false, fmt.Errorf("committing lexical generation read: %w", err)
-	}
-	active = false
 	if retainLease {
 		retLease = lease
 	}

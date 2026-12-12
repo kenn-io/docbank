@@ -75,7 +75,7 @@ func checkSemanticScopeFiltersAndExcerpts(t *testing.T, open func(*testing.T) *S
 	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: version.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "before\x00after"}))
 	source, err := s.CaptureVectorIndexSource(t.Context(), record.VectorSpace.ID)
 	require.NoError(t, err)
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, semanticIndexFixture(t, "semantic-filter", record, source, time.Now().UTC())))
+	semanticIndexFixture(t, s, record, source, time.Now().UTC())
 	neighbors := []vectorindex.Neighbor{{SetID: record.VectorSet.ID, InputKey: record.InputGeneration.Inputs[0].ID, InputChecksum: record.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.9}}
 	at, err := time.Parse(time.RFC3339Nano, tagged.Node.ModifiedAt)
 	require.NoError(t, err)

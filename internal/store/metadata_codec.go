@@ -303,7 +303,10 @@ func pristineMetadataTableSum(codecs map[string]metadataRecordCodec, postgres bo
 	tables = slices.Compact(tables)
 	if postgres {
 		tables = slices.DeleteFunc(tables, func(table string) bool {
-			return slices.Contains([]string{"content_fts", "vector_index_build_jobs", "vector_index_reader_leases", "vector_index_unavailable_coverage"}, table)
+			// pgvector's tables exist only where the extension is installed.
+			return slices.Contains([]string{"content_fts", "vector_index_build_jobs", "vector_index_reader_leases",
+				"vector_index_unavailable_coverage", "vector_index_unsupported_spaces",
+				"vector_store_generations", "vector_store_chunks", "vector_store_stamps"}, table)
 		})
 	}
 	terms := make([]string, len(tables))

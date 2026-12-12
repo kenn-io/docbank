@@ -49,9 +49,8 @@ type Store struct {
 	tagTrashMemos            map[string]tagTrashMemo
 	vectorSourceMu           sync.Mutex
 	vectorSourceMemos        map[string]vectorSourceMemo
-	photoStackVectorsMu      sync.Mutex
-	vectorCacheVersion       map[string]uint64
-	photoStackVectors        map[string]photoStackOpenedGeneration
+	vectorBackend            vectorStoreState
+	activeWriteTxs           sync.Map // *sql.Tx -> struct{}, active storageTx handles holding the single-writer lock.
 	photoHiddenNow           func() time.Time
 	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu    sync.Mutex
@@ -76,7 +75,7 @@ type Store struct {
 // by this binary. It is intentionally independent of metadata JSONL's logical
 // format version: physical schema changes can rebuild through the same logical
 // format without changing that portable contract.
-const currentStorageSchemaVersion = 50
+const currentStorageSchemaVersion = 51
 const auditEventSequenceStorageSchemaVersion = 46
 const supersessionStorageSchemaVersion = 49
 const photoSuggestionsStorageSchemaVersion = 43
@@ -233,6 +232,13 @@ func openCurrentStoreOnce(
 	writeDB.SetMaxOpenConns(1)
 	s := &Store{db: db, writeDB: writeDB, path: path, vaultDir: filepath.Dir(path), driver: driver, providerEgressMu: NewWaitRWMutex(), photoHiddenSessions: make(map[string]time.Time), photoExportSlot: make(chan struct{}, 1)}
 	if err := s.bootstrap(ctx, incarnation, deferNonUniqueIndexes); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	// Initialize Kit's SQLite vector store outside any caller write transaction
+	// so a cold write path (such as DecidePersonCandidate) cannot deadlock
+	// waiting on s.writeDB's single connection.
+	if _, err := s.vectorStore(ctx); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
@@ -427,9 +433,6 @@ func (s *Store) Close() error {
 	if s.writeDB != nil {
 		err = errors.Join(err, s.writeDB.Close())
 	}
-	s.photoStackVectorsMu.Lock()
-	s.photoStackVectors = nil
-	s.photoStackVectorsMu.Unlock()
 	return err
 }
 
@@ -545,9 +548,23 @@ func (s *Store) withStorageTx(ctx context.Context, fn func(tx *sql.Tx) error) er
 	return s.storageTx(ctx, true, true, fn)
 }
 
-// withBookkeepingTx keeps search reader leases from waking embedding discovery.
+// isStorageWriterTx reports whether q is an active *sql.Tx created by
+// storageTx (which already holds the store's single-writer lock: s.writeDB on
+// SQLite or pg_advisory_xact_lock on PostgreSQL). Helpers inside such a
+// transaction must not open a nested storageTx/withBookkeepingTx.
+func (s *Store) isStorageWriterTx(q metadataQuerier) bool {
+	tx, ok := q.(*sql.Tx)
+	if !ok || tx == nil {
+		return false
+	}
+	_, held := s.activeWriteTxs.Load(tx)
+	return held
+}
+
+// withBookkeepingTx keeps vector-index reader leases and maintenance
+// bookkeeping from waking embedding discovery or photo event subscribers.
 func (s *Store) withBookkeepingTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	return s.storageTx(ctx, false, true, fn)
+	return s.storageTx(ctx, false, false, fn)
 }
 
 // withSerializedReadTx runs a read-only check serialized with storage writers
@@ -640,6 +657,8 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 			return err
 		}
 	}
+	s.activeWriteTxs.Store(tx, struct{}{})
+	defer s.activeWriteTxs.Delete(tx)
 	if err := fn(tx); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
 			return fmt.Errorf("%w (rollback also failed: %w)", err, rbErr)

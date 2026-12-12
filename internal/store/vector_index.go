@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -14,7 +13,11 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"go.kenn.io/kit/vector"
+
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/store/pgschema"
 )
 
 var (
@@ -49,14 +52,16 @@ type VectorIndexBuildClaim struct {
 	ExpiresAt              time.Time
 }
 
+// VectorIndexGenerationRecord describes one generation. A published
+// generation carries the source membership, row count, and mutation revision
+// of its head; an unpublished one leaves the head fields empty.
 type VectorIndexGenerationRecord struct {
 	ID                     string
 	VectorSpaceID          string
 	SourceManifestChecksum string
-	IndexManifestChecksum  string
-	Bytes                  []byte
 	RowCount               int
-	BuiltAt                string
+	Revision               int64
+	CreatedAt              string
 }
 
 type VectorIndexReaderLease struct {
@@ -241,9 +246,10 @@ func (s *Store) ListVectorIndexSpaces(ctx context.Context) (_ []string, retErr e
 }
 
 // RetireEmptyVectorIndexHead rechecks eligibility in the deletion transaction
-// so a concurrent publication cannot lose a head for live membership.
+// so a concurrent publication cannot lose a head for live membership. The
+// generation's rows stay until reclamation finds it unleased.
 func (s *Store) RetireEmptyVectorIndexHead(ctx context.Context, vectorSpaceID string, at time.Time) error {
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		_, err := s.captureVectorIndexSourceTx(ctx, tx, vectorSpaceID)
 		if err == nil {
 			return ErrVectorIndexSourceStale
@@ -254,13 +260,12 @@ func (s *Store) RetireEmptyVectorIndexHead(ctx context.Context, vectorSpaceID st
 		if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_heads WHERE vector_space_id=$1`, vectorSpaceID); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_unsupported_spaces WHERE vector_space_id=$1`, vectorSpaceID); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE vector_index_build_jobs SET lease_expires_at=$1 WHERE vector_space_id=$2`, at.UTC().Format(timestampLayout), vectorSpaceID)
 		return err
 	})
-	if err == nil {
-		s.invalidateVectorCache(vectorSpaceID, "")
-	}
-	return err
 }
 
 func (s *Store) ClaimVectorIndexBuild(ctx context.Context, vectorSpaceID, sourceChecksum,
@@ -360,81 +365,288 @@ func requireVectorIndexBuildClaimTx(ctx context.Context, tx *sql.Tx, claim Vecto
 	return nil
 }
 
-func validateVectorIndexGenerationRecord(record VectorIndexGenerationRecord) error {
-	for value, subject := range map[string]string{record.ID: "vector index generation ID",
-		record.VectorSpaceID:          "vector index generation vector-space ID",
-		record.SourceManifestChecksum: "vector index source manifest",
-		record.IndexManifestChecksum:  "vector index embedded manifest"} {
-		if err := validateCatalogSHA256(value, subject); err != nil {
-			return err
-		}
-	}
-	if len(record.Bytes) < 1 || len(record.Bytes) > 512<<20 || record.RowCount < 1 || record.RowCount > 1_000_000 {
-		return errors.New("vector index generation shape exceeds bounds")
-	}
-	return validateMetadataTime("vector index built_at", record.BuiltAt)
+// VectorIndexUpdate is the work that brings one generation to the claimed
+// source membership. Add names one member per vector set; Remove names vector
+// sets the space no longer contains.
+type VectorIndexUpdate struct {
+	GenerationID string
+	VectorSpace  EmbeddingVectorSpaceRecord
+	// Created reports a generation made for this update. It goes live only
+	// when published; until then searches keep reading the prior head.
+	Created bool
+	Add     []VectorIndexMember
+	Remove  []string
 }
 
-func (s *Store) StageVectorIndexGeneration(ctx context.Context, claim VectorIndexBuildClaim,
-	record VectorIndexGenerationRecord, at time.Time,
-) error {
-	if err := validateVectorIndexGenerationRecord(record); err != nil {
-		return err
+// PrepareVectorIndexUpdate chooses the generation to update and lists the
+// vector sets to add and remove. It updates the current head's generation in
+// place unless rebuild is set or no head exists; then it creates a new
+// generation that replaces the head only when published. Before an in-place
+// change, it bumps the generation's revision and clears the head's source
+// checksum so both active and new readers detect the change.
+func (s *Store) PrepareVectorIndexUpdate(ctx context.Context, claim VectorIndexBuildClaim, source VectorIndexSource,
+	rebuild bool, at time.Time,
+) (VectorIndexUpdate, error) {
+	if source.VectorSpaceID != claim.VectorSpaceID || source.ManifestChecksum != claim.SourceManifestChecksum {
+		return VectorIndexUpdate{}, ErrVectorIndexBuildFenced
 	}
-	if record.VectorSpaceID != claim.VectorSpaceID || record.SourceManifestChecksum != claim.SourceManifestChecksum {
-		return ErrVectorIndexBuildFenced
+	backend, err := s.vectorStore(ctx)
+	if err != nil {
+		return VectorIndexUpdate{}, err
+	}
+	update := VectorIndexUpdate{}
+	desired := make(map[string]VectorIndexMember, len(source.Members))
+	for _, member := range source.Members {
+		if _, exists := desired[member.VectorSetID]; !exists {
+			desired[member.VectorSetID] = member
+		}
+	}
+	var model vector.Generation
+	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := requireVectorIndexBuildClaimTx(ctx, tx, claim, at); err != nil {
+			return err
+		}
+		space, err := loadVectorSpaceTx(ctx, tx, claim.VectorSpaceID)
+		if err != nil {
+			return err
+		}
+		model, err = vectorStoreModel(space)
+		if err != nil {
+			return err
+		}
+		if err := backend.validateSpaceShape(model); err != nil {
+			return err
+		}
+		update.VectorSpace = space
+		var headGeneration string
+		var headReclaiming int64
+		err = tx.QueryRowContext(ctx, `SELECT h.generation_id, g.reclaiming
+			FROM vector_index_heads h
+			JOIN vector_index_generations g ON g.generation_id=h.generation_id
+			WHERE h.vector_space_id=$1`, claim.VectorSpaceID).Scan(&headGeneration, &headReclaiming)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if headGeneration != "" && !rebuild && headReclaiming == 0 {
+			update.GenerationID = headGeneration
+		} else if update.GenerationID, err = s.unpublishedVectorIndexGenerationTx(ctx, tx, claim.VectorSpaceID, headGeneration); err != nil {
+			return err
+		} else if update.GenerationID == "" {
+			if update.GenerationID, err = newUUIDv4(); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO vector_index_generations(generation_id,vector_space_id,created_at,revision,reclaiming)
+				VALUES($1,$2,$3,1,0)`, update.GenerationID, claim.VectorSpaceID, at.UTC().Format(timestampLayout)); err != nil {
+				return err
+			}
+			update.Created = true
+		} else {
+			update.Created = true
+		}
+		indexed, err := vectorIndexSetCoverageTx(ctx, tx, s.postgresSchema != "", update.GenerationID)
+		if err != nil {
+			return err
+		}
+		for setID := range indexed {
+			if _, keep := desired[setID]; !keep {
+				update.Remove = append(update.Remove, setID)
+			}
+		}
+		for setID, member := range desired {
+			stamped, present := indexed[setID]
+			if !stamped {
+				update.Add = append(update.Add, member)
+			}
+			if !present {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO vector_index_sets(generation_id,vector_set_id,vector_space_id) VALUES($1,$2,$3)`,
+					update.GenerationID, setID, claim.VectorSpaceID); err != nil {
+					return err
+				}
+			}
+		}
+		if !update.Created && (len(update.Add) != 0 || len(update.Remove) != 0) {
+			if _, err := tx.ExecContext(ctx, `UPDATE vector_index_generations SET revision=revision+1 WHERE generation_id=$1`, update.GenerationID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE vector_index_heads SET source_manifest_checksum='' WHERE vector_space_id=$1`, claim.VectorSpaceID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return VectorIndexUpdate{}, err
+	}
+	slices.Sort(update.Remove)
+	slices.SortFunc(update.Add, func(a, b VectorIndexMember) int { return cmp.Compare(a.VectorSetID, b.VectorSetID) })
+	// Kit registration runs outside the catalog transaction: on SQLite both
+	// use the single writer connection.
+	state := vector.StateActive
+	if update.Created {
+		state = vector.StateBuilding
+	}
+	if err := backend.ensureGeneration(ctx, update.GenerationID, model, state); err != nil {
+		return VectorIndexUpdate{}, fmt.Errorf("registering vector index generation: %w", err)
+	}
+	return update, nil
+}
+
+// unpublishedVectorIndexGenerationTx resumes a generation an interrupted
+// rebuild created for this space, so a retry keeps the sets it already saved.
+// Generations reserved for reclamation (reclaiming != 0) are never resumed.
+func (s *Store) unpublishedVectorIndexGenerationTx(ctx context.Context, tx *sql.Tx, space, head string) (string, error) {
+	var generation string
+	err := tx.QueryRowContext(ctx, `SELECT g.generation_id FROM vector_index_generations g
+		LEFT JOIN vector_store_generations k ON k.gen_key=g.generation_id
+		WHERE g.vector_space_id=$1 AND g.generation_id<>$2 AND g.reclaiming=0 AND COALESCE(k.state,$3)=$3
+		  AND NOT EXISTS(SELECT 1 FROM vector_index_reader_leases l WHERE l.generation_id=g.generation_id)
+		ORDER BY g.created_at DESC, g.generation_id LIMIT 1`, space, head, string(vector.StateBuilding)).Scan(&generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return generation, err
+}
+
+func requireLiveVectorIndexGenerationTx(ctx context.Context, tx *sql.Tx, generationID, vectorSpaceID string) (string, int64, error) {
+	var createdAt string
+	var revision, reclaiming int64
+	err := tx.QueryRowContext(ctx, `SELECT created_at,revision,reclaiming FROM vector_index_generations
+		WHERE generation_id=$1 AND vector_space_id=$2`, generationID, vectorSpaceID).Scan(&createdAt, &revision, &reclaiming)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && reclaiming != 0) {
+		return "", 0, ErrVectorIndexBuildFenced
+	}
+	return createdAt, revision, err
+}
+
+// RemoveVectorIndexSets deletes vector sets that left generationID. Claim
+// verification, vector deletion, and catalog removal run in one atomic
+// transaction on both SQLite and PostgreSQL, and never touch other generations.
+func (s *Store) RemoveVectorIndexSets(ctx context.Context, claim VectorIndexBuildClaim, generationID string, setIDs []string, at time.Time) error {
+	if len(setIDs) == 0 {
+		return nil
+	}
+	backend, err := s.vectorStore(ctx)
+	if err != nil {
+		return err
 	}
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := requireVectorIndexBuildClaimTx(ctx, tx, claim, at); err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `INSERT INTO vector_index_generations(
-			generation_id,vector_space_id,source_manifest_checksum,index_manifest_checksum,
-			generation_bytes,byte_size,row_count,built_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(generation_id) DO NOTHING`, record.ID,
-			record.VectorSpaceID, record.SourceManifestChecksum, record.IndexManifestChecksum,
-			record.Bytes, len(record.Bytes), record.RowCount, record.BuiltAt)
-		if err != nil {
+		if _, _, err := requireLiveVectorIndexGenerationTx(ctx, tx, generationID, claim.VectorSpaceID); err != nil {
 			return err
 		}
-		inserted, _ := result.RowsAffected()
-		if inserted != 0 {
-			return nil
-		}
-		stored, err := loadVectorIndexGenerationTx(ctx, tx, record.ID)
-		if err != nil {
+		keys, err := vectorIndexSetKeysTx(ctx, tx, generationID, setIDs)
+		if err != nil || len(keys) == 0 {
 			return err
 		}
-		if stored.ID != record.ID || stored.VectorSpaceID != record.VectorSpaceID ||
-			stored.SourceManifestChecksum != record.SourceManifestChecksum ||
-			stored.IndexManifestChecksum != record.IndexManifestChecksum || stored.RowCount != record.RowCount ||
-			!bytes.Equal(stored.Bytes, record.Bytes) {
-			return errors.New("vector index generation identity names different bytes")
+		if backend.sqliteWriter != nil {
+			// sqlite-vec rows are not tied to vector_index_sets by foreign keys,
+			// so Kit removes them in the same write transaction before the set
+			// rows disappear. PostgreSQL cascades from vector_index_sets.
+			if err := backend.deleteSQLiteTx(ctx, tx, keys); err != nil {
+				return err
+			}
 		}
-		return nil
+		return execInChunks(ctx, tx, `DELETE FROM vector_index_sets WHERE generation_id=$1 AND set_key IN (`, keys, generationID)
 	})
 }
 
+func vectorIndexSetKeysTx(ctx context.Context, q metadataQuerier, generationID string, setIDs []string) ([]int64, error) {
+	keys := make([]int64, 0, len(setIDs))
+	err := queryInChunks(ctx, q, `SELECT set_key FROM vector_index_sets WHERE generation_id=$1 AND vector_set_id IN (`, setIDs,
+		func(rows *sql.Rows) error {
+			var key int64
+			if err := rows.Scan(&key); err != nil {
+				return err
+			}
+			keys = append(keys, key)
+			return nil
+		}, generationID)
+	slices.Sort(keys)
+	return keys, err
+}
+
+// IndexedVectorSet pairs a canonical vector set with its catalog identity.
+type IndexedVectorSet struct {
+	VectorSetID string
+	Set         document.VectorSetV1
+}
+
+// SaveVectorIndexSets writes vector sets into a generation inside one atomic
+// transaction that verifies the build claim on both SQLite and PostgreSQL.
+func (s *Store) SaveVectorIndexSets(ctx context.Context, claim VectorIndexBuildClaim, generationID string,
+	sets []IndexedVectorSet, at time.Time,
+) error {
+	if len(sets) == 0 {
+		return nil
+	}
+	backend, err := s.vectorStore(ctx)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, len(sets))
+	for i, item := range sets {
+		if item.Set.VectorSpaceFingerprint != claim.VectorSpaceID {
+			return errors.New("vector index set belongs to another vector space")
+		}
+		ids[i] = item.VectorSetID
+	}
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := requireVectorIndexBuildClaimTx(ctx, tx, claim, at); err != nil {
+			return err
+		}
+		if _, _, err := requireLiveVectorIndexGenerationTx(ctx, tx, generationID, claim.VectorSpaceID); err != nil {
+			return err
+		}
+		byID := make(map[string]int64, len(sets))
+		err := queryInChunks(ctx, tx, `SELECT vector_set_id, set_key FROM vector_index_sets WHERE generation_id=$1 AND vector_set_id IN (`, ids,
+			func(rows *sql.Rows) error {
+				var id string
+				var key int64
+				if err := rows.Scan(&id, &key); err != nil {
+					return err
+				}
+				byID[id] = key
+				return nil
+			}, generationID)
+		if err != nil {
+			return err
+		}
+		items := make([]indexedVectorSet, len(sets))
+		for i, item := range sets {
+			key, ok := byID[item.VectorSetID]
+			if !ok {
+				return ErrVectorIndexSourceStale
+			}
+			items[i] = indexedVectorSet{setKey: key, set: item.Set}
+		}
+		if backend.pg != nil {
+			return backend.savePostgres(ctx, tx, generationID, items)
+		}
+		return backend.saveSQLiteTx(ctx, tx, generationID, items)
+	})
+}
+
+// PublishVectorIndexGeneration makes the generation the space's head once it
+// holds exactly the claimed source membership. Searches then read it, and a
+// replaced generation stays readable until its leases end.
 func (s *Store) PublishVectorIndexGeneration(ctx context.Context, claim VectorIndexBuildClaim,
 	generationID string, at time.Time,
-) error {
+) (VectorIndexGenerationRecord, error) {
+	record := VectorIndexGenerationRecord{ID: generationID, VectorSpaceID: claim.VectorSpaceID,
+		SourceManifestChecksum: claim.SourceManifestChecksum}
+	var replaced string
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := requireVectorIndexBuildClaimTx(ctx, tx, claim, at); err != nil {
 			return err
 		}
-		// Candidate bytes were validated before publication. Only read their
-		// immutable source metadata while holding mutation admission.
-		var space, source string
-		err := tx.QueryRowContext(ctx, `SELECT vector_space_id,source_manifest_checksum
-			FROM vector_index_generations WHERE generation_id=$1`, generationID).Scan(&space, &source)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
+		createdAt, revision, err := requireLiveVectorIndexGenerationTx(ctx, tx, generationID, claim.VectorSpaceID)
 		if err != nil {
 			return err
 		}
-		if space != claim.VectorSpaceID || source != claim.SourceManifestChecksum {
-			return ErrVectorIndexBuildFenced
-		}
+		record.CreatedAt = createdAt
+		record.Revision = revision
 		current, err := s.captureVectorIndexSourceTx(ctx, tx, claim.VectorSpaceID)
 		if errors.Is(err, ErrNotFound) || err == nil && current.ManifestChecksum != claim.SourceManifestChecksum {
 			return ErrVectorIndexSourceStale
@@ -442,123 +654,128 @@ func (s *Store) PublishVectorIndexGeneration(ctx context.Context, claim VectorIn
 		if err != nil {
 			return err
 		}
+		desired := make(map[string]struct{}, len(current.Members))
+		for _, member := range current.Members {
+			desired[member.VectorSetID] = struct{}{}
+		}
+		indexed, err := vectorIndexSetCoverageTx(ctx, tx, s.postgresSchema != "", generationID)
+		if err != nil {
+			return err
+		}
+		if len(indexed) != len(desired) {
+			return ErrVectorIndexCandidateIncomplete
+		}
+		for setID, stamped := range indexed {
+			if _, wanted := desired[setID]; !wanted || !stamped {
+				return ErrVectorIndexCandidateIncomplete
+			}
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(vs.row_count),0) FROM vector_index_sets d
+			JOIN embedding_vector_sets vs ON vs.vector_set_id=d.vector_set_id WHERE d.generation_id=$1`,
+			generationID).Scan(&record.RowCount); err != nil {
+			return err
+		}
+		err = tx.QueryRowContext(ctx, `SELECT generation_id FROM vector_index_heads WHERE vector_space_id=$1`,
+			claim.VectorSpaceID).Scan(&replaced)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO vector_index_heads(
-			vector_space_id,generation_id,source_manifest_checksum) VALUES($1,$2,$3)
+			vector_space_id,generation_id,source_manifest_checksum,row_count) VALUES($1,$2,$3,$4)
 			ON CONFLICT(vector_space_id) DO UPDATE SET generation_id=excluded.generation_id,
-			source_manifest_checksum=excluded.source_manifest_checksum`, claim.VectorSpaceID,
-			generationID, claim.SourceManifestChecksum); err != nil {
+			source_manifest_checksum=excluded.source_manifest_checksum,row_count=excluded.row_count`, claim.VectorSpaceID,
+			generationID, claim.SourceManifestChecksum, record.RowCount); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_unsupported_spaces WHERE vector_space_id=$1`, claim.VectorSpaceID); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE vector_index_build_jobs SET lease_expires_at=$1
 			WHERE vector_space_id=$2 AND fencing_token=$3`, at.UTC().Format(timestampLayout), claim.VectorSpaceID, claim.FencingToken)
 		return err
 	})
-	if err == nil {
-		s.invalidateVectorCache(claim.VectorSpaceID, generationID)
-	}
-	return err
-}
-
-var errUnusableVectorIndexGeneration = errors.New("unusable vector index generation")
-
-func loadVectorIndexGenerationTx(ctx context.Context, query metadataQuerier, generationID string) (VectorIndexGenerationRecord, error) {
-	var record VectorIndexGenerationRecord
-	var size int
-	err := query.QueryRowContext(ctx, `SELECT generation_id,vector_space_id,source_manifest_checksum,
-		index_manifest_checksum,generation_bytes,byte_size,row_count,built_at
-		FROM vector_index_generations WHERE generation_id=$1`, generationID).Scan(&record.ID,
-		&record.VectorSpaceID, &record.SourceManifestChecksum, &record.IndexManifestChecksum,
-		&record.Bytes, &size, &record.RowCount, &record.BuiltAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return record, ErrNotFound
-	}
 	if err != nil {
-		return record, err
+		return VectorIndexGenerationRecord{}, err
 	}
-	if size != len(record.Bytes) {
-		return VectorIndexGenerationRecord{}, fmt.Errorf("%w: vector index generation byte size is corrupt", errUnusableVectorIndexGeneration)
+	backend, err := s.vectorStore(ctx)
+	if err != nil {
+		return VectorIndexGenerationRecord{}, err
 	}
-	if err := validateVectorIndexGenerationRecord(record); err != nil {
-		return record, fmt.Errorf("%w: %w", errUnusableVectorIndexGeneration, err)
+	if err := backend.setState(ctx, generationID, vector.StateActive); err != nil {
+		return VectorIndexGenerationRecord{}, err
+	}
+	if replaced != "" && replaced != generationID {
+		// Reclamation drops the replaced rows once no reader holds them.
+		if err := backend.setState(ctx, replaced, vector.StateRetired); err != nil && !errors.Is(err, vector.ErrGenerationNotFound) {
+			return VectorIndexGenerationRecord{}, err
+		}
 	}
 	return record, nil
 }
 
+// ErrVectorIndexCandidateIncomplete reports a generation that does not yet
+// hold exactly the source membership it would publish.
+var ErrVectorIndexCandidateIncomplete = errors.New("vector index generation does not match its source membership")
+
 // VectorIndexHead is the publication metadata needed by an idle worker scan.
-// Generation bytes are immutable and validated before this head is published.
+// An empty SourceManifestChecksum marks a head whose rows are changing.
 type VectorIndexHead struct {
 	GenerationID           string
 	SourceManifestChecksum string
+	RowCount               int
 }
 
 func (s *Store) ActiveVectorIndexHead(ctx context.Context, vectorSpaceID string) (VectorIndexHead, error) {
+	return activeVectorIndexHeadTx(ctx, s.db, vectorSpaceID)
+}
+
+func activeVectorIndexHeadTx(ctx context.Context, q metadataQuerier, vectorSpaceID string) (VectorIndexHead, error) {
 	var head VectorIndexHead
-	err := s.db.QueryRowContext(ctx, `SELECT generation_id,source_manifest_checksum
-		FROM vector_index_heads WHERE vector_space_id=$1`, vectorSpaceID).Scan(&head.GenerationID, &head.SourceManifestChecksum)
+	err := q.QueryRowContext(ctx, `SELECT generation_id,source_manifest_checksum,row_count
+		FROM vector_index_heads WHERE vector_space_id=$1`, vectorSpaceID).Scan(&head.GenerationID, &head.SourceManifestChecksum, &head.RowCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return head, ErrNotFound
 	}
 	return head, err
 }
 
+// ActiveVectorIndexGeneration returns the published head of a space.
 func (s *Store) ActiveVectorIndexGeneration(ctx context.Context, vectorSpaceID string) (VectorIndexGenerationRecord, error) {
-	var record VectorIndexGenerationRecord
-	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
-		var generationID, source string
-		err := tx.QueryRowContext(ctx, `SELECT generation_id,source_manifest_checksum
-			FROM vector_index_heads WHERE vector_space_id=$1`, vectorSpaceID).Scan(&generationID, &source)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		record, err = loadVectorIndexGenerationTx(ctx, tx, generationID)
-		if err == nil && (record.VectorSpaceID != vectorSpaceID || record.SourceManifestChecksum != source) {
-			return errors.New("vector index head does not match generation")
-		}
-		return err
-	})
+	return loadPublishedVectorIndexGenerationTx(ctx, s.db, vectorSpaceID)
+}
+
+func loadPublishedVectorIndexGenerationTx(ctx context.Context, q metadataQuerier, vectorSpaceID string) (VectorIndexGenerationRecord, error) {
+	record := VectorIndexGenerationRecord{VectorSpaceID: vectorSpaceID}
+	err := q.QueryRowContext(ctx, `SELECT h.generation_id,h.source_manifest_checksum,h.row_count,g.revision,g.created_at
+		FROM vector_index_heads h JOIN vector_index_generations g ON g.generation_id=h.generation_id
+		WHERE h.vector_space_id=$1 AND g.vector_space_id=$1`, vectorSpaceID).Scan(&record.ID,
+		&record.SourceManifestChecksum, &record.RowCount, &record.Revision, &record.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return record, ErrNotFound
+	}
 	return record, err
 }
 
+// LoadVectorIndexGeneration returns a generation, with head metadata when it
+// is published.
 func (s *Store) LoadVectorIndexGeneration(ctx context.Context, generationID string) (VectorIndexGenerationRecord, error) {
-	return loadVectorIndexGenerationTx(ctx, s.db, generationID)
+	record := VectorIndexGenerationRecord{ID: generationID}
+	err := s.db.QueryRowContext(ctx, `SELECT g.vector_space_id,g.revision,g.created_at,COALESCE(h.source_manifest_checksum,''),COALESCE(h.row_count,0)
+		FROM vector_index_generations g LEFT JOIN vector_index_heads h ON h.generation_id=g.generation_id
+		WHERE g.generation_id=$1`, generationID).Scan(&record.VectorSpaceID, &record.Revision, &record.CreatedAt,
+		&record.SourceManifestChecksum, &record.RowCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return record, ErrNotFound
+	}
+	return record, err
 }
 
-func (s *Store) ReadVectorIndexVectorSet(ctx context.Context, reader RenditionBlobReader, member VectorIndexMember) ([]byte, error) {
-	if err := validateCatalogSHA256(member.VectorSetID, "vector index vector-set ID"); err != nil {
-		return nil, err
-	}
-	if err := validateCatalogSHA256(member.PayloadBlobHash, "vector index payload blob hash"); err != nil {
-		return nil, err
-	}
-	if member.PayloadSize < 1 || member.PayloadSize > 64<<20 {
-		return nil, errors.New("vector index payload size exceeds bounds")
-	}
-	data, err := readEmbeddingArtifact(ctx, reader, importedProcessingBlob{hash: member.PayloadBlobHash, size: member.PayloadSize})
-	if isMissingVectorPayload(err) {
-		return nil, fmt.Errorf("%w: vector set %s blob %s", ErrVectorSetUnavailable,
-			member.VectorSetID, member.PayloadBlobHash)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("reading vector set %s blob %s: %w",
-			member.VectorSetID, member.PayloadBlobHash, err)
-	}
-	return data, nil
-}
-
-// AcquireVectorIndexGeneration leases and pins the generation it names. The manifest
-// check uses a read snapshot before the lease. Callers that need the source current
-// at use time re-check it, as semanticSearchAuthorityFence does.
+// AcquireVectorIndexGeneration leases the published generation whose source
+// matches current membership. The check uses a read snapshot before the
+// lease. Callers that need the source current at use time re-check it, as
+// semanticSearchAuthorityFence does.
 func (s *Store) AcquireVectorIndexGeneration(ctx context.Context, vectorSpaceID, owner string,
 	at time.Time, duration time.Duration,
-) (VectorIndexReaderLease, error) {
-	return s.acquireVectorIndexGeneration(ctx, vectorSpaceID, owner, at, duration, loadVectorIndexGenerationTx)
-}
-
-func (s *Store) acquireVectorIndexGeneration(ctx context.Context, vectorSpaceID, owner string,
-	at time.Time, duration time.Duration, load func(context.Context, metadataQuerier, string) (VectorIndexGenerationRecord, error),
 ) (VectorIndexReaderLease, error) {
 	if err := validateEmbeddingCatalogText(owner, "vector index reader owner"); err != nil {
 		return VectorIndexReaderLease{}, err
@@ -571,17 +788,9 @@ func (s *Store) acquireVectorIndexGeneration(ctx context.Context, vectorSpaceID,
 		return VectorIndexReaderLease{}, err
 	}
 	lease := VectorIndexReaderLease{ID: leaseID, FencingToken: 1, ExpiresAt: at.UTC().Add(duration)}
-	ctx = s.snapshotVectorCache(ctx)
 	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
-		var generationID string
-		if err := tx.QueryRowContext(ctx, `SELECT generation_id FROM vector_index_heads
-			WHERE vector_space_id=$1`, vectorSpaceID).Scan(&generationID); errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		} else if err != nil {
-			return err
-		}
 		var err error
-		lease.Generation, err = load(ctx, tx, generationID)
+		lease.Generation, err = loadPublishedVectorIndexGenerationTx(ctx, tx, vectorSpaceID)
 		if err != nil {
 			return err
 		}
@@ -606,8 +815,10 @@ func (s *Store) acquireVectorIndexGeneration(ctx context.Context, vectorSpaceID,
 func insertVectorIndexReaderLeaseTx(ctx context.Context, tx *sql.Tx, lease VectorIndexReaderLease, owner string, postgres bool) error {
 	result, err := tx.ExecContext(ctx, `INSERT INTO vector_index_reader_leases(
 		lease_id,generation_id,owner,fencing_token,lease_expires_at)
-		SELECT $1,generation_id,$2,$3,$4 FROM vector_index_heads WHERE vector_space_id=$5 AND generation_id=$6`,
-		lease.ID, storedString(postgres, owner), lease.FencingToken, lease.ExpiresAt.Format(timestampLayout), lease.Generation.VectorSpaceID, lease.Generation.ID)
+		SELECT $1,generation_id,$2,$3,$4 FROM vector_index_heads
+		WHERE vector_space_id=$5 AND generation_id=$6 AND source_manifest_checksum=$7`,
+		lease.ID, storedString(postgres, owner), lease.FencingToken, lease.ExpiresAt.Format(timestampLayout),
+		lease.Generation.VectorSpaceID, lease.Generation.ID, lease.Generation.SourceManifestChecksum)
 	if err != nil {
 		return err
 	}
@@ -619,6 +830,28 @@ func insertVectorIndexReaderLeaseTx(ctx context.Context, tx *sql.Tx, lease Vecto
 		return ErrVectorIndexSourceStale
 	}
 	return nil
+}
+
+func (s *Store) ReadVectorIndexVectorSet(ctx context.Context, reader RenditionBlobReader, member VectorIndexMember) ([]byte, error) {
+	if err := validateCatalogSHA256(member.VectorSetID, "vector index vector-set ID"); err != nil {
+		return nil, err
+	}
+	if err := validateCatalogSHA256(member.PayloadBlobHash, "vector index payload blob hash"); err != nil {
+		return nil, err
+	}
+	if member.PayloadSize < 1 || member.PayloadSize > 64<<20 {
+		return nil, errors.New("vector index payload size exceeds bounds")
+	}
+	data, err := readEmbeddingArtifact(ctx, reader, importedProcessingBlob{hash: member.PayloadBlobHash, size: member.PayloadSize})
+	if isMissingVectorPayload(err) {
+		return nil, fmt.Errorf("%w: vector set %s blob %s", ErrVectorSetUnavailable,
+			member.VectorSetID, member.PayloadBlobHash)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading vector set %s blob %s: %w",
+			member.VectorSetID, member.PayloadBlobHash, err)
+	}
+	return data, nil
 }
 
 func (s *Store) ReleaseVectorIndexGeneration(ctx context.Context, leaseID string, fencingToken int64, at time.Time) error {
@@ -644,28 +877,235 @@ func (s *Store) ReleaseVectorIndexGeneration(ctx context.Context, leaseID string
 	})
 }
 
+// ReclaimVectorIndexGenerations atomically reserves generations that no head,
+// unexpired reader lease, unexpired build, or resumable partial build for
+// unchanged source membership still needs, drops their Kit vector storage, and
+// deletes their catalog rows. Reserving candidates with reclaiming=1 before
+// leaving the transaction prevents a concurrent builder from resuming or
+// publishing a generation while its vectors are being destroyed.
 func (s *Store) ReclaimVectorIndexGenerations(ctx context.Context, at time.Time) (int, error) {
-	removed := 0
+	var generations []string
 	err := s.withBookkeepingTx(ctx, func(tx *sql.Tx) error {
+		cutoff := at.UTC().Format(timestampLayout)
 		if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_reader_leases
-			WHERE lease_expires_at<=$1`, at.UTC().Format(timestampLayout)); err != nil {
+			WHERE lease_expires_at<=$1`, cutoff); err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM vector_index_generations
-			WHERE NOT EXISTS(SELECT 1 FROM vector_index_heads h WHERE h.generation_id=vector_index_generations.generation_id)
-			  AND NOT EXISTS(SELECT 1 FROM vector_index_reader_leases l WHERE l.generation_id=vector_index_generations.generation_id)
+		type candidate struct {
+			id    string
+			space string
+		}
+		var candidates []candidate
+		spaces := map[string]struct{}{}
+		if err := queryRows(ctx, tx, `SELECT g.generation_id, g.vector_space_id FROM vector_index_generations g
+			WHERE g.reclaiming=0
+			  AND NOT EXISTS(SELECT 1 FROM vector_index_heads h WHERE h.generation_id=g.generation_id)
+			  AND NOT EXISTS(SELECT 1 FROM vector_index_reader_leases l WHERE l.generation_id=g.generation_id)
 			  AND NOT EXISTS(SELECT 1 FROM vector_index_build_jobs j
-			      WHERE j.vector_space_id=vector_index_generations.vector_space_id
-			        AND j.source_manifest_checksum=vector_index_generations.source_manifest_checksum
-			        AND j.lease_expires_at>$1)`, at.UTC().Format(timestampLayout))
-		if err != nil {
+			      WHERE j.vector_space_id=g.vector_space_id AND j.lease_expires_at>$1)
+			ORDER BY g.generation_id`, []any{cutoff}, func(rows *sql.Rows) error {
+			var item candidate
+			if err := rows.Scan(&item.id, &item.space); err != nil {
+				return err
+			}
+			candidates = append(candidates, item)
+			spaces[item.space] = struct{}{}
+			return nil
+		}); err != nil {
 			return err
 		}
-		count, err := result.RowsAffected()
-		removed = int(count)
-		return err
+		keep := map[string]bool{}
+		for space := range spaces {
+			gen, err := s.resumablePartialGenerationTx(ctx, tx, space)
+			if err != nil {
+				return err
+			}
+			if gen != "" {
+				keep[gen] = true
+			}
+		}
+		for _, item := range candidates {
+			if keep[item.id] {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE vector_index_generations SET reclaiming=1
+				WHERE generation_id=$1 AND reclaiming=0`, item.id); err != nil {
+				return err
+			}
+		}
+		return queryRows(ctx, tx, `SELECT generation_id FROM vector_index_generations
+			WHERE reclaiming=1 ORDER BY generation_id`, nil, func(rows *sql.Rows) error {
+			var generation string
+			if err := rows.Scan(&generation); err != nil {
+				return err
+			}
+			generations = append(generations, generation)
+			return nil
+		})
 	})
-	return removed, err
+	if err != nil {
+		return 0, err
+	}
+	backend, err := s.vectorStore(ctx)
+	if errors.Is(err, ErrVectorIndexBackendUnavailable) {
+		backend = nil
+	} else if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, generation := range generations {
+		if backend != nil {
+			if err := backend.reclaim(ctx, generation); err != nil {
+				return removed, fmt.Errorf("reclaiming vector index generation %s: %w", generation, err)
+			}
+		}
+		err := s.withBookkeepingTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_sets WHERE generation_id=$1`, generation); err != nil {
+				return err
+			}
+			result, err := tx.ExecContext(ctx, `DELETE FROM vector_index_generations
+				WHERE generation_id=$1 AND reclaiming=1`, generation)
+			if err != nil {
+				return err
+			}
+			count, err := result.RowsAffected()
+			removed += int(count)
+			return err
+		})
+		if err != nil {
+			return removed, err
+		}
+	}
+	// Also drop any orphaned Kit generation that no longer has a matching
+	// vector_index_generations record and still owns physical storage (whether
+	// not yet retired, or retired before a crash interrupted dropping its
+	// stamps/chunks/table). Kit retains retired tombstone rows once storage is
+	// gone, so completed tombstones are skipped. PrepareVectorIndexUpdate
+	// always commits vector_index_generations before registering with Kit, so a
+	// Kit-only generation cannot belong to a live build.
+	if backend != nil {
+		var orphanQuery string
+		var orphanArgs []any
+		if s.postgresSchema != "" {
+			chunksSchema := pgx.Identifier{pgschema.VectorSchema(s.postgresSchema)}.Sanitize()
+			orphanQuery = `SELECT k.gen_key FROM vector_store_generations k
+				WHERE NOT EXISTS(SELECT 1 FROM vector_index_generations g WHERE g.generation_id=k.gen_key)
+				  AND (
+					k.state<>$1
+					OR EXISTS(SELECT 1 FROM vector_store_stamps st WHERE st.generation_id=k.id)
+					OR to_regclass($2 || '.vector_store_chunks_g' || k.id) IS NOT NULL
+				  )
+				ORDER BY k.gen_key`
+			orphanArgs = []any{string(vector.StateRetired), chunksSchema}
+		} else {
+			orphanQuery = `SELECT k.gen_key FROM vector_store_generations k
+				WHERE NOT EXISTS(SELECT 1 FROM vector_index_generations g WHERE g.generation_id=k.gen_key)
+				  AND (
+					k.state<>$1
+					OR EXISTS(SELECT 1 FROM vector_store_stamps st WHERE st.ordinal=k.ordinal)
+					OR EXISTS(SELECT 1 FROM vector_store_chunks c WHERE c.ordinal=k.ordinal)
+					OR EXISTS(SELECT 1 FROM sqlite_master m WHERE m.type='table' AND m.name='vector_store_v' || k.ordinal)
+				  )
+				ORDER BY k.gen_key`
+			orphanArgs = []any{string(vector.StateRetired)}
+		}
+		var orphans []string
+		if err := queryRows(ctx, s.db, orphanQuery, orphanArgs, func(rows *sql.Rows) error {
+			var genKey string
+			if err := rows.Scan(&genKey); err != nil {
+				return err
+			}
+			orphans = append(orphans, genKey)
+			return nil
+		}); err != nil {
+			return removed, fmt.Errorf("listing orphaned vector store generations: %w", err)
+		}
+		for _, orphan := range orphans {
+			if err := backend.reclaim(ctx, orphan); err != nil {
+				return removed, fmt.Errorf("reclaiming orphaned vector store generation %s: %w", orphan, err)
+			}
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+// resumablePartialGenerationTx returns the newest unpublished building
+// generation whose space still has the same source membership as its last build
+// attempt and no published head matching that membership. Keeping it lets later
+// scans retry only missing payloads instead of re-indexing healthy sets.
+func (s *Store) resumablePartialGenerationTx(ctx context.Context, tx *sql.Tx, space string) (string, error) {
+	var jobChecksum string
+	err := tx.QueryRowContext(ctx, `SELECT source_manifest_checksum FROM vector_index_build_jobs
+		WHERE vector_space_id=$1`, space).Scan(&jobChecksum)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	currentChecksum, err := s.vectorIndexSourceChecksumTx(ctx, tx, space)
+	if errors.Is(err, ErrNotFound) || (err == nil && currentChecksum != jobChecksum) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	head, err := activeVectorIndexHeadTx(ctx, tx, space)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return "", err
+	}
+	if err == nil && head.SourceManifestChecksum == currentChecksum {
+		return "", nil
+	}
+	if s.postgresSchema != "" {
+		var installed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM pg_class c
+			JOIN pg_namespace m ON m.oid = c.relnamespace
+			WHERE m.nspname = $1 AND c.relname = 'vector_store_generations'
+		)`, s.postgresSchema).Scan(&installed); err != nil {
+			return "", err
+		}
+		if !installed {
+			return "", nil
+		}
+	}
+	return s.unpublishedVectorIndexGenerationTx(ctx, tx, space, head.GenerationID)
+}
+
+// vectorIndexSetCoverageTx maps each vector set of generationID to whether Kit
+// has stamped its rows in that generation.
+func vectorIndexSetCoverageTx(ctx context.Context, q metadataQuerier, postgres bool, generationID string) (map[string]bool, error) {
+	join := `LEFT JOIN vector_store_stamps st ON st.ordinal=k.ordinal AND st.doc_key=d.set_key`
+	if postgres {
+		join = `LEFT JOIN vector_store_stamps st ON st.generation_id=k.id AND st.doc_key=d.set_key`
+	}
+	coverage := make(map[string]bool)
+	err := queryRows(ctx, q, `SELECT d.vector_set_id, st.doc_key IS NOT NULL FROM vector_index_sets d
+		LEFT JOIN vector_store_generations k ON k.gen_key=d.generation_id `+join+`
+		WHERE d.generation_id=$1`, []any{generationID}, func(rows *sql.Rows) error {
+		var setID string
+		var stamped bool
+		if err := rows.Scan(&setID, &stamped); err != nil {
+			return err
+		}
+		coverage[setID] = stamped
+		return nil
+	})
+	return coverage, err
+}
+
+// execInChunks runs prefix followed by an IN list of at most
+// photoSelectionChunkSize IDs and a closing parenthesis, once per chunk.
+func execInChunks[T any](ctx context.Context, tx *sql.Tx, prefix string, ids []T, args ...any) error {
+	for chunk := range slices.Chunk(ids, photoSelectionChunkSize) {
+		if _, err := tx.ExecContext(ctx, prefix+numberedPlaceholders(len(chunk), len(args))+`)`,
+			append(slices.Clone(args), anyArgs(chunk)...)...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) ReplaceVectorIndexUnavailableCoverage(ctx context.Context, coverage []VectorIndexUnavailableCoverage) error {
@@ -691,10 +1131,61 @@ func (s *Store) ReplaceVectorIndexUnavailableCoverage(ctx context.Context, cover
 	})
 }
 
+// RecordVectorIndexUnsupportedSpace records that the claimed source membership
+// for claim.VectorSpaceID cannot be indexed by this backend (for example,
+// PostgreSQL half-precision range overflow or unsupported vector dimensions)
+// so pending-work checks allow idle shutdown until authoritative membership
+// changes.
+func (s *Store) RecordVectorIndexUnsupportedSpace(ctx context.Context, claim VectorIndexBuildClaim, reason string, at time.Time) error {
+	if err := validateEmbeddingCatalogText(reason, "unsupported vector space reason"); err != nil {
+		return err
+	}
+	if at.IsZero() {
+		return errors.New("unsupported vector space timestamp is required")
+	}
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := requireVectorIndexBuildClaimTx(ctx, tx, claim, at); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO vector_index_unsupported_spaces(
+			vector_space_id,source_manifest_checksum,reason,recorded_at) VALUES($1,$2,$3,$4)
+			ON CONFLICT(vector_space_id) DO UPDATE SET
+			source_manifest_checksum=excluded.source_manifest_checksum,
+			reason=excluded.reason,
+			recorded_at=excluded.recorded_at`,
+			claim.VectorSpaceID, claim.SourceManifestChecksum, reason, at.UTC().Format(timestampLayout))
+		return err
+	})
+}
+
 // VectorIndexPublicationPending reports work the recurring publisher can finish.
 // Missing payloads already reported for this exact source require external
-// re-embedding, so they do not keep background work active indefinitely.
+// re-embedding, and spaces whose shape or recorded membership cannot be
+// indexed by this backend do not keep background work active indefinitely.
 func (s *Store) VectorIndexPublicationPending(ctx context.Context, space string) (bool, error) {
+	backend, err := s.vectorStore(ctx)
+	if errors.Is(err, ErrVectorIndexBackendUnavailable) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	vecSpace, err := loadVectorSpaceTx(ctx, s.db, space)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	model, err := vectorStoreModel(vecSpace)
+	if err != nil {
+		return false, err
+	}
+	if err := backend.validateSpaceShape(model); errors.Is(err, ErrVectorIndexSpaceUnsupported) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
 	source, err := s.CaptureVectorIndexSource(ctx, space)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
@@ -708,6 +1199,198 @@ func (s *Store) VectorIndexPublicationPending(ctx context.Context, space string)
  ) AND NOT EXISTS (
  SELECT 1 FROM vector_index_unavailable_coverage
  WHERE vector_space_id=$3 AND source_manifest_checksum=$4 AND external_reembedding_required=1
- )`, space, source.ManifestChecksum, space, source.ManifestChecksum).Scan(&pending)
+ ) AND NOT EXISTS (
+ SELECT 1 FROM vector_index_unsupported_spaces
+ WHERE vector_space_id=$5 AND source_manifest_checksum=$6
+ )`, space, source.ManifestChecksum, space, source.ManifestChecksum, space, source.ManifestChecksum).Scan(&pending)
 	return pending, err
+}
+
+// RenewVectorIndexBuild extends a valid build claim so a long update keeps
+// its fence. It fails with ErrVectorIndexBuildFenced once another owner took
+// the space.
+func (s *Store) RenewVectorIndexBuild(ctx context.Context, claim VectorIndexBuildClaim, at time.Time, lease time.Duration) (VectorIndexBuildClaim, error) {
+	if lease <= 0 {
+		return claim, errors.New("vector index build lease is invalid")
+	}
+	expires := at.UTC().Add(lease)
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := requireVectorIndexBuildClaimTx(ctx, tx, claim, at); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE vector_index_build_jobs SET lease_expires_at=$1
+			WHERE vector_space_id=$2 AND fencing_token=$3`, expires.Format(timestampLayout), claim.VectorSpaceID, claim.FencingToken)
+		return err
+	})
+	if err != nil {
+		return claim, err
+	}
+	claim.ExpiresAt = expires
+	return claim, nil
+}
+
+// VectorIndexAvailable reports whether this vault can hold a vector index.
+// A PostgreSQL server without pgvector cannot, so semantic search stays off.
+func (s *Store) VectorIndexAvailable(ctx context.Context) (bool, error) {
+	_, err := s.vectorStore(ctx)
+	if errors.Is(err, ErrVectorIndexBackendUnavailable) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// VectorIndexGenerationIntact reports whether a published generation still has
+// its Kit bookkeeping, stamps, physical vector storage, and complete per-set
+// row coverage. Explicit rebuilds and restores call this so lost disposable
+// vectors (for example, truncated or dropped companion tables) trigger a
+// replacement rebuild from retained canonical vector sets instead of silently
+// trusting unchanged catalog metadata.
+func (s *Store) VectorIndexGenerationIntact(ctx context.Context, generationID string) (bool, error) {
+	if _, err := s.vectorStore(ctx); err != nil {
+		return false, err
+	}
+	intact := false
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		var reclaiming int64
+		err := tx.QueryRowContext(ctx, `SELECT reclaiming FROM vector_index_generations WHERE generation_id=$1`,
+			generationID).Scan(&reclaiming)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && reclaiming != 0) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		expected := make(map[int64]int)
+		expectedTotal := 0
+		if err := queryRows(ctx, tx, `SELECT d.set_key, vs.row_count
+			FROM vector_index_sets d
+			JOIN embedding_vector_sets vs ON vs.vector_set_id=d.vector_set_id
+			WHERE d.generation_id=$1`, []any{generationID}, func(rows *sql.Rows) error {
+			var setKey int64
+			var rowCount int
+			if err := rows.Scan(&setKey, &rowCount); err != nil {
+				return err
+			}
+			expected[setKey] = rowCount
+			expectedTotal += rowCount
+			return nil
+		}); err != nil {
+			return err
+		}
+		if len(expected) == 0 {
+			return nil
+		}
+		if s.postgresSchema != "" {
+			var kitGenID int64
+			var state string
+			err := tx.QueryRowContext(ctx, `SELECT id, state FROM vector_store_generations WHERE gen_key=$1`,
+				generationID).Scan(&kitGenID, &state)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && state != string(vector.StateActive)) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			var stamped int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT d.set_key)
+				FROM vector_index_sets d
+				JOIN vector_store_stamps st ON st.generation_id=$1 AND st.doc_key=d.set_key
+				WHERE d.generation_id=$2`, kitGenID, generationID).Scan(&stamped); err != nil {
+				return err
+			}
+			if stamped != len(expected) {
+				return nil
+			}
+			chunksTable := pgx.Identifier{pgschema.VectorSchema(s.postgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitGenID)}.Sanitize()
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunksTable).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return nil
+			}
+			matched := 0
+			mismatch := false
+			if err := queryRows(ctx, tx, `SELECT doc_key, COUNT(*), COALESCE(MIN(chunk_index), -1), COALESCE(MAX(chunk_index), -1)
+				FROM `+chunksTable+` GROUP BY doc_key`, nil, func(rows *sql.Rows) error {
+				var docKey int64
+				var count, minChunk, maxChunk int
+				if err := rows.Scan(&docKey, &count, &minChunk, &maxChunk); err != nil {
+					return err
+				}
+				want, ok := expected[docKey]
+				if !ok || count != want || minChunk != 0 || maxChunk != want-1 {
+					mismatch = true
+					return nil
+				}
+				matched++
+				return nil
+			}); err != nil {
+				return err
+			}
+			intact = !mismatch && matched == len(expected)
+			return nil
+		}
+		var ordinal int64
+		var state string
+		err = tx.QueryRowContext(ctx, `SELECT ordinal, state FROM vector_store_generations WHERE gen_key=$1`,
+			generationID).Scan(&ordinal, &state)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && state != string(vector.StateActive)) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var stamped int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT d.set_key)
+			FROM vector_index_sets d
+			JOIN vector_store_stamps st ON st.ordinal=$1 AND st.doc_key=d.set_key
+			WHERE d.generation_id=$2`, ordinal, generationID).Scan(&stamped); err != nil {
+			return err
+		}
+		if stamped != len(expected) {
+			return nil
+		}
+		vecTable := fmt.Sprintf("vector_store_v%d", ordinal)
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=$1)`,
+			vecTable).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return nil
+		}
+		matched := 0
+		mismatch := false
+		if err := queryRows(ctx, tx, `SELECT c.doc_key, COUNT(*), COALESCE(MIN(c.chunk_index), -1), COALESCE(MAX(c.chunk_index), -1)
+			FROM vector_store_chunks c
+			JOIN `+vecTable+` v ON v.rowid=c.vec_rowid
+			WHERE c.ordinal=$1
+			GROUP BY c.doc_key`, []any{ordinal}, func(rows *sql.Rows) error {
+			var docKey int64
+			var count, minChunk, maxChunk int
+			if err := rows.Scan(&docKey, &count, &minChunk, &maxChunk); err != nil {
+				return err
+			}
+			want, ok := expected[docKey]
+			if !ok || count != want || minChunk != 0 || maxChunk != want-1 {
+				mismatch = true
+				return nil
+			}
+			matched++
+			return nil
+		}); err != nil {
+			return err
+		}
+		if mismatch || matched != len(expected) {
+			return nil
+		}
+		var vecRows int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+vecTable).Scan(&vecRows); err != nil {
+			return err
+		}
+		intact = vecRows == expectedTotal
+		return nil
+	})
+	return intact, err
 }

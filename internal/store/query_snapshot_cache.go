@@ -1086,7 +1086,6 @@ func (s *Store) currentPhotoRowsTx(ctx context.Context, tx metadataQuerier, memb
 // CurrentPhotoPage reads current display values while retaining the accepted order.
 func (s *QuerySnapshotService) CurrentPhotoPage(ctx context.Context, snapshot SnapshotPage, request PhotoBrowseRequest) (PhotoBrowsePage, error) {
 	page := PhotoBrowsePage{Total: snapshot.Total, RelevanceAvailable: true}
-	ctx = s.store.snapshotVectorCache(ctx)
 	err := s.store.withReadTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		page.Items, err = s.store.currentPhotoRowsTx(ctx, tx, snapshotMembers(snapshot.Rows), request.Recipes)

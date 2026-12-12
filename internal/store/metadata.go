@@ -1120,8 +1120,10 @@ var metadataPristineStateTables = []string{
 	"export_jobs", "document_event_state", "document_event_generations", "document_event_heads",
 	"document_events", "document_event_actors", "document_event_primaries", "document_event_builds",
 	"document_event_dirty", "document_event_attempts", "text_extraction_queue", "text_searchable_versions",
-	"vector_index_generations", "vector_index_heads", "vector_index_build_jobs", "vector_index_reader_leases",
-	"vector_index_unavailable_coverage", "rendition_blob_staging", "derivative_blob_purge_pending",
+	"vector_index_generations", "vector_index_heads", "vector_index_sets", "vector_index_build_jobs",
+	"vector_index_reader_leases", "vector_index_unavailable_coverage", "vector_index_unsupported_spaces",
+	"vector_store_generations",
+	"vector_store_chunks", "vector_store_stamps", "rendition_blob_staging", "derivative_blob_purge_pending",
 	"derivative_pack_purge_pending", "document_people_generations", "document_people_heads",
 	"document_people_builds", "document_people", "package_preflights", "media_sources",
 	"media_source_versions", "media_occurrences", "media_input_artifacts", "media_operations",
@@ -1166,33 +1168,34 @@ func requirePristineMetadataTarget(ctx context.Context, tx *sql.Tx, postgres boo
 		return fmt.Errorf("metadata import target is not pristine: nodes=%d logical_rows=%d pack_rows=%d",
 			nodes, other, packs)
 	}
-	for _, table := range []struct {
-		name  string
-		count string
-	}{
-		{"rendition_lexical_generations", `SELECT COUNT(*) FROM rendition_lexical_generations`},
-		{"rendition_lexical_generation_manifests", `SELECT COUNT(*) FROM rendition_lexical_generation_manifests`},
-		{"rendition_lexical_stream_builds", `SELECT COUNT(*) FROM rendition_lexical_stream_builds`},
-		{"rendition_lexical_index", `SELECT COUNT(*) FROM rendition_lexical_index`},
-		{"rendition_lexical_heads", `SELECT COUNT(*) FROM rendition_lexical_heads`},
-	} {
+	optionalTables := []string{
+		"rendition_lexical_generations",
+		"rendition_lexical_generation_manifests",
+		"rendition_lexical_stream_builds",
+		"rendition_lexical_index",
+		"rendition_lexical_heads",
+	}
+	if postgres {
+		optionalTables = append(optionalTables, "vector_store_generations", "vector_store_stamps")
+	}
+	for _, name := range optionalTables {
 		var exists bool
 		existsQuery := `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=$1)`
 		if postgres {
 			existsQuery = `SELECT to_regclass($1) IS NOT NULL`
 		}
-		if err := tx.QueryRowContext(ctx, existsQuery, table.name).Scan(&exists); err != nil {
-			return fmt.Errorf("checking metadata import target for %s: %w", table.name, err)
+		if err := tx.QueryRowContext(ctx, existsQuery, name).Scan(&exists); err != nil {
+			return fmt.Errorf("checking metadata import target for %s: %w", name, err)
 		}
 		if !exists {
 			continue
 		}
 		var rows int64
-		if err := tx.QueryRowContext(ctx, table.count).Scan(&rows); err != nil {
-			return fmt.Errorf("counting metadata import target table %s: %w", table.name, err)
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+name).Scan(&rows); err != nil {
+			return fmt.Errorf("counting metadata import target table %s: %w", name, err)
 		}
 		if rows != 0 {
-			return fmt.Errorf("metadata import target is not pristine: %s_rows=%d", table.name, rows)
+			return fmt.Errorf("metadata import target is not pristine: %s_rows=%d", name, rows)
 		}
 	}
 	return nil

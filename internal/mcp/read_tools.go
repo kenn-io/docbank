@@ -1101,6 +1101,8 @@ func searchFailureGuidance(code string) string {
 		return "Document search failed; check the daemon log and provider configuration before retrying."
 	case "semantic_unavailable":
 		return "Ask the operator to configure a text-query embedding binding for this profile."
+	case "vector_backend_unavailable":
+		return answerErrorMessages[code]
 	case "processing_consent_required", "processing_consent_expired", "processing_consent_revoked":
 		guidance = domainErrorMessage("consent_required")
 	case "index_unavailable", "stale_index":

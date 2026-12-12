@@ -223,6 +223,74 @@ func TestUpgradeReleasedV0170KeepsLocalState(t *testing.T) {
 	}
 }
 
+// A v0.20.0 vault keeps schema 50 state across the cutover to schema 51:
+// document supersessions, effective windows, embedding admission origins, and
+// explicit embedding requests.
+func TestUpgradeReleasedV0200KeepsSchema50State(t *testing.T) {
+	t.Parallel()
+	tables := []string{"node_supersessions", "node_effective_windows",
+		"embedding_input_generations", "embedding_explicit_requests"}
+	for _, driver := range v090UpgradeDrivers() {
+		t.Run(driver.name, func(t *testing.T) {
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "docbank.db")
+			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0200SQL, 50)
+			predecessor := createReleasedFixtureFile(t, legacy, "lease-2024.txt", fakeHash("a1"), 4, "text/plain")
+			successor := createReleasedFixtureFile(t, legacy, "lease-2025.txt", fakeHash("b2"), 4, "text/plain")
+			note := "renewed for 2025"
+			_, err := legacy.PutSupersession(ctx, successor.ID, predecessor.ID, predecessor.Revision, &note)
+			require.NoError(t, err)
+			_, err = legacy.PutEffectiveWindow(ctx, successor.ID, successor.Revision, "2025-01-01", "2025-12-31")
+			require.NoError(t, err)
+
+			_, versionID, profile, attachmentID := seedEmbeddingCatalog(t, legacy)
+			record := embeddingSetFixture(ctx, legacy, versionID, profile.Fingerprint,
+				document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
+			record, err = normalizeEmbeddingSetRecord(record)
+			require.NoError(t, err)
+			record.InputGeneration.AdmissionOrigin = EmbeddingAdmissionOriginExplicit
+			binding := workerProfileEmbeddingBinding(t, profile, "chunk")
+			consent := ProviderOperationAuthorizationRequest{
+				Principal: "operator:v50", Scope: "embedding:chunk",
+				ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
+				InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
+			}
+			_, err = legacy.GrantConsent(ctx, ProcessingConsentGrantRequest{
+				Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
+				DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
+				RetainedArtifactClasses: consent.RetainedArtifactClasses,
+			})
+			require.NoError(t, err)
+			_, err = legacy.EnqueueEmbeddingJob(ctx, EmbeddingJobRequest{
+				ContentVersionID: versionID, Profile: profile, BindingID: "chunk",
+				Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration,
+				Authorization: consent,
+			})
+			require.NoError(t, err)
+
+			var released strings.Builder
+			for _, table := range tables {
+				dumpReleasedTable(t, db, table, &released)
+			}
+			for _, kept := range tables {
+				require.Containsf(t, released.String(), kept+" ", "the released vault has %s rows", kept)
+			}
+			require.NoError(t, db.Close())
+
+			s, err := Open(t.Context(), path, driver.driver)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, s.Close()) }()
+
+			var upgraded strings.Builder
+			for _, table := range tables {
+				dumpReleasedTable(t, s.db, table, &upgraded)
+			}
+			assert.Equal(t, released.String(), upgraded.String(), "schema 50 state survives the upgrade unchanged")
+			require.NoError(t, s.ValidateMetadata(ctx))
+		})
+	}
+}
+
 // seedV0150PendingWork records a photo, consent with a retrying rendition
 // job, a queued photo import, its cleanup record, and every pending deletion.
 func seedV0150PendingWork(t *testing.T, db *sql.DB, legacy *Store) (photoNodeID int64, jobID, operationID string) {

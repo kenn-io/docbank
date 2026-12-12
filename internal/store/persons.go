@@ -365,7 +365,6 @@ func (s *Store) PeopleByDisplayName(ctx context.Context, query, afterName, after
 	}
 	people := []PersonSearchResult{}
 	var scope *PhotoHiddenState
-	ctx = s.snapshotVectorCache(ctx)
 	err := s.withReadTx(ctx, func(tx *sql.Tx) (err error) {
 		if visibleOnly || options.PhotoSummary || options.RecentFirst || options.FaceID != "" {
 			if scope, err = s.photoHiddenStateTx(ctx, tx); err != nil {

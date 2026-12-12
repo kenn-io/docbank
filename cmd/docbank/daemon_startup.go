@@ -697,6 +697,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		worker, workerErr := processing.NewIndexWorker(processing.IndexWorkerConfig{
 			Mutate:    operationGate.MutateContext,
 			Retryable: vectorIndexRetryPolicy(),
+			Transient: vectorIndexTransientError(s.SQLiteDriver().IsBusy),
 			ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 				return s.ReadVectorIndexVectorSet(ctx, blobs, member)
 			},

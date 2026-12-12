@@ -26,8 +26,8 @@ That includes missing consent, `processing_failed`,
 `processing_profile_unavailable`, `stale_index`, or `index_unavailable` from a
 binding whose vector index is not built. A failure that applies to every
 binding stops the search at once. Automatic search covers the whole live
-population, subject to the vector generation size limit, and if every pair
-fails, the command reports the first failure reason.
+population, and if every pair fails, the command reports the first failure
+reason.
 
 Some requests never try hybrid search and report no degradation:
 

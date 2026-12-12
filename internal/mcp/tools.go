@@ -603,6 +603,8 @@ func stableDomainError(err error) (string, int) {
 		return "scope_too_large", scope.ObservedScopeCount
 	case errors.Is(err, store.ErrInvalidSearchScope):
 		return "validation", 0
+	case errors.Is(err, store.ErrVectorIndexBackendUnavailable):
+		return "vector_backend_unavailable", 0
 	case errors.Is(err, store.ErrNotFound):
 		return notFoundCode, 0
 	case errors.Is(err, store.ErrNotDir):
@@ -673,7 +675,7 @@ func stableDomainError(err error) (string, int) {
 		"kata_evidence_unsupported", "kata_evidence_limit", "kata_timeout", "kata_request_failed", "kata_unauthorized", "kata_forbidden", "kata_issue_unavailable",
 		"kata_token_invalid", "kata_evidence_integrity", "kata_idempotency_deleted":
 		return facts.Code, 0
-	case "reranking_unavailable", "reranking_failed":
+	case "reranking_unavailable", "reranking_failed", "vector_backend_unavailable":
 		return facts.Code, 0
 	case "invalid_text_navigation", "text_navigation_limit",
 		"invalid_text_citation", "citation_unavailable", "citation_limit", "invalid_citation_range",

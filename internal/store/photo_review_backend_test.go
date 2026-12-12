@@ -1,9 +1,11 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -226,24 +228,69 @@ func checkPhotoReviewRetainedVectorsPostgres(t *testing.T) {
 		ids = append(ids, id)
 		index.publish(t, id, []float64{1, 0, 0, 0, 0, 0, 0, 0})
 	}
-	index.generation(t, "retained-review-index")
-	// Copy retained indexes; this qualifies their reader, not PostgreSQL index production.
-	tables := append(slices.Clone(postgresEnrollmentCatalogs), "photo_source_claims", "photo_timeline", "vector_index_generations", "vector_index_heads")
+	tables := append(slices.Clone(postgresEnrollmentCatalogs), "photo_source_claims", "photo_timeline")
 	copyStoreCatalogFixture(t, f.s, setup, tables)
+	// PostgreSQL builds its own index from the copied membership.
+	vectors := make(map[string][][]float32, len(index.vectors))
+	for i, set := range index.vectors {
+		vectors[index.checksums[i]] = set.Vectors
+	}
+	publishVectorIndexForTest(t, s, index.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
+	events := watchPhotoChanges(t, s)
 	groups, unavailable, _, _, err := s.PhotoStackGroups(ctx, ids, false, "")
 	require.NoError(t, err)
 	require.Empty(t, unavailable)
 	require.Equal(t, [][]string{ids}, groups, "ten-second-separated frames require the retained vectors to group")
+	require.Empty(t, events, "photo browsing must not emit photo change signals for temporary vector reader leases")
 	request := bestShotRequest(t, s, ids)
 	request.Decision = "current"
 	_, err = s.DecidePhotoStack(ctx, request)
 	require.NoError(t, err)
-	// A corrupt disposable index falls back to capture-time grouping, not stale cached vectors.
-	_, err = setup.ExecContext(ctx, `UPDATE documents.vector_index_generations SET generation_bytes=$1,byte_size=$2`, []byte("invalid-index"), len("invalid-index"))
+	requirePhotoSignal(t, events, "photo stack decision must still signal photo subscribers")
+
+	// Reopening readers inside decidePhotoStack's PostgreSQL write transaction
+	// after a concurrent image-index head replacement must not self-deadlock on
+	// the advisory writer lock.
+	staleReader, err := s.newPhotoStackVectorReader(ctx, s.db)
 	require.NoError(t, err)
-	s.photoStackVectors = nil
+	defer func() { require.NoError(t, staleReader.Close(ctx)) }()
+	replaced := publishVectorIndexForTest(t, s, index.space, time.Now().UTC().Add(500*time.Millisecond), vectorIndexPublish{
+		Owner: "photo-review-replacement", Rebuild: true, Vectors: vectors,
+	})
+	require.NotEqual(t, staleReader.heads[index.space], replaced.ID)
+	replaceReq := bestShotRequest(t, s, ids)
+	replaceReq.Decision = "all"
+	decideCtx, cancelDecide := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelDecide()
+	_, err = s.decidePhotoStack(decideCtx, replaceReq, staleReader)
+	require.NoError(t, err, "decidePhotoStack must reopen changed image heads inside its write transaction without deadlocking")
+	// An index that lost its vectors falls back to capture-time grouping,
+	// reports damaged integrity, and recovers vector grouping once rebuilt.
+	before, err := s.ActiveVectorIndexGeneration(ctx, index.space)
+	require.NoError(t, err)
+	intact, err := s.VectorIndexGenerationIntact(ctx, before.ID)
+	require.NoError(t, err)
+	require.True(t, intact)
+	var chunks string
+	require.NoError(t, setup.QueryRowContext(ctx, `SELECT 'documents_vectors.vector_store_chunks_g'||id FROM documents.vector_store_generations WHERE state='active'`).Scan(&chunks))
+	_, err = setup.ExecContext(ctx, `DELETE FROM `+chunks)
+	require.NoError(t, err)
+	intact, err = s.VectorIndexGenerationIntact(ctx, before.ID)
+	require.NoError(t, err)
+	require.False(t, intact, "deleting stored chunks must mark the published generation damaged")
 	groups, unavailable, _, _, err = s.PhotoStackGroups(ctx, ids, false, "")
 	require.NoError(t, err)
 	require.Empty(t, groups)
 	require.Empty(t, unavailable)
+	recovered := publishVectorIndexForTest(t, s, index.space, time.Now().UTC().Add(time.Second), vectorIndexPublish{
+		Owner: "photo-review-recovery", Rebuild: true, Vectors: vectors,
+	})
+	require.NotEqual(t, before.ID, recovered.ID)
+	intact, err = s.VectorIndexGenerationIntact(ctx, recovered.ID)
+	require.NoError(t, err)
+	require.True(t, intact)
+	groups, unavailable, _, _, err = s.PhotoStackGroups(ctx, ids, false, "")
+	require.NoError(t, err)
+	require.Empty(t, unavailable)
+	require.Equal(t, [][]string{ids}, groups, "rebuilding after vector loss must restore vector-based photo grouping")
 }

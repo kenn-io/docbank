@@ -461,42 +461,75 @@ func (searcher *Searcher) semantic(ctx context.Context, query Query) (_ []Candid
 		return nil, coverage, false, err
 	}
 	stored := authority.Lease.Generation
-	generation := authority.Opened
+	generation := leasedSemanticIndex(backend, authority)
 	if generation == nil {
 		return nil, coverage, false, errors.New("semantic authority lacks opened generation")
 	}
-	metadata := generation.Metadata()
 	descriptor := authority.VectorSpace.Descriptor
-	if metadata.VectorSpaceID != authority.VectorSpace.ID || metadata.Dimension != descriptor.Dimension ||
-		metadata.Metric != descriptor.Metric || metadata.Normalization != descriptor.Normalization ||
-		metadata.Manifest.Checksum != stored.IndexManifestChecksum || metadata.RowCount != stored.RowCount {
+	if generation.VectorSpaceID() != authority.VectorSpace.ID || generation.GenerationID() != stored.ID ||
+		generation.Metric() != descriptor.Metric || generation.RowCount() != stored.RowCount {
 		return nil, coverage, false, errors.New("leased vector generation is incompatible with active query authority")
 	}
+	if query.MinVectorScore != nil && descriptor.Metric == document.VectorMetricL2 {
+		return nil, coverage, false, errors.New("minimum vector score requires cosine or dot_product metric")
+	}
+	queryVector := embedded.Vectors[0].Values
+	// aboveMinimum drops the tail below the minimum score. It reports whether
+	// it dropped anything: no later neighbor can then qualify either.
+	aboveMinimum := func(neighbors []vectorindex.Neighbor) ([]vectorindex.Neighbor, bool) {
+		if query.MinVectorScore == nil {
+			return neighbors, false
+		}
+		kept := sort.Search(len(neighbors), func(i int) bool { return neighbors[i].Score < *query.MinVectorScore })
+		return neighbors[:kept], kept < len(neighbors)
+	}
+	// A whole-space search reads a window of the nearest rows and widens it
+	// only when resolution needs more, up to the most rows one search can
+	// return. A source-fenced search scores every allowed row at once.
 	var neighbors []vectorindex.Neighbor
+	exhausted := true
+	window := 0
+	windowFor := func(want int) int {
+		want = min(generation.RowCount(), want)
+		if limit := generation.SearchLimit(); limit > 0 {
+			want = min(want, limit)
+		}
+		return want
+	}
 	if authority.WholeSpace {
-		neighbors, err = generation.Search(embedded.Vectors[0].Values, metadata.RowCount)
+		window = windowFor(max(4*query.VectorLimit, 64))
+		exhausted = window >= generation.RowCount()
+		if window > 0 {
+			neighbors, err = generation.Search(ctx, queryVector, window)
+			if err == nil && len(neighbors) < window {
+				exhausted = true
+			}
+		}
 	} else {
-		neighbors, err = generation.SearchRows(embedded.Vectors[0].Values, authority.ANNRows)
+		neighbors, err = generation.SearchRows(ctx, queryVector, authority.ANNRows)
 	}
 	if err != nil {
 		return nil, coverage, false, err
 	}
-	if query.MinVectorScore != nil {
-		if descriptor.Metric == document.VectorMetricL2 {
-			return nil, coverage, false, errors.New("minimum vector score requires cosine or dot_product metric")
-		}
-		neighbors = neighbors[:sort.Search(len(neighbors), func(i int) bool {
-			return neighbors[i].Score < *query.MinVectorScore
-		})]
-	}
+	var trimmed bool
+	neighbors, trimmed = aboveMinimum(neighbors)
+	exhausted = exhausted || trimmed
 	candidates := make([]Candidate, 0, min(query.VectorLimit, len(neighbors)))
 	seen := make(map[int64]struct{})
+	passed := make(map[vectorindex.RowIdentity]struct{})
 	pageLimit := query.VectorLimit
 	for {
 		seenBefore := len(seen)
+		resolveLimit := pageLimit
+		if len(candidates) == query.VectorLimit {
+			// Candidates are full, but unread neighbors remain beyond the
+			// current window: probe for a single additional eligible document
+			// so truncated is accurate.
+			resolveLimit = 1
+		}
 		resolution, err := backend.ResolveSemanticCandidates(ctx, query.ProcessingProfileFingerprint,
 			query.BindingID, authority.InputKind, authority.VectorSpace.ID, stored.SourceManifestChecksum,
-			neighbors, pageLimit, query.Scope, seen)
+			neighbors, resolveLimit, query.Scope, seen)
 		if err != nil {
 			return nil, coverage, false, err
 		}
@@ -543,15 +576,56 @@ func (searcher *Searcher) semantic(ctx context.Context, query Query) (_ []Candid
 				Rank: len(candidates) + 1, Score: item.Score, Path: item.Path, VectorSpaceID: item.VectorSpaceID,
 				Excerpt: item.Excerpt, Evidence: []EvidenceReference{reference}, photoBlobHash: photoFusionBlob(query.Scope, item.BlobHash)})
 		}
-		if len(candidates) == query.VectorLimit || !resolution.Truncated {
+		if len(candidates) == query.VectorLimit && (truncated || exhausted) {
 			break
 		}
-		if resolution.NextNeighbor < 0 || resolution.NextNeighbor >= len(neighbors) ||
-			(resolution.NextNeighbor == 0 && len(seen) == seenBefore) {
-			return nil, coverage, false, errors.New("semantic candidate page did not advance through neighbors")
+		if resolution.Truncated {
+			if resolution.NextNeighbor < 0 || resolution.NextNeighbor >= len(neighbors) ||
+				(resolution.NextNeighbor == 0 && len(seen) == seenBefore) {
+				return nil, coverage, false, errors.New("semantic candidate page did not advance through neighbors")
+			}
+			for _, neighbor := range neighbors[:resolution.NextNeighbor] {
+				passed[neighbor.RowIdentity] = struct{}{}
+			}
+			neighbors = neighbors[resolution.NextNeighbor:]
+			pageLimit = min(pageLimit*2, document.MaxRetrievalCandidateLimit)
+			continue
 		}
-		neighbors = neighbors[resolution.NextNeighbor:]
-		pageLimit = min(pageLimit*2, document.MaxRetrievalCandidateLimit)
+		if exhausted {
+			break
+		}
+		next := windowFor(window * 2)
+		if next == window {
+			// The index returns no more rows per search. Farther rows may
+			// still match, so the result is truncated rather than complete.
+			truncated = true
+			break
+		}
+		// Resolution used the whole window without exhausting eligible rows:
+		// widen it and continue past the rows already resolved.
+		for _, neighbor := range neighbors {
+			passed[neighbor.RowIdentity] = struct{}{}
+		}
+		window = next
+		exhausted = window >= generation.RowCount()
+		widened, err := generation.Search(ctx, queryVector, window)
+		if err != nil {
+			return nil, coverage, false, err
+		}
+		if len(widened) < window {
+			exhausted = true
+		}
+		widened, trimmed := aboveMinimum(widened)
+		exhausted = exhausted || trimmed
+		neighbors = neighbors[:0]
+		for _, neighbor := range widened {
+			if _, done := passed[neighbor.RowIdentity]; !done {
+				neighbors = append(neighbors, neighbor)
+			}
+		}
+		if len(neighbors) == 0 && exhausted {
+			break
+		}
 	}
 	return candidates, coverage, truncated, nil
 }

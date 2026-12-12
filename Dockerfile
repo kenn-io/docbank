@@ -16,6 +16,9 @@ RUN npm run build
 # includes the exact toolchain version.
 FROM golang:1.27.5-trixie@sha256:523e75d7317f946a01ec5c2be132f9b54a7440a23c82cc1c05410652921e8001 AS build
 ENV GOPROXY=https://proxy.golang.org|direct
+# The sqlite-vec binding compiles against the system's sqlite3.h.
+RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -222,5 +223,39 @@ func TestSearchDocumentsValidatesBeforeSemanticGuidance(t *testing.T) {
 			require.Equal(t, "lexical", output["actual_mode"])
 			require.Contains(t, output["skipped_reasons"], "Profile \"images\" has no available search by meaning. Run docbank processing local to add it.")
 		}
+	}
+}
+
+func TestSearchFailureGuidanceForMissingPgvector(t *testing.T) {
+	t.Parallel()
+	guidance := searchFailureGuidance("vector_backend_unavailable")
+	require.Contains(t, guidance, "pgvector")
+	require.Contains(t, guidance, "USAGE")
+	require.Contains(t, guidance, "extension schema")
+	require.NotContains(t, guidance, "--consent", "missing pgvector must not advise building indexes with --consent")
+
+	for _, tc := range []struct {
+		name string
+		tool string
+		err  error
+	}{
+		{"embedded search_documents", "search_documents", store.ErrVectorIndexBackendUnavailable},
+		{"daemon search_documents", "search_documents", &api.Error{Code: "vector_backend_unavailable", Detail: "missing pgvector"}},
+		{"embedded answer_question", "answer_question", store.ErrVectorIndexBackendUnavailable},
+		{"daemon answer_question", "answer_question", &api.Error{Code: "vector_backend_unavailable", Detail: "missing pgvector"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, rpcErr := readToolFailure(slog.Default(), tc.tool, tc.err)
+			require.NoError(t, rpcErr)
+			require.NotNil(t, result)
+			require.True(t, result.IsError)
+			output, ok := result.StructuredContent.(toolErrorOutput)
+			require.True(t, ok)
+			require.Equal(t, "vector_backend_unavailable", output.Code)
+			require.Contains(t, output.Message, "pgvector")
+			require.Contains(t, output.Message, "USAGE")
+			require.NotContains(t, output.Message, "internal Docbank MCP error")
+		})
 	}
 }

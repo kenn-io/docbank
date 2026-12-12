@@ -241,10 +241,9 @@ lexical serving generation changes.
 Embedding inputs, vector sets, and version-specific embedding sets are also
 immutable records. Because each embedding binding has its own active head, an
 optional failed binding does not replace another binding's successful result.
-Vector values live in validated blob artifacts while SQLite tracks their
-identity and membership. The vector-index worker builds disposable generations
-from those retained sets and publishes only against the source membership it
-read, while reader leases keep a selected generation available during a query.
+Vector values live in validated blob artifacts while the catalog tracks their
+identity and membership. The vector index is a disposable copy of those values
+kept for search; see [Vector index](#vector-index).
 
 Coverage reads source visibility, serving heads, and replacement jobs in a
 single catalog snapshot. A replacement counts as `rebuilding`, and the separate
@@ -266,6 +265,72 @@ The [rendition worker](https://github.com/kenn-io/docbank/blob/main/internal/pro
 [embedding catalog](https://github.com/kenn-io/docbank/blob/main/internal/store/embedding_catalog.go),
 and [vector-index catalog](https://github.com/kenn-io/docbank/blob/main/internal/store/vector_index.go)
 own these implementations.
+
+### Vector index
+
+Each vector space has one published index generation. Docbank stores it in
+Kit's vector stores: sqlite-vec tables in the vault database on SQLite, and
+pgvector rows on PostgreSQL. One indexed vector set is one Kit document, and
+its rows keep their order, so a hit maps back to the catalog row it came from.
+
+The daemon's vector-index worker keeps each published generation current:
+
+1. It compares the space's current membership with the sets the generation
+   holds.
+2. It removes sets that left the space and reads only the new sets from their
+   retained blobs. It saves them in batches of about 8,192 rows and renews its
+   build claim as it goes.
+3. It publishes the generation against the membership it read. A change that
+   arrives meanwhile fences the update, and the next scan picks it up.
+
+Searches refuse a generation whose revision changed during an in-place update.
+They report `stale_index` until the update publishes, rather than read
+half-updated rows or stale snapshots across an update.
+When the stored generation cannot be updated, for example after its Kit rows
+were lost, the worker builds a replacement generation with its own generation-scoped
+set rows. Searches keep the old head until the replacement publishes. Reader
+leases keep a replaced generation readable until the queries using it end; the
+worker then reserves and drops its rows. A space whose dimensions exceed the
+backend limit (8,192 on SQLite, 4,000 on PostgreSQL) or that fails for any
+other non-transient reason is skipped and reported on the worker job, so other
+spaces keep indexing.
+
+Search reads the index this way:
+
+- An unscoped semantic search asks for the nearest rows in a window that starts
+  at four times the result limit, and at least 64 rows. The window doubles when
+  the rows it returned resolve to too few documents or when a full page still
+  needs to confirm whether another eligible document exists past the window. On
+  SQLite one KNN window holds at most 4,096 rows; a search that needs more
+  reports `truncated`, while cutoff ties past 4,096 rows fall back to exact
+  scoring so tie-breaking stays deterministic.
+- A scoped search, similar documents, and duplicate grouping score exactly the
+  rows they name. They read those rows' vectors by key inside a single
+  consistent read transaction.
+- Cosine, L2, and dot-product spaces each rank by their own metric, and equal
+  scores are ordered by row identity.
+
+Restore rebuilds supported indexes from retained vector sets without calling a
+provider. Spaces above the backend dimension limit are skipped and reported as
+unsupported so supported spaces still restore. Sets whose payload is missing
+are reported as unavailable coverage that needs external re-embedding. Portable
+metadata never includes the index.
+
+On PostgreSQL, setup checks for an installed `vector` extension (and installs
+it in `public` when the server allows it), creates a companion vector-chunk
+schema (`<schema>_vectors`, or a deterministic hashed name for 56–63-byte
+schema names), and creates Kit's bookkeeping tables in the vault schema. Each
+generation then gets its own chunk table and HNSW index in the companion
+schema, keeping the metadata schema free of runtime `CREATE` privileges. An
+unscoped semantic search reads the nearest rows from that HNSW index instead of
+scanning every vector, so its results are approximate; scoped searches
+(`SearchRows` and `SearchSimilarRows`) read selected chunks by key and score
+them exactly. This needs pgvector 0.8.0 or later for iterative index scans.
+SQLite searches exactly. Without pgvector 0.8.0+ (or without runtime grants on
+the companion schema, `vector_index_sets`, or the schema holding `vector`),
+semantic and similar-document search report `vector_backend_unavailable` and
+the worker builds nothing. pgvector stores half-precision values, so face
+matching reads exact vectors from the retained sets instead.
 
 ## Explain retrieval without granting authority to a provider
 

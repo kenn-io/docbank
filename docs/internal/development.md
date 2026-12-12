@@ -471,9 +471,40 @@ all retained IDs and restore that exact counter in the import transaction;
 Value validation and immutable-record rules belong to the Go mutation paths;
 these tables alone do not provide a complete writable store.
 
+The vector index's Kit tables need pgvector 0.8.0 or later, so they are not in
+the canonical DDL or the migration chain. After migrations, setup checks for an
+installed `vector` extension (and, if absent, tries `CREATE EXTENSION IF NOT
+EXISTS vector WITH SCHEMA public` inside a savepoint so it never installs into
+`pg_catalog`). When pgvector 0.8.0+ is present, setup creates an owner-owned
+companion vector-chunk schema (`<schema>_vectors`, or a deterministic 57-byte
+hash-suffixed name when `<schema>` exceeds 55 bytes so all 63-byte v0.19.0+
+schema names keep working) tagged with `COMMENT ON SCHEMA ... IS
+'docbank:vector_chunks:<schema>'`, or adopts a pre-created empty schema owned by
+`SchemaOwner`, and applies `pgschema/vector_store.sql` into the vault metadata
+schema. If the owner lacks `CREATE ON DATABASE` and no empty companion schema
+was pre-created, setup rolls back only the companion-schema savepoint and skips
+the vector tables so existing vaults still upgrade cleanly. Reinstalling a fresh
+metadata schema refuses a non-empty companion schema left behind by a previous
+vault, so drop both schemas when resetting a disposable vault. A server without
+pgvector 0.8.0+ (or a runtime role without `USAGE, CREATE` on the companion
+schema) still sets up and opens; the Store then reports
+`ErrVectorIndexBackendUnavailable`, and semantic search reports
+`vector_backend_unavailable`. Kit's pgvector store creates each generation's
+`vector_store_chunks_g<id>` table (fixed-length `halfvec` column and HNSW
+index) inside the companion schema, and drops it on reclaim.
+`GrantPostgresRuntime` grants the runtime role `USAGE` and `CREATE` only on a
+companion schema explicitly bound to `<schema>` when `vector_store_generations`
+is installed (plus `REFERENCES` on `<schema>.vector_index_sets`), while leaving
+the metadata schema itself free of runtime `CREATE` privileges. Owner sessions
+never place the companion schema on `search_path`. `vector_index_sets` is Kit's
+documents table and is part of the canonical DDL, so catalog validation does not
+depend on the extension. See
+[Vector index](../architecture/document-processing.md#vector-index) for the
+behavior.
+
 `Validate` only reads. Its runtime role must be separate from the owner, unable
-to assume the owner role, and lack schema `CREATE` and identity-table write
-privileges. Validation checks the current role and every role the session login
+to assume the owner role, unable to create objects in the metadata schema, and
+lack identity-table write privileges. Validation checks the current role and every role the session login
 can assume, including indirect memberships. `NOINHERIT` alone does not prevent
 `SET ROLE`; PostgreSQL's [role privilege checks](https://www.postgresql.org/docs/16/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)
 resolve those grants. The operator provisions both roles. `Setup` and
@@ -2510,7 +2541,7 @@ docker run --detach --rm --name docbank-pg-test \
   --tmpfs /pgdata --env PGDATA=/pgdata/data \
   --env POSTGRES_USER=docbank_test \
   --env POSTGRES_PASSWORD=docbank_test \
-  --env POSTGRES_DB=docbank_test postgres:16
+  --env POSTGRES_DB=docbank_test pgvector/pgvector:1.0.0-pg16
 docker exec docbank-pg-test pg_isready -h 127.0.0.1 -U docbank_test -d docbank_test
 ```
 
@@ -2525,8 +2556,9 @@ The temporary-memory data directory matches CI and avoids filesystem-sync
 delays when tests repeatedly create and drop databases. Always remove the
 disposable server after the run, including after a failure.
 CI runs PostgreSQL 16 and 18 from the pgvector images pinned in
-`.github/workflows/ci.yml`. To match a CI job exactly, use that job's image in
-the first command instead of `postgres:16`. The tests
+`.github/workflows/ci.yml` (which include the pgvector extension that the
+vector index tests need). To match a CI job exactly, use that job's image in
+the first command instead of `pgvector/pgvector:1.0.0-pg16`. The tests
 create and drop a database per test and use separate real owner/runtime logins;
 the test administrator needs database, role and event-trigger creation for the
 rollback fixtures. These are test privileges, not runtime requirements.

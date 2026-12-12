@@ -1912,6 +1912,15 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 	if request.MediaSources != nil {
 		return service.searchMediaSources(ctx, request, ids, prepared)
 	}
+	if semantic {
+		available, err := service.catalog.VectorIndexAvailable(ctx)
+		if err != nil {
+			return retrieval.Report{}, err
+		}
+		if !available {
+			return retrieval.Report{}, store.ErrVectorIndexBackendUnavailable
+		}
+	}
 	closeEgress, err := service.beginSearchEgress(ctx, profile, prepared)
 	if err != nil {
 		return retrieval.Report{}, err
@@ -1963,6 +1972,13 @@ func (service *Service) ValidateSearch(ctx context.Context, request SearchReques
 func (service *Service) beginSearchEgress(ctx context.Context, profile configuredProfile, prepared preparedSearch) (func(), error) {
 	if prepared.authorization.ProviderID == "" || (prepared.mode != retrieval.ModeSemantic && prepared.mode != retrieval.ModeHybrid) {
 		return func() {}, nil
+	}
+	available, err := service.catalog.VectorIndexAvailable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !available {
+		return nil, store.ErrVectorIndexBackendUnavailable
 	}
 	binding, err := selectDocumentSearchBinding(profile.portable, prepared.bindingID, prepared.mode)
 	if err != nil {
@@ -2299,19 +2315,23 @@ func kitMediaType(value string) bool {
 	return err == nil && (mediaType == "application/pdf" || strings.HasPrefix(mediaType, "image/") || strings.HasPrefix(mediaType, "video/"))
 }
 
-func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []string) error {
-	indexer, err := NewIndexWorker(IndexWorkerConfig{Catalog: service.catalog,
-		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
-			return service.catalog.ReadVectorIndexVectorSet(ctx, service.blobs, member)
-		},
-		Mutate: service.gate.MutateContext, Owner: "embedded-index-worker", BuildLease: 5 * time.Minute,
+func (service *Service) newVectorIndexWorker(readVectorSet func(context.Context, store.VectorIndexMember) ([]byte, error)) (*IndexWorker, error) {
+	return NewIndexWorker(IndexWorkerConfig{Catalog: service.catalog,
+		ReadVectorSet: readVectorSet,
+		Mutate:        service.gate.MutateContext, Owner: "embedded-index-worker", BuildLease: 5 * time.Minute,
 		ReaderLease: 5 * time.Minute, IdleDelay: time.Millisecond, Clock: service.clock})
+}
+
+func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []string) error {
+	indexer, err := service.newVectorIndexWorker(func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+		return service.catalog.ReadVectorIndexVectorSet(ctx, service.blobs, member)
+	})
 	if err != nil {
 		return err
 	}
 	for _, vectorSpace := range sortedUnique(vectorSpaces) {
 		for {
-			_, err := indexer.Rebuild(ctx, vectorSpace)
+			_, err := indexer.sync(ctx, vectorSpace)
 			if errors.Is(err, store.ErrVectorIndexBuildInProgress) || errors.Is(err, store.ErrVectorIndexBuildFenced) ||
 				errors.Is(err, store.ErrVectorIndexSourceStale) {
 				// Another request can publish embeddings while this index builds.
@@ -2320,7 +2340,8 @@ func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []
 				}
 				continue
 			}
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
+			// Without pgvector, semantic search is off for this vault.
+			if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrVectorIndexBackendUnavailable) {
 				return err
 			}
 			break
