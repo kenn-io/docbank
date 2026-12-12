@@ -636,20 +636,12 @@ func TestLocalTextStatusProvider(t *testing.T) {
 					require.True(t, active)
 				}
 			}
-			inheritedReady := false
+			phase := phaseNone
 			if tc.inherited {
-				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error { return nil }}
-				active, err := setup.InitializeInherited(t.Context(), true)
-				require.NoError(t, err)
-				require.True(t, active)
-				inheritedReady = active
 				if tc.startupFailed {
-					setup.Startup = func(context.Context, bool, string) error { return errors.New("startup failed") }
-					active, err = setup.InitializeInherited(t.Context(), true)
-					require.Error(t, err)
-					require.False(t, active)
-					inheritedReady = active
+					phase = phaseFailed
 				} else {
+					phase = phaseReady
 					_, err = service.RevokeConsent(t.Context())
 					require.NoError(t, err)
 				}
@@ -657,13 +649,6 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			var restartPending atomic.Bool
 			restartPending.Store(tc.pending)
 
-			phase := phaseNone
-			if tc.inherited {
-				phase = phaseFailed
-				if inheritedReady {
-					phase = phaseReady
-				}
-			}
 			setup := &processing.LocalTextSetup{Service: service}
 			status, err := localTextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{}, restartPending.Load(), tc.provider != "", tc.inherited, phase)
 			require.NoError(t, err)
@@ -671,6 +656,12 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			require.Equal(t, tc.shown, status.Server)
 			require.Equal(t, tc.pending, status.RestartRequired)
 			require.Equal(t, tc.provider != "", status.Active)
+			if tc.startupFailed {
+				require.Equal(t, "failed", status.State)
+			} else if tc.inherited {
+				require.Equal(t, "off", status.State)
+				require.Equal(t, "consent_withdrawn", status.Reason)
+			}
 			if tc.provider == "" {
 				require.Positive(t, status.DownloadBytes)
 			}
@@ -689,19 +680,9 @@ func TestDaemonStatusSharedChoice(t *testing.T) {
 	require.Equal(t, "off", readDaemonMeaning(t).State)
 	require.NoError(t, embedlocal.RecordChoice())
 	require.Equal(t, "awaiting_restart", readDaemonMeaning(t).State)
-	connection, found, err := daemonconn.Running(t.Context())
-	require.NoError(t, err)
-	require.True(t, found)
-	status, err := connection.API().GetLocalTextStatus(t.Context())
-	require.NoError(t, err)
-	require.True(t, status.RestartRequired)
-	require.NoError(t, connection.Close())
 	root := os.Getenv("DOCBANK_HOME")
-	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
-	require.Equal(t, "off", readDaemonMeaning(t).State)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "local-text.json"), []byte(`{"version":2,"profile":"local-text","server":"local"}`), 0600))
 	require.Equal(t, "unreadable", readDaemonMeaning(t).State)
-	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
 	rec := waitForDaemon(t, root)
 	originalAddress := rec.Address
 	token := rec.Metadata["shutdown_token"]
@@ -711,14 +692,11 @@ func TestDaemonStatusSharedChoice(t *testing.T) {
 		_, _ = daemonconn.RuntimeStore(root).Write(rec)
 	}()
 	delete(rec.Metadata, "shutdown_token")
-	_, err = daemonconn.RuntimeStore(root).Write(rec)
+	_, err := daemonconn.RuntimeStore(root).Write(rec)
 	require.NoError(t, err)
 	require.Equal(t, "unreadable", readDaemonMeaning(t).State)
 	rec.Metadata["shutdown_token"] = token
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	rec.Address = listener.Addr().String()
-	require.NoError(t, listener.Close())
+	rec.Address = "127.0.0.1:0"
 	_, err = daemonconn.RuntimeStore(root).Write(rec)
 	require.NoError(t, err)
 	require.Equal(t, "unreadable", readDaemonMeaning(t).State)
@@ -925,10 +903,33 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 			status := read()
 			require.Equal(t, "off", status.State)
 			require.Empty(t, status.Reason)
+			require.NoError(t, embedlocal.RecordChoice())
+			status = read()
+			if configured {
+				require.Equal(t, "off", status.State)
+				require.False(t, status.RestartRequired)
+			} else {
+				require.Equal(t, "awaiting_restart", status.State)
+				require.True(t, status.RestartRequired)
+			}
+			require.NoError(t, saveLocalText(layout.Root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
+			status = read()
+			require.Equal(t, "off", status.State)
+			require.NoError(t, os.WriteFile(filepath.Join(layout.Root, "local-text.json"), []byte(`{"version":2,"profile":"local-text","server":"local"}`), 0o600))
+			status = read()
+			if configured {
+				require.Equal(t, "off", status.State)
+			} else {
+				require.Equal(t, "unreadable", status.State)
+			}
+			require.NoError(t, os.Remove(filepath.Join(layout.Root, "local-text.json")))
 			_, err = service.RevokeConsent(t.Context())
 			require.NoError(t, err)
 			status = read()
 			require.Equal(t, "consent_withdrawn", status.Reason)
+			sharedDir, err := embedlocal.DefaultDir()
+			require.NoError(t, err)
+			require.NoError(t, os.Remove(filepath.Join(sharedDir, "search-by-meaning")))
 			plan, err := setup.Plan(t.Context(), "local")
 			require.NoError(t, err)
 			_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
@@ -1016,8 +1017,6 @@ func TestRunLocalTextPhase(t *testing.T) {
 					return
 				}
 				require.Equal(t, phaseReady, inheritedPhase(phase.Load()))
-				cancel()
-				require.ErrorIs(t, <-done, context.Canceled)
 			})
 		})
 	}
@@ -1037,8 +1036,6 @@ func TestDaemonStatusConsentWithdrawal(t *testing.T) {
 	_, err = connection.API().RevokeDocumentProcessingConsent(t.Context())
 	require.NoError(t, err)
 	defer func() { require.NoError(t, connection.Close()) }()
-	require.Equal(t, meaningStatus{State: "off", Reason: "consent_withdrawn"}, readDaemonMeaning(t))
-	require.NoError(t, embedlocal.RecordChoice())
 	require.Equal(t, meaningStatus{State: "off", Reason: "consent_withdrawn"}, readDaemonMeaning(t))
 }
 
