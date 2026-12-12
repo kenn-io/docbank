@@ -5764,7 +5764,11 @@
                   <!-- Discovery can finish after the search, so the hint waits for it to confirm. -->
                   {#if naturalProfilesLoaded && !naturalProfile}
                     {@const status = localText.status}
-                    <div class="banner search-note" role="status" aria-live="polite">
+                    <div
+                      class="banner search-note search-meaning-hint"
+                      role="status"
+                      aria-live="polite"
+                    >
                       {#if status?.restart_required}
                         Restart required
                         <RestartDocbank {restart} size="sm" />
@@ -6705,7 +6709,7 @@
   }
 
   /* Buttons overhang the row's padding, so swapping Turn on for the taller Restart button leaves the results below in place. */
-  .search-note :global(button) {
+  .search-meaning-hint :global(button) {
     margin-block: -6px;
   }
 
