@@ -359,6 +359,30 @@ func TestPhotoSuggestionRanksBelowAuthoredTextAndMarksItself(t *testing.T) {
 	require.Equal(t, owned.ID, snapshot.Rows[0].AssetID, "a frozen snapshot keeps the same order")
 }
 
+func requireSuggestionOnlyRankFill(t *testing.T, s *Store, compiled CompiledQuery, nodeID int64) {
+	t.Helper()
+	statement, args, err := rankedPhotoStatement(compiled, "", CoverageSelection{}, 250, false, true, nil, true)
+	require.NoError(t, err)
+	// The full query may exceed SQLite's nesting limit. Check the fill's
+	// suggestion-only population separately.
+	prefix, _, found := strings.Cut(statement, "candidates AS MATERIALIZED (")
+	require.True(t, found)
+	statement = strings.TrimSuffix(prefix, ", ") + " SELECT asset_id FROM suggestion_only"
+	rows, err := s.db.QueryContext(t.Context(), statement, args[:strings.Count(statement, "?")]...)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var suggestionOnly []string
+	for rows.Next() {
+		var id string
+		require.NoError(t, rows.Scan(&id))
+		suggestionOnly = append(suggestionOnly, id)
+	}
+	require.NoError(t, rows.Err())
+	asset, err := s.PhotoAssetForNode(t.Context(), nodeID)
+	require.NoError(t, err)
+	require.Equal(t, []string{asset.ID}, suggestionOnly)
+}
+
 func TestPhotoSuggestionCollapsedNegation(t *testing.T) {
 	t.Parallel()
 	for _, dc := range walkTestDrivers() {
@@ -375,27 +399,7 @@ func TestPhotoSuggestionCollapsedNegation(t *testing.T) {
 			require.NoError(t, err)
 			putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "coast"})
 			value := snapshotTestQuery(t, `{"syntax":"advanced","text":"harbor AND NOT coast","filters":{"collapse_duplicates":true},"sort":{"field":"relevance","direction":"desc"}}`)
-			compiled := mustPhotoCompiled(t, s, value)
-			statement, args, err := rankedPhotoStatement(compiled, "", CoverageSelection{}, 250, false, true, nil, true)
-			require.NoError(t, err)
-			// Check the fill population independently when SQLite falls back
-			// from the full relevance query because it is nested too deeply.
-			prefix, _, found := strings.Cut(statement, "candidates AS MATERIALIZED (")
-			require.True(t, found)
-			statement = strings.TrimSuffix(prefix, ", ") + " SELECT asset_id FROM suggestion_only"
-			rows, err := s.db.QueryContext(ctx, statement, args[:strings.Count(statement, "?")]...)
-			require.NoError(t, err)
-			defer func() { require.NoError(t, rows.Close()) }()
-			var suggestionOnly []string
-			for rows.Next() {
-				var id string
-				require.NoError(t, rows.Scan(&id))
-				suggestionOnly = append(suggestionOnly, id)
-			}
-			require.NoError(t, rows.Err())
-			secondAsset, err := s.PhotoAssetForNode(ctx, second.ID)
-			require.NoError(t, err)
-			require.Equal(t, []string{secondAsset.ID}, suggestionOnly)
+			requireSuggestionOnlyRankFill(t, s, mustPhotoCompiled(t, s, value), second.ID)
 			request := PhotoBrowseRequest{Query: value}
 			check := func(t *testing.T) {
 				t.Helper()
@@ -407,11 +411,7 @@ func TestPhotoSuggestionCollapsedNegation(t *testing.T) {
 			}
 			t.Run("first relevance", check)
 			searches := 0
-			recordPhotoStatements(t, s, func(statement string) {
-				if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
-					searches++
-				}
-			})
+			recordPhotoFTSSearches(t, s, &searches)
 			t.Run("cached relevance", check)
 			require.Zero(t, searches)
 			request.Query.Sort.Field = "name"
@@ -440,27 +440,7 @@ func TestPhotoSuggestionSavedCollapsedNegation(t *testing.T) {
 	_, err = s.CreateSavedQuery(ctx, "Choice", "", SavedQueryKindQuery, []byte(`{"text":"harbor","filters":{"collapse_duplicates":true}}`))
 	require.NoError(t, err)
 	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":"relevance","direction":"desc"}}`)
-	compiled := mustPhotoCompiled(t, s, value)
-	statement, args, err := rankedPhotoStatement(compiled, "", CoverageSelection{}, 250, false, true, nil, true)
-	require.NoError(t, err)
-	// SQLite's nesting limit forces this full query to fall back. Run its
-	// suggestion-only population separately to check what the fill would save.
-	prefix, _, found := strings.Cut(statement, "candidates AS MATERIALIZED (")
-	require.True(t, found)
-	statement = strings.TrimSuffix(prefix, ", ") + " SELECT asset_id FROM suggestion_only"
-	rows, err := s.db.QueryContext(ctx, statement, args[:strings.Count(statement, "?")]...)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, rows.Close()) }()
-	var suggestionOnly []string
-	for rows.Next() {
-		var id string
-		require.NoError(t, rows.Scan(&id))
-		suggestionOnly = append(suggestionOnly, id)
-	}
-	require.NoError(t, rows.Err())
-	secondAsset, err := s.PhotoAssetForNode(ctx, second.ID)
-	require.NoError(t, err)
-	require.Equal(t, []string{secondAsset.ID}, suggestionOnly)
+	requireSuggestionOnlyRankFill(t, s, mustPhotoCompiled(t, s, value), second.ID)
 	for _, tc := range []struct{ name, sort string }{{"first relevance", "relevance"}, {"cached relevance", "relevance"}, {"name", "name"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			page := browsePhotoPage(t, s, fmt.Sprintf(`{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":%q,"direction":"desc"}}`, tc.sort))

@@ -26,6 +26,34 @@ type captureSuggestionQuery struct {
 	args []any
 }
 
+type cancelAfterFacetCheck struct {
+	context.Context
+
+	cancel context.CancelFunc
+	armed  *atomic.Bool
+}
+
+// Cancel after the facet checks its context and before the memo is stored.
+func (c cancelAfterFacetCheck) Err() error {
+	err := c.Context.Err()
+	if err == nil && c.armed.Load() {
+		c.cancel()
+	}
+	return err
+}
+
+type detachedFacetQuery struct {
+	metadataQuerier
+
+	armed *atomic.Bool
+}
+
+func (q detachedFacetQuery) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
+	rows, err := q.metadataQuerier.QueryContext(context.WithoutCancel(ctx), statement, args...)
+	q.armed.Store(true)
+	return rows, err
+}
+
 func (q *captureSuggestionQuery) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
 	if strings.HasPrefix(statement, "SELECT a.asset_id FROM photo_assets a WHERE") {
 		q.args = append([]any(nil), args...)
@@ -111,15 +139,14 @@ func TestPhotoSearchTimelineYearLimitsAndCancellation(t *testing.T) {
 	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor"}`)
 	compiled := mustPhotoCompiled(t, s, value)
 	for _, tc := range []struct {
-		name      string
-		members   int64
-		bytes     int64
-		cancel    bool
-		available bool
+		name    string
+		members int64
+		bytes   int64
+		cancel  bool
 	}{
-		{"member limit", 2, 1 << 20, false, true},
-		{"byte limit", 100, 50, false, true},
-		{"cancelled read", 100, 1 << 20, true, false},
+		{"member limit", 2, 1 << 20, false},
+		{"byte limit", 100, 50, false},
+		{"cancelled read", 100, 1 << 20, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s.photoSearchMemo = photoSearchMemo{}
@@ -133,12 +160,15 @@ func TestPhotoSearchTimelineYearLimitsAndCancellation(t *testing.T) {
 				defer cancel()
 				_, err = materializeCaptureDayFacet(cancelled, cancelCaptureDayQuery{metadataQuerier: s.db, cancel: cancel}, compiled, "", CoverageSelection{}, tc.members, tc.bytes, read)
 				require.ErrorIs(t, err, context.Canceled)
-				err = photoFacetMemoStore(cancelled, compiled, CoverageSelection{}, nil, options, nil, nil, 0)
+				groupCtx, cancelGroup := context.WithCancel(ctx)
+				defer cancelGroup()
+				var armed atomic.Bool
+				_, err = materializeSharedPhotoFacets(cancelAfterFacetCheck{Context: groupCtx, cancel: cancelGroup, armed: &armed}, detachedFacetQuery{metadataQuerier: s.db, armed: &armed}, compiled, "", CoverageSelection{}, []string{"year"}, options)
 				require.ErrorIs(t, err, context.Canceled)
 			} else {
 				facet, err := materializeCaptureDayFacet(ctx, s.db, compiled, "", CoverageSelection{}, tc.members, tc.bytes, read)
 				require.NoError(t, err)
-				require.Equal(t, tc.available, facet.Available)
+				require.True(t, facet.Available)
 			}
 			_, hit, err := photoFacetMemoLoad(ctx, s.db, compiled, CoverageSelection{}, []string{"year"}, options)
 			require.NoError(t, err)
@@ -153,10 +183,10 @@ func TestPhotoSearchTimelineOverlapsYearAndKeepsHiddenSeparate(t *testing.T) {
 	s.photoSearchTest = &photoSearchTestHooks{}
 	ctx := t.Context()
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-	for i, date := range []string{"2024-01-01T12:00:00Z", "2023-01-01T12:00:00Z"} {
+	for i, date := range []string{"2024-01-01T12:00:00Z", "2023-01-01T12:00:00Z", "2023-01-01T12:00:00Z"} {
 		node := browsePhotoNode(t, s, fmt.Sprintf("harbor-%d.jpg", i), browseHash(fmt.Sprint("timeline-hidden", i)), "image/jpeg")
 		browsePhotoMetadata(t, s, node, date, exifCapture(date))
-		if i == 0 {
+		if i != 1 {
 			asset, err := s.PhotoAssetForNode(ctx, node.ID)
 			require.NoError(t, err)
 			_, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
@@ -170,6 +200,13 @@ func TestPhotoSearchTimelineOverlapsYearAndKeepsHiddenSeparate(t *testing.T) {
 	var timeline SnapshotProjection
 	var page PhotoBrowsePage
 	var pinned atomic.Bool
+	var recordTimeline atomic.Bool
+	var timelineSearches atomic.Int32
+	recordPhotoStatements(t, s, func(statement string) {
+		if recordTimeline.Load() && strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
+			timelineSearches.Add(1)
+		}
+	})
 	entered, resume := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(resume) })
 	defer release()
@@ -189,11 +226,14 @@ func TestPhotoSearchTimelineOverlapsYearAndKeepsHiddenSeparate(t *testing.T) {
 	})
 	<-entered
 	page, pageErr = s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
+	recordTimeline.Store(true)
 	release()
 	wg.Wait()
+	recordTimeline.Store(false)
 	s.photoSearchTest.afterLexicalPinHook = nil
 	require.NoError(t, timelineErr)
 	require.NoError(t, pageErr)
+	require.Zero(t, timelineSearches.Load(), "the pinned timeline reuses the match from the selected-year request")
 	day := facetByDimension(t, timeline, "capture_day")
 	require.True(t, day.Available)
 	require.Len(t, day.Values, 1)
