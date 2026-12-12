@@ -968,7 +968,7 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) bool 
 		setup.skips = make(map[localTextSkipKey]*localTextSkip)
 	}
 	key := localTextSkipKey{item.ContentVersionID, item.Name}
-	failed := code == string(store.EmbeddingFailureInvalidResponse) || code == string(store.EmbeddingFailureInputRejected) || code == string(store.EmbeddingFailureAuthorization) || code == string(store.EmbeddingFailureStaleAuthority)
+	failed := code == "tokenizer_limit" || code == "rendition_failed" || code == string(store.EmbeddingFailureInvalidResponse) || code == string(store.EmbeddingFailureInputRejected) || code == string(store.EmbeddingFailureAuthorization) || code == string(store.EmbeddingFailureStaleAuthority)
 	if entry, exists := setup.skips[key]; exists {
 		entry.failed = entry.failed || failed
 		return false
@@ -997,7 +997,7 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) bool 
 		logger.Warn(cmp.Or(setup.lane, "local-text")+" skip limit reached; additional ineligible files will be inspected again", "limit", limit)
 		setup.skipWarned = true
 	}
-	return !failed
+	return true
 }
 
 // FailedDocuments lists documents that could not be indexed by the current lane.

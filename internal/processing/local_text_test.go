@@ -638,6 +638,7 @@ func TestLocalTextPermanentFailureLeavesSweep(t *testing.T) {
 			var logs bytes.Buffer
 			setup.logger = slog.New(slog.NewTextHandler(&logs, nil))
 			require.NoError(t, setup.process(t.Context(), item))
+			require.Contains(t, setup.FailedDocuments(), LocalTextFailure{NodeID: node.ID, Name: name})
 			logged := logs.String()
 			require.Contains(t, logged, failure)
 			targets, err := setup.targets(t.Context(), "", 50)
@@ -1246,12 +1247,6 @@ func TestLocalTextFailedDocumentAllowsSearchAndRemainsVisible(t *testing.T) {
 	})
 }
 
-type limitedLocalTextTokenizer struct{ embeddingIntegrationTokenizer }
-
-func (limitedLocalTextTokenizer) Tokenize(string, int) ([]document.TokenBoundary, error) {
-	return nil, document.ErrTokenizerLimit
-}
-
 func TestLocalTextSkipOverflow(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []bool{false, true} {
@@ -1260,11 +1255,6 @@ func TestLocalTextSkipOverflow(t *testing.T) {
 				var calls atomic.Int64
 				provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}, embed: func(context.Context) error { calls.Add(1); return nil }}
 				fixture, setup := localTextFailedJobFixture(t, provider)
-				profile := setup.Service.profiles["pdf"]
-				if !failure {
-					profile.tokenizers["chunk"] = limitedLocalTextTokenizer{}
-				}
-				setup.Service.profiles[config.LocalTextProfile] = profile
 				setup.Selected, setup.skipLimit = config.LocalTextProfile, 2
 				setup.Service.SetBuilding(true)
 				var active atomic.Int64
@@ -1275,7 +1265,7 @@ func TestLocalTextSkipOverflow(t *testing.T) {
 				var failedNode int64
 				for i := range 3 {
 					mediaType := "application/pdf"
-					if failure && i < 2 {
+					if !failure || i < 2 {
 						mediaType = "application/octet-stream"
 					}
 					node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("source-%d.pdf", i), written.Hash, written.Size, mediaType, processingBlobPhysical(t, written))
@@ -1284,7 +1274,7 @@ func TestLocalTextSkipOverflow(t *testing.T) {
 						failedNode = node.ID
 					}
 					if failure && i < 2 {
-						setup.skip(store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "tokenizer_limit")
+						setup.skip(store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "")
 					}
 				}
 				ctx, cancel := context.WithCancel(t.Context())
@@ -1329,6 +1319,39 @@ func TestLocalTextSkipOverflow(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestLocalTextFailedOverflowFinishesCoverage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}}
+		fixture, setup := localTextFailedJobFixture(t, provider)
+		setup.skipLimit = 1
+		setup.Service.SetBuilding(true)
+		var active atomic.Int64
+		setup.ActivityBegin = func() { active.Add(1) }
+		setup.ActivityEnd = func() { active.Add(-1) }
+		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
+		require.NoError(t, err)
+		for i := range 2 {
+			_, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("failure-%d.pdf", i), written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+			require.NoError(t, err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- setup.Backfill(ctx, nil) }()
+		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+		for range 30 {
+			synctest.Wait()
+			if !setup.Service.Building() {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		require.False(t, setup.Service.Building())
+		require.Zero(t, active.Load())
+		require.Len(t, setup.FailedDocuments(), 1)
+	})
 }
 
 func TestLocalTextRetriesFailedJobOncePerStart(t *testing.T) {
