@@ -223,6 +223,14 @@ it("says which documents could not be indexed", async () => {
   expect(screen.queryByText(/Can't read/)).toBeNull();
 });
 
+it("says when more documents failed than it names", async () => {
+  open("search-by-meaning", {
+    status: { ...rebuilding, failed_documents: ["a.pdf"], failed_documents_incomplete: true },
+  });
+
+  expect(await screen.findByText(/Couldn't index a\.pdf, and others/)).toBeTruthy();
+});
+
 it("rereads a rebuilding status until the rebuild ends", async () => {
   vi.useFakeTimers();
   const props = open("search-by-meaning", { status: rebuilding });

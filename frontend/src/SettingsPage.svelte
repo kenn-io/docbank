@@ -113,7 +113,7 @@
           }),
           ...(meaning?.building && {
             turningOn: "Rebuilding",
-            meanwhile: rebuildNote(meaning.failed_documents),
+            meanwhile: rebuildNote(meaning.failed_documents, meaning.failed_documents_incomplete),
           }),
         },
   );
@@ -152,9 +152,10 @@
     if (searchByMeaning.status?.restart_required && !searchByMeaning.error) await restart();
   }
 
-  function rebuildNote(failed: string[] = []): string {
+  function rebuildNote(failed: string[] = [], incomplete = false): string {
     const meanwhile = "Keyword search works meanwhile";
-    return failed.length ? `Couldn't index ${failed.join(", ")}. ${meanwhile}.` : meanwhile;
+    const names = failed.join(", ") + (incomplete ? ", and others" : "");
+    return failed.length ? `Couldn't index ${names}. ${meanwhile}.` : meanwhile;
   }
 
   function activeState(status: generated.LocalTextStatus): SearchByMeaningState {

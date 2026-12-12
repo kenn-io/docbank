@@ -506,6 +506,7 @@ func localTextRebuildStatus(ctx context.Context, setup *processing.LocalTextSetu
 	status, err := localTextStatus(ctx, profiles, service, restartPending, inherited, inheritedReady, choice)
 	if status.Active && service.Building() {
 		status.Building, status.FailedDocuments = true, setup.FailedDocuments()
+		status.FailedDocumentsIncomplete = setup.FailedDocumentsIncomplete()
 	}
 	return status, err
 }

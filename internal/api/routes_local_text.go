@@ -20,6 +20,8 @@ type LocalTextStatus struct {
 	Building bool `json:"building,omitempty"`
 	// FailedDocuments names documents that can't be indexed and hold the rebuild open.
 	FailedDocuments []string `json:"failed_documents,omitempty"`
+	// FailedDocumentsIncomplete means more documents failed than FailedDocuments names.
+	FailedDocumentsIncomplete bool `json:"failed_documents_incomplete,omitempty"`
 }
 
 type LocalTextPlanRequest struct {
