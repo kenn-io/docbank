@@ -403,6 +403,10 @@ func TestPhotoSuggestionPlainMatchCanComeFromAnotherFile(t *testing.T) {
 		searches = 0
 		got := browsePhotoPage(t, s, query)
 		require.Equal(t, want, got)
+		require.Len(t, got.Items, 2)
+		require.Equal(t, pair.ID, got.Items[0].AssetID)
+		require.Equal(t, authored.ID, got.Items[1].AssetID)
+		require.False(t, got.Items[0].MatchedAISuggestion)
 		require.Zero(t, searches)
 	})
 	t.Run("snapshot order", func(t *testing.T) {
