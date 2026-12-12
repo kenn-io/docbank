@@ -287,15 +287,16 @@ func BenchmarkPhotoSearchFollowUp(b *testing.B) {
 	require.NoError(b, err)
 	yearCounts := year
 	yearCounts.Sort.Field = "capture_time"
+	s.photoSearchTest = &photoSearchTestHooks{}
 	zero := 0
 	for _, part := range []string{"page_camera", "page_year", "counts_camera", "counts_year", "timeline"} {
 		for _, enabled := range []bool{false, true} {
 			label := "uncached"
 			if enabled {
 				label = "cached"
-				s.photoSearchMemoBudget = nil
+				s.photoSearchTest.budget = nil
 			} else {
-				s.photoSearchMemoBudget = &zero
+				s.photoSearchTest.budget = &zero
 			}
 			b.Run(part+"/"+label, func(b *testing.B) {
 				run := func() error {

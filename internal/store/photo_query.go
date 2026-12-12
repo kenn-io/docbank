@@ -346,8 +346,8 @@ func (s *Store) ListPhotoAssets(
 			if err != nil {
 				return err
 			}
-			if useSearch && !suggestions {
-				matched, err := photoSearchRankPopulation(ctx, q, compiled, generation.ID, coverage, read)
+			if useSearch {
+				matched, err := photoSearchRankPopulation(ctx, q, compiled, generation.ID, coverage, read, suggestions)
 				if err != nil {
 					return err
 				}
@@ -848,7 +848,9 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	// Without suggestion-searchable text every match is a plain one.
 	var plain compiledQueryFragment
 	plainCTE, plainJoin, plainMatch := "", "", "1"
-	if content != "" && suggestions {
+	if cached != nil {
+		plainMatch = `MAX(eligible.plain)`
+	} else if content != "" && suggestions {
 		withoutSuggestion := compiled
 		withoutSuggestion.withoutSuggestion = true
 		if plain, err = photoBrowsePopulation(withoutSuggestion, generation, coverage); err != nil {

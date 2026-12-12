@@ -2440,8 +2440,8 @@ func (s *Store) withLexicalGenerationReadLease(
 	ctx context.Context, retainLease bool,
 	fn func(queryer metadataQuerier, generation LexicalGeneration) error,
 ) (retLease *LexicalGenerationLease, needsConfirm bool, retErr error) {
-	if s.beforeLexicalReadHook != nil {
-		s.beforeLexicalReadHook()
+	if s.photoSearchTest != nil && s.photoSearchTest.beforeLexicalReadHook != nil {
+		s.photoSearchTest.beforeLexicalReadHook()
 	}
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
@@ -2495,8 +2495,8 @@ func (s *Store) withLexicalGenerationReadLease(
 		lease, activeAfter, seqAfter = s.pinLexicalGeneration(generation, retainLease)
 		needsConfirm = retainLease && (activeBefore || activeAfter || seqBefore != seqAfter)
 	}
-	if s.afterLexicalPinHook != nil {
-		s.afterLexicalPinHook()
+	if s.photoSearchTest != nil && s.photoSearchTest.afterLexicalPinHook != nil {
+		s.photoSearchTest.afterLexicalPinHook()
 	}
 	if err := fn(conn, generation); err != nil {
 		return nil, false, err

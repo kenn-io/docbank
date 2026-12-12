@@ -219,7 +219,7 @@ func materializeCaptureDayFacet(
 	if err != nil {
 		return SnapshotFacet{}, err
 	}
-	if read != nil && photoSearchEligible(compiled) {
+	if read != nil {
 		unpicked := photoSearchUnpicked(compiled.Query)
 		listed, _, hit, err := lookupPhotoSearchMatch(ctx, q, unpicked, false, generation, coverage, read)
 		if err != nil {
@@ -657,7 +657,7 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 	}
 	searchOnce := !compiled.postgres && compiled.Query.Text != "" && !compiled.Query.Filters.CollapseDuplicates &&
 		len(dimensions) > 1 && !reflect.DeepEqual(unpicked.Filters, compiled.Query.Filters)
-	if options.SearchRead != nil && photoSearchEligible(compiled) {
+	if options.SearchRead != nil {
 		unpicked = photoSearchUnpicked(compiled.Query)
 		searchOnce = !reflect.DeepEqual(unpicked.Filters, compiled.Query.Filters)
 	}

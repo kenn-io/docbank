@@ -31,10 +31,7 @@ type Store struct {
 	writeRevision            atomic.Uint64
 	commitsInFlight          atomic.Int32
 	photoSearchMemo          photoSearchMemo
-	photoSearchMemoBudget    *int // Test override.
-	beforeLexicalReadHook    func()
-	afterLexicalPinHook      func()
-	afterCommitHook          func()
+	photoSearchTest          *photoSearchTestHooks
 	postgresConfig           *pgx.ConnConfig // Pinned runtime configuration for independently owned read pools.
 	postgresSchema           string          // Empty for SQLite; PostgreSQL pools use this schema as their search path.
 	postgresPrimaryBound     bool
@@ -676,8 +673,8 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 	}
 	commitErr := tx.Commit()
 	if wrote {
-		if s.afterCommitHook != nil && commitErr == nil {
-			s.afterCommitHook()
+		if s.photoSearchTest != nil && s.photoSearchTest.afterCommitHook != nil && commitErr == nil {
+			s.photoSearchTest.afterCommitHook()
 		}
 		s.writeRevision.Add(1)
 		s.commitsInFlight.Add(-1)
