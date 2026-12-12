@@ -288,6 +288,18 @@ func BenchmarkPhotoSearchFollowUp(b *testing.B) {
 	yearCounts := year
 	yearCounts.Sort.Field = "capture_time"
 	s.photoSearchTest = &photoSearchTestHooks{}
+	first := value
+	first.Filters.Cameras = nil
+	b.Run("first_page", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			b.StopTimer()
+			s.photoSearchMemo = photoSearchMemo{}
+			b.StartTimer()
+			_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: first, PageSize: 250}, nil)
+			require.NoError(b, err)
+		}
+	})
 	zero := 0
 	for _, part := range []string{"page_camera", "page_year", "counts_camera", "counts_year", "timeline"} {
 		for _, enabled := range []bool{false, true} {
