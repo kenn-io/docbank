@@ -165,10 +165,6 @@ test("file table has no side borders or shadow", async ({ page }) => {
       Object.assign(globalThis, { __KIT_UI_HOST_THEME__: "quiet" });
     });
     await page.goto(await fixture.run("web", "--no-browser"));
-    await page
-      .getByRole("navigation", { name: "Docbank navigation" })
-      .getByRole("button", { name: "All files" })
-      .click();
     const table = page.locator(".browser .kit-table-wrapper");
     await expect(table.getByRole("row").nth(1)).toBeVisible();
     await expect(table).toHaveCSS("border-top-width", "1px");
@@ -186,10 +182,6 @@ test("inspector divider aligns with the table and panel", async ({ page }) => {
   try {
     await fixture.seed(1);
     await page.goto(await fixture.run("web", "--no-browser"));
-    await page
-      .getByRole("navigation", { name: "Docbank navigation" })
-      .getByRole("button", { name: "All files" })
-      .click();
     await expect(page.locator(".browser .kit-table-wrapper").getByRole("row").nth(1)).toBeVisible();
     const divider = page.getByRole("separator", { name: "Resize document inspector" });
     const placement = await divider.evaluate((handle) => {
