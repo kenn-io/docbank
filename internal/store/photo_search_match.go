@@ -109,7 +109,7 @@ func (read *photoSearchRead) remember(key [32]byte, value string) {
 	memo.mu.Lock()
 	defer memo.mu.Unlock()
 	size := len(value) + photoSearchEntryOverhead
-	if read.store.WriteRevision() != read.revision || size > budget || budget <= 0 {
+	if read.store.WriteRevision() != read.revision || size > budget {
 		return
 	}
 	if memo.revision < read.revision {
