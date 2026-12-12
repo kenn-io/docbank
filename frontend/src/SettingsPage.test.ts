@@ -240,6 +240,17 @@ it("reports indexing failures when no failed document names are available", asyn
   expect(screen.getByText(/keyword search works meanwhile/i)).toBeTruthy();
 });
 
+it.each([
+  { failed_documents: ["synthetic-unreadable.pdf"], failed_documents_incomplete: false },
+  { failed_documents: [], failed_documents_incomplete: true },
+])("shows search rebuild needs attention when documents fail: %o", async (failure) => {
+  open("search-by-meaning", { status: { ...rebuilding, ...failure } });
+
+  expect(await screen.findByText(/needs attention/i)).toBeTruthy();
+  expect(screen.getByText(/keyword search works meanwhile/i)).toBeTruthy();
+  expect(screen.queryByRole("status", { name: "Search by meaning setup" })).toBeNull();
+});
+
 it("rereads a rebuilding status until the rebuild ends", async () => {
   vi.useFakeTimers();
   const props = open("search-by-meaning", { status: rebuilding });
