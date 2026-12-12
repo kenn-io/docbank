@@ -246,6 +246,9 @@ func TestPhotoRankedYearKeepsCandidateIndex(t *testing.T) {
 			if tc.seek {
 				require.Contains(t, plan, "SEARCH candidates USING AUTOMATIC COVERING INDEX")
 				require.NotContains(t, plan, "SCAN candidates")
+				if tc.name == "year" {
+					require.Contains(t, plan, "photo_timeline_sort_key")
+				}
 			} else {
 				require.NotContains(t, plan, "photo_timeline_sort_key")
 			}
