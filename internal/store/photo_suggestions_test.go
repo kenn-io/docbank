@@ -359,6 +359,37 @@ func TestPhotoSuggestionRanksBelowAuthoredTextAndMarksItself(t *testing.T) {
 	require.Equal(t, owned.ID, snapshot.Rows[0].AssetID, "a frozen snapshot keeps the same order")
 }
 
+func TestPhotoSuggestionSavedCollapsedNegation(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	hash := browseHash("saved-suggestion-duplicates")
+	first := browsePhotoNode(t, s, "alpha.jpg", hash, "image/jpeg")
+	second := browsePhotoNode(t, s, "bravo-harbor.jpg", hash, "image/jpeg")
+	_, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
+	require.NoError(t, err)
+	asset, err := s.PhotoAssetForNode(ctx, first.ID)
+	require.NoError(t, err)
+	putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "harbor"})
+	_, err = s.CreateSavedQuery(ctx, "Choice", "", SavedQueryKindQuery, []byte(`{"text":"harbor","filters":{"collapse_duplicates":true}}`))
+	require.NoError(t, err)
+	for _, sort := range []string{"relevance", "relevance", "name"} {
+		page := browsePhotoPage(t, s, fmt.Sprintf(`{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":%q}}`, sort))
+		require.Len(t, page.Items, 1)
+		require.Equal(t, second.ID, page.Items[0].NodeID)
+		require.True(t, page.Items[0].MatchedAISuggestion)
+	}
+	zero := 0
+	s.photoSearchTest = &photoSearchTestHooks{budget: &zero}
+	page := browsePhotoPage(t, s, `{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":"relevance"}}`)
+	require.Len(t, page.Items, 1)
+	require.True(t, page.Items[0].MatchedAISuggestion)
+	_, err = s.db.ExecContext(ctx, `DELETE FROM photo_suggestions`)
+	require.NoError(t, err)
+	page = browsePhotoPage(t, s, `{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":"relevance"}}`)
+	require.Empty(t, page.Items)
+}
+
 func TestPhotoSuggestionPlainMatchCanComeFromAnotherFile(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

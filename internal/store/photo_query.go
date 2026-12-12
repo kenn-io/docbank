@@ -823,7 +823,9 @@ func markSuggestionOnlyMatches(
 		return err
 	}
 	var candidates map[string]bool
-	if !compiled.postgres {
+	// A collapsed saved search can change another duplicate's membership when
+	// a suggestion changes its representative, including under negation.
+	if !compiled.postgres && !compiled.predicate.collapsedSaved {
 		ids := make([]string, len(items))
 		for i, item := range items {
 			ids[i] = item.AssetID
@@ -941,7 +943,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	} else if content != "" && suggestions {
 		withoutSuggestion := compiled
 		withoutSuggestion.withoutSuggestion = true
-		if fill {
+		if fill && !compiled.predicate.collapsedSaved {
 			// Restrict the suggestion-free pass to photos whose suggestion contains
 			// an operand; other photos cannot change when suggestions are excluded.
 			candidates := compiledQueryFragment{sql: `n.id IN (SELECT pf.node_id FROM photo_files pf JOIN suggested ON suggested.asset_id=pf.asset_id)`}
@@ -959,6 +961,10 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 			}
 			// Excluding suggestions can change which file in the photo matches.
 			plainCTE = `plain AS MATERIALIZED (SELECT DISTINCT f.asset_id FROM (` + plain.sql + `) matched JOIN photo_files f ON f.node_id=matched.node_id), `
+			if fill {
+				// Cache the full suggestion-free result for each eligible photo.
+				plainCTE += `suggestion_only AS MATERIALIZED (SELECT DISTINCT f.asset_id FROM eligible JOIN photo_files f ON f.node_id=eligible.node_id LEFT JOIN plain ON plain.asset_id=f.asset_id WHERE plain.asset_id IS NULL), `
+			}
 			plainJoin = `LEFT JOIN plain ON plain.asset_id=member.asset_id`
 			plainMatch = `MAX(plain.asset_id IS NOT NULL)`
 		}
