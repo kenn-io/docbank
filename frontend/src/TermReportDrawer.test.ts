@@ -937,3 +937,34 @@ it("keeps terms typed after an earlier report started", async () => {
   openReport("alpha");
   expect(term2()).toHaveProperty("value", "gamma");
 });
+
+it("keeps report drafts for two searches independently", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
+  for (const [search, extra] of [
+    ["alpha", "beta"],
+    ["other", "gamma"],
+  ]) {
+    openReport(search);
+    await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+    await fireEvent.input(term2(), { target: { value: extra } });
+    cleanup();
+  }
+  openReport("alpha");
+  expect(term2()).toHaveProperty("value", "beta");
+});
+
+it("keeps a search's report draft when an unchanged report from another search runs", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) =>
+    init?.method === "POST" ? json(oldSummary) : json({ items: [], total: 0 }),
+  );
+  openReport("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "beta" } });
+  cleanup();
+  openReport("other");
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  await screen.findByText("Counts ready", { exact: false });
+  cleanup();
+  openReport("alpha");
+  expect(term2()).toHaveProperty("value", "beta");
+});

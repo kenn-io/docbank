@@ -101,9 +101,8 @@
       )
         return;
       ({ name, description, rawQuery, terms } = value);
-      // The draft keeps the revision it was typed against, so a newer saved copy still conflicts.
-      if (selected && typeof value.revision === "number")
-        selected = { ...selected, revision: value.revision };
+      if (selected && typeof value.revision === "number" && value.revision !== selected.revision)
+        notice = "This edit was typed against an older version. Saving replaces the newer one.";
     } catch {
       // A damaged draft is ignored.
     }

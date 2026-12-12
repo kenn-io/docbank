@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import { Drafts } from "@kenn-io/kit-ui";
+  import { Drafts, draftKey } from "@kenn-io/kit-ui";
   const reportDrafts = new Drafts("docbank-term-report");
 </script>
 
@@ -73,14 +73,14 @@
       terms: [newTerm(1, initialExpression)],
     };
   }
-  // Typed terms come back when the form opens again for the same search. Dates stay fresh.
+  // Each search the report starts from has its own draft. Typed terms come back; dates stay fresh.
+  const termsKey = () => draftKey("terms", initialExpression);
   const typed = (terms: Term[]) => terms.map(({ expression, syntax }) => ({ expression, syntax }));
   function storedTerms(): Term[] | undefined {
     try {
-      const value = JSON.parse(reportDrafts.get("terms") ?? "null");
+      const value = JSON.parse(reportDrafts.get(termsKey()) ?? "null");
       if (
         value?.v === 1 &&
-        value.opened === initialExpression &&
         Array.isArray(value.terms) &&
         value.terms.length &&
         value.terms.every(
@@ -110,13 +110,10 @@
     const value = JSON.stringify(typed(draft.terms));
     untrack(() => {
       if (value !== baseline) {
-        reportDrafts.set(
-          "terms",
-          JSON.stringify({ v: 1, opened: initialExpression, terms: typed(draft.terms) }),
-        );
+        reportDrafts.set(termsKey(), JSON.stringify({ v: 1, terms: typed(draft.terms) }));
         written = true;
       } else if (written) {
-        reportDrafts.discard("terms");
+        reportDrafts.discard(termsKey());
         written = false;
       }
     });
@@ -363,7 +360,7 @@
   }
 
   function cancelDraft(): void {
-    if (written) reportDrafts.discard("terms");
+    if (written) reportDrafts.discard(termsKey());
     written = false;
     clearSelectionConflict();
     editing = false;
@@ -416,7 +413,7 @@
     }
     busy = true;
     const submittedFingerprint = JSON.stringify(draft);
-    const submittedTerms = reportDrafts.get("terms");
+    const submittedTerms = reportDrafts.get(termsKey());
     const submittedSelection = JSON.stringify(draft.selected_documents);
     const currentSession = session;
     const epoch = generation;
@@ -429,8 +426,8 @@
       };
       const summary = await api.createTermReport(request, { session: currentSession });
       // Terms typed after this report started stay stored.
-      if (reportDrafts.get("terms") === submittedTerms) {
-        reportDrafts.discard("terms");
+      if (reportDrafts.get(termsKey()) === submittedTerms) {
+        reportDrafts.discard(termsKey());
         written = false;
       }
       if (epoch !== generation || currentSession !== session) return;

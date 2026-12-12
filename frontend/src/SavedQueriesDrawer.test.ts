@@ -359,31 +359,6 @@ it("restores a new search's edited query for the same search, and opens another 
   expect(JSON.parse(queryJSON())).toEqual(other);
 });
 
-it("keeps a restored edit bound to the revision it was typed against", async () => {
-  const revisions: (string | null)[] = [];
-  let current = record;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
-    if (request?.method === "PATCH") {
-      revisions.push(new Headers(request.headers).get("If-Match"));
-      return new Response(JSON.stringify({ detail: "Changed elsewhere", code: "stale_revision" }), {
-        status: 412,
-      });
-    }
-    return json({ items: [current], total: 1, limit: 100, offset: 0 });
-  });
-  open();
-  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
-  await fireEvent.input(screen.getByLabelText("Definition name"), { target: { value: "Mine" } });
-  cleanup();
-  current = { ...record, name: "Theirs", revision: 3 };
-  open();
-  await fireEvent.click(await screen.findByRole("button", { name: "Rename Theirs" }));
-  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Mine");
-  await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  expect((await screen.findByRole("alert")).textContent).toContain("Changed elsewhere");
-  expect(revisions).toEqual(['"2"']);
-});
-
 it("keeps a separate draft for each search to save", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
     json({ items: [], total: 0, limit: 100, offset: 0 }),
@@ -435,4 +410,28 @@ it("keeps text typed after a reopened form's earlier save started", async () => 
   open();
   await fireEvent.click(await screen.findByRole("button", { name: /^Rename / }));
   expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Second");
+});
+
+it("warns that a restored edit replaces a newer version, then saves against the current revision", async () => {
+  const revisions: (string | null)[] = [];
+  let current = record;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
+    if (request?.method === "PATCH") {
+      revisions.push(new Headers(request.headers).get("If-Match"));
+      return json({ ...current, name: "Mine", revision: 4 }, 4);
+    }
+    return json({ items: [current], total: 1, limit: 100, offset: 0 });
+  });
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
+  await fireEvent.input(screen.getByLabelText("Definition name"), { target: { value: "Mine" } });
+  cleanup();
+  current = { ...record, name: "Theirs", revision: 3 };
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Theirs" }));
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Mine");
+  expect(screen.getByRole("status").textContent).toContain("Saving replaces the newer one");
+  await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await vi.waitFor(() => expect(revisions).toEqual(['"3"']));
+  await screen.findByText("Saved Mine.");
 });
