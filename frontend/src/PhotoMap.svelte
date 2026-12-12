@@ -41,6 +41,18 @@
   let built: PhotoMapRow[] = [];
   let pending: PhotoMapRow[] = [];
   let offset = 0;
+  // Geoapify's terms ask for links to it and OpenStreetMap in the credit line.
+  const creditLinks: Record<string, string> = {
+    Geoapify: "https://www.geoapify.com/",
+    OpenStreetMap: "https://www.openstreetmap.org/copyright",
+  };
+  /** Links the provider names in an already-escaped credit line. */
+  function linkedCredit(escaped: string): string {
+    return escaped.replace(
+      /\b(Geoapify|OpenStreetMap)\b/g,
+      (name) => `<a href="${creditLinks[name]}" target="_blank" rel="noreferrer">${name}</a>`,
+    );
+  }
   function cancelBuild() {
     if (frame !== undefined) L.Util.cancelAnimFrame(frame);
     frame = undefined;
@@ -220,7 +232,10 @@
       disposers.delete(event.tile);
     };
     new SessionTiles(tiles.tile_url, {
-      attribution: attribution.innerHTML,
+      attribution:
+        tiles.host === "maps.geoapify.com"
+          ? linkedCredit(attribution.innerHTML)
+          : attribution.innerHTML,
       maxZoom: tiles.max_zoom,
       noWrap: true,
       bounds,
@@ -280,7 +295,9 @@
 
 <div class="photo-map-frame">
   {#if tileError}<div class="photo-error" role="alert">
-      Map tiles from {tiles.host} couldn't load. Check [web.map_tiles], then restart Docbank.
+      Map tiles from {tiles.host} couldn't load. {tiles.provider !== "custom"
+        ? "Check Maps in Settings."
+        : "Check tile_url in config.toml, then restart Docbank."}
     </div>{/if}
   <div bind:this={container} class="photo-map" aria-label="Photo map"></div>
 </div>

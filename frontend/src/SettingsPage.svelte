@@ -139,10 +139,11 @@
       {:else if id === "protected-folders"}
         <SettingsProtectedFolders {session} {onauthfailure} />
       {:else}
-        {#key id}<SettingsDefaults
+        {#key `${id}:${restart.notRequired}`}<SettingsDefaults
             section={id === "photos" ? "photos" : "date-search"}
             {session}
             {onauthfailure}
+            restart={restartControl}
           />{/key}
       {/if}
     {/snippet}
@@ -184,6 +185,10 @@
       {/if}
     </div>
   </SettingsSection>
+{/snippet}
+
+{#snippet restartControl()}
+  <RestartDocbank {restart} />
 {/snippet}
 
 <style>

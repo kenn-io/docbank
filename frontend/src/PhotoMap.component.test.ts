@@ -112,6 +112,7 @@ function frame() {
 function setup(
   items: PhotoMapRow[] = [{ ...mapPhoto(1), latitude: 1, longitude: 1 }],
   onauthfailure?: (cause: unknown) => void,
+  tiles: Partial<{ host: string; attribution: string; provider: string }> = {},
 ) {
   vi.stubGlobal(
     "ResizeObserver",
@@ -129,6 +130,8 @@ function setup(
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 0,
+      provider: "custom",
+      ...tiles,
     },
     onopen: vi.fn(),
     onvisible: vi.fn(),
@@ -206,6 +209,7 @@ it("restores and reports the map view", () => {
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 0,
+      provider: "custom",
     },
     view: { lat: 5, lng: 6, zoom: 7 },
     onopen: vi.fn(),
@@ -259,6 +263,33 @@ it("bounds the map and tiles to one world", () => {
     props.tiles.tile_url,
     expect.objectContaining({ maxZoom: 0, noWrap: true }),
   );
+});
+
+it.each([
+  ["maps.geoapify.com", true],
+  ["tiles.example.org", false],
+])("links credits only for %s tiles", (host, linked) => {
+  setup([], undefined, {
+    host,
+    attribution: "Powered by Geoapify | © OpenStreetMap contributors <b>bold</b>",
+  });
+  const [, options] = mocks.tileLayer.mock.calls.at(-1) as unknown as [
+    string,
+    { attribution: string },
+  ];
+  const credit = document.createElement("div");
+  credit.innerHTML = options.attribution;
+  expect(
+    [...credit.querySelectorAll("a")].map((link) => [link.textContent, link.href, link.rel]),
+  ).toEqual(
+    linked
+      ? [
+          ["Geoapify", "https://www.geoapify.com/", "noreferrer"],
+          ["OpenStreetMap", "https://www.openstreetmap.org/copyright", "noreferrer"],
+        ]
+      : [],
+  );
+  expect(credit.textContent).toBe("Powered by Geoapify | © OpenStreetMap contributors <b>bold</b>");
 });
 
 function tileFlow(fetcher: ReturnType<typeof vi.fn>) {
@@ -334,6 +365,23 @@ it("reports provider failures as tile errors and authentication failures to the 
   expect(expired.done).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["geoapify", "maps.geoapify.com", "Check Maps in Settings."],
+  ["custom", "maps.geoapify.com", "Check tile_url in config.toml, then restart Docbank."],
+])(
+  "sends %s tile failures from %s to where the provider is set",
+  async (provider, host, advice) => {
+    setup([], undefined, { host, provider });
+    mocks.tile.on.mock.calls.findLast(([name]) => name === "tileerror")![1]({
+      coords: { z: 2, x: 1, y: 1 },
+    });
+    await tick();
+    expect(screen.getByRole("alert").textContent).toBe(
+      `Map tiles from ${host} couldn't load. ${advice}`,
+    );
+  },
+);
+
 it("shows one provider notice when tiles fail repeatedly", async () => {
   setup();
   const failed = mocks.tile.on.mock.calls.find(([name]) => name === "tileerror")![1];
@@ -344,9 +392,6 @@ it("shows one provider notice when tiles fail repeatedly", async () => {
   await tick();
   const notices = screen.getAllByRole("alert");
   expect(notices).toHaveLength(1);
-  expect(notices[0].textContent).toBe(
-    "Map tiles from tiles.example.org couldn't load. Check [web.map_tiles], then restart Docbank.",
-  );
   const loaded = mocks.tile.on.mock.calls.find(([name]) => name === "tileload")![1];
   loaded(other);
   await tick();
@@ -445,6 +490,7 @@ it.each(["append", "hide", "trash"])(
         host: "tiles.example.org",
         attribution: "Example",
         max_zoom: 19,
+        provider: "custom",
       },
       cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
     });

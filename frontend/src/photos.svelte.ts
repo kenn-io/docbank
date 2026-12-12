@@ -51,6 +51,9 @@ import type { HiddenAccess } from "./hiddenAccess.svelte.js";
 import type { PhotoCull } from "./photoCullState.svelte.js";
 import { fittedPhotoView, type PhotoView } from "./photoView.js";
 import { PhotoFaces } from "./photoFaces.svelte.js";
+import { mapPhotoLimit } from "./photoMapLimit.js";
+
+export { mapPhotoLimit } from "./photoMapLimit.js";
 
 export const maxComparePhotos = 8;
 export const photoQuery = parseQuery(
@@ -112,7 +115,6 @@ export async function lookupPhotoRows(
   const byID = new Map(rows.map((row) => [row.asset_id, row]));
   return ids.flatMap((id) => (byID.has(id) ? [byID.get(id)!] : []));
 }
-export const mapPhotoLimit = 20_000;
 const mapPageLimit = 20;
 const photoFacets = ["camera", "lens", "location", "set", "rating", "flag", "label"] as const;
 // Year also exposes capture ranges retained by saved searches.
