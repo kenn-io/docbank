@@ -48,3 +48,17 @@ it("ignores a saved width that is not a number of pixels", () => {
   localStorage.setItem("docbank.panelWidth.test", "wide");
   expect(panelWidth.readPanelWidth("test")).toBeUndefined();
 });
+
+it("ignores a malformed hexadecimal saved width", () => {
+  localStorage.setItem("docbank.panelWidth.test", "0x100");
+  expect(panelWidth.readPanelWidth("test")).toBeUndefined();
+});
+
+it("reads existing pixel widths and keeps the same format when saving", () => {
+  localStorage.setItem("docbank.panelWidth.test", "320");
+  expect(panelWidth.readPanelWidth("test")).toBe(320);
+  panelWidth.savePanelWidth("test", 341.6);
+  expect(localStorage.getItem("docbank.panelWidth.test")).toBe("342");
+  panelWidth.savePanelWidth("test", undefined);
+  expect(localStorage.getItem("docbank.panelWidth.test")).toBeNull();
+});

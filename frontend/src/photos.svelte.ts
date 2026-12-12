@@ -1,4 +1,5 @@
 import { SvelteSet } from "svelte/reactivity";
+import { Setting } from "@kenn-io/kit-ui";
 import { patchPhotoRows, photoRows, photoStacksChanged, type PhotoBrowseRow } from "./photoRows.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
@@ -26,7 +27,6 @@ import {
 } from "./generated/docbank.js";
 import { readVerifiedPreview } from "./download.js";
 import { selectedSourceFromNode } from "./selectedSource.js";
-import { localPreferenceStorage } from "./browser-storage.js";
 import { APIError } from "./api-transport.js";
 import { settleReads, type PhotoChange } from "./photoEvents.js";
 import { randomUUID } from "./crypto.js";
@@ -41,6 +41,7 @@ import { fetchPhotoTimeline, type SnapshotPage } from "./snapshots.js";
 import {
   parseQuery,
   canonicalQuery,
+  uuidV4Pattern,
   type Query,
   type QueryFilters,
   type QuerySort,
@@ -124,6 +125,14 @@ const photoRejectsTimeout = 300_000;
 const densityKey = "docbank.photos.density";
 const smartSetStorageKey = (session: string) =>
   `docbank.photos.smart-set.${bytesToHex(sha256(utf8ToBytes(session)))}`;
+const smartSetSetting = (session: string) =>
+  new Setting<string | undefined>(smartSetStorageKey(session), undefined, {
+    parse: (value) => (uuidV4Pattern.test(value) ? value : undefined),
+  });
+const densitySetting = () =>
+  new Setting<Density>(densityKey, "comfortable", {
+    parse: (value) => (Object.hasOwn(ROW_HEIGHTS, value) ? (value as Density) : undefined),
+  });
 // Search text and these filters can change the listed photos after metadata edits.
 const authoredFilters = [
   "rating_min",
@@ -138,13 +147,7 @@ const authoredFilters = [
 ] as const satisfies readonly (keyof QueryFilters)[];
 
 export function loadDensity(): Density {
-  try {
-    const value = localPreferenceStorage()?.getItem(densityKey);
-    if (value && Object.hasOwn(ROW_HEIGHTS, value)) return value as Density;
-  } catch {
-    /* Browsing also works when local storage is disabled. */
-  }
-  return "comfortable";
+  return densitySetting().value;
 }
 
 // Stacks need a supported sort and more than one possible asset.
@@ -234,21 +237,11 @@ export class Photos {
   rememberSmartSet(saved: SavedQuery) {
     this.smartSetRecoveryGeneration++;
     this.smartSet = saved;
-    try {
-      localPreferenceStorage()?.setItem(smartSetStorageKey(this.session), saved.id);
-    } catch {
-      /* Keep the current view usable without storage. */
-    }
+    smartSetSetting(this.session).set(saved.id);
   }
   async recoverSmartSet(rethrow = false) {
     if (this.hidden || this.withoutCounts) return;
-    const storageKey = smartSetStorageKey(this.session);
-    let id = this.smartSet?.id;
-    try {
-      id ??= localPreferenceStorage()?.getItem(storageKey) ?? undefined;
-    } catch {
-      return;
-    }
+    const id = this.smartSet?.id ?? smartSetSetting(this.session).value;
     if (!id) return;
     const recovering = !this.smartSet;
     const generation = ++this.smartSetRecoveryGeneration;
@@ -264,12 +257,8 @@ export class Photos {
         recovering &&
         (saved.kind !== "query" || this.smartIdentity(saved.payload) !== this.smartIdentity())
       ) {
-        try {
-          if (localPreferenceStorage()?.getItem(storageKey) === id)
-            localPreferenceStorage()?.removeItem(storageKey);
-        } catch {
-          /* The mismatched definition stays unavailable in this view. */
-        }
+        const setting = smartSetSetting(this.session);
+        if (setting.value === id) setting.reset();
         return;
       }
       this.smartSet = saved;
@@ -280,12 +269,8 @@ export class Photos {
         this.smartSetRecoveryGeneration++;
         this.smartSet = undefined;
         this.clearFrozen();
-        try {
-          if (localPreferenceStorage()?.getItem(storageKey) === id)
-            localPreferenceStorage()?.removeItem(storageKey);
-        } catch {
-          /* The missing definition stays unavailable in this view. */
-        }
+        const setting = smartSetSetting(this.session);
+        if (setting.value === id) setting.reset();
       } else if (!this.authFailure(cause) && rethrow) throw cause;
     }
   }
@@ -818,11 +803,7 @@ export class Photos {
 
   setDensity(value: Density) {
     density = value;
-    try {
-      localPreferenceStorage()?.setItem(densityKey, value);
-    } catch {
-      /* Keep the current session's preference. */
-    }
+    densitySetting().set(value);
   }
 
   async loadMore(

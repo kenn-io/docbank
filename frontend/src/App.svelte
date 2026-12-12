@@ -96,7 +96,6 @@
   import { PhotoAlbums, missingAlbum, photoDragType } from "./photoAlbums.svelte.js";
   import StarIcon from "@lucide/svelte/icons/star";
   import TargetIcon from "@lucide/svelte/icons/target";
-  import { localPreferenceStorage } from "./browser-storage.js";
   import { Photos, type PhotoReturn } from "./photos.svelte.js";
   import { settleReads, watchPhotoEvents, type PhotoChange } from "./photoEvents.js";
   import { PhotoPreviewCache } from "./photoPreviewCache.js";
@@ -1454,8 +1453,7 @@
     const next = isTagHotkeyVaultID(id) ? id : "";
     if (vaultID === next) return;
     vaultID = next;
-    const storage = localPreferenceStorage();
-    tagHotkeys = storage && next ? loadTagHotkeys(storage, next) : {};
+    tagHotkeys = next ? loadTagHotkeys(next) : {};
   }
 
   $effect(() => {
@@ -2404,8 +2402,7 @@
     const next = { ...tagHotkeys };
     if (tagID) next[key] = tagID;
     else delete next[key];
-    const storage = localPreferenceStorage();
-    if (!storage || !saveTagHotkeys(storage, vaultID, next)) {
+    if (!saveTagHotkeys(vaultID, next)) {
       shortcutError = "This browser blocked saving tag shortcut preferences.";
       return;
     }
