@@ -886,3 +886,47 @@ it("forgets a report draft when changes are undone", async () => {
   await fireEvent.input(input, { target: { value: "alpha" } });
   expect(localStorage.getItem("kit-ui:draft:docbank-term-report:form")).toBeNull();
 });
+
+it.each(["same", "different", "all"])(
+  "uses the current %s document selection with restored terms",
+  async (scope) => {
+    const first = {
+      node_id: 1,
+      version_id: "20000000-0000-4000-8000-000000000001",
+      sha256: "a".repeat(64),
+    };
+    const second = { ...first, node_id: 2 };
+    let submitted: Record<string, unknown> | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      if (init?.method === "POST") {
+        submitted = JSON.parse(String(init.body));
+        return json(oldSummary);
+      }
+      return json({ items: [], total: 0 });
+    });
+    const open = (documents?: (typeof first)[]) =>
+      render(TermReportDrawer, {
+        session: "session",
+        initialExpression: "alpha",
+        initialDocuments: documents,
+        onclose: vi.fn(),
+        onauthfailure: vi.fn(),
+      });
+    open([first]);
+    await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+    await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 2" }), {
+      target: { value: "beta" },
+    });
+    cleanup();
+    const documents = scope === "all" ? undefined : [scope === "same" ? first : second];
+    open(documents);
+    expect(screen.getByRole("textbox", { name: "Expression for term 2" })).toHaveProperty(
+      "value",
+      "beta",
+    );
+    await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+    await waitFor(() => expect(submitted).toBeDefined());
+    expect(submitted?.all_documents).toBe(scope === "all");
+    expect(submitted?.selected_documents).toEqual(documents ? { documents } : undefined);
+  },
+);

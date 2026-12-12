@@ -113,7 +113,8 @@
         )
       )
         return;
-      return value as Request;
+      const { all_documents, collection_ids, selected_documents } = newDraft();
+      return { ...value, all_documents, collection_ids, selected_documents } as Request;
     } catch {
       return;
     }

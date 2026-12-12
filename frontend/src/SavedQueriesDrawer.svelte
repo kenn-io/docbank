@@ -60,6 +60,7 @@
   let pending = $state(false);
   let failure = $state("");
   let receiptFailed = $state(false);
+  let conflictedID = "";
   let notice = $state("");
   let editorOpen = $state(untrack(() => createSearch));
   let selected = $state<SavedQuery | null>(null);
@@ -147,8 +148,8 @@
 
   baseline = JSON.stringify(snapshot());
   untrack(() => {
-    const active = definitionDrafts.get("active");
-    if (active) restore(active);
+    const key = createSearch ? "new:query" : definitionDrafts.get("active");
+    if (key) restore(key);
   });
 
   $effect(() => {
@@ -232,6 +233,10 @@
     editorKey = `item:${item.id}`;
     baseline = JSON.stringify(snapshot());
     restore(editorKey);
+    if (conflictedID === item.id && selected?.revision !== item.revision) {
+      selected = item;
+      conflictedID = "";
+    }
   }
 
   function fresh(nextKind: SavedQueryKind): void {
@@ -295,7 +300,10 @@
       notice = `Saved ${saved.name}.`;
       await refresh(0);
     } catch (cause) {
+      if (cause instanceof APIError && cause.status === 412 && selected) conflictedID = selected.id;
       await mutationFailed(cause);
+      if (alive && conflictedID && cause instanceof APIError && cause.status === 412)
+        failure += " Refresh searches and reopen the definition to keep your edits.";
     } finally {
       if (alive) pending = false;
     }

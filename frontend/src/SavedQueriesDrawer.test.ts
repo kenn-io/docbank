@@ -345,3 +345,75 @@ it("restores a new search with an incomplete query after reopening", async () =>
   await fireEvent.click(screen.getByText("Edit as JSON"));
   expect(screen.getByLabelText("Complete query JSON")).toHaveProperty("value", "{unfinished");
 });
+
+it("opens the current search instead of an unrelated active highlight draft", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    json({ items: [record], total: 1, limit: 100, offset: 0 }),
+  );
+  open();
+  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
+  await fireEvent.input(screen.getByLabelText("Definition name"), {
+    target: { value: "Unfinished highlights" },
+  });
+  cleanup();
+  const query = parseQuery('{"text":"current"}');
+  render(SavedQueriesDrawer, {
+    session: "session",
+    initialQuery: query,
+    createSearch: true,
+    onload: vi.fn(),
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  expect(screen.getByRole("heading", { name: "New search" })).toBeTruthy();
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "");
+  await fireEvent.click(screen.getByText("Edit as JSON"));
+  expect(
+    JSON.parse((screen.getByLabelText("Complete query JSON") as HTMLTextAreaElement).value),
+  ).toEqual(query);
+  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Unfinished highlights");
+});
+
+it("keeps restored edits and allows a refreshed definition to resolve a revision conflict", async () => {
+  const updated = { ...record, name: "Updated elsewhere", revision: 3 };
+  const saved = { ...updated, name: "My edits", revision: 4 };
+  let current = record;
+  const revisions: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
+    if (request?.method === "PATCH") {
+      const revision = new Headers(request.headers).get("If-Match")!;
+      revisions.push(revision);
+      if (revision === '"2"')
+        return new Response(
+          JSON.stringify({ code: "stale_revision", detail: "Changed elsewhere" }),
+          { status: 412 },
+        );
+      current = saved;
+      return json(saved, 4);
+    }
+    return json({ items: [current], total: 1, limit: 100, offset: 0 });
+  });
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
+  await fireEvent.input(screen.getByLabelText("Definition name"), {
+    target: { value: "My edits" },
+  });
+  cleanup();
+  current = updated;
+  open();
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "My edits");
+  await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Changed elsewhere");
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh searches" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Updated elsewhere" }));
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "My edits");
+  await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await screen.findByText("Saved My edits.");
+  expect(revisions).toEqual(['"2"', '"3"']);
+  current = { ...saved, name: "Newer server name", revision: 5 };
+  cleanup();
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Newer server name" }));
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Newer server name");
+});
