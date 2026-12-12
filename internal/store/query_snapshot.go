@@ -146,6 +146,7 @@ type SnapshotProjection struct {
 
 type snapshotMaterializeOptions struct {
 	SearchRead              *photoSearchRead
+	SearchKey               [32]byte
 	PhotoRanking            *PhotoRanking
 	MaterializeFacet        func(context.Context, string) (SnapshotFacet, error)
 	MaxRows                 int64
