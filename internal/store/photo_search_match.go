@@ -24,10 +24,16 @@ type photoSearchMemoEntry struct {
 }
 
 type photoSearchMemo struct {
-	mu      sync.Mutex
-	entries map[[32]byte]*list.Element
-	lru     list.List
-	bytes   int
+	mu       sync.Mutex
+	entries  map[[32]byte]*list.Element
+	lru      list.List
+	bytes    int
+	revision uint64
+}
+
+type photoSearchTestHooks struct {
+	budget                                                      *int
+	beforeLexicalReadHook, afterLexicalPinHook, afterCommitHook func()
 }
 
 type photoSearchRead struct {
@@ -56,7 +62,7 @@ func photoSearchEligible(compiled CompiledQuery) bool {
 
 func (s *Store) photoSearchRead(revision uint64, idle bool) *photoSearchRead {
 	current, stillIdle := s.writeStamp()
-	if !idle || !stillIdle || current != revision || s.photoSearchMemoBudget != nil && *s.photoSearchMemoBudget <= 0 {
+	if !idle || !stillIdle || current != revision || s.photoSearchTest != nil && s.photoSearchTest.budget != nil && *s.photoSearchTest.budget <= 0 {
 		return nil
 	}
 	return &photoSearchRead{store: s, revision: revision}
@@ -96,8 +102,8 @@ func (read *photoSearchRead) remember(key [32]byte, value string) {
 		return
 	}
 	budget := photoSearchMemoBytes
-	if read.store.photoSearchMemoBudget != nil {
-		budget = *read.store.photoSearchMemoBudget
+	if read.store.photoSearchTest != nil && read.store.photoSearchTest.budget != nil {
+		budget = *read.store.photoSearchTest.budget
 	}
 	memo := &read.store.photoSearchMemo
 	memo.mu.Lock()
@@ -105,6 +111,12 @@ func (read *photoSearchRead) remember(key [32]byte, value string) {
 	size := len(value) + photoSearchEntryOverhead
 	if read.store.WriteRevision() != read.revision || size > budget || budget <= 0 {
 		return
+	}
+	if memo.revision < read.revision {
+		clear(memo.entries)
+		memo.lru.Init()
+		memo.bytes = 0
+		memo.revision = read.revision
 	}
 	if memo.entries == nil {
 		memo.entries = make(map[[32]byte]*list.Element)
@@ -182,7 +194,7 @@ func combinePhotoSearch(listed, remaining compiledQueryFragment) compiledQueryFr
 	return joinCompiledFragments([]compiledQueryFragment{listed, remaining}, ` AND `)
 }
 
-func photoSearchRankPopulation(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, read *photoSearchRead) (compiledQueryFragment, error) {
+func photoSearchRankPopulation(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, read *photoSearchRead, suggestions bool) (compiledQueryFragment, error) {
 	unpicked := photoSearchUnpicked(compiled.Query)
 	base, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: compiled.photoHidden}).compile(ctx, unpicked, queryResolver{q: q})
 	if err != nil {
@@ -201,16 +213,45 @@ func photoSearchRankPopulation(ctx context.Context, q metadataQuerier, compiled 
 		return compiledQueryFragment{}, err
 	}
 	names, content := photoTextOperands(base)
+	plainCTE, plainJoin, plainValue := "", "", "1"
+	if suggestions && content != "" {
+		withoutSuggestion := base
+		withoutSuggestion.withoutSuggestion = true
+		plain, err := photoBrowsePopulation(withoutSuggestion, generation, coverage)
+		if err != nil {
+			return compiledQueryFragment{}, err
+		}
+		plainSQL, plainArgs, err := bindQueryPopulation(plain, coverage, generation)
+		if err != nil {
+			return compiledQueryFragment{}, err
+		}
+		plainCTE = `, plain AS MATERIALIZED (SELECT DISTINCT pf.asset_id FROM (` + plainSQL + `) p JOIN photo_files pf ON pf.node_id=p.node_id)`
+		plainJoin = ` LEFT JOIN photo_files pm ON pm.node_id=matched.node_id LEFT JOIN plain ON plain.asset_id=pm.asset_id`
+		plainValue = `plain.asset_id IS NOT NULL`
+		args = append(args, plainArgs...)
+	}
 	candidates := "SELECT 0 node_id,0 tier,0.0 score WHERE 0"
 	if names != "" {
 		candidate := photoSearchCandidates(names, content, generation, profile)
 		candidates = candidate.SQL
 		args = append(args, candidate.Args...)
 	}
-	statement := `WITH matched AS MATERIALIZED (` + matched + `), candidates AS MATERIALIZED (` + candidates + `) SELECT json_group_array(json_array(matched.node_id,candidates.tier,CASE WHEN candidates.score IS NULL THEN NULL ELSE json(printf('%!.17g',candidates.score)) END)) FROM matched LEFT JOIN candidates ON candidates.node_id=matched.node_id`
+	statement := `WITH matched AS MATERIALIZED (` + matched + `)` + plainCTE + `, candidates AS MATERIALIZED (` + candidates + `) SELECT json_group_array(json_array(matched.node_id,candidates.tier,CASE WHEN candidates.score IS NULL THEN NULL ELSE json(printf('%!.17g',candidates.score)) END,` + plainValue + `)) FROM matched LEFT JOIN candidates ON candidates.node_id=matched.node_id` + plainJoin
 	listed, err := read.list(ctx, q, statement, args)
 	if err != nil {
 		return compiledQueryFragment{}, err
+	}
+	_, assetKey, hit, err := lookupPhotoSearchMatch(ctx, q, unpicked, compiled.photoHidden, generation, coverage, read)
+	if err != nil {
+		return compiledQueryFragment{}, err
+	}
+	if !hit {
+		var assets string
+		statement := `SELECT json_group_array(a.rowid) FROM ` + photoJoins(photoBrowseScopeFrom, false) + ` WHERE ` + photoBrowseLiveDisplay + ` AND ` + photoVisibilityPredicate(compiled.photoHidden) + ` AND a.asset_id IN (SELECT pf.asset_id FROM json_each(?) j JOIN photo_files pf ON pf.node_id=json_extract(j.value,'$[0]'))`
+		if err := q.QueryRowContext(ctx, statement, listed).Scan(&assets); err != nil {
+			return compiledQueryFragment{}, err
+		}
+		read.remember(assetKey, assets)
 	}
 	value := compiled.Query
 	value.Text = ""
@@ -229,7 +270,7 @@ func photoSearchRankPopulation(ctx context.Context, q metadataQuerier, compiled 
 	}
 	predicate = joinCompiledFragments([]compiledQueryFragment{compiledLiveCurrentPredicate(), predicate}, ` AND `)
 	return compiledQueryFragment{
-		sql:  `SELECT n.id node_id,cv.version_id content_version_id,json_extract(j.value,'$[1]') tier,json_extract(j.value,'$[2]') score FROM json_each(?) j CROSS JOIN nodes n ON n.id=json_extract(j.value,'$[0]') JOIN content_versions cv ON cv.node_id=n.id WHERE ` + predicate.sql,
+		sql:  `SELECT n.id node_id,cv.version_id content_version_id,json_extract(j.value,'$[1]') tier,json_extract(j.value,'$[2]') score,json_extract(j.value,'$[3]') plain FROM json_each(?) j CROSS JOIN nodes n ON n.id=json_extract(j.value,'$[0]') JOIN content_versions cv ON cv.node_id=n.id WHERE ` + predicate.sql,
 		args: append([]any{listed}, predicate.args...), relations: predicate.relations,
 	}, nil
 }

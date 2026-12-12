@@ -287,6 +287,9 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 		if err != nil {
 			return err
 		}
+		if options.SearchRead != nil && !photoSearchEligible(compiled) {
+			options.SearchRead = nil
+		}
 		photoSort := slices.Contains([]string{"capture_time", "import_time", "added_time"}, compiled.Query.Sort.Field)
 		if !request.FacetsOnly && !options.Photos && photoSort {
 			return compileExpressionError(0, len(compiled.Query.Text), fmt.Sprintf("sort %q is only supported in Photos", compiled.Query.Sort.Field))
