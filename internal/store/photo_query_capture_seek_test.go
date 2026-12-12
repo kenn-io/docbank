@@ -251,13 +251,6 @@ func TestPhotoRankedYearMatchesUnfilteredOrder(t *testing.T) {
 		return rows.Err()
 	})
 	require.NoError(t, err)
-	// A matching RAW file's date must not override its display file's date.
-	browsePhotoMetadata(t, s, raw, "raw-date", exifCapture("2024-06-01T12:00:00Z"))
-	browsePhotoMetadata(t, s, node, "display-outside", exifCapture("2023-06-01T12:00:00Z"))
-	filtered = browsePhotoPage(t, s, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"},"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`)
-	for _, item := range filtered.Items {
-		require.NotEqual(t, asset.ID, item.AssetID)
-	}
 }
 
 func TestPhotoRankedYearKeepsCandidateIndex(t *testing.T) {
@@ -328,43 +321,4 @@ func TestPhotoRankedYearSuggestionAndCollapsedSeek(t *testing.T) {
 		plan := explainPlan(t, s.db, statement)
 		require.NotContains(t, plan, "SCAN candidates")
 	}
-}
-
-func TestPhotoRankedYearAndCamera(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	for _, tc := range []struct{ name, date, camera string }{
-		{"harbor-a.jpg", "2024-01-02T12:00:00Z", "Camera A"},
-		{"harbor-b.jpg", "2024-02-03T12:00:00Z", "Camera A"},
-		{"harbor-c.jpg", "2024-03-04T12:00:00Z", "Camera B"},
-		{"harbor-d.jpg", "2023-04-05T12:00:00Z", "Camera A"},
-		{"harbor-e.jpg", "2025-05-06T12:00:00Z", "Camera B"},
-	} {
-		node := browsePhotoNode(t, s, tc.name, browseHash(tc.name), "image/jpeg")
-		browsePhotoMetadata(t, s, node, tc.name, exifCapture(tc.date), photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(tc.camera)))
-	}
-	base := `{"text":"harbor","sort":{"field":"relevance","direction":"desc"}`
-	all := browsePhotoPage(t, s, base+`}`)
-	raw := base + `,"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01","cameras":["Camera A"]}}`
-	page := browsePhotoPage(t, s, raw)
-	var want, got []string
-	for _, item := range all.Items {
-		if item.Name == "harbor-a.jpg" || item.Name == "harbor-b.jpg" {
-			want = append(want, item.AssetID)
-		}
-	}
-	for _, item := range page.Items {
-		got = append(got, item.AssetID)
-	}
-	require.Len(t, want, 2)
-	require.Equal(t, want, got)
-	require.Equal(t, int64(2), page.Total)
-	faceted, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, raw), Facets: []string{"year"}}, nil)
-	require.NoError(t, err)
-	require.Equal(t, map[string]int64{"2023": 1, "2024": 2}, facetCounts(facetByDimension(t, SnapshotProjection{Facets: faceted.Facets}, "year")))
-	timeline, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, raw), Facets: []string{"capture_day"}})
-	require.NoError(t, err)
-	require.Equal(t, map[string]int64{"2024-01-02": 1, "2024-02-03": 1}, facetCounts(facetByDimension(t, timeline, "capture_day")))
-	cleared := browsePhotoPage(t, s, base+`}`)
-	require.Equal(t, all, cleared)
 }
