@@ -331,20 +331,30 @@ it("restores typed text per form after reopening, and clears it on save or Cance
   expect(name().value).toBe("");
 });
 
-it("restores a new search's name and opens it with the current query", async () => {
+it("restores a new search's edited query for the same search, and opens another search as is", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
     json({ items: [], total: 0, limit: 100, offset: 0 }),
   );
-  openCreate();
+  const queryJSON = () =>
+    (screen.getByLabelText("Complete query JSON") as HTMLTextAreaElement).value;
+  const same = parseQuery('{"text":"same"}');
+  openCreate(same);
   await fireEvent.input(screen.getByLabelText("Definition name"), {
     target: { value: "Research" },
   });
+  await fireEvent.click(screen.getByText("Edit as JSON"));
+  await fireEvent.input(screen.getByLabelText("Complete query JSON"), {
+    target: { value: "{unfinished" },
+  });
   cleanup();
-  const query = parseQuery('{"text":"current"}');
-  openCreate(query);
+  openCreate(same);
   expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Research");
   await fireEvent.click(screen.getByText("Edit as JSON"));
-  expect(
-    JSON.parse((screen.getByLabelText("Complete query JSON") as HTMLTextAreaElement).value),
-  ).toEqual(query);
+  expect(queryJSON()).toBe("{unfinished");
+  cleanup();
+  const other = parseQuery('{"text":"other"}');
+  openCreate(other);
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "");
+  await fireEvent.click(screen.getByText("Edit as JSON"));
+  expect(JSON.parse(queryJSON())).toEqual(other);
 });

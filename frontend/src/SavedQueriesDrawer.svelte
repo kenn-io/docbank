@@ -71,6 +71,8 @@
   let rawQuery = $state(untrack(() => JSON.stringify(initialQuery, null, 2)));
   let terms = $state<HighlightTerm[]>([{ text: "", color: "#ffcc00" }]);
   let baseline = "";
+  // The query "Save this search" opened with, so a draft only returns for the same search.
+  let opened = "";
   let writtenKey = "";
 
   function snapshot(): string {
@@ -78,11 +80,12 @@
   }
 
   // Typed text comes back when the same form opens again.
-  function restore(): void {
+  function restore(forQuery?: string): void {
     try {
       const value = JSON.parse(definitionDrafts.get(editorKey) ?? "null");
       if (
         typeof value?.name !== "string" ||
+        (forQuery !== undefined && value.opened !== forQuery) ||
         typeof value.description !== "string" ||
         typeof value.rawQuery !== "string" ||
         !Array.isArray(value.terms) ||
@@ -97,13 +100,11 @@
     }
   }
 
-  baseline = untrack(snapshot);
-  // "Save this search" restores the typed name and description but always opens the current query.
+  // "Save this search" restores a draft only for the search it was typed against.
   untrack(() => {
-    if (!createSearch) return;
-    const query = rawQuery;
-    restore();
-    rawQuery = query;
+    baseline = snapshot();
+    opened = rawQuery;
+    if (createSearch) restore(opened);
   });
 
   $effect(() => {
@@ -111,7 +112,7 @@
     const value = snapshot();
     untrack(() => {
       if (value !== baseline) {
-        definitionDrafts.set(editorKey, value);
+        definitionDrafts.set(editorKey, JSON.stringify({ ...JSON.parse(value), opened }));
         writtenKey = editorKey;
       } else if (writtenKey === editorKey) {
         definitionDrafts.discard(editorKey);
