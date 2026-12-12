@@ -391,6 +391,20 @@ func TestPhotoSuggestionPlainMatchCanComeFromAnotherFile(t *testing.T) {
 		require.Equal(t, pair.ID, page.Items[0].AssetID, "the filename match keeps its rank")
 		require.Equal(t, authored.ID, page.Items[1].AssetID)
 	})
+	t.Run("relevance reuse", func(t *testing.T) {
+		s.photoSearchMemo = photoSearchMemo{}
+		searches := 0
+		recordPhotoStatements(t, s, func(statement string) {
+			if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
+				searches++
+			}
+		})
+		want := browsePhotoPage(t, s, query)
+		searches = 0
+		got := browsePhotoPage(t, s, query)
+		require.Equal(t, want, got)
+		require.Zero(t, searches)
+	})
 	t.Run("snapshot order", func(t *testing.T) {
 		service := NewQuerySnapshotService(s)
 		t.Cleanup(func() { require.NoError(t, service.Close()) })
