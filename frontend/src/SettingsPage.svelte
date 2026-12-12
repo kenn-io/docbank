@@ -114,8 +114,6 @@
           ...(meaning?.building && {
             turningOn: "Rebuilding",
             ollama: "Rebuild needs attention",
-            keepsIndex: rebuildNote(meaning.failed_documents, meaning.failed_documents_incomplete),
-            meanwhile: rebuildNote(meaning.failed_documents, meaning.failed_documents_incomplete),
           }),
         },
   );
@@ -154,13 +152,8 @@
     if (searchByMeaning.status?.restart_required && !searchByMeaning.error) await restart();
   }
 
-  function rebuildNote(failed: string[] = [], incomplete = false): string {
-    const names = failed.length ? failed.join(", ") + (incomplete ? ", and others" : "") : "";
-    const failure = names || (incomplete ? "some documents" : "");
-    return `${failure && `Couldn't index ${failure}. `}Keyword search works meanwhile${failure && "."}`;
-  }
-
   // The kit has no failure state, so a stalled rebuild uses its settled row, which has no spinner.
+  // The failures render below it, since each filename needs its own element.
   function rebuildState(status: generated.LocalTextStatus): SearchByMeaningState {
     const stalled = status.failed_documents?.length || status.failed_documents_incomplete;
     return stalled ? { kind: "ollama" } : { kind: "indexing", done: 0, total: 0 };
@@ -259,6 +252,12 @@
             onturnon={onturnonsearchbymeaning}
             onusebuiltin={switchModel}
           />
+          {#if meaning?.building && meaningRow.kind === "ollama"}
+            {@render failures(
+              meaning.failed_documents ?? [],
+              !!meaning.failed_documents_incomplete,
+            )}
+          {/if}
         </div>
       {:else if !searchByMeaning.readError}
         <p class="loading"><Spinner size={16} /> Reading search status…</p>
@@ -273,6 +272,14 @@
       {#if meaning?.restart_required}{@render restartControl()}{/if}
     </div>
   </SettingsSection>
+{/snippet}
+
+{#snippet failures(names: string[], incomplete: boolean)}
+  <p class="failures">
+    Couldn't index {#each names as name, i}{i ? ", " : ""}<span class="name">{name}</span
+      >{/each}{#if incomplete}{names.length ? ", and others" : "some documents"}{/if}. Keyword
+    search works meanwhile.
+  </p>
 {/snippet}
 
 {#snippet restartControl()}
@@ -337,6 +344,20 @@
   /* A long filename wraps in the panel instead of widening the row past it. */
   .row :global(.kit-search-by-meaning__line) {
     min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* A name that fits on a line stays whole; one wider than the card breaks inside it. */
+  .failures {
+    margin: var(--space-3) 0 0;
+    font-size: var(--font-size-xs);
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+
+  .name {
+    display: inline-block;
+    max-inline-size: 100%;
     overflow-wrap: anywhere;
   }
 
