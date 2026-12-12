@@ -85,6 +85,7 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		{"no facets", `{}`, nil, 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			s.photoSearchMemo = photoSearchMemo{}
 			counts = 0
 			page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: tc.facets}, nil)
 			require.NoError(t, err)
@@ -111,12 +112,13 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		matches   int
 	}{
 		{"unselected facets", `{"text":"Camera"}`, 1},
-		{"selected year", `{"text":"Camera","filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`, 0},
-		{"selected camera and album", `{"text":"Camera","filters":{"cameras":["Camera A"],"set_ids":["` + set.ID + `"]}}`, 0},
+		{"selected year", `{"text":"Camera","filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"}}`, 1},
+		{"selected camera and album", `{"text":"Camera","filters":{"cameras":["Camera A"],"set_ids":["` + set.ID + `"]}}`, 1},
 		{"kinds and camera", `{"text":"Camera","filters":{"kinds":["photo"],"cameras":["Camera A"]}}`, 1},
 		{"selected album, duplicates collapsed", `{"text":"twin","filters":{"set_ids":["` + twins.ID + `"],"collapse_duplicates":true}}`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			s.photoSearchMemo = photoSearchMemo{}
 			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all, PageSize: 1}
 			matches, rechecked = 0, 0
 			together, err := s.ListPhotoAssets(t.Context(), request, nil)

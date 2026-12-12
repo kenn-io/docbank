@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -192,9 +191,8 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 	})
 }
 
-// BenchmarkPhotoStackMixed100K measures browsing, including freshness checks,
-// with interleaved two-frame bursts in healthy and stale source folders.
-func BenchmarkPhotoStackMixed100K(b *testing.B) {
+func benchmarkPhotoMixedFixture(b *testing.B) (*Store, string) {
+	b.Helper()
 	b.StopTimer()
 	s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 	require.NoError(b, err)
@@ -219,7 +217,7 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 			if i%2 != 0 {
 				continue
 			}
-			metadata := document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1, Fields: []document.SourceMetadataFieldV1{photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(stamp, stamp, document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, ""))}}
+			metadata := document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1, Fields: []document.SourceMetadataFieldV1{photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(stamp, stamp, document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, "")), photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(fmt.Sprintf("Synthetic Camera %02d", (i/2)%40)))}}
 			canonical, checksum, err := document.MarshalSourceMetadataV1(metadata)
 			if err != nil {
 				return err
@@ -241,6 +239,14 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 		}
 		return nil
 	}))
+	return s, current
+}
+
+// BenchmarkPhotoStackMixed100K measures browsing, including freshness checks,
+// with interleaved two-frame bursts in healthy and stale source folders.
+func BenchmarkPhotoStackMixed100K(b *testing.B) {
+	s, current := benchmarkPhotoMixedFixture(b)
+	ctx := b.Context()
 	value, err := query.Parse([]byte(`{"sort":{"field":"capture_time","direction":"asc"}}`))
 	require.NoError(b, err)
 	request := PhotoBrowseRequest{Stacks: true, SourceMetadataFingerprint: current, Query: value, PageSize: 250}
@@ -270,20 +276,14 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 	}
 }
 
-// BenchmarkPhotoSearchFollowUp uses the synthetic vault prepared for search timing.
+// BenchmarkPhotoSearchFollowUp measures follow-ups on a synthetic photo vault.
 func BenchmarkPhotoSearchFollowUp(b *testing.B) {
-	path := os.Getenv("SCOUT5_DB")
-	if path == "" {
-		b.Skip("SCOUT5_DB is not set")
-	}
-	s, err := Open(b.Context(), path)
-	require.NoError(b, err)
-	b.Cleanup(func() { require.NoError(b, s.Close()) })
-	value, err := query.Parse([]byte(`{"text":"Synthetic","filters":{"cameras":["Synthetic Camera 01"]},"sort":{"field":"relevance","direction":"desc"}}`))
+	s, _ := benchmarkPhotoMixedFixture(b)
+	value, err := query.Parse([]byte(`{"text":"frame","filters":{"cameras":["Synthetic Camera 01"]},"sort":{"field":"relevance","direction":"desc"}}`))
 	require.NoError(b, err)
 	counts := value
 	counts.Sort.Field = "capture_time"
-	year, err := query.Parse([]byte(`{"text":"Synthetic","filters":{"capture_after":"2020-01-01","capture_before":"2021-01-01"},"sort":{"field":"relevance","direction":"desc"}}`))
+	year, err := query.Parse([]byte(`{"text":"frame","filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"},"sort":{"field":"relevance","direction":"desc"}}`))
 	require.NoError(b, err)
 	yearCounts := year
 	yearCounts.Sort.Field = "capture_time"
