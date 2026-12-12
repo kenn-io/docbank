@@ -4,16 +4,11 @@ import (
 	"container/list"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/json/v2"
-	"errors"
-	"path/filepath"
 	"reflect"
 	"sync"
-	"sync/atomic"
 
 	"go.kenn.io/docbank/internal/query"
-	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
 const (
@@ -23,85 +18,17 @@ const (
 )
 
 type photoSearchMemoEntry struct {
-	key              [32]byte
-	revision         uint64
-	externalRevision uint64
-	value            string
+	key      [32]byte
+	revision uint64
+	value    string
 }
 
 type photoSearchMemo struct {
-	mu               sync.Mutex
-	entries          map[[32]byte]*list.Element
-	lru              list.List
-	bytes            int
-	revision         uint64
-	externalRevision uint64
-}
-
-type photoSearchObserver struct {
-	mu      sync.Mutex
-	db      *sql.DB
-	conn    *sql.Conn
-	path    string
-	version int64
-	epoch   atomic.Uint64
-}
-
-// syncPhotoSearchVersion invalidates this Store's cache after another
-// connection commits. SQLite data_version is comparable on one connection.
-func (s *Store) syncPhotoSearchVersion(ctx context.Context) (uint64, bool) {
-	if s.driver == nil || s.path == "" || s.postgresSchema != "" {
-		return 0, false
-	}
-	observer := &s.photoSearchObserver
-	observer.mu.Lock()
-	defer observer.mu.Unlock()
-	if observer.conn == nil {
-		path := observer.path
-		if path == "" && filepath.IsAbs(s.path) {
-			path = s.path
-		}
-		if path == "" {
-			return 0, false
-		}
-		db, err := s.driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
-		if err != nil {
-			return 0, false
-		}
-		conn, err := db.Conn(ctx)
-		if err != nil {
-			_ = db.Close()
-			return 0, false
-		}
-		observer.db, observer.conn = db, conn
-		// A new observer has no version in common with the previous one.
-		observer.epoch.Add(1)
-	}
-	var version int64
-	if err := observer.conn.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&version); err != nil {
-		_ = observer.conn.Close()
-		_ = observer.db.Close()
-		observer.conn, observer.db, observer.version = nil, nil, 0
-		observer.epoch.Add(1)
-		return 0, false
-	}
-	if observer.version != 0 && observer.version != version {
-		observer.epoch.Add(1)
-	}
-	observer.version = version
-	return observer.epoch.Load(), true
-}
-
-func (s *Store) closePhotoSearchObserver() error {
-	observer := &s.photoSearchObserver
-	observer.mu.Lock()
-	defer observer.mu.Unlock()
-	if observer.conn == nil {
-		return nil
-	}
-	err := errors.Join(observer.conn.Close(), observer.db.Close())
-	observer.conn, observer.db = nil, nil
-	return err
+	mu       sync.Mutex
+	entries  map[[32]byte]*list.Element
+	lru      list.List
+	bytes    int
+	revision uint64
 }
 
 type photoSearchTestHooks struct {
@@ -110,9 +37,8 @@ type photoSearchTestHooks struct {
 }
 
 type photoSearchRead struct {
-	store            *Store
-	revision         uint64
-	externalRevision uint64
+	store    *Store
+	revision uint64
 }
 
 func photoSearchEntry(item *list.Element) photoSearchMemoEntry {
@@ -139,23 +65,7 @@ func (s *Store) photoSearchRead(revision uint64, idle bool) *photoSearchRead {
 	if !idle || !stillIdle || current != revision || s.photoSearchTest != nil && s.photoSearchTest.budget != nil && *s.photoSearchTest.budget <= 0 {
 		return nil
 	}
-	return &photoSearchRead{store: s, revision: revision, externalRevision: s.photoSearchObserver.epoch.Load()}
-}
-
-// Compare the observer around snapshot pinning before using a cached match.
-func (s *Store) photoSearchReadAfterSync(ctx context.Context, revision uint64, idle bool, version uint64, observed bool) *photoSearchRead {
-	if !idle || !observed {
-		return nil
-	}
-	current, ok := s.syncPhotoSearchVersion(ctx)
-	if !ok || current != version {
-		return nil
-	}
-	read := s.photoSearchRead(revision, idle)
-	if read != nil && read.externalRevision != version {
-		return nil
-	}
-	return read
+	return &photoSearchRead{store: s, revision: revision}
 }
 
 func photoSearchKey(value any) ([32]byte, error) {
@@ -180,7 +90,7 @@ func (read *photoSearchRead) lookup(key [32]byte) (string, bool) {
 	memo := &read.store.photoSearchMemo
 	memo.mu.Lock()
 	defer memo.mu.Unlock()
-	if item := memo.entries[key]; item != nil && photoSearchEntry(item).revision == read.revision && photoSearchEntry(item).externalRevision == read.externalRevision {
+	if item := memo.entries[key]; item != nil && photoSearchEntry(item).revision == read.revision {
 		memo.lru.MoveToFront(item)
 		return photoSearchEntry(item).value, true
 	}
@@ -199,15 +109,14 @@ func (read *photoSearchRead) remember(key [32]byte, value string) {
 	memo.mu.Lock()
 	defer memo.mu.Unlock()
 	size := len(value) + photoSearchEntryOverhead
-	if read.store.WriteRevision() != read.revision || read.store.photoSearchObserver.epoch.Load() != read.externalRevision || size > budget || budget <= 0 {
+	if read.store.WriteRevision() != read.revision || size > budget || budget <= 0 {
 		return
 	}
-	if memo.revision < read.revision || memo.externalRevision != read.externalRevision {
+	if memo.revision < read.revision {
 		clear(memo.entries)
 		memo.lru.Init()
 		memo.bytes = 0
 		memo.revision = read.revision
-		memo.externalRevision = read.externalRevision
 	}
 	if memo.entries == nil {
 		memo.entries = make(map[[32]byte]*list.Element)
@@ -223,7 +132,7 @@ func (read *photoSearchRead) remember(key [32]byte, value string) {
 		memo.bytes -= len(entry.value) + photoSearchEntryOverhead
 		memo.lru.Remove(old)
 	}
-	memo.entries[key] = memo.lru.PushFront(photoSearchMemoEntry{key: key, revision: read.revision, externalRevision: read.externalRevision, value: value})
+	memo.entries[key] = memo.lru.PushFront(photoSearchMemoEntry{key, read.revision, value})
 	memo.bytes += size
 }
 

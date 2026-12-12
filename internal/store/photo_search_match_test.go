@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -601,110 +600,6 @@ func TestPhotoSearchMatchTimelineAndEdits(t *testing.T) {
 	got, err = s.MaterializeQuerySnapshot(ctx, request)
 	require.NoError(t, err)
 	require.Zero(t, *got.Facets[0].Total)
-}
-
-func TestPhotoSearchInvalidatesAfterAnotherStoreHidesPhoto(t *testing.T) {
-	t.Parallel()
-	for _, dc := range walkTestDrivers() {
-		t.Run(dc.name, func(t *testing.T) {
-			s := newTestStoreWithDriver(t, dc.driver)
-			s.photoSearchTest = &photoSearchTestHooks{}
-			ctx := t.Context()
-			require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-			node := browsePhotoNode(t, s, "harbor.jpg", browseHash("another-store-hide"), "image/jpeg")
-			asset, err := s.PhotoAssetForNode(ctx, node.ID)
-			require.NoError(t, err)
-			other, err := Open(ctx, s.path, dc.driver)
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, other.Close()) })
-			value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor","sort":{"field":"capture_time","direction":"desc"}}`)
-			request := PhotoBrowseRequest{Query: value, Facets: []string{"camera"}}
-			timeline := SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}}
-			revision := s.WriteRevision()
-			first, err := s.ListPhotoAssets(ctx, request, nil)
-			require.NoError(t, err)
-			require.Equal(t, revision, s.WriteRevision(), "a search does not report a write")
-			require.EqualValues(t, 1, first.Total)
-			initial, err := s.MaterializeQuerySnapshot(ctx, timeline)
-			require.NoError(t, err)
-			require.EqualValues(t, 1, *initial.Facets[0].Total)
-			hidden, err := other.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
-			require.NoError(t, err)
-			changed, err := s.MaterializeQuerySnapshot(ctx, timeline)
-			require.NoError(t, err)
-			require.Zero(t, *changed.Facets[0].Total)
-			after, err := s.ListPhotoAssets(ctx, request, nil)
-			require.NoError(t, err)
-			require.Equal(t, revision, s.WriteRevision(), "another Store does not report a local write")
-			require.Zero(t, after.Total)
-			require.Empty(t, after.Items)
-			require.Zero(t, *after.Facets[0].Total)
-			token, _, err := other.UnlockPhotoHidden(ctx, "synthetic-passcode")
-			require.NoError(t, err)
-			visible, err := other.SetPhotoAssetHidden(WithPhotoHiddenToken(ctx, token), hidden.ID, hidden.Revision, false)
-			require.NoError(t, err)
-			changed, err = s.MaterializeQuerySnapshot(ctx, timeline)
-			require.NoError(t, err)
-			require.EqualValues(t, 1, *changed.Facets[0].Total)
-			after, err = s.ListPhotoAssets(ctx, request, nil)
-			require.NoError(t, err)
-			require.EqualValues(t, 1, after.Total)
-			require.Len(t, after.Items, 1)
-			require.EqualValues(t, 1, *after.Facets[0].Total)
-			var hideErr error
-			var intervening PhotoBrowsePage
-			s.photoSearchTest.afterLexicalPinHook = func() {
-				s.photoSearchTest.afterLexicalPinHook = nil
-				_, hideErr = other.SetPhotoAssetHidden(ctx, visible.ID, visible.Revision, true)
-				if hideErr == nil {
-					intervening, hideErr = s.ListPhotoAssets(ctx, request, nil)
-				}
-			}
-			pinned, err := s.ListPhotoAssets(ctx, request, nil)
-			require.NoError(t, hideErr)
-			require.Zero(t, intervening.Total)
-			require.NoError(t, err)
-			require.EqualValues(t, 1, pinned.Total)
-			after, err = s.ListPhotoAssets(ctx, request, nil)
-			require.NoError(t, err)
-			require.Zero(t, after.Total)
-			require.Empty(t, after.Items)
-		})
-	}
-}
-
-func TestPhotoSearchObserverKeepsRelativeVaultPath(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	ctx := t.Context()
-	s, err := Open(ctx, "docbank.db")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-	node := browsePhotoNode(t, s, "harbor.jpg", browseHash("relative-observer"), "image/jpeg")
-	asset, err := s.PhotoAssetForNode(ctx, node.ID)
-	require.NoError(t, err)
-	other, err := Open(ctx, filepath.Join(dir, "docbank.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, other.Close()) })
-	t.Chdir(t.TempDir())
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor","sort":{"field":"capture_time","direction":"desc"}}`), Facets: []string{"camera"}}
-	_, err = s.ListPhotoAssets(ctx, request, nil)
-	require.NoError(t, err)
-	searches := 0
-	recordPhotoStatements(t, s, func(statement string) {
-		if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
-			searches++
-		}
-	})
-	_, err = s.ListPhotoAssets(ctx, request, nil)
-	require.NoError(t, err)
-	require.Zero(t, searches)
-	_, err = other.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
-	require.NoError(t, err)
-	after, err := s.ListPhotoAssets(ctx, request, nil)
-	require.NoError(t, err)
-	require.Zero(t, after.Total)
 }
 
 func TestPhotoSearchMatchKeepsMemberPredicatesTogether(t *testing.T) {

@@ -251,15 +251,10 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 	defer cancel()
 
 	var projection SnapshotProjection
-	var version uint64
-	var observed bool
-	if !postgres && request.FacetsOnly && slices.Contains(request.Facets, "capture_day") {
-		version, observed = s.syncPhotoSearchVersion(ctx)
-	}
 	revision, idle := s.writeStamp()
 	lease, needsConfirm, err := s.withLexicalGenerationReadLease(ctx, retainLease, func(q metadataQuerier, generation LexicalGeneration) error {
 		if request.FacetsOnly {
-			options.SearchRead = s.photoSearchReadAfterSync(ctx, revision, idle, version, observed)
+			options.SearchRead = s.photoSearchRead(revision, idle)
 		}
 		if postgres && request.PhotoRanking != nil {
 			return fmt.Errorf("%w: ranked photo snapshots require SQLite", ErrInvalidPhotoQuery)
