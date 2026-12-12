@@ -45,6 +45,7 @@ func TestWebMapConfiguration(t *testing.T) {
 			assert.NotContains(t, page, "tiles.example.org/{z}")
 			assert.Contains(t, page, `"tile_url":"/api/daemon/web-map-tiles/{z}/{x}/{y}"`)
 			assert.Contains(t, page, `"host":"tiles.example.org"`)
+			assert.Contains(t, page, `"provider":"custom"`)
 			assert.NotContains(t, body, "<img src=x")
 			csp := response.Header().Get("Content-Security-Policy")
 			assert.Contains(t, csp, "img-src 'self' data: blob:;")
@@ -62,6 +63,7 @@ func TestWebMapConfiguration(t *testing.T) {
 		require.Equal(t, http.StatusOK, disabled.Code)
 		assert.Contains(t, disabled.Header().Get("Content-Security-Policy"), "img-src 'self' data: blob:;")
 		assert.Contains(t, html.UnescapeString(disabled.Body.String()), `"tile_url":""`)
+		assert.Contains(t, html.UnescapeString(disabled.Body.String()), `"provider":"off"`)
 	}
 	disabled := httptest.NewRecorder()
 	mux.ServeHTTP(disabled, httptest.NewRequestWithContext(t.Context(), http.MethodGet, webMapTilePath+"/3/4/5", nil))

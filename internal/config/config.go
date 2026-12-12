@@ -84,6 +84,50 @@ type MapTilesConfig struct {
 	MaxZoom     int    `toml:"max_zoom"`
 }
 
+// MapTilesForProvider returns the map for a choice Settings offers: "off",
+// "geoapify", or "usgs". Only geoapify uses the key. A provider's terms must
+// allow the daemon to fetch tiles for the browser without a Referer.
+func MapTilesForProvider(id, key string) (MapTilesConfig, error) {
+	switch id {
+	case "off":
+		return Default().Web.MapTiles, nil
+	case "geoapify":
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return MapTilesConfig{}, errors.New("an API key is required for this map provider")
+		}
+		return MapTilesConfig{
+			TileURL:     "https://maps.geoapify.com/v1/tile/osm-carto/{z}/{x}/{y}.png?apiKey=" + url.QueryEscape(key),
+			Attribution: "Powered by Geoapify | © OpenStreetMap contributors",
+			MaxZoom:     20,
+		}, nil
+	case "usgs":
+		return MapTilesConfig{
+			TileURL:     "https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}",
+			Attribution: "Map services and data available from U.S. Geological Survey, National Geospatial Program.",
+			MaxZoom:     16,
+		}, nil
+	}
+	return MapTilesConfig{}, fmt.Errorf("unknown map provider %q", id)
+}
+
+// Provider names the configured map: "off", "geoapify", "usgs", or "custom".
+func (m MapTilesConfig) Provider() string {
+	if m.TileURL == "" {
+		return "off"
+	}
+	var key string
+	if u, err := url.Parse(m.TileURL); err == nil {
+		key = u.Query().Get("apiKey")
+	}
+	for _, id := range []string{"geoapify", "usgs"} {
+		if tiles, err := MapTilesForProvider(id, key); err == nil && tiles == m {
+			return id
+		}
+	}
+	return "custom"
+}
+
 func (m MapTilesConfig) Host() string {
 	u, err := url.Parse(m.TileURL)
 	if err != nil || u.Host == "" {
@@ -637,13 +681,19 @@ func decodeFile(root string, v any) (string, toml.MetaData, error) {
 	return path, md, nil
 }
 
-// WebEnabled reads the web launcher setting, checking only [web].
-func WebEnabled(root string) (bool, error) {
+// LoadWeb reads the web settings, checking only [web].
+func LoadWeb(root string) (WebConfig, error) {
 	c := Default()
 	if err := parseSections(root, map[string]any{"web": &c.Web}); err != nil {
-		return false, err
+		return WebConfig{}, err
 	}
-	return c.Web.Enabled, nil
+	return c.Web, nil
+}
+
+// WebEnabled reads the web launcher setting, checking only [web].
+func WebEnabled(root string) (bool, error) {
+	web, err := LoadWeb(root)
+	return web.Enabled, err
 }
 
 // LoadMCPHTTP reads MCP HTTP policy without daemon startup overrides,

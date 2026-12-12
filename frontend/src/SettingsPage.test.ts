@@ -597,6 +597,7 @@ it("saves the photo display and Hidden photos stay unlocked for", async () => {
   let revision = 2;
   let preference: unknown = null;
   const fetch = serve({
+    "GET /api/v1/settings": () => Response.json(windowSettings()),
     "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision }),
     "PUT /api/v1/photos/settings": (body) => {
       revision += 1;
@@ -625,10 +626,125 @@ it("saves the photo display and Hidden photos stay unlocked for", async () => {
   expect(new Headers(puts[1][1]?.headers).get("If-Match")).toBe('"3"');
 });
 
+const windowSettings = (fields: Record<string, unknown> = {}) => ({
+  backup_folder: "",
+  date_search_timezone: "",
+  map_provider: "off",
+  map_restart_required: false,
+  ...fields,
+});
+
+it("saves a Geoapify key for maps and asks for a restart", async () => {
+  let current = windowSettings();
+  serve({
+    "GET /api/v1/settings": () => Response.json(current),
+    "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision: 1 }),
+    "PUT /api/v1/settings": (body) => {
+      expect(body).toEqual({ map_provider: "geoapify", map_key: "synthetic-key" });
+      current = windowSettings({ map_provider: "geoapify", map_restart_required: true });
+      return Response.json(current);
+    },
+  });
+  const privacy = "The map provider receives Docbank's IP address and viewed map areas.";
+  open("photos");
+  await screen.findByRole("combobox", { name: "Maps: Off" });
+  // With maps off, nothing is sent to a provider.
+  expect(screen.queryByText(privacy)).toBeNull();
+  expect(screen.queryByLabelText("API key")).toBeNull();
+  await choose("Maps", "Geoapify");
+  expect(screen.getByText(privacy)).toBeTruthy();
+  // The key sits under the provider it belongs to, named by a label that stays once it's filled.
+  expect(
+    within(screen.getByRole("group", { name: "Maps" })).getByLabelText("API key"),
+  ).toBeTruthy();
+  const save = screen.getByRole("button", { name: "Save" });
+  expect(save).toHaveProperty("disabled", true);
+  expect(screen.getByRole("link", { name: "Get a key" }).getAttribute("href")).toBe(
+    "https://myprojects.geoapify.com/",
+  );
+  await fireEvent.input(screen.getByLabelText("API key"), {
+    target: { value: " synthetic-key " },
+  });
+  await fireEvent.click(save);
+  await screen.findByText("Restart required");
+  const key = screen.getByLabelText("API key");
+  expect(key).toHaveProperty("value", "");
+  expect(key.getAttribute("placeholder")).toBe("Saved; type to replace");
+  expect(screen.getByText("Key saved")).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
+});
+
+it("offers USGS over a custom map without a key and shows the server's refusal", async () => {
+  serve({
+    "GET /api/v1/settings": () => Response.json(windowSettings({ map_provider: "custom" })),
+    "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision: 1 }),
+    "PUT /api/v1/settings": (body) => {
+      expect(body).toEqual({ map_provider: "usgs" });
+      return Response.json(
+        { detail: "maps can only be changed on Docbank's computer" },
+        { status: 403 },
+      );
+    },
+  });
+  open("photos");
+  expect(await screen.findByRole("combobox", { name: "Maps: Custom (config.toml)" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  expect(screen.queryByText(/replaces the custom map address/)).toBeNull();
+  await choose("Maps", "USGS (US only)");
+  expect(screen.getByText(/replaces the custom map address/)).toBeTruthy();
+  expect(screen.queryByLabelText("API key")).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "maps can only be changed on Docbank's computer",
+  );
+});
+
+it("replaces the Maps controls when config.toml can't be read", async () => {
+  const { map_provider: _, ...unreadable } = windowSettings();
+  serve({
+    "GET /api/v1/settings": () => Response.json(unreadable),
+    "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision: 1 }),
+  });
+  open("photos");
+  expect((await screen.findByRole("alert")).textContent?.trim()).toBe(
+    "Docbank couldn't read config.toml. Fix the file, then reopen Settings.",
+  );
+  expect(screen.getByText("Hidden photos stay unlocked for")).toBeTruthy();
+  expect(screen.queryByRole("combobox", { name: /^Maps/ })).toBeNull();
+  expect(screen.queryByText("Restart required")).toBeNull();
+});
+
+it("keeps photo display usable when Maps fails to load, and Maps usable when display fails", async () => {
+  let failing = "/api/v1/settings";
+  serve({
+    "GET /api/v1/settings": () =>
+      failing === "/api/v1/settings"
+        ? Response.json({ detail: "Settings unavailable" }, { status: 500 })
+        : Response.json(windowSettings()),
+    "GET /api/v1/photos/settings": () =>
+      failing === "/api/v1/photos/settings"
+        ? Response.json({ detail: "Photo settings unavailable" }, { status: 500 })
+        : Response.json({ burst_gap_seconds: 3, revision: 1 }),
+  });
+  open("photos");
+  expect((await screen.findByRole("alert")).textContent).toBe("Settings unavailable");
+  expect(screen.getByRole("radio", { name: "Automatic" })).toBeTruthy();
+  failing = "/api/v1/photos/settings";
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("combobox", { name: "Maps: Off" })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  cleanup();
+  open("photos");
+  expect((await screen.findByRole("alert")).textContent).toBe("Photo settings unavailable");
+  expect(screen.getByRole("combobox", { name: "Maps: Off" })).toBeTruthy();
+  expect(screen.queryByRole("radio", { name: "Automatic" })).toBeNull();
+});
+
 it("keeps other sections usable when one fails to load", async () => {
   let failing = true;
   serve({
-    "GET /api/v1/settings": () => Response.json({ backup_folder: "", date_search_timezone: "" }),
+    "GET /api/v1/settings": () => Response.json(windowSettings()),
     "GET /api/v1/backup/schedule": () =>
       failing
         ? Response.json({ detail: "Schedule unavailable" }, { status: 500 })
@@ -842,28 +958,36 @@ it.each([
 });
 
 it.each([
-  ["restart_not_required", 409, "No restart is required."],
+  ["restart_not_required", "watched-folders", 409, "No restart is required."],
+  ["restart_not_required", "photos", 409, "No restart is required."],
   [
     "loopback_only",
+    "watched-folders",
     403,
     "Run docbank daemon restart on the computer running Docbank, then sign in again.",
   ],
-])("handles %s when restarting watched folders", async (code, status, detail) => {
+])("handles %s when restarting %s", async (code, section, status, detail) => {
   let pending = true;
   serve({
     "GET /api/v1/settings/watches": () =>
       Response.json({ items: [], revision: "empty", restart_required: pending }),
+    "GET /api/v1/settings": () =>
+      Response.json(windowSettings({ map_provider: "usgs", map_restart_required: pending })),
+    "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision: 1 }),
     "POST /api/v1/settings/restart": () => {
       if (code === "restart_not_required") pending = false;
       return Response.json({ code, detail }, { status });
     },
   });
-  open("watched-folders");
+  open(section);
   await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
   if (code === "restart_not_required") {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull(),
     );
+    if (section === "photos") {
+      expect(await screen.findByRole("combobox", { name: "Maps: USGS (US only)" })).toBeTruthy();
+    }
   } else {
     expect(await screen.findByText(detail)).toBeTruthy();
   }

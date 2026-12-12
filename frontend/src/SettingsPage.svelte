@@ -178,10 +178,11 @@
       {:else if id === "protected-folders"}
         <SettingsProtectedFolders {session} {onauthfailure} />
       {:else}
-        {#key id}<SettingsDefaults
+        {#key `${id}:${watchRefresh}`}<SettingsDefaults
             section={id === "photos" ? "photos" : "date-search"}
             {session}
             {onauthfailure}
+            restart={restartControl}
           />{/key}
       {/if}
     {/snippet}
@@ -218,40 +219,42 @@
         <p class="error" role="alert">{searchByMeaning.readError}</p>
         <Button size="sm" onclick={() => onreadsearchbymeaning()}>Try again</Button>
       {/if}
-      {#if meaning?.restart_required}
-        {#if restartHint}
-          <p class="hint" role="status">
-            {#each restartHint.split("docbank daemon restart") as part, i}{#if i}<code
-                  >docbank daemon restart</code
-                >{/if}{part}{/each}
-          </p>
-        {:else}
-          <Button
-            tone="info"
-            surface="soft"
-            busy={restarting}
-            busyLabel="Restarting"
-            disabled={restartStarted}
-            onclick={() => void restart()}>Restart Docbank</Button
-          >
-        {/if}
-        {#if restartTimedOut && embedded}
-          <p class="error" role="alert">Docbank is taking longer than usual to restart.</p>
-        {:else if restartTimedOut}
-          <p class="error" role="alert">
-            If a new window didn't open, open Docbank from Kenn or run <code>docbank web</code>.
-          </p>
-        {:else if restartStarted}
-          <p class="status" role="status">
-            {embedded ? "Docbank is restarting" : "Continuing in a new window"}
-          </p>
-        {/if}
-        {#if restartError}
-          <p class="error" role="alert">{restartError}</p>
-        {/if}
-      {/if}
+      {#if meaning?.restart_required}{@render restartControl()}{/if}
     </div>
   </SettingsSection>
+{/snippet}
+
+{#snippet restartControl()}
+  {#if restartHint}
+    <p class="hint" role="status">
+      {#each restartHint.split("docbank daemon restart") as part, i}{#if i}<code
+            >docbank daemon restart</code
+          >{/if}{part}{/each}
+    </p>
+  {:else}
+    <Button
+      tone="info"
+      surface="soft"
+      busy={restarting}
+      busyLabel="Restarting"
+      disabled={restartStarted}
+      onclick={() => void restart()}>Restart Docbank</Button
+    >
+  {/if}
+  {#if restartTimedOut && embedded}
+    <p class="error" role="alert">Docbank is taking longer than usual to restart.</p>
+  {:else if restartTimedOut}
+    <p class="error" role="alert">
+      If a new window didn't open, open Docbank from Kenn or run <code>docbank web</code>.
+    </p>
+  {:else if restartStarted}
+    <p class="status" role="status">
+      {embedded ? "Docbank is restarting" : "Continuing in a new window"}
+    </p>
+  {/if}
+  {#if restartError}
+    <p class="error" role="alert">{restartError}</p>
+  {/if}
 {/snippet}
 
 <style>

@@ -9054,6 +9054,16 @@ export interface SetSettingsRequest {
   backup_folder?: string | null;
   /** @nullable */
   date_search_timezone?: string | null;
+  /**
+     * API key, required for geoapify
+     * @nullable
+     */
+  map_key?: string | null;
+  /**
+     * Photo map to save: off, geoapify, or usgs
+     * @nullable
+     */
+  map_provider?: string | null;
 }
 
 export interface SourceRequest {
@@ -9879,6 +9889,9 @@ export interface WindowSettings {
   readonly $schema?: string;
   backup_folder: string;
   date_search_timezone: string;
+  /** Saved photo map: off, geoapify, usgs, or custom. Absent when config.toml can't be read. */
+  map_provider?: string;
+  map_restart_required: boolean;
 }
 
 export type WorkspaceQueryCreateRequestDisclosure = typeof WorkspaceQueryCreateRequestDisclosure[keyof typeof WorkspaceQueryCreateRequestDisclosure];
@@ -22469,7 +22482,7 @@ export const getRestartForSettingsUrl = () => {
 }
 
 /**
- * @summary Restart Docbank after changing search by meaning or watched folders
+ * @summary Restart Docbank after changing search by meaning, watched folders, or the photo map
  */
 export const restartForSettings = async (restartForSettingsRequest?: RestartForSettingsRequest, options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
 

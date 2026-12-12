@@ -15340,7 +15340,7 @@ func (c *Client) SetSettings(ctx context.Context, options *SetSettingsRequestOpt
 	return responseParser(ctx, resp)
 }
 
-// RestartForSettings Restart Docbank after changing search by meaning or watched folders
+// RestartForSettings Restart Docbank after changing search by meaning, watched folders, or the photo map
 func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
@@ -34591,6 +34591,12 @@ type SetSettingsRequest struct {
 	Schema             *string `json:"$schema,omitempty"`
 	BackupFolder       *string `json:"backup_folder,omitempty"`
 	DateSearchTimezone *string `json:"date_search_timezone,omitempty"`
+
+	// MapKey API key, required for geoapify
+	MapKey *string `json:"map_key,omitempty"`
+
+	// MapProvider Photo map to save: off, geoapify, or usgs
+	MapProvider *string `json:"map_provider,omitempty"`
 }
 
 type Sort = query.Sort
@@ -34800,6 +34806,10 @@ type WindowSettings struct {
 	Schema             *string `json:"$schema,omitempty"`
 	BackupFolder       string  `json:"backup_folder"`
 	DateSearchTimezone string  `json:"date_search_timezone"`
+
+	// MapProvider Saved photo map: off, geoapify, usgs, or custom. Absent when config.toml can't be read.
+	MapProvider        *string `json:"map_provider,omitempty"`
+	MapRestartRequired bool    `json:"map_restart_required"`
 }
 
 type WorkspaceFacetValue = api.WorkspaceFacetValue

@@ -21098,6 +21098,9 @@ components:
         name: api
     SetSettingsRequest:
       additionalProperties: false
+      dependentRequired:
+        map_key:
+          - map_provider
       properties:
         $schema:
           description: A URL to the JSON Schema for this object.
@@ -21111,6 +21114,17 @@ components:
             - string
             - "null"
         date_search_timezone:
+          type:
+            - string
+            - "null"
+        map_key:
+          description: API key, required for geoapify
+          type:
+            - string
+            - "null"
+          writeOnly: true
+        map_provider:
+          description: "Photo map to save: off, geoapify, or usgs"
           type:
             - string
             - "null"
@@ -23887,9 +23901,15 @@ components:
           type: string
         date_search_timezone:
           type: string
+        map_provider:
+          description: "Saved photo map: off, geoapify, usgs, or custom. Absent when config.toml can't be read."
+          type: string
+        map_restart_required:
+          type: boolean
       required:
         - backup_folder
         - date_search_timezone
+        - map_restart_required
       type: object
     WorkspaceFacetValue:
       additionalProperties: false
@@ -34749,7 +34769,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
           description: Error
-      summary: Restart Docbank after changing search by meaning or watched folders
+      summary: Restart Docbank after changing search by meaning, watched folders, or the photo map
   /api/v1/settings/watches:
     delete:
       operationId: removeSettingsWatch

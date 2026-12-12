@@ -98,6 +98,75 @@ func BenchmarkNameSearch(b *testing.B) {
 	}
 }
 
+// BenchmarkFencedLexicalSearch measures explained published-rendition lexical
+// search with an explicit ContentVersionIDs fence as the fence grows up to
+// MaxSearchSourceFenceIDs.
+func BenchmarkFencedLexicalSearch(b *testing.B) {
+	ctx := b.Context()
+	const docs = 5000
+	s, err := Open(ctx, filepath.Join(b.TempDir(), "docbank.db"))
+	require.NoError(b, err)
+	b.Cleanup(func() { require.NoError(b, s.Close()) })
+
+	versionIDs := make([]string, docs)
+	require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		for i := range docs {
+			hash := fmt.Sprintf("%064x", i+1)
+			node, _, err := s.createFileTx(ctx, tx, s.RootID(), fmt.Sprintf("doc-%05d.txt", i), hash, 32, "text/plain")
+			if err != nil {
+				return err
+			}
+			versionIDs[i] = node.CurrentVersionID
+			text := fmt.Sprintf("common invoice summary document %05d", i)
+			if i == 0 {
+				text += " rareneedle"
+			}
+			if err := insertExtractedTextMetadata(ctx, tx, metadataExtractedText{
+				BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
+				Status: ExtractionOK, Attempts: 1, Text: &text, ExtractedAt: "2026-01-01T00:00:00.000000000Z",
+			}, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	_, err = s.MigrateLegacyPlainText(ctx)
+	require.NoError(b, err)
+
+	sparseFence := make([]string, MaxSearchSourceFenceIDs)
+	sparseFence[0] = versionIDs[0]
+	for i := 1; i < len(sparseFence); i++ {
+		sparseFence[i] = fmt.Sprintf("11111111-1111-4111-8111-%012d", i)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		query string
+		ids   []string
+		want  int
+	}{
+		{name: "common_sparse", query: "invoice", ids: sparseFence, want: 1},
+		{name: "common_dense", query: "invoice", ids: versionIDs, want: 50},
+		{name: "rare", query: "rareneedle", ids: versionIDs, want: 1},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			for _, fenceSize := range []int{1, 100, 1000, MaxSearchSourceFenceIDs} {
+				b.Run(fmt.Sprintf("fence=%d", fenceSize), func(b *testing.B) {
+					opts := SearchOptions{ContentVersionIDs: tc.ids[:fenceSize]}
+					want := min(fenceSize, tc.want)
+					b.ReportAllocs()
+					for b.Loop() {
+						hits, _, err := s.SearchExplainedLexicalCandidates(ctx, tc.query, 50, opts, true)
+						if err != nil || len(hits) != want {
+							b.Fatalf("fence=%d hits=%d want=%d err=%v", fenceSize, len(hits), want, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 // BenchmarkSemanticMemberships measures warmed production pre-search acquisition
 // and isolated membership work. Each original-file set has one exact source input; 100 files share each blob.
 func BenchmarkSemanticMemberships(b *testing.B) {
