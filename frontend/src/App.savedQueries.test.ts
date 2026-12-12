@@ -5,7 +5,6 @@ import { root } from "./version-test-fixtures.js";
 
 afterEach(() => {
   cleanup();
-  localStorage.clear();
   history.replaceState(null, "", "/");
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
@@ -132,7 +131,7 @@ it("restores a full query beside sign-in without running it as empty-text folder
   await fireEvent.click(screen.getByText("Edit as JSON"));
   expect(
     JSON.parse((screen.getByLabelText("Complete query JSON") as HTMLTextAreaElement).value).sort,
-  ).toEqual({ field: "size", direction: "desc" });
+  ).toEqual({ field: "path", direction: "asc" });
   expect(
     fetch.mock.calls.some(
       ([url]) =>

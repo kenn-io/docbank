@@ -1,12 +1,6 @@
 <script module lang="ts">
   import { Drafts } from "@kenn-io/kit-ui";
   const definitionDrafts = new Drafts("docbank-definitions");
-  // Saves in flight in any drawer instance, so a reopened drawer can't repeat one.
-  const saving = new Set<string>();
-  function forget(key: string): void {
-    definitionDrafts.discard(key);
-    if (definitionDrafts.get("active") === key) definitionDrafts.discard("active");
-  }
 </script>
 
 <script lang="ts">
@@ -66,9 +60,9 @@
   let pending = $state(false);
   let failure = $state("");
   let receiptFailed = $state(false);
-  let conflictedID = "";
   let notice = $state("");
   let editorOpen = $state(untrack(() => createSearch));
+  let editorKey = $state(untrack(() => (createSearch ? "new:query" : "")));
   let selected = $state<SavedQuery | null>(null);
   let deleting = $state<SavedQuery | null>(null);
   let kind = $state<SavedQueryKind>("query");
@@ -76,104 +70,54 @@
   let description = $state("");
   let rawQuery = $state(untrack(() => JSON.stringify(initialQuery, null, 2)));
   let terms = $state<HighlightTerm[]>([{ text: "", color: "#ffcc00" }]);
-  type EditorDraft = {
-    kind: SavedQueryKind;
-    name: string;
-    description: string;
-    rawQuery: string;
-    terms: HighlightTerm[];
-    selected: SavedQuery | null;
-  };
-  let editorKey = $state(untrack(() => (createSearch ? "new:query" : "")));
   let baseline = "";
   let writtenKey = "";
 
-  function snapshot(): EditorDraft {
-    return {
-      kind,
-      name,
-      description,
-      rawQuery,
-      terms: terms.map((term) => ({ ...term })),
-      selected,
-    };
+  function snapshot(): string {
+    return JSON.stringify({ name, description, rawQuery, terms });
   }
 
-  function readDraft(key: string): EditorDraft | undefined {
+  // Typed text comes back when the same form opens again.
+  function restore(): void {
     try {
-      const value = JSON.parse(definitionDrafts.get(key) ?? "null");
+      const value = JSON.parse(definitionDrafts.get(editorKey) ?? "null");
       if (
-        !value ||
-        (value.kind !== "query" && value.kind !== "highlight_set") ||
-        typeof value.name !== "string" ||
+        typeof value?.name !== "string" ||
         typeof value.description !== "string" ||
         typeof value.rawQuery !== "string" ||
         !Array.isArray(value.terms) ||
         !value.terms.every(
-          (term: HighlightTerm) =>
-            term && typeof term.text === "string" && typeof term.color === "string",
+          (term: HighlightTerm) => typeof term?.text === "string" && typeof term.color === "string",
         )
       )
         return;
-      if (value.selected !== null) {
-        const item = value.selected;
-        if (
-          !item ||
-          typeof item.id !== "string" ||
-          typeof item.name !== "string" ||
-          typeof item.description !== "string" ||
-          typeof item.revision !== "number" ||
-          typeof item.fingerprint !== "string" ||
-          typeof item.created_at !== "string" ||
-          typeof item.updated_at !== "string" ||
-          item.kind !== value.kind
-        )
-          return;
-        if (item.kind === "query") parseQuery(JSON.stringify(item.payload));
-        else parseHighlightSet(JSON.stringify(item.payload));
-      }
-      return value as EditorDraft;
+      ({ name, description, rawQuery, terms } = value);
     } catch {
-      return;
+      // A damaged draft is ignored.
     }
   }
 
-  function restore(key: string): boolean {
-    const value = readDraft(key);
-    if (!value) return false;
-    kind = value.kind;
-    name = value.name;
-    description = value.description;
-    rawQuery = value.rawQuery;
-    terms = value.terms;
-    selected = value.selected;
-    editorKey = key;
-    editorOpen = true;
-    return true;
-  }
-
-  baseline = JSON.stringify(snapshot());
+  baseline = untrack(snapshot);
+  // "Save this search" restores the typed name and description but always opens the current query.
   untrack(() => {
-    const key = createSearch ? "new:query" : definitionDrafts.get("active");
-    if (key) restore(key);
+    if (!createSearch) return;
+    const query = rawQuery;
+    restore();
+    rawQuery = query;
   });
 
   $effect(() => {
     if (!editorOpen || !editorKey) return;
-    const value = JSON.stringify(snapshot());
-    if (value !== baseline) {
-      untrack(() => {
+    const value = snapshot();
+    untrack(() => {
+      if (value !== baseline) {
         definitionDrafts.set(editorKey, value);
-        definitionDrafts.set("active", editorKey);
         writtenKey = editorKey;
-      });
-    } else if (writtenKey === editorKey) {
-      untrack(() => {
+      } else if (writtenKey === editorKey) {
         definitionDrafts.discard(editorKey);
-        if (definitionDrafts.get("active") === editorKey) definitionDrafts.discard("active");
         writtenKey = "";
-      });
-    }
+      }
+    });
   });
 
   let generation = 0;
@@ -224,7 +168,6 @@
   }
 
   function edit(item: SavedQuery): void {
-    if (receiptFailed) definitionDrafts.discard(editorKey);
     editorOpen = true;
     receiptFailed = false;
     selected = item;
@@ -237,12 +180,8 @@
     failure = "";
     notice = "";
     editorKey = `item:${item.id}`;
-    baseline = JSON.stringify(snapshot());
-    restore(editorKey);
-    if (conflictedID === item.id && selected?.revision !== item.revision) {
-      selected = item;
-      conflictedID = "";
-    }
+    baseline = snapshot();
+    restore();
   }
 
   function fresh(nextKind: SavedQueryKind): void {
@@ -258,8 +197,8 @@
     failure = "";
     notice = "";
     editorKey = `new:${nextKind}`;
-    baseline = JSON.stringify(snapshot());
-    restore(editorKey);
+    baseline = snapshot();
+    restore();
   }
 
   function definition(): Definition {
@@ -282,34 +221,29 @@
   }
 
   async function save(asNew: boolean): Promise<void> {
-    if (pending || saving.has(editorKey) || receiptFailed || (!asNew && !selected)) return;
+    if (pending || receiptFailed || (!asNew && !selected)) return;
     failure = "";
     notice = "";
     pending = true;
     const savingKey = editorKey;
-    saving.add(savingKey);
-    const savingDraft = JSON.stringify(snapshot());
     try {
       const value = definition();
       const saved = asNew
         ? await createSavedQuery(session, { ...value, name, description })
         : await updateSavedQuery(session, selected!, { name, description, payload: value.payload });
-      if (definitionDrafts.get(savingKey) === savingDraft) forget(savingKey);
+      definitionDrafts.discard(savingKey);
       if (!alive) {
         showToast(`Saved ${saved.name}.`);
         return;
       }
       edit(saved);
-      baseline = JSON.stringify(snapshot());
       notice = `Saved ${saved.name}.`;
       await refresh(0);
     } catch (cause) {
-      if (cause instanceof APIError && cause.status === 412 && selected) conflictedID = selected.id;
+      // The server committed a different name, so the typed one no longer applies.
+      if (cause instanceof SavedQueryReceiptError) definitionDrafts.discard(savingKey);
       await mutationFailed(cause);
-      if (alive && conflictedID && cause instanceof APIError && cause.status === 412)
-        failure += `${/[.!?]$/.test(failure) ? " " : ". "}Refresh searches and reopen the definition to keep your edits.`;
     } finally {
-      saving.delete(savingKey);
       if (alive) pending = false;
     }
   }
@@ -321,8 +255,10 @@
     notice = "";
     try {
       const removed = await deleteSavedQuery(session, deleting);
-      forget(`item:${removed.id}`);
-      if (!alive) return void showToast(`Deleted ${removed.name}.`);
+      if (!alive) {
+        showToast(`Deleted ${removed.name}.`);
+        return;
+      }
       if (selected?.id === removed.id) {
         selected = null;
         editorOpen = false;
@@ -487,8 +423,6 @@
               disabled={pending}
               onclick={() => {
                 definitionDrafts.discard(editorKey);
-                if (definitionDrafts.get("active") === editorKey)
-                  definitionDrafts.discard("active");
                 editorOpen = false;
               }}>Cancel</Button
             >

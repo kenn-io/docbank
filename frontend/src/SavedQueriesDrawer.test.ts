@@ -271,99 +271,13 @@ it("refreshes a reopened Searches page when an earlier change finishes", async (
   finish();
   expect(await screen.findByRole("button", { name: "Rename Renamed" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Rename Review PDFs" })).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Rename Renamed" }));
   await fireEvent.input(screen.getByLabelText("Definition name"), { target: { value: "Again" } });
   await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await vi.waitFor(() => expect(revisions).toEqual(['"2"', '"3"']));
 });
 
-it("restores separate definition drafts and clears a saved draft", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
-    if (request?.method === "POST") {
-      const body = JSON.parse(String(request.body));
-      return json(
-        {
-          ...record,
-          ...body,
-          fingerprint: `sha256:${createHash("sha256").update(canonicalHighlightSet(body.payload)).digest("hex")}`,
-          revision: 1,
-        },
-        1,
-      );
-    }
-    return json({ items: [record], total: 1, limit: 100, offset: 0 });
-  });
-  open();
-  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
-  await fireEvent.input(screen.getByLabelText("Definition name"), {
-    target: { value: "Draft search" },
-  });
-  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
-  await fireEvent.input(screen.getByLabelText("Definition name"), {
-    target: { value: "Draft highlights" },
-  });
-  await fireEvent.input(screen.getByLabelText("Definition description"), {
-    target: { value: "Description" },
-  });
-  await fireEvent.input(screen.getByLabelText("Term 1"), { target: { value: "alpha" } });
-  cleanup();
-  open();
-  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Draft highlights");
-  expect(screen.getByLabelText("Definition description")).toHaveProperty("value", "Description");
-  expect(screen.getByLabelText("Term 1")).toHaveProperty("value", "alpha");
-  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
-  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Draft search");
-  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Save as new" }));
-  await screen.findByText("Saved Draft highlights.");
-  cleanup();
-  open();
-  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
-  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "");
-});
-
-it("restores a new search with an incomplete query after reopening", async () => {
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    json({ items: [], total: 0, limit: 100, offset: 0 }),
-  );
-  const openNew = () =>
-    render(SavedQueriesDrawer, {
-      session: "session",
-      initialQuery: parseQuery("{}"),
-      createSearch: true,
-      onload: vi.fn(),
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
-  openNew();
-  await fireEvent.input(screen.getByLabelText("Definition name"), {
-    target: { value: "Research" },
-  });
-  await fireEvent.input(screen.getByLabelText("Definition description"), {
-    target: { value: "Unfinished" },
-  });
-  await fireEvent.click(screen.getByText("Edit as JSON"));
-  await fireEvent.input(screen.getByLabelText("Complete query JSON"), {
-    target: { value: "{unfinished" },
-  });
-  cleanup();
-  openNew();
-  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Research");
-  expect(screen.getByLabelText("Definition description")).toHaveProperty("value", "Unfinished");
-  await fireEvent.click(screen.getByText("Edit as JSON"));
-  expect(screen.getByLabelText("Complete query JSON")).toHaveProperty("value", "{unfinished");
-});
-
-it("opens the current search instead of an unrelated active highlight draft", async () => {
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    json({ items: [record], total: 1, limit: 100, offset: 0 }),
-  );
-  open();
-  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
-  await fireEvent.input(screen.getByLabelText("Definition name"), {
-    target: { value: "Unfinished highlights" },
-  });
-  cleanup();
-  const query = parseQuery('{"text":"current"}');
+function openCreate(query = parseQuery("{}")) {
   render(SavedQueriesDrawer, {
     session: "session",
     initialQuery: query,
@@ -372,117 +286,65 @@ it("opens the current search instead of an unrelated active highlight draft", as
     onclose: vi.fn(),
     onauthfailure: vi.fn(),
   });
-  expect(screen.getByRole("heading", { name: "New search" })).toBeTruthy();
-  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "");
+}
+
+it("restores typed text per form after reopening, and clears it on save or Cancel", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
+    if (request?.method === "POST") {
+      const body = JSON.parse(String(request.body));
+      const fingerprint = createHash("sha256").update(canonicalHighlightSet(body.payload));
+      return json(
+        {
+          ...record,
+          ...body,
+          id: "22222222-2222-4222-8222-222222222222",
+          fingerprint: `sha256:${fingerprint.digest("hex")}`,
+          revision: 1,
+        },
+        1,
+      );
+    }
+    return json({ items: [record], total: 1, limit: 100, offset: 0 });
+  });
+  const name = () => screen.getByLabelText("Definition name") as HTMLInputElement;
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
+  await fireEvent.input(name(), { target: { value: "Edited item" } });
+  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
+  await fireEvent.input(name(), { target: { value: "Draft highlights" } });
+  await fireEvent.input(screen.getByLabelText("Term 1"), { target: { value: "alpha" } });
+  cleanup();
+  open();
+  expect(screen.queryByLabelText("Definition name")).toBeNull();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
+  expect(name().value).toBe("Edited item");
+  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
+  expect(name().value).toBe("Draft highlights");
+  expect((screen.getByLabelText("Term 1") as HTMLInputElement).value).toBe("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Save as new" }));
+  await screen.findByText("Saved Draft highlights.");
+  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
+  expect(name().value).toBe("");
+  await fireEvent.input(name(), { target: { value: "Dropped" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
+  expect(name().value).toBe("");
+});
+
+it("restores a new search's name and opens it with the current query", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    json({ items: [], total: 0, limit: 100, offset: 0 }),
+  );
+  openCreate();
+  await fireEvent.input(screen.getByLabelText("Definition name"), {
+    target: { value: "Research" },
+  });
+  cleanup();
+  const query = parseQuery('{"text":"current"}');
+  openCreate(query);
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Research");
   await fireEvent.click(screen.getByText("Edit as JSON"));
   expect(
     JSON.parse((screen.getByLabelText("Complete query JSON") as HTMLTextAreaElement).value),
   ).toEqual(query);
-  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
-  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Unfinished highlights");
-});
-
-it("keeps restored edits and allows a refreshed definition to resolve a revision conflict", async () => {
-  const updated = { ...record, name: "Updated elsewhere", revision: 3 };
-  const saved = { ...updated, name: "My edits", revision: 4 };
-  let current = record;
-  const revisions: string[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
-    if (request?.method === "PATCH") {
-      const revision = new Headers(request.headers).get("If-Match")!;
-      revisions.push(revision);
-      if (revision === '"2"')
-        return new Response(
-          JSON.stringify({ code: "stale_revision", detail: "Changed elsewhere" }),
-          { status: 412 },
-        );
-      current = saved;
-      return json(saved, 4);
-    }
-    return json({ items: [current], total: 1, limit: 100, offset: 0 });
-  });
-  open();
-  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
-  await fireEvent.input(screen.getByLabelText("Definition name"), {
-    target: { value: "My edits" },
-  });
-  cleanup();
-  current = updated;
-  open();
-  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "My edits");
-  await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  await vi.waitFor(() =>
-    expect(screen.getByRole("alert").textContent).toContain(
-      "Changed elsewhere. Refresh searches and reopen the definition to keep your edits.",
-    ),
-  );
-  await fireEvent.click(screen.getByRole("button", { name: "Refresh searches" }));
-  await fireEvent.click(await screen.findByRole("button", { name: "Rename Updated elsewhere" }));
-  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "My edits");
-  await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  await screen.findByText("Saved My edits.");
-  expect(revisions).toEqual(['"2"', '"3"']);
-  current = { ...saved, name: "Newer server name", revision: 5 };
-  cleanup();
-  open();
-  await fireEvent.click(await screen.findByRole("button", { name: "Rename Newer server name" }));
-  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Newer server name");
-});
-
-it("does not submit a draft twice while its first save is pending", async () => {
-  const finish: Array<(response: Response) => void> = [];
-  let posts = 0;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
-    if (request?.method === "POST") {
-      posts++;
-      return new Promise<Response>((resolve) => {
-        finish.push(resolve);
-      });
-    }
-    return json({ items: [], total: 0, limit: 100, offset: 0 });
-  });
-  const openNew = () =>
-    render(SavedQueriesDrawer, {
-      session: "session",
-      initialQuery: parseQuery("{}"),
-      createSearch: true,
-      onload: vi.fn(),
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
-  openNew();
-  await fireEvent.input(screen.getByLabelText("Definition name"), {
-    target: { value: "Draft search" },
-  });
-  await fireEvent.click(screen.getByRole("button", { name: "Save as new" }));
-  await vi.waitFor(() => expect(posts).toBe(1));
-  cleanup();
-  openNew();
-  await fireEvent.click(screen.getByRole("button", { name: "Save as new" }));
-  const sent = posts;
-  for (const resolve of finish)
-    resolve(new Response(JSON.stringify({ detail: "Could not save" }), { status: 500 }));
-  expect(sent).toBe(1);
-});
-
-it("does not reopen the editor for a deleted definition", async () => {
-  let deleted = false;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
-    if (request?.method === "DELETE") {
-      deleted = true;
-      return json(record);
-    }
-    return json({ items: deleted ? [] : [record], total: deleted ? 0 : 1, limit: 100, offset: 0 });
-  });
-  open();
-  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
-  await fireEvent.input(screen.getByLabelText("Definition name"), {
-    target: { value: "Draft rename" },
-  });
-  await fireEvent.click(screen.getByRole("button", { name: "Delete Review PDFs" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Confirm deletion" }));
-  await screen.findByText("Deleted Review PDFs.");
-  cleanup();
-  open();
-  expect(screen.queryByRole("region", { name: "Definition editor" })).toBeNull();
 });

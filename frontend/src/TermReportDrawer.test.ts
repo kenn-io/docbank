@@ -814,185 +814,69 @@ it("clears the conflict after a successful rerun", async () => {
   expect(screen.queryByRole("button", { name: "Refresh selection" })).toBeNull();
 });
 
-it("restores report terms after reopening and clears them after a successful report", async () => {
+function openReport(initialExpression = "", page = false) {
+  return render(TermReportDrawer, {
+    props: { session: "session", initialExpression, onclose: vi.fn(), onauthfailure: vi.fn() },
+    context: page ? new Map([[drawerPage, true]]) : undefined,
+  });
+}
+const term2 = () => screen.getByRole("textbox", { name: "Expression for term 2" });
+
+it("restores typed report terms after reopening and clears them once the report runs", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) =>
     init?.method === "POST" ? json(oldSummary) : json({ items: [], total: 0 }),
   );
-  const open = () =>
-    render(TermReportDrawer, {
-      session: "session",
-      initialExpression: "alpha",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
-  open();
+  openReport();
   await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
-  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 2" }), {
-    target: { value: "beta" },
+  await fireEvent.input(term2(), { target: { value: "beta" } });
+  cleanup();
+  openReport();
+  expect(term2()).toHaveProperty("value", "beta");
+  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 1" }), {
+    target: { value: "alpha" },
   });
-  cleanup();
-  open();
-  expect(screen.getByRole("textbox", { name: "Expression for term 2" })).toHaveProperty(
-    "value",
-    "beta",
-  );
   await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
-  await waitFor(() =>
-    expect(localStorage.getItem("kit-ui:draft:docbank-term-report:form")).toBeNull(),
-  );
+  await screen.findByText("Counts ready", { exact: false });
   cleanup();
-  open();
+  openReport();
   expect(screen.queryByRole("textbox", { name: "Expression for term 2" })).toBeNull();
 });
 
-it("keeps a report draft after a failed submission", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) =>
-    init?.method === "POST"
-      ? new Response("failed", { status: 500 })
-      : json({ items: [], total: 0 }),
-  );
-  const open = () =>
-    render(TermReportDrawer, {
-      session: "session",
-      initialExpression: "alpha",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
-  open();
-  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
-  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 2" }), {
-    target: { value: "beta" },
-  });
-  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
-  await screen.findByRole("alert");
-  cleanup();
-  open();
-  expect(screen.getByRole("textbox", { name: "Expression for term 2" })).toHaveProperty(
-    "value",
-    "beta",
-  );
-});
-
-it("forgets a report draft when changes are undone", async () => {
+it("restores typed report terms when Run report opens the form, and Cancel clears them", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
-  render(TermReportDrawer, {
-    session: "session",
-    initialExpression: "alpha",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
+  openReport("", true);
+  await fireEvent.click(await screen.findByRole("button", { name: "Run report" }));
+  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 1" }), {
+    target: { value: "typed" },
   });
-  const input = screen.getByRole("textbox", { name: "Expression for term 1" });
-  await fireEvent.input(input, { target: { value: "beta" } });
-  await fireEvent.input(input, { target: { value: "alpha" } });
-  expect(localStorage.getItem("kit-ui:draft:docbank-term-report:form")).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Run report" }));
+  expect(screen.getByRole("textbox", { name: "Expression for term 1" })).toHaveProperty(
+    "value",
+    "",
+  );
+  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 1" }), {
+    target: { value: "kept" },
+  });
+  cleanup();
+  openReport("", true);
+  await fireEvent.click(await screen.findByRole("button", { name: "Run report" }));
+  expect(screen.getByRole("textbox", { name: "Expression for term 1" })).toHaveProperty(
+    "value",
+    "kept",
+  );
 });
 
-it.each(["same", "different", "all"])(
-  "uses the current %s document selection with restored terms",
-  async (scope) => {
-    const first = {
-      node_id: 1,
-      version_id: "20000000-0000-4000-8000-000000000001",
-      sha256: "a".repeat(64),
-    };
-    const second = { ...first, node_id: 2 };
-    let submitted: Record<string, unknown> | undefined;
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
-      if (init?.method === "POST") {
-        submitted = JSON.parse(String(init.body));
-        return json(oldSummary);
-      }
-      return json({ items: [], total: 0 });
-    });
-    const open = (documents?: (typeof first)[]) =>
-      render(TermReportDrawer, {
-        session: "session",
-        initialExpression: "alpha",
-        initialDocuments: documents,
-        onclose: vi.fn(),
-        onauthfailure: vi.fn(),
-      });
-    open([first]);
-    await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
-    await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 2" }), {
-      target: { value: "beta" },
-    });
-    cleanup();
-    const documents = scope === "all" ? undefined : [scope === "same" ? first : second];
-    open(documents);
-    expect(screen.getByRole("textbox", { name: "Expression for term 2" })).toHaveProperty(
-      "value",
-      "beta",
-    );
-    await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
-    await waitFor(() => expect(submitted).toBeDefined());
-    expect(submitted?.all_documents).toBe(false);
-    expect(submitted?.selected_documents).toEqual({ documents: documents ?? [first] });
-  },
-);
-
-it("keeps the chosen imports when a report draft is reopened", async () => {
-  const submissions: unknown[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-    if (String(url).startsWith("/api/v1/collections?"))
-      return json({ items: [collection], total: 1, limit: 100, offset: 0 });
-    if (init?.method === "POST") {
-      submissions.push(JSON.parse(String(init.body)));
-      return json(oldSummary);
-    }
-    return json({ items: [], total: 0 });
+it("opens with the expression the caller passed instead of a stored draft", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
+  openReport("old");
+  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 1" }), {
+    target: { value: "stale" },
   });
-  const open = () =>
-    render(TermReportDrawer, {
-      session: "session",
-      initialExpression: "alpha",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
-  open();
-  await fireEvent.click(screen.getByText("Options", { exact: true }));
-  await fireEvent.click(screen.getByRole("radio", { name: "Selected imports" }));
-  await fireEvent.click(await screen.findByRole("checkbox", { name: /New source/ }));
   cleanup();
-  open();
-  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
-  await waitFor(() => expect(submissions).toHaveLength(1));
-  expect(submissions[0]).toMatchObject({ all_documents: false, collection_ids: [collectionID] });
-});
-
-it("keeps the selected documents of a history draft when reopened", async () => {
-  const documents = [
-    { node_id: 1, version_id: "20000000-0000-4000-8000-000000000001", sha256: "a".repeat(64) },
-  ];
-  const submissions: unknown[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-    if (String(url).startsWith("/api/v1/collections?")) return json({ items: [], total: 0 });
-    if (init?.method === "POST") {
-      submissions.push(JSON.parse(String(init.body)));
-      return json(oldSummary);
-    }
-    return json({
-      items: [
-        {
-          request: { ...original, all_documents: false, selected_documents: { documents } },
-          summary: oldSummary,
-        },
-      ],
-      total: 1,
-    });
-  });
-  const open = () =>
-    render(TermReportDrawer, {
-      session: "session",
-      initialExpression: "",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
-  open();
-  await fireEvent.click(await screen.findByRole("button", { name: "Use as draft" }));
-  cleanup();
-  open();
-  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
-  await waitFor(() => expect(submissions).toHaveLength(1));
-  expect(submissions[0]).toMatchObject({ all_documents: false, selected_documents: { documents } });
+  openReport("fresh");
+  expect(screen.getByRole("textbox", { name: "Expression for term 1" })).toHaveProperty(
+    "value",
+    "fresh",
+  );
 });

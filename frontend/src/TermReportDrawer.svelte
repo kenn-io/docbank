@@ -73,67 +73,46 @@
       terms: [newTerm(1, initialExpression)],
     };
   }
-  function readDraft(): Request | undefined {
+  // Typed terms come back when the form opens again, unless the caller passed an expression.
+  function storedTerms(): Term[] | undefined {
+    if (initialExpression) return;
     try {
-      const value = JSON.parse(reportDrafts.get("form") ?? "null");
-      const strings = (v: unknown) =>
-        Array.isArray(v) && v.every((item) => typeof item === "string");
-      const identity = (v: Identity) =>
-        v &&
-        typeof v.node_id === "number" &&
-        typeof v.sha256 === "string" &&
-        typeof v.version_id === "string";
+      const value = JSON.parse(reportDrafts.get("terms") ?? "null");
       if (
-        !value ||
-        value.version !== 1 ||
-        typeof value.all_documents !== "boolean" ||
-        typeof value.timezone !== "string" ||
-        typeof value.coverage_mode !== "string" ||
-        (value.collection_ids !== undefined && !strings(value.collection_ids)) ||
-        [value.numeric_date_order, value.profile, value.source_timezone].some(
-          (v) => v !== undefined && typeof v !== "string",
-        ) ||
-        (value.selected_documents !== undefined &&
-          (!value.selected_documents ||
-            !Array.isArray(value.selected_documents.documents) ||
-            !value.selected_documents.documents.every(identity))) ||
-        (value.date_choices !== undefined &&
-          (!Array.isArray(value.date_choices) || value.date_choices.length !== 0)) ||
-        !Array.isArray(value.terms) ||
-        !value.terms.length ||
-        !value.terms.every(
+        Array.isArray(value) &&
+        value.length &&
+        value.every(
           (term: Term) =>
-            term &&
-            typeof term.number === "number" &&
+            typeof term?.number === "number" &&
             typeof term.expression === "string" &&
             typeof term.syntax === "string" &&
-            term.dates &&
-            typeof term.dates.start === "string" &&
+            typeof term.dates?.start === "string" &&
             typeof term.dates.end === "string",
         )
       )
-        return;
-      const { all_documents, collection_ids, selected_documents } =
-        initialDocuments === undefined ? value : newDraft();
-      return { ...value, all_documents, collection_ids, selected_documents } as Request;
+        return value;
     } catch {
-      return;
+      // A damaged draft is ignored.
     }
   }
-  const initialDraft = untrack(newDraft);
-  let baseline = JSON.stringify(initialDraft);
+  let draft = $state<Request>(
+    untrack(() => {
+      const fresh = newDraft();
+      return { ...fresh, terms: storedTerms() ?? fresh.terms };
+    }),
+  );
+  let baseline = untrack(() => JSON.stringify(newDraft().terms));
   let written = false;
-  let draft = $state<Request>(untrack(() => readDraft() ?? initialDraft));
 
   $effect(() => {
     if (!editing) return;
-    const value = JSON.stringify(draft);
+    const value = JSON.stringify(draft.terms);
     untrack(() => {
       if (value !== baseline) {
-        reportDrafts.set("form", value);
+        reportDrafts.set("terms", value);
         written = true;
       } else if (written) {
-        reportDrafts.discard("form");
+        reportDrafts.discard("terms");
         written = false;
       }
     });
@@ -371,16 +350,16 @@
 
   function openDraft(): void {
     clearSelectionConflict();
-    draft = newDraft();
-    baseline = JSON.stringify(draft);
-    draft = readDraft() ?? draft;
+    const fresh = newDraft();
+    baseline = JSON.stringify(fresh.terms);
+    draft = { ...fresh, terms: storedTerms() ?? fresh.terms };
     editing = true;
     error = "";
     notice = null;
   }
 
   function cancelDraft(): void {
-    reportDrafts.discard("form");
+    reportDrafts.discard("terms");
     clearSelectionConflict();
     editing = false;
     error = "";
@@ -443,8 +422,7 @@
         date_choices: [],
       };
       const summary = await api.createTermReport(request, { session: currentSession });
-      if (reportDrafts.get("form") === submittedFingerprint) reportDrafts.discard("form");
-      if (JSON.stringify(draft) === submittedFingerprint) baseline = submittedFingerprint;
+      reportDrafts.discard("terms");
       if (epoch !== generation || currentSession !== session) return;
       if (submittedSelection === JSON.stringify(draft.selected_documents)) clearSelectionConflict();
       review = [];
