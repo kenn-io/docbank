@@ -139,7 +139,7 @@ func readMeaningStatus(ctx context.Context, discovered bool) meaningStatus {
 	}
 	defer func() { _ = connection.Close() }()
 	status, err := connection.API().GetLocalTextStatus(ctx)
-	if err != nil || status == nil || !slices.Contains([]string{"on", "off", "awaiting_restart", "starting", "failed", "unreadable"}, status.State) {
+	if err != nil || status == nil || !slices.Contains([]string{"on", "off", "awaiting_restart", "starting", "failed", "unreadable"}, status.State) || !slices.Contains([]string{"", "local", "ollama", "configured"}, status.Provider) {
 		return unreadable
 	}
 	return meaningStatus{State: status.State, Reason: status.Reason, Provider: status.Provider, Server: status.Server}

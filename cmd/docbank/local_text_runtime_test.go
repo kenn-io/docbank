@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -1080,6 +1081,23 @@ func TestDaemonStatusUnknownMeaningState(t *testing.T) {
 		_, _ = w.Write([]byte(`{"state":"future","active":false,"provider":"","download_bytes":0,"restart_required":false}`))
 	})
 	require.Equal(t, "unreadable", readDaemonMeaning(t).State)
+}
+
+func TestDaemonStatusUnknownMeaningProvider(t *testing.T) {
+	for _, provider := range []string{"", "local", "ollama", "configured", "future-provider"} {
+		t.Run(provider, func(t *testing.T) {
+			setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/api/v1/processing/local/status", r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"state":"on","active":true,"provider":%q,"download_bytes":0,"restart_required":false}`, provider)
+			})
+			want := meaningStatus{State: "on", Provider: provider}
+			if provider == "future-provider" {
+				want = meaningStatus{State: "unreadable"}
+			}
+			require.Equal(t, want, readDaemonMeaning(t))
+		})
+	}
 }
 
 func readDaemonMeaning(t *testing.T) meaningStatus {
