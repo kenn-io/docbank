@@ -44,7 +44,7 @@
     searchByMeaning: SearchByMeaningSetup;
     onauthfailure: (cause: unknown) => void;
     onreadsearchbymeaning: () => () => void;
-    onturnonsearchbymeaning: () => void | Promise<void>;
+    onturnonsearchbymeaning: () => void;
   } = $props();
 
   const categories: SettingsCategory[] = [
@@ -119,12 +119,6 @@
     const timer = setTimeout(() => (restartTimedOut = true), 15_000);
     return () => clearTimeout(timer);
   });
-
-  // Switching models is one action: save the choice, then restart so the new index builds.
-  async function switchModel(): Promise<void> {
-    await onturnonsearchbymeaning();
-    if (searchByMeaning.status?.restart_required && !searchByMeaning.error) await restart();
-  }
 
   function rowState(
     status: generated.LocalTextStatus | undefined,
@@ -223,7 +217,7 @@
                 }}
             readonly={meaningRow.kind === "ollama"}
             onturnon={onturnonsearchbymeaning}
-            onusebuiltin={switchModel}
+            onusebuiltin={onturnonsearchbymeaning}
           />
         </div>
       {:else if !searchByMeaning.readError}
