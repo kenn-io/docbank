@@ -694,17 +694,15 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 			return compiledQueryFragment{}, err
 		}
 		// The bound predicate joins each version to its node.
-		matched.sql = `SELECT n.id AS node_id,cv.version_id AS content_version_id FROM nodes n CROSS JOIN content_versions cv WHERE ` + matched.sql
+		matched.sql = `SELECT n.id AS node_id,cv.version_id AS content_version_id FROM nodes n CROSS JOIN content_versions cv WHERE ` + photoBrowseEligibleMemberPredicate(compiled.photoHidden) + ` AND ` + matched.sql
 		return matched, nil
 	}
 	return matchedPopulation(withPhotoEligibleMembers(compiled), generation, photoBrowseProfile(coverage))
 }
 
 // photoBrowseCollapsedMatch binds the query predicate and the exclusion of
-// files that have an earlier matched copy. Every caller restricts the asset to
-// a live, visible display file, so a matched file of that asset is already
-// eligible; only the search for copies needs the eligibility test, because it
-// spans assets.
+// files that have an earlier matched copy. Callers restrict the matched file
+// to a live, visible asset; the search for copies also needs that restriction.
 func photoBrowseCollapsedMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
 	profile := photoBrowseProfile(coverage)
 	matched, err := compiled.bind(generation, profile)
