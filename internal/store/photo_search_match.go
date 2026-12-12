@@ -57,7 +57,7 @@ func (s *Store) writeStamp() (uint64, bool) {
 }
 
 func photoSearchEligible(compiled CompiledQuery) bool {
-	return !compiled.postgres && compiled.Query.Text != "" && !compiled.Query.Filters.CollapseDuplicates && !photoXMPQueueRestricted(compiled.Query)
+	return !compiled.postgres && compiled.Query.Text != "" && !photoXMPQueueRestricted(compiled.Query)
 }
 
 func (s *Store) photoSearchRead(revision uint64, idle bool) *photoSearchRead {
@@ -158,6 +158,9 @@ func (read *photoSearchRead) list(ctx context.Context, q metadataQuerier, statem
 }
 
 func photoSearchUnpicked(value query.Query) query.Query {
+	if value.Filters.CollapseDuplicates {
+		return value
+	}
 	for _, dimension := range photoFacetDimensions {
 		value = queryWithoutSnapshotFacet(value, dimension)
 	}
@@ -214,7 +217,12 @@ func photoSearchRankPopulation(ctx context.Context, q metadataQuerier, compiled 
 	if coverage.Configuration == photoBrowseConfiguredCoverage {
 		profile = &coverage.ProfileFingerprint
 	}
-	population, err := matchedPopulation(base, generation, profile)
+	var population compiledQueryFragment
+	if base.Query.Filters.CollapseDuplicates {
+		population, err = photoBrowsePopulation(base, generation, coverage)
+	} else {
+		population, err = matchedPopulation(base, generation, profile)
+	}
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}

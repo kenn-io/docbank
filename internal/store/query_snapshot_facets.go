@@ -795,6 +795,10 @@ func filtersNotIn(value, applied query.Filters) query.Filters {
 
 func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, dimensions []string, options snapshotMaterializeOptions) ([]SnapshotFacet, error) {
 	value := queryWithoutSnapshotFacet(compiled.Query, dimensions[0])
+	// Clearing a filter can select a different duplicate representative.
+	if compiled.Query.Filters.CollapseDuplicates && !reflect.DeepEqual(value.Filters, options.SearchFilters) {
+		options.SearchMatch = nil
+	}
 	// The page matches the group's original filters; the group tests only those
 	// the listed search has not applied.
 	pageFilters := value.Filters
