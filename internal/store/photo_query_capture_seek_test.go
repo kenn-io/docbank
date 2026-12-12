@@ -154,7 +154,17 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 	t.Parallel()
 	s := captureSeekVault(t)
 	readDB := s.db
-	counts := recordPhotoCounts(t, s)
+	suggested := albumAsset(t, s, "suggested.jpg")
+	putPhotoSuggestion(t, s, suggested, document.PhotoDescription{Caption: "january"})
+	var counts, statements []string
+	recordPhotoStatements(t, s, func(statement string) {
+		if isPhotoCount(statement) {
+			counts = append(counts, statement)
+		}
+		if strings.Contains(statement, "candidates AS MATERIALIZED") {
+			statements = append(statements, statement)
+		}
+	})
 	for _, tc := range []struct {
 		name, filters string
 		seeks         bool
@@ -164,14 +174,27 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 		{"wide collapsed", `{"capture_after":"2000-01-01","collapse_duplicates":true}`, false},
 		{"year collapsed", `{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`, true},
 	} {
-		*counts = nil
+		counts = nil
 		_, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":`+tc.filters+`}`)}, nil)
 		require.NoError(t, err)
-		require.Len(t, *counts, 1, tc.name)
-		require.Equal(t, tc.seeks, strings.Contains((*counts)[0], "FROM photo_timeline pl"), tc.name)
+		require.Len(t, counts, 1, tc.name)
+		require.Equal(t, tc.seeks, strings.Contains(counts[0], "FROM photo_timeline pl"), tc.name)
 		if tc.seeks {
-			plan := explainPlan(t, readDB, (*counts)[0])
+			plan := explainPlan(t, readDB, counts[0])
 			require.Contains(t, plan, "photo_timeline_sort_key", tc.name)
+		}
+		statements = nil
+		browsePhotoPage(t, s, `{"text":"january","sort":{"field":"relevance","direction":"desc"},"filters":`+tc.filters+`}`)
+		require.Len(t, statements, 1, tc.name)
+		plan := explainPlan(t, readDB, statements[0])
+		require.Contains(t, plan, "MATERIALIZE plain", tc.name)
+		if tc.seeks {
+			require.Contains(t, plan, "SEARCH candidates USING AUTOMATIC COVERING INDEX", tc.name)
+			plain := strings.SplitN(plan, "MATERIALIZE plain", 2)[1]
+			firstStep := strings.SplitN(plain, "LIST SUBQUERY", 2)[0]
+			require.Contains(t, firstStep, "SCAN n USING INDEX nodes_live_children", tc.name)
+		} else {
+			require.NotContains(t, plan, "photo_timeline_sort_key", tc.name)
 		}
 	}
 }
@@ -223,41 +246,5 @@ func TestPhotoRankedYearMatchesUnfilteredOrder(t *testing.T) {
 		require.Contains(t, got, asset.ID)
 		require.Equal(t, int64(len(want)), filtered.Total)
 		require.Equal(t, want, got)
-	}
-}
-
-func TestPhotoRankedYearKeepsCandidateIndex(t *testing.T) {
-	t.Parallel()
-	s := captureSeekVault(t)
-	suggested := albumAsset(t, s, "suggested.jpg")
-	putPhotoSuggestion(t, s, suggested, document.PhotoDescription{Caption: "january"})
-	var statements []string
-	recordPhotoStatements(t, s, func(statement string) {
-		if strings.Contains(statement, "candidates AS MATERIALIZED") {
-			statements = append(statements, statement)
-		}
-	})
-	for _, tc := range []struct {
-		name, filters string
-		seek          bool
-	}{
-		{"year", `{"capture_after":"2024-01-01","capture_before":"2025-01-01"}`, true},
-		{"wide", `{"capture_after":"2000-01-01"}`, false},
-		{"year collapsed", `{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`, true},
-		{"wide collapsed", `{"capture_after":"2000-01-01","collapse_duplicates":true}`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			statements = nil
-			browsePhotoPage(t, s, `{"text":"january","sort":{"field":"relevance","direction":"desc"},"filters":`+tc.filters+`}`)
-			require.Len(t, statements, 1)
-			require.Contains(t, statements[0], "plain AS MATERIALIZED")
-			plan := explainPlan(t, s.db, statements[0])
-			if tc.seek {
-				require.Contains(t, plan, "SEARCH candidates USING AUTOMATIC COVERING INDEX")
-				require.Contains(t, plan, "photo_timeline_sort_key")
-			} else {
-				require.NotContains(t, plan, "photo_timeline_sort_key")
-			}
-		})
 	}
 }
