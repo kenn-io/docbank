@@ -194,7 +194,11 @@
   <SettingsSection title="Search by meaning">
     <div class="meaning">
       {#if meaningRow}
-        <div class="row" class:restart={meaning?.restart_required}>
+        <div
+          class="row"
+          class:restart={meaning?.restart_required}
+          class:smaller={meaning?.smaller_model}
+        >
           <SearchByMeaningRow
             state={meaningRow}
             itemNoun="documents"
@@ -292,6 +296,11 @@
 
   .row :global(.kit-search-by-meaning__name) {
     display: none;
+  }
+
+  .smaller :global(.kit-search-by-meaning) {
+    width: 100%;
+    grid-template-columns: max-content minmax(0, 1fr);
   }
 
   .row :global(.kit-search-by-meaning__action) {
