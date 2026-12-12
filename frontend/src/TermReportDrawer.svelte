@@ -371,9 +371,8 @@
   }
 
   function useHistory(item: TermReportHistory): void {
-    if (!editing) openDraft();
     clearSelectionConflict();
-    editing = true;
+    if (!editing) openDraft();
     const source = item.request;
     draft = {
       ...source,
