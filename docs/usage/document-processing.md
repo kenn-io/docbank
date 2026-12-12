@@ -240,13 +240,15 @@ are accepted when the font's own text for the glyph spells the same letters.
 Font-mapped ligatures (`ff`, `fi`, `fl`, `ffi`, `ffl`, `st`) in LaTeX and
 LibreOffice PDFs are also accepted without `/ActualText`, and page boxes with
 extra decimal precision (such as LibreOffice A4 exports) pass admission.
-Table borders, underlines and horizontal rules drawn as thin horizontal or
-vertical lines or bars no longer need a whole-page mask, so you can mask single
-words in LibreOffice and LaTeX documents with tables, in browser PDFs with
-tables, and in email PDFs that Docbank renders. Opaque-white background
-rectangles that change zero rendered pixels (such as browser table fills printed
-without background graphics or white page fills) also no longer need a
-whole-page mask; visible shaded cells still do.
+Table borders, underlines, horizontal rules, and thin stroked rectangular
+frames (at least 24 pt on their longer side, up to 1 pt stroke) no longer need
+a whole-page mask, so you can mask single words in LibreOffice and LaTeX
+documents with tables, in browser PDFs with tables or bordered callouts, and in
+email PDFs that Docbank renders (including warning banners). Opaque-white
+background rectangles that change zero rendered pixels (such as browser table
+fills printed without background graphics or white page fills) also no longer
+need a whole-page mask; small stroked squares (such as checkboxes), thicker
+borders, and visible shaded cells still do.
 
 The entire PDF must fit within 64 MiB and 16 pages. Retained evidence is capped
 at 8 MiB and the full result at 15 MiB. Preparation work has a 60-second request
