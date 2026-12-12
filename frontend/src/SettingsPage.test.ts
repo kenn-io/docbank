@@ -307,12 +307,17 @@ it("restarts after switching to the smaller built-in model", async () => {
   const props = open("search-by-meaning", {
     status: { ...localOff, active: true, provider: "local", smaller_model: true },
   });
-  props.onturnonsearchbymeaning.mockImplementation(() => {
+  let finishSave!: () => void;
+  const save = new Promise<void>((resolve) => (finishSave = resolve));
+  props.onturnonsearchbymeaning.mockImplementation(async () => {
+    await save;
     props.searchByMeaning.status!.restart_required = true;
   });
   await fireEvent.click(await screen.findByRole("button", { name: "Switch" }));
-  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
   expect(props.onturnonsearchbymeaning).toHaveBeenCalledOnce();
+  expect(fetch).not.toHaveBeenCalled();
+  finishSave();
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
 });
 
 it("keeps the next folder typed while setup is pending", async () => {
