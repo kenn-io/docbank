@@ -153,9 +153,9 @@
   }
 
   function rebuildNote(failed: string[] = [], incomplete = false): string {
-    const meanwhile = "Keyword search works meanwhile";
-    const names = failed.join(", ") + (incomplete ? ", and others" : "");
-    return failed.length ? `Couldn't index ${names}. ${meanwhile}.` : meanwhile;
+    const names = failed.length ? failed.join(", ") + (incomplete ? ", and others" : "") : "";
+    const failure = names || (incomplete ? "some documents" : "");
+    return `${failure && `Couldn't index ${failure}. `}Keyword search works meanwhile${failure && "."}`;
   }
 
   function activeState(status: generated.LocalTextStatus): SearchByMeaningState {
