@@ -74,7 +74,8 @@
     };
   }
   // Each search the report starts from has its own draft. Typed terms come back; dates stay fresh.
-  const termsKey = () => draftKey("terms", initialExpression);
+  let key = untrack(() => draftKey("terms", initialExpression));
+  const termsKey = () => key;
   const typed = (terms: Term[]) => terms.map(({ expression, syntax }) => ({ expression, syntax }));
   function storedTerms(): Term[] | undefined {
     try {
@@ -351,6 +352,7 @@
 
   function openDraft(): void {
     clearSelectionConflict();
+    key = draftKey("terms", initialExpression);
     const fresh = newDraft();
     baseline = JSON.stringify(typed(fresh.terms));
     draft = { ...fresh, terms: storedTerms() ?? fresh.terms };
