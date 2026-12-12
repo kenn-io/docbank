@@ -603,12 +603,20 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 		profile = &coverage.ProfileFingerprint
 	}
 	parts := []compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}
-	if seek, args := photoCaptureSeekRange(compiled); seek != "" {
+	if members := photoCaptureMembers(compiled); members.sql != "" {
 		// Rank only members of assets dated in the range, so the window does not cover every photo.
-		parts = append([]compiledQueryFragment{{sql: `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}}, parts...)
+		parts = append([]compiledQueryFragment{members}, parts...)
 	}
 	compiled.predicate = joinCompiledFragments(parts, ` AND `)
 	return matchedPopulation(compiled, generation, profile)
+}
+
+func photoCaptureMembers(compiled CompiledQuery) compiledQueryFragment {
+	seek, args := photoCaptureSeekRange(compiled)
+	if seek == "" {
+		return compiledQueryFragment{}
+	}
+	return compiledQueryFragment{sql: `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}
 }
 
 func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
@@ -779,6 +787,11 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 		// Only live, visible files may represent a set of duplicates.
 		population, err = photoBrowsePopulation(compiled, generation, coverage)
 	} else {
+		if members := photoCaptureMembers(compiled); members.sql != "" {
+			// A leading seek makes SQLite scan search hits once per dated file.
+			members.sql = "+" + members.sql
+			compiled.predicate = joinCompiledFragments([]compiledQueryFragment{members, compiled.predicate}, ` AND `)
+		}
 		population, err = matchedPopulation(compiled, generation, profile)
 	}
 	if err != nil {

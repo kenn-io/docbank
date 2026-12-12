@@ -145,6 +145,18 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 					require.Nil(b, page.Next)
 				}
 			})
+			b.Run("ranked/first/capture_range", func(b *testing.B) {
+				first := request
+				first.PageSize, first.Stacks = 250, true
+				first.Query.Filters = query.Filters{CaptureAfter: "2024-03-01", CaptureBefore: "2024-04-01"}
+				b.ReportAllocs()
+				for range b.N {
+					page, err := s.ListPhotoAssets(ctx, first, nil)
+					require.NoError(b, err)
+					require.Len(b, page.Items, 250)
+					require.Equal(b, int64(1488), page.Total)
+				}
+			})
 			continue
 		}
 		first, err := s.ListPhotoAssets(ctx, request, nil)
