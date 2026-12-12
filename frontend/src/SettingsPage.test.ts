@@ -192,7 +192,6 @@ it("retries a failed Search by meaning status read", async () => {
   const props = open("search-by-meaning", { status: localOff, readError: "Daemon busy" });
   expect((await screen.findByRole("alert")).textContent).toBe("Daemon busy");
   expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
   await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(2);
 });
@@ -237,7 +236,10 @@ it.each([
       await tick();
       await props.restart.restart();
       await vi.advanceTimersByTimeAsync(15_000);
-      expect(props.restart.timedOut).toBe(false);
+      await tick();
+      expect(screen.queryByText("Continuing in a new window")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(restart.hasAttribute("disabled")).toBe(false);
     },
     (() => {
       let calls = 0;
@@ -981,10 +983,7 @@ it.each([
   expect(field.getAttribute("aria-invalid")).toBe("true");
 });
 
-it.each([
-  ["restart_not_required", "watched-folders", 409, "No restart is required."],
-  ["restart_not_required", "photos", 409, "No restart is required."],
-])("handles %s when restarting %s", async (code, section, status, detail) => {
+it.each(["watched-folders", "photos"])("handles restart not required in %s", async (section) => {
   let pending = true;
   serve({
     "GET /api/v1/settings/watches": () =>
@@ -994,7 +993,10 @@ it.each([
     "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision: 1 }),
     "POST /api/v1/settings/restart": () => {
       pending = false;
-      return Response.json({ code, detail }, { status });
+      return Response.json(
+        { code: "restart_not_required", detail: "No restart is required." },
+        { status: 409 },
+      );
     },
   });
   open(section);

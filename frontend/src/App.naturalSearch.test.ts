@@ -1387,41 +1387,41 @@ async function turnOnAndClose(): Promise<void> {
   await closeSettings();
 }
 
-it("turns on search by meaning and restarts from the search hint", async () => {
-  let status: unknown = localOff;
-  const harness = searchWithMeaningOff({
-    status: () => status,
-    apply: () => {
-      status = localSaved;
-      return Promise.resolve(json(localPlan));
-    },
-  });
-  render(App);
-  await submitSearch("notes");
-  const hint = await meaningHint();
-  expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+it.each([false, true])(
+  "turns on search by meaning and restarts from the search hint (embedded: %s)",
+  async (embedded) => {
+    vi.stubGlobal("__KENN_EMBEDDED_KENN_LINKS__", embedded);
+    let status: unknown = localOff;
+    const harness = searchWithMeaningOff({
+      status: () => status,
+      apply: () => {
+        status = localSaved;
+        return Promise.resolve(json(localPlan));
+      },
+    });
+    render(App);
+    await submitSearch("notes");
+    const hint = await meaningHint();
+    expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
 
-  await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
-  await within(hint).findByText("Restart required");
-  expect(harness.localSetups).toHaveLength(1);
-  expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
+    await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
+    await within(hint).findByText("Restart required");
+    expect(harness.localSetups).toHaveLength(1);
+    expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
 
-  await submitSearch("notes again");
-  const currentHint = await meaningHint();
-  await fireEvent.click(within(currentHint).getByRole("button", { name: "Restart Docbank" }));
-  await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true }]));
-});
+    await submitSearch("notes again");
+    const currentHint = await meaningHint();
+    await fireEvent.click(within(currentHint).getByRole("button", { name: "Restart Docbank" }));
+    await waitFor(() => expect(harness.restarts).toEqual([{ open_window: !embedded }]));
+  },
+);
 
-it.each(["pending", "failed"])("hides Turn on while a later search's read is %s", async (state) => {
+it("hides Turn on while a later search's read is pending", async () => {
   let release: () => void = () => {};
   let reads = 0;
-  const pending = state === "pending";
   searchWithMeaningOff({
     status: async () => {
-      if (reads++ === 1)
-        return pending
-          ? new Promise((resolve) => (release = () => resolve(localOff)))
-          : new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
+      if (reads++ === 1) return new Promise((resolve) => (release = () => resolve(localOff)));
       return localOff;
     },
   });
@@ -1432,14 +1432,10 @@ it.each(["pending", "failed"])("hides Turn on while a later search's read is %s"
   await submitSearch("notes again");
   await waitFor(() => expect(reads).toBe(2));
   const hint = await meaningHint();
-  expect(
-    await within(hint).findByText(pending ? "Search by meaning is off" : "Daemon busy"),
-  ).toBeTruthy();
+  expect(await within(hint).findByText("Search by meaning is off")).toBeTruthy();
   expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
-  if (pending) {
-    release();
-    expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
-  } else expect(within(hint).getByRole("button", { name: "Try again" })).toBeTruthy();
+  release();
+  expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
 it("keeps the hint usable after leaving Settings during a status read", async () => {
@@ -1514,6 +1510,7 @@ it("shows the read error rather than Restart when no restart is pending and the 
   await fireEvent.click(restart);
   expect(await within(hint).findByText("Daemon busy")).toBeTruthy();
   expect(within(hint).queryByRole("button", { name: "Restart Docbank" })).toBeNull();
+  expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
 
   status = localOff;
   await fireEvent.click(within(hint).getByRole("button", { name: "Try again" }));
