@@ -91,6 +91,31 @@ for (const { state, bytes, phrase } of [
 
 test.describe("restart hint", () => {
   test.use({ viewport: { width: 1208, height: 690 }, isMobile: false, hasTouch: false });
+  test("keeps spacing around the search profile error action", async ({ page }) => {
+    const workspace = await mkdtemp(path.join(tmpdir(), "docbank-search-profiles-"));
+    const binary = process.env.DOCBANK_SCREENSHOT_BINARY ?? path.join(repository, "bin", "docbank");
+    const env = { ...process.env, HOME: workspace, DOCBANK_HOME: path.join(workspace, "vault"), DOCBANK_LOCK_DIR: path.join(workspace, "locks"), DOCBANK_TELEMETRY_ENABLED: "0" };
+    const run = async (...args: string[]) => (await exec(binary, args, { cwd: repository, env, timeout: 60_000 })).stdout.trim();
+    try {
+      const source = path.join(workspace, "garden.txt");
+      await writeFile(source, "Synthetic garden notes.\n");
+      await run("add", source, "--dest", "/");
+      await page.route("**/api/v1/processing/profiles**", (route) => route.fulfill({ status: 500, json: { error: "Unavailable" } }));
+      await page.goto(await run("web", "--no-browser"));
+      const search = page.getByRole("searchbox", { name: "Search documents" });
+      await search.fill("garden");
+      await search.press("Enter");
+      const banner = page.locator(".banner.search-note").filter({ has: page.getByRole("button", { name: "Try again" }) });
+      await expect(banner).toBeVisible();
+      const box = await banner.boundingBox();
+      const button = await banner.getByRole("button", { name: "Try again" }).boundingBox();
+      expect(button!.y - box!.y).toBeGreaterThanOrEqual(12);
+      expect(box!.y + box!.height - button!.y - button!.height).toBeGreaterThanOrEqual(12);
+    } finally {
+      await run("daemon", "stop");
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
   test("keeps search results in place when restart is needed", async ({ page }) => {
     const workspace = await mkdtemp(path.join(tmpdir(), "docbank-search-restart-"));
     const binary = process.env.DOCBANK_SCREENSHOT_BINARY ?? path.join(repository, "bin", "docbank");
