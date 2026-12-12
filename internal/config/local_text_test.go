@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/openaicompat"
+	"go.kenn.io/kit/embedlocal"
 )
 
 func TestLocalTextConfigurationRejections(t *testing.T) {
@@ -28,12 +29,12 @@ func TestLocalTextConfigurationRejections(t *testing.T) {
 	require.False(t, profile.Runtime.Managed)
 	require.Empty(t, profile.Runtime.ServerMode)
 	cfg.ProcessingProfiles[LocalTextProfile] = cfg.ProcessingProfiles["archive"]
-	_, err = cfg.WithLocalText()
+	_, err = cfg.WithLocalText("nomic-embed-text")
 	require.ErrorContains(t, err, "reserved for local text")
 }
 
 func TestLocalTextPreservesFormattedInputCapacity(t *testing.T) {
-	cfg, err := Default().WithLocalText()
+	cfg, err := Default().WithLocalText("nomic-embed-text")
 	require.NoError(t, err)
 	profile := cfg.EmbeddingProfiles[LocalTextProfile]
 	profile.ModelInput = EmbeddingModelInputConfig{Profile: "custom/v1", CompatibilityID: profile.CompatibilityID,
@@ -49,7 +50,7 @@ func TestLocalTextPreservesFormattedInputCapacity(t *testing.T) {
 }
 
 func TestLocalTextTransportDefaults(t *testing.T) {
-	cfg, err := Default().WithLocalText()
+	cfg, err := Default().WithLocalText("nomic-embed-text")
 	require.NoError(t, err)
 	local := cfg.EmbeddingProfiles[LocalTextProfile]
 	require.Equal(t, 8, local.MaxBatchItems)
@@ -68,4 +69,33 @@ func TestLocalTextTransportDefaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 23, moved.MaxBatchItems)
 	require.Equal(t, 42*time.Second, moved.Runtime.RequestTimeout.Std())
+}
+
+func TestLocalTextArcticModel(t *testing.T) {
+	info, ok := embedlocal.TextInfoFor(embedlocal.ArcticXSModel)
+	require.True(t, ok)
+	cfg, err := Default().WithLocalText(info.Name)
+	require.NoError(t, err)
+	profile := cfg.EmbeddingProfiles[LocalTextProfile]
+	require.Equal(t, info.Dimensions, profile.Dimensions)
+	require.Equal(t, info.MaxTokens-2, profile.Chunk.MaxTokens)
+	require.Equal(t, info.MaxTokens-2, profile.MaxInputTokens)
+	require.Equal(t, info.DocumentPrefix+"{{content}}", profile.ModelInput.Document.Template)
+	require.Equal(t, info.QueryPrefix+"{{content}}", profile.ModelInput.Query.Template)
+	profile.Dimensions++
+	_, err = ManagedEmbeddingProfile(profile, nil)
+	require.Error(t, err)
+}
+
+func TestLocalTextEmptyModelPreservesNomic(t *testing.T) {
+	old, err := Default().WithLocalText(embedlocal.TextModel)
+	require.NoError(t, err)
+	saved, err := Default().WithLocalText("")
+	require.NoError(t, err)
+	require.Equal(t, old, saved)
+	profile, err := saved.ProcessingProfile(LocalTextProfile)
+	require.NoError(t, err)
+	_, fingerprints, err := document.CanonicalProfile(profile.Document)
+	require.NoError(t, err)
+	require.Equal(t, "d1f826046b2db49311c21df0b54e24d11d51116250749ab71c89c49aa84c86ff", fingerprints.Profile)
 }

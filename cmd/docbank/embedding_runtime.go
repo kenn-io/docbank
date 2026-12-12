@@ -127,7 +127,7 @@ func configureEmbeddingRuntimeBundle(cfg config.Config) (embeddingRuntimeBundle,
 			classify = classifyBridgeEmbeddingError
 		case openAIEmbeddingAdapter:
 			if config.ManagedEmbedding(configured) {
-				profile, profileErr := config.ManagedEmbeddingProfile(configured, func(ctx context.Context) (string, error) { return localEmbeddingOrigin(ctx, embedlocal.TextModel, nil) })
+				profile, profileErr := config.ManagedEmbeddingProfile(configured, func(ctx context.Context) (string, error) { return localEmbeddingOrigin(ctx, configured.Model, nil) })
 				if profileErr != nil {
 					return bundle, profileErr
 				}

@@ -43,6 +43,7 @@ const localOff = {
   provider: "",
   download_bytes: 290000000,
   restart_required: false,
+  smaller_model: false,
 } as const;
 const restartPending = { ...localOff, download_bytes: 0, restart_required: true } as const;
 
@@ -124,6 +125,15 @@ it.each<
   ["off after a failed setup", { status: localOff, error: "Download failed" }, offLine, true],
   ["turning on", { status: localOff, pending: true }, "Turning on", false],
   [
+    "a smaller built-in model",
+    { status: { ...localOff, active: true, provider: "local", smaller_model: true } },
+    "A smaller built-in model is ready. Switching rebuilds the index; keyword search works meanwhile.",
+    false,
+    async () => {
+      expect(screen.getByRole("button", { name: "Switch" })).toBeTruthy();
+    },
+  ],
+  [
     "restart required",
     { status: restartPending },
     "Restart required",
@@ -171,6 +181,101 @@ it.each<
   );
   expect(screen.queryByRole("alert")?.textContent ?? "").toBe(setup.error ?? "");
   await check?.(props);
+});
+
+it("explains that search by meaning is rebuilding", async () => {
+  const status = { ...localOff, active: true, provider: "local" as const, building: true };
+  open("search-by-meaning", { status });
+
+  expect(await screen.findByText("Rebuilding")).toBeTruthy();
+  expect(screen.getByText("Keyword search works meanwhile")).toBeTruthy();
+  expect(screen.queryByText(/^On$/)).toBeNull();
+});
+
+it("identifies a document blocking the search rebuild", async () => {
+  const status = {
+    ...localOff,
+    active: true,
+    provider: "local" as const,
+    building: true,
+    failed_documents: ["synthetic-unreadable.pdf"],
+  };
+  open("search-by-meaning", { status });
+
+  expect(await screen.findByText(/synthetic-unreadable\.pdf/i)).toBeTruthy();
+  expect(screen.getByText(/(keyword|text) search/i)).toBeTruthy();
+  expect(screen.queryByText(/^On$/)).toBeNull();
+});
+
+const rebuilding = {
+  ...localOff,
+  active: true,
+  provider: "local" as const,
+  building: true,
+};
+
+it("says which documents could not be indexed", async () => {
+  open("search-by-meaning", {
+    status: { ...rebuilding, failed_documents: ["a.pdf", "b.pdf"] },
+  });
+
+  expect(
+    await screen.findByText(
+      (_text, element) =>
+        element?.tagName === "P" && !!element.textContent?.includes("Couldn't index a.pdf, b.pdf"),
+    ),
+  ).toBeTruthy();
+});
+
+it("says when more documents failed than it names", async () => {
+  open("search-by-meaning", {
+    status: { ...rebuilding, failed_documents: ["a.pdf"], failed_documents_incomplete: true },
+  });
+
+  expect(
+    await screen.findByText(
+      (_text, element) =>
+        element?.tagName === "P" &&
+        !!element.textContent?.includes("Couldn't index a.pdf, and others"),
+    ),
+  ).toBeTruthy();
+});
+
+it("reports indexing failures when no failed document names are available", async () => {
+  open("search-by-meaning", {
+    status: { ...rebuilding, failed_documents: [], failed_documents_incomplete: true },
+  });
+
+  expect(await screen.findByText(/couldn't index|failed to index|indexing fail/i)).toBeTruthy();
+  expect(screen.getByText(/keyword search works meanwhile/i)).toBeTruthy();
+});
+
+it.each([
+  { failed_documents: ["synthetic-unreadable.pdf"], failed_documents_incomplete: false },
+  { failed_documents: [], failed_documents_incomplete: true },
+])("shows search rebuild needs attention when documents fail: %o", async (failure) => {
+  open("search-by-meaning", { status: { ...rebuilding, ...failure } });
+
+  expect(await screen.findByText(/needs attention/i)).toBeTruthy();
+  expect(screen.getByText(/keyword search works meanwhile/i)).toBeTruthy();
+  expect(screen.queryByRole("status", { name: "Search by meaning setup" })).toBeNull();
+});
+
+it("rereads a rebuilding status until the rebuild ends", async () => {
+  vi.useFakeTimers();
+  const props = open("search-by-meaning", { status: rebuilding });
+  expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(props.onreadsearchbymeaning.mock.calls.length).toBeGreaterThan(1);
+});
+
+it("does not reread a finished Search by meaning status", async () => {
+  vi.useFakeTimers();
+  const props = open("search-by-meaning", { status: { ...rebuilding, building: false } });
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(1);
 });
 
 it("retries a failed Search by meaning status read", async () => {
@@ -288,6 +393,26 @@ it.each([
   );
   const post = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
   expect(post[1]?.body).toBe('{"open_window":false}');
+});
+
+it("restarts after switching to the smaller built-in model", async () => {
+  const fetch = serve({
+    "POST /api/v1/settings/restart": () => new Response(null, { status: 202 }),
+  });
+  const props = open("search-by-meaning", {
+    status: { ...localOff, active: true, provider: "local", smaller_model: true },
+  });
+  let finishSave!: () => void;
+  const save = new Promise<void>((resolve) => (finishSave = resolve));
+  props.onturnonsearchbymeaning.mockImplementation(async () => {
+    await save;
+    props.searchByMeaning.status!.restart_required = true;
+  });
+  await fireEvent.click(await screen.findByRole("button", { name: "Switch" }));
+  expect(props.onturnonsearchbymeaning).toHaveBeenCalledOnce();
+  expect(fetch).not.toHaveBeenCalled();
+  finishSave();
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
 });
 
 it("keeps the next folder typed while setup is pending", async () => {

@@ -66,6 +66,7 @@ func DirectEmbeddingGeneration(version ContentVersion, profileFingerprint,
 }
 
 type EmbeddingJobRequest struct {
+	RetryFailed      bool
 	RetryUnavailable bool
 	VectorSpaceID    string
 	ContentVersionID string
@@ -293,6 +294,13 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 			WHERE job_id=$3 AND state='failed' AND failure_code='authorization'`,
 			now, now, jobID); err != nil {
 			return err
+		}
+		if request.RetryFailed {
+			if _, err := tx.ExecContext(ctx, `UPDATE embedding_jobs SET state='queued',
+				claim_owner=NULL,lease_expires_at=NULL,claim_count=0,available_at=$1,failure_code=NULL,updated_at=$2
+				WHERE job_id=$3 AND state='failed' AND failure_code IN ('invalid_response','input_rejected','stale_authority')`, now, now, jobID); err != nil {
+				return err
+			}
 		}
 		if request.RetryUnavailable {
 			if err := s.requeueUnavailableEmbeddingJob(ctx, tx, jobID, now); err != nil {

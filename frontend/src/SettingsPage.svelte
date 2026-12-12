@@ -44,7 +44,7 @@
     searchByMeaning: SearchByMeaningSetup;
     onauthfailure: (cause: unknown) => void;
     onreadsearchbymeaning: () => () => void;
-    onturnonsearchbymeaning: () => void;
+    onturnonsearchbymeaning: () => void | Promise<void>;
   } = $props();
 
   const categories: SettingsCategory[] = [
@@ -98,6 +98,25 @@
 
   const meaning = $derived(searchByMeaning.status);
   const meaningRow = $derived(rowState(meaning, searchByMeaning.pending));
+  const meaningLabels = $derived(
+    meaning?.restart_required
+      ? { name: "", on: "Restart required" }
+      : {
+          name: "",
+          keepsIndex: "",
+          ...(meaning?.server && { on: `On · ${meaning.server}` }),
+          ...(meaning?.smaller_model && {
+            ollama: "On",
+            rebuild:
+              "A smaller built-in model is ready. Switching rebuilds the index; keyword search works meanwhile.",
+            useBuiltIn: "Switch",
+          }),
+          ...(meaning?.building && {
+            turningOn: "Rebuilding",
+            ollama: "Rebuild needs attention",
+          }),
+        },
+  );
   let restarting = $state(false);
   let restartError = $state("");
   let restartStarted = $state(false);
@@ -114,11 +133,36 @@
     if (section === "search-by-meaning") return untrack(onreadsearchbymeaning);
   });
 
+  // A rebuild reports failed documents as it runs, so an open section keeps reading.
+  $effect(() => {
+    if (section !== "search-by-meaning" || !meaning?.building) return;
+    const timer = setInterval(() => untrack(onreadsearchbymeaning), 5_000);
+    return () => clearInterval(timer);
+  });
+
   $effect(() => {
     if (!restartStarted) return;
     const timer = setTimeout(() => (restartTimedOut = true), 15_000);
     return () => clearTimeout(timer);
   });
+
+  // Switching models is one action: save the choice, then restart so the new index builds.
+  async function switchModel(): Promise<void> {
+    await onturnonsearchbymeaning();
+    if (searchByMeaning.status?.restart_required && !searchByMeaning.error) await restart();
+  }
+
+  // The kit has no failure state, so a stalled rebuild uses its settled row, which has no spinner.
+  // The failures render below it, since each filename needs its own element.
+  function rebuildState(status: generated.LocalTextStatus): SearchByMeaningState {
+    const stalled = status.failed_documents?.length || status.failed_documents_incomplete;
+    return stalled ? { kind: "ollama" } : { kind: "indexing", done: 0, total: 0 };
+  }
+
+  function activeState(status: generated.LocalTextStatus): SearchByMeaningState {
+    if (status.building) return rebuildState(status);
+    return status.provider === "ollama" ? { kind: "ollama" } : { kind: "on" };
+  }
 
   function rowState(
     status: generated.LocalTextStatus | undefined,
@@ -127,7 +171,8 @@
     if (pending) return { kind: "downloading", doneBytes: 0, totalBytes: 0 };
     if (!status) return undefined;
     if (status.restart_required) return { kind: "on" };
-    if (status.active) return status.provider === "ollama" ? { kind: "ollama" } : { kind: "on" };
+    if (status.smaller_model) return { kind: "ollama-other", itemCount: 0, rebuildMs: 0 };
+    if (status.active) return activeState(status);
     return status.download_bytes > 0
       ? { kind: "off", downloadBytes: status.download_bytes }
       : { kind: "downloaded" };
@@ -193,21 +238,26 @@
   <SettingsSection title="Search by meaning">
     <div class="meaning">
       {#if meaningRow}
-        <div class="row" class:restart={meaning?.restart_required}>
+        <div
+          class="row"
+          class:restart={meaning?.restart_required}
+          class:smaller={meaning?.smaller_model}
+          class:building={meaning?.building}
+        >
           <SearchByMeaningRow
             state={meaningRow}
             itemNoun="documents"
-            labels={meaning?.restart_required
-              ? { name: "", on: "Restart required" }
-              : {
-                  name: "",
-                  keepsIndex: "",
-                  ...(meaning?.server && { on: `On · ${meaning.server}` }),
-                }}
+            labels={meaningLabels}
             readonly={meaningRow.kind === "ollama"}
             onturnon={onturnonsearchbymeaning}
-            onusebuiltin={() => {}}
+            onusebuiltin={switchModel}
           />
+          {#if meaning?.building && meaningRow.kind === "ollama"}
+            {@render failures(
+              meaning.failed_documents ?? [],
+              !!meaning.failed_documents_incomplete,
+            )}
+          {/if}
         </div>
       {:else if !searchByMeaning.readError}
         <p class="loading"><Spinner size={16} /> Reading search status…</p>
@@ -222,6 +272,14 @@
       {#if meaning?.restart_required}{@render restartControl()}{/if}
     </div>
   </SettingsSection>
+{/snippet}
+
+{#snippet failures(names: string[], incomplete: boolean)}
+  <p class="failures">
+    Couldn't index {#each names as name, i}{i ? ", " : ""}<span class="name">{name}</span
+      >{/each}{#if incomplete}{names.length ? ", and others" : "some documents"}{/if}. Keyword
+    search works meanwhile.
+  </p>
 {/snippet}
 
 {#snippet restartControl()}
@@ -283,8 +341,41 @@
     column-gap: var(--space-6);
   }
 
+  /* A long filename wraps in the panel instead of widening the row past it. */
+  .row :global(.kit-search-by-meaning__line) {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* A name that fits on a line stays whole; one wider than the card breaks inside it. */
+  .failures {
+    margin: var(--space-3) 0 0;
+    font-size: var(--font-size-xs);
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+
+  .name {
+    display: inline-block;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
+  }
+
   .row :global(.kit-search-by-meaning__name) {
     display: none;
+  }
+
+  .building :global(.kit-search-by-meaning) {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  .smaller :global(.kit-search-by-meaning) {
+    width: 100%;
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  .smaller :global(.kit-search-by-meaning__warning) {
+    text-wrap: balance;
   }
 
   .row :global(.kit-search-by-meaning__action) {
@@ -293,7 +384,8 @@
   }
 
   /* A pending restart is an action still owed, not a healthy state. */
-  .restart :global(.kit-chip--tone-success) {
+  .restart :global(.kit-chip--tone-success),
+  .building :global(.kit-chip--tone-success) {
     background: color-mix(in srgb, var(--accent-amber) 15%, transparent);
     color: color-mix(in srgb, var(--accent-amber) 65%, var(--text-primary));
   }

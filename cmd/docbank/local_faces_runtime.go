@@ -51,17 +51,25 @@ func faceSetupStartup(origin func(context.Context, string, func(context.Context,
 			}
 			return true, nil
 		}
+		if restart {
+			return startWithRestart(ctx, origin, stop, embedlocal.FaceModel, confirm)
+		}
 		_, err := origin(ctx, embedlocal.FaceModel, confirm)
-		var old *embedlocal.RestartRequiredError
-		if !restart || !errors.As(err, &old) {
-			return err
-		}
-		if err := stop(ctx, old.PID); err != nil {
-			return err
-		}
-		_, err = origin(ctx, embedlocal.FaceModel, confirm)
 		return err
 	}
+}
+
+func startWithRestart(ctx context.Context, origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error, model string, confirm func(context.Context, int64) (bool, error)) error {
+	_, err := origin(ctx, model, confirm)
+	var old *embedlocal.RestartRequiredError
+	if !errors.As(err, &old) {
+		return err
+	}
+	if err := stop(ctx, old.PID); err != nil {
+		return err
+	}
+	_, err = origin(ctx, model, confirm)
+	return err
 }
 
 func stopOldEmbeddingServer(ctx context.Context, pid int) error {

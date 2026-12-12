@@ -263,7 +263,7 @@ func TestFindConflictsRenditionSource(t *testing.T) {
 
 func TestFindConflictsSkipsTruncatedRendition(t *testing.T) {
 	f := newNativeExportFixture(t)
-	cfg, err := config.Default().WithLocalText()
+	cfg, err := config.Default().WithLocalText("")
 	require.NoError(t, err)
 	resolved, err := cfg.ProcessingProfile(config.LocalTextProfile)
 	require.NoError(t, err)

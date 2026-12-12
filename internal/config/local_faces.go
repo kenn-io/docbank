@@ -9,7 +9,7 @@ const LocalFacesProfile = "local-faces"
 
 // LocalFaces supplies a face-only recipe without discovering or installing a runtime.
 func LocalFaces() (document.ProcessingProfileV1, document.EmbeddingDescriptor, error) {
-	cfg, err := Default().WithLocalText()
+	cfg, err := Default().WithLocalText("nomic-embed-text")
 	if err != nil {
 		return document.ProcessingProfileV1{}, document.EmbeddingDescriptor{}, err
 	}
