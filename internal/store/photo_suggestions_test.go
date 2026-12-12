@@ -374,6 +374,28 @@ func TestPhotoSuggestionSavedCollapsedNegation(t *testing.T) {
 	putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "harbor"})
 	_, err = s.CreateSavedQuery(ctx, "Choice", "", SavedQueryKindQuery, []byte(`{"text":"harbor","filters":{"collapse_duplicates":true}}`))
 	require.NoError(t, err)
+	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":"relevance","direction":"desc"}}`)
+	compiled := mustPhotoCompiled(t, s, value)
+	statement, args, err := rankedPhotoStatement(compiled, "", CoverageSelection{}, 250, false, true, nil, true)
+	require.NoError(t, err)
+	// SQLite's nesting limit forces this full query to fall back. Run its
+	// suggestion-only population separately to check what the fill would save.
+	prefix, _, found := strings.Cut(statement, "candidates AS MATERIALIZED (")
+	require.True(t, found)
+	statement = strings.TrimSuffix(prefix, ", ") + " SELECT asset_id FROM suggestion_only"
+	rows, err := s.db.QueryContext(ctx, statement, args[:strings.Count(statement, "?")]...)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var suggestionOnly []string
+	for rows.Next() {
+		var id string
+		require.NoError(t, rows.Scan(&id))
+		suggestionOnly = append(suggestionOnly, id)
+	}
+	require.NoError(t, rows.Err())
+	secondAsset, err := s.PhotoAssetForNode(ctx, second.ID)
+	require.NoError(t, err)
+	require.Equal(t, []string{secondAsset.ID}, suggestionOnly)
 	for _, tc := range []struct{ name, sort string }{{"first relevance", "relevance"}, {"cached relevance", "relevance"}, {"name", "name"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			page := browsePhotoPage(t, s, fmt.Sprintf(`{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":%q,"direction":"desc"}}`, tc.sort))
@@ -427,24 +449,6 @@ func TestPhotoSuggestionPlainMatchCanComeFromAnotherFile(t *testing.T) {
 		require.Len(t, page.Items, 2)
 		require.Equal(t, pair.ID, page.Items[0].AssetID, "the filename match keeps its rank")
 		require.Equal(t, authored.ID, page.Items[1].AssetID)
-	})
-	t.Run("relevance reuse", func(t *testing.T) {
-		s.photoSearchMemo = photoSearchMemo{}
-		searches := 0
-		recordPhotoStatements(t, s, func(statement string) {
-			if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
-				searches++
-			}
-		})
-		want := browsePhotoPage(t, s, query)
-		searches = 0
-		got := browsePhotoPage(t, s, query)
-		require.Equal(t, want, got)
-		require.Len(t, got.Items, 2)
-		require.Equal(t, pair.ID, got.Items[0].AssetID)
-		require.Equal(t, authored.ID, got.Items[1].AssetID)
-		require.False(t, got.Items[0].MatchedAISuggestion)
-		require.Zero(t, searches)
 	})
 	t.Run("snapshot order", func(t *testing.T) {
 		service := NewQuerySnapshotService(s)

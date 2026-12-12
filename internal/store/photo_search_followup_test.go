@@ -34,7 +34,9 @@ func (q *captureSuggestionQuery) QueryContext(ctx context.Context, statement str
 }
 
 func (q cancelCaptureDayQuery) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
-	rows, err := q.metadataQuerier.QueryContext(ctx, statement, args...)
+	// Let the rows finish after cancellation, as they can if cancellation
+	// arrives after the driver has reached EOF.
+	rows, err := q.metadataQuerier.QueryContext(context.WithoutCancel(ctx), statement, args...)
 	if strings.HasPrefix(statement, "SELECT COALESCE(pl.day,'')") {
 		q.cancel()
 	}
@@ -131,6 +133,8 @@ func TestPhotoSearchTimelineYearLimitsAndCancellation(t *testing.T) {
 				defer cancel()
 				_, err = materializeCaptureDayFacet(cancelled, cancelCaptureDayQuery{metadataQuerier: s.db, cancel: cancel}, compiled, "", CoverageSelection{}, tc.members, tc.bytes, read)
 				require.ErrorIs(t, err, context.Canceled)
+				err = photoFacetMemoStore(cancelled, compiled, CoverageSelection{}, nil, options, nil, nil, 0)
+				require.ErrorIs(t, err, context.Canceled)
 			} else {
 				facet, err := materializeCaptureDayFacet(ctx, s.db, compiled, "", CoverageSelection{}, tc.members, tc.bytes, read)
 				require.NoError(t, err)
@@ -143,7 +147,7 @@ func TestPhotoSearchTimelineYearLimitsAndCancellation(t *testing.T) {
 	}
 }
 
-func TestPhotoSearchTimelineYearHiddenAndConcurrent(t *testing.T) {
+func TestPhotoSearchTimelineOverlapsYearAndKeepsHiddenSeparate(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	s.photoSearchTest = &photoSearchTestHooks{}
@@ -179,6 +183,7 @@ func TestPhotoSearchTimelineYearHiddenAndConcurrent(t *testing.T) {
 		}
 	}
 	var wg sync.WaitGroup
+	// A selected-year request completes while the timeline snapshot is pinned.
 	wg.Go(func() {
 		timeline, timelineErr = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
 	})
