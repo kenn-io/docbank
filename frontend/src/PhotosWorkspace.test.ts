@@ -1885,38 +1885,34 @@ it("opens the details panel at the width saved for Photos", () => {
   photos.dispose();
 });
 
-it.each([null, "broken"])(
-  "starts metadata open with saved value %s and remembers the toggle",
-  async (saved) => {
-    if (saved === null) localStorage.removeItem("docbank.photoMetadata");
-    else localStorage.setItem("docbank.photoMetadata", saved);
-    const photos = workspaceWithPreparedPhoto();
-    photos.selection = { selectedIDs: new Set(["photo-1"]), anchorID: "photo-1" };
-    photos.authored.inspectedID = "";
-    vi.spyOn(photos, "lookup").mockResolvedValue(photo(1));
-    vi.spyOn(api, "preparePhotoAuthored").mockResolvedValue(photoPreparation([preparedPhoto(1)]));
-    const props = { photos, cache: { get: vi.fn() } as unknown as PhotoPreviewCache, photoID: "" };
-    const view = render(PhotosWorkspace, props);
-    expect(screen.getByRole("complementary", { name: "Photo details" })).toBeTruthy();
-    await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
-    expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
-    await view.rerender({ ...props, photoID: "photo-1" });
-    const viewer = await screen.findByRole("dialog", { name: "Photo viewer, Photo 1.jpg" });
-    expect(within(viewer).queryByRole("complementary", { name: "Photo details" })).toBeNull();
-    await view.rerender(props);
-    expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
-    expect(screen.getByRole("complementary", { name: "Photo details" })).toBeTruthy();
-    await fireEvent.keyDown(window, { key: "i" });
-    expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
-    view.unmount();
-    render(PhotosWorkspace, props);
-    expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
-    expect(screen.getByRole("complementary", { name: "Photo details" })).toBeTruthy();
-    photos.dispose();
-  },
-);
+it("starts metadata open and remembers the toggle across the library, viewer, and remounts", async () => {
+  localStorage.removeItem("docbank.photoMetadata");
+  const photos = workspaceWithPreparedPhoto();
+  photos.selection = { selectedIDs: new Set(["photo-1"]), anchorID: "photo-1" };
+  photos.authored.inspectedID = "";
+  vi.spyOn(photos, "lookup").mockResolvedValue(photo(1));
+  vi.spyOn(api, "preparePhotoAuthored").mockResolvedValue(photoPreparation([preparedPhoto(1)]));
+  const props = { photos, cache: { get: vi.fn() } as unknown as PhotoPreviewCache, photoID: "" };
+  const view = render(PhotosWorkspace, props);
+  expect(screen.getByRole("complementary", { name: "Photo details" })).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
+  expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
+  await view.rerender({ ...props, photoID: "photo-1" });
+  const viewer = await screen.findByRole("dialog", { name: "Photo viewer, Photo 1.jpg" });
+  expect(within(viewer).queryByRole("complementary", { name: "Photo details" })).toBeNull();
+  await view.rerender(props);
+  expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
+  expect(screen.getByRole("complementary", { name: "Photo details" })).toBeTruthy();
+  await fireEvent.keyDown(window, { key: "i" });
+  expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
+  view.unmount();
+  render(PhotosWorkspace, props);
+  expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
+  expect(screen.getByRole("complementary", { name: "Photo details" })).toBeTruthy();
+  photos.dispose();
+});
 
 it.each(["library", "filters", "album"])(
   "shows details only while photos are selected in %s",

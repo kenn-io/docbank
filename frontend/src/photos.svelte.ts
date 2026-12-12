@@ -41,6 +41,7 @@ import { fetchPhotoTimeline, type SnapshotPage } from "./snapshots.js";
 import {
   parseQuery,
   canonicalQuery,
+  uuidV4Pattern,
   type Query,
   type QueryFilters,
   type QuerySort,
@@ -126,7 +127,7 @@ const smartSetStorageKey = (session: string) =>
   `docbank.photos.smart-set.${bytesToHex(sha256(utf8ToBytes(session)))}`;
 const smartSetSetting = (session: string) =>
   new Setting<string | undefined>(smartSetStorageKey(session), undefined, {
-    parse: (value) => value || undefined,
+    parse: (value) => (uuidV4Pattern.test(value) ? value : undefined),
   });
 const densitySetting = () =>
   new Setting<Density>(densityKey, "comfortable", {

@@ -3119,6 +3119,22 @@ describe("frozen photo runs", () => {
   });
 });
 
+it("ignores a broken stored smart-set ID during recovery and refresh", async () => {
+  const original = new Photos("session", vi.fn());
+  original.rememberSmartSet(await savedSmartSet());
+  original.dispose();
+  const key = localStorage.key(0)!;
+  localStorage.setItem(key, "broken");
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const photos = new Photos("session", vi.fn());
+  await expect(photos.recoverSmartSet()).resolves.toBeUndefined();
+  await expect(photos.recoverSmartSet(true)).resolves.toBeUndefined();
+  expect(photos.smartSet).toBeUndefined();
+  expect(fetcher).not.toHaveBeenCalled();
+  photos.dispose();
+});
+
 it("recovers smart sets without stale identities", async () => {
   const saved = await savedSmartSet();
   const original = new Photos("session", vi.fn());
