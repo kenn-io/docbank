@@ -32,6 +32,7 @@
     Chip,
     Spinner,
     Notice,
+    Setting,
     overlayScrollbars,
     type ShortcutManager,
   } from "@kenn-io/kit-ui";
@@ -228,21 +229,14 @@
   }
   const album = $derived(albums?.items.find((item) => item.id === albumID));
   const editor = $derived(photos.authored);
-  let metadataOpen = $state(readMetadataPreference());
+  const metadataPreference = new Setting("docbank.photoMetadata", true, {
+    parse: (value) => (value === "open" ? true : value === "closed" ? false : undefined),
+    format: (value) => (value ? "open" : "closed"),
+  });
+  let metadataOpen = $state(metadataPreference.value);
   let detailsWidth = $state(readPanelWidth("photos"));
-  function readMetadataPreference(): boolean {
-    try {
-      return localStorage.getItem("docbank.photoMetadata") !== "closed";
-    } catch {
-      return true;
-    }
-  }
   $effect(() => {
-    try {
-      localStorage.setItem("docbank.photoMetadata", metadataOpen ? "open" : "closed");
-    } catch {
-      /* Browser storage is optional. */
-    }
+    metadataPreference.set(metadataOpen);
   });
   const inspectorFaces = untrack(() => {
     const owner = photos,
