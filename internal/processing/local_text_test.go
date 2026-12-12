@@ -1404,8 +1404,9 @@ func TestLocalTextFailedDocumentsIndicateOmittedFailures(t *testing.T) {
 		limit      int
 		ineligible int
 		failed     int
+		want       []string
 	}{
-		{name: "more than five failures", limit: 8, failed: 6},
+		{name: "more than five failures", failed: 6, want: []string{"failed-0.pdf", "failed-1.pdf", "failed-2.pdf", "failed-3.pdf", "failed-4.pdf"}},
 		{name: "failure after full skip cache", limit: 2, ineligible: 2, failed: 1},
 	}
 	for _, tc := range tests {
@@ -1418,7 +1419,7 @@ func TestLocalTextFailedDocumentsIndicateOmittedFailures(t *testing.T) {
 				setup.skip(store.DocumentSummary{ContentVersionID: fmt.Sprintf("failed-%d", i), Name: fmt.Sprintf("failed-%d.pdf", i)}, string(store.EmbeddingFailureInvalidResponse))
 			}
 			names, incomplete := setup.FailedDocuments()
-			require.Less(t, len(names), tc.failed, "fixture must omit at least one failed document")
+			require.Equal(t, tc.want, names)
 			require.True(t, incomplete)
 		})
 	}

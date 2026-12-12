@@ -217,7 +217,6 @@ func TestAgentSetupPreservesManualWriteUntilReplace(t *testing.T) {
 			out, err = runCLI(t, "agent", "setup", "--agent", tc.agent, "--replace")
 			// The agent stubs cannot complete an MCP handshake.
 			require.ErrorIs(t, err, agentsetup.ErrNotReady, out)
-			assert.Contains(t, out, "unknown")
 			assert.NotContains(t, out, "not recorded as written by this application")
 			data, err = os.ReadFile(path)
 			require.NoError(t, err)

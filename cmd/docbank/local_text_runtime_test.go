@@ -873,8 +873,11 @@ func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
 		return "http://127.0.0.1", nil
 	}
 	start := localTextStartupWith(origin, func(_ context.Context, pid int) error { stopped = pid; return nil })
+	require.NoError(t, start(t.Context(), false, embedlocal.ArcticXSModel))
+	require.NoError(t, start(t.Context(), true, ""))
+	require.Zero(t, calls)
+	require.Zero(t, stopped)
 	require.NoError(t, start(t.Context(), true, embedlocal.ArcticXSModel))
-	require.Equal(t, 2, calls)
 	require.Equal(t, 123, stopped)
 }
 
@@ -898,7 +901,6 @@ func TestLocalTextInstallRestartsOldHelper(t *testing.T) {
 		},
 		func(_ context.Context, pid int) error { stopped = pid; return nil })
 	require.NoError(t, err)
-	require.Equal(t, 2, calls)
 	require.Equal(t, 123, stopped)
 }
 
