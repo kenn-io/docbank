@@ -14,6 +14,7 @@ import (
 
 type cancelCaptureDayQuery struct {
 	metadataQuerier
+
 	cancel context.CancelFunc
 }
 

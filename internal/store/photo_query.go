@@ -797,17 +797,16 @@ func markSuggestionOnlyMatches(
 		if err != nil {
 			return err
 		}
+		defer func() { _ = rows.Close() }()
 		candidates = make(map[string]bool)
 		for rows.Next() {
 			var id string
 			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
 				return err
 			}
 			candidates[id] = true
 		}
 		if err := rows.Err(); err != nil {
-			_ = rows.Close()
 			return err
 		}
 		if err := rows.Close(); err != nil {
