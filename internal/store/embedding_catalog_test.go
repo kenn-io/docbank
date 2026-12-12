@@ -2605,3 +2605,34 @@ func (f imageEmbeddingCatalogFixture) forNode(t *testing.T, node Node) imageEmbe
 	f.request.InputGeneration.ID = ImageEmbeddingGenerationID(node.CurrentVersionID, f.request.Profile.Fingerprint, f.binding.Name, preview.Checksum)
 	return f
 }
+
+func TestEmbeddingJobRetryFailed(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []EmbeddingFailureCode{EmbeddingFailureInvalidResponse, EmbeddingFailureInputRejected, EmbeddingFailureStaleAuthority} {
+		t.Run(string(failure), func(t *testing.T) {
+			s, version, profile, _ := newEmbeddingCatalogFixture(t)
+			request := embeddingJobTestRequest(t, s, version, profile, "local-retry-failed")
+			job, err := s.EnqueueEmbeddingJob(t.Context(), request)
+			require.NoError(t, err)
+			at := time.Now().UTC()
+			claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "retry-failed", at, time.Minute, []string{request.Descriptor.Fingerprint})
+			require.NoError(t, err)
+			require.True(t, found)
+			require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, failure, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
+			_, err = s.EnqueueEmbeddingJob(t.Context(), request)
+			require.NoError(t, err)
+			status, err := s.EmbeddingJobByID(t.Context(), job.ID)
+			require.NoError(t, err)
+			require.Equal(t, "failed", status.State)
+			request.RetryFailed = true
+			again, err := s.EnqueueEmbeddingJob(t.Context(), request)
+			require.NoError(t, err)
+			require.Equal(t, job.ID, again.ID)
+			status, err = s.EmbeddingJobByID(t.Context(), job.ID)
+			require.NoError(t, err)
+			require.Equal(t, "queued", status.State)
+			require.Empty(t, status.FailureCode)
+			require.Zero(t, status.ClaimCount)
+		})
+	}
+}

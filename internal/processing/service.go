@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -147,6 +148,7 @@ func (profile configuredProfile) hasFaces() bool {
 }
 
 type Service struct {
+	building            atomic.Bool
 	navigationSlots     *semaphore.Weighted
 	textParser          func() parser.Parser
 	catalog             *store.Store
@@ -291,7 +293,7 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks bool }
+type processingRunOptions struct{ retryUnavailable, retryFailed, deferIndex, directOnly, missingOnly, watchChunks bool }
 
 type pdfPasswordKey struct{}
 
@@ -762,6 +764,10 @@ func (service *Service) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func (service *Service) SetBuilding(building bool) {
+	service.building.Store(building)
 }
 
 func (service *Service) Profiles() []ProfileSummary {
@@ -2005,6 +2011,16 @@ func (service *Service) prepareSearch(
 		mode = retrieval.ModeAuto
 	}
 	requestedMode := mode
+	building := request.Profile == "local-text" && service.building.Load()
+	if building {
+		if mode == retrieval.ModeSemantic {
+			return preparedSearch{}, ErrSemanticUnavailable
+		}
+		if mode == retrieval.ModeHybrid || mode == retrieval.ModeAuto {
+			mode = retrieval.ModeLexical
+		}
+		request.BindingID = ""
+	}
 	if request.MediaSources != nil && request.Rerank {
 		return preparedSearch{}, ErrMediaSearchInvalid
 	}
@@ -2022,7 +2038,7 @@ func (service *Service) prepareSearch(
 		Owner: "embedded-document-search", LeaseDuration: 5 * time.Minute,
 		MediaEvidence: service.mediaEvidence}
 	var authorization document.EmbeddingAuthorization
-	if len(profile.portable.Embeddings) != 0 {
+	if !building && len(profile.portable.Embeddings) != 0 {
 		selectedSemantic := request.MediaSources != nil && (mode == retrieval.ModeSemantic || mode == retrieval.ModeHybrid)
 		var (
 			binding    document.EmbeddingBindingV1
@@ -2183,7 +2199,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			job, err = service.catalog.EnqueueEmbeddingJob(ctx, store.EmbeddingJobRequest{
 				ContentVersionID: version.ID, Profile: profile.record, BindingID: binding.Name,
 				VectorSpaceID: profile.vectorSpaces[binding.Name], Descriptor: profile.embedders[binding.Name].Descriptor(), InputGeneration: generation,
-				Authorization: authorization, RetryUnavailable: options.retryUnavailable,
+				Authorization: authorization, RetryUnavailable: options.retryUnavailable, RetryFailed: options.retryFailed,
 			})
 			return err
 		})

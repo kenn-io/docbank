@@ -25,7 +25,7 @@ import (
 const localTextSkipLimit = 262_144
 
 type localTextSkipKey struct{ version, name string }
-type localTextSkip struct{ seen bool }
+type localTextSkip struct{ seen, failed bool }
 
 type LocalTextRetainedError struct{ Reasons []string }
 
@@ -95,14 +95,18 @@ type LocalTextSetup struct {
 	CheckLocal    func() error
 	ActivityBegin func()
 	ActivityEnd   func()
+	Model         string
 	mu            sync.Mutex
 	// mu also guards the skip cache during the daemon's final idle check.
-	skips            map[localTextSkipKey]*localTextSkip
-	skipWarned       bool
-	pageSize         int
-	logger           *slog.Logger
-	strict           bool
-	retryUnavailable bool
+	skips              map[localTextSkipKey]*localTextSkip
+	skipWarned         bool
+	pageSize           int
+	logger             *slog.Logger
+	strict             bool
+	retryUnavailable   bool
+	retryFailed        bool
+	skipLimit          int
+	overflowed, worked int
 
 	CandidateTarget    func(LocalTextTarget, string) (*Service, []LocalTextRetained, error)
 	SaveTarget         func([]string, LocalTextTarget) error
@@ -127,6 +131,9 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 		names = append([]string{setup.Selected}, slices.DeleteFunc(names, func(name string) bool { return name == setup.Selected })...)
 	}
 	for _, candidate := range names {
+		if setup.Selected == config.LocalTextProfile && setup.Model == "" {
+			break
+		}
 		if candidate == config.LocalTextProfile {
 			continue
 		}
@@ -178,6 +185,10 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 	plan := LocalTextPlan{VaultUID: service.catalog.VaultID(), Profile: name, Server: mode, ProfileFingerprint: profile.record.Fingerprint,
 		Managed: true, Flow: operation.Flow, RetainedClasses: operation.RetainedClasses, Scope: "this vault and new imports",
 		VectorEffect: effect}
+	current, configured := setup.Service.profiles[name]
+	if name == config.LocalTextProfile && setup.Selected == name && configured && current.record.Fingerprint != profile.record.Fingerprint {
+		plan.VectorEffect = "Builds a new local-text index with a smaller model; keyword search works meanwhile"
+	}
 	for _, binding := range profile.portable.Embeddings {
 		plan.Models = append(plan.Models, binding.Model)
 	}
@@ -188,6 +199,15 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 	plan.Fingerprint = fmt.Sprintf("%x", sha256.Sum256(encoded))
 	keep = true
 	return plan, service, nil
+}
+
+func textModel(profile configuredProfile) string {
+	for _, binding := range profile.portable.Embeddings {
+		if binding.InputKind == document.EmbeddingInputRenditionChunk {
+			return binding.Model
+		}
+	}
+	return ""
 }
 
 func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool, error) {
@@ -549,7 +569,7 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 	if fingerprint == "" || plan.Fingerprint != fingerprint {
 		return LocalTextPlan{}, ErrPlanChanged
 	}
-	if err := setup.Startup(ctx, plan.Managed, mode); err != nil {
+	if err := setup.Startup(ctx, plan.Managed, textModel(service.profiles[plan.Profile])); err != nil {
 		return LocalTextPlan{}, err
 	}
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
@@ -670,7 +690,7 @@ func (setup *LocalTextSetup) inheritedStartup(ctx context.Context, managed bool)
 	if setup.ActivityEnd != nil {
 		defer setup.ActivityEnd()
 	}
-	return setup.Startup(ctx, managed, "local")
+	return setup.Startup(ctx, managed, textModel(setup.Service.profiles[setup.Selected]))
 }
 
 // ProfileConsentActive reports whether every operation in a profile has current consent.
@@ -798,9 +818,19 @@ func (setup *LocalTextSetup) missingPage(ctx context.Context, fingerprint, after
 }
 
 func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSummary) error {
+	overflow := false
+	defer func() {
+		setup.mu.Lock()
+		defer setup.mu.Unlock()
+		if overflow {
+			setup.overflowed++
+		} else {
+			setup.worked++
+		}
+	}()
 	selector := Selector{Profile: setup.Selected, NodeID: item.NodeID, ContentVersionID: item.ContentVersionID}
 	profile := setup.Service.profiles[setup.Selected]
-	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true}
+	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, retryFailed: setup.retryFailed, deferIndex: true}
 	var jobIDs []string
 	var err error
 	directOnly := false
@@ -810,7 +840,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			return nil
 		}
 		if err == nil && len(jobIDs) == 0 {
-			setup.skip(item, "")
+			overflow = setup.skip(item, "")
 			return nil
 		}
 	} else {
@@ -820,7 +850,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		}
 		if plan.RenditionIneligibleReason != "" {
 			if profileRenditionInput(profile) != document.RenditionInputOriginalFile {
-				setup.skip(item, "")
+				overflow = setup.skip(item, "")
 				return nil
 			}
 			version, err := setup.Service.catalog.ContentVersionByID(ctx, item.ContentVersionID)
@@ -831,7 +861,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 				return binding.InputKind == document.EmbeddingInputOriginalFile
 			})
 			if !directOnly {
-				setup.skip(item, "")
+				overflow = setup.skip(item, "")
 				return nil
 			}
 		}
@@ -842,11 +872,11 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		jobIDs = job.EmbeddingJobIDs
 	}
 	if errors.Is(err, document.ErrTokenizerLimit) {
-		setup.skip(item, "tokenizer_limit")
+		overflow = setup.skip(item, "tokenizer_limit")
 		return nil
 	}
 	if errors.Is(err, ErrRenditionFailed) && !setup.strict {
-		setup.skip(item, "rendition_failed")
+		overflow = setup.skip(item, "rendition_failed")
 		return nil
 	}
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrPlanChanged) {
@@ -898,7 +928,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		}
 	}
 	if err == nil && (skipCode != "" || directOnly) {
-		setup.skip(item, skipCode)
+		overflow = setup.skip(item, skipCode)
 	}
 	return err
 }
@@ -929,7 +959,7 @@ func (setup *LocalTextSetup) rejectedServerInput(ctx context.Context, profile co
 	return false, nil
 }
 
-func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) {
+func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) bool {
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
 	logger := cmp.Or(setup.logger, slog.Default())
@@ -937,18 +967,35 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) {
 		setup.skips = make(map[localTextSkipKey]*localTextSkip)
 	}
 	key := localTextSkipKey{item.ContentVersionID, item.Name}
-	if _, exists := setup.skips[key]; exists {
-		return
+	failed := code == string(store.EmbeddingFailureInvalidResponse) || code == string(store.EmbeddingFailureInputRejected) || code == string(store.EmbeddingFailureAuthorization) || code == string(store.EmbeddingFailureStaleAuthority)
+	if entry, exists := setup.skips[key]; exists {
+		entry.failed = entry.failed || failed
+		return false
 	}
-	if len(setup.skips) < localTextSkipLimit {
-		setup.skips[key] = &localTextSkip{seen: true}
+	limit := cmp.Or(setup.skipLimit, localTextSkipLimit)
+	if len(setup.skips) < limit {
+		setup.skips[key] = &localTextSkip{seen: true, failed: failed}
 		if code != "" {
 			logger.Warn(cmp.Or(setup.lane, "local-text")+" document skipped", "version", item.ContentVersionID, "code", code)
 		}
-	} else if !setup.skipWarned {
-		logger.Warn(cmp.Or(setup.lane, "local-text")+" skip limit reached; additional ineligible files will be inspected again", "limit", localTextSkipLimit)
+		return false
+	}
+	if !setup.skipWarned {
+		logger.Warn(cmp.Or(setup.lane, "local-text")+" skip limit reached; additional ineligible files will be inspected again", "limit", limit)
 		setup.skipWarned = true
 	}
+	return !failed
+}
+
+func (setup *LocalTextSetup) failedSkips() bool {
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	for _, entry := range setup.skips {
+		if entry.failed {
+			return true
+		}
+	}
+	return false
 }
 
 // Pending checks current work before idle shutdown, including imports admitted
@@ -987,6 +1034,7 @@ func (setup *LocalTextSetup) publicationPending(ctx context.Context) (bool, erro
 
 func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) error {
 	setup.logger = logger
+	setup.retryFailed = !setup.rendered && setup.Selected == config.LocalTextProfile && setup.Service.building.Load()
 	holding := false
 	release := func() {
 		if holding {
@@ -1001,17 +1049,40 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 	lane := Backfill[store.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
 		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding },
 		List: func(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
+			if setup.retryFailed && after == "" {
+				active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
+				if err != nil || !active {
+					return nil, err
+				}
+			}
 			items, err := setup.targets(ctx, after, limit)
 			pending := len(items) > 0
-			if err == nil && after == "" && !pending {
-				pending, err = setup.publicationPending(ctx)
+			completed := err == nil && !pending
+			covered := false
+			if completed {
+				setup.retryFailed = false
+				setup.mu.Lock()
+				overflowOnly := setup.overflowed > 0 && setup.worked == 0
+				setup.overflowed, setup.worked = 0, 0
+				setup.mu.Unlock()
+				covered = after == "" || overflowOnly
+				if covered {
+					pending, err = setup.publicationPending(ctx)
+					if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile && !setup.failedSkips() {
+						var active bool
+						active, err = setup.Service.ProfileConsentActive(ctx, setup.Selected)
+						if err == nil && active {
+							setup.Service.SetBuilding(false)
+						}
+					}
+				}
 			}
 			if pending && !holding {
 				holding = true
 				if setup.ActivityBegin != nil {
 					setup.ActivityBegin()
 				}
-			} else if err == nil && after == "" && !pending {
+			} else if err == nil && covered && !pending {
 				release()
 			}
 			return items, err

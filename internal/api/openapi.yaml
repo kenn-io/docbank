@@ -9012,7 +9012,10 @@ components:
           type: boolean
         server:
           type: string
+        smaller_model:
+          type: boolean
       required:
+        - smaller_model
         - active
         - provider
         - download_bytes

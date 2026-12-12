@@ -37,10 +37,15 @@ changed content needs embedding.
 If another model, text format, or formatted input limit above 2,046 rune tokens
 requires a separate built-in index, the preview tells you before downloading or
 starting work, and your original index stays intact. Vaults without compatible
-indexed recipes use the built-in `local-text` profile with Nomic and the
-plaintext extractor. When no configured recipe moves, an existing saved built-in
-index continues adding missing content, while a moved recipe replaces that
-built-in selection for new imports. Mixed recipes keep image and other bindings
+indexed recipes use the built-in `local-text` profile with Arctic XS and the
+plaintext extractor. A choice inherited from another app moves to Arctic XS on
+the next daemon start. If you explicitly selected the built-in Nomic profile,
+run the command again or choose Switch in Settings to move. Docbank rebuilds
+the index in the background; names and text remain searchable until the new
+index covers the vault. During the rebuild, hybrid and automatic searches use
+names and text, and explicit semantic searches report that meaning search is
+unavailable. The previous Nomic vectors remain stored but unused. A moved
+recipe replaces the built-in selection for new imports. Mixed recipes keep image and other bindings
 on their configured providers. Local setup moves one profile; other configured
 profiles still need their providers. Restarting the daemon restores the saved
 profile, including existing watches.

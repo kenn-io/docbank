@@ -29,7 +29,7 @@ func newProcessingFacesCommand() *cobra.Command {
 		if err := closeClient(); err != nil {
 			return err
 		}
-		if err := installLocalTextWithRuntime(cmd, true, embedlocal.FaceModel, embedlocal.Endpoint, embedlocal.Install); err != nil {
+		if err := installLocalTextWithRuntime(cmd, embedlocal.FaceModel, embedlocal.Endpoint, embedlocal.Install, nil); err != nil {
 			return err
 		}
 		c, err = daemonconn.Ensure(cmd.Context())

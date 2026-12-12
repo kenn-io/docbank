@@ -1627,7 +1627,7 @@ explicit builds covers only the files the operator selects. Follow the
 
 #### Local text indexing
 
-To approve Nomic indexing for the vault and future imports, run
+To approve local text indexing for the vault and future imports, run
 `docbank processing local --server local`. Setup previews the profile and all
 provider disclosures, downloads any missing server and model files, and needs
 no confirmation. It starts the shared server, grants consent, saves the
@@ -1636,9 +1636,10 @@ vault's `config.toml`, and restarts the daemon, leaving your TOML intact.
 
 If you already have an indexed compatible Nomic profile, setup moves it to
 Kit's shared per-user server with its extractor, chunks, and vectors; otherwise
-it builds a separate `local-text` index with Nomic v1.5 and the plaintext
+it builds a separate `local-text` index with Arctic XS and the plaintext
 extractor. Both `auto` and `local` select Kit's shared per-user server, while
 other processing profiles keep their configured providers.
+Older Docbank versions reject the saved Arctic model selection and leave local indexing inactive after a downgrade.
 
 The managed provider uses anonymous loopback requests. Consent identifies the
 shared service and selection mode, so a new port after a restart keeps the
