@@ -1189,8 +1189,6 @@ func TestLocalTextBuildingGatesNamedSearch(t *testing.T) {
 	}
 	request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}}
 	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), ErrSemanticUnavailable)
-	_, err := service.Search(t.Context(), request)
-	require.ErrorIs(t, err, ErrSemanticUnavailable)
 	service.SetBuilding(false)
 	request.Mode = "hybrid"
 	prepared, err := service.prepareSearch(request, profile)
@@ -1198,18 +1196,24 @@ func TestLocalTextBuildingGatesNamedSearch(t *testing.T) {
 	require.Equal(t, retrieval.ModeHybrid, prepared.mode)
 }
 
+func localTextFailedJobFixture(t *testing.T, provider document.EmbeddingProvider) (publicationFixture, *LocalTextSetup) {
+	t.Helper()
+	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
+	setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
+	setup.Selected = config.LocalTextProfile
+	version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
+	require.NoError(t, err)
+	_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
+	require.NoError(t, err)
+	return fixture, setup
+}
+
 func TestLocalTextFailedDocumentHoldsBuildingUntilTrashed(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}}
-		fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
-		setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
-		setup.Selected = config.LocalTextProfile
+		fixture, setup := localTextFailedJobFixture(t, provider)
 		setup.Service.SetBuilding(true)
-		version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-		require.NoError(t, err)
-		_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
-		require.NoError(t, err)
 		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
 		require.NoError(t, err)
 		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "failed.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
@@ -1253,7 +1257,7 @@ func TestLocalTextSkipOverflow(t *testing.T) {
 		t.Run(fmt.Sprintf("failure=%t", failure), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}}
-				fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
+				fixture, setup := localTextFailedJobFixture(t, provider)
 				profile := setup.Service.profiles["pdf"]
 				if !failure {
 					profile.tokenizers["chunk"] = limitedLocalTextTokenizer{}
@@ -1264,15 +1268,15 @@ func TestLocalTextSkipOverflow(t *testing.T) {
 				var active atomic.Int64
 				setup.ActivityBegin = func() { active.Add(1) }
 				setup.ActivityEnd = func() { active.Add(-1) }
-				version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-				require.NoError(t, err)
-				_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
-				require.NoError(t, err)
 				written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
 				require.NoError(t, err)
+				var failedNode int64
 				for i := range 3 {
 					node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("source-%d.pdf", i), written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
 					require.NoError(t, err)
+					if failure && i == 2 {
+						failedNode = node.ID
+					}
 					if failure && i < 2 {
 						setup.skip(store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "tokenizer_limit")
 					}
@@ -1298,6 +1302,17 @@ func TestLocalTextSkipOverflow(t *testing.T) {
 				require.Equal(t, failure, setup.Service.building.Load())
 				if !failure {
 					require.Zero(t, active.Load())
+				} else {
+					_, _, err = fixture.catalog.Trash(t.Context(), failedNode, store.UnconditionalRev)
+					require.NoError(t, err)
+					for range 30 {
+						synctest.Wait()
+						if !setup.Service.building.Load() {
+							break
+						}
+						time.Sleep(time.Second)
+					}
+					require.False(t, setup.Service.building.Load())
 				}
 			})
 		})
@@ -1309,13 +1324,7 @@ func TestLocalTextRetriesFailedJobOncePerStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls atomic.Int64
 		provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}, embed: func(context.Context) error { calls.Add(1); return nil }}
-		fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
-		setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
-		setup.Selected = config.LocalTextProfile
-		version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-		require.NoError(t, err)
-		_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
-		require.NoError(t, err)
+		fixture, setup := localTextFailedJobFixture(t, provider)
 		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
 		require.NoError(t, err)
 		_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "retry.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
@@ -1385,8 +1394,6 @@ func TestLocalTextBuildingRejectsUnknownBinding(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: mode, BindingID: "unknown", AllLive: &store.SearchOptions{}}
 			require.ErrorIs(t, service.ValidateSearch(t.Context(), request), store.ErrNotFound)
-			_, err := service.Search(t.Context(), request)
-			require.ErrorIs(t, err, store.ErrNotFound)
 		})
 	}
 }

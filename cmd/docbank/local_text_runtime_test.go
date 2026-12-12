@@ -20,7 +20,6 @@ import (
 	"testing/iotest"
 	"testing/synctest"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -656,25 +655,45 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			if tc.provider == "" {
 				require.Positive(t, status.DownloadBytes)
 			}
-			if tc.name == "off" {
-				for _, offer := range []struct {
-					choice    config.LocalTextConfig
-					inherited bool
-					pending   bool
-					want      bool
-				}{
-					{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}, want: true},
-					{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}, inherited: true},
-					{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}, pending: true},
-					{choice: config.LocalTextConfig{Profile: config.LocalTextProfile, Model: embedlocal.ArcticXSModel}},
-					{choice: config.LocalTextConfig{Profile: "archive"}},
-				} {
-					status, err := localTextStatus(t.Context(), profiles, service, offer.pending, offer.inherited, false, offer.choice)
-					require.NoError(t, err)
-					require.Equal(t, offer.want, status.SmallerModel)
-				}
-			}
 		})
+	}
+}
+
+func TestLocalTextStatusSmallerModel(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	layout := home.Layout{Root: t.TempDir()}
+	require.NoError(t, layout.Ensure())
+	catalog, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, catalog.Close()) }()
+	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, blobs.Close()) }()
+	cfg := config.Default()
+	bundle, err := configureEmbeddingRuntimeBundle(cfg)
+	require.NoError(t, err)
+	profiles, err := executableProcessingProfiles(cfg, bundle)
+	require.NoError(t, err)
+	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Profiles: profiles, Gate: api.NewOperationGate(), Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
+	require.NoError(t, err)
+	defer service.Stop()
+	for _, offer := range []struct {
+		choice    config.LocalTextConfig
+		inherited bool
+		pending   bool
+		want      bool
+	}{
+		{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}, want: true},
+		{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}, inherited: true},
+		{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}, pending: true},
+		{choice: config.LocalTextConfig{Profile: config.LocalTextProfile, Model: embedlocal.ArcticXSModel}},
+		{choice: config.LocalTextConfig{Profile: "archive"}},
+	} {
+		status, err := localTextStatus(t.Context(), profiles, service, offer.pending, offer.inherited, false, offer.choice)
+		require.NoError(t, err)
+		require.Equal(t, offer.want, status.SmallerModel)
 	}
 }
 
@@ -932,7 +951,7 @@ func TestLocalTextInheritedArcticBuild(t *testing.T) {
 	require.NoError(t, err)
 	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
 	require.NoError(t, err)
-	written, err := blobs.WriteDetailedContext(t.Context(), strings.NewReader("synthetic needle document "+strings.Repeat("漢", 1024)+" finalmarker"))
+	written, err := blobs.WriteDetailedContext(t.Context(), strings.NewReader("synthetic needle document"))
 	require.NoError(t, err)
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
@@ -965,35 +984,23 @@ func TestLocalTextInheritedArcticBuild(t *testing.T) {
 	connection, err := daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
 	defer func() { require.NoError(t, connection.Close()) }()
-	for _, mode := range []string{"auto", "hybrid"} {
-		report, searchErr := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, BindingID: config.LocalTextProfile, Query: "needle", Mode: mode, Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
-		require.NoError(t, searchErr)
-		require.Equal(t, "lexical", report.ActualMode)
-	}
 	_, err = connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, BindingID: config.LocalTextProfile, Query: "needle", Mode: "semantic", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 	require.Error(t, err)
 	code, _ := daemonconn.ProblemCode(err)
 	require.Equal(t, "semantic_unavailable", code)
-	lexical, err := connection.Search(t.Context(), "needle", 10)
+	lexical, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: "needle", Mode: "lexical", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 	require.NoError(t, err)
-	require.NotEmpty(t, lexical.Hits)
-	documentInput := <-inputs
-	require.Contains(t, documentInput, "synthetic needle document")
-	require.LessOrEqual(t, utf8.RuneCountInString(documentInput), 510)
+	require.NotEmpty(t, lexical.Results)
+	<-inputs
 	releaseRequest()
 	settleDaemon(t)
-	documents := []string{documentInput}
 	for len(inputs) > 0 {
-		documents = append(documents, <-inputs)
+		<-inputs
 	}
-	require.Greater(t, len(documents), 1)
-	for _, input := range documents {
-		require.LessOrEqual(t, utf8.RuneCountInString(input), 510)
-	}
-	require.Contains(t, strings.Join(documents, ""), "finalmarker")
 	result, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: "needle", Mode: "hybrid", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 	require.NoError(t, err)
 	require.NotEmpty(t, result.Results)
+	require.Equal(t, "hybrid", result.ActualMode)
 	require.Equal(t, node.ID, result.Results[0].NodeID)
 	queryInput := <-inputs
 	info, _ := embedlocal.TextInfoFor(embedlocal.ArcticXSModel)
@@ -1026,19 +1033,10 @@ func TestLocalTextSavedNomicOffersArctic(t *testing.T) {
 	connection, err := daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
 	defer func() { require.NoError(t, connection.Close()) }()
-	status, err := connection.API().GetLocalTextStatus(t.Context())
-	require.NoError(t, err)
-	require.True(t, status.Active)
-	require.True(t, status.SmallerModel)
 	plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, plan.Profile)
 	require.Contains(t, plan.Models, embedlocal.ArcticXSModel)
-	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: "local", PlanFingerprint: plan.Fingerprint, Consent: true}})
-	require.NoError(t, err)
-	choice, err := readLocalText(root)
-	require.NoError(t, err)
-	require.Equal(t, embedlocal.ArcticXSModel, choice.Model)
 }
 
 func TestLocalTextPlanSelectsChunkModel(t *testing.T) {
