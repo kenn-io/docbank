@@ -6700,10 +6700,13 @@
     background: var(--bg-inset);
   }
 
-  /* The row is as tall as the 30px small Restart button with its icon, so the results below stay put when it appears. */
   .search-note {
     flex-wrap: wrap;
-    min-height: calc(30px + 2 * var(--space-5));
+  }
+
+  /* Buttons overhang the row's padding, so swapping Turn on for the taller Restart button leaves the results below in place. */
+  .search-note :global(button) {
+    margin-block: -6px;
   }
 
   .search-controls {
