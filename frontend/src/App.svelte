@@ -5782,11 +5782,10 @@
                       {:else}
                         <SearchByMeaningHint
                           labels={{
-                            hint: `${searchByMeaningOff} ${`· ${
-                              status.download_bytes
-                                ? `Downloads ${formatSize(status.download_bytes)} once`
-                                : "Already on this computer"
-                            }`.replaceAll(" ", "\u00a0")}`,
+                            hint: `${searchByMeaningOff}. ${(status.download_bytes
+                              ? `Downloads ${formatSize(status.download_bytes)} once`
+                              : "Already on this computer"
+                            ).replaceAll(" ", "\u00a0")}`,
                           }}
                           onturnon={turnOnLocalText}
                         />
@@ -6701,8 +6700,10 @@
     background: var(--bg-inset);
   }
 
+  /* The row is as tall as the 30px small Restart button with its icon, so the results below stay put when it appears. */
   .search-note {
     flex-wrap: wrap;
+    min-height: calc(30px + 2 * var(--space-5));
   }
 
   .search-controls {
