@@ -3,6 +3,8 @@
   import VaultDrawer from "./VaultDrawer.svelte";
   import ToolPage from "./ToolPage.svelte";
   import SettingsPage from "./SettingsPage.svelte";
+  import RestartDocbank from "./RestartDocbank.svelte";
+  import { DocbankRestart } from "./docbankRestart.svelte.js";
   import { provideSettingsNavigation } from "./settingsNavigation.js";
   import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
   import ExportMenu from "./ExportMenu.svelte";
@@ -49,6 +51,7 @@
     SearchByMeaningHint,
     SearchInput,
     FormField,
+    formatSize,
     SelectDropdown,
     Spinner,
     Table,
@@ -1507,8 +1510,20 @@
   // Shown as the shared Turn on hint rather than as text.
   const searchByMeaningOff = "Search by meaning is off";
   // Setup can outlast the Settings page, so its request and result belong to the session.
-  let localText = $state<SearchByMeaningSetup>({ readError: "", pending: false, error: "" });
+  let localText = $state<SearchByMeaningSetup>({
+    reading: false,
+    readError: "",
+    pending: false,
+    error: "",
+  });
   let localTextRead: AbortController | undefined;
+  // One restart serves the search hint and Settings, so a restart started in one is disabled in the other.
+  const restart = new DocbankRestart(
+    (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
+      true,
+    () => webSession,
+    (cause) => handleFailure(cause),
+  );
   let naturalRerankPending = $state(false);
   let naturalProfileDefaultPending = $state<{ request: number; session: string } | null>(null);
   let profileGeneration = 0;
@@ -2591,7 +2606,7 @@
     naturalProfiles = [];
     naturalProfilesLoaded = false;
     localTextRead?.abort();
-    localText = { readError: "", pending: false, error: "" };
+    localText = { reading: false, readError: "", pending: false, error: "" };
     naturalSearchMode = "names";
     naturalRerank = false;
     submittedSearchQuery = "";
@@ -2620,34 +2635,44 @@
     error = cause instanceof Error ? cause.message : String(cause);
   }
 
-  function readLocalTextStatus(): () => void {
+  // Settings and the search hint share one read; closing either leaves it to land. A session reset aborts it.
+  function readLocalTextStatus(): void {
     localTextRead?.abort();
     const controller = (localTextRead = new AbortController());
     const session = webSession;
     localText.readError = "";
+    localText.reading = true;
     void generated
       .getLocalTextStatus({ session, signal: controller.signal })
       .then((status) => {
         if (controller.signal.aborted || session !== webSession) return;
         localText.status = status;
+        localText.reading = false;
         if (status.active || status.restart_required) localText.error = "";
       })
       .catch((cause: unknown) => {
         if (controller.signal.aborted || session !== webSession) return;
+        localText.reading = false;
         if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
         else localText.readError = cause instanceof Error ? cause.message : String(cause);
       });
-    return () => controller.abort();
   }
 
   // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
   async function turnOnLocalText(): Promise<void> {
     const session = webSession;
+    const shown = localText.status?.download_bytes;
     localText.pending = true;
     localText.error = "";
     let error = "";
     try {
       const plan = await generated.planLocalText({ server: "auto" }, { session });
+      // A plan whose download size differs from the one on screen isn't consented to: show the new size and stop.
+      if (session === webSession && (plan.download_bytes ?? 0) !== shown) {
+        localText.pending = false;
+        if (localText.status) localText.status.download_bytes = plan.download_bytes ?? 0;
+        return;
+      }
       await generated.applyLocalText(
         { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
         { session },
@@ -2664,6 +2689,20 @@
     if (!error && localText.status) localText.status.restart_required = true;
     readLocalTextStatus();
   }
+
+  // The hint needs the download size, and only Settings reads the status otherwise.
+  // Each search reads again; Turn on stays hidden until that read lands.
+  $effect(() => {
+    if (webSession && naturalSearchNote === searchByMeaningOff) untrack(readLocalTextStatus);
+  });
+  $effect(() => {
+    if (!restart.notRequired) return;
+    untrack(() => {
+      // The server says nothing is pending; if the re-read fails, the hint must not offer a restart that can only repeat that reply.
+      if (localText.status) localText.status.restart_required = false;
+      readLocalTextStatus();
+    });
+  });
 
   async function loadRoot(): Promise<void> {
     invalidateTagHotkeyMutation();
@@ -5372,6 +5411,7 @@
                   oncreated: () => void loadTagCatalog(false, true),
                 }}
                 searchByMeaning={localText}
+                {restart}
                 onauthfailure={handleFailure}
                 onreadsearchbymeaning={readLocalTextStatus}
                 onturnonsearchbymeaning={turnOnLocalText}
@@ -5722,9 +5762,42 @@
                 {/if}
                 {#if naturalSearchNote === searchByMeaningOff}
                   <!-- Discovery can finish after the search, so the hint waits for it to confirm. -->
-                  {#if naturalProfilesLoaded && !naturalProfile && !localText.status?.restart_required}
-                    <div class="banner search-note" role="status" aria-live="polite">
-                      <SearchByMeaningHint onturnon={() => openSettings("search-by-meaning")} />
+                  {#if naturalProfilesLoaded && !naturalProfile}
+                    {@const status = localText.status}
+                    <div
+                      class="banner search-note search-meaning-hint"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      {#if status?.restart_required}
+                        Restart required
+                        <RestartDocbank {restart} size="sm" />
+                      {:else if localText.pending}
+                        Turning on search by meaning…
+                      {:else if status?.active}
+                        <!-- Another tab turned it on after this page loaded its search profiles. -->
+                        Search by meaning is on. Reload this page to use it.
+                      {:else if localText.readError}
+                        <span>Couldn't check search by meaning:</span>
+                        <span>{localText.readError}</span>
+                        <Button size="sm" onclick={() => readLocalTextStatus()}>Try again</Button>
+                      {:else if localText.reading || !status}
+                        {searchByMeaningOff}
+                      {:else}
+                        <SearchByMeaningHint
+                          labels={{
+                            hint: `${searchByMeaningOff}. ${(status.download_bytes
+                              ? `Downloads ${formatSize(status.download_bytes)} once`
+                              : "Already on this computer"
+                            ).replaceAll(" ", "\u00a0")}`,
+                          }}
+                          onturnon={turnOnLocalText}
+                        />
+                      {/if}
+                      {#if localText.error}<span class="error" role="alert"
+                          ><span>Couldn't turn on search by meaning:</span>
+                          <span>{localText.error}</span></span
+                        >{/if}
                     </div>
                   {/if}
                 {:else if naturalSearchNote}
@@ -6629,6 +6702,15 @@
   .shortcut-notice,
   .search-note {
     background: var(--bg-inset);
+  }
+
+  .search-note {
+    flex-wrap: wrap;
+  }
+
+  /* Buttons overhang the row's padding, so swapping Turn on for the taller Restart button leaves the results below in place. */
+  .search-meaning-hint :global(button) {
+    margin-block: -6px;
   }
 
   .search-controls {

@@ -970,8 +970,11 @@ To enable text search by meaning, open **Settings → Search by meaning**, revie
 the download size, and choose **Turn on** to approve setup. Choose **Restart Docbank**
 when prompted. A new window opens while Docbank restarts and signs you in. In a host
 app that embeds Docbank, no window opens, and the host brings its Docbank view back. Indexing starts
-after the restart and covers existing documents and new imports. The
-search-results hint opens this section when search by meaning is off. A successful
+after the restart and covers existing documents and new imports. Matches by
+meaning appear as documents are indexed, so early searches may match only names
+and text. When search by meaning is off, the hint above search results shows the
+download size (or "Already on this computer"), **Turn on**, and **Restart Docbank**,
+so you can turn it on without leaving your results. A successful
 built-in Turn on records the choice for other tools on this computer that share
 the built-in server. If another tool recorded it, Docbank installs any missing
 shared files and starts indexing at its next launch. If another tool recorded a
