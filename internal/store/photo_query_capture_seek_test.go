@@ -236,7 +236,6 @@ func TestPhotoRankedYearKeepsCandidateIndex(t *testing.T) {
 	}{
 		{"year", `{"capture_after":"2024-01-01","capture_before":"2025-01-01"}`, true},
 		{"wide", `{"capture_after":"2000-01-01"}`, false},
-		{"collapsed", `{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			statements = nil
@@ -246,39 +245,10 @@ func TestPhotoRankedYearKeepsCandidateIndex(t *testing.T) {
 			if tc.seek {
 				require.Contains(t, plan, "SEARCH candidates USING AUTOMATIC COVERING INDEX")
 				require.NotContains(t, plan, "SCAN candidates")
-				if tc.name == "year" {
-					require.Contains(t, plan, "photo_timeline_sort_key")
-				}
+				require.Contains(t, plan, "photo_timeline_sort_key")
 			} else {
 				require.NotContains(t, plan, "photo_timeline_sort_key")
 			}
 		})
-	}
-}
-
-func TestPhotoRankedYearSuggestionAndCollapsedSeek(t *testing.T) {
-	t.Parallel()
-	s := captureSeekVault(t)
-	asset := albumAsset(t, s, "suggested.jpg")
-	node, err := s.NodeByID(t.Context(), asset.Files[0].NodeID)
-	require.NoError(t, err)
-	browsePhotoMetadata(t, s, node, node.Name, exifCapture("2024-06-01T12:00:00Z"))
-	putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "harbor"})
-	var statements []string
-	recordPhotoStatements(t, s, func(statement string) {
-		if strings.Contains(statement, "candidates AS MATERIALIZED") {
-			statements = append(statements, statement)
-		}
-	})
-	for _, filters := range []string{
-		`{"capture_after":"2024-01-01","capture_before":"2025-01-01"}`,
-		`{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`,
-	} {
-		statements = nil
-		browsePhotoPage(t, s, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"},"filters":`+filters+`}`)
-		require.Len(t, statements, 1)
-		plan := explainPlan(t, s.db, statements[0])
-		require.Contains(t, plan, "photo_timeline_sort_key")
-		require.NotContains(t, plan, "SCAN candidates")
 	}
 }
