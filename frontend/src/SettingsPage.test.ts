@@ -231,6 +231,15 @@ it("says when more documents failed than it names", async () => {
   expect(await screen.findByText(/Couldn't index a\.pdf, and others/)).toBeTruthy();
 });
 
+it("reports indexing failures when no failed document names are available", async () => {
+  open("search-by-meaning", {
+    status: { ...rebuilding, failed_documents: [], failed_documents_incomplete: true },
+  });
+
+  expect(await screen.findByText(/couldn't index|failed to index|indexing fail/i)).toBeTruthy();
+  expect(screen.getByText(/keyword search works meanwhile/i)).toBeTruthy();
+});
+
 it("rereads a rebuilding status until the rebuild ends", async () => {
   vi.useFakeTimers();
   const props = open("search-by-meaning", { status: rebuilding });
