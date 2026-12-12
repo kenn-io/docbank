@@ -592,7 +592,7 @@ func TestLocalTextPermanentFailureLeavesSweep(t *testing.T) {
 			if failure == "tokenizer_limit" {
 				plain, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 16 << 20})
 				require.NoError(t, err)
-				cfg, err := config.Default().WithLocalText()
+				cfg, err := config.Default().WithLocalText("")
 				require.NoError(t, err)
 				resolved, err := cfg.ProcessingProfile(config.LocalTextProfile)
 				require.NoError(t, err)

@@ -233,7 +233,7 @@ func localTextCandidate(cfg config.Config, mode, name string) (config.Config, er
 		return candidate, nil
 	}
 	var err error
-	candidate, err = candidate.WithLocalText()
+	candidate, err = candidate.WithLocalText("")
 	if err != nil {
 		return cfg, err
 	}
