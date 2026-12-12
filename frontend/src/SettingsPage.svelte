@@ -46,7 +46,7 @@
     restart: DocbankRestart;
     onauthfailure: (cause: unknown) => void;
     onreadsearchbymeaning: () => () => void;
-    onturnonsearchbymeaning: () => void | Promise<void>;
+    onturnonsearchbymeaning: () => void;
   } = $props();
 
   const categories: SettingsCategory[] = [
@@ -109,12 +109,6 @@
   $effect(() => {
     if (section === "search-by-meaning") untrack(onreadsearchbymeaning);
   });
-
-  // Switching models is one action: save the choice, then restart so the new index builds.
-  async function switchModel(): Promise<void> {
-    await onturnonsearchbymeaning();
-    if (searchByMeaning.status?.restart_required && !searchByMeaning.error) await restart();
-  }
 
   function rowState(
     status: generated.LocalTextStatus | undefined,
@@ -184,7 +178,7 @@
                 }}
             readonly={meaningRow.kind === "ollama"}
             onturnon={onturnonsearchbymeaning}
-            onusebuiltin={switchModel}
+            onusebuiltin={onturnonsearchbymeaning}
           />
         </div>
       {:else if !searchByMeaning.readError}

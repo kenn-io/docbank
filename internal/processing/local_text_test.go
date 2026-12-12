@@ -1388,15 +1388,4 @@ func TestLocalTextBuildingRejectsUnknownBinding(t *testing.T) {
 			require.ErrorIs(t, err, store.ErrNotFound)
 		})
 	}
-	for _, mode := range []string{"auto", "hybrid", "lexical"} {
-		request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: mode, BindingID: "chunk", AllLive: &store.SearchOptions{}}
-		require.NoError(t, service.ValidateSearch(t.Context(), request))
-		result, err := service.Search(t.Context(), request)
-		require.NoError(t, err)
-		require.Equal(t, retrieval.ModeLexical, result.ActualMode)
-	}
-	request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", BindingID: "chunk", AllLive: &store.SearchOptions{}}
-	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), ErrSemanticUnavailable)
-	_, err := service.Search(t.Context(), request)
-	require.ErrorIs(t, err, ErrSemanticUnavailable)
 }

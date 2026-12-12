@@ -1049,12 +1049,6 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 	lane := Backfill[store.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
 		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding },
 		List: func(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
-			if setup.retryFailed && after == "" {
-				active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
-				if err != nil || !active {
-					return nil, err
-				}
-			}
 			items, err := setup.targets(ctx, after, limit)
 			pending := len(items) > 0
 			completed := err == nil && !pending
