@@ -178,7 +178,7 @@ fi
 	})
 }
 
-func TestAgentSetupResetsManualWriteArgs(t *testing.T) {
+func TestAgentSetupPreservesManualWriteUntilReplace(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell stub")
 	}
@@ -202,13 +202,24 @@ func TestAgentSetupResetsManualWriteArgs(t *testing.T) {
 			require.NoError(t, err)
 			path := filepath.Join(dir, tc.config)
 			require.NoError(t, os.WriteFile(path, []byte(manual), 0o600))
-			out, _ := runCLI(t, "agent", "setup", "--agent", tc.agent, "--check")
-			assert.Contains(t, out, "outdated")
+			out, err := runCLI(t, "agent", "setup", "--agent", tc.agent, "--check")
+			require.ErrorIs(t, err, agentsetup.ErrNotReady)
+			assert.Contains(t, out, "not recorded as written by this application")
 			if tc.agent == "claude" {
 				assert.NotContains(t, out, codexFeature)
 			}
-			_, _ = runCLI(t, "agent", "setup", "--agent", tc.agent)
+			out, err = runCLI(t, "agent", "setup", "--agent", tc.agent)
+			require.ErrorIs(t, err, agentsetup.ErrNotReady)
+			assert.Contains(t, out, "--replace")
 			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, manual, string(data))
+			out, err = runCLI(t, "agent", "setup", "--agent", tc.agent, "--replace")
+			// The agent stubs cannot complete an MCP handshake.
+			require.ErrorIs(t, err, agentsetup.ErrNotReady, out)
+			assert.Contains(t, out, "unknown")
+			assert.NotContains(t, out, "not recorded as written by this application")
+			data, err = os.ReadFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, []any{"mcp", "--transport", "stdio"}, decodeMCPConfig(t, tc.client, string(data))["args"])
 		})
