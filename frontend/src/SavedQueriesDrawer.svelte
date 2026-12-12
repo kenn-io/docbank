@@ -307,7 +307,7 @@
       if (cause instanceof APIError && cause.status === 412 && selected) conflictedID = selected.id;
       await mutationFailed(cause);
       if (alive && conflictedID && cause instanceof APIError && cause.status === 412)
-        failure += " Refresh searches and reopen the definition to keep your edits.";
+        failure += `${/[.!?]$/.test(failure) ? " " : ". "}Refresh searches and reopen the definition to keep your edits.`;
     } finally {
       saving.delete(savingKey);
       if (alive) pending = false;
