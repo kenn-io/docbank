@@ -823,9 +823,9 @@ func markSuggestionOnlyMatches(
 		return err
 	}
 	var candidates map[string]bool
-	// A collapsed saved search can change another duplicate's membership when
-	// a suggestion changes its representative, including under negation.
-	if !compiled.postgres && !compiled.predicate.collapsedSaved {
+	// Collapsing duplicates can change another photo's membership when a
+	// suggestion changes its representative, including under negation.
+	if !compiled.postgres && !compiled.predicate.collapsedSaved && !compiled.Query.Filters.CollapseDuplicates {
 		ids := make([]string, len(items))
 		for i, item := range items {
 			ids[i] = item.AssetID
@@ -943,7 +943,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	} else if content != "" && suggestions {
 		withoutSuggestion := compiled
 		withoutSuggestion.withoutSuggestion = true
-		if fill && !compiled.predicate.collapsedSaved {
+		if fill && !compiled.predicate.collapsedSaved && !compiled.Query.Filters.CollapseDuplicates {
 			// Restrict the suggestion-free pass to photos whose suggestion contains
 			// an operand; other photos cannot change when suggestions are excluded.
 			candidates := compiledQueryFragment{sql: `n.id IN (SELECT pf.node_id FROM photo_files pf JOIN suggested ON suggested.asset_id=pf.asset_id)`}

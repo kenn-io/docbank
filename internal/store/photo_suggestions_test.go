@@ -359,6 +359,71 @@ func TestPhotoSuggestionRanksBelowAuthoredTextAndMarksItself(t *testing.T) {
 	require.Equal(t, owned.ID, snapshot.Rows[0].AssetID, "a frozen snapshot keeps the same order")
 }
 
+func TestPhotoSuggestionCollapsedNegation(t *testing.T) {
+	t.Parallel()
+	for _, dc := range walkTestDrivers() {
+		t.Run(dc.name, func(t *testing.T) {
+			s := newTestStoreWithDriver(t, dc.driver)
+			s.photoSearchTest = &photoSearchTestHooks{}
+			ctx := t.Context()
+			hash := browseHash("suggestion-collapsed-negation")
+			first := browsePhotoNode(t, s, "alpha-harbor.jpg", hash, "image/jpeg")
+			second := browsePhotoNode(t, s, "bravo-harbor.jpg", hash, "image/jpeg")
+			_, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
+			require.NoError(t, err)
+			asset, err := s.PhotoAssetForNode(ctx, first.ID)
+			require.NoError(t, err)
+			putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "coast"})
+			value := snapshotTestQuery(t, `{"syntax":"advanced","text":"harbor AND NOT coast","filters":{"collapse_duplicates":true},"sort":{"field":"relevance","direction":"desc"}}`)
+			compiled := mustPhotoCompiled(t, s, value)
+			statement, args, err := rankedPhotoStatement(compiled, "", CoverageSelection{}, 250, false, true, nil, true)
+			require.NoError(t, err)
+			// Check the fill population independently when SQLite falls back
+			// from the full relevance query because it is nested too deeply.
+			prefix, _, found := strings.Cut(statement, "candidates AS MATERIALIZED (")
+			require.True(t, found)
+			statement = strings.TrimSuffix(prefix, ", ") + " SELECT asset_id FROM suggestion_only"
+			rows, err := s.db.QueryContext(ctx, statement, args[:strings.Count(statement, "?")]...)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, rows.Close()) }()
+			var suggestionOnly []string
+			for rows.Next() {
+				var id string
+				require.NoError(t, rows.Scan(&id))
+				suggestionOnly = append(suggestionOnly, id)
+			}
+			require.NoError(t, rows.Err())
+			secondAsset, err := s.PhotoAssetForNode(ctx, second.ID)
+			require.NoError(t, err)
+			require.Equal(t, []string{secondAsset.ID}, suggestionOnly)
+			request := PhotoBrowseRequest{Query: value}
+			check := func(t *testing.T) {
+				t.Helper()
+				page, err := s.ListPhotoAssets(ctx, request, nil)
+				require.NoError(t, err)
+				require.Len(t, page.Items, 1)
+				require.Equal(t, second.ID, page.Items[0].NodeID)
+				require.True(t, page.Items[0].MatchedAISuggestion)
+			}
+			t.Run("first relevance", check)
+			searches := 0
+			recordPhotoStatements(t, s, func(statement string) {
+				if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
+					searches++
+				}
+			})
+			t.Run("cached relevance", check)
+			require.Zero(t, searches)
+			request.Query.Sort.Field = "name"
+			t.Run("stored-key sort", check)
+			request.Query.Sort.Field = "relevance"
+			zero := 0
+			s.photoSearchTest.budget = &zero
+			t.Run("uncached relevance", check)
+		})
+	}
+}
+
 func TestPhotoSuggestionSavedCollapsedNegation(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
