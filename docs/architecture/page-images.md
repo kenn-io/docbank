@@ -755,8 +755,8 @@ A thin rule takes one of four shapes:
   containing the shorter and each miter inset at most two points. Longer
   trapezoids (over four points) qualify only when every mitered end overlaps a
   perpendicular rule over four points long; shorter bevel endcaps (at most four
-  points) qualify only when surviving perpendicular rules over four points long
-  cover their entire bounding box.
+  points) qualify only when unmitered filled rectangular bars over four points
+  long cover their entire bounding box.
 - Browsers (including Docbank's email `.warning` boxes) and LaTeX also stroke a
   closed, undashed, axis-aligned rectangle with no fill, effective stroke width
   at most one point on both axes, and a longer side of at least 24 points

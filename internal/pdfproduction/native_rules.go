@@ -379,8 +379,10 @@ func nativeAxisAlignedMiteredBar(m structs.FPDF_FS_MATRIX, points [][2]float32, 
 //   - Long mitered bars (> 4 pt) must have each mitered end overlap a surviving
 //     perpendicular long rule in 2D.
 //   - Short mitered endcaps (<= 4 pt, such as Chromium's <hr> inset bevels)
-//     must have their entire bounding box covered by surviving perpendicular
-//     long rules.
+//     must have their entire bounding box covered by unmitered filled
+//     rectangular bars (> 4 pt), whose bounding boxes equal their solid painted
+//     area (never a mitered trapezoid's empty corner or a stroked line's
+//     unpainted bound margin).
 //
 // Any unsupported candidate is returned as an unordered non-text gap.
 func resolveNativeMiteredBars(rules []nativeRule, mitered []nativeMiteredBar) (accepted []nativeRule, refused [][4]int64) {
@@ -432,18 +434,15 @@ func resolveNativeMiteredBars(rules []nativeRule, mitered []nativeMiteredBar) (a
 			}
 		}
 	}
-	longBars := make([]nativeRule, 0, len(baseLong)+len(longMitered))
-	longBars = append(longBars, baseLong...)
 	for i, m := range longMitered {
 		if alive[i] {
 			accepted = append(accepted, m.rule)
-			longBars = append(longBars, m.rule)
 		} else {
 			refused = append(refused, m.rule.bounds)
 		}
 	}
 	for _, capBar := range shortCaps {
-		if nativeShortCapCovered(capBar.rule, longBars) {
+		if nativeShortCapCovered(capBar.rule, baseLong) {
 			accepted = append(accepted, capBar.rule)
 		} else {
 			refused = append(refused, capBar.rule.bounds)
@@ -479,7 +478,7 @@ func nativeShortCapCovered(capRule nativeRule, longBars []nativeRule) bool {
 	}
 	var intervals [][2]int64
 	for _, bar := range longBars {
-		if bar.axis != perp {
+		if bar.axis != perp || bar.stroke {
 			continue
 		}
 		var barLongMin, barLongMax, barAcrossMin, barAcrossMax int64
