@@ -88,10 +88,16 @@ func (c Config) WithLocalText(model string) (Config, error) {
 	if info.Name != embedlocal.TextModel {
 		embedding.Model, embedding.Dimensions = info.Name, info.Dimensions
 		embedding.CompatibilityID = info.Name + "/search/v1"
+		if info.Name == embedlocal.Granite30MModel {
+			embedding.CompatibilityID = "granite-embedding-30m/search/v1"
+		}
 		embedding.ModelInput = EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileCustom), CompatibilityID: embedding.CompatibilityID,
 			Document: EmbeddingModelInputEncoderConfig{Mode: "text", Template: info.DocumentPrefix + "{{content}}"},
 			Query:    EmbeddingModelInputEncoderConfig{Mode: "text", Template: info.QueryPrefix + "{{content}}"}}
 		embedding.Runtime.ModelRevision, embedding.Runtime.DeploymentEpoch = info.Name, info.Name
+		if info.Name == embedlocal.Granite30MModel {
+			embedding.Runtime.ModelRevision, embedding.Runtime.DeploymentEpoch = "granite-embedding-30m-english-f16", "granite-embedding-30m-english-f16"
+		}
 		embedding.Chunk.MaxTokens, embedding.MaxInputTokens = info.MaxTokens-2, info.MaxTokens-2
 	}
 	embedding, err = LocalTextEmbedding(embedding, "")

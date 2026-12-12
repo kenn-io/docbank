@@ -71,9 +71,14 @@ func TestLocalTextTransportDefaults(t *testing.T) {
 	require.Equal(t, 42*time.Second, moved.Runtime.RequestTimeout.Std())
 }
 
-func TestLocalTextArcticModel(t *testing.T) {
-	info, ok := embedlocal.TextInfoFor(embedlocal.ArcticXSModel)
+func TestLocalTextGraniteModel(t *testing.T) {
+	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 	require.True(t, ok)
+	require.Equal(t, "bartowski/granite-embedding-30m-english-GGUF:F16", info.Name)
+	require.Equal(t, 384, info.Dimensions)
+	require.Equal(t, 512, info.MaxTokens)
+	require.Empty(t, info.QueryPrefix)
+	require.Empty(t, info.DocumentPrefix)
 	cfg, err := Default().WithLocalText(info.Name)
 	require.NoError(t, err)
 	profile := cfg.EmbeddingProfiles[LocalTextProfile]

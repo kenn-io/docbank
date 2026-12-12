@@ -29,7 +29,7 @@ import (
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
-	"go.kenn.io/kit/embedserver"
+	"go.kenn.io/kit/kennembed/embedserver"
 )
 
 type kitMediaBackend struct {

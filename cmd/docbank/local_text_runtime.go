@@ -82,7 +82,7 @@ func localTextSave(root string, restartPending *atomic.Bool, save func(string, c
 	return func(name, mode string) error {
 		choice := config.LocalTextConfig{Profile: name, Server: mode}
 		if name == config.LocalTextProfile {
-			choice.Model = embedlocal.ArcticXSModel
+			choice.Model = embedlocal.Granite30MModel
 		}
 		err := save(root, choice)
 		if err == nil {
@@ -198,7 +198,7 @@ func inheritedLocalText(profiles map[string]processing.ProfileConfig) (config.Lo
 	if !recorded {
 		return choice, nil
 	}
-	return config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local", Model: embedlocal.ArcticXSModel}, nil
+	return config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local", Model: embedlocal.Granite30MModel}, nil
 }
 
 // localTextCandidate moves one compatible recipe, or supplies the plaintext fallback.
@@ -513,7 +513,6 @@ func localTextRebuildStatus(ctx context.Context, setup *processing.LocalTextSetu
 
 func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending, inherited, inheritedReady bool, choice config.LocalTextConfig) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
-	status.SmallerModel = !inherited && !restartPending && choice.Profile == config.LocalTextProfile && choice.Model == ""
 	for _, profile := range service.Profiles() {
 		if len(profile.QueryEmbeddingBindings) == 0 {
 			continue
@@ -543,7 +542,7 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 	}
 	model := choice.Model
 	if model == "" {
-		model = embedlocal.ArcticXSModel
+		model = embedlocal.Granite30MModel
 		if choice.Profile == config.LocalTextProfile {
 			model = embedlocal.TextModel
 		}

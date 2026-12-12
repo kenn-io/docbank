@@ -317,6 +317,10 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		}
 		inherited, inheritedServer = choice.Profile != "" || choice.Targets != nil, choice.Targets != nil
 	}
+	if err == nil && choice.Profile == config.LocalTextProfile && choice.Targets == nil && choice.Model == "" {
+		choice.Model = embedlocal.Granite30MModel
+		inherited = true
+	}
 	baseConfig := cfg
 	candidateProfiles := func(mode, name, model string) (map[string]processing.ProfileConfig, config.Config, error) {
 		candidate, err := localTextCandidate(baseConfig, mode, name, model)
@@ -446,7 +450,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		},
 	}
 	localText.Candidate = func(mode, name string) (*processing.Service, error) {
-		profiles, _, err := candidateProfiles(mode, name, embedlocal.ArcticXSModel)
+		profiles, _, err := candidateProfiles(mode, name, embedlocal.Granite30MModel)
 		if err != nil {
 			return nil, err
 		}
@@ -758,7 +762,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		}
 	}
 	if choice.Profile != "" {
-		if choice.Profile == config.LocalTextProfile && choice.Model != "" && !inheritedServer {
+		if choice.Profile == config.LocalTextProfile && choice.Model != "" && choice.Model != embedlocal.TextModel && !inheritedServer {
 			processingService.SetBuilding(true)
 		}
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {

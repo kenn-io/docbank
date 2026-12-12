@@ -107,7 +107,7 @@ func TestLegacySelectionFailureKeepsSemanticSearch(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, active)
 	}()
-	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
+	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local", Model: embedlocal.TextModel}))
 	failBackfill.Store(true)
 	stop, _ := startServeReady(t)
 	defer stop()

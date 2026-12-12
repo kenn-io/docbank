@@ -211,7 +211,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			localDocuments.Store(0)
 			// A saved selection can outlive revoked consent. Keep startup backfill
 			// idle until Apply grants approval for the selected recipe again.
-			require.NoError(t, os.WriteFile(filepath.Join(layout.Root, "local-text.json"), []byte(`{"version":1,"profile":"local-text","server":"local","model":"snowflake-arctic-embed-xs"}`), 0600))
+			require.NoError(t, os.WriteFile(filepath.Join(layout.Root, "local-text.json"), []byte(`{"version":1,"profile":"local-text","server":"local","model":"bartowski/granite-embedding-30m-english-GGUF:F16"}`), 0600))
 			writeDaemonEmbeddingConfig(t, layout.Root, cfg)
 			t.Setenv("DOCBANK_HOME", layout.Root)
 			t.Setenv("DO_NOT_TRACK", "1")

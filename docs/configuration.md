@@ -1636,10 +1636,10 @@ vault's `config.toml`, and restarts the daemon, leaving your TOML intact.
 
 If you already have an indexed compatible Nomic profile, setup moves it to
 Kit's shared per-user server with its extractor, chunks, and vectors; otherwise
-it builds a separate `local-text` index with Arctic XS and the plaintext
+it builds a separate `local-text` index with Granite 30M and the plaintext
 extractor. Both `auto` and `local` select Kit's shared per-user server, while
 other processing profiles keep their configured providers.
-Older Docbank versions reject the saved Arctic model selection and leave local indexing inactive after a downgrade.
+Older Docbank versions reject the saved Granite model selection and leave local indexing inactive after a downgrade.
 
 The managed provider uses anonymous loopback requests. Consent identifies the
 shared service and selection mode, so a new port after a restart keeps the

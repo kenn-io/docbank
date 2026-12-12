@@ -27,7 +27,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
 	require.NoError(t, err)
 	defer func() { require.NoError(t, blobs.Close()) }()
-	cfg, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile, embedlocal.ArcticXSModel)
+	cfg, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile, embedlocal.Granite30MModel)
 	require.NoError(t, err)
 	bundle, err := configureEmbeddingRuntimeBundle(cfg)
 	require.NoError(t, err)

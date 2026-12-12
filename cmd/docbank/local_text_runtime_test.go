@@ -43,7 +43,7 @@ func localTextDiscoveryHandler(model string) http.Handler {
 	mux.Handle("GET /api/ping", kitdaemon.NewPingHandler(kitdaemon.PingHandlerOptions{Service: embedlocal.Service, Version: embedlocal.Version}))
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.MarshalWrite(w, map[string]any{"models": []string{model}})
+		_ = json.MarshalWrite(w, map[string]any{"models": []string{embedlocal.TextModel, model}})
 	})
 	return mux
 }
@@ -200,7 +200,7 @@ func TestLocalTextSaveRestartRequired(t *testing.T) {
 			choice, err := readLocalText(root)
 			require.NoError(t, err)
 			if tc.published {
-				require.Equal(t, config.LocalTextConfig{Version: 1, Profile: config.LocalTextProfile, Server: "local", Model: embedlocal.ArcticXSModel}, choice)
+				require.Equal(t, config.LocalTextConfig{Version: 1, Profile: config.LocalTextProfile, Server: "local", Model: embedlocal.Granite30MModel}, choice)
 			} else {
 				require.Empty(t, choice.Profile)
 			}
@@ -380,7 +380,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 					})
 				}
 			}()
-			require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
+			require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local", Model: embedlocal.TextModel}))
 			stop, daemon := startServeReady(t)
 			defer stop()
 			if result.lateImport {
@@ -537,13 +537,13 @@ func runLocalProcessingNoninteractive(t *testing.T, model string, args ...string
 }
 
 func TestLocalProcessingEnablesNoninteractivelyAndRestartsExplicitDaemon(t *testing.T) {
-	root, before, output := runLocalProcessingNoninteractive(t, embedlocal.ArcticXSModel, "processing", "local", "--server", "local")
+	root, before, output := runLocalProcessingNoninteractive(t, embedlocal.Granite30MModel, "processing", "local", "--server", "local")
 	require.Contains(t, output, "Text indexing enabled for this vault and new imports.")
 	require.NotContains(t, output, "Downloading local embeddings")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, choice.Profile)
-	require.Equal(t, embedlocal.ArcticXSModel, choice.Model)
+	require.Equal(t, embedlocal.Granite30MModel, choice.Model)
 	after := waitForDaemon(t, root)
 	require.NotEqual(t, before.PID, after.PID)
 	require.True(t, daemonconn.Explicit(after))
@@ -687,10 +687,10 @@ func TestLocalTextStatusSmallerModel(t *testing.T) {
 		pending   bool
 		want      bool
 	}{
-		{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}, want: true},
+		{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}},
 		{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}, inherited: true},
 		{choice: config.LocalTextConfig{Profile: config.LocalTextProfile}, pending: true},
-		{choice: config.LocalTextConfig{Profile: config.LocalTextProfile, Model: embedlocal.ArcticXSModel}},
+		{choice: config.LocalTextConfig{Profile: config.LocalTextProfile, Model: embedlocal.Granite30MModel}},
 		{choice: config.LocalTextConfig{Profile: "archive"}},
 	} {
 		status, err := localTextStatus(t.Context(), profiles, service, offer.pending, offer.inherited, false, offer.choice)
@@ -749,7 +749,7 @@ func TestLocalTextStartupActivatesAfterRestart(t *testing.T) {
 			if shared {
 				require.NoError(t, embedlocal.RecordChoice())
 			}
-			server := httptest.NewServer(localTextDiscoveryHandler(embedlocal.ArcticXSModel))
+			server := httptest.NewServer(localTextDiscoveryHandler(embedlocal.Granite30MModel))
 			defer server.Close()
 			dir, err := embedlocal.DefaultDir()
 			require.NoError(t, err)
@@ -808,7 +808,7 @@ func TestInheritedLocalText(t *testing.T) {
 	choice, err = inheritedLocalText(nil)
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, choice.Profile)
-	require.Equal(t, embedlocal.ArcticXSModel, choice.Model)
+	require.Equal(t, embedlocal.Granite30MModel, choice.Model)
 	server := embedlocal.Server{URL: "http://127.0.0.1:4600", Model: "text-model", Dimensions: 2, Apps: []string{sharedChoiceApp}}
 	require.NoError(t, embedlocal.RecordServer(t.Context(), server))
 	choice, err = inheritedLocalText(profiles)
@@ -865,7 +865,7 @@ func TestFaceStartupReusesSelectedModel(t *testing.T) {
 func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
 	calls, stopped := 0, 0
 	origin := func(_ context.Context, model string, _ func(context.Context, int64) (bool, error)) (string, error) {
-		require.Equal(t, embedlocal.ArcticXSModel, model)
+		require.Equal(t, embedlocal.Granite30MModel, model)
 		calls++
 		if calls == 1 {
 			return "", &embedlocal.RestartRequiredError{PID: 123}
@@ -873,11 +873,11 @@ func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
 		return "http://127.0.0.1", nil
 	}
 	start := localTextStartupWith(origin, func(_ context.Context, pid int) error { stopped = pid; return nil })
-	require.NoError(t, start(t.Context(), false, embedlocal.ArcticXSModel))
+	require.NoError(t, start(t.Context(), false, embedlocal.Granite30MModel))
 	require.NoError(t, start(t.Context(), true, ""))
 	require.Zero(t, calls)
 	require.Zero(t, stopped)
-	require.NoError(t, start(t.Context(), true, embedlocal.ArcticXSModel))
+	require.NoError(t, start(t.Context(), true, embedlocal.Granite30MModel))
 	require.Equal(t, 123, stopped)
 }
 
@@ -886,9 +886,9 @@ func TestLocalTextInstallRestartsOldHelper(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
 	calls, stopped := 0, 0
-	err := installLocalTextWithRuntime(cmd, embedlocal.ArcticXSModel,
+	err := installLocalTextWithRuntime(cmd, embedlocal.Granite30MModel,
 		func(_ context.Context, opts embedlocal.Options) (string, error) {
-			require.Equal(t, embedlocal.ArcticXSModel, opts.Model)
+			require.Equal(t, embedlocal.Granite30MModel, opts.Model)
 			calls++
 			if calls == 1 {
 				return "", &embedlocal.RestartRequiredError{PID: 123}
@@ -896,7 +896,7 @@ func TestLocalTextInstallRestartsOldHelper(t *testing.T) {
 			return "http://127.0.0.1/v1", nil
 		},
 		func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
-			require.Equal(t, embedlocal.ArcticXSModel, opts.Model)
+			require.Equal(t, embedlocal.Granite30MModel, opts.Model)
 			return embedlocal.Installation{Executable: "synthetic", DataDir: t.TempDir()}, nil
 		},
 		func(_ context.Context, pid int) error { stopped = pid; return nil })
@@ -907,7 +907,7 @@ func TestLocalTextInstallRestartsOldHelper(t *testing.T) {
 func TestLocalTextCandidateRejectsMixedTextModels(t *testing.T) {
 	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "revision", "prefix-free", "DOCBANK_TEST_STATUS_KEY")
 	other := cfg.EmbeddingProfiles["semantic"]
-	other.Model = embedlocal.ArcticXSModel
+	other.Model = embedlocal.Granite30MModel
 	info, ok := embedlocal.TextInfoFor(other.Model)
 	require.True(t, ok)
 	other.Dimensions = info.Dimensions
@@ -923,7 +923,7 @@ func TestLocalTextCandidateRejectsMixedTextModels(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestLocalTextInheritedArcticBuild(t *testing.T) {
+func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	homeDir, root := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("USERPROFILE", homeDir)
@@ -933,11 +933,11 @@ func TestLocalTextInheritedArcticBuild(t *testing.T) {
 	releaseRequest := sync.OnceFunc(func() { close(release) })
 	var startedOnce sync.Once
 	inputs := make(chan string, 20)
-	discovery := localTextDiscoveryHandler(embedlocal.ArcticXSModel)
+	discovery := localTextDiscoveryHandler(embedlocal.Granite30MModel)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
 			w.Header().Set("Content-Type", "application/json")
-			assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": []string{embedlocal.TextModel, embedlocal.ArcticXSModel}}))
+			assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": []string{embedlocal.TextModel, embedlocal.Granite30MModel}}))
 			return
 		}
 		if r.URL.Path != "/v1/embeddings" {
@@ -951,7 +951,7 @@ func TestLocalTextInheritedArcticBuild(t *testing.T) {
 		if !assert.NoError(t, json.UnmarshalRead(r.Body, &req)) {
 			return
 		}
-		if req.Model == embedlocal.ArcticXSModel {
+		if req.Model == embedlocal.Granite30MModel {
 			for _, input := range req.Input {
 				inputs <- input
 			}
@@ -963,7 +963,7 @@ func TestLocalTextInheritedArcticBuild(t *testing.T) {
 			}
 		}
 		dimensions := 768
-		if req.Model == embedlocal.ArcticXSModel {
+		if req.Model == embedlocal.Granite30MModel {
 			dimensions = 384
 		}
 		data := make([]map[string]any, len(req.Input))
@@ -1011,13 +1011,13 @@ func TestLocalTextInheritedArcticBuild(t *testing.T) {
 	oldService.Stop()
 	require.NoError(t, blobs.Close())
 	require.NoError(t, catalog.Close())
-	require.NoError(t, embedlocal.RecordChoice())
+	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
 	stop, _ := startServeReady(t)
 	defer stop()
 	select {
 	case <-started:
 	case <-time.After(10 * time.Second):
-		t.Fatal("Arctic indexing did not start")
+		t.Fatal("Granite indexing did not start")
 	}
 	connection, err := daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
@@ -1041,7 +1041,7 @@ func TestLocalTextInheritedArcticBuild(t *testing.T) {
 	require.Equal(t, "hybrid", result.ActualMode)
 	require.Equal(t, node.ID, result.Results[0].NodeID)
 	queryInput := <-inputs
-	info, _ := embedlocal.TextInfoFor(embedlocal.ArcticXSModel)
+	info, _ := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 	require.Equal(t, info.QueryPrefix+"needle", queryInput)
 	retained, err := store.Open(t.Context(), layout.DBPath())
 	require.NoError(t, err)
@@ -1051,13 +1051,13 @@ func TestLocalTextInheritedArcticBuild(t *testing.T) {
 	require.NoError(t, retained.Close())
 }
 
-func TestLocalTextSavedNomicOffersArctic(t *testing.T) {
+func TestLocalTextSavedNomicUsesGranite(t *testing.T) {
 	homeDir, root := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", homeDir)
 	t.Setenv("USERPROFILE", homeDir)
 	t.Setenv("DOCBANK_HOME", root)
 	t.Setenv("DO_NOT_TRACK", "1")
-	server := httptest.NewServer(localTextDiscoveryHandler(embedlocal.ArcticXSModel))
+	server := httptest.NewServer(localTextDiscoveryHandler(embedlocal.Granite30MModel))
 	defer server.Close()
 	dir, err := embedlocal.DefaultDir()
 	require.NoError(t, err)
@@ -1074,12 +1074,12 @@ func TestLocalTextSavedNomicOffersArctic(t *testing.T) {
 	plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, plan.Profile)
-	require.Contains(t, plan.Models, embedlocal.ArcticXSModel)
+	require.Contains(t, plan.Models, embedlocal.Granite30MModel)
 }
 
 func TestLocalTextPlanSelectsChunkModel(t *testing.T) {
 	t.Parallel()
-	for _, model := range []string{embedlocal.TextModel, embedlocal.ArcticXSModel} {
+	for _, model := range []string{embedlocal.TextModel, embedlocal.Granite30MModel} {
 		plan := api.LocalTextPlan{Flow: []api.ProcessingFlowHop{
 			{Capability: "embedding", InputClasses: []string{"image"}, RuntimeDisclosure: api.ProcessingRuntimeDisclosure{Model: "image-model"}},
 			{Capability: "embedding", InputClasses: []string{"rendition_chunk"}, RuntimeDisclosure: api.ProcessingRuntimeDisclosure{Model: model}},
