@@ -150,9 +150,14 @@ func (s *Store) ListPhotoAssets(
 	postgres := s.postgresSchema != ""
 	var page PhotoBrowsePage
 	ctx = s.snapshotVectorCache(ctx)
+	var version uint64
+	var observed bool
+	if !postgres && request.Query.Text != "" {
+		version, observed = s.syncPhotoSearchVersion(ctx)
+	}
 	revision, idle := s.writeStamp()
 	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) error {
-		read := s.photoSearchRead(revision, idle)
+		read := s.photoSearchReadAfterSync(ctx, revision, idle, version, observed)
 		if request.Hidden {
 			if _, err := s.hiddenSession(ctx, q); err != nil {
 				return err

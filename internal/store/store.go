@@ -31,6 +31,7 @@ type Store struct {
 	writeRevision            atomic.Uint64
 	commitsInFlight          atomic.Int32
 	photoSearchMemo          photoSearchMemo
+	photoSearchObserver      photoSearchObserver
 	photoSearchTest          *photoSearchTestHooks
 	postgresConfig           *pgx.ConnConfig // Pinned runtime configuration for independently owned read pools.
 	postgresSchema           string          // Empty for SQLite; PostgreSQL pools use this schema as their search path.
@@ -219,6 +220,7 @@ func openCurrentStoreOnce(
 	path string, driver docsqlite.Driver, incarnation *metadataProcessingIncarnation,
 	deferNonUniqueIndexes bool,
 ) (*Store, error) {
+	observerPath, _ := filepath.Abs(path)
 	db, err := driver.Open(path, docsqlite.OpenOptions{
 		Access: docsqlite.Create, TransactionMode: docsqlite.Deferred,
 	})
@@ -234,7 +236,7 @@ func openCurrentStoreOnce(
 	// Queue writers in database/sql instead of racing SQLite's busy timeout.
 	// Read snapshots use the separate deferred pool and do not reserve the writer.
 	writeDB.SetMaxOpenConns(1)
-	s := &Store{db: db, writeDB: writeDB, path: path, vaultDir: filepath.Dir(path), driver: driver, providerEgressMu: NewWaitRWMutex(), photoHiddenSessions: make(map[string]time.Time), photoExportSlot: make(chan struct{}, 1)}
+	s := &Store{db: db, writeDB: writeDB, path: path, vaultDir: filepath.Dir(path), driver: driver, providerEgressMu: NewWaitRWMutex(), photoHiddenSessions: make(map[string]time.Time), photoExportSlot: make(chan struct{}, 1), photoSearchObserver: photoSearchObserver{path: observerPath}}
 	if err := s.bootstrap(ctx, incarnation, deferNonUniqueIndexes); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -423,10 +425,10 @@ func (s *Store) PrimaryBlobStoreID() string { return s.primaryStoreID }
 // and embedded lifecycle helpers reuse it for every auxiliary connection.
 func (s *Store) SQLiteDriver() docsqlite.Driver { return s.driver }
 
-// Close closes both database pools.
+// Close closes the Store's database connections.
 func (s *Store) Close() error {
 	s.closePhotoEvents()
-	err := s.db.Close()
+	err := errors.Join(s.closePhotoSearchObserver(), s.db.Close())
 	if s.writeDB != nil {
 		err = errors.Join(err, s.writeDB.Close())
 	}
