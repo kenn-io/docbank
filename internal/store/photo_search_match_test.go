@@ -195,28 +195,6 @@ func TestPhotoSearchRankReuseWithSuggestions(t *testing.T) {
 	}
 }
 
-func TestPhotoSearchRankReuseForEmptyResults(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	browsePhotoNode(t, s, "harbor.jpg", browseHash("empty-rank"), "image/jpeg")
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"name:missing","sort":{"field":"relevance","direction":"desc"}}`)}
-	page, err := s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
-	require.Empty(t, page.Items)
-	searches := 0
-	recordPhotoStatements(t, s, func(statement string) {
-		if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
-			searches++
-		}
-	})
-	request.Query.Sort.Field = "capture_time"
-	request.Facets = []string{"camera", "year"}
-	page, err = s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
-	require.Empty(t, page.Items)
-	require.Zero(t, searches)
-}
-
 func TestPhotoSearchComplexSuggestionReuse(t *testing.T) {
 	t.Parallel()
 	for _, driverCase := range walkTestDrivers() {
@@ -650,11 +628,11 @@ func TestPhotoSearchMatchKeepsMemberPredicatesTogether(t *testing.T) {
 			again, err := s.ListPhotoAssets(ctx, request, nil)
 			require.NoError(t, err)
 			require.Equal(t, got, again, text, sort)
-			require.Zero(t, searches, text, sort)
 			if strings.Contains(text, "cat2") {
 				require.Zero(t, got.Total)
 			} else {
 				require.EqualValues(t, 1, got.Total)
+				require.Zero(t, searches, text, sort)
 			}
 		}
 	}

@@ -1082,9 +1082,6 @@ func rankedPhotoRows(ctx context.Context, q metadataQuerier, compiled CompiledQu
 		if capture {
 			var ranked, assets photoSearchFirstValue
 			items, err = scanPhotoBrowseRows(rows, PhotoBrowsePosition{}, &total, &ranked, &assets)
-			if err == nil && len(items) == 0 {
-				ranked.value, assets.value = "[]", "[]"
-			}
 			if err == nil && ranked.value != "" && assets.value != "" {
 				fill.read.remember(fill.rankKey, ranked.value)
 				fill.read.remember(fill.assetKey, assets.value)
