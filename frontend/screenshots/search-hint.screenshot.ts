@@ -78,10 +78,8 @@ for (const { state, bytes, phrase } of [
         };
       }, phrase);
       expect(lines.phrase.length, "the hint phrase should remain on one line").toBe(1);
-      if (lines.separator.length)
-        expect(lines.separator[0], "the separator should stay with the phrase").toBe(
-          lines.phrase[0],
-        );
+      expect(lines.separator.length, "the hint should contain a separator").toBe(1);
+      expect(lines.separator[0], "the separator should stay with the phrase").toBe(lines.phrase[0]);
     } finally {
       await run("daemon", "stop");
       await rm(workspace, { recursive: true, force: true });

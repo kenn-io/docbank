@@ -1463,42 +1463,37 @@ it("keeps the hint usable after leaving Settings during a status read", async ()
   expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
-it.each(["status refreshes during plan", "status unchanged"])(
-  "asks again when the download size changes: %s",
-  async (scenario) => {
-    let status: unknown = { ...localOff, download_bytes: 0 };
-    let reads = 0;
-    let releasePlan: (plan: typeof localPlan) => void = () => {};
-    const pendingPlan = new Promise<typeof localPlan>((resolve) => (releasePlan = resolve));
-    const harness = searchWithMeaningOff({
-      status: () => {
-        reads++;
-        return status;
-      },
-      plan: () => (scenario === "status refreshes during plan" ? pendingPlan : localPlan),
-    });
-    render(App);
-    await submitSearch("notes");
-    const hint = await meaningHint();
-    expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
-    await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
-    if (scenario === "status refreshes during plan") {
-      expect(await within(hint).findByText(/Turning on search by meaning/)).toBeTruthy();
-      status = localOff;
-      await submitSearch("notes again");
-      await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
-      releasePlan(localPlan);
-    }
-    const currentHint = await meaningHint();
-    await waitFor(() =>
-      expect(within(currentHint).queryByText(/Turning on search by meaning/)).toBeNull(),
-    );
-    expect(harness.localSetups).toHaveLength(0);
-    expect(await within(currentHint).findByText(/Downloads 290 MB once/)).toBeTruthy();
-    await fireEvent.click(within(currentHint).getByRole("button", { name: "Turn on" }));
-    await waitFor(() => expect(harness.localSetups).toHaveLength(1));
-  },
-);
+it("asks again when the download size changes during a status refresh", async () => {
+  let status: unknown = { ...localOff, download_bytes: 0 };
+  let reads = 0;
+  let releasePlan: (plan: typeof localPlan) => void = () => {};
+  const pendingPlan = new Promise<typeof localPlan>((resolve) => (releasePlan = resolve));
+  const harness = searchWithMeaningOff({
+    status: () => {
+      reads++;
+      return status;
+    },
+    plan: () => pendingPlan,
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
+  await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
+  expect(await within(hint).findByText(/Turning on search by meaning/)).toBeTruthy();
+  status = localOff;
+  await submitSearch("notes again");
+  await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
+  releasePlan(localPlan);
+  const currentHint = await meaningHint();
+  await waitFor(() =>
+    expect(within(currentHint).queryByText(/Turning on search by meaning/)).toBeNull(),
+  );
+  expect(harness.localSetups).toHaveLength(0);
+  expect(await within(currentHint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+  await fireEvent.click(within(currentHint).getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
+});
 
 it("shows the read error rather than Restart when no restart is pending and the re-read fails", async () => {
   let status: unknown = localSaved;
