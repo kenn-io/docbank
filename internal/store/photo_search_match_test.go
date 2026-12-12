@@ -120,6 +120,64 @@ func TestPhotoSearchSuggestionUsesPlainSibling(t *testing.T) {
 	}
 }
 
+func TestPhotoSearchRankReuseWithSuggestions(t *testing.T) {
+	t.Parallel()
+	for _, driverCase := range walkTestDrivers() {
+		for _, caption := range []string{"harbor", "unrelated"} {
+			t.Run(driverCase.name+"/"+caption, func(t *testing.T) {
+				s := newTestStoreWithDriver(t, driverCase.driver)
+				s.photoSearchTest = &photoSearchTestHooks{}
+				authored := albumAsset(t, s, "harbor.jpg")
+				machine := albumAsset(t, s, "machine.jpg")
+				_, err := s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{authored.ID, machine.ID}}), Patch: PhotoAuthoredPatch{Rating: new(3)}})
+				require.NoError(t, err)
+				putPhotoSuggestion(t, s, machine, document.PhotoDescription{Caption: caption})
+				request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"simple","text":"harbor","sort":{"field":"relevance","direction":"desc"}}`)}
+				_, err = s.ListPhotoAssets(t.Context(), request, nil)
+				require.NoError(t, err)
+				request.Query.Filters.RatingMin = new(int64(3))
+				zero := 0
+				s.photoSearchTest.budget = &zero
+				want, err := s.ListPhotoAssets(t.Context(), request, nil)
+				require.NoError(t, err)
+				s.photoSearchTest.budget = nil
+				searches := 0
+				recordPhotoStatements(t, s, func(statement string) {
+					if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
+						searches++
+					}
+				})
+				got, err := s.ListPhotoAssets(t.Context(), request, nil)
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+				require.Zero(t, searches)
+			})
+		}
+	}
+}
+
+func TestPhotoSearchRankReuseForEmptyResults(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	browsePhotoNode(t, s, "harbor.jpg", browseHash("empty-rank"), "image/jpeg")
+	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"advanced","text":"name:missing","sort":{"field":"relevance","direction":"desc"}}`)}
+	page, err := s.ListPhotoAssets(t.Context(), request, nil)
+	require.NoError(t, err)
+	require.Empty(t, page.Items)
+	searches := 0
+	recordPhotoStatements(t, s, func(statement string) {
+		if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
+			searches++
+		}
+	})
+	request.Query.Sort.Field = "capture_time"
+	request.Facets = []string{"camera", "year"}
+	page, err = s.ListPhotoAssets(t.Context(), request, nil)
+	require.NoError(t, err)
+	require.Empty(t, page.Items)
+	require.Zero(t, searches)
+}
+
 func TestPhotoSearchMatchReuseAndInvalidation(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
@@ -779,7 +837,7 @@ func TestPhotoSearchRelevanceCachesScoredMembers(t *testing.T) {
 	s.photoSearchTest.budget = nil
 	lists := 0
 	recordPhotoStatements(t, s, func(statement string) {
-		if strings.Contains(statement, "SELECT json_group_array(json_array(matched.node_id") {
+		if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
 			lists++
 		}
 	})
