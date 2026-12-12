@@ -44,7 +44,7 @@
     searchByMeaning: SearchByMeaningSetup;
     onauthfailure: (cause: unknown) => void;
     onreadsearchbymeaning: () => () => void;
-    onturnonsearchbymeaning: () => void;
+    onturnonsearchbymeaning: () => void | Promise<void>;
   } = $props();
 
   const categories: SettingsCategory[] = [
@@ -119,6 +119,12 @@
     const timer = setTimeout(() => (restartTimedOut = true), 15_000);
     return () => clearTimeout(timer);
   });
+
+  // Switching models is one action: save the choice, then restart so the new index builds.
+  async function switchModel(): Promise<void> {
+    await onturnonsearchbymeaning();
+    if (searchByMeaning.status?.restart_required && !searchByMeaning.error) await restart();
+  }
 
   function rowState(
     status: generated.LocalTextStatus | undefined,
@@ -217,7 +223,7 @@
                 }}
             readonly={meaningRow.kind === "ollama"}
             onturnon={onturnonsearchbymeaning}
-            onusebuiltin={onturnonsearchbymeaning}
+            onusebuiltin={switchModel}
           />
         </div>
       {:else if !searchByMeaning.readError}
@@ -301,6 +307,10 @@
   .smaller :global(.kit-search-by-meaning) {
     width: 100%;
     grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  .smaller :global(.kit-search-by-meaning__warning) {
+    text-wrap: balance;
   }
 
   .row :global(.kit-search-by-meaning__action) {
