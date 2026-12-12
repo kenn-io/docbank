@@ -145,6 +145,18 @@ test.describe("restart hint", () => {
       await search.press("Enter");
       const hint = page.locator(".banner.search-note");
       await expect(hint.getByRole("button", { name: "Turn on" })).toBeVisible();
+      const topGap = await hint.evaluate((element) => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const node = walker.currentNode;
+          if (!node.textContent?.includes("Search by meaning is off")) continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          return range.getBoundingClientRect().top - element.getBoundingClientRect().top;
+        }
+        throw new Error("search hint text was not found");
+      });
+      expect(topGap, "the hint text should keep its original top spacing").toBeLessThanOrEqual(16);
       const result = page.getByText("garden.txt", { exact: true }).first();
       const before = await result.boundingBox();
       await hint.getByRole("button", { name: "Turn on" }).click();
