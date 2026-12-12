@@ -39,7 +39,6 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	failure := errors.New("synthetic helper startup failure")
 	setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error { return failure }}
 	var ready atomic.Bool
-	service.SetBuilding(true)
 	err = runLocalText(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler))
 	require.ErrorIs(t, err, failure)
 	require.False(t, ready.Load())
