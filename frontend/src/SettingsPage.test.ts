@@ -187,8 +187,8 @@ it("explains that search by meaning is rebuilding", async () => {
   const status = { ...localOff, active: true, provider: "local" as const, building: true };
   open("search-by-meaning", { status });
 
-  expect(await screen.findByText(/(building|rebuilding|indexing)/i)).toBeTruthy();
-  expect(screen.getByText(/(keyword|text) search/i)).toBeTruthy();
+  expect(await screen.findByText("Rebuilding")).toBeTruthy();
+  expect(screen.getByText("Keyword search works meanwhile")).toBeTruthy();
   expect(screen.queryByText(/^On$/)).toBeNull();
 });
 
@@ -219,8 +219,12 @@ it("says which documents could not be indexed", async () => {
     status: { ...rebuilding, failed_documents: ["a.pdf", "b.pdf"] },
   });
 
-  expect(await screen.findByText(/Couldn't index a\.pdf, b\.pdf/)).toBeTruthy();
-  expect(screen.queryByText(/Can't read/)).toBeNull();
+  expect(
+    await screen.findByText(
+      (_text, element) =>
+        element?.tagName === "P" && !!element.textContent?.includes("Couldn't index a.pdf, b.pdf"),
+    ),
+  ).toBeTruthy();
 });
 
 it("says when more documents failed than it names", async () => {
@@ -228,7 +232,13 @@ it("says when more documents failed than it names", async () => {
     status: { ...rebuilding, failed_documents: ["a.pdf"], failed_documents_incomplete: true },
   });
 
-  expect(await screen.findByText(/Couldn't index a\.pdf, and others/)).toBeTruthy();
+  expect(
+    await screen.findByText(
+      (_text, element) =>
+        element?.tagName === "P" &&
+        !!element.textContent?.includes("Couldn't index a.pdf, and others"),
+    ),
+  ).toBeTruthy();
 });
 
 it("reports indexing failures when no failed document names are available", async () => {

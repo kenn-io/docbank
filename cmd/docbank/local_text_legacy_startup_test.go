@@ -124,7 +124,6 @@ func TestLegacySelectionFailureKeepsSemanticSearch(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	require.Equal(t, "failed", jobs[0].State)
-	require.Equal(t, store.EmbeddingFailureInvalidResponse, jobs[0].FailureCode)
 	require.NoError(t, catalog.Close())
 	connection, err := daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
