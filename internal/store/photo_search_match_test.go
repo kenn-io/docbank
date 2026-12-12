@@ -204,6 +204,43 @@ func TestPhotoSearchDetectsMatchingSuggestionOperands(t *testing.T) {
 	}
 }
 
+func TestPhotoSearchComplexSuggestionFallback(t *testing.T) {
+	t.Parallel()
+	for _, driverCase := range walkTestDrivers() {
+		t.Run(driverCase.name, func(t *testing.T) {
+			s := newTestStoreWithDriver(t, driverCase.driver)
+			s.photoSearchTest = &photoSearchTestHooks{}
+			ctx := t.Context()
+			pair := albumAsset(t, s, "harbor.jpg")
+			raw := browsePhotoNode(t, s, "harbor.cr2", browseHash("complex-suggestion-raw"), "application/octet-stream")
+			pair, err := s.AttachPhotoFile(ctx, pair.ID, pair.Revision, raw.ID, PhotoRoleRAW, nil)
+			require.NoError(t, err)
+			putPhotoSuggestion(t, s, pair, document.PhotoDescription{Tags: []string{"coast"}})
+			query := `(extension:cr2 AND name:harbor AND coast) OR (extension:jpg AND NOT coast) OR lighthouse`
+			value := snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":%q,"sort":{"field":"relevance","direction":"desc"}}`, query))
+			request := PhotoBrowseRequest{Query: value}
+			zero := 0
+			s.photoSearchTest.budget = &zero
+			want, err := s.ListPhotoAssets(ctx, request, nil)
+			require.NoError(t, err)
+			s.photoSearchTest.budget = nil
+			got, err := s.ListPhotoAssets(ctx, request, nil)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			searches := 0
+			recordPhotoStatements(t, s, func(statement string) {
+				if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
+					searches++
+				}
+			})
+			got, err = s.ListPhotoAssets(ctx, request, nil)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			require.Zero(t, searches)
+		})
+	}
+}
+
 func TestPhotoSearchMatchReuseAndInvalidation(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
