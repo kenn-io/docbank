@@ -41,6 +41,12 @@ type photoSearchRead struct {
 	revision uint64
 }
 
+func (s *Store) hasPhotoSearchEntries() bool {
+	s.photoSearchMemo.mu.Lock()
+	defer s.photoSearchMemo.mu.Unlock()
+	return len(s.photoSearchMemo.entries) != 0
+}
+
 func photoSearchEntry(item *list.Element) photoSearchMemoEntry {
 	entry, ok := item.Value.(photoSearchMemoEntry)
 	if !ok {
@@ -53,7 +59,7 @@ func photoSearchEntry(item *list.Element) photoSearchMemoEntry {
 // in-flight count first so a commit starting during the stamp moves revision.
 func (s *Store) writeStamp() (uint64, bool) {
 	idle := s.commitsInFlight.Load() == 0
-	return s.writeRevision.Load(), idle
+	return s.photoSearchRevision.Load(), idle
 }
 
 func photoSearchEligible(compiled CompiledQuery) bool {
@@ -109,7 +115,7 @@ func (read *photoSearchRead) remember(key [32]byte, value string) {
 	memo.mu.Lock()
 	defer memo.mu.Unlock()
 	size := len(value) + photoSearchEntryOverhead
-	if read.store.WriteRevision() != read.revision || size > budget {
+	if read.store.photoSearchRevision.Load() != read.revision || size > budget {
 		return
 	}
 	if memo.revision < read.revision {

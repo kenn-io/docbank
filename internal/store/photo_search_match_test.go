@@ -8,7 +8,42 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/bundle"
+	"uuid"
 )
+
+func TestPhotoSearchCacheSurvivesExportProgress(t *testing.T) {
+	for _, driverCase := range walkTestDrivers() {
+		t.Run(driverCase.name, func(t *testing.T) {
+			s := newTestStoreWithDriver(t, driverCase.driver)
+			ctx := t.Context()
+			asset := albumAsset(t, s, "harbor.jpg")
+			plan := exportPlanFixture(t, s, "owner")
+			_, err := s.QueueExportJob(ctx, "owner", bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
+			require.NoError(t, err)
+			claim, err := s.ClaimExportJob(ctx)
+			require.NoError(t, err)
+			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"simple","text":"harbor"}`)}
+			want, err := s.ListPhotoAssets(ctx, request, nil)
+			require.NoError(t, err)
+			require.Len(t, want.Items, 1)
+			searches := 0
+			recordPhotoFTSSearches(t, s, &searches)
+			revision := s.WriteRevision()
+			require.NoError(t, s.AdvanceExportJob(ctx, claim, plan.RoleEntries, plan.RoleBytes))
+			require.Greater(t, s.WriteRevision(), revision)
+			got, err := s.ListPhotoAssets(ctx, request, nil)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			require.Zero(t, searches)
+			_, err = s.TrashPhotoAsset(ctx, asset.ID, asset.Revision)
+			require.NoError(t, err)
+			got, err = s.ListPhotoAssets(ctx, request, nil)
+			require.NoError(t, err)
+			require.Empty(t, got.Items)
+		})
+	}
+}
 
 func recordPhotoFTSSearches(t *testing.T, s *Store, count *int) {
 	t.Helper()
