@@ -670,12 +670,12 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 		// cannot appear in the snapshot under the previous revision.
 		s.commitsInFlight.Add(1)
 		s.writeRevision.Add(1)
+		if s.photoSearchTest != nil && s.photoSearchTest.beforeCommitHook != nil {
+			s.photoSearchTest.beforeCommitHook()
+		}
 	}
 	commitErr := tx.Commit()
 	if wrote {
-		if s.photoSearchTest != nil && s.photoSearchTest.afterCommitHook != nil && commitErr == nil {
-			s.photoSearchTest.afterCommitHook()
-		}
 		s.writeRevision.Add(1)
 		s.commitsInFlight.Add(-1)
 	}

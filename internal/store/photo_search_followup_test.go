@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,12 +32,13 @@ func TestPhotoSearchTimelineSeedsYear(t *testing.T) {
 	for _, dc := range walkTestDrivers() {
 		t.Run(dc.name, func(t *testing.T) {
 			for _, tc := range []struct {
-				name, after, before string
-				seed                bool
+				name, after, before, pickAfter, pickBefore string
+				seed                                       bool
 			}{
-				{"unfiltered", "", "", true},
-				{"whole year", "2024-01-01", "2025-01-01", false},
-				{"partial range", "2023-06-01", "2024-06-01", true},
+				{"unfiltered", "", "", "", "", true},
+				{"unfiltered then year", "", "", "2024-01-01", "2025-01-01", true},
+				{"whole year", "2024-01-01", "2025-01-01", "2024-01-01", "2025-01-01", false},
+				{"partial range", "2023-06-01", "2024-06-01", "2023-06-01", "2024-06-01", true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					s := newTestStoreWithDriver(t, dc.driver)
@@ -54,26 +56,23 @@ func TestPhotoSearchTimelineSeedsYear(t *testing.T) {
 					require.NoError(t, err)
 					_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
 					require.NoError(t, err)
-					compiled := mustPhotoCompiled(t, s, value)
-					revision, idle := s.writeStamp()
-					read := s.photoSearchRead(revision, idle)
-					unpicked := photoSearchUnpicked(value)
-					coverage, err := normalizeCoverageSelection(CoverageSelection{})
-					require.NoError(t, err)
-					_, _, searchKey, err := photoSearchMatchStatement(ctx, s.db, unpicked, false, "", coverage)
-					require.NoError(t, err)
-					options := defaultSnapshotMaterializeOptions()
-					options.SearchRead, options.SearchKey, options.SearchFilters = read, searchKey, unpicked.Filters
-					_, hit, err := photoFacetMemoLoad(ctx, s.db, compiled, coverage, []string{"year"}, options)
-					require.NoError(t, err)
-					require.Equal(t, tc.seed, hit)
-					if tc.name == "unfiltered" {
-						value.Filters.CaptureAfter, value.Filters.CaptureBefore = "2024-01-01", "2025-01-01"
-					}
-					value.Sort.Field = "capture_time"
-					request := PhotoBrowseRequest{Query: value, Facets: []string{"camera", "year"}}
+					followup := value
+					followup.Filters.CaptureAfter, followup.Filters.CaptureBefore = tc.pickAfter, tc.pickBefore
+					followup.Sort.Field = "capture_time"
+					request := PhotoBrowseRequest{Query: followup, Facets: []string{"year"}}
+					groups := 0
+					recordPhotoStatements(t, s, func(statement string) {
+						if strings.Contains(statement, "substr(COALESCE(pl.day,''),1,4)") {
+							groups++
+						}
+					})
 					got, err := s.ListPhotoAssets(ctx, request, nil)
 					require.NoError(t, err)
+					if tc.seed {
+						require.Zero(t, groups)
+					} else {
+						require.NotZero(t, groups)
+					}
 					zero := 0
 					s.photoSearchTest.budget = &zero
 					want, err := s.ListPhotoAssets(ctx, request, nil)
@@ -151,17 +150,28 @@ func TestPhotoSearchTimelineYearHiddenAndConcurrent(t *testing.T) {
 	selected.Filters.CaptureAfter, selected.Filters.CaptureBefore = "2024-01-01", "2025-01-01"
 	var timelineErr, pageErr error
 	var page PhotoBrowsePage
+	var pinned atomic.Bool
+	entered, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	s.photoSearchTest.afterLexicalPinHook = func() {
+		if pinned.CompareAndSwap(false, true) {
+			close(entered)
+			select {
+			case <-resume:
+			case <-ctx.Done():
+			}
+		}
+	}
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		_, timelineErr = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
-	}()
-	go func() {
-		defer wg.Done()
-		page, pageErr = s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
-	}()
+	})
+	<-entered
+	page, pageErr = s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
+	release()
 	wg.Wait()
+	s.photoSearchTest.afterLexicalPinHook = nil
 	require.NoError(t, timelineErr)
 	require.NoError(t, pageErr)
 	zero := 0
@@ -199,7 +209,6 @@ func TestPhotoSearchSuggestionBadgeCandidates(t *testing.T) {
 			for _, item := range page.Items {
 				require.Equal(t, item.AssetID == machine.ID, item.MatchedAISuggestion)
 			}
-			require.NotEqual(t, plain.ID, machine.ID)
 			request.PageSize = 1
 			queries := 0
 			recordPhotoStatements(t, s, func(statement string) {

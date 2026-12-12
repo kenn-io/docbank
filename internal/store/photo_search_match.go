@@ -32,8 +32,8 @@ type photoSearchMemo struct {
 }
 
 type photoSearchTestHooks struct {
-	budget                                                      *int
-	beforeLexicalReadHook, afterLexicalPinHook, afterCommitHook func()
+	budget                                                       *int
+	beforeLexicalReadHook, afterLexicalPinHook, beforeCommitHook func()
 }
 
 type photoSearchRead struct {

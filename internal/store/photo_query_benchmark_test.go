@@ -261,7 +261,7 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery int) {
 	})
 }
 
-func benchmarkPhotoMixedFixture(b *testing.B) (*Store, string) {
+func benchmarkPhotoMixedFixture(b *testing.B, cameras bool) (*Store, string) {
 	b.Helper()
 	b.StopTimer()
 	s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
@@ -287,7 +287,10 @@ func benchmarkPhotoMixedFixture(b *testing.B) (*Store, string) {
 			if i%2 != 0 {
 				continue
 			}
-			metadata := document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1, Fields: []document.SourceMetadataFieldV1{photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(stamp, stamp, document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, "")), photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(fmt.Sprintf("Synthetic Camera %02d", (i/2)%40)))}}
+			metadata := document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1, Fields: []document.SourceMetadataFieldV1{photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(stamp, stamp, document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, ""))}}
+			if cameras {
+				metadata.Fields = append(metadata.Fields, photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(fmt.Sprintf("Synthetic Camera %02d", (i/2)%40))))
+			}
 			canonical, checksum, err := document.MarshalSourceMetadataV1(metadata)
 			if err != nil {
 				return err
@@ -315,7 +318,7 @@ func benchmarkPhotoMixedFixture(b *testing.B) (*Store, string) {
 // BenchmarkPhotoStackMixed100K measures browsing, including freshness checks,
 // with interleaved two-frame bursts in healthy and stale source folders.
 func BenchmarkPhotoStackMixed100K(b *testing.B) {
-	s, current := benchmarkPhotoMixedFixture(b)
+	s, current := benchmarkPhotoMixedFixture(b, false)
 	ctx := b.Context()
 	value, err := query.Parse([]byte(`{"sort":{"field":"capture_time","direction":"asc"}}`))
 	require.NoError(b, err)
@@ -348,7 +351,7 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 
 // BenchmarkPhotoSearchFollowUp measures follow-ups on a synthetic photo vault.
 func BenchmarkPhotoSearchFollowUp(b *testing.B) {
-	s, _ := benchmarkPhotoMixedFixture(b)
+	s, _ := benchmarkPhotoMixedFixture(b, true)
 	value, err := query.Parse([]byte(`{"text":"frame","filters":{"cameras":["Synthetic Camera 01"]},"sort":{"field":"relevance","direction":"desc"}}`))
 	require.NoError(b, err)
 	counts := value
