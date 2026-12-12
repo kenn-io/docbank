@@ -1394,6 +1394,37 @@ func TestLocalTextFailedDocumentsNamesBlockers(t *testing.T) {
 	require.Equal(t, []string{"synthetic-unreadable.pdf"}, setup.FailedDocuments())
 }
 
+func TestLocalTextFailedDocumentsIndicateOmittedFailures(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		limit      int
+		ineligible int
+		failed     int
+	}{
+		{name: "more than five failures", limit: 8, failed: 6},
+		{name: "failure after full skip cache", limit: 2, ineligible: 2, failed: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setup := &LocalTextSetup{skipLimit: tc.limit}
+			for i := range tc.ineligible {
+				setup.skip(store.DocumentSummary{ContentVersionID: fmt.Sprintf("ineligible-%d", i), Name: fmt.Sprintf("ineligible-%d.bin", i)}, "")
+			}
+			for i := range tc.failed {
+				setup.skip(store.DocumentSummary{ContentVersionID: fmt.Sprintf("failed-%d", i), Name: fmt.Sprintf("failed-%d.pdf", i)}, string(store.EmbeddingFailureInvalidResponse))
+			}
+			require.Less(t, len(setup.FailedDocuments()), tc.failed, "fixture must omit at least one failed document")
+			status, ok := any(setup).(interface{ FailedDocumentsIncomplete() bool })
+			require.True(t, ok, "rebuild status must indicate when failed documents are omitted")
+			require.True(t, status.FailedDocumentsIncomplete())
+			empty := &LocalTextSetup{}
+			emptyStatus := any(empty).(interface{ FailedDocumentsIncomplete() bool })
+			require.False(t, emptyStatus.FailedDocumentsIncomplete())
+		})
+	}
+}
+
 func TestLocalTextBuildingRejectsUnknownBinding(t *testing.T) {
 	t.Parallel()
 	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
