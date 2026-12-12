@@ -29,6 +29,12 @@ type Store struct {
 	db                       *sql.DB
 	writeDB                  *sql.DB
 	writeRevision            atomic.Uint64
+	commitsInFlight          atomic.Int32
+	photoSearchMemo          photoSearchMemo
+	photoSearchMemoBudget    *int // Test override.
+	beforeLexicalReadHook    func()
+	afterLexicalPinHook      func()
+	afterCommitHook          func()
 	postgresConfig           *pgx.ConnConfig // Pinned runtime configuration for independently owned read pools.
 	postgresSchema           string          // Empty for SQLite; PostgreSQL pools use this schema as their search path.
 	postgresPrimaryBound     bool
@@ -455,8 +461,8 @@ var (
 	errCommitTx = errors.New("committing transaction")
 )
 
-// WriteRevision changes after committed storage writes. All users of this Store
-// and its writer observe the same revision. A reopened Store starts unsettled.
+// WriteRevision changes around storage commits that modify rows. A failed
+// commit may also advance it. A reopened Store starts unsettled.
 func (s *Store) WriteRevision() uint64 { return s.writeRevision.Load() }
 
 func preserveCanceledDBError(ctx context.Context, err error) error {
@@ -662,11 +668,22 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 		}
 	}
 	changed := capture && photoChanged(ctx, tx)
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("%w: %w", errCommitTx, err)
-	}
 	if wrote {
+		// Readers bracket their SQLite snapshot with this stamp, so a commit
+		// cannot appear in the snapshot under the previous revision.
+		s.commitsInFlight.Add(1)
 		s.writeRevision.Add(1)
+	}
+	commitErr := tx.Commit()
+	if wrote {
+		if s.afterCommitHook != nil && commitErr == nil {
+			s.afterCommitHook()
+		}
+		s.writeRevision.Add(1)
+		s.commitsInFlight.Add(-1)
+	}
+	if commitErr != nil {
+		return fmt.Errorf("%w: %w", errCommitTx, commitErr)
 	}
 	if dropped {
 		s.photoEvents.installed.Store(false)

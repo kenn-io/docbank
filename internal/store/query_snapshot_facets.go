@@ -77,7 +77,7 @@ func materializeSnapshotFacets(
 		case dimension == "person_role":
 			facet, err = materializePersonRoleFacet(facetCtx, q, compiled, generationID, coverage, options.FacetMemberLimit)
 		case dimension == "capture_day":
-			facet, err = materializeCaptureDayFacet(facetCtx, q, compiled, generationID, coverage, options.FacetMemberLimit)
+			facet, err = materializeCaptureDayFacet(facetCtx, q, compiled, generationID, coverage, options.FacetMemberLimit, options.SearchRead)
 		case options.MaterializeFacet != nil:
 			facet, err = options.MaterializeFacet(facetCtx, dimension)
 		default:
@@ -210,13 +210,25 @@ func materializeSnapshotFacet(
 // not photos, so large libraries still get a timeline.
 func materializeCaptureDayFacet(
 	ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string,
-	coverage CoverageSelection, dayLimit int64,
+	coverage CoverageSelection, dayLimit int64, read *photoSearchRead,
 ) (SnapshotFacet, error) {
 	// The counts below cover Library photos only, so duplicate eligibility must too.
 	compiled.photoHidden = false
 	match, err := photoBrowseMatch(compiled, generation, coverage)
 	if err != nil {
 		return SnapshotFacet{}, err
+	}
+	if read != nil && !compiled.postgres && compiled.Query.Text != "" && !compiled.Query.Filters.CollapseDuplicates && !photoXMPQueueRestricted(compiled.Query) {
+		unpicked := photoSearchUnpicked(compiled.Query)
+		listed, err := listPhotoSearchMatch(ctx, q, unpicked, false, generation, coverage, read)
+		if err != nil {
+			return SnapshotFacet{}, err
+		}
+		remaining, err := photoSearchRemainder(ctx, q, compiled.Query, unpicked.Filters, false, generation, coverage)
+		if err != nil {
+			return SnapshotFacet{}, err
+		}
+		match = combinePhotoSearch(listed, remaining)
 	}
 	statement, args, err := bindQueryPopulationForBackend(compiledQueryFragment{
 		sql: `SELECT COALESCE(pl.day,''),COUNT(*) FROM ` + photoJoins(photoBrowseScopeFrom, compiled.postgres) +
@@ -635,12 +647,16 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 	}
 	searchOnce := !compiled.postgres && compiled.Query.Text != "" && !compiled.Query.Filters.CollapseDuplicates &&
 		len(dimensions) > 1 && !reflect.DeepEqual(unpicked.Filters, compiled.Query.Filters)
+	if options.SearchRead != nil && !compiled.postgres && compiled.Query.Text != "" && !compiled.Query.Filters.CollapseDuplicates && !photoXMPQueueRestricted(compiled.Query) {
+		unpicked = photoSearchUnpicked(compiled.Query)
+		searchOnce = true
+	}
 	options.MaterializeFacet = func(ctx context.Context, dimension string) (SnapshotFacet, error) {
 		if facet, ok := results[dimension]; ok {
 			return facet, nil
 		}
 		if searchOnce && options.SearchMatch == nil {
-			match, err := listPhotoSearchMatch(ctx, q, unpicked, compiled.photoHidden, generation, coverage)
+			match, err := listPhotoSearchMatch(ctx, q, unpicked, compiled.photoHidden, generation, coverage, options.SearchRead)
 			if err != nil {
 				return SnapshotFacet{}, err
 			}
@@ -666,7 +682,7 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 }
 
 // listPhotoSearchMatch runs a SQLite photo search and lists what it matches.
-func listPhotoSearchMatch(ctx context.Context, q metadataQuerier, value query.Query, hidden bool, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
+func listPhotoSearchMatch(ctx context.Context, q metadataQuerier, value query.Query, hidden bool, generation string, coverage CoverageSelection, read *photoSearchRead) (compiledQueryFragment, error) {
 	resolved, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: hidden}).compile(ctx, value, queryResolver{q: q})
 	if err != nil {
 		return compiledQueryFragment{}, err
@@ -679,8 +695,8 @@ func listPhotoSearchMatch(ctx context.Context, q metadataQuerier, value query.Qu
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	var listed string
-	if err := q.QueryRowContext(ctx, statement, args...).Scan(&listed); err != nil {
+	listed, err := read.list(ctx, q, statement, args)
+	if err != nil {
 		return compiledQueryFragment{}, err
 	}
 	return compiledQueryFragment{sql: `a.rowid IN (SELECT value FROM json_each(?))`, args: []any{listed}}, nil
@@ -706,12 +722,8 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		value.Text = ""
 		value.Filters = filtersNotIn(value.Filters, options.SearchFilters)
 	}
-	memberFilters := value.Filters
-	memberFilters.Cameras, memberFilters.Lenses, memberFilters.Locations = nil, nil, nil
-	memberFilters.ISOMin, memberFilters.ISOMax, memberFilters.GPSBounds = nil, nil, nil
-	memberFilters.CaptureAfter, memberFilters.CaptureBefore = "", ""
 	// These filters read only the display file, so they can test it directly.
-	displayOnly := value.Text == "" && reflect.DeepEqual(memberFilters, query.Filters{})
+	displayOnly := photoFiltersDisplayOnly(value)
 	resolved, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoDisplayNode: displayOnly, photoHidden: compiled.photoHidden}).compile(ctx, value, queryResolver{q: q, postgres: compiled.postgres})
 	if err != nil {
 		return nil, err
