@@ -1387,11 +1387,14 @@ func TestLocalTextBuildingWaitsForConsent(t *testing.T) {
 func TestLocalTextFailedDocumentsNamesBlockers(t *testing.T) {
 	t.Parallel()
 	setup := &LocalTextSetup{}
-	require.Empty(t, setup.FailedDocuments())
+	names, _ := setup.FailedDocuments()
+	require.Empty(t, names)
 	setup.skip(store.DocumentSummary{ContentVersionID: "a", Name: "synthetic-unreadable.pdf"}, string(store.EmbeddingFailureInputRejected))
 	setup.skip(store.DocumentSummary{ContentVersionID: "b", Name: "synthetic-unreadable.pdf"}, string(store.EmbeddingFailureInvalidResponse))
 	setup.skip(store.DocumentSummary{ContentVersionID: "c", Name: "synthetic-ineligible.bin"}, "")
-	require.Equal(t, []string{"synthetic-unreadable.pdf"}, setup.FailedDocuments())
+	names, incomplete := setup.FailedDocuments()
+	require.Equal(t, []string{"synthetic-unreadable.pdf"}, names)
+	require.False(t, incomplete)
 }
 
 func TestLocalTextFailedDocumentsIndicateOmittedFailures(t *testing.T) {
@@ -1414,13 +1417,9 @@ func TestLocalTextFailedDocumentsIndicateOmittedFailures(t *testing.T) {
 			for i := range tc.failed {
 				setup.skip(store.DocumentSummary{ContentVersionID: fmt.Sprintf("failed-%d", i), Name: fmt.Sprintf("failed-%d.pdf", i)}, string(store.EmbeddingFailureInvalidResponse))
 			}
-			require.Less(t, len(setup.FailedDocuments()), tc.failed, "fixture must omit at least one failed document")
-			status, ok := any(setup).(interface{ FailedDocumentsIncomplete() bool })
-			require.True(t, ok, "rebuild status must indicate when failed documents are omitted")
-			require.True(t, status.FailedDocumentsIncomplete())
-			empty := &LocalTextSetup{}
-			emptyStatus := any(empty).(interface{ FailedDocumentsIncomplete() bool })
-			require.False(t, emptyStatus.FailedDocumentsIncomplete())
+			names, incomplete := setup.FailedDocuments()
+			require.Less(t, len(names), tc.failed, "fixture must omit at least one failed document")
+			require.True(t, incomplete)
 		})
 	}
 }

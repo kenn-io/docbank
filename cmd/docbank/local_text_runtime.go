@@ -505,8 +505,8 @@ func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherit
 func localTextRebuildStatus(ctx context.Context, setup *processing.LocalTextSetup, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending, inherited, inheritedReady bool, choice config.LocalTextConfig) (api.LocalTextStatus, error) {
 	status, err := localTextStatus(ctx, profiles, service, restartPending, inherited, inheritedReady, choice)
 	if status.Active && service.Building() {
-		status.Building, status.FailedDocuments = true, setup.FailedDocuments()
-		status.FailedDocumentsIncomplete = setup.FailedDocumentsIncomplete()
+		status.Building = true
+		status.FailedDocuments, status.FailedDocumentsIncomplete = setup.FailedDocuments()
 	}
 	return status, err
 }

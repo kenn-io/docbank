@@ -1012,8 +1012,11 @@ func (setup *LocalTextSetup) sweepSkips() map[localTextSkipKey]*localTextSkip {
 	return setup.skips
 }
 
-// failedNames lists every failed document by name.
-func (setup *LocalTextSetup) failedNames() []string {
+// FailedDocuments names, up to five, the documents that can't be indexed and so hold the rebuild open,
+// and reports whether it left any out.
+func (setup *LocalTextSetup) FailedDocuments() ([]string, bool) {
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
 	var names []string
 	for key, entry := range setup.skips {
 		if entry.failed {
@@ -1021,22 +1024,8 @@ func (setup *LocalTextSetup) failedNames() []string {
 		}
 	}
 	slices.Sort(names)
-	return slices.Compact(names)
-}
-
-// FailedDocuments names, up to five, the documents that can't be indexed and so hold the rebuild open.
-func (setup *LocalTextSetup) FailedDocuments() []string {
-	setup.mu.Lock()
-	defer setup.mu.Unlock()
-	names := setup.failedNames()
-	return names[:min(len(names), 5)]
-}
-
-// FailedDocumentsIncomplete reports that FailedDocuments leaves out some failed documents.
-func (setup *LocalTextSetup) FailedDocumentsIncomplete() bool {
-	setup.mu.Lock()
-	defer setup.mu.Unlock()
-	return setup.failedOmitted || len(setup.failedNames()) > 5
+	names = slices.Compact(names)
+	return names[:min(len(names), 5)], setup.failedOmitted || len(names) > 5
 }
 
 // Pending checks current work before idle shutdown, including imports admitted
