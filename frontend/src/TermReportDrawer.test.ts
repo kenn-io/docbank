@@ -953,6 +953,24 @@ it("keeps report drafts for two searches independently", async () => {
   expect(term2()).toHaveProperty("value", "beta");
 });
 
+it("keeps each search's report draft when the search changes while editing", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
+  openReport("other");
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "other draft" } });
+  cleanup();
+
+  const report = openReport("alpha", true);
+  await fireEvent.click(await screen.findByRole("button", { name: "Run report" }));
+  await report.rerender({ initialExpression: "other" });
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "alpha draft" } });
+  cleanup();
+
+  openReport("other");
+  expect(term2()).toHaveProperty("value", "other draft");
+});
+
 it("keeps a search's report draft when an unchanged report from another search runs", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) =>
     init?.method === "POST" ? json(oldSummary) : json({ items: [], total: 0 }),
