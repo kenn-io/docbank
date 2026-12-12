@@ -4096,14 +4096,36 @@ export const LocalTextStatusProvider = {
   configured: 'configured',
 } as const;
 
+export type LocalTextStatusReason = typeof LocalTextStatusReason[keyof typeof LocalTextStatusReason];
+
+
+export const LocalTextStatusReason = {
+  '': '',
+  consent_withdrawn: 'consent_withdrawn',
+} as const;
+
+export type LocalTextStatusState = typeof LocalTextStatusState[keyof typeof LocalTextStatusState];
+
+
+export const LocalTextStatusState = {
+  on: 'on',
+  off: 'off',
+  awaiting_restart: 'awaiting_restart',
+  starting: 'starting',
+  failed: 'failed',
+  unreadable: 'unreadable',
+} as const;
+
 export interface LocalTextStatus {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   active: boolean;
   download_bytes: number;
   provider: LocalTextStatusProvider;
+  reason?: LocalTextStatusReason;
   restart_required: boolean;
   server?: string;
+  state?: LocalTextStatusState;
 }
 
 export interface LookupPhotoFlagsRequest {

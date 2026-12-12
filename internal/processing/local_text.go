@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -673,6 +674,11 @@ func (setup *LocalTextSetup) inheritedStartup(ctx context.Context, managed bool)
 	return setup.Startup(ctx, managed, "local")
 }
 
+// ConsentRevoked reports whether a revocation fence exists for this service.
+func (s *Service) ConsentRevoked(ctx context.Context) (bool, error) {
+	return s.catalog.HasConsentRevocation(ctx, s.principal, s.scope)
+}
+
 // ProfileConsentActive reports whether every operation in a profile has current consent.
 func (s *Service) ProfileConsentActive(ctx context.Context, name string) (bool, error) {
 	profile, ok := s.profiles[name]
@@ -690,6 +696,28 @@ func (s *Service) ProfileConsentActive(ctx context.Context, name string) (bool, 
 		}
 	}
 	return true, nil
+}
+
+// ProfileQueryConsentActive reports consent for the selected text-query binding.
+func (s *Service) ProfileQueryConsentActive(ctx context.Context, name, bindingName string) (bool, error) {
+	profile, ok := s.profiles[name]
+	if !ok {
+		return false, nil
+	}
+	binding, err := selectDocumentSearchBinding(profile.portable, bindingName, retrieval.ModeSemantic)
+	if err != nil {
+		return false, err
+	}
+	provider := profile.embedders[binding.Name]
+	if provider == nil || !provider.Descriptor().SupportsTextQuery {
+		return false, nil
+	}
+	request := embeddingConsentRequest(profile, binding, s.principal, s.scope, false)
+	request.InputClasses = []string{"query_text"}
+	request.RetainedArtifactClasses = nil
+	_, err = s.catalog.AuthorizeProviderOperation(ctx, request)
+	state, err := processingConsentState(err)
+	return state == "active", err
 }
 
 func (setup *LocalTextSetup) targetPageSize() int {
