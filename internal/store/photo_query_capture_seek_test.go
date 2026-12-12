@@ -293,7 +293,19 @@ func TestPhotoRankedYearSuggestionAndCollapsedSeek(t *testing.T) {
 	t.Parallel()
 	s := captureSeekVault(t)
 	asset := albumAsset(t, s, "suggested.jpg")
-	putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "january"})
+	authored := albumAsset(t, s, "authored.jpg")
+	for _, photo := range []PhotoAsset{asset, authored} {
+		node, err := s.NodeByID(t.Context(), photo.Files[0].NodeID)
+		require.NoError(t, err)
+		browsePhotoMetadata(t, s, node, node.Name, exifCapture("2024-06-01T12:00:00Z"))
+	}
+	for _, name := range []string{"outside-a.jpg", "outside-b.jpg", "outside-c.jpg"} {
+		node := browsePhotoNode(t, s, name, browseHash(name), "image/jpeg")
+		browsePhotoMetadata(t, s, node, name, exifCapture("2023-06-01T12:00:00Z"))
+	}
+	_, err := s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: PhotoAuthoredPatch{Caption: new("harbor")}})
+	require.NoError(t, err)
+	putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "harbor"})
 	var statement string
 	recordPhotoStatements(t, s, func(sql string) {
 		if strings.Contains(sql, "candidates AS MATERIALIZED") {
@@ -305,7 +317,13 @@ func TestPhotoRankedYearSuggestionAndCollapsedSeek(t *testing.T) {
 		`{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`,
 	} {
 		statement = ""
-		browsePhotoPage(t, s, `{"text":"january","sort":{"field":"relevance","direction":"desc"},"filters":`+filters+`}`)
+		page := browsePhotoPage(t, s, `{"text":"harbor","sort":{"field":"relevance","direction":"desc"},"filters":`+filters+`}`)
+		require.Len(t, page.Items, 2)
+		require.Equal(t, int64(2), page.Total)
+		require.Equal(t, authored.ID, page.Items[0].AssetID)
+		require.False(t, page.Items[0].MatchedAISuggestion)
+		require.Equal(t, asset.ID, page.Items[1].AssetID)
+		require.True(t, page.Items[1].MatchedAISuggestion)
 		require.Equal(t, 2, strings.Count(statement, "+n.id IN (SELECT member.node_id FROM photo_timeline pl"))
 		plan := explainPlan(t, s.db, statement)
 		require.NotContains(t, plan, "SCAN candidates")
