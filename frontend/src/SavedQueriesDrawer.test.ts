@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import SavedQueriesDrawer from "./SavedQueriesDrawer.svelte";
-import { parseQuery } from "./query.js";
+import { canonicalHighlightSet, parseQuery } from "./query.js";
 import { clearToasts, getToasts } from "./toast.svelte.js";
 
 const canonical =
@@ -22,6 +22,7 @@ const json = (value: unknown, revision = 2) =>
   new Response(JSON.stringify(value), { headers: { ETag: `"${revision}"` } });
 
 beforeEach(() => {
+  localStorage.clear();
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -266,4 +267,81 @@ it("refreshes a reopened Searches page when an earlier change finishes", async (
   finish();
   expect(await screen.findByRole("button", { name: "Rename Renamed" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Rename Review PDFs" })).toBeNull();
+});
+
+it("restores separate definition drafts and clears a saved draft", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
+    if (request?.method === "POST") {
+      const body = JSON.parse(String(request.body));
+      return json(
+        {
+          ...record,
+          ...body,
+          fingerprint: `sha256:${createHash("sha256").update(canonicalHighlightSet(body.payload)).digest("hex")}`,
+          revision: 1,
+        },
+        1,
+      );
+    }
+    return json({ items: [record], total: 1, limit: 100, offset: 0 });
+  });
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
+  await fireEvent.input(screen.getByLabelText("Definition name"), {
+    target: { value: "Draft search" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
+  await fireEvent.input(screen.getByLabelText("Definition name"), {
+    target: { value: "Draft highlights" },
+  });
+  await fireEvent.input(screen.getByLabelText("Definition description"), {
+    target: { value: "Description" },
+  });
+  await fireEvent.input(screen.getByLabelText("Term 1"), { target: { value: "alpha" } });
+  cleanup();
+  open();
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Draft highlights");
+  expect(screen.getByLabelText("Definition description")).toHaveProperty("value", "Description");
+  expect(screen.getByLabelText("Term 1")).toHaveProperty("value", "alpha");
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Draft search");
+  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Save as new" }));
+  await screen.findByText("Saved Draft highlights.");
+  cleanup();
+  open();
+  await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "");
+});
+
+it("restores a new search with an incomplete query after reopening", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    json({ items: [], total: 0, limit: 100, offset: 0 }),
+  );
+  const openNew = () =>
+    render(SavedQueriesDrawer, {
+      session: "session",
+      initialQuery: parseQuery("{}"),
+      createSearch: true,
+      onload: vi.fn(),
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    });
+  openNew();
+  await fireEvent.input(screen.getByLabelText("Definition name"), {
+    target: { value: "Research" },
+  });
+  await fireEvent.input(screen.getByLabelText("Definition description"), {
+    target: { value: "Unfinished" },
+  });
+  await fireEvent.click(screen.getByText("Edit as JSON"));
+  await fireEvent.input(screen.getByLabelText("Complete query JSON"), {
+    target: { value: "{unfinished" },
+  });
+  cleanup();
+  openNew();
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Research");
+  expect(screen.getByLabelText("Definition description")).toHaveProperty("value", "Unfinished");
+  await fireEvent.click(screen.getByText("Edit as JSON"));
+  expect(screen.getByLabelText("Complete query JSON")).toHaveProperty("value", "{unfinished");
 });

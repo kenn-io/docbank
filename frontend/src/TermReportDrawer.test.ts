@@ -4,6 +4,7 @@ import TermReportDrawer from "./TermReportDrawer.svelte";
 import { drawerPage } from "./drawerNavigation.js";
 
 beforeEach(() => {
+  localStorage.clear();
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     configurable: true,
     value: vi.fn(),
@@ -811,4 +812,77 @@ it("clears the conflict after a successful rerun", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
   await screen.findByText("Counts ready", { exact: false });
   expect(screen.queryByRole("button", { name: "Refresh selection" })).toBeNull();
+});
+
+it("restores report terms after reopening and clears them after a successful report", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) =>
+    init?.method === "POST" ? json(oldSummary) : json({ items: [], total: 0 }),
+  );
+  const open = () =>
+    render(TermReportDrawer, {
+      session: "session",
+      initialExpression: "alpha",
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    });
+  open();
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 2" }), {
+    target: { value: "beta" },
+  });
+  cleanup();
+  open();
+  expect(screen.getByRole("textbox", { name: "Expression for term 2" })).toHaveProperty(
+    "value",
+    "beta",
+  );
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  await waitFor(() =>
+    expect(localStorage.getItem("kit-ui:draft:docbank-term-report:form")).toBeNull(),
+  );
+  cleanup();
+  open();
+  expect(screen.queryByRole("textbox", { name: "Expression for term 2" })).toBeNull();
+});
+
+it("keeps a report draft after a failed submission", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) =>
+    init?.method === "POST"
+      ? new Response("failed", { status: 500 })
+      : json({ items: [], total: 0 }),
+  );
+  const open = () =>
+    render(TermReportDrawer, {
+      session: "session",
+      initialExpression: "alpha",
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    });
+  open();
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 2" }), {
+    target: { value: "beta" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  await screen.findByRole("alert");
+  cleanup();
+  open();
+  expect(screen.getByRole("textbox", { name: "Expression for term 2" })).toHaveProperty(
+    "value",
+    "beta",
+  );
+});
+
+it("forgets a report draft when changes are undone", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
+  render(TermReportDrawer, {
+    session: "session",
+    initialExpression: "alpha",
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  const input = screen.getByRole("textbox", { name: "Expression for term 1" });
+  await fireEvent.input(input, { target: { value: "beta" } });
+  await fireEvent.input(input, { target: { value: "alpha" } });
+  expect(localStorage.getItem("kit-ui:draft:docbank-term-report:form")).toBeNull();
 });

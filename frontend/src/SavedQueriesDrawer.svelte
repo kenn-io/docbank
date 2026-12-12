@@ -1,3 +1,8 @@
+<script module lang="ts">
+  import { Drafts } from "@kenn-io/kit-ui";
+  const definitionDrafts = new Drafts("docbank-definitions");
+</script>
+
 <script lang="ts">
   import DrawerShell from "./DrawerShell.svelte";
   import { onMount, untrack } from "svelte";
@@ -64,6 +69,106 @@
   let description = $state("");
   let rawQuery = $state(untrack(() => JSON.stringify(initialQuery, null, 2)));
   let terms = $state<HighlightTerm[]>([{ text: "", color: "#ffcc00" }]);
+  type EditorDraft = {
+    kind: SavedQueryKind;
+    name: string;
+    description: string;
+    rawQuery: string;
+    terms: HighlightTerm[];
+    selected: SavedQuery | null;
+  };
+  let editorKey = $state(untrack(() => (createSearch ? "new:query" : "")));
+  let baseline = "";
+  let writtenKey = "";
+
+  function snapshot(): EditorDraft {
+    return {
+      kind,
+      name,
+      description,
+      rawQuery,
+      terms: terms.map((term) => ({ ...term })),
+      selected,
+    };
+  }
+
+  function readDraft(key: string): EditorDraft | undefined {
+    try {
+      const value = JSON.parse(definitionDrafts.get(key) ?? "null");
+      if (
+        !value ||
+        (value.kind !== "query" && value.kind !== "highlight_set") ||
+        typeof value.name !== "string" ||
+        typeof value.description !== "string" ||
+        typeof value.rawQuery !== "string" ||
+        !Array.isArray(value.terms) ||
+        !value.terms.every(
+          (term: HighlightTerm) =>
+            term && typeof term.text === "string" && typeof term.color === "string",
+        )
+      )
+        return;
+      if (value.selected !== null) {
+        const item = value.selected;
+        if (
+          !item ||
+          typeof item.id !== "string" ||
+          typeof item.name !== "string" ||
+          typeof item.description !== "string" ||
+          typeof item.revision !== "number" ||
+          typeof item.fingerprint !== "string" ||
+          typeof item.created_at !== "string" ||
+          typeof item.updated_at !== "string" ||
+          item.kind !== value.kind
+        )
+          return;
+        if (item.kind === "query") parseQuery(JSON.stringify(item.payload));
+        else parseHighlightSet(JSON.stringify(item.payload));
+      }
+      return value as EditorDraft;
+    } catch {
+      return;
+    }
+  }
+
+  function restore(key: string): boolean {
+    const value = readDraft(key);
+    if (!value) return false;
+    kind = value.kind;
+    name = value.name;
+    description = value.description;
+    rawQuery = value.rawQuery;
+    terms = value.terms;
+    selected = value.selected;
+    editorKey = key;
+    editorOpen = true;
+    return true;
+  }
+
+  baseline = JSON.stringify(snapshot());
+  untrack(() => {
+    const active = definitionDrafts.get("active");
+    if (active) restore(active);
+  });
+
+  $effect(() => {
+    if (!editorOpen || !editorKey) return;
+    const value = JSON.stringify(snapshot());
+    if (value !== baseline) {
+      untrack(() => {
+        definitionDrafts.set(editorKey, value);
+        definitionDrafts.set("active", editorKey);
+        writtenKey = editorKey;
+      });
+    } else if (writtenKey === editorKey) {
+      untrack(() => {
+        definitionDrafts.discard(editorKey);
+        if (definitionDrafts.get("active") === editorKey) definitionDrafts.discard("active");
+        writtenKey = "";
+      });
+    }
+  });
+
   let generation = 0;
   let alive = true;
 
@@ -112,6 +217,7 @@
   }
 
   function edit(item: SavedQuery): void {
+    if (receiptFailed) definitionDrafts.discard(editorKey);
     editorOpen = true;
     receiptFailed = false;
     selected = item;
@@ -123,6 +229,9 @@
     else terms = item.payload.terms.map((term) => ({ ...term }));
     failure = "";
     notice = "";
+    editorKey = `item:${item.id}`;
+    baseline = JSON.stringify(snapshot());
+    restore(editorKey);
   }
 
   function fresh(nextKind: SavedQueryKind): void {
@@ -137,6 +246,9 @@
     terms = [{ text: "", color: "#ffcc00" }];
     failure = "";
     notice = "";
+    editorKey = `new:${nextKind}`;
+    baseline = JSON.stringify(snapshot());
+    restore(editorKey);
   }
 
   function definition(): Definition {
@@ -163,16 +275,23 @@
     failure = "";
     notice = "";
     pending = true;
+    const savingKey = editorKey;
+    const savingDraft = JSON.stringify(snapshot());
     try {
       const value = definition();
       const saved = asNew
         ? await createSavedQuery(session, { ...value, name, description })
         : await updateSavedQuery(session, selected!, { name, description, payload: value.payload });
+      if (definitionDrafts.get(savingKey) === savingDraft) {
+        definitionDrafts.discard(savingKey);
+        if (definitionDrafts.get("active") === savingKey) definitionDrafts.discard("active");
+      }
       if (!alive) {
         showToast(`Saved ${saved.name}.`);
         return;
       }
       edit(saved);
+      baseline = JSON.stringify(snapshot());
       notice = `Saved ${saved.name}.`;
       await refresh(0);
     } catch (cause) {
@@ -353,7 +472,15 @@
             {/if}
           </div>
           <div class="tool-actions">
-            <Button disabled={pending} onclick={() => (editorOpen = false)}>Cancel</Button>
+            <Button
+              disabled={pending}
+              onclick={() => {
+                definitionDrafts.discard(editorKey);
+                if (definitionDrafts.get("active") === editorKey)
+                  definitionDrafts.discard("active");
+                editorOpen = false;
+              }}>Cancel</Button
+            >
             <Button
               tone={selected ? "neutral" : "info"}
               surface={selected ? "outline" : "solid"}

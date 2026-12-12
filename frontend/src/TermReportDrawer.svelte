@@ -1,3 +1,8 @@
+<script module lang="ts">
+  import { Drafts } from "@kenn-io/kit-ui";
+  const reportDrafts = new Drafts("docbank-term-report");
+</script>
+
 <script lang="ts">
   import { drawerPage } from "./drawerNavigation.js";
   import DrawerShell from "./DrawerShell.svelte";
@@ -68,7 +73,69 @@
       terms: [newTerm(1, initialExpression)],
     };
   }
-  let draft = $state<Request>(untrack(newDraft));
+  function readDraft(): Request | undefined {
+    try {
+      const value = JSON.parse(reportDrafts.get("form") ?? "null");
+      const strings = (v: unknown) =>
+        Array.isArray(v) && v.every((item) => typeof item === "string");
+      const identity = (v: Identity) =>
+        v &&
+        typeof v.node_id === "number" &&
+        typeof v.sha256 === "string" &&
+        typeof v.version_id === "string";
+      if (
+        !value ||
+        value.version !== 1 ||
+        typeof value.all_documents !== "boolean" ||
+        typeof value.timezone !== "string" ||
+        typeof value.coverage_mode !== "string" ||
+        (value.collection_ids !== undefined && !strings(value.collection_ids)) ||
+        [value.numeric_date_order, value.profile, value.source_timezone].some(
+          (v) => v !== undefined && typeof v !== "string",
+        ) ||
+        (value.selected_documents !== undefined &&
+          (!value.selected_documents ||
+            !Array.isArray(value.selected_documents.documents) ||
+            !value.selected_documents.documents.every(identity))) ||
+        (value.date_choices !== undefined &&
+          (!Array.isArray(value.date_choices) || value.date_choices.length !== 0)) ||
+        !Array.isArray(value.terms) ||
+        !value.terms.length ||
+        !value.terms.every(
+          (term: Term) =>
+            term &&
+            typeof term.number === "number" &&
+            typeof term.expression === "string" &&
+            typeof term.syntax === "string" &&
+            term.dates &&
+            typeof term.dates.start === "string" &&
+            typeof term.dates.end === "string",
+        )
+      )
+        return;
+      return value as Request;
+    } catch {
+      return;
+    }
+  }
+  const initialDraft = untrack(newDraft);
+  let baseline = JSON.stringify(initialDraft);
+  let written = false;
+  let draft = $state<Request>(untrack(() => readDraft() ?? initialDraft));
+
+  $effect(() => {
+    if (!editing) return;
+    const value = JSON.stringify(draft);
+    untrack(() => {
+      if (value !== baseline) {
+        reportDrafts.set("form", value);
+        written = true;
+      } else if (written) {
+        reportDrafts.discard("form");
+        written = false;
+      }
+    });
+  });
   let history = $state<TermReportHistory[]>([]);
   let historyTotal = $state(0);
   let historyLoading = $state(false);
@@ -303,12 +370,15 @@
   function openDraft(): void {
     clearSelectionConflict();
     draft = newDraft();
+    baseline = JSON.stringify(draft);
+    draft = readDraft() ?? draft;
     editing = true;
     error = "";
     notice = null;
   }
 
   function cancelDraft(): void {
+    reportDrafts.discard("form");
     clearSelectionConflict();
     editing = false;
     error = "";
@@ -371,6 +441,8 @@
         date_choices: [],
       };
       const summary = await api.createTermReport(request, { session: currentSession });
+      if (reportDrafts.get("form") === submittedFingerprint) reportDrafts.discard("form");
+      if (JSON.stringify(draft) === submittedFingerprint) baseline = submittedFingerprint;
       if (epoch !== generation || currentSession !== session) return;
       if (submittedSelection === JSON.stringify(draft.selected_documents)) clearSelectionConflict();
       review = [];
