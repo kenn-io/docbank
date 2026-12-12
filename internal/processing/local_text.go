@@ -998,6 +998,21 @@ func (setup *LocalTextSetup) failedSkips() bool {
 	return false
 }
 
+// FailedDocuments names, up to five, the documents that can't be indexed and so hold the rebuild open.
+func (setup *LocalTextSetup) FailedDocuments() []string {
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	var names []string
+	for key, entry := range setup.skips {
+		if entry.failed {
+			names = append(names, key.name)
+		}
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	return names[:min(len(names), 5)]
+}
+
 // Pending checks current work before idle shutdown, including imports admitted
 // between lane polls. It leaves the lane's sweep/pruning bookkeeping intact.
 func (setup *LocalTextSetup) Pending(ctx context.Context) (bool, error) {

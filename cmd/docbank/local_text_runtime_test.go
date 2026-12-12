@@ -699,6 +699,40 @@ func TestLocalTextStatusSmallerModel(t *testing.T) {
 	}
 }
 
+func TestLocalTextRebuildStatusReportsBuildingIndex(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	layout := home.Layout{Root: t.TempDir()}
+	require.NoError(t, layout.Ensure())
+	catalog, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, catalog.Close()) }()
+	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, blobs.Close()) }()
+	cfg, err := config.Default().WithLocalText("")
+	require.NoError(t, err)
+	bundle, err := configureEmbeddingRuntimeBundle(cfg)
+	require.NoError(t, err)
+	profiles, err := executableProcessingProfiles(cfg, bundle)
+	require.NoError(t, err)
+	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Profiles: profiles, Gate: api.NewOperationGate(), Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
+	require.NoError(t, err)
+	defer service.Stop()
+	setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error { return nil }}
+	active, err := setup.InitializeInherited(t.Context(), true)
+	require.NoError(t, err)
+	require.True(t, active)
+	for _, building := range []bool{false, true} {
+		service.SetBuilding(building)
+		status, err := localTextRebuildStatus(t.Context(), setup, profiles, service, false, true, true, config.LocalTextConfig{})
+		require.NoError(t, err)
+		require.True(t, status.Active)
+		require.Equal(t, building, status.Building)
+	}
+}
+
 func TestLocalTextStartupActivatesAfterRestart(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		name := "explicit"

@@ -770,6 +770,11 @@ func (service *Service) SetBuilding(building bool) {
 	service.building.Store(building)
 }
 
+// Building reports whether the built-in text index is rebuilding, so search falls back to keywords.
+func (service *Service) Building() bool {
+	return service.building.Load()
+}
+
 func (service *Service) Profiles() []ProfileSummary {
 	result := make([]ProfileSummary, 0, len(service.profiles))
 	for name, profile := range service.profiles {

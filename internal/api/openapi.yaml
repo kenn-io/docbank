@@ -8998,9 +8998,15 @@ components:
           type: string
         active:
           type: boolean
+        building:
+          type: boolean
         download_bytes:
           format: int64
           type: integer
+        failed_documents:
+          items:
+            type: string
+          type: array
         provider:
           enum:
             - ""

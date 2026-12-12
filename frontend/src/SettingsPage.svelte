@@ -16,13 +16,13 @@
   import FolderIcon from "@lucide/svelte/icons/folder";
   import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
   import * as generated from "./generated/docbank.js";
-  import type { DocbankRestart } from "./docbankRestart.svelte.js";
-  import RestartDocbank from "./RestartDocbank.svelte";
+  import { APIError } from "./api-transport.js";
   import SettingsBackups from "./SettingsBackups.svelte";
   import SettingsDefaults from "./SettingsDefaults.svelte";
   import SettingsWatchedFolders from "./SettingsWatchedFolders.svelte";
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
+    errorText,
     type SearchByMeaningSetup,
     type SettingsSectionID,
     type TagChoices,
@@ -33,7 +33,6 @@
     session,
     tags,
     searchByMeaning,
-    restart,
     onauthfailure,
     onreadsearchbymeaning,
     onturnonsearchbymeaning,
@@ -43,7 +42,6 @@
     session: string;
     tags: TagChoices;
     searchByMeaning: SearchByMeaningSetup;
-    restart: DocbankRestart;
     onauthfailure: (cause: unknown) => void;
     onreadsearchbymeaning: () => () => void;
     onturnonsearchbymeaning: () => void | Promise<void>;
@@ -99,15 +97,48 @@
   });
 
   const meaning = $derived(searchByMeaning.status);
-  const meaningRow = $derived(
-    rowState(
-      meaning,
-      searchByMeaning.pending,
-      searchByMeaning.reading || !!searchByMeaning.readError,
-    ),
+  const meaningRow = $derived(rowState(meaning, searchByMeaning.pending));
+  const meaningLabels = $derived(
+    meaning?.restart_required
+      ? { name: "", on: "Restart required" }
+      : {
+          name: "",
+          keepsIndex: "",
+          ...(meaning?.server && { on: `On · ${meaning.server}` }),
+          ...(meaning?.smaller_model && {
+            ollama: "On",
+            rebuild:
+              "A smaller built-in model is ready. Switching rebuilds the index; keyword search works meanwhile.",
+            useBuiltIn: "Switch",
+          }),
+          ...(meaning?.building && {
+            turningOn: "Rebuilding",
+            meanwhile: meaning.failed_documents?.length
+              ? `Can't read ${meaning.failed_documents.join(", ")}. Keyword search works meanwhile.`
+              : "Keyword search works meanwhile",
+          }),
+        },
   );
+  let restarting = $state(false);
+  let restartError = $state("");
+  let restartStarted = $state(false);
+  let restartTimedOut = $state(false);
+  // Set when the server only restarts for the computer running Docbank.
+  let restartHint = $state("");
+  // A host app that embeds Docbank brings its view back after a restart, so no window opens.
+  const embedded =
+    (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
+    true;
+  let watchRefresh = $state(0);
+
   $effect(() => {
-    if (section === "search-by-meaning") untrack(onreadsearchbymeaning);
+    if (section === "search-by-meaning") return untrack(onreadsearchbymeaning);
+  });
+
+  $effect(() => {
+    if (!restartStarted) return;
+    const timer = setTimeout(() => (restartTimedOut = true), 15_000);
+    return () => clearTimeout(timer);
   });
 
   // Switching models is one action: save the choice, then restart so the new index builds.
@@ -116,21 +147,43 @@
     if (searchByMeaning.status?.restart_required && !searchByMeaning.error) await restart();
   }
 
+  function activeState(status: generated.LocalTextStatus): SearchByMeaningState {
+    if (status.building) return { kind: "indexing", done: 0, total: 0 };
+    return status.provider === "ollama" ? { kind: "ollama" } : { kind: "on" };
+  }
+
   function rowState(
     status: generated.LocalTextStatus | undefined,
     pending: boolean,
-    stale: boolean,
   ): SearchByMeaningState | undefined {
     if (pending) return { kind: "downloading", doneBytes: 0, totalBytes: 0 };
     if (!status) return undefined;
     if (status.restart_required) return { kind: "on" };
     if (status.smaller_model) return { kind: "ollama-other", itemCount: 0, rebuildMs: 0 };
-    if (status.active) return status.provider === "ollama" ? { kind: "ollama" } : { kind: "on" };
-    // A read that is running or failed can't vouch for the download size, so Turn on waits.
-    if (stale) return undefined;
+    if (status.active) return activeState(status);
     return status.download_bytes > 0
       ? { kind: "off", downloadBytes: status.download_bytes }
       : { kind: "downloaded" };
+  }
+
+  async function restart(): Promise<void> {
+    restarting = true;
+    restartError = "";
+    restartHint = "";
+    try {
+      await generated.restartForSettings({ open_window: !embedded }, { session });
+      restartStarted = true;
+    } catch (cause) {
+      if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
+      else if (cause instanceof APIError && cause.code === "restart_not_required") {
+        onreadsearchbymeaning();
+        watchRefresh++;
+      } else if (cause instanceof APIError && cause.code === "loopback_only")
+        restartHint = errorText(cause);
+      else restartError = errorText(cause);
+    } finally {
+      restarting = false;
+    }
   }
 </script>
 
@@ -142,11 +195,23 @@
       {:else if id === "search-by-meaning"}
         {@render searchByMeaningSection()}
       {:else if id === "watched-folders"}
-        <SettingsWatchedFolders {session} {tags} {onauthfailure} {restart} />
+        <SettingsWatchedFolders
+          {session}
+          {tags}
+          {onauthfailure}
+          {restarting}
+          {restartStarted}
+          {restartTimedOut}
+          {embedded}
+          {watchRefresh}
+          onrestart={restart}
+        />
+        {#if restartHint}<p class="hint" role="status">{restartHint}</p>{/if}
+        {#if restartError}<p class="error" role="alert">{restartError}</p>{/if}
       {:else if id === "protected-folders"}
         <SettingsProtectedFolders {session} {onauthfailure} />
       {:else}
-        {#key `${id}:${restart.notRequired}`}<SettingsDefaults
+        {#key `${id}:${watchRefresh}`}<SettingsDefaults
             section={id === "photos" ? "photos" : "date-search"}
             {session}
             {onauthfailure}
@@ -169,19 +234,7 @@
           <SearchByMeaningRow
             state={meaningRow}
             itemNoun="documents"
-            labels={meaning?.restart_required
-              ? { name: "", on: "Restart required" }
-              : {
-                  name: "",
-                  keepsIndex: "",
-                  ...(meaning?.server && { on: `On · ${meaning.server}` }),
-                  ...(meaning?.smaller_model && {
-                    ollama: "On",
-                    rebuild:
-                      "A smaller built-in model is ready. Switching rebuilds the index; keyword search works meanwhile.",
-                    useBuiltIn: "Switch",
-                  }),
-                }}
+            labels={meaningLabels}
             readonly={meaningRow.kind === "ollama"}
             onturnon={onturnonsearchbymeaning}
             onusebuiltin={switchModel}
@@ -197,15 +250,42 @@
         <p class="error" role="alert">{searchByMeaning.readError}</p>
         <Button size="sm" onclick={() => onreadsearchbymeaning()}>Try again</Button>
       {/if}
-      {#if meaning?.restart_required}
-        <RestartDocbank {restart} />
-      {/if}
+      {#if meaning?.restart_required}{@render restartControl()}{/if}
     </div>
   </SettingsSection>
 {/snippet}
 
 {#snippet restartControl()}
-  <RestartDocbank {restart} />
+  {#if restartHint}
+    <p class="hint" role="status">
+      {#each restartHint.split("docbank daemon restart") as part, i}{#if i}<code
+            >docbank daemon restart</code
+          >{/if}{part}{/each}
+    </p>
+  {:else}
+    <Button
+      tone="info"
+      surface="soft"
+      busy={restarting}
+      busyLabel="Restarting"
+      disabled={restartStarted}
+      onclick={() => void restart()}>Restart Docbank</Button
+    >
+  {/if}
+  {#if restartTimedOut && embedded}
+    <p class="error" role="alert">Docbank is taking longer than usual to restart.</p>
+  {:else if restartTimedOut}
+    <p class="error" role="alert">
+      If a new window didn't open, open Docbank from Kenn or run <code>docbank web</code>.
+    </p>
+  {:else if restartStarted}
+    <p class="status" role="status">
+      {embedded ? "Docbank is restarting" : "Continuing in a new window"}
+    </p>
+  {/if}
+  {#if restartError}
+    <p class="error" role="alert">{restartError}</p>
+  {/if}
 {/snippet}
 
 <style>
@@ -299,7 +379,24 @@
     color: var(--text-secondary);
   }
 
+  .status {
+    color: var(--text-secondary);
+  }
+
   .error {
     color: var(--accent-red);
+  }
+
+  .hint {
+    color: var(--text-secondary);
+    line-height: 1.6;
+  }
+
+  .hint code {
+    padding: 0.1em 0.4em;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-hover);
+    font-size: 0.85em;
+    white-space: nowrap;
   }
 </style>
