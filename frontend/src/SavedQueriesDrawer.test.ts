@@ -239,14 +239,18 @@ it("refreshes a reopened Searches page when an earlier change finishes", async (
   const renamed = { ...record, name: "Renamed", revision: 3 };
   let finish!: () => void;
   let saved = false;
+  const revisions: (string | null)[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
-    if (request?.method && request.method !== "GET")
+    if (request?.method && request.method !== "GET") {
+      revisions.push(new Headers(request.headers).get("If-Match"));
+      if (saved) return json({ ...renamed, name: "Again", revision: 4 }, 4);
       return new Promise<Response>((resolve) => {
         finish = () => {
           saved = true;
           resolve(json(renamed, 3));
         };
       });
+    }
     return json({ items: [saved ? renamed : record], total: 1, limit: 100, offset: 0 });
   });
   const first = render(SavedQueriesDrawer, {
@@ -267,6 +271,9 @@ it("refreshes a reopened Searches page when an earlier change finishes", async (
   finish();
   expect(await screen.findByRole("button", { name: "Rename Renamed" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Rename Review PDFs" })).toBeNull();
+  await fireEvent.input(screen.getByLabelText("Definition name"), { target: { value: "Again" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await vi.waitFor(() => expect(revisions).toEqual(['"2"', '"3"']));
 });
 
 it("restores separate definition drafts and clears a saved draft", async () => {
