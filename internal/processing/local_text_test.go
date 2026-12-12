@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/embedlocal"
 )
 
 func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
@@ -180,7 +181,7 @@ func TestLocalTextSelection(t *testing.T) {
 	migration, err := setup.Plan(t.Context(), "local")
 	require.NoError(t, err)
 	require.Equal(t, "local-text", migration.Profile, "a saved Nomic choice upgrades even when another index exists")
-	setup.Model = "arctic-xs"
+	setup.Model = embedlocal.ArcticXSModel
 	fallback, err := setup.Plan(t.Context(), "local")
 	require.NoError(t, err)
 	require.Equal(t, "aaa-unused", fallback.Profile, "a saved fallback never outranks an indexed configured recipe")
