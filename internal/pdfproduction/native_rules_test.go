@@ -45,6 +45,19 @@ func TestAlignThinRulesAllowWordMasks(t *testing.T) {
 			"0.5 w 72 540 m 200 540 l 200 564 l 72 564 l h S " +
 			"0.5 w 220 540 m 340 540 l 340 564 l 220 564 l 220 540 l S " +
 			"q 0 1 -1 0 612 0 cm 0.75 w 450 200 24 100 re S Q",
+		// Mitered CSS thin borders and <hr> inset bevel endcaps: Chromium 1 px
+		// and 2 px inset <hr> rules, a four-color CSS border box, a four-trapezoid
+		// box with no rectangles, a 90-degree rotated mitered corner, and a
+		// five-point repeated-start trapezoid.
+		"mitered_borders_and_hr_bevels": "q 0.75 0 0 -0.75 33.75 758.25 cm " +
+			"8 42 688 1 re f 8 43 688 1 re f 695 43 m 695 44 l 696 44 l 696 42 l f 8 42 m 8 44 l 9 43 l 9 42 l f " +
+			"8 70 688 2 re f 8 72 688 2 re f 694 72 m 694 74 l 696 74 l 696 70 l f 8 70 m 8 74 l 10 72 l 10 70 l f " +
+			"8 100 688 1 re f 8 132 688 1 re f 695 101 m 695 132 l 696 133 l 696 100 l f 8 100 m 8 133 l 9 132 l 9 101 l f Q " +
+			"72 620 m 272 620 l 271 619 l 73 619 l f " +
+			"72 580 m 272 580 l 271 581 l 73 581 l f " +
+			"72 580 m 72 620 l 73 619 l 73 581 l f " +
+			"272 580 m 272 620 l 271 619 l 271 581 l 272 580 l f " +
+			"q 0 1 -1 0 612 0 cm 450 200 100 1 re f 450 200 m 450 240 l 451 240 l 451 201 l f Q",
 	} {
 		t.Run(name, func(t *testing.T) {
 			content := rules + " 0 0 0 rg BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET"
@@ -77,41 +90,51 @@ func TestAlignThinRulesAllowWordMasks(t *testing.T) {
 
 func TestAlignOtherPathsStillNeedPageMask(t *testing.T) {
 	for name, path := range map[string]string{
-		"thick filled bar":           "72 700 228 2.5 re f",
-		"filled and stroked":         "0.5 w 72 700 228 1 re B",
-		"filled bevel":               "72 700 m 73 700 l 73 702 l 72 701 l f",
-		"filled triangle":            "72 700 m 300 700 l 300 701 l f",
-		"filled slant":               "72 700 m 300 700.5 l 300 701.5 l 72 701 l f",
-		"filled zigzag":              "72 700 m 300 700 l 300 701 l 300 702 l f",
-		"stroke and fill":            "0.5 w 72 700 m 300 700 l B",
-		"thick line":                 "3 w 72 700 m 300 700 l S",
-		"diagonal":                   "0.2 w 72 700 m 300 700.5 l S",
-		"dashed":                     "0.5 w [2 2] 0 d 72 700 m 300 700 l S",
-		"curve":                      "0.5 w 72 700 m 100 700 200 700 300 700 c S",
-		"closed":                     "0.5 w 72 700 m 300 700 l h S",
-		"corner":                     "0.5 w 72 700 m 300 700 l 300 650 l S",
-		"dot":                        "1 w 1 J 72 700 m 72 700 l S",
-		"rotated thick":              "q 0 1 -1 0 0 0 cm 3 w 700 -72 m 700 -300 l S Q",
-		"skewed into a slant":        "q 1 0.002 0 1 0 0 cm 0.2 w 72 600 m 300 600 l S Q",
-		"shaded light gray rect":     "0.9333 0.9333 0.9333 rg 72 650 228 24 re f",
-		"almost white rect":          "0.99 0.99 0.99 rg 72 650 228 24 re f",
-		"white filled and stroke":    "1 1 1 rg 0 0 0 RG 0.5 w 72 650 228 24 re B",
-		"white triangle":             "1 1 1 rg 72 650 m 300 650 l 300 690 l f",
-		"white slanted rect":         "1 1 1 rg 72 650 m 300 651 l 300 691 l 72 690 l f",
-		"early closed subpath":       "1 1 1 rg 72 650 m 300 650 l h 300 690 l 72 690 l f",
-		"white covering thinbar":     "0 0 0 rg 72 660 228 1 re f 1 1 1 rg 120 650 40 24 re f",
-		"white covering frame":       "0.75 w 72 650 200 30 re S 1 1 1 rg 120 645 40 40 re f",
-		"white covering text":        "BT /F1 24 Tf 80 650 Td (HIDDEN) Tj ET 1 1 1 rg 72 640 160 40 re f",
-		"small stroked checkbox":     "1 w 72 650 10 10 re S",
-		"small stroked zero box":     "1 w 72 650 12 18 re S",
-		"thick stroked frame":        "1.5 w 72 650 200 24 re S",
-		"anisotropic thick frame":    "q 3 0 0 1 0 0 cm 0.5 w 24 650 80 24 re S Q",
-		"dashed stroked frame":       "0.5 w [2 2] 0 d 72 650 200 24 re S",
-		"open three-sided U frame":   "0.5 w 72 650 m 272 650 l 272 674 l 72 674 l S",
-		"stroked and filled frame":   "0.5 w 72 650 200 24 re B",
-		"skewed stroked frame":       "q 1 0.01 0 1 0 0 cm 0.5 w 72 650 200 24 re S Q",
-		"stroked triangle":           "0.5 w 72 650 m 272 650 l 272 674 l h S",
-		"early closed stroked frame": "0.5 w 72 650 m 272 650 l h 272 674 l 72 674 l S",
+		"thick filled bar":            "72 700 228 2.5 re f",
+		"filled and stroked":          "0.5 w 72 700 228 1 re B",
+		"filled bevel":                "72 700 m 73 700 l 73 702 l 72 701 l f",
+		"filled triangle":             "72 700 m 300 700 l 300 701 l f",
+		"filled slant":                "72 700 m 300 700.5 l 300 701.5 l 72 701 l f",
+		"filled zigzag":               "72 700 m 300 700 l 300 701 l 300 702 l f",
+		"stroke and fill":             "0.5 w 72 700 m 300 700 l B",
+		"thick line":                  "3 w 72 700 m 300 700 l S",
+		"diagonal":                    "0.2 w 72 700 m 300 700.5 l S",
+		"dashed":                      "0.5 w [2 2] 0 d 72 700 m 300 700 l S",
+		"curve":                       "0.5 w 72 700 m 100 700 200 700 300 700 c S",
+		"closed":                      "0.5 w 72 700 m 300 700 l h S",
+		"corner":                      "0.5 w 72 700 m 300 700 l 300 650 l S",
+		"dot":                         "1 w 1 J 72 700 m 72 700 l S",
+		"rotated thick":               "q 0 1 -1 0 0 0 cm 3 w 700 -72 m 700 -300 l S Q",
+		"skewed into a slant":         "q 1 0.002 0 1 0 0 cm 0.2 w 72 600 m 300 600 l S Q",
+		"shaded light gray rect":      "0.9333 0.9333 0.9333 rg 72 650 228 24 re f",
+		"almost white rect":           "0.99 0.99 0.99 rg 72 650 228 24 re f",
+		"white filled and stroke":     "1 1 1 rg 0 0 0 RG 0.5 w 72 650 228 24 re B",
+		"white triangle":              "1 1 1 rg 72 650 m 300 650 l 300 690 l f",
+		"white slanted rect":          "1 1 1 rg 72 650 m 300 651 l 300 691 l 72 690 l f",
+		"early closed subpath":        "1 1 1 rg 72 650 m 300 650 l h 300 690 l 72 690 l f",
+		"white covering thinbar":      "0 0 0 rg 72 660 228 1 re f 1 1 1 rg 120 650 40 24 re f",
+		"white covering frame":        "0.75 w 72 650 200 30 re S 1 1 1 rg 120 645 40 40 re f",
+		"white covering text":         "BT /F1 24 Tf 80 650 Td (HIDDEN) Tj ET 1 1 1 rg 72 640 160 40 re f",
+		"small stroked checkbox":      "1 w 72 650 10 10 re S",
+		"small stroked zero box":      "1 w 72 650 12 18 re S",
+		"thick stroked frame":         "1.5 w 72 650 200 24 re S",
+		"anisotropic thick frame":     "q 3 0 0 1 0 0 cm 0.5 w 24 650 80 24 re S Q",
+		"dashed stroked frame":        "0.5 w [2 2] 0 d 72 650 200 24 re S",
+		"open three-sided U frame":    "0.5 w 72 650 m 272 650 l 272 674 l 72 674 l S",
+		"stroked and filled frame":    "0.5 w 72 650 200 24 re B",
+		"skewed stroked frame":        "q 1 0.01 0 1 0 0 cm 0.5 w 72 650 200 24 re S Q",
+		"stroked triangle":            "0.5 w 72 650 m 272 650 l 272 674 l h S",
+		"early closed stroked frame":  "0.5 w 72 650 m 272 650 l h 272 674 l 72 674 l S",
+		"standalone long mitered bar": "72 650 m 72 690 l 73 689 l 73 651 l f",
+		"half supported mitered bar":  "72 690 200 1 re f 72 650 m 72 691 l 73 690 l 73 651 l f",
+		"touching only mitered bar":   "72 691 200 1 re f 72 650 m 72 691 l 73 690 l 73 650 l f",
+		"bevel poking past rule":      "72 690 200 1 re f 72 689 m 72 691 l 73 690 l 73 689 l f",
+		"bevel bridging rule gap":     "72 690 200 1 re f 72 692 200 1 re f 72 690 m 72 693 l 73 692 l 73 690 l f",
+		"mitered bowtie":              "72 690 200 1 re f 72 650 m 72 691 l 73 650 l 73 690 l f",
+		"supported slanted parallel":  "72 690 200 1 re f 72 650 200 1 re f 72 650 m 72 690 l 73 691 l 73 651 l f",
+		"excessive miter inset":       "72 690 200 1 re f 72 650 m 72 691 l 73 688 l 73 650 l f",
+		"thick mitered bar":           "72 690 200 1 re f 72 650 m 72 691 l 75 690 l 75 650 l f",
+		"stroked mitered trapezoid":   "72 690 200 1 re f 0.5 w 72 650 m 72 691 l 73 690 l 73 650 l h S",
 	} {
 		t.Run(name, func(t *testing.T) {
 			content := "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET " + path
@@ -377,4 +400,22 @@ func TestNativeStrokedFrameChecksOnlyEdgeStripsNotInterior(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
+}
+
+func TestAlignTinyFourTrapezoidSquareStillNeedsPageMask(t *testing.T) {
+	// Four tiny 3 pt mitered trapezoids (<= 4 pt long) arranged in a closed box
+	// must not bootstrap each other into acceptance.
+	tiny := "72 653 m 75 653 l 74 652 l 73 652 l f " +
+		"72 650 m 75 650 l 74 651 l 73 651 l f " +
+		"72 650 m 72 653 l 73 652 l 73 651 l f " +
+		"75 650 m 75 653 l 74 652 l 74 651 l f"
+	content := "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET " + tiny
+	m := alignNativeFixture(t, redactiontest.FontPDF(content, rulesFont, ""), "SECRET KEEP")
+	unordered := 0
+	for _, gap := range m.Gaps {
+		if gap.Unordered {
+			unordered++
+		}
+	}
+	require.Equal(t, 4, unordered)
 }

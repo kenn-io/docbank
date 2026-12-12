@@ -740,7 +740,7 @@ observed characters, and each of them also needs a whole-page mask.
 Images, shadings, forms, and drawn paths are unordered gaps too, with two
 bounded exceptions: thin rules/frames and invisible white background rectangles.
 
-A thin rule takes one of three shapes:
+A thin rule takes one of four shapes:
 
 - Office and LaTeX documents stroke one unclosed straight segment that is
   horizontal or vertical on the page, with no fill or dash pattern and PDFium
@@ -749,18 +749,27 @@ A thin rule takes one of three shapes:
 - Browsers, including Docbank's own email PDFs, fill an axis-aligned rectangle
   with no stroke and bounds at most two points across, so bars up to two points
   thick qualify.
+- Browsers also fill axis-aligned convex trapezoids with no stroke for mitered
+  multi-color CSS borders and `<hr>` inset bevel endcaps: two parallel
+  horizontal or vertical edges at most two points apart, with the longer edge
+  containing the shorter and each miter inset at most two points. Longer
+  trapezoids (over four points) qualify only when every mitered end overlaps a
+  perpendicular rule over four points long; shorter bevel endcaps (at most four
+  points) qualify only when surviving perpendicular rules over four points long
+  cover their entire bounding box.
 - Browsers (including Docbank's email `.warning` boxes) and LaTeX also stroke a
   closed, undashed, axis-aligned rectangle with no fill, effective stroke width
   at most one point on both axes, and a longer side of at least 24 points
   (keeping small checkboxes and body-size `0`/`O` squares refused).
 
-Inspection hides every rule on the page and renders it once more. For lines and
-bars, every changed pixel must lie inside some rule's one-pixel-bordered box;
-for stroked frames, every changed pixel must lie inside the frame's four thin
-edge strips (never its interior). Otherwise every rule on that page stays an
-unordered gap. A diagonal, curve, dot, corner, open three-sided frame, other
-polygon, path that is both filled and stroked, small stroked square, or thicker
-line still needs a whole-page mask.
+Inspection hides every rule on the page and renders it once more. For lines,
+bars, and mitered bars, every changed pixel must lie inside some rule's
+one-pixel-bordered box; for stroked frames, every changed pixel must lie inside
+the frame's four thin edge strips (never its interior). Otherwise every rule on
+that page stays an unordered gap. A standalone bevel or trapezoid, diagonal,
+curve, dot, corner, open three-sided frame, other polygon, path that is both
+filled and stroked, small stroked square, or thicker line still needs a
+whole-page mask.
 
 A rule on its own can read as a hyphen, a minus sign, a vertical bar, or the
 letter l or I, a stroked frame can form a box or large O/0, and several
