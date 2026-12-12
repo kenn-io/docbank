@@ -76,6 +76,29 @@ func TestPhotoSearchMatchReuseAndInvalidation(t *testing.T) {
 	}
 }
 
+func TestPhotoSearchMatchWithoutFacetsReusedOnNextPage(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	browsePhotoNode(t, s, "harbor-one.jpg", browseHash("closed-filters-one"), "image/jpeg")
+	browsePhotoNode(t, s, "harbor-two.jpg", browseHash("closed-filters-two"), "image/jpeg")
+	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor","sort":{"field":"name","direction":"asc"}}`)
+	request := PhotoBrowseRequest{Query: value, PageSize: 1}
+	page, err := s.ListPhotoAssets(t.Context(), request, nil)
+	require.NoError(t, err)
+	require.NotNil(t, page.Next)
+	searches := 0
+	recordPhotoStatements(t, s, func(statement string) {
+		if strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
+			searches++
+		}
+	})
+	next, err := s.ListPhotoAssets(t.Context(), request, page.Next)
+	require.NoError(t, err)
+	require.Len(t, next.Items, 1)
+	require.NotEqual(t, page.Items[0].AssetID, next.Items[0].AssetID)
+	require.Zero(t, searches)
+}
+
 func TestPhotoSearchMatchSnapshotRaces(t *testing.T) {
 	t.Parallel()
 	for _, order := range []string{"before pin", "after pin", "commit in flight"} {

@@ -211,7 +211,7 @@ func (s *Store) ListPhotoAssets(
 				return err
 			}
 			searchKey = key
-			if !hit && !reflect.DeepEqual(unpicked.Filters, compiled.Query.Filters) {
+			if !hit && (boundary != nil || len(dimensions) == 0 || !reflect.DeepEqual(unpicked.Filters, compiled.Query.Filters)) {
 				listed, err = listPhotoSearchMatch(ctx, q, unpicked, request.Hidden, generation.ID, coverage, read)
 				if err != nil {
 					return err
