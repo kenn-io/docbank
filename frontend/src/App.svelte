@@ -4770,15 +4770,15 @@
               onclick={() => navigatePhotos("/photos")}
               ><LibraryIcon size="16" aria-hidden="true" />Library</button
             >
-            {#if tiles.tile_url || mapMode}<button
-                type="button"
-                class="nav-item"
-                aria-current={mapMode ? "page" : undefined}
-                onclick={() =>
-                  navigatePhotos(
-                    mapMode ? photoPath : albumID ? `/photos/map/${albumID}` : "/photos/map",
-                  )}><MapPinIcon size="16" aria-hidden="true" />Map</button
-              >{/if}
+            <button
+              type="button"
+              class="nav-item"
+              aria-current={mapMode ? "page" : undefined}
+              onclick={() =>
+                navigatePhotos(
+                  mapMode ? photoPath : albumID ? `/photos/map/${albumID}` : "/photos/map",
+                )}><MapPinIcon size="16" aria-hidden="true" />Map</button
+            >
             <button
               type="button"
               class="nav-item"

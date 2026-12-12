@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,7 +21,7 @@ func TestPrepareWindowSettingsEditAndPublish(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 	folder := filepath.Join(t.TempDir(), "backup")
 	zone := "Asia/Tokyo"
-	candidate, err := PrepareWindowSettings(root, &folder, &zone)
+	candidate, err := PrepareWindowSettings(root, &folder, &zone, nil)
 	require.NoError(t, err)
 	require.Contains(t, string(candidate), "[web]")
 	require.Contains(t, string(candidate), "# keep")
@@ -38,7 +39,7 @@ func TestPrepareWindowSettingsEditAndPublish(t *testing.T) {
 	require.Equal(t, candidate, data)
 
 	invalid := "Invalid/Timezone"
-	_, err = PrepareWindowSettings(root, &folder, &invalid)
+	_, err = PrepareWindowSettings(root, &folder, &invalid, nil)
 	require.Error(t, err)
 	data, err = os.ReadFile(path)
 	require.NoError(t, err)
@@ -47,7 +48,7 @@ func TestPrepareWindowSettingsEditAndPublish(t *testing.T) {
 	root = t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte("backup = { keep_last = 3 }\nweb = { enabled = true }\n"), 0o600))
 	folder = filepath.Join(t.TempDir(), "backup")
-	data, err = PrepareWindowSettings(root, &folder, &zone)
+	data, err = PrepareWindowSettings(root, &folder, &zone, nil)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "backup.repo =")
 	require.NotContains(t, string(data), "web.timeline_timezone =")
@@ -55,6 +56,95 @@ func TestPrepareWindowSettingsEditAndPublish(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, folder, parsed.Backup.Repo)
 	require.Equal(t, zone, parsed.Web.TimelineTimezone)
+}
+
+func TestPrepareWindowSettingsMapTiles(t *testing.T) {
+	t.Parallel()
+	tiles, err := MapTilesForProvider("geoapify", "made-up&key")
+	require.NoError(t, err)
+	const custom = "tile_url = \"https://tiles.example.org/{z}/{x}/{y}.png\"\nattribution = \"Example\"\n"
+	for _, tc := range []struct {
+		name, original string
+		keeps, omits   string
+	}{
+		{name: "empty file"},
+		{name: "web section", original: "[web]\n# keep\nenabled = true\n", keeps: "# keep"},
+		{name: "existing section", original: "[web.map_tiles]\n# keep\n" + custom + "max_zoom = 7\n", keeps: "# keep"},
+		{name: "mixed case section", original: "[Web.Map_Tiles]\nTile_URL = \"https://tiles.example.org/{z}/{x}/{y}.png\"\nAttribution = \"Example\"\nMax_Zoom = 7\n"},
+		{name: "case-distinct sections", original: "[web.map_tiles]\ntile_url = \"https://one.example.org/{z}/{x}/{y}.png\"\nattribution = \"One\"\nmax_zoom = 7\n[Web.Map_Tiles]\nTile_URL = \"https://two.example.org/{z}/{x}/{y}.png\"\nAttribution = \"Two\"\nMax_Zoom = 8\n"},
+		{name: "mixed case dotted", original: "Web.Map_Tiles.Max_Zoom = 7\n"},
+		{name: "mixed case inline", original: "Web = { Map_Tiles = { Max_Zoom = 7 } }\n"},
+		{name: "inline map_tiles", original: "[web]\nmap_tiles = { max_zoom = 7 }\n", omits: "[web.map_tiles]"},
+		{name: "inline map_tiles in inline web", original: "web = { map_tiles = { max_zoom = 7 } }\n", omits: "[web.map_tiles]"},
+		{name: "inline web", original: "web = { enabled = true }\n", omits: "[web.map_tiles]"},
+		{name: "dotted max_zoom under web", original: "[web]\nmap_tiles.max_zoom = 7\n", omits: "[web.map_tiles]"},
+		{name: "dotted max_zoom at top", original: "web.map_tiles.max_zoom = 7\n", omits: "[web.map_tiles]"},
+		{name: "dotted address under web", original: "[web]\nmap_tiles.tile_url = \"https://tiles.example.org/{z}/{x}/{y}.png\"\nmap_tiles.attribution = \"Example\"\n", omits: "[web.map_tiles]"},
+		{name: "dotted address at top", original: "web.map_tiles.tile_url = \"https://tiles.example.org/{z}/{x}/{y}.png\"\nweb.map_tiles.attribution = \"Example\"\n", omits: "[web.map_tiles]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(tc.original), 0o600))
+			data, err := PrepareWindowSettings(root, nil, nil, &tiles)
+			require.NoError(t, err)
+			require.Contains(t, string(data), tc.keeps)
+			if tc.omits != "" {
+				require.NotContains(t, string(data), tc.omits)
+			}
+			require.NoError(t, PublishWindowSettings(root, data))
+			cfg, err := Load(root)
+			require.NoError(t, err)
+			require.Equal(t, tiles, cfg.Web.MapTiles)
+
+			off, err := MapTilesForProvider("off", "")
+			require.NoError(t, err)
+			data, err = PrepareWindowSettings(root, nil, nil, &off)
+			require.NoError(t, err)
+			if tc.omits != "" {
+				require.NotContains(t, string(data), tc.omits)
+			}
+			require.NoError(t, PublishWindowSettings(root, data))
+			cfg, err = Load(root)
+			require.NoError(t, err)
+			require.Equal(t, MapTilesConfig{MaxZoom: 19}, cfg.Web.MapTiles)
+		})
+	}
+}
+
+func TestMapProviders(t *testing.T) {
+	t.Parallel()
+	tiles, err := MapTilesForProvider("geoapify", " made-up&key ")
+	require.NoError(t, err)
+	require.NoError(t, tiles.Validate())
+	require.Equal(t, "geoapify", tiles.Provider())
+	address, err := url.Parse(tiles.TileURL)
+	require.NoError(t, err)
+	require.Equal(t, url.Values{"apiKey": {"made-up&key"}}, address.Query())
+
+	tiles, err = MapTilesForProvider("usgs", "")
+	require.NoError(t, err)
+	require.NoError(t, tiles.Validate())
+	require.Equal(t, "usgs", tiles.Provider())
+
+	geo, err := MapTilesForProvider("geoapify", "made-up-key")
+	require.NoError(t, err)
+	custom := geo
+	custom.MaxZoom = 12
+	require.Equal(t, "custom", custom.Provider())
+	custom = geo
+	custom.Attribution = "Example credit"
+	require.Equal(t, "custom", custom.Provider())
+	custom = geo
+	custom.TileURL += "&style=dark"
+	require.Equal(t, "custom", custom.Provider())
+
+	require.Equal(t, "off", MapTilesConfig{MaxZoom: 7}.Provider())
+	require.Equal(t, "custom", MapTilesConfig{TileURL: "https://tiles.example.org/{z}/{x}/{y}.png"}.Provider())
+	_, err = MapTilesForProvider("geoapify", " ")
+	require.Error(t, err)
+	_, err = MapTilesForProvider("unknown", "made-up-key")
+	require.Error(t, err)
 }
 
 func TestWatchSettingsEditSections(t *testing.T) {

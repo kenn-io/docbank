@@ -1991,8 +1991,29 @@ changing them. Development builds never send telemetry.
 
 ## Photo map tiles
 
-Maps stay disabled until you configure a raster tile provider and restart the
-daemon:
+Maps stay disabled until you choose a tile provider and restart the daemon. In
+the web app, open **Settings** → **Photos**, pick a provider under **Maps**,
+choose **Save**, then choose **Restart Docbank**. Settings offers two
+providers:
+
+- **Geoapify** needs a free API key from
+  [Geoapify](https://myprojects.geoapify.com/). Its maps cover the world and
+  zoom to level 20.
+- **USGS (US only)** needs no key. It draws the United States to
+  zoom level 16 and only a rough world map elsewhere.
+
+Saving sets `tile_url`, `attribution`, and `max_zoom` for `web.map_tiles` in
+`config.toml`. It updates those keys where the file already has them and adds
+the rest to the most specific table the file already has, so after a save they may sit under `[web]` as
+`map_tiles.tile_url` or at the top as `web.map_tiles.tile_url` rather than in a
+`[web.map_tiles]` section. Choosing **Off** clears the address and credit line.
+Settings changes maps only on the computer running Docbank.
+
+For any other provider, edit `config.toml` and restart the daemon; Settings
+then shows the map as **Custom (config.toml)**. If the file already sets any
+`map_tiles` key, change those keys where they are; adding a second
+`[web.map_tiles]` section, or one beside dotted `map_tiles` keys, makes the
+file invalid. A file with no map keys can use a section:
 
 ```toml
 [web.map_tiles]

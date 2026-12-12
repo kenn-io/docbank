@@ -42,11 +42,32 @@ func (d Deps) backupConfig() config.BackupConfig {
 type windowSettings struct {
 	BackupFolder       string `json:"backup_folder"`
 	DateSearchTimezone string `json:"date_search_timezone"`
+	MapProvider        string `json:"map_provider,omitzero" doc:"Saved photo map: off, geoapify, usgs, or custom. Absent when config.toml can't be read."`
+	MapRestartRequired bool   `json:"map_restart_required"`
+}
+
+// mapRestartRequired reports whether the saved map differs from the running
+// one. With no tile URL on either side, there is no map to change.
+func mapRestartRequired(saved, running config.MapTilesConfig) bool {
+	return saved != running && (saved.TileURL != "" || running.TileURL != "")
+}
+
+// loadSavedForRestart reads config.toml and refuses any hand-edited setting
+// that daemon startup would reject, so a restart can't leave Docbank down.
+func loadSavedForRestart(root string) (config.Config, error) {
+	saved, err := config.Load(root)
+	if err != nil {
+		return saved, err
+	}
+	if err := saved.Validate(); err != nil {
+		return saved, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
+	}
+	return saved, nil
 }
 
 func registerSettingsRoutes(api huma.API, d Deps) {
 	registerSettingsWatches(api, d)
-	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning or watched folders", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, in *struct {
+	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning, watched folders, or the photo map", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, in *struct {
 		Body *struct {
 			// OpenWindow false restarts without opening a browser window, for a
 			// host app that embeds Docbank and brings its own view back.
@@ -57,19 +78,22 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 		if err := requireLoopbackPeer(ctx, "Run docbank daemon restart on the computer running Docbank, then sign in again."); err != nil {
 			return nil, err
 		}
-		var status LocalTextStatus
-		if d.LocalTextStatus != nil {
-			var err error
-			if status, err = d.LocalTextStatus(ctx); err != nil {
-				return nil, fromProcessingError(err)
-			}
-		}
-		saved, err := d.readSavedWatches()
+		saved, err := loadSavedForRestart(d.VaultRoot)
 		if err != nil {
 			return nil, err
 		}
-		if !status.RestartRequired && !saved.RestartRequired {
-			return nil, NewError(http.StatusConflict, "restart_not_required", "No restart is required.")
+		// Search by meaning status is only needed when the file shows no change,
+		// so its failure cannot block a restart for one.
+		if !watchSettingsResult(saved, d.Cfg).RestartRequired && !mapRestartRequired(saved.Web.MapTiles, d.Cfg.Web.MapTiles) {
+			var status LocalTextStatus
+			if d.LocalTextStatus != nil {
+				if status, err = d.LocalTextStatus(ctx); err != nil {
+					return nil, fromProcessingError(err)
+				}
+			}
+			if !status.RestartRequired {
+				return nil, NewError(http.StatusConflict, "restart_not_required", "No restart is required.")
+			}
 		}
 		if d.RestartForSettings == nil {
 			return nil, processingUnavailable()
@@ -84,18 +108,42 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 	type output struct{ Body windowSettings }
 	read := func() *output {
 		folder, zone := d.Settings.values(d.Cfg)
-		return &output{Body: windowSettings{BackupFolder: folder, DateSearchTimezone: zone}}
+		body := windowSettings{BackupFolder: folder, DateSearchTimezone: zone}
+		// An unreadable file leaves out the map so the other settings still load.
+		if web, err := config.LoadWeb(d.VaultRoot); err == nil {
+			body.MapProvider = web.MapTiles.Provider()
+			body.MapRestartRequired = mapRestartRequired(web.MapTiles, d.Cfg.Web.MapTiles)
+		}
+		return &output{Body: body}
 	}
 	huma.Register(api, huma.Operation{OperationID: "getSettings", Method: http.MethodGet, Path: "/api/v1/settings", Summary: "Read machine-local settings"}, func(context.Context, *struct{}) (*output, error) { return read(), nil })
 	huma.Register(api, huma.Operation{OperationID: "setSettings", Method: http.MethodPut, Path: "/api/v1/settings", Summary: "Save machine-local settings"}, func(ctx context.Context, in *struct {
 		Body struct {
 			BackupFolder       *string `json:"backup_folder,omitzero"`
 			DateSearchTimezone *string `json:"date_search_timezone,omitzero"`
+			MapProvider        *string `json:"map_provider,omitzero" doc:"Photo map to save: off, geoapify, or usgs"`
+			MapKey             *string `json:"map_key,omitzero" writeOnly:"true" dependentRequired:"map_provider" doc:"API key, required for geoapify"`
 		}
 	}) (*output, error) {
-		if in.Body.BackupFolder == nil && in.Body.DateSearchTimezone == nil {
+		if in.Body.BackupFolder == nil && in.Body.DateSearchTimezone == nil && in.Body.MapProvider == nil {
 			return read(), nil
-		} else if in.Body.BackupFolder != nil {
+		}
+		var mapTiles *config.MapTilesConfig
+		if in.Body.MapProvider != nil {
+			if err := requireLoopbackPeer(ctx, "maps can only be changed on Docbank's computer"); err != nil {
+				return nil, err
+			}
+			var key string
+			if in.Body.MapKey != nil {
+				key = *in.Body.MapKey
+			}
+			tiles, err := config.MapTilesForProvider(*in.Body.MapProvider, key)
+			if err != nil {
+				return nil, huma.Error422UnprocessableEntity(err.Error())
+			}
+			mapTiles = &tiles
+		}
+		if in.Body.BackupFolder != nil {
 			if err := requireLoopbackPeer(ctx, "backup folders can only be changed on Docbank's computer"); err != nil {
 				return nil, err
 			}
@@ -122,7 +170,7 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 		}
 		d.Settings.writeMu.Lock()
 		defer d.Settings.writeMu.Unlock()
-		candidate, err := config.PrepareWindowSettings(d.VaultRoot, in.Body.BackupFolder, in.Body.DateSearchTimezone)
+		candidate, err := config.PrepareWindowSettings(d.VaultRoot, in.Body.BackupFolder, in.Body.DateSearchTimezone, mapTiles)
 		if err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
