@@ -1462,11 +1462,16 @@ it("keeps the hint usable after leaving Settings during a status read", async ()
   expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
-it("asks again when the download size changes during setup", async () => {
+it.each([false, true])("asks again when setup size changes (refresh: %s)", async (refresh) => {
+  let status: unknown = { ...localOff, download_bytes: 0 };
+  let reads = 0;
   let releasePlan: (plan: typeof localPlan) => void = () => {};
   const pendingPlan = new Promise<typeof localPlan>((resolve) => (releasePlan = resolve));
   const harness = searchWithMeaningOff({
-    status: () => ({ ...localOff, download_bytes: 0 }),
+    status: () => {
+      reads++;
+      return status;
+    },
     plan: () => pendingPlan,
   });
   render(App);
@@ -1475,6 +1480,11 @@ it("asks again when the download size changes during setup", async () => {
   expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
   await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
   expect(await within(hint).findByText(/Turning on search by meaning/)).toBeTruthy();
+  if (refresh) {
+    status = localOff;
+    await submitSearch("notes again");
+    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
+  }
   releasePlan(localPlan);
   const currentHint = await meaningHint();
   await waitFor(() =>
