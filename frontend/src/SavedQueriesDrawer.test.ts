@@ -438,6 +438,11 @@ it("warns that a restored edit replaces a newer version, then saves against the 
   expect(warning.getAttribute("data-tone")).toBe("warning");
   const actions = screen.getByRole("button", { name: "Save changes" }).parentElement!;
   expect(warning.nextElementSibling).toBe(actions);
+  cleanup();
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Theirs" }));
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Mine");
+  expect(screen.getByText(/Saving replaces the newer one/)).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await vi.waitFor(() => expect(revisions).toEqual(['"3"']));
   await screen.findByText("Saved Mine.");
