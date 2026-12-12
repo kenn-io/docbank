@@ -202,18 +202,34 @@ func (s *Store) ListPhotoAssets(
 			return err
 		}
 		useSearch := read != nil && !postgres && compiled.Query.Text != "" && !compiled.Query.Filters.CollapseDuplicates && !photoXMPQueueRestricted(compiled.Query) && len(request.assetIDs) == 0
-		if useSearch && ok {
-			unpicked := photoSearchUnpicked(compiled.Query)
-			listed, err := listPhotoSearchMatch(ctx, q, unpicked, request.Hidden, generation.ID, coverage, read)
+		var searchKey [32]byte
+		var searchMatch *compiledQueryFragment
+		unpicked := photoSearchUnpicked(compiled.Query)
+		if useSearch && (ok || len(dimensions) > 0) {
+			listed, key, hit, err := lookupPhotoSearchMatch(ctx, q, unpicked, request.Hidden, generation.ID, coverage, read)
 			if err != nil {
 				return err
 			}
-			remaining, err := photoSearchRemainder(ctx, q, compiled.Query, unpicked.Filters, request.Hidden, generation.ID, coverage)
-			if err != nil {
-				return err
+			searchKey = key
+			if !hit && !reflect.DeepEqual(unpicked.Filters, compiled.Query.Filters) {
+				listed, err = listPhotoSearchMatch(ctx, q, unpicked, request.Hidden, generation.ID, coverage, read)
+				if err != nil {
+					return err
+				}
+				hit = true
 			}
-			scope.match = combinePhotoSearch(listed, remaining)
+			if hit {
+				searchMatch = &listed
+				if ok {
+					remaining, err := photoSearchRemainder(ctx, q, compiled.Query, unpicked.Filters, request.Hidden, generation.ID, coverage)
+					if err != nil {
+						return err
+					}
+					scope.match = combinePhotoSearch(listed, remaining)
+				}
+			}
 		}
+
 		displayFrom := photoJoins(photoBrowseDisplayFrom, postgres)
 		countFrom := photoJoins(photoBrowseScopeFrom, postgres)
 		if photoXMPQueueRestricted(compiled.Query) {
@@ -269,7 +285,8 @@ func (s *Store) ListPhotoAssets(
 		if boundary == nil && len(dimensions) > 0 {
 			options := defaultSnapshotMaterializeOptions()
 			if useSearch {
-				options.SearchRead = read
+				options.SearchRead, options.SearchKey = read, searchKey
+				options.SearchMatch, options.SearchFilters = searchMatch, unpicked.Filters
 			}
 			var matched compiledQueryFragment
 			// A page sorted by a stored key matches the same photos as its
@@ -283,6 +300,12 @@ func (s *Store) ListPhotoAssets(
 			}
 			if matched.sql != "" {
 				scope.match = matched
+				if useSearch && searchMatch == nil && reflect.DeepEqual(unpicked.Filters, compiled.Query.Filters) {
+					if listed, ok := matched.args[0].(string); ok {
+						read.remember(searchKey, listed)
+						searchMatch = &matched
+					}
+				}
 			}
 		}
 		counted := false
@@ -296,7 +319,7 @@ func (s *Store) ListPhotoAssets(
 		// Stored-key sorts count here; relevance ranking counts the matches it ranks.
 		if boundary == nil && !counted && ok {
 			countScope := scope
-			if len(request.assetIDs) == 0 && !useSearch {
+			if len(request.assetIDs) == 0 && searchMatch == nil {
 				countCompiled, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: request.Hidden}).compile(ctx, request.Query, queryResolver{q: q, postgres: postgres})
 				if err != nil {
 					return err
@@ -319,14 +342,18 @@ func (s *Store) ListPhotoAssets(
 		}
 		if sortField == "relevance" {
 			var population *compiledQueryFragment
-			if useSearch {
+			suggestions, err := photoSuggestionsExist(ctx, q)
+			if err != nil {
+				return err
+			}
+			if useSearch && !suggestions {
 				matched, err := photoSearchRankPopulation(ctx, q, compiled, generation.ID, coverage, read)
 				if err != nil {
 					return err
 				}
 				population = &matched
 			}
-			items, total, err := rankedPhotoRows(ctx, q, compiled, generation.ID, coverage, request.PageSize, population)
+			items, total, err := rankedPhotoRows(ctx, q, compiled, generation.ID, coverage, request.PageSize, population, suggestions)
 			if err != nil {
 				return err
 			}
@@ -813,7 +840,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 		return "", nil, err
 	}
 	candidates := sqlquery.Query{SQL: `SELECT 0 node_id,0 tier,0.0 score WHERE 0`}
-	if names != "" {
+	if names != "" && cached == nil {
 		candidates = photoSearchCandidates(names, content, generation, profile)
 	}
 	// A photo that matches the whole query only with suggestion text ranks no
@@ -834,14 +861,18 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	}
 	// Ranking starts from the matching files, so a narrow search reads little, and
 	// keeps only the sort key, so display columns are read for the returned rows alone.
-	ranking := `WITH eligible AS MATERIALIZED (` + population.sql + `), ` + plainCTE + `candidates AS MATERIALIZED (` + candidates.SQL + `), ranked AS MATERIALIZED (
+	candidateCTE, candidateJoin, candidateColumns := `candidates AS MATERIALIZED (`+candidates.SQL+`), `, `LEFT JOIN candidates ON candidates.node_id=eligible.node_id`, "candidates"
+	if cached != nil {
+		candidateCTE, candidateJoin, candidateColumns = "", "", "eligible"
+	}
+	ranking := `WITH eligible AS MATERIALIZED (` + population.sql + `), ` + plainCTE + candidateCTE + `ranked AS MATERIALIZED (
  SELECT a.asset_id,n.id node_id,n.current_version_id content_version_id,COALESCE(pl.sort_key,'') capture_key,NOT ` + plainMatch + ` suggestion_only,
- CASE WHEN ` + plainMatch + ` THEN COALESCE(MAX(candidates.tier),0) ELSE MIN(COALESCE(MAX(candidates.tier),0),3) END tier,
- COALESCE(CASE WHEN ` + plainMatch + ` THEN MAX(CASE WHEN candidates.tier=5 THEN candidates.score END) END,CASE WHEN ` + plainMatch + ` THEN MAX(CASE WHEN candidates.tier=4 THEN candidates.score END) END,MAX(CASE WHEN candidates.tier=3 THEN candidates.score END),MAX(CASE WHEN candidates.tier=2 THEN candidates.score END),MAX(CASE WHEN candidates.tier=1 THEN candidates.score END),0) score
+ CASE WHEN ` + plainMatch + ` THEN COALESCE(MAX(` + candidateColumns + `.tier),0) ELSE MIN(COALESCE(MAX(` + candidateColumns + `.tier),0),3) END tier,
+ COALESCE(CASE WHEN ` + plainMatch + ` THEN MAX(CASE WHEN ` + candidateColumns + `.tier=5 THEN ` + candidateColumns + `.score END) END,CASE WHEN ` + plainMatch + ` THEN MAX(CASE WHEN ` + candidateColumns + `.tier=4 THEN ` + candidateColumns + `.score END) END,MAX(CASE WHEN ` + candidateColumns + `.tier=3 THEN ` + candidateColumns + `.score END),MAX(CASE WHEN ` + candidateColumns + `.tier=2 THEN ` + candidateColumns + `.score END),MAX(CASE WHEN ` + candidateColumns + `.tier=1 THEN ` + candidateColumns + `.score END),0) score
  FROM eligible CROSS JOIN photo_files member ON member.node_id=eligible.node_id
  CROSS JOIN photo_assets a ON a.asset_id=member.asset_id ` + strings.TrimPrefix(photoBrowseScopeFrom, `photo_assets a`) + `
  ` + plainJoin + `
- LEFT JOIN candidates ON candidates.node_id=eligible.node_id
+ ` + candidateJoin + `
  LEFT JOIN photo_timeline pl ON pl.file_id=f.file_id
  WHERE ` + photoBrowseLiveDisplay + ` AND ` + photoVisibilityPredicate(compiled.photoHidden) + `
  GROUP BY member.asset_id)`
@@ -881,11 +912,7 @@ func photoSuggestionsExist(ctx context.Context, q metadataQuerier) (bool, error)
 }
 
 // rankedPhotoRows returns the best matches and the number of matching photos.
-func rankedPhotoRows(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, pageSize int, population *compiledQueryFragment) ([]PhotoBrowseRow, int64, error) {
-	suggestions, err := photoSuggestionsExist(ctx, q)
-	if err != nil {
-		return nil, 0, err
-	}
+func rankedPhotoRows(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, pageSize int, population *compiledQueryFragment, suggestions bool) ([]PhotoBrowseRow, int64, error) {
 	statement, args, err := rankedPhotoStatement(compiled, generation, coverage, pageSize, false, suggestions, population)
 	if err != nil {
 		return nil, 0, err

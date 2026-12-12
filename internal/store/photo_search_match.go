@@ -58,42 +58,49 @@ func (s *Store) photoSearchRead(revision uint64, idle bool) *photoSearchRead {
 	return &photoSearchRead{store: s, revision: revision}
 }
 
-func (read *photoSearchRead) list(ctx context.Context, q metadataQuerier, statement string, args []any) (string, error) {
-	if read == nil {
-		var value string
-		err := q.QueryRowContext(ctx, statement, args...).Scan(&value)
-		return value, err
+func photoSearchKey(value any) ([32]byte, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return [32]byte{}, err
 	}
-	encoded, err := json.Marshal(struct {
+	return sha256.Sum256(encoded), nil
+}
+
+func photoSearchStatementKey(statement string, args []any) ([32]byte, error) {
+	return photoSearchKey(struct {
 		Statement string
 		Args      []any
 	}{statement, args})
-	if err != nil {
-		return "", err
+}
+
+func (read *photoSearchRead) lookup(key [32]byte) (string, bool) {
+	if read == nil {
+		return "", false
 	}
-	key := sha256.Sum256(encoded)
 	memo := &read.store.photoSearchMemo
 	memo.mu.Lock()
+	defer memo.mu.Unlock()
 	if item := memo.entries[key]; item != nil && photoSearchEntry(item).revision == read.revision {
 		memo.lru.MoveToFront(item)
-		value := photoSearchEntry(item).value
-		memo.mu.Unlock()
-		return value, nil
+		return photoSearchEntry(item).value, true
 	}
-	memo.mu.Unlock()
-	var value string
-	if err := q.QueryRowContext(ctx, statement, args...).Scan(&value); err != nil {
-		return "", err
+	return "", false
+}
+
+func (read *photoSearchRead) remember(key [32]byte, value string) {
+	if read == nil {
+		return
 	}
 	budget := photoSearchMemoBytes
 	if read.store.photoSearchMemoBudget != nil {
 		budget = *read.store.photoSearchMemoBudget
 	}
+	memo := &read.store.photoSearchMemo
 	memo.mu.Lock()
 	defer memo.mu.Unlock()
 	size := len(value) + photoSearchEntryOverhead
 	if read.store.WriteRevision() != read.revision || size > budget || budget <= 0 {
-		return value, nil
+		return
 	}
 	if memo.entries == nil {
 		memo.entries = make(map[[32]byte]*list.Element)
@@ -111,6 +118,26 @@ func (read *photoSearchRead) list(ctx context.Context, q metadataQuerier, statem
 	}
 	memo.entries[key] = memo.lru.PushFront(photoSearchMemoEntry{key, read.revision, value})
 	memo.bytes += size
+}
+
+func (read *photoSearchRead) list(ctx context.Context, q metadataQuerier, statement string, args []any) (string, error) {
+	if read == nil {
+		var value string
+		err := q.QueryRowContext(ctx, statement, args...).Scan(&value)
+		return value, err
+	}
+	key, err := photoSearchStatementKey(statement, args)
+	if err != nil {
+		return "", err
+	}
+	if value, ok := read.lookup(key); ok {
+		return value, nil
+	}
+	var value string
+	if err := q.QueryRowContext(ctx, statement, args...).Scan(&value); err != nil {
+		return "", err
+	}
+	read.remember(key, value)
 	return value, nil
 }
 
@@ -165,11 +192,18 @@ func photoSearchRankPopulation(ctx context.Context, q metadataQuerier, compiled 
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	population.sql = `SELECT json_group_array(node_id) FROM (` + population.sql + `)`
-	statement, args, err := bindQueryPopulation(population, coverage, generation)
+	matched, args, err := bindQueryPopulation(population, coverage, generation)
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
+	names, content := photoTextOperands(base)
+	candidates := "SELECT 0 node_id,0 tier,0.0 score WHERE 0"
+	if names != "" {
+		candidate := photoSearchCandidates(names, content, generation, profile)
+		candidates = candidate.SQL
+		args = append(args, candidate.Args...)
+	}
+	statement := `WITH matched AS MATERIALIZED (` + matched + `), candidates AS MATERIALIZED (` + candidates + `) SELECT json_group_array(json_array(matched.node_id,candidates.tier,CASE WHEN candidates.score IS NULL THEN NULL ELSE json(printf('%!.17g',candidates.score)) END)) FROM matched LEFT JOIN candidates ON candidates.node_id=matched.node_id`
 	listed, err := read.list(ctx, q, statement, args)
 	if err != nil {
 		return compiledQueryFragment{}, err
@@ -177,7 +211,7 @@ func photoSearchRankPopulation(ctx context.Context, q metadataQuerier, compiled 
 	value := compiled.Query
 	value.Text = ""
 	value.Filters = filtersNotIn(value.Filters, unpicked.Filters)
-	remaining, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: compiled.photoHidden}).compile(ctx, value, queryResolver{q: q})
+	remaining, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: compiled.photoHidden}).compile(ctx, value, queryResolver{q: q})
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
@@ -185,6 +219,13 @@ func photoSearchRankPopulation(ctx context.Context, q metadataQuerier, compiled 
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	predicate = combinePhotoSearch(compiledQueryFragment{sql: `n.id IN (SELECT value FROM json_each(?))`, args: []any{listed}}, predicate)
-	return selectCompiledPopulation(predicate, false), nil
+	if seek, seekArgs := photoCaptureSeekRange(compiled); seek != "" {
+		seek = `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`
+		predicate = joinCompiledFragments([]compiledQueryFragment{{sql: seek, args: seekArgs}, predicate}, ` AND `)
+	}
+	predicate = joinCompiledFragments([]compiledQueryFragment{compiledLiveCurrentPredicate(), predicate}, ` AND `)
+	return compiledQueryFragment{
+		sql:  `SELECT n.id node_id,cv.version_id content_version_id,json_extract(j.value,'$[1]') tier,json_extract(j.value,'$[2]') score FROM json_each(?) j CROSS JOIN nodes n ON n.id=json_extract(j.value,'$[0]') JOIN content_versions cv ON cv.node_id=n.id WHERE ` + predicate.sql,
+		args: append([]any{listed}, predicate.args...), relations: predicate.relations,
+	}, nil
 }

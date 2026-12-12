@@ -283,8 +283,12 @@ func BenchmarkPhotoSearchFollowUp(b *testing.B) {
 	require.NoError(b, err)
 	counts := value
 	counts.Sort.Field = "capture_time"
+	year, err := query.Parse([]byte(`{"text":"Synthetic","filters":{"capture_after":"2020-01-01","capture_before":"2021-01-01"},"sort":{"field":"relevance","direction":"desc"}}`))
+	require.NoError(b, err)
+	yearCounts := year
+	yearCounts.Sort.Field = "capture_time"
 	zero := 0
-	for _, part := range []string{"page", "counts", "timeline"} {
+	for _, part := range []string{"page_camera", "page_year", "counts_camera", "counts_year", "timeline"} {
 		for _, enabled := range []bool{false, true} {
 			label := "uncached"
 			if enabled {
@@ -296,11 +300,19 @@ func BenchmarkPhotoSearchFollowUp(b *testing.B) {
 			b.Run(part+"/"+label, func(b *testing.B) {
 				run := func() error {
 					switch part {
-					case "page":
-						_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: value, PageSize: 250}, nil)
+					case "page_camera", "page_year":
+						selected := value
+						if part == "page_year" {
+							selected = year
+						}
+						_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: selected, PageSize: 250}, nil)
 						return err
-					case "counts":
-						_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: counts, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}}, nil)
+					case "counts_camera", "counts_year":
+						selected := counts
+						if part == "counts_year" {
+							selected = yearCounts
+						}
+						_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: selected, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}}, nil)
 						return err
 					default:
 						_, err := s.MaterializeQuerySnapshot(b.Context(), SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
