@@ -597,37 +597,76 @@ func (s photoBrowseScope) bind(statement string, extra ...any) (string, []any, e
 	return bindCompiledRead(statement, s.postgres), args, err
 }
 
-func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
-	var profile *string
+// photoBrowseProfile is the coverage profile that content predicates bind to,
+// or nil to search every headed profile.
+func photoBrowseProfile(coverage CoverageSelection) *string {
 	if coverage.Configuration == photoBrowseConfiguredCoverage {
-		profile = &coverage.ProfileFingerprint
+		return &coverage.ProfileFingerprint
 	}
+	return nil
+}
+
+// withPhotoEligibleMembers limits a compiled query to files of live, visible
+// assets. A capture range also limits it to members of assets dated in the
+// range, so a ranking window does not cover every photo.
+func withPhotoEligibleMembers(compiled CompiledQuery) CompiledQuery {
 	parts := []compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}
 	if seek, args := photoCaptureSeekRange(compiled); seek != "" {
-		// Rank only members of assets dated in the range, so the window does not cover every photo.
 		parts = append([]compiledQueryFragment{{sql: `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}}, parts...)
 	}
 	compiled.predicate = joinCompiledFragments(parts, ` AND `)
-	return matchedPopulation(compiled, generation, profile)
+	return compiled
 }
 
-func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
-	if !compiled.Query.Filters.CollapseDuplicates {
-		var profile *string
-		if coverage.Configuration == photoBrowseConfiguredCoverage {
-			profile = &coverage.ProfileFingerprint
-		}
-		predicate, err := compiled.bind(generation, profile)
+// photoBrowsePopulation lists the matched files of live, visible assets. With
+// duplicates collapsed, a file stays only when no earlier matched copy exists.
+func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
+	if compiled.Query.Filters.CollapseDuplicates {
+		matched, err := photoBrowseCollapsedMatch(compiled, generation, coverage)
 		if err != nil {
 			return compiledQueryFragment{}, err
 		}
-		return withPhotoCaptureSeek(compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id JOIN content_versions cv ON cv.version_id=n.current_version_id WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`, args: predicate.args, relations: predicate.relations}, compiled), nil
+		// The bound predicate joins each version to its node.
+		matched.sql = `SELECT n.id AS node_id,cv.version_id AS content_version_id FROM nodes n CROSS JOIN content_versions cv WHERE ` + matched.sql
+		return matched, nil
 	}
-	population, err := photoBrowsePopulation(compiled, generation, coverage)
+	return matchedPopulation(withPhotoEligibleMembers(compiled), generation, photoBrowseProfile(coverage))
+}
+
+// photoBrowseCollapsedMatch binds the query predicate and the exclusion of
+// files that have an earlier matched copy. Every caller restricts the asset to
+// a live, visible display file, so a matched file of that asset is already
+// eligible; only the search for copies needs the eligibility test, because it
+// spans assets.
+func photoBrowseCollapsedMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
+	profile := photoBrowseProfile(coverage)
+	matched, err := compiled.bind(generation, profile)
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	return compiledQueryFragment{sql: `EXISTS (SELECT 1 FROM photo_files member ` + photoJoins("CROSS JOIN", compiled.postgres) + ` (` + population.sql + `) matched ON matched.node_id=member.node_id WHERE member.asset_id=a.asset_id)`, args: population.args, relations: population.relations}, nil
+	eligible, err := withPhotoEligibleMembers(compiled).bind(generation, profile)
+	if err != nil {
+		return compiledQueryFragment{}, err
+	}
+	return joinCompiledFragments([]compiledQueryFragment{matched, noEarlierDuplicateCopy(eligible)}, ` AND `), nil
+}
+
+func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
+	var predicate compiledQueryFragment
+	var err error
+	if compiled.Query.Filters.CollapseDuplicates {
+		predicate, err = photoBrowseCollapsedMatch(compiled, generation, coverage)
+	} else {
+		predicate, err = compiled.bind(generation, photoBrowseProfile(coverage))
+	}
+	if err != nil {
+		return compiledQueryFragment{}, err
+	}
+	return withPhotoCaptureSeek(compiledQueryFragment{
+		sql:       `EXISTS (SELECT 1 FROM photo_files member JOIN nodes n ON n.id=member.node_id CROSS JOIN content_versions cv WHERE member.asset_id=a.asset_id AND ` + predicate.sql + `)`,
+		args:      predicate.args,
+		relations: predicate.relations,
+	}, compiled), nil
 }
 
 // withPhotoCaptureSeek puts a seek on the timeline's sort-key index in front
@@ -769,10 +808,7 @@ func markSuggestionOnlyMatches(
 
 func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage CoverageSelection, pageSize int, snapshot, suggestions bool) (string, []any, error) {
 	names, content := photoTextOperands(compiled)
-	var profile *string
-	if coverage.Configuration == photoBrowseConfiguredCoverage {
-		profile = &coverage.ProfileFingerprint
-	}
+	profile := photoBrowseProfile(coverage)
 	var population compiledQueryFragment
 	var err error
 	if compiled.Query.Filters.CollapseDuplicates {

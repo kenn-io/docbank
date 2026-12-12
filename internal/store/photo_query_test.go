@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -839,6 +840,189 @@ func checkPhotoBrowseDuplicateScope(t *testing.T, open func(*testing.T) *Store) 
 	browsePhotoNode(t, s, "two.jpg", hash, "image/jpeg")
 	require.Equal(t, int64(2), browsePhotoPage(t, s, `{}`).Total)
 	require.Equal(t, int64(1), browsePhotoPage(t, s, `{"filters":{"collapse_duplicates":true}}`).Total)
+}
+
+func checkPhotoBrowseDuplicateCopies(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	stamp := func(node Node, at string) {
+		_, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, at, node.ID)
+		require.NoError(t, err)
+	}
+	camera := func(node Node, fingerprint string) {
+		browsePhotoMetadata(t, s, node, fingerprint, photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Camera A")))
+	}
+	// Three copies with a modified_at tie, so the node ID breaks it.
+	tieHash := browseHash("copies-tie")
+	tieFirst := browsePhotoNode(t, s, "tie-1.jpg", tieHash, "image/jpeg")
+	tieSecond := browsePhotoNode(t, s, "tie-2.jpg", tieHash, "image/jpeg")
+	tieThird := browsePhotoNode(t, s, "tie-3.jpg", tieHash, "image/jpeg")
+	stamp(tieFirst, "2020-02-01T00:00:00.000000000Z")
+	stamp(tieSecond, "2020-02-01T00:00:00.000000000Z")
+	stamp(tieThird, "2020-02-01T00:00:00.000000000Z")
+	camera(tieFirst, "copies-tie")
+	// The earliest copy fails a name filter, so a later copy represents the photo.
+	nameHash := browseHash("copies-name")
+	earlyName := browsePhotoNode(t, s, "early.jpg", nameHash, "image/jpeg")
+	lateName := browsePhotoNode(t, s, "late-only.jpg", nameHash, "image/jpeg")
+	stamp(earlyName, "2020-01-01T00:00:00.000000000Z")
+	stamp(lateName, "2020-03-01T00:00:00.000000000Z")
+	camera(earlyName, "copies-name")
+	// The earliest copy's asset is excluded, so it cannot represent the photo.
+	skipHash := browseHash("copies-excluded")
+	skipped := browsePhotoNode(t, s, "skipped.jpg", skipHash, "image/jpeg")
+	kept := browsePhotoNode(t, s, "kept.jpg", skipHash, "image/jpeg")
+	stamp(skipped, "2020-01-01T00:00:00.000000000Z")
+	stamp(kept, "2020-04-01T00:00:00.000000000Z")
+	camera(kept, "copies-excluded")
+	asset, err := s.PhotoAssetForNode(ctx, skipped.ID)
+	require.NoError(t, err)
+	_, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
+	require.NoError(t, err)
+	unique := browsePhotoNode(t, s, "unique.jpg", browseHash("copies-unique"), "image/jpeg")
+	camera(unique, "copies-unique")
+
+	nodes := func(page PhotoBrowsePage) []int64 {
+		ids := make([]int64, len(page.Items))
+		for i, item := range page.Items {
+			ids[i] = item.NodeID
+		}
+		return ids
+	}
+	page, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{
+		Query:  snapshotTestQuery(t, `{"sort":{"field":"capture_time","direction":"asc"},"filters":{"collapse_duplicates":true}}`),
+		Facets: []string{"camera"},
+	}, nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), page.Total)
+	require.ElementsMatch(t, []int64{tieFirst.ID, earlyName.ID, kept.ID, unique.ID}, nodes(page))
+	require.Equal(t, int64(4), *page.Facets[0].Total)
+	tag := func(name string, members ...Node) {
+		created, err := s.CreateTag(ctx, name)
+		require.NoError(t, err)
+		for _, node := range members {
+			_, err = s.AssignTag(ctx, created.ID, node.ID, node.Revision)
+			require.NoError(t, err)
+		}
+	}
+	tag("late", lateName)
+	// A filter only the later copy passes moves the representative onto it.
+	page = browsePhotoPage(t, s, `{"syntax":"advanced","text":"tag:late","filters":{"collapse_duplicates":true}}`)
+	require.Equal(t, int64(1), page.Total)
+	require.Equal(t, []int64{lateName.ID}, nodes(page))
+	// Text search ranks by relevance, which reads the collapsed population too.
+	// Lexical queries run on SQLite only.
+	if s.postgresSchema == "" {
+		// "tie" matches all three tied copies; only the earliest may represent them.
+		page = browsePhotoPage(t, s, `{"text":"tie","sort":{"field":"relevance","direction":"desc"},"filters":{"collapse_duplicates":true}}`)
+		require.Equal(t, int64(1), page.Total)
+		require.Equal(t, []int64{tieFirst.ID}, nodes(page))
+		// "late" matches only the later copy, which then represents its photo.
+		page = browsePhotoPage(t, s, `{"text":"late","sort":{"field":"relevance","direction":"desc"},"filters":{"collapse_duplicates":true}}`)
+		require.Equal(t, []int64{lateName.ID}, nodes(page))
+		page = browsePhotoPage(t, s, `{"syntax":"advanced","text":"name:late","filters":{"collapse_duplicates":true}}`)
+		require.Equal(t, []int64{lateName.ID}, nodes(page))
+	}
+}
+
+func checkPhotoBrowseDuplicateStacksAndCounts(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	run, err := s.BeginIngest(ctx, "cli", "synthetic duplicate bursts")
+	require.NoError(t, err)
+	var frames []string
+	for i := range 3 {
+		stamp := time.Date(2024, 6, 10, 12, 0, i, 0, time.UTC).Format(time.RFC3339)
+		frames = append(frames, stackPhoto(t, s, run, fmt.Sprintf("/shots/frame-%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond))
+	}
+	// A later copy of the middle frame, in another folder.
+	copied, err := s.IngestFileExact(ctx, run, s.RootID(), "dup-frame.jpg", browseHash("/shots/frame-1.jpg"), 20, "image/jpeg", "/dups/dup-frame.jpg", "2024-01-01T00:00:00Z")
+	require.NoError(t, err)
+	copyAsset, err := s.PhotoAssetForNode(ctx, copied.ID)
+	require.NoError(t, err)
+	// An asset with two files: its JPEG has an earlier standalone copy.
+	raw := browsePhotoNode(t, s, "pair.raw", browseHash("pair-raw"), "application/octet-stream")
+	jpeg := browsePhotoNode(t, s, "pair.jpg", browseHash("pair-jpeg"), "image/jpeg")
+	jpegAsset, err := s.PhotoAssetForNode(ctx, jpeg.ID)
+	require.NoError(t, err)
+	_, err = s.DetachPhotoFile(ctx, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
+	require.NoError(t, err)
+	pair, err := s.PromotePhotoNode(ctx, raw.ID, nil, PhotoRoleRAW, "")
+	require.NoError(t, err)
+	pair, err = s.AttachPhotoFile(ctx, pair.ID, pair.Revision, jpeg.ID, PhotoRoleImage, nil)
+	require.NoError(t, err)
+	standalone := browsePhotoNode(t, s, "standalone.jpg", browseHash("pair-jpeg"), "image/jpeg")
+	standaloneAsset, err := s.PhotoAssetForNode(ctx, standalone.ID)
+	require.NoError(t, err)
+	tag := func(name string, members ...Node) {
+		created, err := s.CreateTag(ctx, name)
+		require.NoError(t, err)
+		for _, node := range members {
+			var revision int64
+			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT revision FROM nodes WHERE id=$1`, node.ID).Scan(&revision))
+			_, err = s.AssignTag(ctx, created.ID, node.ID, revision)
+			require.NoError(t, err)
+		}
+	}
+	tag("pairjpeg", jpeg)
+	tag("pairdup", jpeg, standalone)
+	// Tagging touches modified_at, so order the copies afterward.
+	for node, at := range map[int64]string{copied.ID: "2030", standalone.ID: "2020"} {
+		_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, at+"-01-01T00:00:00.000000000Z", node)
+		require.NoError(t, err)
+	}
+
+	collapsed := func(extra string) string {
+		return `{` + extra + `"sort":{"field":"capture_time","direction":"asc"},"filters":{"collapse_duplicates":true}}`
+	}
+	plain := PhotoBrowseRequest{Stacks: true, PageSize: 2, Query: snapshotTestQuery(t, `{"sort":{"field":"capture_time","direction":"asc"}}`)}
+	request := plain
+	request.Query = snapshotTestQuery(t, collapsed(""))
+	pages, stacks := stackPages(t, s, request)
+	var ids []string
+	for _, page := range pages {
+		ids = append(ids, page...)
+	}
+	// A stack shows one frame; its other members are listed on the stack.
+	require.Len(t, stacks, 1)
+	require.ElementsMatch(t, frames, stacks[0])
+	var shownFrames, others []string
+	for _, id := range ids {
+		if slices.Contains(frames, id) {
+			shownFrames = append(shownFrames, id)
+		} else {
+			others = append(others, id)
+		}
+	}
+	// Every frame of the burst is listed once, and the copy of the middle frame is not.
+	require.ElementsMatch(t, frames, shownFrames)
+	require.ElementsMatch(t, []string{pair.ID, standaloneAsset.ID}, others)
+	require.NotContains(t, ids, copyAsset.ID)
+	// Stacking the collapsed pages matches stacking the uncollapsed ones.
+	_, plainStacks := stackPages(t, s, plain)
+	require.Len(t, plainStacks, 1)
+	require.ElementsMatch(t, stacks[0], plainStacks[0])
+
+	page := browsePhotoPage(t, s, collapsed(""))
+	require.Equal(t, int64(5), page.Total)
+	calendar, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, collapsed("")), Facets: []string{"capture_day"}})
+	require.NoError(t, err)
+	require.Equal(t, int64(5), *facetByDimension(t, calendar, "capture_day").Total)
+
+	for _, tc := range []struct {
+		tag  string
+		want []string
+	}{
+		{"pairjpeg", []string{pair.ID}},
+		{"pairdup", []string{standaloneAsset.ID}},
+	} {
+		raw := collapsed(`"syntax":"advanced","text":"tag:` + tc.tag + `",`)
+		page := browsePhotoPage(t, s, raw)
+		require.Equal(t, int64(len(tc.want)), page.Total, tc.tag)
+		require.Equal(t, tc.want, rowIDs(page.Items), tc.tag)
+	}
 }
 
 func checkPhotoBrowseSavedDuplicateScope(t *testing.T, open func(*testing.T) *Store) {

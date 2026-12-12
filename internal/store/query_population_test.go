@@ -287,3 +287,27 @@ func TestQueryPopulationCoverageUsesConfiguredProfile(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+// The SQL test for an earlier copy ranks nodes exactly as the Go comparison
+// and DuplicateRepresentativeOrder do, including ties on modified_at.
+func TestDuplicateEarlierThanMatchesRepresentativeOrder(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	type node struct {
+		modified string
+		id       int64
+	}
+	nodes := []node{
+		{"2020-01-01T00:00:00Z", 2}, {"2020-01-01T00:00:00Z", 5},
+		{"2020-01-02T00:00:00Z", 1}, {"2019-12-31T00:00:00Z", 9},
+	}
+	for _, a := range nodes {
+		for _, b := range nodes {
+			var earlier bool
+			require.NoError(t, s.db.QueryRowContext(t.Context(),
+				`SELECT `+duplicateEarlierThan("a", "b")+` FROM (SELECT ? AS modified_at, ? AS id) a, (SELECT ? AS modified_at, ? AS id) b`,
+				a.modified, a.id, b.modified, b.id).Scan(&earlier))
+			require.Equal(t, compareDuplicateRepresentatives(a.modified, a.id, b.modified, b.id) < 0, earlier, "%v before %v", a, b)
+		}
+	}
+}
