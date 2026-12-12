@@ -207,6 +207,39 @@ it("identifies a document blocking the search rebuild", async () => {
   expect(screen.queryByText(/^On$/)).toBeNull();
 });
 
+const rebuilding = {
+  ...localOff,
+  active: true,
+  provider: "local" as const,
+  building: true,
+};
+
+it("says which documents could not be indexed", async () => {
+  open("search-by-meaning", {
+    status: { ...rebuilding, failed_documents: ["a.pdf", "b.pdf"] },
+  });
+
+  expect(await screen.findByText(/Couldn't index a\.pdf, b\.pdf/)).toBeTruthy();
+  expect(screen.queryByText(/Can't read/)).toBeNull();
+});
+
+it("rereads a rebuilding status until the rebuild ends", async () => {
+  vi.useFakeTimers();
+  const props = open("search-by-meaning", { status: rebuilding });
+  expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(1);
+
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(props.onreadsearchbymeaning.mock.calls.length).toBeGreaterThan(1);
+});
+
+it("does not reread a finished Search by meaning status", async () => {
+  vi.useFakeTimers();
+  const props = open("search-by-meaning", { status: { ...rebuilding, building: false } });
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(props.onreadsearchbymeaning).toHaveBeenCalledTimes(1);
+});
+
 it("retries a failed Search by meaning status read", async () => {
   const props = open("search-by-meaning", { readError: "Daemon busy" });
   expect((await screen.findByRole("alert")).textContent).toBe("Daemon busy");

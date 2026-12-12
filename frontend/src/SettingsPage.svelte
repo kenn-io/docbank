@@ -113,9 +113,7 @@
           }),
           ...(meaning?.building && {
             turningOn: "Rebuilding",
-            meanwhile: meaning.failed_documents?.length
-              ? `Can't read ${meaning.failed_documents.join(", ")}. Keyword search works meanwhile.`
-              : "Keyword search works meanwhile",
+            meanwhile: rebuildNote(meaning.failed_documents),
           }),
         },
   );
@@ -135,6 +133,13 @@
     if (section === "search-by-meaning") return untrack(onreadsearchbymeaning);
   });
 
+  // A rebuild reports failed documents as it runs, so an open section keeps reading.
+  $effect(() => {
+    if (section !== "search-by-meaning" || !meaning?.building) return;
+    const timer = setInterval(() => untrack(onreadsearchbymeaning), 5_000);
+    return () => clearInterval(timer);
+  });
+
   $effect(() => {
     if (!restartStarted) return;
     const timer = setTimeout(() => (restartTimedOut = true), 15_000);
@@ -145,6 +150,11 @@
   async function switchModel(): Promise<void> {
     await onturnonsearchbymeaning();
     if (searchByMeaning.status?.restart_required && !searchByMeaning.error) await restart();
+  }
+
+  function rebuildNote(failed: string[] = []): string {
+    const meanwhile = "Keyword search works meanwhile";
+    return failed.length ? `Couldn't index ${failed.join(", ")}. ${meanwhile}.` : meanwhile;
   }
 
   function activeState(status: generated.LocalTextStatus): SearchByMeaningState {
@@ -230,6 +240,7 @@
           class="row"
           class:restart={meaning?.restart_required}
           class:smaller={meaning?.smaller_model}
+          class:building={meaning?.building}
         >
           <SearchByMeaningRow
             state={meaningRow}
@@ -314,8 +325,18 @@
     column-gap: var(--space-6);
   }
 
+  /* A long filename wraps in the panel instead of widening the row past it. */
+  .row :global(.kit-search-by-meaning__line) {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
   .row :global(.kit-search-by-meaning__name) {
     display: none;
+  }
+
+  .building :global(.kit-search-by-meaning) {
+    grid-template-columns: max-content minmax(0, 1fr);
   }
 
   .smaller :global(.kit-search-by-meaning) {
