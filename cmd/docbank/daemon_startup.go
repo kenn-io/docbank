@@ -758,7 +758,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		}
 	}
 	if choice.Profile != "" {
-		if choice.Profile == config.LocalTextProfile && !inheritedServer {
+		if choice.Profile == config.LocalTextProfile && choice.Model != "" && !inheritedServer {
 			processingService.SetBuilding(true)
 		}
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
