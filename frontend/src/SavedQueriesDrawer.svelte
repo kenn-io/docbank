@@ -14,7 +14,7 @@
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import Trash2Icon from "@lucide/svelte/icons/trash-2";
   import XIcon from "@lucide/svelte/icons/x";
-  import { Disclosure, Button, IconButton, Spinner, TextInput } from "@kenn-io/kit-ui";
+  import { Disclosure, Button, IconButton, Notice, Spinner, TextInput } from "@kenn-io/kit-ui";
   import "./toolForm.css";
   import { APIError } from "./api-transport.js";
   import { showToast } from "./toast.svelte.js";
@@ -63,6 +63,7 @@
   let failure = $state("");
   let receiptFailed = $state(false);
   let notice = $state("");
+  let staleDraft = $state(false);
   let editorOpen = $state(untrack(() => createSearch));
   // Each search to save has its own draft, so starting a second one keeps the first.
   function newKey(nextKind: SavedQueryKind): string {
@@ -102,7 +103,7 @@
         return;
       ({ name, description, rawQuery, terms } = value);
       if (selected && typeof value.revision === "number" && value.revision !== selected.revision)
-        notice = "This edit was typed against an older version. Saving replaces the newer one.";
+        staleDraft = true;
     } catch {
       // A damaged draft is ignored.
     }
@@ -187,6 +188,7 @@
     else terms = item.payload.terms.map((term) => ({ ...term }));
     failure = "";
     notice = "";
+    staleDraft = false;
     editorKey = `item:${item.id}`;
     baseline = snapshot();
     restore();
@@ -204,6 +206,7 @@
     terms = [{ text: "", color: "#ffcc00" }];
     failure = "";
     notice = "";
+    staleDraft = false;
     editorKey = newKey(nextKind);
     baseline = snapshot();
     restore();
@@ -431,6 +434,13 @@
               </div>
             {/if}
           </div>
+          {#if staleDraft}
+            <Notice
+              tone="warning"
+              title="Newer version saved"
+              message="This edit was typed against an older version. Saving replaces the newer one."
+            />
+          {/if}
           <div class="tool-actions">
             <Button
               disabled={pending}

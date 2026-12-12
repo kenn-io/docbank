@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
 import SavedQueriesDrawer from "./SavedQueriesDrawer.svelte";
 import { canonicalHighlightSet, parseQuery } from "./query.js";
 import { clearToasts, getToasts } from "./toast.svelte.js";
@@ -430,8 +430,16 @@ it("warns that a restored edit replaces a newer version, then saves against the 
   open();
   await fireEvent.click(await screen.findByRole("button", { name: "Rename Theirs" }));
   expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Mine");
-  expect(screen.getByRole("status").textContent).toContain("Saving replaces the newer one");
+  // The warning is a visible warning inside the editor, directly above the buttons it concerns.
+  const editor = screen.getByRole("region", { name: "Definition editor" });
+  const warning = within(editor)
+    .getByText(/Saving replaces the newer one/)
+    .closest(".kit-notice")!;
+  expect(warning.getAttribute("data-tone")).toBe("warning");
+  const actions = screen.getByRole("button", { name: "Save changes" }).parentElement!;
+  expect(warning.nextElementSibling).toBe(actions);
   await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await vi.waitFor(() => expect(revisions).toEqual(['"3"']));
   await screen.findByText("Saved Mine.");
+  expect(screen.queryByText(/Saving replaces the newer one/)).toBeNull();
 });
