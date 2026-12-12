@@ -999,9 +999,7 @@ it.each([
   });
   open(section);
   await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull(),
-  );
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull());
   if (section === "photos") {
     expect(await screen.findByRole("combobox", { name: "Maps: USGS (US only)" })).toBeTruthy();
   }
