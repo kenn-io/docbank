@@ -85,6 +85,7 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		{"no facets", `{}`, nil, 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			s.photoSearchMemo = photoSearchMemo{}
 			counts = 0
 			page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: tc.facets}, nil)
 			require.NoError(t, err)
@@ -117,6 +118,7 @@ func TestPhotoBrowseReusesExactFacetTotal(t *testing.T) {
 		{"selected album, duplicates collapsed", `{"text":"twin","filters":{"set_ids":["` + twins.ID + `"],"collapse_duplicates":true}}`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			s.photoSearchMemo = photoSearchMemo{}
 			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, tc.raw), Facets: all, PageSize: 1}
 			matches, rechecked = 0, 0
 			together, err := s.ListPhotoAssets(t.Context(), request, nil)

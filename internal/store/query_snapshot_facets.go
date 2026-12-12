@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -77,7 +78,7 @@ func materializeSnapshotFacets(
 		case dimension == "person_role":
 			facet, err = materializePersonRoleFacet(facetCtx, q, compiled, generationID, coverage, options.FacetMemberLimit)
 		case dimension == "capture_day":
-			facet, err = materializeCaptureDayFacet(facetCtx, q, compiled, generationID, coverage, options.FacetMemberLimit)
+			facet, err = materializeCaptureDayFacet(facetCtx, q, compiled, generationID, coverage, options.FacetMemberLimit, options.MaxSerializedBytes, options.SearchRead)
 		case options.MaterializeFacet != nil:
 			facet, err = options.MaterializeFacet(facetCtx, dimension)
 		default:
@@ -210,13 +211,44 @@ func materializeSnapshotFacet(
 // not photos, so large libraries still get a timeline.
 func materializeCaptureDayFacet(
 	ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string,
-	coverage CoverageSelection, dayLimit int64,
+	coverage CoverageSelection, dayLimit, maxBytes int64, read *photoSearchRead,
 ) (SnapshotFacet, error) {
 	// The counts below cover Library photos only, so duplicate eligibility must too.
 	compiled.photoHidden = false
 	match, err := photoBrowseMatch(compiled, generation, coverage)
 	if err != nil {
 		return SnapshotFacet{}, err
+	}
+	var yearKey [32]byte
+	seedYear := false
+	if read != nil {
+		unpicked := photoSearchUnpicked(compiled.Query)
+		listed, searchKey, hit, err := lookupPhotoSearchMatch(ctx, q, unpicked, false, generation, coverage, read)
+		if err != nil {
+			return SnapshotFacet{}, err
+		}
+		if reflect.DeepEqual(queryWithoutSnapshotFacet(compiled.Query, snapshotFacetYear).Filters, compiled.Query.Filters) {
+			options := snapshotMaterializeOptions{SearchKey: searchKey, SearchFilters: unpicked.Filters, FacetMemberLimit: dayLimit, MaxSerializedBytes: maxBytes}
+			yearKey, err = photoFacetKey(options, compiled, coverage, snapshotFacetYear)
+			if err != nil {
+				return SnapshotFacet{}, err
+			}
+			seedYear = true
+		}
+		if !hit && !reflect.DeepEqual(unpicked.Filters, compiled.Query.Filters) {
+			listed, err = listPhotoSearchMatch(ctx, q, unpicked, false, generation, coverage, read)
+			if err != nil {
+				return SnapshotFacet{}, err
+			}
+			hit = true
+		}
+		if hit {
+			remaining, err := photoSearchRemainder(ctx, q, compiled.Query, unpicked.Filters, false, generation, coverage)
+			if err != nil {
+				return SnapshotFacet{}, err
+			}
+			match = combinePhotoSearch(listed, remaining)
+		}
 	}
 	statement, args, err := bindQueryPopulationForBackend(compiledQueryFragment{
 		sql: `SELECT COALESCE(pl.day,''),COUNT(*) FROM ` + photoJoins(photoBrowseScopeFrom, compiled.postgres) +
@@ -234,7 +266,13 @@ func materializeCaptureDayFacet(
 	}
 	defer func() { _ = rows.Close() }()
 	values := make([]SnapshotFacetValue, 0)
-	var total, missing int64
+	var total, missing, yearBytes int64
+	var yearCounts map[string]int64
+	var yearLabels map[string]string
+	if seedYear {
+		yearCounts = make(map[string]int64)
+		yearLabels = make(map[string]string)
+	}
 	for rows.Next() {
 		var day string
 		var count int64
@@ -250,12 +288,30 @@ func materializeCaptureDayFacet(
 			return unavailableSnapshotFacet("capture_day", "member_budget_exceeded"), nil
 		}
 		values = append(values, SnapshotFacetValue{Key: day, Label: day, Count: count})
+		if seedYear {
+			runes := []rune(day)
+			if len(runes) > 4 {
+				runes = runes[:4]
+			}
+			year := string(runes)
+			yearCounts[year] += count
+			yearLabels[year] = year
+			yearBytes += count * int64(len(year))
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return SnapshotFacet{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return SnapshotFacet{}, err
+	}
+	if seedYear && total <= dayLimit && 36*total+yearBytes <= maxBytes {
+		value := photoFacetMemoValue{Dimension: snapshotFacetYear, Counts: yearCounts, Labels: yearLabels, Total: total, Missing: missing, Bytes: yearBytes}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return SnapshotFacet{}, err
+		}
+		read.remember(yearKey, string(encoded))
 	}
 	other := int64(0)
 	return SnapshotFacet{
@@ -635,12 +691,16 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 	}
 	searchOnce := !compiled.postgres && compiled.Query.Text != "" && !compiled.Query.Filters.CollapseDuplicates &&
 		len(dimensions) > 1 && !reflect.DeepEqual(unpicked.Filters, compiled.Query.Filters)
+	if options.SearchRead != nil {
+		unpicked = photoSearchUnpicked(compiled.Query)
+		searchOnce = !reflect.DeepEqual(unpicked.Filters, compiled.Query.Filters)
+	}
 	options.MaterializeFacet = func(ctx context.Context, dimension string) (SnapshotFacet, error) {
 		if facet, ok := results[dimension]; ok {
 			return facet, nil
 		}
 		if searchOnce && options.SearchMatch == nil {
-			match, err := listPhotoSearchMatch(ctx, q, unpicked, compiled.photoHidden, generation, coverage)
+			match, err := listPhotoSearchMatch(ctx, q, unpicked, compiled.photoHidden, generation, coverage, options.SearchRead)
 			if err != nil {
 				return SnapshotFacet{}, err
 			}
@@ -651,6 +711,19 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 		for _, candidate := range dimensions {
 			if slices.Contains(photoFacetDimensions, candidate) && (candidate == compiledSetField) == (dimension == compiledSetField) && reflect.DeepEqual(filters, queryWithoutSnapshotFacet(compiled.Query, candidate).Filters) {
 				shared = append(shared, candidate)
+			}
+		}
+		needPageMatch := options.PageMatch != nil && options.PageMatch.sql == "" && options.SearchMatch == nil && reflect.DeepEqual(filters, compiled.Query.Filters)
+		if !needPageMatch {
+			facets, hit, err := photoFacetMemoLoad(ctx, q, compiled, coverage, shared, options)
+			if err != nil {
+				return SnapshotFacet{}, err
+			}
+			if hit {
+				for _, facet := range facets {
+					results[facet.Dimension] = facet
+				}
+				return results[dimension], nil
 			}
 		}
 		facets, err := materializeSharedPhotoFacets(ctx, q, compiled, generation, coverage, shared, options)
@@ -665,25 +738,48 @@ func materializePhotoFacets(ctx context.Context, q metadataQuerier, compiled Com
 	return materializeSnapshotFacets(ctx, q, compiled, generation, coverage, dimensions, nil, options, used)
 }
 
-// listPhotoSearchMatch runs a SQLite photo search and lists what it matches.
-func listPhotoSearchMatch(ctx context.Context, q metadataQuerier, value query.Query, hidden bool, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
+// photoSearchMatchStatement describes the asset match shared across photo requests.
+func photoSearchMatchStatement(ctx context.Context, q metadataQuerier, value query.Query, hidden bool, generation string, coverage CoverageSelection) (string, []any, [32]byte, error) {
 	resolved, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoHidden: hidden}).compile(ctx, value, queryResolver{q: q})
 	if err != nil {
-		return compiledQueryFragment{}, err
+		return "", nil, [32]byte{}, err
 	}
 	scope, err := (photoBrowseScope{coverage: coverage, generation: generation, hidden: hidden}).withCompiledMatch(resolved)
 	if err != nil {
-		return compiledQueryFragment{}, err
+		return "", nil, [32]byte{}, err
 	}
 	statement, args, err := scope.bind(`SELECT json_group_array(a.rowid) FROM ` + photoJoins(photoBrowseScopeFrom, false) + ` WHERE ` + scope.where())
 	if err != nil {
+		return "", nil, [32]byte{}, err
+	}
+	key, err := photoSearchStatementKey(statement, args)
+	return statement, args, key, err
+}
+
+func photoListedAssets(value string) compiledQueryFragment {
+	return compiledQueryFragment{sql: `a.rowid IN (SELECT value FROM json_each(?))`, args: []any{value}}
+}
+
+func lookupPhotoSearchMatch(ctx context.Context, q metadataQuerier, value query.Query, hidden bool, generation string, coverage CoverageSelection, read *photoSearchRead) (compiledQueryFragment, [32]byte, bool, error) {
+	_, _, key, err := photoSearchMatchStatement(ctx, q, value, hidden, generation, coverage)
+	if err != nil {
+		return compiledQueryFragment{}, key, false, err
+	}
+	listed, ok := read.lookup(key)
+	return photoListedAssets(listed), key, ok, nil
+}
+
+// listPhotoSearchMatch runs a SQLite photo search and lists what it matches.
+func listPhotoSearchMatch(ctx context.Context, q metadataQuerier, value query.Query, hidden bool, generation string, coverage CoverageSelection, read *photoSearchRead) (compiledQueryFragment, error) {
+	statement, args, _, err := photoSearchMatchStatement(ctx, q, value, hidden, generation, coverage)
+	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	var listed string
-	if err := q.QueryRowContext(ctx, statement, args...).Scan(&listed); err != nil {
+	listed, err := read.list(ctx, q, statement, args)
+	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	return compiledQueryFragment{sql: `a.rowid IN (SELECT value FROM json_each(?))`, args: []any{listed}}, nil
+	return photoListedAssets(listed), nil
 }
 
 // filtersNotIn returns the filters of value that applied does not already hold.
@@ -706,12 +802,8 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		value.Text = ""
 		value.Filters = filtersNotIn(value.Filters, options.SearchFilters)
 	}
-	memberFilters := value.Filters
-	memberFilters.Cameras, memberFilters.Lenses, memberFilters.Locations = nil, nil, nil
-	memberFilters.ISOMin, memberFilters.ISOMax, memberFilters.GPSBounds = nil, nil, nil
-	memberFilters.CaptureAfter, memberFilters.CaptureBefore = "", ""
 	// These filters read only the display file, so they can test it directly.
-	displayOnly := value.Text == "" && reflect.DeepEqual(memberFilters, query.Filters{})
+	displayOnly := photoFiltersDisplayOnly(value)
 	resolved, err := (queryCompiler{photoDisplayMetadata: true, photoMetadataSet: true, photoDisplayNode: displayOnly, photoHidden: compiled.photoHidden}).compile(ctx, value, queryResolver{q: q, postgres: compiled.postgres})
 	if err != nil {
 		return nil, err
@@ -841,6 +933,7 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 	}
 	defer func() { _ = rows.Close() }()
 	var bytes, projected int64
+	charges := make(map[string]int64, len(dimensions))
 	var group int64
 	var listed string
 	for rows.Next() {
@@ -858,7 +951,9 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 			}
 			added := false
 			for _, label := range labels {
-				bytes += count * int64(len(label))
+				charge := count * int64(len(label))
+				bytes += charge
+				charges[dimension] += charge
 				key := label
 				switch dimension {
 				case compiledCameraField, compiledLensField:
@@ -894,12 +989,15 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 			set.total, set.missing = count, missing
 			projected += missing
 			bytes += 36 * missing
+			charges[compiledSetField] += 36 * missing
 		case "set":
 			set := observations[compiledSetField]
 			set.counts[setID] += count
 			set.preferLabel(compiledSetField, setID, setName)
 			projected += count
-			bytes += count * int64(36+len(setID)+len(setName))
+			charge := count * int64(36+len(setID)+len(setName))
+			bytes += charge
+			charges[compiledSetField] += charge
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -933,11 +1031,18 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 			result = append(result, unavailableSnapshotFacet(dimension, reason))
 			continue
 		}
-		facet, err := finishSnapshotFacet(ctx, q, compiled.Query, dimension, observation.snapshotFacetObservation)
+		value := observation.snapshotFacetObservation
+		value.counts, value.labels = maps.Clone(value.counts), maps.Clone(value.labels)
+		facet, err := finishSnapshotFacet(ctx, q, compiled.Query, dimension, value)
 		if err != nil {
 			return nil, err
 		}
 		result = append(result, facet)
+	}
+	if !exceeded {
+		if err := photoFacetMemoStore(ctx, compiled, coverage, dimensions, options, observations, charges, projected); err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }

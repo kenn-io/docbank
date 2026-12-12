@@ -191,9 +191,8 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 	})
 }
 
-// BenchmarkPhotoStackMixed100K measures browsing, including freshness checks,
-// with interleaved two-frame bursts in healthy and stale source folders.
-func BenchmarkPhotoStackMixed100K(b *testing.B) {
+func benchmarkPhotoMixedFixture(b *testing.B) (*Store, string) {
+	b.Helper()
 	b.StopTimer()
 	s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 	require.NoError(b, err)
@@ -218,7 +217,7 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 			if i%2 != 0 {
 				continue
 			}
-			metadata := document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1, Fields: []document.SourceMetadataFieldV1{photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(stamp, stamp, document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, ""))}}
+			metadata := document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1, Fields: []document.SourceMetadataFieldV1{photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(stamp, stamp, document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, "")), photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(fmt.Sprintf("Synthetic Camera %02d", (i/2)%40)))}}
 			canonical, checksum, err := document.MarshalSourceMetadataV1(metadata)
 			if err != nil {
 				return err
@@ -240,6 +239,14 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 		}
 		return nil
 	}))
+	return s, current
+}
+
+// BenchmarkPhotoStackMixed100K measures browsing, including freshness checks,
+// with interleaved two-frame bursts in healthy and stale source folders.
+func BenchmarkPhotoStackMixed100K(b *testing.B) {
+	s, current := benchmarkPhotoMixedFixture(b)
+	ctx := b.Context()
 	value, err := query.Parse([]byte(`{"sort":{"field":"capture_time","direction":"asc"}}`))
 	require.NoError(b, err)
 	request := PhotoBrowseRequest{Stacks: true, SourceMetadataFingerprint: current, Query: value, PageSize: 250}
@@ -266,5 +273,72 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// BenchmarkPhotoSearchFollowUp measures follow-ups on a synthetic photo vault.
+func BenchmarkPhotoSearchFollowUp(b *testing.B) {
+	s, _ := benchmarkPhotoMixedFixture(b)
+	value, err := query.Parse([]byte(`{"text":"frame","filters":{"cameras":["Synthetic Camera 01"]},"sort":{"field":"relevance","direction":"desc"}}`))
+	require.NoError(b, err)
+	counts := value
+	counts.Sort.Field = "capture_time"
+	year, err := query.Parse([]byte(`{"text":"frame","filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"},"sort":{"field":"relevance","direction":"desc"}}`))
+	require.NoError(b, err)
+	yearCounts := year
+	yearCounts.Sort.Field = "capture_time"
+	s.photoSearchTest = &photoSearchTestHooks{}
+	first := value
+	first.Filters.Cameras = nil
+	b.Run("first_page", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			b.StopTimer()
+			s.photoSearchMemo = photoSearchMemo{}
+			b.StartTimer()
+			_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: first, PageSize: 250}, nil)
+			require.NoError(b, err)
+		}
+	})
+	zero := 0
+	for _, part := range []string{"page_camera", "page_year", "counts_camera", "counts_year", "timeline"} {
+		for _, enabled := range []bool{false, true} {
+			label := "uncached"
+			if enabled {
+				label = "cached"
+				s.photoSearchTest.budget = nil
+			} else {
+				s.photoSearchTest.budget = &zero
+			}
+			b.Run(part+"/"+label, func(b *testing.B) {
+				run := func() error {
+					switch part {
+					case "page_camera", "page_year":
+						selected := value
+						if part == "page_year" {
+							selected = year
+						}
+						_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: selected, PageSize: 250}, nil)
+						return err
+					case "counts_camera", "counts_year":
+						selected := counts
+						if part == "counts_year" {
+							selected = yearCounts
+						}
+						_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: selected, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}}, nil)
+						return err
+					default:
+						_, err := s.MaterializeQuerySnapshot(b.Context(), SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
+						return err
+					}
+				}
+				require.NoError(b, run())
+				b.ReportAllocs()
+				b.ResetTimer()
+				for range b.N {
+					require.NoError(b, run())
+				}
+			})
+		}
 	}
 }
