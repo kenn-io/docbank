@@ -783,15 +783,54 @@ func markSuggestionOnlyMatches(
 	if suggestions, err := photoSuggestionsMatch(ctx, q, compiled); err != nil || !suggestions {
 		return err
 	}
+	var candidates map[string]bool
+	if !compiled.postgres {
+		ids := make([]string, len(items))
+		for i, item := range items {
+			ids[i] = item.AssetID
+		}
+		encoded, err := json.Marshal(ids)
+		if err != nil {
+			return err
+		}
+		rows, err := q.QueryContext(ctx, `SELECT DISTINCT asset_id FROM (`+photoSuggestionAssetsSQL+`) WHERE asset_id IN (SELECT value FROM json_each(?))`, photoSuggestionOperands(compiled), string(encoded))
+		if err != nil {
+			return err
+		}
+		candidates = make(map[string]bool)
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			candidates[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(candidates) == 0 {
+			return nil
+		}
+	}
 	matching := func(withoutSuggestion bool) (map[string]bool, error) {
 		compiled.withoutSuggestion = withoutSuggestion
 		scope, err := newPhotoBrowseScope(ctx, q, compiled, generation, coverage, hidden)
 		if err != nil {
 			return nil, err
 		}
-		ids := make([]string, len(items))
-		for i, item := range items {
-			ids[i] = item.AssetID
+		ids := make([]string, 0, len(items))
+		for _, item := range items {
+			if candidates == nil || candidates[item.AssetID] {
+				ids = append(ids, item.AssetID)
+			}
 		}
 		encoded, err := json.Marshal(ids)
 		if err != nil {
@@ -829,7 +868,7 @@ func markSuggestionOnlyMatches(
 	}
 	for i := range items {
 		id := items[i].AssetID
-		items[i].MatchedAISuggestion = !plain[id] && (lexical == nil || lexical[id])
+		items[i].MatchedAISuggestion = (candidates == nil || candidates[id]) && !plain[id] && (lexical == nil || lexical[id])
 	}
 	return nil
 }
@@ -875,9 +914,8 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 			if plain, err = photoBrowsePopulation(withoutSuggestion, generation, coverage); err != nil {
 				return "", nil, err
 			}
-			assets := `SELECT df.asset_id FROM photo_suggestion_fts JOIN photo_suggestions ps ON ps.id=photo_suggestion_fts.rowid JOIN content_versions sv ON sv.version_id=ps.content_version_id JOIN nodes cur ON cur.id=sv.node_id AND cur.current_version_id=sv.version_id JOIN photo_files df ON df.node_id=sv.node_id JOIN photo_assets da ON da.asset_id=df.asset_id AND da.display_file_id=df.file_id WHERE photo_suggestion_fts MATCH ?`
 			plain.args = append([]any{photoSuggestionOperands(compiled)}, plain.args...)
-			plainCTE = `suggested AS MATERIALIZED (` + assets + `), plain AS MATERIALIZED (SELECT DISTINCT f.asset_id FROM (` + plain.sql + `) matched JOIN photo_files f ON f.node_id=matched.node_id), suggestion_only AS MATERIALIZED (SELECT DISTINCT suggested.asset_id FROM suggested LEFT JOIN plain ON plain.asset_id=suggested.asset_id WHERE plain.asset_id IS NULL), `
+			plainCTE = `suggested AS MATERIALIZED (` + photoSuggestionAssetsSQL + `), plain AS MATERIALIZED (SELECT DISTINCT f.asset_id FROM (` + plain.sql + `) matched JOIN photo_files f ON f.node_id=matched.node_id), suggestion_only AS MATERIALIZED (SELECT DISTINCT suggested.asset_id FROM suggested LEFT JOIN plain ON plain.asset_id=suggested.asset_id WHERE plain.asset_id IS NULL), `
 			plainJoin = `LEFT JOIN suggestion_only ON suggestion_only.asset_id=member.asset_id`
 			plainMatch = `MAX(suggestion_only.asset_id IS NULL)`
 		} else {
@@ -952,6 +990,8 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	}
 	return statement, args, nil
 }
+
+const photoSuggestionAssetsSQL = `SELECT df.asset_id FROM photo_suggestion_fts JOIN photo_suggestions ps ON ps.id=photo_suggestion_fts.rowid JOIN content_versions sv ON sv.version_id=ps.content_version_id JOIN nodes cur ON cur.id=sv.node_id AND cur.current_version_id=sv.version_id JOIN photo_files df ON df.node_id=sv.node_id JOIN photo_assets da ON da.asset_id=df.asset_id AND da.display_file_id=df.file_id WHERE photo_suggestion_fts MATCH ?`
 
 // photoSuggestionsExist reports whether any pending suggestion text exists, so
 // a library with all suggestions decided skips the suggestion-aware passes.
