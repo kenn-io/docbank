@@ -2012,14 +2012,8 @@ func (service *Service) prepareSearch(
 	}
 	requestedMode := mode
 	building := request.Profile == "local-text" && service.building.Load()
-	if building {
-		if mode == retrieval.ModeSemantic {
-			return preparedSearch{}, ErrSemanticUnavailable
-		}
-		if mode == retrieval.ModeHybrid || mode == retrieval.ModeAuto {
-			mode = retrieval.ModeLexical
-		}
-		request.BindingID = ""
+	if building && (mode == retrieval.ModeHybrid || mode == retrieval.ModeAuto) {
+		mode = retrieval.ModeLexical
 	}
 	if request.MediaSources != nil && request.Rerank {
 		return preparedSearch{}, ErrMediaSearchInvalid
@@ -2038,7 +2032,7 @@ func (service *Service) prepareSearch(
 		Owner: "embedded-document-search", LeaseDuration: 5 * time.Minute,
 		MediaEvidence: service.mediaEvidence}
 	var authorization document.EmbeddingAuthorization
-	if !building && len(profile.portable.Embeddings) != 0 {
+	if len(profile.portable.Embeddings) != 0 {
 		selectedSemantic := request.MediaSources != nil && (mode == retrieval.ModeSemantic || mode == retrieval.ModeHybrid)
 		var (
 			binding    document.EmbeddingBindingV1
@@ -2048,6 +2042,9 @@ func (service *Service) prepareSearch(
 			binding, bindingErr = selectSelectedMediaSearchBinding(profile.portable, request.BindingID)
 		} else {
 			binding, bindingErr = selectDocumentSearchBinding(profile.portable, request.BindingID, mode)
+		}
+		if building && mode == retrieval.ModeSemantic && (bindingErr == nil || errors.Is(bindingErr, ErrSemanticUnavailable)) {
+			return preparedSearch{}, ErrSemanticUnavailable
 		}
 		if selectedSemantic && errors.Is(bindingErr, ErrSemanticUnavailable) {
 			mode = retrieval.ModeLexical

@@ -1373,3 +1373,30 @@ func TestLocalTextBuildingWaitsForConsent(t *testing.T) {
 		require.False(t, setup.Service.building.Load())
 	})
 }
+
+func TestLocalTextBuildingRejectsUnknownBinding(t *testing.T) {
+	t.Parallel()
+	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	service := setup.Service
+	service.profiles[config.LocalTextProfile] = service.profiles["pdf"]
+	service.SetBuilding(true)
+	for _, mode := range []string{"auto", "hybrid", "lexical", "semantic"} {
+		t.Run(mode, func(t *testing.T) {
+			request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: mode, BindingID: "unknown", AllLive: &store.SearchOptions{}}
+			require.ErrorIs(t, service.ValidateSearch(t.Context(), request), store.ErrNotFound)
+			_, err := service.Search(t.Context(), request)
+			require.ErrorIs(t, err, store.ErrNotFound)
+		})
+	}
+	for _, mode := range []string{"auto", "hybrid", "lexical"} {
+		request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: mode, BindingID: "chunk", AllLive: &store.SearchOptions{}}
+		require.NoError(t, service.ValidateSearch(t.Context(), request))
+		result, err := service.Search(t.Context(), request)
+		require.NoError(t, err)
+		require.Equal(t, retrieval.ModeLexical, result.ActualMode)
+	}
+	request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", BindingID: "chunk", AllLive: &store.SearchOptions{}}
+	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), ErrSemanticUnavailable)
+	_, err := service.Search(t.Context(), request)
+	require.ErrorIs(t, err, ErrSemanticUnavailable)
+}
