@@ -358,3 +358,81 @@ it("restores a new search's edited query for the same search, and opens another 
   await fireEvent.click(screen.getByText("Edit as JSON"));
   expect(JSON.parse(queryJSON())).toEqual(other);
 });
+
+it("keeps a restored edit bound to the revision it was typed against", async () => {
+  const revisions: (string | null)[] = [];
+  let current = record;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
+    if (request?.method === "PATCH") {
+      revisions.push(new Headers(request.headers).get("If-Match"));
+      return new Response(JSON.stringify({ detail: "Changed elsewhere", code: "stale_revision" }), {
+        status: 412,
+      });
+    }
+    return json({ items: [current], total: 1, limit: 100, offset: 0 });
+  });
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
+  await fireEvent.input(screen.getByLabelText("Definition name"), { target: { value: "Mine" } });
+  cleanup();
+  current = { ...record, name: "Theirs", revision: 3 };
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Theirs" }));
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Mine");
+  await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Changed elsewhere");
+  expect(revisions).toEqual(['"2"']);
+});
+
+it("keeps a separate draft for each search to save", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    json({ items: [], total: 0, limit: 100, offset: 0 }),
+  );
+  const first = parseQuery('{"text":"first"}');
+  const second = parseQuery('{"text":"second"}');
+  for (const [query, value] of [
+    [first, "First draft"],
+    [second, "Second draft"],
+  ] as const) {
+    openCreate(query);
+    await fireEvent.input(screen.getByLabelText("Definition name"), { target: { value } });
+    cleanup();
+  }
+  openCreate(first);
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "First draft");
+});
+
+it("keeps text typed after a reopened form's earlier save started", async () => {
+  const saved = { ...record, name: "First", revision: 3 };
+  let finish!: () => void;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {
+    if (request?.method === "PATCH")
+      return new Promise<Response>((resolve) => {
+        finish = () => resolve(json(saved, 3));
+      });
+    return json({ items: [record], total: 1, limit: 100, offset: 0 });
+  });
+  const first = render(SavedQueriesDrawer, {
+    session: "session",
+    initialQuery: parseQuery("{}"),
+    onload: vi.fn(),
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
+  await fireEvent.input(screen.getByLabelText("Definition name"), { target: { value: "First" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+  first.unmount();
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
+  await fireEvent.input(screen.getByLabelText("Definition name"), { target: { value: "Second" } });
+  finish();
+  await vi.waitFor(() =>
+    expect(getToasts().some((toast) => /Saved First/.test(toast.message))).toBe(true),
+  );
+  cleanup();
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: /^Rename / }));
+  expect(screen.getByLabelText("Definition name")).toHaveProperty("value", "Second");
+});

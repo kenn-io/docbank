@@ -880,3 +880,60 @@ it("opens with the expression the caller passed instead of a stored draft", asyn
     "fresh",
   );
 });
+
+it("restores report terms for the same search the report started from", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
+  openReport("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "beta" } });
+  cleanup();
+  openReport("alpha");
+  expect(term2()).toHaveProperty("value", "beta");
+});
+
+it("stores only what was typed, so restored terms get today's dates", async () => {
+  const bodies: { terms: { dates: { end: string } }[] }[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    if (init?.method === "POST") {
+      bodies.push(JSON.parse(String(init.body)));
+      return json(oldSummary);
+    }
+    return json({ items: [], total: 0 });
+  });
+  openReport("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "beta" } });
+  const stored = Object.entries(localStorage).find(([key]) => key.includes("docbank-term-report"));
+  expect(stored?.[1]).not.toContain("dates");
+  cleanup();
+  openReport("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  await waitFor(() => expect(bodies).toHaveLength(1));
+  expect(bodies[0].terms.map((term) => term.dates.end)).toEqual(
+    Array(2).fill(new Date().toISOString().slice(0, 10)),
+  );
+});
+
+it("keeps terms typed after an earlier report started", async () => {
+  let finish!: () => void;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    if (init?.method === "POST")
+      return new Promise<Response>((resolve) => {
+        finish = () => resolve(json(oldSummary));
+      });
+    return json({ items: [], total: 0 });
+  });
+  const first = openReport("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "beta" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  first.unmount();
+  openReport("alpha");
+  await fireEvent.input(term2(), { target: { value: "gamma" } });
+  finish();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  cleanup();
+  openReport("alpha");
+  expect(term2()).toHaveProperty("value", "gamma");
+});

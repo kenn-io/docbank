@@ -1,5 +1,7 @@
 <script module lang="ts">
   import { Drafts } from "@kenn-io/kit-ui";
+  import { sha256 } from "@noble/hashes/sha2.js";
+  import { bytesToHex } from "@noble/hashes/utils.js";
   const definitionDrafts = new Drafts("docbank-definitions");
 </script>
 
@@ -62,7 +64,13 @@
   let receiptFailed = $state(false);
   let notice = $state("");
   let editorOpen = $state(untrack(() => createSearch));
-  let editorKey = $state(untrack(() => (createSearch ? "new:query" : "")));
+  // Each search to save has its own draft, so starting a second one keeps the first.
+  function newKey(nextKind: SavedQueryKind): string {
+    if (nextKind !== "query") return "new:highlight_set";
+    const text = new TextEncoder().encode(JSON.stringify(initialQuery));
+    return `new:query:${bytesToHex(sha256(text))}`;
+  }
+  let editorKey = $state(untrack(() => (createSearch ? newKey("query") : "")));
   let selected = $state<SavedQuery | null>(null);
   let deleting = $state<SavedQuery | null>(null);
   let kind = $state<SavedQueryKind>("query");
@@ -71,8 +79,6 @@
   let rawQuery = $state(untrack(() => JSON.stringify(initialQuery, null, 2)));
   let terms = $state<HighlightTerm[]>([{ text: "", color: "#ffcc00" }]);
   let baseline = "";
-  // The query "Save this search" opened with, so a draft only returns for the same search.
-  let opened = "";
   let writtenKey = "";
 
   function snapshot(): string {
@@ -80,12 +86,12 @@
   }
 
   // Typed text comes back when the same form opens again.
-  function restore(forQuery?: string): void {
+  function restore(): void {
     try {
       const value = JSON.parse(definitionDrafts.get(editorKey) ?? "null");
       if (
-        typeof value?.name !== "string" ||
-        (forQuery !== undefined && value.opened !== forQuery) ||
+        value?.v !== 1 ||
+        typeof value.name !== "string" ||
         typeof value.description !== "string" ||
         typeof value.rawQuery !== "string" ||
         !Array.isArray(value.terms) ||
@@ -95,16 +101,17 @@
       )
         return;
       ({ name, description, rawQuery, terms } = value);
+      // The draft keeps the revision it was typed against, so a newer saved copy still conflicts.
+      if (selected && typeof value.revision === "number")
+        selected = { ...selected, revision: value.revision };
     } catch {
       // A damaged draft is ignored.
     }
   }
 
-  // "Save this search" restores a draft only for the search it was typed against.
   untrack(() => {
     baseline = snapshot();
-    opened = rawQuery;
-    if (createSearch) restore(opened);
+    if (createSearch) restore();
   });
 
   $effect(() => {
@@ -112,7 +119,8 @@
     const value = snapshot();
     untrack(() => {
       if (value !== baseline) {
-        definitionDrafts.set(editorKey, JSON.stringify({ ...JSON.parse(value), opened }));
+        const revision = selected?.revision;
+        definitionDrafts.set(editorKey, JSON.stringify({ ...JSON.parse(value), v: 1, revision }));
         writtenKey = editorKey;
       } else if (writtenKey === editorKey) {
         definitionDrafts.discard(editorKey);
@@ -197,7 +205,7 @@
     terms = [{ text: "", color: "#ffcc00" }];
     failure = "";
     notice = "";
-    editorKey = `new:${nextKind}`;
+    editorKey = newKey(nextKind);
     baseline = snapshot();
     restore();
   }
@@ -227,12 +235,17 @@
     notice = "";
     pending = true;
     const savingKey = editorKey;
+    const submitted = definitionDrafts.get(savingKey);
+    // Text typed after a reopened form's first save started must outlive that save.
+    const discardSubmitted = () => {
+      if (definitionDrafts.get(savingKey) === submitted) definitionDrafts.discard(savingKey);
+    };
     try {
       const value = definition();
       const saved = asNew
         ? await createSavedQuery(session, { ...value, name, description })
         : await updateSavedQuery(session, selected!, { name, description, payload: value.payload });
-      definitionDrafts.discard(savingKey);
+      discardSubmitted();
       if (!alive) {
         showToast(`Saved ${saved.name}.`);
         return;
@@ -242,7 +255,7 @@
       await refresh(0);
     } catch (cause) {
       // The server committed a different name, so the typed one no longer applies.
-      if (cause instanceof SavedQueryReceiptError) definitionDrafts.discard(savingKey);
+      if (cause instanceof SavedQueryReceiptError) discardSubmitted();
       await mutationFailed(cause);
     } finally {
       if (alive) pending = false;

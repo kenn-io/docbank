@@ -73,24 +73,25 @@
       terms: [newTerm(1, initialExpression)],
     };
   }
-  // Typed terms come back when the form opens again, unless the caller passed an expression.
+  // Typed terms come back when the form opens again for the same search. Dates stay fresh.
+  const typed = (terms: Term[]) => terms.map(({ expression, syntax }) => ({ expression, syntax }));
   function storedTerms(): Term[] | undefined {
-    if (initialExpression) return;
     try {
       const value = JSON.parse(reportDrafts.get("terms") ?? "null");
       if (
-        Array.isArray(value) &&
-        value.length &&
-        value.every(
-          (term: Term) =>
-            typeof term?.number === "number" &&
-            typeof term.expression === "string" &&
-            typeof term.syntax === "string" &&
-            typeof term.dates?.start === "string" &&
-            typeof term.dates.end === "string",
+        value?.v === 1 &&
+        value.opened === initialExpression &&
+        Array.isArray(value.terms) &&
+        value.terms.length &&
+        value.terms.every(
+          (term: { expression: unknown; syntax: unknown }) =>
+            typeof term?.expression === "string" && typeof term.syntax === "string",
         )
       )
-        return value;
+        return value.terms.map((term: { expression: string; syntax: string }, i: number) => ({
+          ...newTerm(i + 1, term.expression),
+          syntax: term.syntax,
+        }));
     } catch {
       // A damaged draft is ignored.
     }
@@ -101,15 +102,18 @@
       return { ...fresh, terms: storedTerms() ?? fresh.terms };
     }),
   );
-  let baseline = untrack(() => JSON.stringify(newDraft().terms));
+  let baseline = untrack(() => JSON.stringify(typed(newDraft().terms)));
   let written = false;
 
   $effect(() => {
     if (!editing) return;
-    const value = JSON.stringify(draft.terms);
+    const value = JSON.stringify(typed(draft.terms));
     untrack(() => {
       if (value !== baseline) {
-        reportDrafts.set("terms", value);
+        reportDrafts.set(
+          "terms",
+          JSON.stringify({ v: 1, opened: initialExpression, terms: typed(draft.terms) }),
+        );
         written = true;
       } else if (written) {
         reportDrafts.discard("terms");
@@ -351,7 +355,7 @@
   function openDraft(): void {
     clearSelectionConflict();
     const fresh = newDraft();
-    baseline = JSON.stringify(fresh.terms);
+    baseline = JSON.stringify(typed(fresh.terms));
     draft = { ...fresh, terms: storedTerms() ?? fresh.terms };
     editing = true;
     error = "";
@@ -359,7 +363,8 @@
   }
 
   function cancelDraft(): void {
-    reportDrafts.discard("terms");
+    if (written) reportDrafts.discard("terms");
+    written = false;
     clearSelectionConflict();
     editing = false;
     error = "";
@@ -411,6 +416,7 @@
     }
     busy = true;
     const submittedFingerprint = JSON.stringify(draft);
+    const submittedTerms = reportDrafts.get("terms");
     const submittedSelection = JSON.stringify(draft.selected_documents);
     const currentSession = session;
     const epoch = generation;
@@ -422,7 +428,11 @@
         date_choices: [],
       };
       const summary = await api.createTermReport(request, { session: currentSession });
-      reportDrafts.discard("terms");
+      // Terms typed after this report started stay stored.
+      if (reportDrafts.get("terms") === submittedTerms) {
+        reportDrafts.discard("terms");
+        written = false;
+      }
       if (epoch !== generation || currentSession !== session) return;
       if (submittedSelection === JSON.stringify(draft.selected_documents)) clearSelectionConflict();
       review = [];
