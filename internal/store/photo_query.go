@@ -343,7 +343,7 @@ func (s *Store) ListPhotoAssets(
 		if sortField == "relevance" {
 			var population *compiledQueryFragment
 			var fill *photoSearchFill
-			suggestions, err := photoSuggestionsMatch(ctx, q, compiled)
+			suggestions, err := photoSuggestionsExist(ctx, q)
 			if err != nil {
 				return err
 			}
@@ -780,7 +780,7 @@ func markSuggestionOnlyMatches(
 	if _, content := photoTextOperands(compiled); content == "" || len(items) == 0 {
 		return nil
 	}
-	if suggestions, err := photoSuggestionsMatch(ctx, q, compiled); err != nil || !suggestions {
+	if suggestions, err := photoSuggestionsExist(ctx, q); err != nil || !suggestions {
 		return err
 	}
 	var candidates map[string]bool
@@ -873,7 +873,7 @@ func markSuggestionOnlyMatches(
 	return nil
 }
 
-func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage CoverageSelection, pageSize int, snapshot, suggestions bool, cached *compiledQueryFragment, fill, restrictSuggestions bool) (string, []any, error) {
+func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage CoverageSelection, pageSize int, snapshot, suggestions bool, cached *compiledQueryFragment, fill bool) (string, []any, error) {
 	names, content := photoTextOperands(compiled)
 	var profile *string
 	if coverage.Configuration == photoBrowseConfiguredCoverage {
@@ -906,7 +906,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 	} else if content != "" && suggestions {
 		withoutSuggestion := compiled
 		withoutSuggestion.withoutSuggestion = true
-		if fill && restrictSuggestions {
+		if fill {
 			// Restrict the suggestion-free pass to photos whose suggestion contains
 			// an operand; other photos cannot change when suggestions are excluded.
 			candidates := compiledQueryFragment{sql: `n.id IN (SELECT pf.node_id FROM photo_files pf JOIN suggested ON suggested.asset_id=pf.asset_id)`}
@@ -963,13 +963,8 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 		if fill {
 			cachePlainJoin, cachePlain := "", "1"
 			if plainCTE != "" {
-				if restrictSuggestions {
-					cachePlainJoin = ` LEFT JOIN photo_files pf ON pf.node_id=eligible.node_id LEFT JOIN suggestion_only ON suggestion_only.asset_id=pf.asset_id`
-					cachePlain = `suggestion_only.asset_id IS NULL`
-				} else {
-					cachePlainJoin = ` LEFT JOIN photo_files pf ON pf.node_id=eligible.node_id LEFT JOIN plain ON plain.asset_id=pf.asset_id`
-					cachePlain = `plain.asset_id IS NOT NULL`
-				}
+				cachePlainJoin = ` LEFT JOIN photo_files pf ON pf.node_id=eligible.node_id LEFT JOIN suggestion_only ON suggestion_only.asset_id=pf.asset_id`
+				cachePlain = `suggestion_only.asset_id IS NULL`
 			}
 			onFirst := `member.asset_id=(SELECT asset_id FROM page LIMIT 1)`
 			cacheColumns = `,CASE WHEN ` + onFirst + ` THEN (SELECT json_group_array(json_array(eligible.node_id,candidates.tier,CASE WHEN candidates.score IS NULL THEN NULL ELSE json(printf('%!.17g',candidates.score)) END,` + cachePlain + `)) FROM eligible LEFT JOIN candidates ON candidates.node_id=eligible.node_id` + cachePlainJoin + `) END,CASE WHEN ` + onFirst + ` THEN (SELECT json_group_array(cache_rowid) FROM ranked) END`
@@ -998,21 +993,6 @@ const photoSuggestionAssetsSQL = `SELECT df.asset_id FROM photo_suggestion_fts J
 func photoSuggestionsExist(ctx context.Context, q metadataQuerier) (bool, error) {
 	var exists bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM photo_suggestion_fts)`).Scan(&exists)
-	return exists, err
-}
-
-// photoSuggestionsMatch detects whether suggestion text can affect this query,
-// including operands under NOT, before building the suggestion-free ranking.
-func photoSuggestionsMatch(ctx context.Context, q metadataQuerier, compiled CompiledQuery) (bool, error) {
-	if compiled.postgres {
-		return photoSuggestionsExist(ctx, q)
-	}
-	match := photoSuggestionOperands(compiled)
-	if match == "" {
-		return false, nil
-	}
-	var exists bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM photo_suggestion_fts WHERE photo_suggestion_fts MATCH ?)`, match).Scan(&exists)
 	return exists, err
 }
 
@@ -1047,8 +1027,8 @@ func (value *photoSearchFirstValue) Scan(src any) error {
 }
 
 func rankedPhotoRows(ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string, coverage CoverageSelection, pageSize int, population *compiledQueryFragment, suggestions bool, fill *photoSearchFill) ([]PhotoBrowseRow, int64, error) {
-	run := func(capture, restrictSuggestions bool) ([]PhotoBrowseRow, int64, error) {
-		statement, args, err := rankedPhotoStatement(compiled, generation, coverage, pageSize, false, suggestions, population, capture, restrictSuggestions)
+	run := func(capture bool) ([]PhotoBrowseRow, int64, error) {
+		statement, args, err := rankedPhotoStatement(compiled, generation, coverage, pageSize, false, suggestions, population, capture)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1073,16 +1053,11 @@ func rankedPhotoRows(ctx context.Context, q metadataQuerier, compiled CompiledQu
 		}
 		return items, total, err
 	}
-	items, total, err := run(fill != nil, true)
+	items, total, err := run(fill != nil)
 	if fill != nil && err != nil && strings.Contains(err.Error(), "subqueries nested too deep") {
-		if suggestions {
-			items, total, err = run(true, false)
-		}
-		if err != nil && strings.Contains(err.Error(), "subqueries nested too deep") {
-			items, total, err = run(false, false)
-			if err == nil {
-				_, err = photoSearchRankPopulation(ctx, q, compiled, generation, coverage, fill.read, suggestions)
-			}
+		items, total, err = run(false)
+		if err == nil {
+			_, err = photoSearchRankPopulation(ctx, q, compiled, generation, coverage, fill.read, suggestions)
 		}
 	}
 	return items, total, err

@@ -311,9 +311,6 @@ func materializeCaptureDayFacet(
 		if err != nil {
 			return SnapshotFacet{}, err
 		}
-		if err := ctx.Err(); err != nil {
-			return SnapshotFacet{}, err
-		}
 		read.remember(yearKey, string(encoded))
 	}
 	other := int64(0)
@@ -1023,13 +1020,6 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		projected = assets
 	}
 	exceeded := projected > options.FacetMemberLimit || bytes > options.MaxSerializedBytes
-	reason := ""
-	if projected > options.FacetMemberLimit {
-		reason = "member_budget_exceeded"
-	}
-	if bytes > options.MaxSerializedBytes {
-		reason = "byte_budget_exceeded"
-	}
 	result := make([]SnapshotFacet, 0, len(dimensions))
 	for _, dimension := range dimensions {
 		observation := observations[dimension]
@@ -1049,8 +1039,10 @@ func materializeSharedPhotoFacets(ctx context.Context, q metadataQuerier, compil
 		}
 		result = append(result, facet)
 	}
-	if err := photoFacetMemoStore(ctx, compiled, coverage, dimensions, options, observations, charges, projected, reason); err != nil {
-		return nil, err
+	if !exceeded {
+		if err := photoFacetMemoStore(ctx, compiled, coverage, dimensions, options, observations, charges, projected); err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }
