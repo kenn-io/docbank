@@ -603,11 +603,7 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 		profile = &coverage.ProfileFingerprint
 	}
 	parts := []compiledQueryFragment{compiled.predicate, {sql: photoBrowseEligibleMemberPredicate(compiled.photoHidden)}}
-	if members := photoCaptureMembers(compiled); members.sql != "" {
-		if ranked {
-			// A leading seek makes SQLite scan search hits once per dated file.
-			members.sql = "+" + members.sql
-		}
+	if members := photoCaptureMembers(compiled, ranked); members.sql != "" {
 		// Rank only members of assets dated in the range, so the window does not cover every photo.
 		parts = append([]compiledQueryFragment{members}, parts...)
 	}
@@ -615,12 +611,17 @@ func photoBrowsePopulation(compiled CompiledQuery, generation string, coverage C
 	return matchedPopulation(compiled, generation, profile)
 }
 
-func photoCaptureMembers(compiled CompiledQuery) compiledQueryFragment {
+func photoCaptureMembers(compiled CompiledQuery, ranked bool) compiledQueryFragment {
 	seek, args := photoCaptureSeekRange(compiled)
 	if seek == "" {
 		return compiledQueryFragment{}
 	}
-	return compiledQueryFragment{sql: `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}
+	prefix := ""
+	if ranked {
+		// A leading seek makes SQLite scan search hits once per dated file.
+		prefix = "+"
+	}
+	return compiledQueryFragment{sql: prefix + `n.id IN (SELECT member.node_id FROM photo_timeline pl JOIN photo_assets pa ON pa.display_file_id=pl.file_id JOIN photo_files member ON member.asset_id=pa.asset_id WHERE ` + seek + `)`, args: args}
 }
 
 func photoBrowseMatch(compiled CompiledQuery, generation string, coverage CoverageSelection) (compiledQueryFragment, error) {
@@ -792,9 +793,7 @@ func rankedPhotoStatement(compiled CompiledQuery, generation string, coverage Co
 		population, err = photoBrowsePopulation(compiled, generation, coverage, true)
 	} else {
 		ranked := compiled
-		if members := photoCaptureMembers(ranked); members.sql != "" {
-			// A leading seek makes SQLite scan search hits once per dated file.
-			members.sql = "+" + members.sql
+		if members := photoCaptureMembers(ranked, true); members.sql != "" {
 			ranked.predicate = joinCompiledFragments([]compiledQueryFragment{members, ranked.predicate}, ` AND `)
 		}
 		population, err = matchedPopulation(ranked, generation, profile)
