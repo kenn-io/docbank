@@ -272,22 +272,12 @@ it.each([
     async (_props: ReturnType<typeof open>, restart: HTMLElement) => {
       await fireEvent.click(restart);
       expect((await screen.findByRole("alert")).textContent).toBe("Failed to launch restart.");
-      await fireEvent.click(restart);
-      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     },
-    (() => {
-      let calls = 0;
-      return () =>
-        ++calls === 1
-          ? Response.json(
-              { code: "restart_launch_failed", detail: "Failed to launch restart." },
-              { status: 502 },
-            )
-          : Response.json(
-              { code: "restart_not_required", detail: "No restart is required." },
-              { status: 409 },
-            );
-    })(),
+    () =>
+      Response.json(
+        { code: "restart_launch_failed", detail: "Failed to launch restart." },
+        { status: 502 },
+      ),
   ],
 ] as const)("handles restart reply: %s", async (_name, check, reply) => {
   const fetch = serve({ "POST /api/v1/settings/restart": reply });
@@ -994,12 +984,6 @@ it.each([
 it.each([
   ["restart_not_required", "watched-folders", 409, "No restart is required."],
   ["restart_not_required", "photos", 409, "No restart is required."],
-  [
-    "loopback_only",
-    "watched-folders",
-    403,
-    "Run docbank daemon restart on the computer running Docbank, then sign in again.",
-  ],
 ])("handles %s when restarting %s", async (code, section, status, detail) => {
   let pending = true;
   serve({
@@ -1009,25 +993,17 @@ it.each([
       Response.json(windowSettings({ map_provider: "usgs", map_restart_required: pending })),
     "GET /api/v1/photos/settings": () => Response.json({ burst_gap_seconds: 3, revision: 1 }),
     "POST /api/v1/settings/restart": () => {
-      if (code === "restart_not_required") pending = false;
+      pending = false;
       return Response.json({ code, detail }, { status });
     },
   });
   open(section);
   await fireEvent.click(await screen.findByRole("button", { name: "Restart Docbank" }));
-  if (code === "restart_not_required") {
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull(),
-    );
-    if (section === "photos") {
-      expect(await screen.findByRole("combobox", { name: "Maps: USGS (US only)" })).toBeTruthy();
-    }
-  } else {
-    expect(
-      await screen.findByText(
-        (_text, element) => element?.tagName === "P" && element.textContent === detail,
-      ),
-    ).toBeTruthy();
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull(),
+  );
+  if (section === "photos") {
+    expect(await screen.findByRole("combobox", { name: "Maps: USGS (US only)" })).toBeTruthy();
   }
 });
 

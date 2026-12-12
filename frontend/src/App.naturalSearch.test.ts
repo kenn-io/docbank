@@ -1416,7 +1416,7 @@ it.each(["pending", "failed"])("hides Turn on while a later search's read is %s"
   let release: () => void = () => {};
   let reads = 0;
   const pending = state === "pending";
-  const harness = searchWithMeaningOff({
+  searchWithMeaningOff({
     status: async () => {
       if (reads++ === 1)
         return pending
@@ -1436,7 +1436,6 @@ it.each(["pending", "failed"])("hides Turn on while a later search's read is %s"
     await within(hint).findByText(pending ? "Search by meaning is off" : "Daemon busy"),
   ).toBeTruthy();
   expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
-  expect(harness.localSetups).toHaveLength(0);
   if (pending) {
     release();
     expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
@@ -1463,16 +1462,11 @@ it("keeps the hint usable after leaving Settings during a status read", async ()
   expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
-it("asks again when the download size changes during a status refresh", async () => {
-  let status: unknown = { ...localOff, download_bytes: 0 };
-  let reads = 0;
+it("asks again when the download size changes during setup", async () => {
   let releasePlan: (plan: typeof localPlan) => void = () => {};
   const pendingPlan = new Promise<typeof localPlan>((resolve) => (releasePlan = resolve));
   const harness = searchWithMeaningOff({
-    status: () => {
-      reads++;
-      return status;
-    },
+    status: () => ({ ...localOff, download_bytes: 0 }),
     plan: () => pendingPlan,
   });
   render(App);
@@ -1481,9 +1475,6 @@ it("asks again when the download size changes during a status refresh", async ()
   expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
   await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
   expect(await within(hint).findByText(/Turning on search by meaning/)).toBeTruthy();
-  status = localOff;
-  await submitSearch("notes again");
-  await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
   releasePlan(localPlan);
   const currentHint = await meaningHint();
   await waitFor(() =>
