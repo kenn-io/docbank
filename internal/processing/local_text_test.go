@@ -22,7 +22,6 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
-	"go.kenn.io/kit/embedlocal"
 )
 
 func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
@@ -178,10 +177,6 @@ func TestLocalTextSelection(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "archive", rerun.Profile, "keep the approved recipe when an earlier name gains an index")
 	setup.Service, setup.Selected = service, "local-text"
-	migration, err := setup.Plan(t.Context(), "local")
-	require.NoError(t, err)
-	require.Equal(t, "local-text", migration.Profile, "a saved Nomic choice upgrades even when another index exists")
-	setup.Model = embedlocal.Granite30MModel
 	fallback, err := setup.Plan(t.Context(), "local")
 	require.NoError(t, err)
 	require.Equal(t, "aaa-unused", fallback.Profile, "a saved fallback never outranks an indexed configured recipe")
@@ -1382,47 +1377,6 @@ func TestLocalTextBuildingWaitsForConsent(t *testing.T) {
 		}
 		require.False(t, setup.Service.building.Load())
 	})
-}
-
-func TestLocalTextFailedDocumentsNamesBlockers(t *testing.T) {
-	t.Parallel()
-	setup := &LocalTextSetup{}
-	names, _ := setup.FailedDocuments()
-	require.Empty(t, names)
-	setup.skip(store.DocumentSummary{ContentVersionID: "a", Name: "synthetic-unreadable.pdf"}, string(store.EmbeddingFailureInputRejected))
-	setup.skip(store.DocumentSummary{ContentVersionID: "b", Name: "synthetic-unreadable.pdf"}, string(store.EmbeddingFailureInvalidResponse))
-	setup.skip(store.DocumentSummary{ContentVersionID: "c", Name: "synthetic-ineligible.bin"}, "")
-	names, incomplete := setup.FailedDocuments()
-	require.Equal(t, []string{"synthetic-unreadable.pdf"}, names)
-	require.False(t, incomplete)
-}
-
-func TestLocalTextFailedDocumentsIndicateOmittedFailures(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name       string
-		limit      int
-		ineligible int
-		failed     int
-		want       []string
-	}{
-		{name: "more than five failures", failed: 6, want: []string{"failed-0.pdf", "failed-1.pdf", "failed-2.pdf", "failed-3.pdf", "failed-4.pdf"}},
-		{name: "failure after full skip cache", limit: 2, ineligible: 2, failed: 1},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			setup := &LocalTextSetup{skipLimit: tc.limit}
-			for i := range tc.ineligible {
-				setup.skip(store.DocumentSummary{ContentVersionID: fmt.Sprintf("ineligible-%d", i), Name: fmt.Sprintf("ineligible-%d.bin", i)}, "")
-			}
-			for i := range tc.failed {
-				setup.skip(store.DocumentSummary{ContentVersionID: fmt.Sprintf("failed-%d", i), Name: fmt.Sprintf("failed-%d.pdf", i)}, string(store.EmbeddingFailureInvalidResponse))
-			}
-			names, incomplete := setup.FailedDocuments()
-			require.Equal(t, tc.want, names)
-			require.True(t, incomplete)
-		})
-	}
 }
 
 func TestLocalTextBuildingRejectsUnknownBinding(t *testing.T) {

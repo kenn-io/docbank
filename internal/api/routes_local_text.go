@@ -9,19 +9,12 @@ import (
 )
 
 type LocalTextStatus struct {
-	SmallerModel bool   `json:"smaller_model"`
-	Active       bool   `json:"active"`
-	Provider     string `json:"provider" enum:",local,ollama,configured"`
+	Active   bool   `json:"active"`
+	Provider string `json:"provider" enum:",local,ollama,configured"`
 	// Server is the host and path of the embedding server a configured provider uses.
 	Server          string `json:"server,omitempty"`
 	DownloadBytes   int64  `json:"download_bytes"`
 	RestartRequired bool   `json:"restart_required"`
-	// Building means the index is still rebuilding, so search answers by keyword.
-	Building bool `json:"building,omitempty"`
-	// FailedDocuments names documents that can't be indexed and hold the rebuild open.
-	FailedDocuments []string `json:"failed_documents,omitempty"`
-	// FailedDocumentsIncomplete means more documents failed than FailedDocuments names.
-	FailedDocumentsIncomplete bool `json:"failed_documents_incomplete,omitempty"`
 }
 
 type LocalTextPlanRequest struct {

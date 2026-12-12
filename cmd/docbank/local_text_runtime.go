@@ -50,11 +50,6 @@ func readLocalText(root string) (config.LocalTextConfig, error) {
 		if err == nil && choice.Targets == nil && (choice.Profile == "" || (choice.Server != "auto" && choice.Server != "local")) {
 			err = errors.New("local-text selection requires a profile and auto or local server")
 		}
-		if err == nil && choice.Model != "" {
-			if _, ok := embedlocal.TextInfoFor(choice.Model); !ok {
-				err = fmt.Errorf("unknown local text model %q", choice.Model)
-			}
-		}
 		if err == nil && choice.Targets != nil {
 			if len(choice.Targets) == 0 || choice.Profile != "" || choice.Server != "" {
 				err = errors.New("embedding server selection requires profiles, model and dimensions")
@@ -80,11 +75,7 @@ func saveLocalText(root string, choice config.LocalTextConfig) error {
 
 func localTextSave(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, logger *slog.Logger) func(string, string) error {
 	return func(name, mode string) error {
-		choice := config.LocalTextConfig{Profile: name, Server: mode}
-		if name == config.LocalTextProfile {
-			choice.Model = embedlocal.Granite30MModel
-		}
-		err := save(root, choice)
+		err := save(root, config.LocalTextConfig{Profile: name, Server: mode})
 		if err == nil {
 			if markerErr := embedlocal.RecordChoice(); markerErr != nil {
 				logger.Warn("record shared search by meaning choice", "error", markerErr)
@@ -198,7 +189,7 @@ func inheritedLocalText(profiles map[string]processing.ProfileConfig) (config.Lo
 	if !recorded {
 		return choice, nil
 	}
-	return config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local", Model: embedlocal.Granite30MModel}, nil
+	return config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}, nil
 }
 
 // localTextCandidate moves one compatible recipe, or supplies the plaintext fallback.
@@ -220,7 +211,6 @@ func localTextCandidate(cfg config.Config, mode, name, model string) (config.Con
 			return cfg, processing.ErrProfileNotConfigured
 		}
 		textBindings := 0
-		textModel := ""
 		for _, binding := range recipe.Embeddings {
 			p, err := cfg.EmbeddingProfile(binding)
 			if err != nil {
@@ -229,10 +219,6 @@ func localTextCandidate(cfg config.Config, mode, name, model string) (config.Con
 			if p.InputKind != string(document.EmbeddingInputRenditionChunk) {
 				continue
 			}
-			if textModel != "" && textModel != p.Model {
-				return cfg, processing.ErrProfileNotConfigured
-			}
-			textModel = p.Model
 			p, err = config.LocalTextEmbedding(p, mode)
 			if err != nil {
 				return cfg, processing.ErrProfileNotConfigured
@@ -501,17 +487,7 @@ func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherit
 	return setup.Backfill(ctx, logger)
 }
 
-// localTextRebuildStatus adds the index rebuild a running search is still waiting on.
-func localTextRebuildStatus(ctx context.Context, setup *processing.LocalTextSetup, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending, inherited, inheritedReady bool, choice config.LocalTextConfig) (api.LocalTextStatus, error) {
-	status, err := localTextStatus(ctx, profiles, service, restartPending, inherited, inheritedReady, choice)
-	if status.Active && service.Building() {
-		status.Building = true
-		status.FailedDocuments, status.FailedDocumentsIncomplete = setup.FailedDocuments()
-	}
-	return status, err
-}
-
-func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending, inherited, inheritedReady bool, choice config.LocalTextConfig) (api.LocalTextStatus, error) {
+func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending, inherited, inheritedReady bool) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
 	for _, profile := range service.Profiles() {
 		if len(profile.QueryEmbeddingBindings) == 0 {
@@ -540,14 +516,7 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 		}
 		return status, nil
 	}
-	model := choice.Model
-	if model == "" {
-		model = embedlocal.Granite30MModel
-		if choice.Profile == config.LocalTextProfile {
-			model = embedlocal.TextModel
-		}
-	}
-	files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: model})
+	files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: embedlocal.Granite30MModel})
 	if err != nil {
 		return status, fmt.Errorf("inspect local embeddings: %w", err)
 	}

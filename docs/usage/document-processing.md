@@ -38,8 +38,7 @@ If another model, text format, or formatted input limit above 2,046 rune tokens
 requires a separate built-in index, the preview tells you before downloading or
 starting work, and your original index stays intact. Vaults without compatible
 indexed recipes use the built-in `local-text` profile with Granite 30M and the
-plaintext extractor. A choice inherited from another app moves to Granite 30M on
-the next daemon start. Existing stock built-in Nomic setups move automatically on the next daemon start. Docbank rebuilds
+plaintext extractor. Saved and inherited built-in Nomic setups move automatically on the next daemon start. Configured profiles and `--embedding-server` selections keep their model. Docbank rebuilds
 the index in the background; names and text remain searchable until the new
 index covers the vault. During the rebuild, hybrid and automatic searches use
 names and text, and explicit semantic searches report that meaning search is

@@ -209,9 +209,8 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			before := search(service, name)
 			require.Equal(t, nodes[0].CurrentVersionID, before[0])
 			localDocuments.Store(0)
-			// A saved selection can outlive revoked consent. Keep startup backfill
-			// idle until Apply grants approval for the selected recipe again.
-			require.NoError(t, os.WriteFile(filepath.Join(layout.Root, "local-text.json"), []byte(`{"version":1,"profile":"local-text","server":"local","model":"bartowski/granite-embedding-30m-english-GGUF:F16"}`), 0600))
+			// Restore the selected recipe while preserving its existing vectors.
+			require.NoError(t, os.WriteFile(filepath.Join(layout.Root, "local-text.json"), []byte(`{"version":1,"profile":"archive","server":"local"}`), 0600))
 			writeDaemonEmbeddingConfig(t, layout.Root, cfg)
 			t.Setenv("DOCBANK_HOME", layout.Root)
 			t.Setenv("DO_NOT_TRACK", "1")
@@ -232,7 +231,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, plan.Profile, choice.Profile)
 			ollama.Close()
-			restored, err := localTextCandidate(cfg, choice.Server, choice.Profile, choice.Model)
+			restored, err := localTextCandidate(cfg, choice.Server, choice.Profile, embedlocal.Granite30MModel)
 			require.NoError(t, err)
 			require.Equal(t, before, search(serviceFor(restored), name))
 			stop = startServe(t)

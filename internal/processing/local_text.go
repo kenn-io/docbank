@@ -95,13 +95,11 @@ type LocalTextSetup struct {
 	CheckLocal    func() error
 	ActivityBegin func()
 	ActivityEnd   func()
-	Model         string
+	OnCovered     func(string) error
 	mu            sync.Mutex
 	// mu also guards the skip cache during the daemon's final idle check.
-	skips      map[localTextSkipKey]*localTextSkip
-	skipWarned bool
-	// failedOmitted marks a failed document the full skip cache couldn't hold, until the next sweep.
-	failedOmitted      bool
+	skips              map[localTextSkipKey]*localTextSkip
+	skipWarned         bool
 	pageSize           int
 	logger             *slog.Logger
 	strict             bool
@@ -133,9 +131,6 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 		names = append([]string{setup.Selected}, slices.DeleteFunc(names, func(name string) bool { return name == setup.Selected })...)
 	}
 	for _, candidate := range names {
-		if setup.Selected == config.LocalTextProfile && setup.Model == "" {
-			break
-		}
 		if candidate == config.LocalTextProfile {
 			continue
 		}
@@ -187,10 +182,6 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 	plan := LocalTextPlan{VaultUID: service.catalog.VaultID(), Profile: name, Server: mode, ProfileFingerprint: profile.record.Fingerprint,
 		Managed: true, Flow: operation.Flow, RetainedClasses: operation.RetainedClasses, Scope: "this vault and new imports",
 		VectorEffect: effect}
-	current, configured := setup.Service.profiles[name]
-	if name == config.LocalTextProfile && setup.Selected == name && configured && current.record.Fingerprint != profile.record.Fingerprint {
-		plan.VectorEffect = "Builds a new local-text index with a smaller model; keyword search works meanwhile"
-	}
 	for _, binding := range profile.portable.Embeddings {
 		plan.Models = append(plan.Models, binding.Model)
 	}
@@ -773,7 +764,7 @@ func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, l
 		}
 		if done {
 			if len(result) == 0 && sweep {
-				for key, skip := range setup.sweepSkips() {
+				for key, skip := range setup.skips {
 					if !skip.seen {
 						delete(setup.skips, key)
 					} else {
@@ -986,13 +977,7 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) bool 
 		logger.Warn(cmp.Or(setup.lane, "local-text")+" skip limit reached; additional ineligible files will be inspected again", "limit", limit)
 		setup.skipWarned = true
 	}
-	return !setup.omit(failed)
-}
-
-// omit records a failed document the skip cache dropped and returns whether it did.
-func (setup *LocalTextSetup) omit(failed bool) bool {
-	setup.failedOmitted = setup.failedOmitted || failed
-	return failed
+	return !failed
 }
 
 func (setup *LocalTextSetup) failedSkips() bool {
@@ -1004,28 +989,6 @@ func (setup *LocalTextSetup) failedSkips() bool {
 		}
 	}
 	return false
-}
-
-// sweepSkips returns the skip cache at the end of a sweep, which re-finds any omitted failure.
-func (setup *LocalTextSetup) sweepSkips() map[localTextSkipKey]*localTextSkip {
-	setup.failedOmitted = false
-	return setup.skips
-}
-
-// FailedDocuments names, up to five, the documents that can't be indexed and so hold the rebuild open,
-// and reports whether it left any out.
-func (setup *LocalTextSetup) FailedDocuments() ([]string, bool) {
-	setup.mu.Lock()
-	defer setup.mu.Unlock()
-	var names []string
-	for key, entry := range setup.skips {
-		if entry.failed {
-			names = append(names, key.name)
-		}
-	}
-	slices.Sort(names)
-	names = slices.Compact(names)
-	return names[:min(len(names), 5)], setup.failedOmitted || len(names) > 5
 }
 
 // Pending checks current work before idle shutdown, including imports admitted
@@ -1096,7 +1059,12 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 						var active bool
 						active, err = setup.Service.ProfileConsentActive(ctx, setup.Selected)
 						if err == nil && active {
-							setup.Service.SetBuilding(false)
+							if setup.OnCovered != nil && setup.Service.Building() {
+								err = setup.OnCovered(setup.Service.profiles[setup.Selected].record.Fingerprint)
+							}
+							if err == nil {
+								setup.Service.SetBuilding(false)
+							}
 						}
 					}
 				}
