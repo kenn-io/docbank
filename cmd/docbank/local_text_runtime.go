@@ -479,10 +479,10 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger) error {
 	return runLocalTextWithRetry(ctx, setup, inherited, managed, ready, logger, func(ctx context.Context) error {
 		return jobs.Idle(ctx, 5*time.Second, false)
-	})
+	}, setup.Backfill)
 }
 
-func runLocalTextWithRetry(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger, wait func(context.Context) error) error {
+func runLocalTextWithRetry(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger, wait func(context.Context) error, backfill func(context.Context, *slog.Logger) error) error {
 	if inherited {
 		building := setup.Service.Building()
 		for {
@@ -508,7 +508,7 @@ func runLocalTextWithRetry(ctx context.Context, setup *processing.LocalTextSetup
 		}
 		ready.Store(true)
 	}
-	return setup.Backfill(ctx, logger)
+	return backfill(ctx, logger)
 }
 
 func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending, inherited, inheritedReady bool) (api.LocalTextStatus, error) {

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
@@ -45,7 +44,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	failure := errors.New("synthetic helper startup failure")
 	setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error { return failure }}
 	var ready atomic.Bool
-	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return failure })
+	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return failure }, setup.Backfill)
 	require.ErrorIs(t, err, failure)
 	require.False(t, ready.Load())
 	require.True(t, service.Building())
@@ -63,7 +62,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 			return failure
 		}
 		return nil
-	})
+	}, setup.Backfill)
 	require.ErrorIs(t, err, failure)
 	require.Equal(t, 2, waits)
 	require.True(t, service.Building(), "inactive consent must retain the helper failure gate")
@@ -83,7 +82,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 		return nil
 	}
 	setup.OnCovered = func(string) error { cancel(); return nil }
-	err = runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return nil })
+	err = runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return nil }, setup.Backfill)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 2, attempts)
 	require.True(t, ready.Load())
@@ -92,7 +91,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	_, err = service.RevokeConsent(t.Context())
 	require.NoError(t, err)
 	service.SetBuilding(true)
-	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return failure })
+	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return failure }, setup.Backfill)
 	require.ErrorIs(t, err, failure)
 	require.True(t, service.Building(), "inactive consent must retain the incomplete index gate")
 	choice, err := readLocalText(root)
@@ -107,6 +106,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	waits = 0
 	done := make(chan error, 1)
 	waiting := make(chan struct{})
+	backfilling := make(chan struct{})
 	resume := make(chan struct{})
 	go func() {
 		done <- runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(ctx context.Context) error {
@@ -118,6 +118,10 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
+		}, func(ctx context.Context, _ *slog.Logger) error {
+			close(backfilling)
+			<-ctx.Done()
+			return ctx.Err()
 		})
 	}()
 	<-waiting
@@ -135,7 +139,8 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	request := processing.SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}}
 	require.ErrorIs(t, service.ValidateSearch(ctx, request), processing.ErrSemanticUnavailable)
 	close(resume)
-	require.Eventually(t, ready.Load, 5*time.Second, time.Millisecond)
+	<-backfilling
+	require.True(t, ready.Load())
 	require.True(t, service.Building(), "renewal must retain an incomplete index gate")
 	cancel()
 	err = <-done
@@ -150,6 +155,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 		attempts := 0
 		started := make(chan struct{})
 		release := make(chan struct{})
+		backfilling := make(chan struct{})
 		setup.Startup = func(ctx context.Context, _ bool, _ string) error {
 			attempts++
 			if attempts == 1 {
@@ -163,12 +169,17 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 		go func() {
 			done <- runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(ctx context.Context) error {
 				return ctx.Err()
+			}, func(ctx context.Context, _ *slog.Logger) error {
+				close(backfilling)
+				<-ctx.Done()
+				return ctx.Err()
 			})
 		}()
 		<-started
 		require.True(t, service.Building())
 		close(release)
-		require.Eventually(t, ready.Load, 5*time.Second, time.Millisecond)
+		<-backfilling
+		require.True(t, ready.Load())
 		if !building {
 			require.False(t, service.Building(), "helper recovery must restore completed coverage")
 			require.NoError(t, service.ValidateSearch(ctx, request))
