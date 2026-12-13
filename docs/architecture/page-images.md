@@ -121,6 +121,9 @@ SHA-256, and size. No operation falls back to the current head.
 | Cancel an exact job | `POST /api/v1/pages/jobs/{id}/cancel` |
 | Read PNG bytes bound to source, page, frame, recipe and image hashes | `GET /api/v1/pages/image` |
 
+`GET /api/v1/pages/runtime` names no document and reports whether the page
+helper is ready. The web app offers **Redact PDF** only when it is.
+
 The OpenAPI document describes the request fields. Inventory returns complete
 frame and count authority separately from available images and their actual
 recipes, and it rejects responses with more than 16,000 retained image

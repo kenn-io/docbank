@@ -404,6 +404,9 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		(path == "/api/v1/workspace/queries" || isWorkspaceQueryPagePath(path) || isSavedQueryRunPath(path)) {
 		return true
 	}
+	if path == "/api/v1/pages/runtime" {
+		return method == http.MethodGet && r.URL.RawQuery == ""
+	}
 	if path == "/api/v1/pages/inventory" || path == "/api/v1/pages/jobs" {
 		return method == http.MethodPost && r.URL.RawQuery == ""
 	}

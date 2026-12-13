@@ -259,6 +259,7 @@ describe("hosted component isolation", () => {
       authorizationRevision: samplePDFNode.revision,
       previewAvailable: true,
       onauthfailure: vi.fn(),
+      redactionAvailable: true,
     });
 
     await waitFor(() =>
@@ -301,6 +302,7 @@ describe("hosted component isolation", () => {
       node: samplePDFNode,
       onauthfailure: vi.fn(),
       onclose: vi.fn(),
+      redactionAvailable: true,
     });
 
     await waitFor(() => expect(requested).toContain("/api/daemon/web-download"));

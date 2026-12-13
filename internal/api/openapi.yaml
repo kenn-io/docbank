@@ -13230,6 +13230,25 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/document
         name: document
+    PageRuntimeResponse:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/PageRuntimeResponse.json
+          format: uri
+          readOnly: true
+          type: string
+        runtime_available:
+          type: boolean
+      required:
+        - runtime_available
+      type: object
+      x-go-type: api.PageRuntimeResponse
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
     PageSelectionRequest:
       additionalProperties: false
       properties:
@@ -30258,6 +30277,23 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Cancel a render job and fence late output
+  /api/v1/pages/runtime:
+    get:
+      operationId: pageRuntime
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PageRuntimeResponse"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Report whether the page helper is ready
   /api/v1/path:
     get:
       description: path is a query parameter (one well-defined encoding; catch-all URL segments are ambiguous for encoded slashes). Must start with '/'; '/' resolves the root.

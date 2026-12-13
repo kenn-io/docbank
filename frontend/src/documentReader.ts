@@ -21,8 +21,10 @@ export function pdfRedactionAction(
   source: SelectedSource | undefined,
   node: Node | undefined,
   needsRefresh: boolean,
+  available: boolean,
 ): { disabledReason: string } | undefined {
   if (
+    !available ||
     !source ||
     source.kind !== "live" ||
     parseMediaType(source.mimeType) !== "application/pdf" ||

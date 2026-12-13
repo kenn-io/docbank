@@ -556,32 +556,33 @@
   }
 
   let hasProductions = $state(false);
+  let redactionAvailable = $state(false);
   let productionsDiscoveryRevision = $state(0);
   $effect(() => {
     void productionsDiscoveryRevision;
     const session = webSession;
     if (!session || hostedRoute) return;
     const controller = new AbortController();
+    const live = () => !controller.signal.aborted && session === webSession;
+    const onFailure = (cause: unknown) => {
+      if (live() && cause instanceof APIError && cause.status === 401) handleFailure(cause);
+    };
     for (const listing of [
       generated.listPackages({ limit: 1 }, { session, signal: controller.signal }),
       generated.listBatesExports({ limit: 1 }, { session, signal: controller.signal }),
     ]) {
       void listing
         .then((result) => {
-          if (!controller.signal.aborted && session === webSession) {
-            hasProductions ||= result.items.length > 0;
-          }
+          if (live()) hasProductions ||= result.items.length > 0;
         })
-        .catch((cause: unknown) => {
-          if (
-            !controller.signal.aborted &&
-            session === webSession &&
-            cause instanceof APIError &&
-            cause.status === 401
-          )
-            handleFailure(cause);
-        });
+        .catch(onFailure);
     }
+    void generated
+      .pageRuntime({ session, signal: controller.signal })
+      .then((runtime) => {
+        if (live()) redactionAvailable = runtime.runtime_available;
+      })
+      .catch(onFailure);
     return () => controller.abort();
   });
   let nodeVersionHash = $state(location.hash);
@@ -2219,6 +2220,7 @@
     disposeBrowserSession?.();
     webSession = session.token;
     hasProductions = false;
+    redactionAvailable = false;
     keySession = keyLogin;
     error = "";
     uploadChannelError = "";
@@ -6258,6 +6260,7 @@
                     onauthfailure={handleFailure}
                     node={selected.node}
                     path={selected.path}
+                    {redactionAvailable}
                     protected={membership?.protected}
                     tags={selectedTags}
                     tagsLoading={selectedTagsLoading}
@@ -6405,6 +6408,7 @@
           authorizationRevision={reader.revision}
           node={selectedTagsLoading ? undefined : (currentInspectorNode ?? undefined)}
           actionsDisabled={liveSelectionNeedsRefresh}
+          {redactionAvailable}
           onauthfailure={handleFailure}
           onclose={closeReader}
         />
