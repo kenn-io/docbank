@@ -2638,7 +2638,6 @@
     tagFilterID = "";
     clearBulkSelection();
     error = "";
-    loadFailure = null;
   }
 
   function handleFailure(cause: unknown): void {
@@ -4653,7 +4652,7 @@
           loadFailure &&
           !(loadFailure.cause instanceof APIError && loadFailure.cause.status === 404)
         )
-          loadFailure = { ...loadFailure, retry: () => void openPath(path), rereadOnReturn: false };
+          loadFailure = { ...loadFailure, retry: () => void openPath(path) };
         return;
       }
       // Clear only after loadDirectory saved the previous view for Back.
