@@ -45,7 +45,7 @@ require (
 	github.com/yuin/goldmark/v2 v2.1.16
 	go.kenn.io/kata v0.26.0
 	go.kenn.io/kit v0.66.1-0.20261213172534-a4430ab82f3a
-	go.kenn.io/kit/kennembed v0.0.0-20261212235744-c4ce2f05c851
+	go.kenn.io/kit/kennembed v0.1.0
 	golang.org/x/crypto v0.60.0
 	golang.org/x/image v0.48.0
 	golang.org/x/mod v0.43.0
