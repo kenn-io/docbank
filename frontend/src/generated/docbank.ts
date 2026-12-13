@@ -4108,6 +4108,7 @@ export interface LocalTextStatus {
   download_bytes: number;
   failed_documents?: LocalTextFailure[];
   provider: LocalTextStatusProvider;
+  rebuilding?: boolean;
   restart_required: boolean;
   server?: string;
 }

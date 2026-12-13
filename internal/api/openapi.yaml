@@ -9028,6 +9028,8 @@ components:
             - ollama
             - configured
           type: string
+        rebuilding:
+          type: boolean
         restart_required:
           type: boolean
         server:

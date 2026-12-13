@@ -666,12 +666,21 @@ func TestLocalTextStatusProvider(t *testing.T) {
 
 			status, err := localTextStatus(t.Context(), profiles, service, restartPending.Load(), tc.inherited, inheritedReady)
 			require.NoError(t, err)
+			require.False(t, status.Rebuilding)
 			require.Equal(t, tc.provider, status.Provider)
 			require.Equal(t, tc.shown, status.Server)
 			require.Equal(t, tc.pending, status.RestartRequired)
 			require.Equal(t, tc.provider != "", status.Active)
 			if tc.provider == "" {
 				require.Positive(t, status.DownloadBytes)
+			}
+			if tc.inherited && tc.startupFailed {
+				// An unfinished index reads as rebuilding, even before the helper is ready.
+				service.SetBuilding(true)
+				status, err = localTextStatus(t.Context(), profiles, service, false, true, false)
+				require.NoError(t, err)
+				require.True(t, status.Active)
+				require.True(t, status.Rebuilding)
 			}
 		})
 	}

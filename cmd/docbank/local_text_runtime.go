@@ -517,18 +517,19 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 		if len(profile.QueryEmbeddingBindings) == 0 {
 			continue
 		}
+		rebuilding := profile.Name == config.LocalTextProfile && service.Building()
 		if inherited && profile.Name == config.LocalTextProfile {
 			active, err := service.ProfileConsentActive(ctx, profile.Name)
 			if err != nil {
 				return status, err
 			}
-			if !active || !inheritedReady {
+			if !active || (!inheritedReady && !rebuilding) {
 				continue
 			}
 		}
 		name := profile.QueryEmbeddingBindings[0]
 		binding := profiles[profile.Name].EmbeddingDisclosures[name]
-		status.Active, status.Provider = true, "configured"
+		status.Active, status.Provider, status.Rebuilding = true, "configured", rebuilding
 		if endpoint, err := url.Parse(binding.Endpoint); err == nil {
 			if endpoint.Scheme == "managed" {
 				status.Provider = "local"
