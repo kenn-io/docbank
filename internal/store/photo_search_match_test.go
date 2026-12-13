@@ -13,6 +13,7 @@ import (
 )
 
 func TestPhotoSearchCacheSurvivesExportProgress(t *testing.T) {
+	t.Parallel()
 	for _, driverCase := range walkTestDrivers() {
 		t.Run(driverCase.name, func(t *testing.T) {
 			s := newTestStoreWithDriver(t, driverCase.driver)
