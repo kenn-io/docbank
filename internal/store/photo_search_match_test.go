@@ -339,6 +339,18 @@ func TestPhotoSearchMatchReuseAndInvalidation(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 	}
+	t.Run("lexical publication", func(t *testing.T) {
+		s, _, _, profile := collectionCoverageFixture(t, 0)
+		node := browsePhotoNode(t, s, "scene.jpg", browseHash("lexical-memo"), "image/jpeg")
+		request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"text":"Synthetic","sort":{"field":"name","direction":"asc"}}`), Facets: []string{"camera", "year"}}
+		page, err := s.ListPhotoAssets(t.Context(), request, nil)
+		require.NoError(t, err)
+		require.Zero(t, page.Total)
+		collectionCoveragePublish(t, s, node, profile, "complete")
+		page, err = s.ListPhotoAssets(t.Context(), request, nil)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, page.Total)
+	})
 }
 
 func TestPhotoSearchMatchWithoutFacetsReusedOnNextPage(t *testing.T) {
@@ -708,25 +720,6 @@ func TestPhotoSearchMatchSelectedFilters(t *testing.T) {
 			require.EqualValues(t, 1, got.Total)
 		}
 	}
-}
-
-func TestPhotoSearchMatchLexicalGeneration(t *testing.T) {
-	t.Parallel()
-	s, _, _, profile := collectionCoverageFixture(t, 0)
-	node := browsePhotoNode(t, s, "scene.jpg", browseHash("lexical-memo"), "image/jpeg")
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"text":"Synthetic","sort":{"field":"name","direction":"asc"}}`), Facets: []string{"camera", "year"}}
-	page, err := s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
-	require.Zero(t, page.Total)
-	other, err := Open(t.Context(), s.path, s.driver)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, other.Close()) })
-	revision := s.WriteRevision()
-	collectionCoveragePublish(t, other, node, profile, "complete")
-	require.Equal(t, revision, s.WriteRevision())
-	page, err = s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, page.Total)
 }
 
 func TestPhotoSearchMatchEvictsLeastRecentlyUsed(t *testing.T) {

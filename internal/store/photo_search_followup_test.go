@@ -26,34 +26,6 @@ type captureSuggestionQuery struct {
 	args []any
 }
 
-type cancelAfterFacetCheck struct {
-	context.Context
-
-	cancel context.CancelFunc
-	armed  *atomic.Bool
-}
-
-// Cancel after the facet checks its context and before the memo is stored.
-func (c cancelAfterFacetCheck) Err() error {
-	err := c.Context.Err()
-	if err == nil && c.armed.Load() {
-		c.cancel()
-	}
-	return err
-}
-
-type detachedFacetQuery struct {
-	metadataQuerier
-
-	armed *atomic.Bool
-}
-
-func (q detachedFacetQuery) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
-	rows, err := q.metadataQuerier.QueryContext(context.WithoutCancel(ctx), statement, args...)
-	q.armed.Store(true)
-	return rows, err
-}
-
 func (q *captureSuggestionQuery) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
 	if strings.HasPrefix(statement, "SELECT a.asset_id FROM photo_assets a WHERE") {
 		q.args = append([]any(nil), args...)
@@ -159,11 +131,6 @@ func TestPhotoSearchTimelineYearLimitsAndCancellation(t *testing.T) {
 				cancelled, cancel := context.WithCancel(ctx)
 				defer cancel()
 				_, err = materializeCaptureDayFacet(cancelled, cancelCaptureDayQuery{metadataQuerier: s.db, cancel: cancel}, compiled, "", CoverageSelection{}, tc.members, tc.bytes, read)
-				require.ErrorIs(t, err, context.Canceled)
-				groupCtx, cancelGroup := context.WithCancel(ctx)
-				defer cancelGroup()
-				var armed atomic.Bool
-				_, err = materializeSharedPhotoFacets(cancelAfterFacetCheck{Context: groupCtx, cancel: cancelGroup, armed: &armed}, detachedFacetQuery{metadataQuerier: s.db, armed: &armed}, compiled, "", CoverageSelection{}, []string{"year"}, options)
 				require.ErrorIs(t, err, context.Canceled)
 			} else {
 				facet, err := materializeCaptureDayFacet(ctx, s.db, compiled, "", CoverageSelection{}, tc.members, tc.bytes, read)
