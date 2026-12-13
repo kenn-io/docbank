@@ -281,12 +281,12 @@ it("unescapes punctuation in text from another provider", async () => {
   );
 });
 
-it("shows saved text as the document wrote it and keeps code fences", async () => {
-  const markdown =
-    "Vendor\\: Acme \\$1\\,250\\.00 QX\\-4471 C:\\\\dir\n" +
-    "```go\na\n```\nbetween\\.\n```sh\nb\n```\n";
+it("shows saved text as the document wrote it and leaves its code alone", async () => {
+  const fence = '```py\nre.compile(r"\\d+\\.\\d+")\n\\\\server\\share\n```';
+  const span = "`find . -name \\*.go`";
+  const markdown = `Vendor\\: Acme \\$1\\,250\\.00 QX\\-4471 C:\\\\dir\n${fence}\n\\\`not code\\. ${span} end\\.\n`;
   await expect(readArtifact(renditionArtifact(markdown))).resolves.toBe(
-    "Vendor: Acme $1,250.00 QX-4471 C:\\dir\n```go\na\n```\nbetween.\n```sh\nb\n```\n",
+    `Vendor: Acme $1,250.00 QX-4471 C:\\dir\n${fence}\n\`not code. ${span} end.\n`,
   );
 });
 

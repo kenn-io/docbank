@@ -67,11 +67,18 @@ const configurations = new Set<RenditionObservation["configuration"]>([
 ]);
 const maxTextBytes = 16 * 1024 * 1024;
 const imageUnderstandingProvider = "compatible-vision.understand-v1";
+const punctuationEscape = /\\([!-/:-@[-`{-~])/;
 // One forward pass: a section fenced as F\nText\nF, F longer than any
 // backtick run in Text, yields Text unread; labels outside unescape punctuation.
-const imageUnderstanding = /^(`{3,})\n([\s\S]*?)\n\1$|\\([!-/:-@[-`{-~])/gm;
-// Other providers' text has no literal sections: only unescape punctuation.
-const escapedPunctuation = /\\([!-/:-@[-`{-~])/g;
+const imageUnderstanding = new RegExp(
+  `${/^(`{3,})\n([\s\S]*?)\n\1$/.source}|${punctuationEscape.source}`,
+  "gm",
+);
+// Other providers' text: code blocks and spans stay as written, the rest unescapes.
+const codeOrEscape = new RegExp(
+  `${/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/.source}|${punctuationEscape.source}`,
+  "g",
+);
 
 function malformed(reason: string): never {
   throw new Error(`Malformed rendition text receipt: ${reason}.`);
@@ -312,7 +319,10 @@ export async function readVerifiedRenditionText(
     throw new Error("The received text disagreed with the selected rendition.");
   }
   if (headers.get("X-Docbank-Rendition-Provider-ID") !== imageUnderstandingProvider)
-    return parsed.markdown.replace(escapedPunctuation, "$1");
+    return parsed.markdown.replace(
+      codeOrEscape,
+      (match, _ticks: string | undefined, punctuation: string | undefined) => punctuation ?? match,
+    );
   return parsed.markdown.replace(
     imageUnderstanding,
     (_match, fence: string | undefined, text: string, punctuation: string) =>
