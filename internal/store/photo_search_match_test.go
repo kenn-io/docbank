@@ -533,7 +533,7 @@ func TestPhotoSearchMatchSnapshotRaces(t *testing.T) {
 					page, err = s.ListPhotoAssets(ctx, request, nil)
 					close(release)
 					require.NoError(t, <-done)
-					require.Greater(t, s.WriteRevision(), revision)
+					require.Greater(t, s.photoSearchRevision.Load(), revision)
 					s.photoSearchTest.beforeCommitHook = nil
 					require.False(t, idle)
 					require.Nil(t, inFlightRead)

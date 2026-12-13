@@ -225,7 +225,7 @@ func (s *Store) ListPhotoAssets(
 					if err != nil {
 						return err
 					}
-					scope.match = combinePhotoSearch(listed, remaining)
+					scope.match = joinCompiledFragments([]compiledQueryFragment{listed, remaining}, ` AND `)
 				}
 			}
 		}

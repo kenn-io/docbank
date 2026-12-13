@@ -247,7 +247,7 @@ func materializeCaptureDayFacet(
 			if err != nil {
 				return SnapshotFacet{}, err
 			}
-			match = combinePhotoSearch(listed, remaining)
+			match = joinCompiledFragments([]compiledQueryFragment{listed, remaining}, ` AND `)
 		}
 	}
 	statement, args, err := bindQueryPopulationForBackend(compiledQueryFragment{

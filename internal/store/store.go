@@ -459,8 +459,8 @@ var (
 	errCommitTx = errors.New("committing transaction")
 )
 
-// WriteRevision changes around storage commits that modify rows. A failed
-// commit may also advance it. A reopened Store starts unsettled.
+// WriteRevision changes after committed storage writes. All users of this Store
+// and its writer observe the same revision. A reopened Store starts unsettled.
 func (s *Store) WriteRevision() uint64 { return s.writeRevision.Load() }
 
 func preserveCanceledDBError(ctx context.Context, err error) error {
@@ -670,7 +670,6 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 		// Readers bracket their SQLite snapshot with this stamp, so a commit
 		// cannot appear in the snapshot under the previous revision.
 		s.commitsInFlight.Add(1)
-		s.writeRevision.Add(1)
 		if !capture || changed {
 			s.photoSearchRevision.Add(1)
 		}

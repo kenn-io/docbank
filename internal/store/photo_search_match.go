@@ -199,10 +199,6 @@ func photoFiltersDisplayOnly(value query.Query) bool {
 	return value.Text == "" && reflect.DeepEqual(filters, query.Filters{})
 }
 
-func combinePhotoSearch(listed, remaining compiledQueryFragment) compiledQueryFragment {
-	return joinCompiledFragments([]compiledQueryFragment{listed, remaining}, ` AND `)
-}
-
 func photoSearchRankKey(compiled CompiledQuery, generation string, coverage CoverageSelection, suggestions bool) ([32]byte, error) {
 	return photoSearchKey(struct {
 		Kind                string
