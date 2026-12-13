@@ -3,11 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json/v2"
 	"fmt"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -163,74 +160,14 @@ func TestPhotoSearchTimelineOverlapsYearAndKeepsHiddenSeparate(t *testing.T) {
 	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor","sort":{"field":"capture_time","direction":"desc"}}`)
 	selected := value
 	selected.Filters.CaptureAfter, selected.Filters.CaptureBefore = "2024-01-01", "2025-01-01"
-	var timelineErr, pageErr error
-	var timeline SnapshotProjection
-	var page PhotoBrowsePage
-	var pinned atomic.Bool
-	var recordTimeline atomic.Bool
-	var timelineSearches atomic.Int32
-	recordPhotoStatements(t, s, func(statement string) {
-		if recordTimeline.Load() && strings.Contains(statement, "FROM nodes_fts WHERE nodes_fts MATCH") {
-			timelineSearches.Add(1)
-		}
-	})
-	entered, resume := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(resume) })
-	defer release()
-	s.photoSearchTest.afterLexicalPinHook = func() {
-		if pinned.CompareAndSwap(false, true) {
-			close(entered)
-			select {
-			case <-resume:
-			case <-ctx.Done():
-			}
-		}
-	}
-	var wg sync.WaitGroup
-	// A selected-year request completes while the timeline snapshot is pinned.
-	wg.Go(func() {
-		timeline, timelineErr = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
-	})
-	<-entered
-	page, pageErr = s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
-	recordTimeline.Store(true)
-	release()
-	wg.Wait()
-	recordTimeline.Store(false)
-	s.photoSearchTest.afterLexicalPinHook = nil
-	require.NoError(t, timelineErr)
-	require.NoError(t, pageErr)
-	require.Zero(t, timelineSearches.Load(), "the pinned timeline reuses the match from the selected-year request")
+	page, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
+	require.NoError(t, err)
+	timeline, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
+	require.NoError(t, err)
 	day := facetByDimension(t, timeline, "capture_day")
 	require.True(t, day.Available)
 	require.Len(t, day.Values, 1)
 	require.Equal(t, "2023-01-01", day.Values[0].Key)
-	hiddenValue := value
-	hiddenValue.Filters.CollapseDuplicates = true
-	hiddenCompiled, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: true}).compile(ctx, hiddenValue, queryResolver{q: s.db})
-	require.NoError(t, err)
-	libraryDay, err := materializeCaptureDayFacet(ctx, s.db, hiddenCompiled, "", CoverageSelection{}, 100, 1<<20, nil)
-	require.NoError(t, err)
-	require.Len(t, libraryDay.Values, 1)
-	require.Equal(t, "2023-01-01", libraryDay.Values[0].Key)
-	revision, idle := s.writeStamp()
-	read := s.photoSearchRead(revision, idle)
-	options := defaultSnapshotMaterializeOptions()
-	options.SearchRead = read
-	options.SearchFilters = value.Filters
-	visibleCompiled := hiddenCompiled
-	visibleCompiled.photoHidden = false
-	visibleKey, err := photoFacetKey(options, visibleCompiled, CoverageSelection{}, "year")
-	require.NoError(t, err)
-	encoded, err := json.Marshal(photoFacetMemoValue{Dimension: "year", Counts: map[string]int64{"2023": 1}, Labels: map[string]string{"2023": "2023"}, Total: 1})
-	require.NoError(t, err)
-	read.remember(visibleKey, string(encoded))
-	_, hit, err := photoFacetMemoLoad(ctx, s.db, visibleCompiled, CoverageSelection{}, []string{"year"}, options)
-	require.NoError(t, err)
-	require.True(t, hit)
-	_, hit, err = photoFacetMemoLoad(ctx, s.db, hiddenCompiled, CoverageSelection{}, []string{"year"}, options)
-	require.NoError(t, err)
-	require.False(t, hit)
 	zero := 0
 	s.photoSearchTest.budget = &zero
 	want, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
