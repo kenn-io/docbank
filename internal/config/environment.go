@@ -138,13 +138,17 @@ func validSecret(value string) bool {
 // ReadPDFPasswords reads an owner-only password file, preserving spaces.
 func ReadPDFPasswords(path string) ([]string, error) {
 	// OpenSecretFile needs an absolute path; DOCBANK_HOME may be relative.
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return nil, errors.New("cannot resolve PDF passwords file")
+	// Abs also cleans "..", which changes the meaning after a symlink.
+	if !filepath.IsAbs(path) {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return nil, errors.New("cannot resolve PDF passwords file")
+		}
+		path = abs
 	}
 	file, err := safefileio.OpenSecretFile(path)
 	if err != nil {
-		return nil, errors.New("cannot open PDF passwords file; it must exist and be private")
+		return nil, errors.New("cannot open PDF passwords file; it must exist, and it and its parent directories must meet the secret file rules")
 	}
 	data, readErr := io.ReadAll(io.LimitReader(file, (16<<10)+1))
 	closeErr := file.Close()

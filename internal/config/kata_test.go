@@ -132,9 +132,9 @@ func TestKataCredentials(t *testing.T) {
 	got, err = cfg.Resolve(t.TempDir())
 	require.NoError(t, err)
 	require.Equal(t, "synthetic-file-token", got.APIKey)
-	require.NoError(t, os.WriteFile(keyFile, []byte("synthetic-file-token"+strings.Repeat(" ", 4096)), 0600))
+	require.NoError(t, os.WriteFile(keyFile, []byte(strings.Repeat("x", 4097)), 0600))
 	_, err = cfg.Resolve(root)
-	require.ErrorContains(t, err, "at most 4096 bytes")
+	require.ErrorContains(t, err, "credential is missing or invalid")
 	missing := cfg
 	missing.APIKeyFile = "missing-key"
 	_, err = missing.Resolve(root)

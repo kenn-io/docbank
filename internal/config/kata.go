@@ -106,10 +106,6 @@ func (k KataConfig) Resolve(root string) (KataConnection, error) {
 		if err != nil {
 			return KataConnection{}, fmt.Errorf("integrations.kata: api_key_file: %w", err)
 		}
-		// Secret files allow more; retain this integration's credential size limit.
-		if len(value) > 4096 {
-			return KataConnection{}, errors.New("integrations.kata: api_key_file must contain at most 4096 bytes")
-		}
 		key = value
 	} else {
 		secret, err := secretref.Ref{Env: k.APIKeyEnv}.Resolve()

@@ -45,3 +45,19 @@ func TestSecretFileOwnershipModesAndSymlinks(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "synthetic-key", key)
 }
+
+func TestPDFPasswordsHomePathFollowsSymlinkBeforeParent(t *testing.T) {
+	clearServerEnvironment(t)
+	home, other, root := privateSecretDir(t), privateSecretDir(t), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(other, "sub"), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(other, "sub"), filepath.Join(home, "link")))
+	require.NoError(t, os.WriteFile(filepath.Join(other, "passwords"), []byte("synthetic\n"), 0o600))
+	t.Setenv("HOME", home)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"),
+		[]byte("[media]\npdf_passwords_file='~/link/../passwords'\n"), 0o600))
+	cfg, err := Load(root)
+	require.NoError(t, err)
+	got, err := ReadPDFPasswords(cfg.Media.PDFPasswordsFile)
+	require.NoError(t, err)
+	require.Equal(t, []string{"synthetic"}, got)
+}

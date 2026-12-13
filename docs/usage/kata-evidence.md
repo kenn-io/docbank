@@ -38,7 +38,8 @@ requests carrying this token. If you prefer a key file, replace `api_key_env`
 with `api_key_file = "secrets/kata-token"`. Relative paths resolve relative to
 `DOCBANK_HOME`, and a leading `~/` means your home folder. Choose exactly one
 credential source; Docbank rejects literal secrets in configuration. Key files
-are [secret files](../configuration.md#secret-files) of at most 4,096 bytes.
+are [secret files](../configuration.md#secret-files) holding a key of at most
+4,096 bytes, not counting trailing newlines.
 Credentials are read when an operation runs.
 
 The endpoint accepts HTTPS or loopback HTTP by default. To connect over a
