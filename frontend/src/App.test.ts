@@ -3820,20 +3820,6 @@ it("loads the root when a search that failed before it loaded is cleared", async
   expect(screen.queryByText("Can't load documents")).toBeNull();
 });
 
-it("keeps the list and shows the error when a listed child folder is gone", async () => {
-  const backend = installFailingBackend();
-  render(App);
-  const cell = await screen.findByRole("cell", { name: "Reports" });
-
-  backend.removed = true;
-  await fireEvent.doubleClick(cell);
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    "This directory was moved to trash or removed. Go back or reload the vault.",
-  );
-  expect(screen.getByRole("cell", { name: "Reports" })).toBeTruthy();
-  expect(screen.queryByText("This folder was moved or removed")).toBeNull();
-});
-
 it("shows a later, separate error while the failed load stays up", async () => {
   const backend = installFailingBackend();
   const fetchMock = vi.mocked(globalThis.fetch);
@@ -3862,7 +3848,7 @@ it.each([
   ["unreachable", "Error code: network"],
   ["gone", "Error code: 404"],
 ] as const)(
-  "keeps a failed breadcrumb lookup over an empty list on return, and retries that path: %s",
+  "shows a failed breadcrumb lookup over an empty list, and retries that path: %s",
   async (answer, code) => {
     const backend = installFailingBackend();
     const fetchMock = vi.mocked(globalThis.fetch);
@@ -3886,9 +3872,6 @@ it.each([
     await fireEvent.click(within(crumbs).getByRole("button", { name: "Work" }));
     expect(await screen.findByText(code, { exact: false })).toBeTruthy();
     backend.lookup = "ok";
-    window.dispatchEvent(new Event("focus"));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(screen.getByText(code, { exact: false })).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
   },

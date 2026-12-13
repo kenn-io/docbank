@@ -1533,13 +1533,7 @@
   let profileGeneration = 0;
   let error = $state("");
   // A failed load that left no files on screen, and how to run it again. Other failures use `error`.
-  // `readAgain` lets a return to the window read the open folder or tag over the failure.
-  let loadFailure = $state.raw<{
-    cause: unknown;
-    retry: () => void;
-    title: string;
-    readAgain: boolean;
-  } | null>(null);
+  let loadFailure = $state.raw<{ cause: unknown; retry: () => void; title: string } | null>(null);
   let truncated = $state(false);
   // A count beside a failed load would read as a real zero.
   const countUnknown = $derived(rows.length === 0 && loadFailure !== null);
@@ -1828,9 +1822,6 @@
     void selected;
     if (returned === handledReturns || !session || !folder || loading || emptyVault) return;
     if (hostedRoute || photoMode || docsPage || snapshotActive || activeQuery) return;
-    // A successful read would replace a failed load and its Try again. A removed folder can
-    // come back and a failed return read is retried, so those are still read.
-    if (loadFailure && rows.length === 0 && !loadFailure.readAgain) return;
     if (document.visibilityState !== "visible") return;
     const controller = new AbortController();
     const options = { session };
@@ -1857,12 +1848,8 @@
   // under the error, or replace an empty one; the next return reads it again.
   function handleReturnFailure(cause: unknown): void {
     if (!(cause instanceof APIError && cause.status === 404))
-      handleLoadFailure(cause, refreshCurrentView, undefined, true);
-    else if (
-      rows.length > 0 ||
-      (!error && !(loadFailure?.cause instanceof APIError && loadFailure.cause.status === 404))
-    )
-      refreshCurrentView();
+      handleLoadFailure(cause, refreshCurrentView);
+    else if (rows.length > 0 || (!error && !loadFailure)) refreshCurrentView();
   }
 
   async function updateFolderList(folder: Node, options: { session: string }): Promise<() => void> {
@@ -2663,31 +2650,10 @@
     cause: unknown,
     retry: () => void,
     title = "Can't load documents",
-    readAgain = false,
   ): void {
     if ((cause instanceof APIError && cause.status === 401) || rows.length > 0)
       handleFailure(cause);
-    else loadFailure = { cause, retry, title, readAgain };
-  }
-
-  // A kept listing gets the explanation above it; an empty one gets the failed-load view.
-  function handleRemovedFolder(cause: APIError, nodeID: number, member: boolean): void {
-    if (rows.length > 0) {
-      error = member
-        ? "This collection member moved or was removed. Reload the collection."
-        : "This directory was moved to trash or removed. Go back or reload the vault.";
-      return;
-    }
-    // Asking for the removed folder again cannot work, so retry reads the open one.
-    handleLoadFailure(
-      cause,
-      () =>
-        void (directory && directory.id !== nodeID
-          ? loadDirectory(directory.id, false)
-          : loadRoot()),
-      member ? "This collection item was moved or removed" : "This folder was moved or removed",
-      true,
-    );
+    else loadFailure = { cause, retry, title };
   }
 
   // Settings and the search hint share one read; closing either leaves it to land. A session reset aborts it.
@@ -2883,11 +2849,19 @@
     } catch (cause) {
       if (request === generation) {
         if (cause instanceof APIError && cause.status === 404) {
-          if (directory?.id === nodeID) {
-            replaceRows([], false);
-            selectedID = undefined;
-          }
-          handleRemovedFolder(cause, nodeID, preferredRow !== undefined);
+          replaceRows([], false);
+          selectedID = undefined;
+          // Asking for the removed folder again cannot work, so retry reads the open one.
+          handleLoadFailure(
+            cause,
+            () =>
+              void (directory && directory.id !== nodeID
+                ? loadDirectory(directory.id, false)
+                : loadRoot()),
+            preferredRow
+              ? "This collection item was moved or removed"
+              : "This folder was moved or removed",
+          );
         } else {
           handleLoadFailure(
             cause,
@@ -3950,7 +3924,6 @@
     loading = false;
     naturalRerankPending = false;
     naturalProfileDefaultPending = null;
-    error = "";
     return snapshot.run(query, options);
   }
 
@@ -4662,9 +4635,6 @@
       if (request !== generation || session !== webSession) return;
       // This lookup claimed the generation, so a load it replaced cannot clear the spinner.
       loading = false;
-      // Frozen results stay up, with the failure in their banner. An empty search is left.
-      if (snapshotPage?.rows.length) return handleFailure(cause);
-      leaveSnapshotMode();
       handleLoadFailure(cause, () => void openPath(path));
     }
   }
@@ -5566,9 +5536,9 @@
                     <Button size="sm" onclick={clearSearch}>Clear search</Button>
                   </div>
                 </div>
-                {#if error || (snapshot.state.error && snapshot.state.status !== "error")}
+                {#if snapshot.state.error && snapshot.state.status !== "error"}
                   <div class="banner error" data-kit-tone="danger" role="alert">
-                    {error || snapshot.state.error?.message}
+                    {snapshot.state.error.message}
                   </div>
                 {/if}
                 {#if snapshot.retained && !snapshot.recoveryAction && !snapshot.actionsOpen}
