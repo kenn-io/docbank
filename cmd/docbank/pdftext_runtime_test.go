@@ -99,6 +99,7 @@ func TestPDFTextRuntimeDescriptorAndLimits(t *testing.T) {
 func TestPDFTextConfiguredPasswords(t *testing.T) {
 	cfg := pdfTextRuntimeConfig(t)
 	path := filepath.Join(t.TempDir(), "passwords")
+	require.NoError(t, os.Chmod(filepath.Dir(path), 0o700))
 	file, err := safefileio.CreatePrivateFile(path)
 	require.NoError(t, err)
 	_, err = file.WriteString("open\n")
@@ -125,6 +126,7 @@ func TestDaemonPDFTextProcessing(t *testing.T) {
 	cfg.Server.APIKey = "synthetic-pdftext-key"
 	home := t.TempDir()
 	passwordFile := filepath.Join(home, "pdf-passwords")
+	require.NoError(t, os.Chmod(filepath.Dir(passwordFile), 0o700))
 	file, err := safefileio.CreatePrivateFile(passwordFile)
 	require.NoError(t, err)
 	_, err = file.WriteString("configured\n")

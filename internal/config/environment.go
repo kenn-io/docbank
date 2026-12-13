@@ -5,9 +5,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"go.kenn.io/kit/safefileio"
+	"go.kenn.io/kit/secretref"
 )
 
 const maxSecretBytes = 4096
@@ -93,20 +97,9 @@ func EnvironmentSecret(name string) (string, bool, error) {
 		return "", true, fmt.Errorf("%s and %s_FILE cannot both be nonempty", name, name)
 	}
 	if path != "" {
-		file, err := openSecret(path)
-		if err != nil {
-			return "", true, fmt.Errorf("%s_FILE requires a readable, current-user-owned, non-symlink regular file with Unix mode 0400/0600 or a private protected Windows ACL: %w", name, err)
-		}
-		data, readErr := io.ReadAll(io.LimitReader(file, maxSecretBytes+3))
-		closeErr := file.Close()
-		if err := errors.Join(readErr, closeErr); err != nil {
-			return "", true, fmt.Errorf("cannot read %s_FILE: %w", name, err)
-		}
-		value = string(data)
-		if before, ok := strings.CutSuffix(value, "\r\n"); ok {
-			value = before
-		} else {
-			value = strings.TrimSuffix(value, "\n")
+		var err error
+		if value, err = ReadSecretFile(path); err != nil {
+			return "", true, fmt.Errorf("%s_FILE: %w", name, err)
 		}
 	}
 	selected := value != "" || path != ""
@@ -114,6 +107,20 @@ func EnvironmentSecret(name string) (string, bool, error) {
 		return "", true, fmt.Errorf("%s must contain 1-4096 bytes without whitespace or control bytes", name)
 	}
 	return value, selected, nil
+}
+
+// ReadSecretFile reads one secret from a private file, expanding a leading ~/
+// and dropping trailing CR/LF. Its errors name neither the path nor the contents.
+func ReadSecretFile(path string) (string, error) {
+	secret, err := secretref.Ref{File: path}.Resolve()
+	// SourceError's own text includes the path; only its reason is safe to show.
+	if source, ok := errors.AsType[*secretref.SourceError](err); ok {
+		return "", errors.New(source.Reason)
+	}
+	if err != nil {
+		return "", errors.New("cannot read secret file")
+	}
+	return secret.Value, nil
 }
 
 func validSecret(value string) bool {
@@ -130,14 +137,19 @@ func validSecret(value string) bool {
 
 // ReadPDFPasswords reads an owner-only password file, preserving spaces.
 func ReadPDFPasswords(path string) ([]string, error) {
-	file, err := openSecret(path)
+	// OpenSecretFile needs an absolute path; DOCBANK_HOME may be relative.
+	path, err := filepath.Abs(path)
 	if err != nil {
-		return nil, fmt.Errorf("open PDF passwords file: %w", err)
+		return nil, errors.New("cannot resolve PDF passwords file")
+	}
+	file, err := safefileio.OpenSecretFile(path)
+	if err != nil {
+		return nil, errors.New("cannot open PDF passwords file; it must exist and be private")
 	}
 	data, readErr := io.ReadAll(io.LimitReader(file, (16<<10)+1))
 	closeErr := file.Close()
 	if err := errors.Join(readErr, closeErr); err != nil {
-		return nil, fmt.Errorf("read PDF passwords file: %w", err)
+		return nil, errors.New("cannot read PDF passwords file")
 	}
 	defer clear(data)
 	if len(data) > 16<<10 || !utf8.Valid(data) || strings.HasPrefix(string(data), "\ufeff") {

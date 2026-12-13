@@ -39,12 +39,13 @@ func TestSecretWindowsAcceptsReadOnlyOwnerAndRejectsBroadAccess(t *testing.T) {
 				windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
 				nil, nil, dacl, nil))
 			t.Cleanup(func() { require.NoError(t, winsecurity.RestrictCurrentUserFile(path)) })
-			file, err := openSecret(path)
+			clearServerEnvironment(t)
+			t.Setenv("DOCBANK_API_KEY_FILE", path)
+			_, _, err = EnvironmentSecret("DOCBANK_API_KEY")
 			if broad {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
-				require.NoError(t, file.Close())
 			}
 		})
 	}

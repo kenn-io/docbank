@@ -788,7 +788,7 @@ accepted hashes.
 | `--to` | required | HTTP or HTTPS daemon origin; redirects are refused |
 | `--name` | required | Stable source name: 1–64 lowercase letters, digits, `-`, `_`, or `.` |
 | `--dest` | required | Absolute virtual directory for new source identities |
-| `--api-key-file` | none | Read the key from this file instead of the environment |
+| `--api-key-file` | none | Read the key from this [secret file](configuration.md#secret-files) instead of the environment |
 | `--watch` | false | Keep scanning until interrupted |
 | `--exclude` | none | Literal basename or source-relative path; repeatable |
 | `--settle-time` | `30s` | Unchanged window before uploading in watch mode |

@@ -8,10 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/kit/safefileio"
 
 	"go.kenn.io/docbank/internal/config"
 )
@@ -40,6 +43,42 @@ func TestPushCommandValidatesBeforeContactingDaemon(t *testing.T) {
 			require.ErrorContains(t, err, test.want)
 		})
 	}
+}
+
+// writePushKey makes a key file that passes the secret-file rule under any umask.
+func writePushKey(t *testing.T, dir, contents string) string {
+	t.Helper()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	path := filepath.Join(dir, "archive.key")
+	file, err := safefileio.CreatePrivateFile(path)
+	require.NoError(t, err)
+	_, err = file.WriteString(contents)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	return path
+}
+
+func TestReadPushKeyFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	path := writePushKey(t, home, "synthetic-file-key\n")
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Chmod(path, 0o644))
+		_, err := readPushKey(path)
+		require.ErrorContains(t, err, "trusted permissions")
+		assert.NotContains(t, err.Error(), home)
+		assert.NotContains(t, err.Error(), "synthetic-file-key")
+		require.NoError(t, os.Chmod(path, 0o600))
+	}
+	for _, selector := range []string{path, "~/archive.key"} {
+		key, err := readPushKey(selector)
+		require.NoError(t, err)
+		assert.Equal(t, "synthetic-file-key", key)
+	}
+	_, err := readPushKey(filepath.Join(home, "missing.key"))
+	require.ErrorContains(t, err, "file is missing")
+	assert.NotContains(t, err.Error(), home)
 }
 
 func TestPushCommandRequiresKey(t *testing.T) {
@@ -74,8 +113,7 @@ func TestPushConnectionRefusesRedirects(t *testing.T) {
 
 func TestPushCommandKeyFileOverridesEnvironment(t *testing.T) {
 	t.Setenv("DOCBANK_API_KEY", "unused-environment-key")
-	keyPath := filepath.Join(t.TempDir(), "archive.key")
-	require.NoError(t, os.WriteFile(keyPath, []byte("synthetic-file-key\n"), 0600))
+	keyPath := writePushKey(t, t.TempDir(), "synthetic-file-key\n")
 	var receivedKey string
 	server := httptest.NewServer(keyChallenge("synthetic-file-key", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedKey = r.Header.Get("X-Api-Key")
