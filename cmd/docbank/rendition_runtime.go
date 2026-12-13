@@ -73,6 +73,10 @@ func (provider *pdfTextPasswordsProvider) PDFPasswordsRevision() (os.FileInfo, e
 	if provider.passwordFile == "" {
 		return nil, nil //nolint:nilnil // No configured file has no revision or error.
 	}
+	// Repairing a parent folder leaves the file unchanged, so a refusal is part of the revision.
+	if _, err := config.ReadPDFPasswords(provider.passwordFile); err != nil {
+		return nil, err
+	}
 	return os.Stat(provider.passwordFile)
 }
 

@@ -1984,6 +1984,9 @@ On Linux and macOS:
   is sticky, as `/tmp` is.
 - Links are followed only when you or root own them.
 
+On Linux, secret files on network or FUSE filesystems or carrying POSIX ACLs are
+also refused.
+
 On Windows, the file is not a link, and its protected ACL grants access only to
 the current user or token owner and trusted system administrators. Owner-only
 read access is sufficient.
