@@ -1532,8 +1532,8 @@
   let naturalProfileDefaultPending = $state<{ request: number; session: string } | null>(null);
   let profileGeneration = 0;
   let error = $state("");
-  // The last failed document load, and how to run that load again.
-  let loadFailure = $state.raw<{ cause: unknown; retry: () => void } | null>(null);
+  // A failed load that left no files on screen, and how to run it again. Other failures use `error`.
+  let loadFailure = $state.raw<{ cause: unknown; retry: () => void; title: string } | null>(null);
   let truncated = $state(false);
   let sortField = $state<SortField>("name");
   let sortDirection = $state<SortDirection>("asc");
@@ -1820,6 +1820,8 @@
     void selected;
     if (returned === handledReturns || !session || !folder || loading || emptyVault) return;
     if (hostedRoute || photoMode || docsPage || snapshotActive || activeQuery) return;
+    // A successful read would replace the failed load and its Try again.
+    if (loadFailure && rows.length === 0) return;
     if (document.visibilityState !== "visible") return;
     const controller = new AbortController();
     const options = { session };
@@ -2643,9 +2645,14 @@
     error = cause instanceof Error ? cause.message : String(cause);
   }
 
-  function handleLoadFailure(cause: unknown, retry: () => void): void {
-    handleFailure(cause);
-    if (!(cause instanceof APIError && cause.status === 401)) loadFailure = { cause, retry };
+  function handleLoadFailure(
+    cause: unknown,
+    retry: () => void,
+    title = "Can't load documents",
+  ): void {
+    if ((cause instanceof APIError && cause.status === 401) || rows.length > 0)
+      handleFailure(cause);
+    else loadFailure = { cause, retry, title };
   }
 
   // Settings and the search hint share one read; closing either leaves it to land. A session reset aborts it.
@@ -2844,16 +2851,16 @@
           replaceRows([], false);
           selectedID = undefined;
           // Asking for the removed folder again cannot work, so retry reads the open one.
-          loadFailure = {
+          handleLoadFailure(
             cause,
-            retry: () =>
+            () =>
               void (directory && directory.id !== nodeID
                 ? loadDirectory(directory.id, false)
                 : loadRoot()),
-          };
-          error = preferredRow
-            ? "This collection member moved or was removed. Reload the collection."
-            : "This directory was moved to trash or removed. Go back or reload the vault.";
+            preferredRow
+              ? "This collection item was moved or removed"
+              : "This folder was moved or removed",
+          );
         } else {
           handleLoadFailure(
             cause,
@@ -2899,6 +2906,7 @@
     naturalSearchController = controller;
     const session = webSession;
     const mode = naturalSearchMode;
+    const rerank = naturalRerank;
     const draftRevision = queryDraftRevision;
     const profile = naturalProfile;
     let accepted = false;
@@ -2906,10 +2914,14 @@
     loading = true;
     error = "";
     loadFailure = null;
-    const retry = () =>
+    // A failed meaning search falls back to names, so retry restores what was asked.
+    const retry = () => {
+      naturalSearchMode = mode;
+      naturalRerank = rerank;
       void runSearch(preferredSelectedID, query, submitted, requestedSort).then((outcome) => {
         if (submitted) reportSubmittedSearch(outcome);
       });
+    };
     naturalSearchNote = "";
     naturalRerankPending = false;
     try {
@@ -4613,8 +4625,7 @@
       if (request !== generation || session !== webSession) return;
       // This lookup claimed the generation, so a load it replaced cannot clear the spinner.
       loading = false;
-      if (rows.length === 0) handleLoadFailure(cause, () => void openPath(path));
-      else handleFailure(cause);
+      handleLoadFailure(cause, () => void openPath(path));
     }
   }
 
@@ -5795,7 +5806,7 @@
                   </div>
                 </div>
 
-                {#if error && !(rows.length === 0 && error === loadErrorProps(loadFailure?.cause).message)}
+                {#if error}
                   <div class="banner error" data-kit-tone="danger" role="alert">{error}</div>
                 {/if}
                 {#if uploadBannerVisible}
@@ -5889,7 +5900,7 @@
                   <div class="browser-loading"><Spinner label="Loading vault" /></div>
                 {:else if rows.length === 0 && loadFailure}
                   <LoadError
-                    title="Can't load documents"
+                    title={loadFailure.title}
                     onretry={loadFailure.retry}
                     {...loadErrorProps(loadFailure.cause)}
                   />

@@ -1341,6 +1341,48 @@ it("keeps a non-401 processing failure on the legacy GET path", async () => {
   expect(failure).not.toHaveBeenCalled();
 });
 
+it("retries a failed meaning search by meaning and reranks it again", async () => {
+  const file = node(2, "report.txt", baseVersion);
+  const options: HarnessOptions = {
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        embedding_bindings: ["embed"],
+        reranking_available: true,
+      },
+    ],
+    files: [],
+    baseReport: report("hybrid", [result(file, 1, "tax excerpt")]),
+    baseSearchStatus: 500,
+    legacySearchStatus: 500,
+  };
+  const harness = installHarness(options);
+  render(App);
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "Rerank results" }));
+  await submitSearch("tax form");
+  await screen.findByText("Can't load documents");
+  expect(screen.queryByRole("checkbox", { name: "Rerank results" })).toBeNull();
+  await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
+    target: { value: "unsent" },
+  });
+
+  options.files = [file];
+  delete options.baseSearchStatus;
+  delete options.legacySearchStatus;
+  harness.postBodies.length = 0;
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+  await waitFor(() => expect(harness.postBodies).toHaveLength(2));
+  expect(harness.postBodies.map((body) => [body.query, body.rerank])).toEqual([
+    ["tax form", undefined],
+    ["tax form", true],
+  ]);
+  const checkbox = await screen.findByRole("checkbox", { name: "Rerank results" });
+  expect((checkbox as HTMLInputElement).checked).toBe(true);
+});
+
 function searchWithMeaningOff(localText: HarnessOptions["localText"]) {
   const file = node(2, "notes.txt", baseVersion);
   return installHarness({
