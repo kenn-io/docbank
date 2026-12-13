@@ -3783,26 +3783,29 @@ it("shows and copies the server's code when a search fails", async () => {
   await waitFor(() =>
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining("synthetic busy")),
   );
-
-  await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-  expect(await screen.findByText("Empty folder")).toBeTruthy();
-  expect(screen.queryByText("Can't load documents")).toBeNull();
 });
 
-it("loads the root when a search that failed before it loaded is cleared", async () => {
-  const backend = installFailingBackend();
-  backend.listing = "refused";
-  render(App);
-  await screen.findByText("Can't load documents");
-  backend.search = "refused";
-  await searchFor("alpha");
-  await screen.findByRole("button", { name: "Clear search" });
+it.each(["open folder", "root that never loaded"])(
+  "reloads the %s when a failed search is cleared",
+  async (view) => {
+    const backend = installFailingBackend();
+    if (view === "open folder") await failSearchInEmptyFolder(backend);
+    else {
+      backend.listing = "refused";
+      render(App);
+      await screen.findByText("Can't load documents");
+      backend.search = "refused";
+      await searchFor("alpha");
+    }
+    const clear = await screen.findByRole("button", { name: "Clear search" });
 
-  backend.listing = "ok";
-  await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
-  expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
-  expect(screen.queryByText("Can't load documents")).toBeNull();
-});
+    backend.listing = "ok";
+    await fireEvent.click(clear);
+    if (view === "open folder") expect(await screen.findByText("Empty folder")).toBeTruthy();
+    else expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
+    expect(screen.queryByText("Can't load documents")).toBeNull();
+  },
+);
 
 it("keeps the list and shows the error when a listed child folder is gone", async () => {
   const backend = installFailingBackend();

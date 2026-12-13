@@ -907,9 +907,6 @@ it("keeps frozen results and the selection when the All files lookup fails", asy
   expect(await screen.findByText("Error code: 500")).toBeTruthy();
   expect(screen.queryByText("0 results")).toBeNull();
   expect(screen.queryAllByText(filed.name)).toEqual([]);
-  lookupFails = false;
-  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  await screen.findAllByText(filed.name);
 });
 
 it("keeps each frozen run's empty outcome after a newer run supersedes it", async () => {

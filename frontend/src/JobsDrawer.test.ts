@@ -206,12 +206,13 @@ describe("background jobs drawer", () => {
     if (error) expect(screen.getByText(error)).toBeTruthy();
   });
 
-  it("keeps the unavailable initial load error while a poll is pending and recovers through retry", async () => {
+  it("keeps the initial load error until a poll answers, then recovers through retry", async () => {
     vi.useFakeTimers();
     try {
+      let answerPoll!: (response: Response) => void;
       vi.spyOn(globalThis, "fetch")
         .mockResolvedValueOnce(Response.json({ detail: "busy" }, { status: 503 }))
-        .mockReturnValueOnce(new Promise<Response>(() => {}))
+        .mockReturnValueOnce(new Promise<Response>((resolve) => (answerPoll = resolve)))
         .mockResolvedValueOnce(jobsResponse([]));
       render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
       await vi.advanceTimersByTimeAsync(0);
@@ -222,30 +223,17 @@ describe("background jobs drawer", () => {
       expect(globalThis.fetch).toHaveBeenCalledTimes(2);
       expect(screen.getByText("Error code: 503")).toBeTruthy();
       expect(screen.queryByText("Nothing running")).toBeNull();
+      answerPoll(
+        Response.json({ items: [], lane_controls_error: "Lane controls are unavailable" }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.getByText("Error code: unknown")).toBeTruthy();
+      expect(screen.queryByText("Error code: 503")).toBeNull();
       await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       await vi.advanceTimersByTimeAsync(0);
       expect(screen.getByText("Nothing running")).toBeTruthy();
       expect(screen.queryByText("Can't load jobs")).toBeNull();
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("shows no earlier request's code once a poll answers with a lane controls error", async () => {
-    vi.useFakeTimers();
-    try {
-      vi.spyOn(globalThis, "fetch")
-        .mockResolvedValueOnce(Response.json({ detail: "busy" }, { status: 503 }))
-        .mockResolvedValue(
-          Response.json({ items: [], lane_controls_error: "Lane controls are unavailable" }),
-        );
-      render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(screen.getByText("Error code: 503")).toBeTruthy();
-      await vi.advanceTimersByTimeAsync(2000);
-      expect(screen.getByText("Error code: unknown")).toBeTruthy();
-      expect(screen.queryByText("Error code: 503")).toBeNull();
     } finally {
       vi.useRealTimers();
     }
