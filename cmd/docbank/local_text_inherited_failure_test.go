@@ -66,7 +66,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	})
 	require.ErrorIs(t, err, failure)
 	require.Equal(t, 2, waits)
-	require.False(t, service.Building())
+	require.True(t, service.Building(), "inactive consent must retain the helper failure gate")
 	active, err := service.ProfileConsentActive(t.Context(), config.LocalTextProfile)
 	require.NoError(t, err)
 	require.False(t, active)
@@ -91,7 +91,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
 	_, err = service.RevokeConsent(t.Context())
 	require.NoError(t, err)
-	service.SetBuilding(true)
+	service.SetBuilding(false)
 	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return failure })
 	require.ErrorIs(t, err, failure)
 	require.True(t, service.Building(), "inactive consent must retain the incomplete index gate")
@@ -99,20 +99,11 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, choice.Profile)
 
-	written, err := blobs.WriteDetailedContext(t.Context(), strings.NewReader("synthetic document"))
-	require.NoError(t, err)
-	encoding, err := written.EncodingName()
-	require.NoError(t, err)
-	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "document.txt", written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
-	require.NoError(t, err)
-	selector := processing.Selector{Profile: config.LocalTextProfile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
-	plan, err := service.Plan(t.Context(), selector)
-	require.NoError(t, err)
 	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
 	setup.Startup = func(context.Context, bool, string) error { return nil }
 	setup.OnCovered = nil
-	service.SetBuilding(true)
+	service.SetBuilding(false)
 	waits = 0
 	done := make(chan error, 1)
 	waiting := make(chan struct{})
@@ -130,6 +121,15 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 		})
 	}()
 	<-waiting
+	written, err := blobs.WriteDetailedContext(t.Context(), strings.NewReader("synthetic document"))
+	require.NoError(t, err)
+	encoding, err := written.EncodingName()
+	require.NoError(t, err)
+	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "document.txt", written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+	require.NoError(t, err)
+	selector := processing.Selector{Profile: config.LocalTextProfile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
 	_, err = service.GrantConsent(ctx, processing.ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
 	require.NoError(t, err)
 	request := processing.SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}}
@@ -148,27 +148,31 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 		ready.Store(false)
 		ctx, cancel := context.WithCancel(t.Context())
 		attempts := 0
-		setup.Startup = func(context.Context, bool, string) error {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		setup.Startup = func(ctx context.Context, _ bool, _ string) error {
 			attempts++
 			if attempts == 1 {
 				return failure
 			}
-			return nil
+			close(started)
+			<-release
+			return ctx.Err()
 		}
-		setup.OnCovered = nil
 		done := make(chan error, 1)
 		go func() {
-			done <- runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error {
-				return nil
+			done <- runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(ctx context.Context) error {
+				return ctx.Err()
 			})
 		}()
-		require.Eventually(t, ready.Load, 5*time.Second, time.Millisecond)
-		require.Equal(t, building, service.Building())
+		<-started
+		require.True(t, service.Building())
 		cancel()
+		close(release)
 		err = <-done
 		require.ErrorIs(t, err, context.Canceled)
 		require.Equal(t, 2, attempts)
-		require.True(t, ready.Load())
+		require.False(t, ready.Load())
 	}
 }
 

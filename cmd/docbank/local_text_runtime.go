@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/atomicfile"
@@ -477,31 +478,24 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 
 func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger) error {
 	return runLocalTextWithRetry(ctx, setup, inherited, managed, ready, logger, func(ctx context.Context) error {
-		timer := time.NewTimer(5 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			return nil
-		}
+		return jobs.Idle(ctx, 5*time.Second, false)
 	})
 }
 
 func runLocalTextWithRetry(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger, wait func(context.Context) error) error {
 	if inherited {
-		building := setup.Service.Building()
+		if managed {
+			setup.Service.SetBuilding(true)
+		}
 		for {
 			active, err := setup.InitializeInherited(ctx, managed)
 			if err == nil {
 				if !active {
-					setup.Service.SetBuilding(building)
 					if err := wait(ctx); err != nil {
 						return err
 					}
 					continue
 				}
-				setup.Service.SetBuilding(building)
 				break
 			}
 			if !managed || setup.Selected != config.LocalTextProfile {
