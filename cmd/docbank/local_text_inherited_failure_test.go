@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
@@ -53,13 +55,23 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	require.False(t, service.Building(), "an unmanaged inherited server must not be gated")
 	pending := false
 	setup.RestartPending = func() bool { return pending }
-	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { pending = true; return nil })
-	require.NoError(t, err)
+	waits := 0
+	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error {
+		waits++
+		pending = true
+		if waits == 2 {
+			return failure
+		}
+		return nil
+	})
+	require.ErrorIs(t, err, failure)
+	require.Equal(t, 2, waits)
 	require.False(t, service.Building())
 	active, err := service.ProfileConsentActive(t.Context(), config.LocalTextProfile)
 	require.NoError(t, err)
 	require.False(t, active)
 	setup.RestartPending = nil
+	service.SetBuilding(true)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	attempts := 0
@@ -80,12 +92,75 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	_, err = service.RevokeConsent(t.Context())
 	require.NoError(t, err)
 	service.SetBuilding(true)
-	err = runLocalText(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
+	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return failure })
+	require.ErrorIs(t, err, failure)
 	require.False(t, service.Building(), "inactive consent should clear the startup gate")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, choice.Profile)
+
+	written, err := blobs.WriteDetailedContext(t.Context(), strings.NewReader("synthetic document"))
+	require.NoError(t, err)
+	encoding, err := written.EncodingName()
+	require.NoError(t, err)
+	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "document.txt", written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+	require.NoError(t, err)
+	selector := processing.Selector{Profile: config.LocalTextProfile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	setup.Startup = func(context.Context, bool, string) error { return nil }
+	setup.OnCovered = nil
+	service.SetBuilding(true)
+	waits = 0
+	done := make(chan error, 1)
+	go func() {
+		done <- runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(ctx context.Context) error {
+			waits++
+			active, err := service.ProfileConsentActive(ctx, config.LocalTextProfile)
+			if err != nil || active {
+				return errors.New("consent became active before renewal")
+			}
+			_, err = service.GrantConsent(ctx, processing.ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+			return err
+		})
+	}()
+	require.Eventually(t, ready.Load, 5*time.Second, time.Millisecond)
+	require.True(t, service.Building(), "renewal must retain an incomplete index gate")
+	cancel()
+	err = <-done
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, waits)
+	require.True(t, ready.Load())
+
+	for _, building := range []bool{false, true} {
+		service.SetBuilding(building)
+		ready.Store(false)
+		ctx, cancel := context.WithCancel(t.Context())
+		attempts := 0
+		setup.Startup = func(context.Context, bool, string) error {
+			attempts++
+			if attempts == 1 {
+				return failure
+			}
+			return nil
+		}
+		setup.OnCovered = nil
+		done := make(chan error, 1)
+		go func() {
+			done <- runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error {
+				return nil
+			})
+		}()
+		require.Eventually(t, ready.Load, 5*time.Second, time.Millisecond)
+		require.Equal(t, building, service.Building())
+		cancel()
+		err = <-done
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, 2, attempts)
+		require.True(t, ready.Load())
+	}
 }
 
 func TestSavedLocalTextRevocationSkipsMigration(t *testing.T) {
