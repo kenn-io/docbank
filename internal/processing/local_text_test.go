@@ -1347,7 +1347,7 @@ func TestLocalTextSkipOverflow(t *testing.T) {
 					setup.mu.Lock()
 					warned := setup.skipWarned
 					setup.mu.Unlock()
-					if warned && !setup.Service.building.Load() {
+					if (failure || warned) && !setup.Service.building.Load() {
 						break
 					}
 					time.Sleep(time.Second)
@@ -1355,7 +1355,9 @@ func TestLocalTextSkipOverflow(t *testing.T) {
 				setup.mu.Lock()
 				warned := setup.skipWarned
 				setup.mu.Unlock()
-				require.True(t, warned)
+				if !failure {
+					require.True(t, warned)
+				}
 				require.False(t, setup.Service.building.Load())
 				if failure {
 					require.Len(t, setup.FailedDocuments(), 1)
@@ -1394,9 +1396,12 @@ func TestLocalTextFailedOverflowFinishesCoverage(t *testing.T) {
 		setup.ActivityEnd = func() { active.Add(-1) }
 		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
 		require.NoError(t, err)
+		var failures []LocalTextFailure
 		for i := range 2 {
-			_, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("failure-%d.pdf", i), written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+			name := fmt.Sprintf("failure-%d.pdf", i)
+			node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), name, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
 			require.NoError(t, err)
+			failures = append(failures, LocalTextFailure{NodeID: node.ID, Name: name})
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
@@ -1411,7 +1416,7 @@ func TestLocalTextFailedOverflowFinishesCoverage(t *testing.T) {
 		}
 		require.False(t, setup.Service.Building())
 		require.Zero(t, active.Load())
-		require.Len(t, setup.FailedDocuments(), 1)
+		require.Equal(t, failures, setup.FailedDocuments())
 	})
 }
 

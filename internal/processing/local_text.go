@@ -1010,24 +1010,12 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) bool 
 		return false
 	}
 	limit := cmp.Or(setup.skipLimit, localTextSkipLimit)
-	if len(setup.skips) < limit {
+	if failed || len(setup.skips) < limit {
 		setup.skips[key] = &localTextSkip{seen: true, failed: failed, nodeID: item.NodeID}
 		if code != "" {
 			logger.Warn(cmp.Or(setup.lane, "local-text")+" document skipped", "version", item.ContentVersionID, "code", code)
 		}
 		return false
-	}
-	if failed {
-		for oldKey, entry := range setup.skips {
-			if !entry.failed {
-				delete(setup.skips, oldKey)
-				setup.skips[key] = &localTextSkip{seen: true, failed: true, nodeID: item.NodeID}
-				if code != "" {
-					logger.Warn(cmp.Or(setup.lane, "local-text")+" document skipped", "version", item.ContentVersionID, "code", code)
-				}
-				return false
-			}
-		}
 	}
 	if !setup.skipWarned {
 		logger.Warn(cmp.Or(setup.lane, "local-text")+" skip limit reached; additional ineligible files will be inspected again", "limit", limit)
