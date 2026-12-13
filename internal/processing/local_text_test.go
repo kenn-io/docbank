@@ -633,7 +633,6 @@ func TestLocalTextPermanentFailureLeavesSweep(t *testing.T) {
 			var logs bytes.Buffer
 			setup.logger = slog.New(slog.NewTextHandler(&logs, nil))
 			require.NoError(t, setup.process(t.Context(), item))
-			require.Contains(t, setup.FailedDocuments(), LocalTextFailure{NodeID: node.ID, Name: name})
 			logged := logs.String()
 			require.Contains(t, logged, failure)
 			targets, err := setup.targets(t.Context(), "", 50)
@@ -1283,7 +1282,7 @@ func localTextFailedJobFixture(t *testing.T, provider document.EmbeddingProvider
 	return fixture, setup
 }
 
-func TestLocalTextFailedDocumentAllowsSearchAndRemainsVisible(t *testing.T) {
+func TestLocalTextFailedDocumentFinishesCoverage(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}}
@@ -1299,107 +1298,53 @@ func TestLocalTextFailedDocumentAllowsSearchAndRemainsVisible(t *testing.T) {
 		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
 		for range 20 {
 			synctest.Wait()
-			if len(setup.FailedDocuments()) > 0 {
-				break
-			}
-			time.Sleep(time.Second)
-		}
-		require.Equal(t, []LocalTextFailure{{NodeID: node.ID, Name: "failed.pdf"}}, setup.FailedDocuments())
-		for range 20 {
-			synctest.Wait()
 			if !setup.Service.building.Load() {
 				break
 			}
 			time.Sleep(time.Second)
 		}
 		require.False(t, setup.Service.building.Load())
-		_, _, err = fixture.catalog.Trash(t.Context(), node.ID, store.UnconditionalRev)
+		jobs, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID, setup.Service.profiles[setup.Selected].record.Fingerprint)
 		require.NoError(t, err)
-		for range 20 {
-			synctest.Wait()
-			if len(setup.FailedDocuments()) == 0 {
-				break
-			}
-			time.Sleep(time.Second)
-		}
-		require.Empty(t, setup.FailedDocuments())
+		require.Len(t, jobs, 1)
+		require.Equal(t, "failed", jobs[0].State)
 	})
 }
 
 func TestLocalTextSkipOverflow(t *testing.T) {
 	t.Parallel()
-	for _, failure := range []bool{false, true} {
-		t.Run(fmt.Sprintf("failure=%t", failure), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				var calls atomic.Int64
-				provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}, embed: func(context.Context) error { calls.Add(1); return nil }}
-				fixture, setup := localTextFailedJobFixture(t, provider)
-				setup.Selected, setup.skipLimit = config.LocalTextProfile, 2
-				setup.Service.SetBuilding(true)
-				var active atomic.Int64
-				setup.ActivityBegin = func() { active.Add(1) }
-				setup.ActivityEnd = func() { active.Add(-1) }
-				written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-				require.NoError(t, err)
-				var failedNode int64
-				for i := range 3 {
-					mediaType := "application/pdf"
-					if !failure || i < 2 {
-						mediaType = "application/octet-stream"
-					}
-					node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("source-%d.pdf", i), written.Hash, written.Size, mediaType, processingBlobPhysical(t, written))
-					require.NoError(t, err)
-					if failure && i == 2 {
-						failedNode = node.ID
-					}
-					if failure && i < 2 {
-						setup.skip(store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "")
-					}
-				}
-				ctx, cancel := context.WithCancel(t.Context())
-				done := make(chan error, 1)
-				go func() { done <- setup.Backfill(ctx, nil) }()
-				defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
-				for range 30 {
-					synctest.Wait()
-					setup.mu.Lock()
-					warned := setup.skipWarned
-					setup.mu.Unlock()
-					if (failure || warned) && !setup.Service.building.Load() {
-						break
-					}
-					time.Sleep(time.Second)
-				}
-				setup.mu.Lock()
-				warned := setup.skipWarned
-				setup.mu.Unlock()
-				if !failure {
-					require.True(t, warned)
-				}
-				require.False(t, setup.Service.building.Load())
-				if failure {
-					require.Len(t, setup.FailedDocuments(), 1)
-				}
-				require.Zero(t, active.Load())
-				if failure {
-					require.EqualValues(t, 1, calls.Load())
-					time.Sleep(time.Minute)
-					synctest.Wait()
-					require.EqualValues(t, 1, calls.Load(), "the failed document stays skipped while the daemon runs")
-					_, _, err = fixture.catalog.Trash(t.Context(), failedNode, store.UnconditionalRev)
-					require.NoError(t, err)
-					for range 30 {
-						synctest.Wait()
-						if !setup.Service.building.Load() {
-							break
-						}
-						time.Sleep(time.Second)
-					}
-					require.False(t, setup.Service.building.Load())
-				}
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		fixture, setup := localTextFailedJobFixture(t, localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}})
+		setup.Selected, setup.skipLimit = config.LocalTextProfile, 2
+		setup.Service.SetBuilding(true)
+		var active atomic.Int64
+		setup.ActivityBegin = func() { active.Add(1) }
+		setup.ActivityEnd = func() { active.Add(-1) }
+		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
+		require.NoError(t, err)
+		for i := range 3 {
+			_, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("source-%d.pdf", i), written.Hash, written.Size, "application/octet-stream", processingBlobPhysical(t, written))
+			require.NoError(t, err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- setup.Backfill(ctx, nil) }()
+		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+		var warned bool
+		for range 30 {
+			synctest.Wait()
+			setup.mu.Lock()
+			warned = setup.skipWarned
+			setup.mu.Unlock()
+			if warned && !setup.Service.building.Load() {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		require.True(t, warned)
+		require.False(t, setup.Service.building.Load())
+		require.Zero(t, active.Load())
+	})
 }
 
 func TestLocalTextSkipOverflowWaitsForRetry(t *testing.T) {
@@ -1480,12 +1425,9 @@ func TestLocalTextFailedOverflowFinishesCoverage(t *testing.T) {
 		setup.ActivityEnd = func() { active.Add(-1) }
 		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
 		require.NoError(t, err)
-		var failures []LocalTextFailure
 		for i := range 2 {
-			name := fmt.Sprintf("failure-%d.pdf", i)
-			node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), name, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+			_, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("failure-%d.pdf", i), written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
 			require.NoError(t, err)
-			failures = append(failures, LocalTextFailure{NodeID: node.ID, Name: name})
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
@@ -1500,109 +1442,7 @@ func TestLocalTextFailedOverflowFinishesCoverage(t *testing.T) {
 		}
 		require.False(t, setup.Service.Building())
 		require.Zero(t, active.Load())
-		require.Equal(t, failures, setup.FailedDocuments())
-	})
-}
-
-func TestLocalTextRetriesFailedJobOncePerStart(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		var calls atomic.Int64
-		provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}, embed: func(context.Context) error { calls.Add(1); return nil }}
-		fixture, setup := localTextFailedJobFixture(t, provider)
-		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-		require.NoError(t, err)
-		_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "retry.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-		require.NoError(t, err)
-		setup.Service.SetBuilding(true)
-		for attempt := int64(1); attempt <= 2; attempt++ {
-			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() { done <- setup.Backfill(ctx, nil) }()
-			for range 30 {
-				synctest.Wait()
-				if len(setup.FailedDocuments()) > 0 {
-					break
-				}
-				time.Sleep(time.Second)
-			}
-			require.NotEmpty(t, setup.FailedDocuments())
-			require.Equal(t, attempt, calls.Load())
-			time.Sleep(time.Minute)
-			synctest.Wait()
-			require.Equal(t, attempt, calls.Load())
-			cancel()
-			require.ErrorIs(t, <-done, context.Canceled)
-			setup = &LocalTextSetup{Service: setup.Service, Selected: config.LocalTextProfile}
-		}
-	})
-}
-
-type recoveringLocalTextProvider struct {
-	descriptor document.EmbeddingDescriptor
-	ready      atomic.Bool
-	calls      atomic.Int64
-}
-
-func (p *recoveringLocalTextProvider) Descriptor() document.EmbeddingDescriptor { return p.descriptor }
-func (p *recoveringLocalTextProvider) Embed(_ context.Context, inputs []document.EmbeddingInput, _ document.EmbeddingAuthorization) (document.EmbeddingResult, error) {
-	p.calls.Add(1)
-	values := []float32{1}
-	if p.ready.Load() {
-		values = []float32{1, 0}
-	}
-	result := document.EmbeddingResult{}
-	for _, input := range inputs {
-		result.Vectors = append(result.Vectors, document.EmbeddingVector{Key: input.Key, Values: values})
-	}
-	return result, nil
-}
-
-func TestLocalTextRetriesFailedDocumentAfterCoverage(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		provider := &recoveringLocalTextProvider{descriptor: embeddingWorkerDescriptor(t)}
-		fixture, setup := localTextFailedJobFixture(t, provider)
-		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "retry.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-		require.NoError(t, err)
-		setup.Service.SetBuilding(true)
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- setup.Backfill(ctx, nil) }()
-		for range 30 {
-			synctest.Wait()
-			if len(setup.FailedDocuments()) == 1 && !setup.Service.Building() {
-				break
-			}
-			time.Sleep(time.Second)
-		}
-		require.False(t, setup.Service.Building())
-		require.Equal(t, []LocalTextFailure{{NodeID: node.ID, Name: "retry.pdf"}}, setup.FailedDocuments())
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
-		provider.ready.Store(true)
-		setup = &LocalTextSetup{Service: setup.Service, Selected: config.LocalTextProfile}
-		ctx, cancel = context.WithCancel(t.Context())
-		done = make(chan error, 1)
-		go func() { done <- setup.Backfill(ctx, nil) }()
-		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
-		for range 30 {
-			synctest.Wait()
-			jobs, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID, setup.Service.profiles[setup.Selected].record.Fingerprint)
-			require.NoError(t, err)
-			if len(jobs) != 0 && jobs[0].State == "completed" {
-				break
-			}
-			time.Sleep(time.Second)
-		}
-		jobs, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID, setup.Service.profiles[setup.Selected].record.Fingerprint)
-		require.NoError(t, err)
-		require.NotEmpty(t, jobs)
-		require.Equal(t, "completed", jobs[0].State)
-		require.GreaterOrEqual(t, provider.calls.Load(), int64(2))
-		require.Empty(t, setup.FailedDocuments())
+		require.True(t, setup.skipWarned)
 	})
 }
 

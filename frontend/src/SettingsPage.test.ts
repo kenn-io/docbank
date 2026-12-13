@@ -97,7 +97,6 @@ function open(
     onauthfailure,
     onreadsearchbymeaning: vi.fn(() => vi.fn()),
     onturnonsearchbymeaning: vi.fn(),
-    onopenfailed: vi.fn(),
   };
   render(SettingsPage, props);
   return props;
@@ -197,20 +196,6 @@ it.each<
   );
   expect(screen.queryByRole("alert")?.textContent ?? "").toBe(setup.error ?? "");
   await check?.(props);
-});
-
-it("shows documents omitted from meaning search and opens one", async () => {
-  const props = open("search-by-meaning", {
-    status: {
-      ...localOff,
-      active: true,
-      provider: "local",
-      failed_documents: [{ node_id: 17, name: "unreadable.pdf" }],
-    },
-  });
-  expect(await screen.findByText(/couldn't be indexed by meaning/)).toBeTruthy();
-  await fireEvent.click(screen.getByRole("button", { name: "unreadable.pdf" }));
-  expect(props.onopenfailed).toHaveBeenCalledWith(17);
 });
 
 it("retries a failed Search by meaning status read", async () => {

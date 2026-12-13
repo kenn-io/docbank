@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -44,152 +43,37 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	failure := errors.New("synthetic helper startup failure")
 	setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error { return failure }}
 	var ready atomic.Bool
-	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return failure }, setup.Backfill)
-	require.ErrorIs(t, err, failure)
+	logger := slog.New(slog.DiscardHandler)
+	request := processing.SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}}
+	service.SetBuilding(true)
+	require.ErrorIs(t, runLocalText(t.Context(), setup, true, true, &ready, logger), failure)
 	require.False(t, ready.Load())
 	require.True(t, service.Building())
+	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), processing.ErrSemanticUnavailable)
 	service.SetBuilding(false)
-	err = runLocalText(t.Context(), setup, true, false, &ready, slog.New(slog.DiscardHandler))
-	require.ErrorIs(t, err, failure)
+	require.ErrorIs(t, runLocalText(t.Context(), setup, true, false, &ready, logger), failure)
 	require.False(t, service.Building(), "an unmanaged inherited server must not be gated")
-	pending := false
-	setup.RestartPending = func() bool { return pending }
-	waits := 0
-	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error {
-		waits++
-		pending = true
-		if waits == 2 {
-			return failure
-		}
-		return nil
-	}, setup.Backfill)
-	require.ErrorIs(t, err, failure)
-	require.Equal(t, 2, waits)
-	require.True(t, service.Building(), "inactive consent must retain the helper failure gate")
-	active, err := service.ProfileConsentActive(t.Context(), config.LocalTextProfile)
-	require.NoError(t, err)
-	require.False(t, active)
-	setup.RestartPending = nil
-	service.SetBuilding(true)
+
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	attempts := 0
-	setup.Startup = func(context.Context, bool, string) error {
-		attempts++
-		if attempts == 1 {
-			return failure
-		}
-		return nil
-	}
+	service.SetBuilding(true)
+	setup.Startup = func(context.Context, bool, string) error { return nil }
 	setup.OnCovered = func(string) error { cancel(); return nil }
-	err = runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return nil }, setup.Backfill)
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, 2, attempts)
+	require.ErrorIs(t, runLocalText(ctx, setup, true, true, &ready, logger), context.Canceled)
 	require.True(t, ready.Load())
+	require.False(t, service.Building())
+
 	ready.Store(false)
 	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
 	_, err = service.RevokeConsent(t.Context())
 	require.NoError(t, err)
 	service.SetBuilding(true)
-	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return failure }, setup.Backfill)
-	require.ErrorIs(t, err, failure)
+	require.NoError(t, runLocalText(t.Context(), setup, true, true, &ready, logger))
+	require.False(t, ready.Load())
 	require.True(t, service.Building(), "inactive consent must retain the incomplete index gate")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, choice.Profile)
-
-	ctx, cancel = context.WithCancel(t.Context())
-	defer cancel()
-	setup.Startup = func(context.Context, bool, string) error { return nil }
-	setup.OnCovered = nil
-	service.SetBuilding(true)
-	waits = 0
-	done := make(chan error, 1)
-	waiting := make(chan struct{})
-	backfilling := make(chan struct{})
-	resume := make(chan struct{})
-	go func() {
-		done <- runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(ctx context.Context) error {
-			waits++
-			close(waiting)
-			select {
-			case <-resume:
-				return nil
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}, func(ctx context.Context, _ *slog.Logger) error {
-			close(backfilling)
-			<-ctx.Done()
-			return ctx.Err()
-		})
-	}()
-	<-waiting
-	written, err := blobs.WriteDetailedContext(t.Context(), strings.NewReader("synthetic document"))
-	require.NoError(t, err)
-	encoding, err := written.EncodingName()
-	require.NoError(t, err)
-	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "document.txt", written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
-	require.NoError(t, err)
-	selector := processing.Selector{Profile: config.LocalTextProfile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
-	plan, err := service.Plan(t.Context(), selector)
-	require.NoError(t, err)
-	_, err = service.GrantConsent(ctx, processing.ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
-	require.NoError(t, err)
-	request := processing.SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}}
-	require.ErrorIs(t, service.ValidateSearch(ctx, request), processing.ErrSemanticUnavailable)
-	close(resume)
-	<-backfilling
-	require.True(t, ready.Load())
-	require.True(t, service.Building(), "renewal must retain an incomplete index gate")
-	cancel()
-	err = <-done
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, 1, waits)
-	require.True(t, ready.Load())
-
-	for _, building := range []bool{false, true} {
-		service.SetBuilding(building)
-		ready.Store(false)
-		ctx, cancel := context.WithCancel(t.Context())
-		attempts := 0
-		started := make(chan struct{})
-		release := make(chan struct{})
-		backfilling := make(chan struct{})
-		setup.Startup = func(ctx context.Context, _ bool, _ string) error {
-			attempts++
-			if attempts == 1 {
-				return failure
-			}
-			close(started)
-			<-release
-			return nil
-		}
-		done := make(chan error, 1)
-		go func() {
-			done <- runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(ctx context.Context) error {
-				return ctx.Err()
-			}, func(ctx context.Context, _ *slog.Logger) error {
-				close(backfilling)
-				<-ctx.Done()
-				return ctx.Err()
-			})
-		}()
-		<-started
-		require.True(t, service.Building())
-		close(release)
-		<-backfilling
-		require.True(t, ready.Load())
-		if !building {
-			require.False(t, service.Building(), "helper recovery must restore completed coverage")
-			require.NoError(t, service.ValidateSearch(ctx, request))
-		}
-		cancel()
-		err = <-done
-		require.ErrorIs(t, err, context.Canceled)
-		require.Equal(t, 2, attempts)
-		require.True(t, ready.Load())
-	}
 }
 
 func TestSavedLocalTextRevocationSkipsMigration(t *testing.T) {

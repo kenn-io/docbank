@@ -869,10 +869,6 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	t.Setenv("DO_NOT_TRACK", "1")
 	started, release := make(chan struct{}), make(chan struct{})
 	releaseRequest := sync.OnceFunc(func() { close(release) })
-	retryStarted, retryRelease := make(chan struct{}), make(chan struct{})
-	releaseRetry := sync.OnceFunc(func() { close(retryRelease) })
-	var blockRetry atomic.Bool
-	var retryStartedOnce sync.Once
 	var startedOnce sync.Once
 	inputs := make(chan string, 20)
 	discovery := localTextDiscoveryHandler(embedlocal.Granite30MModel)
@@ -896,14 +892,6 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 		if req.Model == embedlocal.Granite30MModel {
 			for _, input := range req.Input {
 				inputs <- input
-				if blockRetry.Load() && strings.Contains(input, "broken") {
-					retryStartedOnce.Do(func() { close(retryStarted) })
-					select {
-					case <-retryRelease:
-					case <-r.Context().Done():
-						return
-					}
-				}
 			}
 			startedOnce.Do(func() { close(started) })
 			select {
@@ -931,7 +919,6 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	}))
 	defer server.Close()
 	defer releaseRequest()
-	defer releaseRetry()
 	dir, err := embedlocal.DefaultDir()
 	require.NoError(t, err)
 	endpoint, err := kitdaemon.ParseEndpoint(server.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
@@ -954,7 +941,7 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	require.NoError(t, err)
 	badEncoding, err := badWritten.EncodingName()
 	require.NoError(t, err)
-	bad, err := catalog.CreateFile(t.Context(), catalog.RootID(), "broken.txt", badWritten.Hash, badWritten.Size, "text/plain", store.BlobPhysical{Encoding: badEncoding, StoredBytes: badWritten.StoredSize})
+	_, err = catalog.CreateFile(t.Context(), catalog.RootID(), "broken.txt", badWritten.Hash, badWritten.Size, "text/plain", store.BlobPhysical{Encoding: badEncoding, StoredBytes: badWritten.StoredSize})
 	require.NoError(t, err)
 	cfg, err := config.Default().WithLocalText(embedlocal.TextModel)
 	require.NoError(t, err)
@@ -1001,9 +988,6 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	require.NotEmpty(t, result.Results)
 	require.Equal(t, "hybrid", result.ActualMode)
 	require.Equal(t, node.ID, result.Results[0].NodeID)
-	status, err := connection.API().GetLocalTextStatus(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, []processing.LocalTextFailure{{NodeID: bad.ID, Name: "broken.txt"}}, status.FailedDocuments)
 	queryInput := <-inputs
 	info, _ := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 	require.Equal(t, info.QueryPrefix+"needle", queryInput)
@@ -1018,23 +1002,18 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	require.NotEmpty(t, covered)
 	require.NoError(t, connection.Close())
 	stop()
-	blockRetry.Store(true)
 	stop, _ = startServeReady(t)
 	defer stop()
-	select {
-	case <-retryStarted:
-	case <-time.After(10 * time.Second):
-		t.Fatal("failed document retry did not start")
-	}
+	settleDaemon(t)
 	connection, err = daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
-	status, err = connection.API().GetLocalTextStatus(t.Context())
+	status, err := connection.API().GetLocalTextStatus(t.Context())
 	require.NoError(t, err)
 	require.True(t, status.Active)
+	require.False(t, status.Rebuilding)
 	validation, err := connection.API().ValidateDocumentSearch(t.Context(), &apiclient.ValidateDocumentSearchRequestOptions{Body: &api.DocumentSearchValidationRequest{Profile: config.LocalTextProfile, BindingID: config.LocalTextProfile, Query: "needle", Mode: "semantic", Limit: 10}})
 	require.NoError(t, err)
 	require.True(t, validation.Valid)
-	releaseRetry()
 	result, err = connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: "needle", Mode: "hybrid", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 	require.NoError(t, err)
 	require.Equal(t, "hybrid", result.ActualMode)

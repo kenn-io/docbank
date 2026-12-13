@@ -17,8 +17,6 @@ type LocalTextStatus struct {
 	RestartRequired bool   `json:"restart_required"`
 	// Rebuilding reports an unfinished built-in index, so searches use keywords.
 	Rebuilding bool `json:"rebuilding,omitempty"`
-	// FailedDocuments identifies documents omitted from search by meaning.
-	FailedDocuments []processing.LocalTextFailure `json:"failed_documents,omitempty"`
 }
 
 type LocalTextPlanRequest struct {

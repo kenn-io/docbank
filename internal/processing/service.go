@@ -293,7 +293,7 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, retryFailed, deferIndex, directOnly, missingOnly, watchChunks bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks bool }
 
 type pdfPasswordKey struct{}
 
@@ -2201,7 +2201,7 @@ func (service *Service) runEmbeddings(ctx context.Context, version store.Content
 			job, err = service.catalog.EnqueueEmbeddingJob(ctx, store.EmbeddingJobRequest{
 				ContentVersionID: version.ID, Profile: profile.record, BindingID: binding.Name,
 				VectorSpaceID: profile.vectorSpaces[binding.Name], Descriptor: profile.embedders[binding.Name].Descriptor(), InputGeneration: generation,
-				Authorization: authorization, RetryUnavailable: options.retryUnavailable, RetryFailed: options.retryFailed,
+				Authorization: authorization, RetryUnavailable: options.retryUnavailable,
 			})
 			return err
 		})

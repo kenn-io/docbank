@@ -33577,8 +33577,6 @@ type LanesOutputBody struct {
 
 type LocalTextApplyRequest = api.LocalTextApplyRequest
 
-type LocalTextFailure = processing.LocalTextFailure
-
 type LocalTextLane = processing.LocalTextLane
 
 type LocalTextPlan = api.LocalTextPlan

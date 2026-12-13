@@ -3993,11 +3993,6 @@ export interface LocalTextApplyRequest {
   server: LocalTextApplyRequestServer;
 }
 
-export interface LocalTextFailure {
-  name: string;
-  node_id: number;
-}
-
 export interface ProcessingRuntimeDisclosure {
   /**
      * @minLength 1
@@ -4106,7 +4101,6 @@ export interface LocalTextStatus {
   readonly $schema?: string;
   active: boolean;
   download_bytes: number;
-  failed_documents?: LocalTextFailure[];
   provider: LocalTextStatusProvider;
   rebuilding?: boolean;
   restart_required: boolean;

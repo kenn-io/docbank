@@ -37,7 +37,6 @@
     onauthfailure,
     onreadsearchbymeaning,
     onturnonsearchbymeaning,
-    onopenfailed,
   }: {
     /** The App owns the selection, so a link into Settings can change it. */
     section: SettingsSectionID;
@@ -48,7 +47,6 @@
     onauthfailure: (cause: unknown) => void;
     onreadsearchbymeaning: () => void;
     onturnonsearchbymeaning: () => void;
-    onopenfailed: (nodeID: number) => void;
   } = $props();
 
   const categories: SettingsCategory[] = [
@@ -181,18 +179,6 @@
       {:else if !searchByMeaning.readError}
         <p class="loading"><Spinner size={16} /> Reading search status…</p>
       {/if}
-      {#if meaning?.failed_documents?.length}
-        <div class="failed-documents" role="status">
-          <p>These documents couldn't be indexed by meaning. Names and text remain searchable.</p>
-          <ul>
-            {#each meaning.failed_documents as doc (doc.node_id)}
-              <li>
-                <button type="button" onclick={() => onopenfailed(doc.node_id)}>{doc.name}</button>
-              </li>
-            {/each}
-          </ul>
-        </div>
-      {/if}
       {#if searchByMeaning.error}
         <p class="error" role="alert">{searchByMeaning.error}</p>
       {/if}
@@ -291,36 +277,6 @@
     align-items: center;
     gap: var(--space-3);
     color: var(--text-secondary);
-  }
-
-  .failed-documents {
-    max-width: 72ch;
-    min-width: 0;
-  }
-
-  .failed-documents ul {
-    margin-block: var(--space-2) 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .failed-documents li + li {
-    margin-top: var(--space-2);
-  }
-
-  .failed-documents button {
-    display: block;
-    max-width: 100%;
-    min-width: 0;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--text-primary);
-    font: inherit;
-    text-align: start;
-    overflow-wrap: anywhere;
-    text-decoration: underline;
-    cursor: pointer;
   }
 
   .error {

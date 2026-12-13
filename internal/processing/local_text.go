@@ -25,15 +25,7 @@ import (
 const localTextSkipLimit = 262_144
 
 type localTextSkipKey struct{ version, name string }
-type localTextSkip struct {
-	seen, failed bool
-	nodeID       int64
-}
-
-type LocalTextFailure struct {
-	NodeID int64  `json:"node_id"`
-	Name   string `json:"name"`
-}
+type localTextSkip struct{ seen bool }
 
 type LocalTextRetainedError struct{ Reasons []string }
 
@@ -113,7 +105,6 @@ type LocalTextSetup struct {
 	logger             *slog.Logger
 	strict             bool
 	retryUnavailable   bool
-	retryFailed        bool
 	skipLimit          int
 	overflowed, worked int
 
@@ -871,7 +862,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 	}()
 	selector := Selector{Profile: setup.Selected, NodeID: item.NodeID, ContentVersionID: item.ContentVersionID}
 	profile := setup.Service.profiles[setup.Selected]
-	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, retryFailed: setup.retryFailed, deferIndex: true}
+	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true}
 	var jobIDs []string
 	var err error
 	directOnly := false
@@ -1008,14 +999,12 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) bool 
 		setup.skips = make(map[localTextSkipKey]*localTextSkip)
 	}
 	key := localTextSkipKey{item.ContentVersionID, item.Name}
-	failed := code == "tokenizer_limit" || code == "rendition_failed" || code == string(store.EmbeddingFailureInvalidResponse) || code == string(store.EmbeddingFailureInputRejected) || code == string(store.EmbeddingFailureAuthorization) || code == string(store.EmbeddingFailureStaleAuthority)
-	if entry, exists := setup.skips[key]; exists {
-		entry.failed = entry.failed || failed
+	if _, exists := setup.skips[key]; exists {
 		return false
 	}
 	limit := cmp.Or(setup.skipLimit, localTextSkipLimit)
-	if failed || len(setup.skips) < limit {
-		setup.skips[key] = &localTextSkip{seen: true, failed: failed, nodeID: item.NodeID}
+	if len(setup.skips) < limit {
+		setup.skips[key] = &localTextSkip{seen: true}
 		if code != "" {
 			logger.Warn(cmp.Or(setup.lane, "local-text")+" document skipped", "version", item.ContentVersionID, "code", code)
 		}
@@ -1026,25 +1015,6 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) bool 
 		setup.skipWarned = true
 	}
 	return true
-}
-
-// FailedDocuments lists documents that could not be indexed by the current lane.
-func (setup *LocalTextSetup) FailedDocuments() []LocalTextFailure {
-	setup.mu.Lock()
-	defer setup.mu.Unlock()
-	var failures []LocalTextFailure
-	for key, entry := range setup.skips {
-		if entry.failed {
-			failures = append(failures, LocalTextFailure{NodeID: entry.nodeID, Name: key.name})
-		}
-	}
-	slices.SortFunc(failures, func(a, b LocalTextFailure) int {
-		if n := strings.Compare(a.Name, b.Name); n != 0 {
-			return n
-		}
-		return cmp.Compare(a.NodeID, b.NodeID)
-	})
-	return failures
 }
 
 // Pending checks current work before idle shutdown, including imports admitted
@@ -1083,7 +1053,6 @@ func (setup *LocalTextSetup) publicationPending(ctx context.Context) (bool, erro
 
 func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) error {
 	setup.logger = logger
-	setup.retryFailed = !setup.rendered && setup.Selected == config.LocalTextProfile
 	holding := false
 	retryPending := false
 	release := func() {
@@ -1111,7 +1080,6 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 				setup.mu.Unlock()
 				covered = (after == "" || overflowOnly) && !retryPending
 				if covered {
-					setup.retryFailed = false
 					pending, err = setup.publicationPending(ctx)
 					if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile {
 						var active bool

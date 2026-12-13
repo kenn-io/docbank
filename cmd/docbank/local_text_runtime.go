@@ -21,7 +21,6 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/atomicfile"
@@ -477,38 +476,14 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 }
 
 func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger) error {
-	return runLocalTextWithRetry(ctx, setup, inherited, managed, ready, logger, func(ctx context.Context) error {
-		return jobs.Idle(ctx, 5*time.Second, false)
-	}, setup.Backfill)
-}
-
-func runLocalTextWithRetry(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger, wait func(context.Context) error, backfill func(context.Context, *slog.Logger) error) error {
 	if inherited {
-		building := setup.Service.Building()
-		for {
-			active, err := setup.InitializeInherited(ctx, managed)
-			if err == nil {
-				if !active {
-					if err := wait(ctx); err != nil {
-						return err
-					}
-					continue
-				}
-				setup.Service.SetBuilding(building)
-				break
-			}
-			if !managed || setup.Selected != config.LocalTextProfile {
-				return err
-			}
-			setup.Service.SetBuilding(true)
-			logger.Warn("local text initialization failed; retrying", "error", err)
-			if err := wait(ctx); err != nil {
-				return err
-			}
+		active, err := setup.InitializeInherited(ctx, managed)
+		if err != nil || !active {
+			return err
 		}
 		ready.Store(true)
 	}
-	return backfill(ctx, logger)
+	return setup.Backfill(ctx, logger)
 }
 
 func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending, inherited, inheritedReady bool) (api.LocalTextStatus, error) {

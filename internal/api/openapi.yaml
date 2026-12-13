@@ -8832,22 +8832,6 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
-    LocalTextFailure:
-      additionalProperties: false
-      properties:
-        name:
-          type: string
-        node_id:
-          format: int64
-          type: integer
-      required:
-        - node_id
-        - name
-      type: object
-      x-go-type: processing.LocalTextFailure
-      x-go-type-import:
-        path: go.kenn.io/docbank/internal/processing
-        name: processing
     LocalTextLane:
       additionalProperties: false
       properties:
@@ -9017,10 +9001,6 @@ components:
         download_bytes:
           format: int64
           type: integer
-        failed_documents:
-          items:
-            $ref: "#/components/schemas/LocalTextFailure"
-          type: array
         provider:
           enum:
             - ""
