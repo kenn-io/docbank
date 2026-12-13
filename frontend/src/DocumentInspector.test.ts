@@ -326,34 +326,22 @@ it("reuses matching PDF facts, fetches missing or historical facts, and discards
   );
 });
 
-it("offers no redaction without a page helper", async () => {
-  const { selectedSourceFromNode } = await import("./selectedSource.js");
-  const node = { ...fileProps.node, name: "review.pdf", mime_type: "application/pdf" };
-  render(DocumentInspector, {
-    ...fileProps,
-    node,
-    source: selectedSourceFromNode(node, "/review.pdf"),
-    session: "synthetic",
-    authorizationRevision: node.revision,
-    onauthfailure: vi.fn(),
-  });
-  expect(screen.queryByRole("button", { name: "Redact PDF" })).toBeNull();
-});
-
 it("offers redaction only for the live PDF with a usable source size", async () => {
   const { selectedSourceFromNode } = await import("./selectedSource.js");
   const node = { ...fileProps.node, name: "review.pdf", mime_type: "application/pdf" };
   const source = selectedSourceFromNode(node, "/review.pdf");
-  const props = {
+  const unprobed = {
     ...fileProps,
     node,
     source,
     session: "synthetic",
     authorizationRevision: node.revision,
     onauthfailure: vi.fn(),
-    redactionAvailable: true,
   };
-  const view = render(DocumentInspector, props);
+  const view = render(DocumentInspector, unprobed);
+  expect(screen.queryByRole("button", { name: "Redact PDF" })).toBeNull();
+  const props = { ...unprobed, redactionAvailable: true };
+  await view.rerender(props);
   expect(screen.getByRole("button", { name: "Redact PDF" }).hasAttribute("disabled")).toBe(false);
   await view.rerender({ ...props, node: undefined });
   expect(screen.queryByRole("button", { name: "Redact PDF" })).toBeNull();

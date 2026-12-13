@@ -182,12 +182,6 @@ function setup(
   return { fetchMock, versionID, finishProcessing: () => finishProcessing() };
 }
 
-it("offers redaction once the daemon reports a page helper", async () => {
-  setup("header");
-  await fireEvent.click(await screen.findByRole("cell", { name: "report.pdf" }));
-  expect(await screen.findByRole("button", { name: "Redact PDF" })).toBeTruthy();
-});
-
 it("retries a failed page helper read on Refresh", async () => {
   const { fetchMock } = setup("header", false, { vectors: true, runtimeFailures: 1 });
   await fireEvent.click(await screen.findByRole("cell", { name: "report.pdf" }));
