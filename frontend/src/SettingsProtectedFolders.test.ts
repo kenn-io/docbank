@@ -211,6 +211,10 @@ describe("protected folders settings", () => {
     rejectRefresh(new Error("verification interrupted"));
     expect(await screen.findByText("Can't verify protected folders")).toBeTruthy();
     expect(screen.getByText("Error code: unknown")).toBeTruthy();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await fireEvent.click(screen.getByRole("button", { name: /Copy details/ }));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("verification interrupted"));
     expect(screen.queryByText("Protected history and content agree")).toBeNull();
   });
 

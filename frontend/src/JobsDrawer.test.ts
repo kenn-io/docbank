@@ -206,38 +206,55 @@ describe("background jobs drawer", () => {
     if (error) expect(screen.getByText(error)).toBeTruthy();
   });
 
-  it("keeps the initial load error until a poll answers, then recovers through retry", async () => {
-    vi.useFakeTimers();
-    try {
-      let answerPoll!: (response: Response) => void;
-      vi.spyOn(globalThis, "fetch")
-        .mockResolvedValueOnce(Response.json({ detail: "busy" }, { status: 503 }))
-        .mockReturnValueOnce(new Promise<Response>((resolve) => (answerPoll = resolve)))
-        .mockResolvedValueOnce(jobsResponse([]));
-      render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(screen.getByText("Can't load background jobs")).toBeTruthy();
-      expect(screen.getByText("Error code: 503")).toBeTruthy();
-      expect(screen.queryByText("Nothing running")).toBeNull();
-      await vi.advanceTimersByTimeAsync(2000);
-      expect(globalThis.fetch).toHaveBeenCalledTimes(2);
-      expect(screen.getByText("Error code: 503")).toBeTruthy();
-      expect(screen.queryByText("Nothing running")).toBeNull();
-      answerPoll(
-        Response.json({ items: [], lane_controls_error: "Lane controls are unavailable" }),
-      );
-      await vi.advanceTimersByTimeAsync(0);
-      expect(screen.getByText("Error code: unknown")).toBeTruthy();
-      expect(screen.queryByText("Error code: 503")).toBeNull();
-      await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      await vi.advanceTimersByTimeAsync(0);
-      expect(screen.getByText("Nothing running")).toBeTruthy();
-      expect(screen.queryByText("Can't load background jobs")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([
+    ["initial load", 503, { detail: "busy" }, "busy", "Error code: 503"],
+    [
+      "lane controls",
+      200,
+      {
+        items: [],
+        lane_controls_error: "Lane controls are unavailable",
+      },
+      "Lane controls are unavailable",
+      "Error code: unknown",
+    ],
+  ])(
+    "keeps the unavailable %s error while a poll is pending and recovers through retry",
+    async (_failure, status, body, message, code) => {
+      vi.useFakeTimers();
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      try {
+        vi.spyOn(globalThis, "fetch")
+          .mockResolvedValueOnce(
+            new Response(JSON.stringify(body), {
+              status,
+              headers: { "Content-Type": "application/json" },
+            }),
+          )
+          .mockReturnValueOnce(new Promise<Response>(() => {}))
+          .mockResolvedValueOnce(jobsResponse([]));
+        render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(screen.getByText("Can't load background jobs")).toBeTruthy();
+        expect(screen.getByText(code)).toBeTruthy();
+        expect(screen.queryByText("Nothing running")).toBeNull();
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+        expect(screen.getByText("Can't load background jobs")).toBeTruthy();
+        expect(screen.queryByText("Nothing running")).toBeNull();
+        await fireEvent.click(screen.getByRole("button", { name: /Copy details/ }));
+        expect(writeText).toHaveBeenCalledWith(expect.stringContaining(message));
+        await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(screen.getByText("Nothing running")).toBeTruthy();
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("shows unavailable lane controls while keeping progress and cancellation", async () => {
     const item = {

@@ -108,6 +108,12 @@ describe("sanitized Markdown drawer", () => {
 
     expect(await screen.findByText("Can't load saved Markdown")).toBeTruthy();
     expect(screen.getByText("Error code: 503 rendition_unavailable")).toBeTruthy();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await fireEvent.click(screen.getByRole("button", { name: /Copy details/ }));
+    expect(writeText).toHaveBeenCalledWith(
+      expect.stringContaining("No verified rendition mirror is readable."),
+    );
     expect(container.querySelector(".rendition-body")).toBeNull();
   });
 });
