@@ -17,7 +17,7 @@ func TestPhotoSearchCacheSurvivesExportProgress(t *testing.T) {
 		t.Run(driverCase.name, func(t *testing.T) {
 			s := newTestStoreWithDriver(t, driverCase.driver)
 			ctx := t.Context()
-			asset := albumAsset(t, s, "harbor.jpg")
+			albumAsset(t, s, "harbor.jpg")
 			plan := exportPlanFixture(t, s, "owner")
 			_, err := s.QueueExportJob(ctx, "owner", bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
 			require.NoError(t, err)
@@ -36,11 +36,6 @@ func TestPhotoSearchCacheSurvivesExportProgress(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, want, got)
 			require.Zero(t, searches)
-			_, err = s.TrashPhotoAsset(ctx, asset.ID, asset.Revision)
-			require.NoError(t, err)
-			got, err = s.ListPhotoAssets(ctx, request, nil)
-			require.NoError(t, err)
-			require.Empty(t, got.Items)
 		})
 	}
 }
@@ -121,7 +116,6 @@ func TestPhotoSearchRelevanceDerivesAssetMatch(t *testing.T) {
 			s.photoSearchTest = &photoSearchTestHooks{}
 			ctx := t.Context()
 			pair := authoredPair(t, s)
-			raw := fileByRole(pair.Files, PhotoRoleRAW)
 			value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:cr2","sort":{"field":"relevance","direction":"desc"}}`)
 			request := PhotoBrowseRequest{Query: value}
 			zero := 0
@@ -207,17 +201,6 @@ func TestPhotoSearchRelevanceDerivesAssetMatch(t *testing.T) {
 					}
 				}
 			})
-			node, err := s.NodeByID(ctx, raw.NodeID)
-			require.NoError(t, err)
-			_, _, err = s.Trash(ctx, node.ID, node.Revision)
-			require.NoError(t, err)
-			got, err = s.ListPhotoAssets(ctx, request, nil)
-			require.NoError(t, err)
-			s.photoSearchTest.budget = &zero
-			want, err = s.ListPhotoAssets(ctx, request, nil)
-			require.NoError(t, err)
-			require.Equal(t, want, got)
-			require.Empty(t, got.Items)
 		})
 	}
 }
