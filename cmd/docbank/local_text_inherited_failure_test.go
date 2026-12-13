@@ -94,7 +94,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	service.SetBuilding(true)
 	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return failure })
 	require.ErrorIs(t, err, failure)
-	require.False(t, service.Building(), "inactive consent should clear the startup gate")
+	require.True(t, service.Building(), "inactive consent must retain the incomplete index gate")
 	choice, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, choice.Profile)
@@ -115,17 +115,26 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	service.SetBuilding(true)
 	waits = 0
 	done := make(chan error, 1)
+	waiting := make(chan struct{})
+	resume := make(chan struct{})
 	go func() {
 		done <- runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(ctx context.Context) error {
 			waits++
-			active, err := service.ProfileConsentActive(ctx, config.LocalTextProfile)
-			if err != nil || active {
-				return errors.New("consent became active before renewal")
+			close(waiting)
+			select {
+			case <-resume:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
 			}
-			_, err = service.GrantConsent(ctx, processing.ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
-			return err
 		})
 	}()
+	<-waiting
+	_, err = service.GrantConsent(ctx, processing.ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+	require.NoError(t, err)
+	request := processing.SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}}
+	require.ErrorIs(t, service.ValidateSearch(ctx, request), processing.ErrSemanticUnavailable)
+	close(resume)
 	require.Eventually(t, ready.Load, 5*time.Second, time.Millisecond)
 	require.True(t, service.Building(), "renewal must retain an incomplete index gate")
 	cancel()

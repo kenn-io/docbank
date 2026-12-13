@@ -495,7 +495,7 @@ func runLocalTextWithRetry(ctx context.Context, setup *processing.LocalTextSetup
 			active, err := setup.InitializeInherited(ctx, managed)
 			if err == nil {
 				if !active {
-					setup.Service.SetBuilding(false)
+					setup.Service.SetBuilding(building)
 					if err := wait(ctx); err != nil {
 						return err
 					}
