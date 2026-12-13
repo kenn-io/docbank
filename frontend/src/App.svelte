@@ -1770,6 +1770,7 @@
       !docsPage &&
       !snapshotActive &&
       !loading &&
+      !loadFailure &&
       emptyRoot &&
       rows.length === 0,
   );
@@ -2842,6 +2843,14 @@
         if (cause instanceof APIError && cause.status === 404) {
           replaceRows([], false);
           selectedID = undefined;
+          // Asking for the removed folder again cannot work, so retry reads the open one.
+          loadFailure = {
+            cause,
+            retry: () =>
+              void (directory && directory.id !== nodeID
+                ? loadDirectory(directory.id, false)
+                : loadRoot()),
+          };
           error = preferredRow
             ? "This collection member moved or was removed. Reload the collection."
             : "This directory was moved to trash or removed. Go back or reload the vault.";
@@ -2897,7 +2906,10 @@
     loading = true;
     error = "";
     loadFailure = null;
-    const retry = () => void runSearch(preferredSelectedID, query, submitted, requestedSort);
+    const retry = () =>
+      void runSearch(preferredSelectedID, query, submitted, requestedSort).then((outcome) => {
+        if (submitted) reportSubmittedSearch(outcome);
+      });
     naturalSearchNote = "";
     naturalRerankPending = false;
     try {
@@ -3371,6 +3383,12 @@
     else void loadRoot();
   }
 
+  function reportSubmittedSearch(outcome: Awaited<ReturnType<typeof runSearch>>): void {
+    if (!outcome) return;
+    reportSearch(webSession, outcome.type, outcome.empty);
+    if (outcome.empty) recordMiss(outcome.receipt);
+  }
+
   async function submitDocumentSearch(): Promise<void> {
     // A draft sorted only keeps an ordinary search; its sort is applied to the results.
     const draft = currentQueryDraft();
@@ -3401,11 +3419,7 @@
     leavePage();
     queryBarOpen = false;
     naturalSearchMode = naturalProfile ? "auto" : "names";
-    const outcome = await runSearch(undefined, undefined, true, sortOnly);
-    if (outcome) {
-      reportSearch(webSession, outcome.type, outcome.empty);
-      if (outcome.empty) recordMiss(outcome.receipt);
-    }
+    reportSubmittedSearch(await runSearch(undefined, undefined, true, sortOnly));
   }
 
   // Whether the draft is the plain-words search plus an order, which the ranked search can run.
@@ -3437,11 +3451,7 @@
     queryBarOpen = false;
     searchQuery = query.text;
     naturalSearchMode = "auto";
-    const outcome = await runSearch(undefined, undefined, true, query.sort);
-    if (outcome) {
-      reportSearch(webSession, outcome.type, outcome.empty);
-      if (outcome.empty) recordMiss(outcome.receipt);
-    }
+    reportSubmittedSearch(await runSearch(undefined, undefined, true, query.sort));
   }
 
   function applyResultSort(sort: Query["sort"]): void {
@@ -4601,7 +4611,10 @@
       tagFilterID = "";
     } catch (cause) {
       if (request !== generation || session !== webSession) return;
-      handleFailure(cause);
+      // This lookup claimed the generation, so a load it replaced cannot clear the spinner.
+      loading = false;
+      if (rows.length === 0) handleLoadFailure(cause, () => void openPath(path));
+      else handleFailure(cause);
     }
   }
 
@@ -5782,7 +5795,7 @@
                   </div>
                 </div>
 
-                {#if error && !(loadFailure && rows.length === 0)}
+                {#if error && !(rows.length === 0 && error === loadErrorProps(loadFailure?.cause).message)}
                   <div class="banner error" data-kit-tone="danger" role="alert">{error}</div>
                 {/if}
                 {#if uploadBannerVisible}

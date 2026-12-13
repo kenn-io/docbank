@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import App from "./App.svelte";
 import * as appOpened from "./app-opened.js";
+import * as actions from "./action-events.js";
 import { batchTagRequestDigest } from "./batch-tags.js";
 import { clearToasts } from "./toast.svelte.js";
 import { VerifiedUploadChannel } from "./upload.js";
@@ -3655,7 +3656,13 @@ function installFailingBackend() {
   prepareSelectionApp();
   installSelectionBackend(false);
   type Answer = "ok" | "refused" | "unreachable";
-  const backend = { listing: "ok" as Answer, search: "ok" as Answer, hits: true };
+  const backend = {
+    listing: "ok" as Answer,
+    search: "ok" as Answer,
+    lookup: "ok" as Answer,
+    hits: true,
+    removed: false,
+  };
   const fetchMock = vi.mocked(globalThis.fetch);
   const original = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (input, init) => {
@@ -3664,8 +3671,12 @@ function installFailingBackend() {
       ? backend.listing
       : url.startsWith("/api/v1/search?")
         ? backend.search
-        : "ok";
+        : url.startsWith("/api/v1/path?")
+          ? backend.lookup
+          : "ok";
     if (url === "/api/v1/processing/profiles") return Response.json([]);
+    if (backend.removed && url.startsWith("/api/v1/nodes/2/children?"))
+      return Response.json({ detail: "node not found" }, { status: 404 });
     if (answer === "unreachable") throw new TypeError("Failed to fetch");
     if (answer === "refused")
       return Response.json({ detail: "synthetic failure" }, { status: 500 });
@@ -3755,6 +3766,48 @@ it("keeps the rows and the error banner when a search fails over a list", async 
   expect((await screen.findByRole("alert")).textContent).toContain("synthetic failure");
   expect(screen.getByRole("cell", { name: "Reports" })).toBeTruthy();
   expect(screen.queryByText("Can't load documents")).toBeNull();
+});
+
+it("shows a load error and reloads the open folder when a child folder is gone", async () => {
+  const backend = installFailingBackend();
+  render(App);
+  const reports = await screen.findByRole("cell", { name: "Reports" });
+
+  backend.removed = true;
+  await fireEvent.doubleClick(reports);
+  expect(await screen.findByText("Can't load documents")).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toContain("moved to trash or removed");
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("shows a failed breadcrumb lookup over an empty list, and retries that path", async () => {
+  const backend = installFailingBackend();
+  await failSearchInEmptyFolder(backend);
+
+  backend.lookup = "unreachable";
+  const crumbs = screen.getByRole("navigation", { name: "Folder path" });
+  await fireEvent.click(within(crumbs).getByRole("button", { name: "All files" }));
+  expect(await screen.findByText("Couldn't reach the server. Error code: network")).toBeTruthy();
+  backend.lookup = "ok";
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
+});
+
+it("reports a submitted search that succeeds on Try again, and logs its miss", async () => {
+  const backend = installFailingBackend();
+  const report = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
+  await failSearchInEmptyFolder(backend);
+
+  backend.search = "ok";
+  backend.hits = false;
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(report).toHaveBeenCalledOnce());
+  expect(report.mock.calls[0]![2]).toBe(true);
+  expect(vi.mocked(globalThis.fetch).mock.calls.some(([url]) => String(url).includes("miss"))).toBe(
+    true,
+  );
 });
 
 it("says what to try when a search finds nothing", async () => {
