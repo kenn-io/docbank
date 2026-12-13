@@ -106,7 +106,7 @@ describe("sanitized Markdown drawer", () => {
     });
 
     expect(await screen.findByText("Can't load the saved Markdown")).toBeTruthy();
-    expect(screen.getByText("Error code: 503")).toBeTruthy();
+    expect(screen.getByText("Error code: 503 rendition_unavailable")).toBeTruthy();
     expect(container.querySelector(".rendition-body")).toBeNull();
   });
 });

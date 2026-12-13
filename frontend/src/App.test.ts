@@ -3737,6 +3737,28 @@ it("shows a failed load with its code rather than an empty folder, and loads on 
   expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
 });
 
+it("shows and copies the server's code when a search fails", async () => {
+  const backend = installFailingBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) =>
+    String(input).startsWith("/api/v1/search?")
+      ? Response.json({ code: "maintenance_busy", detail: "synthetic busy" }, { status: 503 })
+      : original(input, init),
+  );
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  await failSearchInEmptyFolder(backend);
+
+  expect(screen.getByText("Error code: 503 maintenance_busy")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: /^Copy details/ }));
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith(
+      "Can't load documents\nError code: 503 maintenance_busy\nsynthetic busy",
+    ),
+  );
+});
+
 it("shows the folder again after clearing a failed first search", async () => {
   await failSearchInEmptyFolder(installFailingBackend());
 

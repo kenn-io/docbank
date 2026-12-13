@@ -800,7 +800,7 @@ it("reports a submitted frozen run that finds nothing or fails, and reruns a fai
   );
   expect(searchAction).not.toHaveBeenCalled();
   await screen.findByText("Can't load documents");
-  expect(screen.getByText("Error code: 500")).toBeTruthy();
+  expect(screen.getByText("Error code: 500 internal")).toBeTruthy();
   expect(screen.queryByText("0 results")).toBeNull();
   await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await waitFor(() =>
