@@ -80,11 +80,11 @@ are reported and skipped, and then the exit code is nonzero.`,
 func readPushKey(keyFile string) (string, error) {
 	key := os.Getenv("DOCBANK_API_KEY")
 	if keyFile != "" {
-		value, err := os.ReadFile(keyFile) // #nosec G304 -- Explicit operator-selected credential file.
+		value, err := config.ReadSecretFile(keyFile)
 		if err != nil {
-			return "", fmt.Errorf("reading API key file: %w", err)
+			return "", fmt.Errorf("--api-key-file: %w", err)
 		}
-		key = strings.TrimSpace(string(value))
+		key = strings.TrimSpace(value)
 	}
 	if key == "" || strings.ContainsAny(key, "\r\n") {
 		return "", errors.New("set DOCBANK_API_KEY or --api-key-file to a nonempty API key")

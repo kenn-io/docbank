@@ -1270,9 +1270,8 @@ pdf_passwords_file = "pdf-passwords.txt" # optional; relative to the config root
 ```
 
 `pdf_passwords_file` supplies passwords for locked PDFs processed by the built-in
-PDF text extractor, Docling, or Mistral. The file must be a regular file owned by the current user with Unix
-mode `0400` or `0600`, or a private protected Windows ACL, and it can hold at
-most 16 KiB and 128 passwords. Put one password per line; Docbank ignores blank
+PDF text extractor, Docling, or Mistral. It is a [secret file](#secret-files)
+that can hold at most 16 KiB and 128 passwords. Put one password per line; Docbank ignores blank
 lines and preserves spaces. When you first set or change this path, restart the
 daemon. Edits to the file itself take effect on the next build. See
 [Password-protected PDFs](usage/document-processing.md#password-protected-pdfs).
@@ -1965,14 +1964,32 @@ forwarding headers do not change that peer check.
 
 Nonempty startup overrides take precedence over TOML, while empty variables
 keep the TOML values. `DOCBANK_API_KEY` and `DOCBANK_API_KEY_FILE` cannot both
-be nonempty. A selected file must be a readable, non-symlink regular file owned
-by the process user and contain a valid nonempty key. On Unix, its mode must be
-`0400` or `0600`. On Windows, its protected ACL must grant access only to the
-current user or token owner and trusted system administrators; owner-only read
-access is sufficient. Missing, unreadable, empty, or oversized files fail
-startup instead of falling back. Docbank strips one trailing LF or CRLF and
-bounds file keys before parsing. Secrets are resolved once per process; restart
-the process to rotate them.
+be nonempty. A selected file must be a [secret file](#secret-files) that
+contains a valid nonempty key. Missing, unreadable, empty, or oversized files
+fail startup instead of falling back. Docbank strips trailing CR and LF bytes.
+Secrets are resolved once per process; restart the process to rotate them.
+
+## Secret files
+
+`DOCBANK_API_KEY_FILE`, `DOCBANK_MCP_HTTP_TOKEN_FILE`, `docbank push
+--api-key-file`, `[media] pdf_passwords_file`, and `[integrations.kata]
+api_key_file` follow one rule. A leading `~/` means your home folder. Errors
+show neither the path nor the contents.
+
+On Linux and macOS:
+
+- The file is a regular file that you own with mode `0400` or `0600`, or one
+  that root owns and others cannot write. Others may read a root-owned file.
+- No folder on the way to it is writable by group or others, unless the folder
+  is sticky, as `/tmp` is.
+- Links are followed only when you or root own them.
+
+On Linux, secret files on network or FUSE filesystems or carrying POSIX ACLs are
+also refused.
+
+On Windows, the file is not a link, and its protected ACL grants access only to
+the current user or token owner and trusted system administrators. Owner-only
+read access is sufficient.
 
 ## Usage reporting
 

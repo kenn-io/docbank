@@ -219,6 +219,7 @@ func TestDaemonWatchProfileAdmitsImports(t *testing.T) {
 func TestMistralPasswordFileProcessing(t *testing.T) {
 	cfg, _ := mistralOCRProcessingConfig(t)
 	path := filepath.Join(t.TempDir(), "passwords")
+	require.NoError(t, os.Chmod(filepath.Dir(path), 0o700))
 	cfg.Media.PDFPasswordsFile = path
 	file, err := safefileio.CreatePrivateFile(path)
 	require.NoError(t, err)

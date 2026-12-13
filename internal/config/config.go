@@ -737,6 +737,14 @@ func resolveConfig(root string, c Config) (Config, error) {
 	if err := resolveWatches(&c); err != nil {
 		return Config{}, fmt.Errorf("loading %s: %w", path, err)
 	}
+	if p := c.Media.PDFPasswordsFile; p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return Config{}, fmt.Errorf("loading %s: [media] pdf_passwords_file: home directory is unavailable", path)
+		}
+		// Joining would clean .. and change the meaning after a symlink.
+		c.Media.PDFPasswordsFile = home + strings.TrimPrefix(p, "~")
+	}
 	relativePaths := []*string{&c.Media.PDFPasswordsFile}
 	for _, profile := range c.EmbeddingProfiles {
 		if profile.Runtime != nil {

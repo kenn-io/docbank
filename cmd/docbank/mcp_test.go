@@ -358,6 +358,7 @@ environment_variable = "DOCBANK_TEST_MCP_HTTP_TOKEN"
 func TestMCPBearerCanStartFromMountedSecretWithoutTOML(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(t.TempDir(), "mcp-key")
+	require.NoError(t, os.Chmod(filepath.Dir(path), 0o700))
 	file, err := safefileio.CreatePrivateFile(path)
 	require.NoError(t, err)
 	_, err = file.WriteString("synthetic-mcp-key\n")

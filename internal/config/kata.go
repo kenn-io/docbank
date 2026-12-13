@@ -2,8 +2,8 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -97,28 +97,27 @@ func (k KataConfig) Resolve(root string) (KataConnection, error) {
 	if (k.APIKeyEnv == "") == (k.APIKeyFile == "") {
 		return KataConnection{}, errors.New("integrations.kata: select exactly one of api_key_env or api_key_file")
 	}
-	// This config exposes only env/file sources; secretref itself also permits literals.
-	ref := secretref.Ref{Env: k.APIKeyEnv, File: k.APIKeyFile}
-	if ref.File != "" {
-		if !filepath.IsAbs(ref.File) {
-			ref.File = filepath.Join(root, ref.File)
+	var key string
+	if path := k.APIKeyFile; path != "" {
+		if !filepath.IsAbs(path) && path != "~" && !strings.HasPrefix(path, "~/") {
+			path = filepath.Join(root, path)
 		}
-		// secretref reads whole files; retain this integration's credential size limit.
-		info, err := os.Stat(ref.File)
+		value, err := ReadSecretFile(path)
 		if err != nil {
-			return KataConnection{}, errors.New("integrations.kata: api_key_file is missing or unreadable")
+			return KataConnection{}, fmt.Errorf("integrations.kata: api_key_file: %w", err)
 		}
-		if info.Size() > 4096 {
-			return KataConnection{}, errors.New("integrations.kata: api_key_file must contain at most 4096 bytes")
+		key = value
+	} else {
+		secret, err := secretref.Ref{Env: k.APIKeyEnv}.Resolve()
+		if err != nil {
+			return KataConnection{}, errors.New("integrations.kata: credential is missing or invalid")
 		}
+		key = secret.Value
 	}
-	secret, err := ref.Resolve()
-	if err != nil {
-		return KataConnection{}, errors.New("integrations.kata: credential is missing or invalid")
-	}
-	key := secret.Value
+	// Check the size before trimming, so padding cannot hide an oversized credential.
+	oversized := len(key) > 4096
 	key = strings.TrimSpace(key)
-	if key == "" || len(key) > 4096 || strings.ContainsAny(key, "\r\n") {
+	if oversized || key == "" || strings.ContainsAny(key, "\r\n") {
 		return KataConnection{}, errors.New("integrations.kata: credential is missing or invalid")
 	}
 	project := strings.TrimSpace(k.DefaultProject)

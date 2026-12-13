@@ -67,16 +67,11 @@ loopback-only port mapping such as `-p 127.0.0.1:8485:8485`.
 If you bind-mount `/data`, make sure UID/GID `1000:1000` can write to it.
 Docbank makes the vault owner-private. Keep configuration and secret mounts
 outside the build context, and keep secret values out of image layers and
-command flags. Mounted secrets must be regular files owned by UID `1000` with
-mode `0400` or `0600`. Docbank refuses symlinks and files accessible to other
-users. Restart the daemon after you rotate a key.
-
-Some orchestrators mount secrets in a form these checks refuse. Kubernetes
-Secret volumes expose each key as a root-owned symlink, and Docker Swarm
-secrets default to `root:root` with mode `0444`. In those environments, pass
-the key through `DOCBANK_API_KEY` or `DOCBANK_MCP_HTTP_TOKEN` from the
-orchestrator's secret reference instead of the `_FILE` form, or set Swarm's
-secret `uid` and `mode` to match the rules above.
+command flags. Mounted secrets follow the
+[secret file rule](../configuration.md#secret-files): owned by UID `1000` with
+mode `0400` or `0600`, or owned by root and not writable by others. The second
+form covers Kubernetes Secret volumes and Docker Swarm secrets, provided UID
+`1000` can read them. Restart the daemon after you rotate a key.
 
 ## Check from a second container
 

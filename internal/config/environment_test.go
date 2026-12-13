@@ -68,34 +68,49 @@ func TestEnvironmentSecretFilesFailClosed(t *testing.T) {
 	}{
 		{"token", "synthetic-key", true}, {"LF", "synthetic-key\n", true}, {"CRLF", "synthetic-key\r\n", true},
 		{"empty", "", false}, {"spaces", "a b", false}, {"two lines", "a\nb\n", false},
+		{"several newlines", "synthetic-key\n\n", true},
 		{"limit", strings.Repeat("x", 4096) + "\n", true}, {"oversized", strings.Repeat("x", 4097), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			clearServerEnvironment(t)
-			path := filepath.Join(t.TempDir(), "key")
+			path := filepath.Join(privateSecretDir(t), "key")
 			writePrivateSecret(t, path, test.contents)
 			t.Setenv("DOCBANK_API_KEY_FILE", path)
 			cfg, err := Load(t.TempDir())
 			if test.valid {
 				require.NoError(t, err)
-				assert.Equal(t, strings.TrimSuffix(strings.TrimSuffix(test.contents, "\n"), "\r"), cfg.Server.APIKey)
+				assert.Equal(t, strings.TrimRight(test.contents, "\r\n"), cfg.Server.APIKey)
 			} else {
 				require.Error(t, err)
 				assert.NotContains(t, err.Error(), "synthetic-key")
+				assert.NotContains(t, err.Error(), path)
 			}
 		})
 	}
 	t.Run("missing", func(t *testing.T) {
 		clearServerEnvironment(t)
-		t.Setenv("DOCBANK_API_KEY_FILE", filepath.Join(t.TempDir(), "missing"))
+		path := filepath.Join(privateSecretDir(t), "missing")
+		t.Setenv("DOCBANK_API_KEY_FILE", path)
 		_, err := Load(t.TempDir())
-		require.Error(t, err)
+		require.ErrorContains(t, err, "DOCBANK_API_KEY_FILE: file is missing")
+		assert.NotContains(t, err.Error(), path)
 	})
 	t.Run("directory", func(t *testing.T) {
 		clearServerEnvironment(t)
 		t.Setenv("DOCBANK_API_KEY_FILE", t.TempDir())
 		_, err := Load(t.TempDir())
 		require.Error(t, err)
+	})
+	t.Run("padded path", func(t *testing.T) {
+		clearServerEnvironment(t)
+		dir := privateSecretDir(t)
+		writePrivateSecret(t, filepath.Join(dir, "key"), "synthetic-key")
+		for _, path := range []string{filepath.Join(dir, "key") + " ", " " + filepath.Join(dir, "key")} {
+			value, err := ReadSecretFile(path)
+			require.ErrorContains(t, err, "leading or trailing whitespace")
+			assert.Empty(t, value)
+			assert.NotContains(t, err.Error(), dir)
+		}
 	})
 	t.Run("conflict", func(t *testing.T) {
 		clearServerEnvironment(t)
@@ -173,6 +188,15 @@ environment_variable = "DOCBANK_OTHER_PROVIDER_KEY"
 	}
 }
 
+// privateSecretDir keeps umask 002 from leaving the folder group-writable,
+// which the secret-file rule refuses.
+func privateSecretDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	return dir
+}
+
 func writePrivateSecret(t *testing.T, path, contents string) {
 	t.Helper()
 	file, err := safefileio.CreatePrivateFile(path)
@@ -183,7 +207,7 @@ func writePrivateSecret(t *testing.T, path, contents string) {
 }
 
 func TestReadPDFPasswords(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "passwords")
+	path := filepath.Join(privateSecretDir(t), "passwords")
 	file, err := safefileio.CreatePrivateFile(path)
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
@@ -223,6 +247,24 @@ func TestPDFPasswordsPathResolvesAgainstConfigRoot(t *testing.T) {
 	cfg, err := Load(root)
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(root, "passwords"), cfg.Media.PDFPasswordsFile)
+}
+
+func TestReadPDFPasswordsErrorsOmitPath(t *testing.T) {
+	path := filepath.Join(privateSecretDir(t), "missing")
+	_, err := ReadPDFPasswords(path)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), path)
+}
+
+func TestPDFPasswordsPathExpandsHome(t *testing.T) {
+	clearServerEnvironment(t)
+	home, root := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte("[media]\npdf_passwords_file='~/sub/../passwords'\n"), 0600))
+	cfg, err := Load(root)
+	require.NoError(t, err)
+	require.Equal(t, home+"/sub/../passwords", cfg.Media.PDFPasswordsFile)
 }
 
 func TestDaemonMCPEnvironmentOverridesTOML(t *testing.T) {

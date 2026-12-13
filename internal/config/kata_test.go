@@ -110,7 +110,7 @@ func TestKataEndpointRestrictionsAndNormalization(t *testing.T) {
 }
 
 func TestKataCredentials(t *testing.T) {
-	root := t.TempDir()
+	root := privateSecretDir(t)
 	t.Setenv("DKE_TEST_KATA_KEY", "synthetic-token")
 	cfg := KataConfig{Enabled: true, Endpoint: "http://127.0.0.1:7777", APIKeyEnv: "DKE_TEST_KATA_KEY"}
 	got, err := cfg.Resolve(root)
@@ -126,13 +126,20 @@ func TestKataCredentials(t *testing.T) {
 	got, err = cfg.Resolve(root)
 	require.NoError(t, err)
 	require.Equal(t, "synthetic-file-token", got.APIKey)
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	cfg.APIKeyFile = "~/kata-key"
+	got, err = cfg.Resolve(t.TempDir())
+	require.NoError(t, err)
+	require.Equal(t, "synthetic-file-token", got.APIKey)
 	require.NoError(t, os.WriteFile(keyFile, []byte("synthetic-file-token"+strings.Repeat(" ", 4096)), 0600))
 	_, err = cfg.Resolve(root)
-	require.ErrorContains(t, err, "at most 4096 bytes")
+	require.ErrorContains(t, err, "credential is missing or invalid")
 	missing := cfg
 	missing.APIKeyFile = "missing-key"
 	_, err = missing.Resolve(root)
-	require.ErrorContains(t, err, "api_key_file is missing or unreadable")
+	require.ErrorContains(t, err, "api_key_file: file is missing")
+	require.NotContains(t, err.Error(), "missing-key")
 	cfg.APIKeyEnv = "DKE_TEST_KATA_KEY"
 	_, err = cfg.Resolve(root)
 	require.ErrorContains(t, err, "exactly one")

@@ -42,6 +42,7 @@ func TestPDFTextPasswordFileChanges(t *testing.T) {
 	name, profile, err := NewPDFTextProfile()
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "passwords")
+	require.NoError(t, os.Chmod(filepath.Dir(path), 0o700))
 	file, err := safefileio.CreatePrivateFile(path)
 	require.NoError(t, err)
 	_, err = file.WriteString("wrong\n")
@@ -85,6 +86,7 @@ func TestPDFTextTypedPasswordBypassesUnreadableFile(t *testing.T) {
 	name, profile, err := NewPDFTextProfile()
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "passwords")
+	require.NoError(t, os.Chmod(filepath.Dir(path), 0o700))
 	file, err := safefileio.CreatePrivateFile(path)
 	require.NoError(t, err)
 	_, err = file.WriteString("wrong\n")
@@ -582,6 +584,7 @@ func TestPDFTextDiscardsFailureFromBeforePasswordFileChange(t *testing.T) {
 	_, profile, err := NewPDFTextProfile()
 	require.NoError(t, err)
 	file := filepath.Join(t.TempDir(), "passwords")
+	require.NoError(t, os.Chmod(filepath.Dir(file), 0o700))
 	require.NoError(t, os.WriteFile(file, nil, 0o600))
 	provider := &changingPasswordsProvider{RenditionProvider: profile.RenditionProvider, file: file}
 	profile.RenditionProvider = provider
