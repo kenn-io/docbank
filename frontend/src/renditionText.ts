@@ -75,8 +75,9 @@ const imageUnderstanding = new RegExp(
   "gm",
 );
 // Other providers' text: code blocks and spans stay as written, the rest unescapes.
+// An unclosed backtick run is consumed whole, so no span opens inside it.
 const codeOrEscape = new RegExp(
-  `${/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/.source}|${punctuationEscape.source}`,
+  `${/(`+)(?!`)(?:[\s\S]*?(?<!`)\1(?!`))?/.source}|${punctuationEscape.source}`,
   "g",
 );
 
