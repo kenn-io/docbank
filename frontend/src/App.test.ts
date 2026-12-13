@@ -3652,7 +3652,7 @@ it("leaves an empty tag that failed a return read once the tag is removed", asyn
   await waitFor(() => expect(screen.queryByRole("cell", { name: "/alpha.txt" })).toBeNull());
   phase = "failing";
   window.dispatchEvent(new Event("focus"));
-  await screen.findByText(/daemon hiccup/);
+  await screen.findByText("Error code: 500");
 
   phase = "removed";
   window.dispatchEvent(new Event("focus"));
@@ -3736,6 +3736,48 @@ it("shows a failed load with its code rather than an empty folder, and loads on 
   await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
 });
+
+it.each(["folder", "tag"])(
+  "offers Try again when an empty %s fails to reload on return, and reads it on the next",
+  async (open) => {
+    const backend = installFailingBackend();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    let failing = false;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      const tag = /^\/api\/v1\/tags\/[^/]+\/nodes\?/.test(url);
+      if (failing && (tag || url.startsWith("/api/v1/nodes/2/children?")))
+        return Response.json({ code: "maintenance_busy", detail: "busy" }, { status: 503 });
+      if (tag) return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
+      return original(input, init);
+    });
+    render(App);
+    await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
+    await screen.findByText("Empty folder");
+    let empty = "Empty folder";
+    if (open === "tag") {
+      await fireEvent.click(
+        screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+      );
+      await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
+      empty = "No documents with this tag";
+      await screen.findByText(empty);
+    }
+
+    failing = true;
+    window.dispatchEvent(new Event("focus"));
+    expect(await screen.findByText("Error code: 503 maintenance_busy")).toBeTruthy();
+    expect(screen.queryByText(empty)).toBeNull();
+    expect(screen.getByRole("button", { name: /^Copy details/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+
+    failing = false;
+    window.dispatchEvent(new Event("focus"));
+    expect(await screen.findByText(empty)).toBeTruthy();
+    expect(screen.queryByText("Can't load documents")).toBeNull();
+  },
+);
 
 it("shows and copies the server's code when a search fails", async () => {
   const backend = installFailingBackend();

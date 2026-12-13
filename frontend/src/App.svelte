@@ -1533,7 +1533,13 @@
   let profileGeneration = 0;
   let error = $state("");
   // A failed load that left no files on screen, and how to run it again. Other failures use `error`.
-  let loadFailure = $state.raw<{ cause: unknown; retry: () => void; title: string } | null>(null);
+  // `readAgain` lets a return to the window read the open folder or tag over the failure.
+  let loadFailure = $state.raw<{
+    cause: unknown;
+    retry: () => void;
+    title: string;
+    readAgain: boolean;
+  } | null>(null);
   let truncated = $state(false);
   // A count beside a failed load would read as a real zero.
   const countUnknown = $derived(rows.length === 0 && loadFailure !== null);
@@ -1822,10 +1828,9 @@
     void selected;
     if (returned === handledReturns || !session || !folder || loading || emptyVault) return;
     if (hostedRoute || photoMode || docsPage || snapshotActive || activeQuery) return;
-    // A successful read would replace the failed load and its Try again. A removed folder can
-    // come back, so it is still read.
-    if (loadFailure && rows.length === 0 && !loadFailure.title.endsWith("was moved or removed"))
-      return;
+    // A successful read would replace a failed load and its Try again. A removed folder can
+    // come back and a failed return read is retried, so those are still read.
+    if (loadFailure && rows.length === 0 && !loadFailure.readAgain) return;
     if (document.visibilityState !== "visible") return;
     const controller = new AbortController();
     const options = { session };
@@ -1848,11 +1853,16 @@
     return () => controller.abort();
   });
 
-  // A removed folder or tag ends where Refresh would. Other failures leave the list in place
-  // and show the error; the next return reads it again.
+  // A removed folder or tag ends where Refresh would. Other failures keep a list in place
+  // under the error, or replace an empty one; the next return reads it again.
   function handleReturnFailure(cause: unknown): void {
-    if (!(cause instanceof APIError && cause.status === 404)) handleFailure(cause);
-    else if (rows.length > 0 || (!error && !loadFailure)) refreshCurrentView();
+    if (!(cause instanceof APIError && cause.status === 404))
+      handleLoadFailure(cause, refreshCurrentView, undefined, true);
+    else if (
+      rows.length > 0 ||
+      (!error && !(loadFailure?.cause instanceof APIError && loadFailure.cause.status === 404))
+    )
+      refreshCurrentView();
   }
 
   async function updateFolderList(folder: Node, options: { session: string }): Promise<() => void> {
@@ -2653,10 +2663,11 @@
     cause: unknown,
     retry: () => void,
     title = "Can't load documents",
+    readAgain = false,
   ): void {
     if ((cause instanceof APIError && cause.status === 401) || rows.length > 0)
       handleFailure(cause);
-    else loadFailure = { cause, retry, title };
+    else loadFailure = { cause, retry, title, readAgain };
   }
 
   // A kept listing gets the explanation above it; an empty one gets the failed-load view.
@@ -2675,6 +2686,7 @@
           ? loadDirectory(directory.id, false)
           : loadRoot()),
       member ? "This collection item was moved or removed" : "This folder was moved or removed",
+      true,
     );
   }
 
