@@ -355,12 +355,12 @@ browser session does not keep the drawer's job handle.
 
 To redact a live PDF, open it and choose **Redact PDF** in the reader, or use
 the same action in the Documents inspector. The action appears only when the
-[page helper](../architecture/page-images.md) is configured. Mark rectangles
-or whole pages in the same reader, inspect the verified output and sanitized
-text, and download one ZIP. Closing the review returns you to the reader's
-page and zoom, and unsaved masks ask for confirmation before Docbank discards
-them. The original stays unchanged. Reviews are temporary and require the
-configured Linux amd64 page runtime. See the
+Linux amd64 [page helper](../architecture/page-images.md) is configured and
+passes its startup check; the daemon log records why a check failed. Mark
+rectangles or whole pages in the same reader, inspect the verified output and
+sanitized text, and download one ZIP. Closing the review returns you to the
+reader's page and zoom, and unsaved masks ask for confirmation before Docbank
+discards them. The original stays unchanged. Reviews are temporary. See the
 [browser PDF review workflow](document-processing.md#review-a-pdf-in-the-browser)
 for coverage gaps, private review files, expiry, and download limits.
 
@@ -804,9 +804,10 @@ PDFs open in EmbedPDF with search, zoom, page navigation, thumbnails, text
 selection, and printing. **Download** saves the selected original, and
 **Redact PDF** switches live PDFs to review in the same workspace while frozen
 search results stay read-only. It appears only when the
-[page helper](../architecture/page-images.md) is configured. Its rendering
-engine and fonts ship with Docbank; viewing a PDF needs no optional server
-runtime or external asset download. PDF previews are limited to 64 MiB.
+[page helper](../architecture/page-images.md) is configured and passes its
+startup check; the daemon log records why a check failed. The viewer's
+rendering engine and fonts ship with Docbank; viewing a PDF needs no optional
+server runtime or external asset download. PDF previews are limited to 64 MiB.
 Markdown displays headings, lists, tables, and code blocks; Docbank sanitizes
 embedded HTML and removes form controls before display, and links open in a
 separate tab. Other eligible UTF-8 text appears as plain text, with text

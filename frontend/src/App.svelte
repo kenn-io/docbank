@@ -501,17 +501,6 @@
     void loadRoot();
     void loadTagCatalog();
     void loadNaturalProfiles(session);
-    void loadPageRuntime(session);
-  }
-
-  async function loadPageRuntime(session: string): Promise<void> {
-    try {
-      const runtime = await generated.pageRuntime({ session });
-      if (session === webSession) redactionAvailable = runtime.runtime_available;
-    } catch (cause) {
-      if (session === webSession && cause instanceof APIError && cause.status === 401)
-        handleFailure(cause);
-    }
   }
 
   function selectLocalVault(): void {
@@ -568,26 +557,26 @@
     const session = webSession;
     if (!session || hostedRoute) return;
     const controller = new AbortController();
+    const live = () => !controller.signal.aborted && session === webSession;
+    const onFailure = (cause: unknown) => {
+      if (live() && cause instanceof APIError && cause.status === 401) handleFailure(cause);
+    };
     for (const listing of [
       generated.listPackages({ limit: 1 }, { session, signal: controller.signal }),
       generated.listBatesExports({ limit: 1 }, { session, signal: controller.signal }),
     ]) {
       void listing
         .then((result) => {
-          if (!controller.signal.aborted && session === webSession) {
-            hasProductions ||= result.items.length > 0;
-          }
+          if (live()) hasProductions ||= result.items.length > 0;
         })
-        .catch((cause: unknown) => {
-          if (
-            !controller.signal.aborted &&
-            session === webSession &&
-            cause instanceof APIError &&
-            cause.status === 401
-          )
-            handleFailure(cause);
-        });
+        .catch(onFailure);
     }
+    void generated
+      .pageRuntime({ session, signal: controller.signal })
+      .then((runtime) => {
+        if (live()) redactionAvailable = runtime.runtime_available;
+      })
+      .catch(onFailure);
     return () => controller.abort();
   });
   let nodeVersionHash = $state(location.hash);

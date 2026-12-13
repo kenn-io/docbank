@@ -232,8 +232,8 @@ saved JSON like the original document. Agents can use the same JSON command or
 authenticated `POST /api/v1/redaction/prepare`. The browser uses the same
 preparation in its [PDF review editor](#review-a-pdf-in-the-browser). The web
 app offers **Redact PDF** only when the
-[page helper](../architecture/page-images.md) is configured. Local MCP agents
-can
+[page helper](../architecture/page-images.md) is configured and passes its
+startup check; the daemon log records why a check failed. Local MCP agents can
 [save a preparation for the same resolver](mcp.md#prepare-a-retained-pdf-for-review).
 
 Preparation returns coverage gaps for you to inspect. Every ordered gap must be
