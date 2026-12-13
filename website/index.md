@@ -21,6 +21,12 @@ On Windows:
 irm https://docbank.ai/install.ps1 | iex
 ```
 
+Or from [PyPI](https://pypi.org/project/docbank/) on any of them:
+
+```sh
+uv tool install docbank   # or: pip install docbank
+```
+
 Then [try the quickstart](/docs/quickstart/) or read the [setup guide](/docs/setup/).
 
 ## Browse and read your documents
