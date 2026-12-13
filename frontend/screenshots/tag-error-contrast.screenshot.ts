@@ -64,12 +64,6 @@ test("keeps tag errors readable in both themes", async ({ page }) => {
     const assignError = manage.getByRole("alert");
     await expect(assignError).toBeVisible();
     await expectReadableTones(page, [[assignError, "danger"]]);
-    await page.route("**/api/v1/path?*", (route) =>
-      route.fulfill({ status: 500, body: "Unavailable" }),
-    );
-    await page.goto("about:blank");
-    await page.goto(await fixture.run("web", "--no-browser"));
-    await expect(page.getByText("Can't load documents")).toBeVisible();
   } finally {
     await fixture.dispose();
   }

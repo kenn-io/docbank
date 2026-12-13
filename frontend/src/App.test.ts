@@ -930,7 +930,7 @@ it.each(["/Reports", "/Work/Reports/Quarterly"])(
     await screen.findByText("Moved “Reports” to trash");
     const clear = screen.queryByRole("button", { name: "Clear search" });
     if (clear) await fireEvent.click(clear);
-    await waitFor(() => expect(screen.queryByText("Loading vault…")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Loading vault" })).toBeNull());
     expect(staleReads).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(screen.getByRole("navigation", { name: "Folder path" }).textContent).not.toContain(
@@ -3790,11 +3790,25 @@ it.each([
   "keeps a failed breadcrumb lookup over an empty list on return, and retries that path: %s",
   async (answer, code) => {
     const backend = installFailingBackend();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    // Reports sits under Work, so the lookup is of a folder that can be renamed or removed.
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/v1/nodes/2/children?limit=1000&offset=0") {
+        const page = await (await original(input, init)).json();
+        page.directory.path = "/Work/Reports";
+        return Response.json(page);
+      }
+      if (url === "/api/v1/path?path=%2FWork" && backend.lookup === "ok")
+        return original("/api/v1/path?path=%2F", init);
+      return original(input, init);
+    });
     await failSearchInEmptyFolder(backend);
 
     backend.lookup = answer;
     const crumbs = screen.getByRole("navigation", { name: "Folder path" });
-    await fireEvent.click(within(crumbs).getByRole("button", { name: "All files" }));
+    await fireEvent.click(within(crumbs).getByRole("button", { name: "Work" }));
     expect(await screen.findByText(code, { exact: false })).toBeTruthy();
     backend.lookup = "ok";
     window.dispatchEvent(new Event("focus"));
