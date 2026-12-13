@@ -3757,10 +3757,6 @@ it("shows and copies the server's code when a search fails", async () => {
       "Can't load documents\nError code: 503 maintenance_busy\nsynthetic busy",
     ),
   );
-});
-
-it("shows the folder again after clearing a failed first search", async () => {
-  await failSearchInEmptyFolder(installFailingBackend());
 
   await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
   expect(await screen.findByText("Empty folder")).toBeTruthy();
