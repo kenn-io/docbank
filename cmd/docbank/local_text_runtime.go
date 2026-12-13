@@ -477,10 +477,8 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 
 func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, saved, managed bool, ready, restartPending *atomic.Bool, logger *slog.Logger) error {
 	if inherited {
-		active, err := setup.InitializeInherited(ctx, managed)
+		active, err := initializeLocalText(ctx, setup, managed, restartPending)
 		if err != nil {
-			// The worker exits here, so only a restart can try again.
-			restartPending.Store(true)
 			return err
 		}
 		if !active && !saved {
@@ -489,6 +487,18 @@ func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherit
 		ready.Store(true)
 	}
 	return setup.Backfill(ctx, logger)
+}
+
+// initializeLocalText asks for a daemon restart if the helper fails to start,
+// either now or after consent is renewed.
+func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, managed bool, restartPending *atomic.Bool) (bool, error) {
+	setup.StartupFailed = func() { restartPending.Store(true) }
+	active, err := setup.InitializeInherited(ctx, managed)
+	if err != nil {
+		// The worker exits here, so only a restart can try again.
+		setup.StartupFailed()
+	}
+	return active, err
 }
 
 func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending bool, inherited *processing.LocalTextSetup, inheritedReady bool) (api.LocalTextStatus, error) {

@@ -274,6 +274,66 @@ func newLocalTextBackfillFixture(tb testing.TB, renderer document.RenditionProvi
 	return fixture, &LocalTextSetup{Service: service, Selected: "pdf"}
 }
 
+func TestLocalTextBackfillInitializesAfterConsentRenewal(t *testing.T) {
+	t.Parallel()
+	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	_, err := setup.Service.RevokeConsent(t.Context())
+	require.NoError(t, err)
+	var startups atomic.Int64
+	setup.Startup = func(context.Context, bool, string) error {
+		startups.Add(1)
+		return nil
+	}
+	active, err := setup.InitializeInherited(t.Context(), true)
+	require.NoError(t, err)
+	require.False(t, active)
+	require.Zero(t, startups.Load())
+
+	ctx := t.Context()
+	supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+	defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
+	require.NoError(t, supervisor.StartWorker("local-text", func(ctx context.Context) error {
+		return setup.Backfill(ctx, nil)
+	}))
+	require.NoError(t, supervisor.Settle(ctx))
+	require.Zero(t, startups.Load())
+	require.NoError(t, setup.Service.grantProfileConsent(ctx, setup.Service.profiles[setup.Selected], nil))
+	require.NoError(t, supervisor.Settle(ctx))
+	require.Equal(t, int64(1), startups.Load(), "renewed consent must start the helper before backfill")
+}
+
+func TestLocalTextBackfillHoldsAfterRenewedStartupFails(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+		_, err := setup.Service.RevokeConsent(t.Context())
+		require.NoError(t, err)
+		var startups, failures atomic.Int64
+		setup.Startup = func(context.Context, bool, string) error {
+			startups.Add(1)
+			return errors.New("helper needs replacement")
+		}
+		setup.StartupFailed = func() { failures.Add(1) }
+		active, err := setup.InitializeInherited(t.Context(), true)
+		require.NoError(t, err)
+		require.False(t, active)
+		require.NoError(t, setup.Service.grantProfileConsent(t.Context(), setup.Service.profiles[setup.Selected], nil))
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- setup.Backfill(ctx, nil) }()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		require.Equal(t, int64(1), startups.Load())
+		require.Equal(t, int64(1), failures.Load())
+		pending, err := setup.Pending(t.Context())
+		require.NoError(t, err)
+		require.True(t, pending, "no document may be processed without the helper")
+	})
+}
+
 func TestLocalTextIdleStopsCatalogScansAndWakesOnWrite(t *testing.T) {
 	t.Parallel()
 	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))

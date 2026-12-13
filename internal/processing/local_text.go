@@ -113,6 +113,12 @@ type LocalTextSetup struct {
 	coveredByLocalText bool
 	// watches holds, by name, the configured watches that can route to Selected.
 	watches map[string]config.WatchConfig
+	// StartupFailed reports that the helper failed to start after consent was renewed.
+	StartupFailed func()
+	// skippedStartup holds InitializeInherited's managed argument while the
+	// helper still waits for consent.
+	skippedStartup *bool
+	startupErr     error
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
@@ -684,9 +690,41 @@ func (setup *LocalTextSetup) InheritedConsentEligible(ctx context.Context) (bool
 	return eligible, err
 }
 
+// startupEligible records a helper start skipped for lack of consent.
+func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) (bool, error) {
+	eligible, _, err := setup.inheritedConsent(ctx)
+	if err == nil && !eligible {
+		setup.skippedStartup = &managed
+	}
+	return eligible, err
+}
+
+// startedTargets lists targets once any skipped helper has started. A failed
+// start is not retried and holds the lane until the daemon restarts.
+func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
+	if setup.skippedStartup != nil {
+		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
+		if err != nil {
+			return nil, err
+		}
+		if active {
+			managed := *setup.skippedStartup
+			setup.skippedStartup = nil
+			setup.startupErr = setup.inheritedStartup(ctx, managed)
+			if setup.startupErr != nil && setup.StartupFailed != nil {
+				setup.StartupFailed()
+			}
+		}
+	}
+	if setup.startupErr != nil {
+		return nil, setup.startupErr
+	}
+	return setup.targets(ctx, after, limit)
+}
+
 // InitializeInherited installs the shared runtime, when managed, before granting undecided consent.
 func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bool) (bool, error) {
-	eligible, _, err := setup.inheritedConsent(ctx)
+	eligible, err := setup.startupEligible(ctx, managed)
 	if err != nil || !eligible {
 		return false, err
 	}
@@ -1048,7 +1086,7 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 	lane := Backfill[store.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
 		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding },
 		List: func(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
-			items, err := setup.targets(ctx, after, limit)
+			items, err := setup.startedTargets(ctx, after, limit)
 			pending := len(items) > 0
 			if err == nil && after == "" && !pending {
 				pending, err = setup.publicationPending(ctx)
