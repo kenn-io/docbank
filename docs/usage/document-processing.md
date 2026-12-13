@@ -251,16 +251,19 @@ Font-mapped ligatures (`ff`, `fi`, `fl`, `ffi`, `ffl`, `st`) in LaTeX and
 LibreOffice PDFs are also accepted without `/ActualText`, and page boxes with
 extra decimal precision (such as LibreOffice A4 exports) pass admission.
 Table borders, underlines, horizontal rules (including browser `<hr>` inset
-bevels and mitered multi-color CSS borders), and thin stroked rectangular
-frames (at least 24 pt on their longer side, up to 1 pt stroke) no longer need
+bevels and mitered multi-color CSS borders), and thin stroked rectangular or
+rounded rectangular frames (at least 24 pt on their longer side, up to 1 pt
+stroke) no longer need
 a whole-page mask, so you can mask single words in LibreOffice and LaTeX
-documents with tables, in browser PDFs with tables or bordered callouts, and in
+documents with tables, in browser PDFs with tables, rounded cards, pills, or
+bordered callouts, and in
 email PDFs that Docbank renders (including warning banners and horizontal
 rules). Opaque-white
 paths that change zero rendered pixels (such as browser table cells, rounded
 cards, pills, or white borders printed without background graphics, and white
 page fills) also no longer
-need a whole-page mask; standalone bevels, small stroked squares (such as
+need a whole-page mask; standalone bevels, circles, ovals, small stroked
+squares (such as
 checkboxes), thicker borders, and visible shaded cells still do.
 
 The entire PDF must fit within 64 MiB and 16 pages. Retained evidence is capped

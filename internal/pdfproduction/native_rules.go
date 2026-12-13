@@ -104,9 +104,10 @@ type nativePathCandidate struct {
 //   - nativePathRule: one thin horizontal or vertical line (unclosed undashed
 //     stroke with no fill, or filled axis-aligned rectangle with no stroke,
 //     both within maxNativeRuleBreadth across), or a closed, undashed,
-//     axis-aligned stroked rectangle with no fill, effective stroke width at
-//     most 1 pt on both axes, and longer side at least 24 pt (verified against
-//     its four thin edge strips only, never its interior).
+//     axis-aligned stroked rectangular or rounded rectangular frame with no
+//     fill, effective stroke width at most 1 pt on both axes, and longer side
+//     at least 24 pt (verified against tight perimeter strips only, never its
+//     interior).
 //   - nativePathMiteredBar: one thin filled axis-aligned convex trapezoid with
 //     no stroke whose mitered ends have inset at most maxNativeRuleBreadth
 //     (admitted only when resolveNativeMiteredBars pairs it with surviving
@@ -156,8 +157,14 @@ func classifyNativeRulePath(instance pdfium.Pdfium, object references.FPDF_PAGEO
 		}
 	}
 	points, lastClosed, ok, err := nativePolyline(instance, object)
-	if err != nil || !ok {
+	if err != nil {
 		return nativePathCandidate{}, err
+	}
+	if !ok {
+		if stroked {
+			return classifyNativeRoundedFrame(instance, object, rule)
+		}
+		return nativePathCandidate{}, nil
 	}
 	matrix, err := instance.FPDFPageObj_GetMatrix(&requests.FPDFPageObj_GetMatrix{PageObject: object})
 	if err != nil {
@@ -188,22 +195,11 @@ func classifyNativeRulePath(instance pdfium.Pdfium, object references.FPDF_PAGEO
 		// Closed stroked rectangular frame: require <= 1 pt effective stroke on
 		// both axes, >= 24 pt longer side, and verify ink against its four thin
 		// edge strips only.
-		width, err := instance.FPDFPageObj_GetStrokeWidth(&requests.FPDFPageObj_GetStrokeWidth{PageObject: object})
-		if err != nil {
-			return nativePathCandidate{}, fmt.Errorf("read native path stroke width: %w", err)
+		strokeX, strokeY, ok, err := nativeFrameStrokeWidths(instance, object, matrix.Matrix)
+		if err != nil || !ok {
+			return nativePathCandidate{}, err
 		}
-		strokeWidth := float64(width.StrokeWidth)
-		if math.IsNaN(strokeWidth) || math.IsInf(strokeWidth, 0) || strokeWidth < 0 {
-			return nativePathCandidate{}, nil
-		}
-		m := matrix.Matrix
-		strokeX := strokeWidth * math.Hypot(float64(m.A), float64(m.C))
-		strokeY := strokeWidth * math.Hypot(float64(m.B), float64(m.D))
-		if math.IsNaN(strokeX) || math.IsInf(strokeX, 0) || strokeX > maxNativeFrameStrokeWidth ||
-			math.IsNaN(strokeY) || math.IsInf(strokeY, 0) || strokeY > maxNativeFrameStrokeWidth {
-			return nativePathCandidate{}, nil
-		}
-		edges, ok, err := nativeFrameEdgeBoxes(m, rectPoints, strokeX, strokeY)
+		edges, ok, err := nativeFrameEdgeBoxes(matrix.Matrix, rectPoints, strokeX, strokeY)
 		if err != nil || !ok {
 			return nativePathCandidate{}, err
 		}
