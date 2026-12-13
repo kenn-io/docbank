@@ -450,6 +450,20 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil
 		},
 	}
+	if inherited && !inheritedServer && choice.Profile == config.LocalTextProfile {
+		previousProfiles, _, err := candidateProfiles(choice.Server, choice.Profile, embedlocal.TextModel)
+		if err != nil {
+			return nil, fmt.Errorf("configuring previous local text profile: %w", err)
+		}
+		previous, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: previousProfiles,
+			EmbeddingHoldsFrom: processingService, MediaMaxBytes: cfg.Media.MaxSourceBytes,
+			Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
+		if err != nil {
+			return nil, fmt.Errorf("configuring previous local text service: %w", err)
+		}
+		localText.Previous = previous
+		addCleanup(func(context.Context) { previous.Stop() })
+	}
 	localText.Candidate = func(mode, name string) (*processing.Service, error) {
 		profiles, _, err := candidateProfiles(mode, name, embedlocal.Granite30MModel)
 		if err != nil {

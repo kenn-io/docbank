@@ -12,6 +12,80 @@ import (
 	"go.kenn.io/docbank/document"
 )
 
+func TestGrantInheritedConsentSet(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		revoke, grant, expired, renew bool
+		want                          bool
+	}{
+		{name: "undecided", want: true},
+		{name: "active", grant: true, want: true},
+		{name: "expired", grant: true, expired: true},
+		{name: "revoked", grant: true, revoke: true},
+		{name: "renewed", grant: true, revoke: true, renew: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			source := testProviderAuthorizationRequest()
+			target := source
+			target.ProfileFingerprint = testConsentFingerprint("new-profile")
+			expiry := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+			if tc.expired {
+				expiry = time.Now().UTC().Add(-time.Hour)
+			}
+			if tc.grant {
+				_, err := s.GrantConsent(t.Context(), grantRequestForAuthorization(source, &expiry))
+				require.NoError(t, err)
+			}
+			if tc.revoke {
+				_, err := s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{Principal: source.Principal, Scope: source.Scope})
+				require.NoError(t, err)
+			}
+			if tc.renew {
+				_, err := s.GrantConsent(t.Context(), grantRequestForAuthorization(source, &expiry))
+				require.NoError(t, err)
+			}
+			transferred, err := s.GrantInheritedConsentSet(t.Context(), []ProviderOperationAuthorizationRequest{source}, []ProcessingConsentGrantRequest{grantRequestForAuthorization(target, nil)})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, transferred)
+			if tc.want {
+				authorization, err := s.AuthorizeProviderOperation(t.Context(), target)
+				require.NoError(t, err)
+				if tc.grant {
+					require.True(t, expiry.Equal(authorization.expiresAt))
+				}
+			}
+		})
+	}
+}
+
+func TestGrantInheritedConsentSetPreservesEarliestExpiryAndTargetDecision(t *testing.T) {
+	s := newTestStore(t)
+	first := testProviderAuthorizationRequest()
+	second := first
+	second.InputClasses = []string{"query_text"}
+	second.RetainedArtifactClasses = nil
+	target := first
+	target.ProfileFingerprint = testConsentFingerprint("new-profile")
+	early := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	late := early.Add(time.Hour)
+	_, err := s.GrantConsentSet(t.Context(), []ProcessingConsentGrantRequest{grantRequestForAuthorization(first, &late), grantRequestForAuthorization(second, &early)})
+	require.NoError(t, err)
+	ok, err := s.GrantInheritedConsentSet(t.Context(), []ProviderOperationAuthorizationRequest{first, second}, []ProcessingConsentGrantRequest{grantRequestForAuthorization(target, nil)})
+	require.NoError(t, err)
+	require.True(t, ok)
+	authorization, err := s.AuthorizeProviderOperation(t.Context(), target)
+	require.NoError(t, err)
+	require.True(t, early.Equal(authorization.expiresAt))
+	_, err = s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{Principal: first.Principal, Scope: first.Scope})
+	require.NoError(t, err)
+	_, err = s.GrantConsentSet(t.Context(), []ProcessingConsentGrantRequest{grantRequestForAuthorization(first, nil), grantRequestForAuthorization(second, nil)})
+	require.NoError(t, err)
+	ok, err = s.GrantInheritedConsentSet(t.Context(), []ProviderOperationAuthorizationRequest{first, second}, []ProcessingConsentGrantRequest{grantRequestForAuthorization(target, nil)})
+	require.NoError(t, err)
+	require.False(t, ok, "a revoked target must not be reauthorized")
+}
+
 func checkProcessingConsentAuthorizesOnlyExactCurrentGrant(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()

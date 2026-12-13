@@ -782,6 +782,67 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 	}
 }
 
+func TestLocalTextInheritedPreviousConsent(t *testing.T) {
+	for _, tc := range []struct {
+		name                                                             string
+		revoke, renew, expired, switchDuringStartup, revokeDuringStartup bool
+		want                                                             bool
+	}{
+		{name: "active", want: true},
+		{name: "renewed", revoke: true, renew: true, want: true},
+		{name: "revoked", revoke: true},
+		{name: "expired", expired: true},
+		{name: "selection changed during startup", switchDuringStartup: true},
+		{name: "revoked during startup", revokeDuringStartup: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture, base := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+			original := base.Service.profiles["pdf"]
+			gate := newWorkerTestGate()
+			makeService := func(portable document.ProcessingProfileV1) *Service {
+				service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: gate, SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"inherited": {Profile: portable, RenditionProvider: original.provider, EmbeddingProviders: original.embedders, Tokenizers: original.tokenizers}}})
+				require.NoError(t, err)
+				t.Cleanup(service.Stop)
+				return service
+			}
+			portable := original.portable
+			portable.Rendition = new(*portable.Rendition)
+			portable.Rendition.AuthorizationFingerprint = workerHash("old-model")
+			previous := makeService(portable)
+			portable.Rendition = new(*portable.Rendition)
+			portable.Rendition.AuthorizationFingerprint = workerHash("new-model")
+			current := makeService(portable)
+			var expires *time.Time
+			if tc.expired {
+				expires = new(time.Now().Add(-time.Hour))
+			}
+			require.NoError(t, previous.grantProfileConsent(t.Context(), previous.profiles["inherited"], expires))
+			if tc.revoke {
+				_, err := previous.RevokeConsent(t.Context())
+				require.NoError(t, err)
+			}
+			if tc.renew {
+				require.NoError(t, previous.grantProfileConsent(t.Context(), previous.profiles["inherited"], nil))
+			}
+			pending := false
+			setup := &LocalTextSetup{Service: current, Previous: previous, Selected: "inherited", RestartPending: func() bool { return pending }, Startup: func(ctx context.Context, _ bool, _ string) error {
+				pending = tc.switchDuringStartup
+				if tc.revokeDuringStartup {
+					_, err := previous.RevokeConsent(ctx)
+					return err
+				}
+				return nil
+			}}
+			active, err := setup.InitializeInherited(t.Context(), true)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, active)
+			consent, err := current.ProfileConsentActive(t.Context(), "inherited")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, consent)
+		})
+	}
+}
+
 func TestLocalTextInheritedStartupHoldsActivity(t *testing.T) {
 	t.Parallel()
 	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))

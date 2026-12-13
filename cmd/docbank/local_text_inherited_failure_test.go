@@ -43,7 +43,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	failure := errors.New("synthetic helper startup failure")
 	setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error { return failure }}
 	var ready atomic.Bool
-	err = runLocalText(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler))
+	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return failure })
 	require.ErrorIs(t, err, failure)
 	require.False(t, ready.Load())
 	require.True(t, service.Building())
@@ -51,6 +51,31 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	err = runLocalText(t.Context(), setup, true, false, &ready, slog.New(slog.DiscardHandler))
 	require.ErrorIs(t, err, failure)
 	require.False(t, service.Building(), "an unmanaged inherited server must not be gated")
+	pending := false
+	setup.RestartPending = func() bool { return pending }
+	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { pending = true; return nil })
+	require.NoError(t, err)
+	require.False(t, service.Building())
+	active, err := service.ProfileConsentActive(t.Context(), config.LocalTextProfile)
+	require.NoError(t, err)
+	require.False(t, active)
+	setup.RestartPending = nil
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	attempts := 0
+	setup.Startup = func(context.Context, bool, string) error {
+		attempts++
+		if attempts == 1 {
+			return failure
+		}
+		return nil
+	}
+	setup.OnCovered = func(string) error { cancel(); return nil }
+	err = runLocalTextWithRetry(ctx, setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return nil })
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 2, attempts)
+	require.True(t, ready.Load())
+	ready.Store(false)
 	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
 	_, err = service.RevokeConsent(t.Context())
 	require.NoError(t, err)

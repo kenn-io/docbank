@@ -476,11 +476,37 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 }
 
 func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger) error {
+	return runLocalTextWithRetry(ctx, setup, inherited, managed, ready, logger, func(ctx context.Context) error {
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return nil
+		}
+	})
+}
+
+func runLocalTextWithRetry(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger, wait func(context.Context) error) error {
 	if inherited {
-		active, err := setup.InitializeInherited(ctx, managed)
-		if err != nil || !active {
-			setup.Service.SetBuilding(err != nil && managed && setup.Selected == config.LocalTextProfile)
-			return err
+		for {
+			active, err := setup.InitializeInherited(ctx, managed)
+			if err == nil {
+				if !active {
+					setup.Service.SetBuilding(false)
+					return nil
+				}
+				break
+			}
+			if !managed || setup.Selected != config.LocalTextProfile {
+				return err
+			}
+			setup.Service.SetBuilding(true)
+			logger.Warn("local text initialization failed; retrying", "error", err)
+			if err := wait(ctx); err != nil {
+				return err
+			}
 		}
 		ready.Store(true)
 	}
