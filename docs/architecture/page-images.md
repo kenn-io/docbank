@@ -760,19 +760,24 @@ A thin rule takes one of four shapes:
   perpendicular rule over four points long; shorter bevel endcaps (at most four
   points) qualify only when unmitered filled rectangular bars over four points
   long cover their entire bounding box.
-- Browsers (including Docbank's email `.warning` boxes) and LaTeX also stroke a
-  closed, undashed, axis-aligned rectangle with no fill, effective stroke width
-  at most one point on both axes, and a longer side of at least 24 points
-  (keeping small checkboxes and body-size `0`/`O` squares refused).
+- Browsers (including Docbank's email `.warning` boxes, rounded cards, and
+  pills) and LaTeX also stroke a closed, undashed, axis-aligned rectangular or
+  rounded rectangular frame with no fill, effective stroke width at most one
+  point on both axes, and a longer side of at least 24 points (keeping small
+  checkboxes and body-size `0`/`O` squares refused). Rounded frames must have
+  at least one pair of opposite straight sides of at least one point (keeping
+  circles, ovals, and `D`-shapes refused) and convex quarter-ellipse corner
+  arcs whose radii do not exceed half the box span.
 
 Inspection hides every rule on the page and renders it once more. For lines,
 bars, and mitered bars, every changed pixel must lie inside some rule's
-one-pixel-bordered box; for stroked frames, every changed pixel must lie inside
-the frame's four thin edge strips (never its interior). Otherwise every rule on
-that page stays an unordered gap. A standalone bevel or trapezoid, diagonal,
-curve, dot, corner, open three-sided frame, other polygon, path that is both
-filled and stroked, small stroked square, or thicker line still needs a
-whole-page mask.
+one-pixel-bordered box; for stroked rectangular and rounded frames, every
+changed pixel must lie inside tight perimeter strips along the frame's straight
+edges and curved corners (never its interior). Otherwise every rule on that
+page stays an unordered gap. A standalone bevel or trapezoid, diagonal, circle,
+oval, concave or chamfered corner, curve, dot, corner, open three-sided frame,
+other polygon, path that is both filled and stroked, small stroked square, or
+thicker line still needs a whole-page mask.
 
 A rule on its own can read as a hyphen, a minus sign, a vertical bar, or the
 letter l or I, a stroked frame can form a box or large O/0, and several

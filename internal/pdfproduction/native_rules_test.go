@@ -62,6 +62,16 @@ func TestAlignThinRulesAllowWordMasks(t *testing.T) {
 			"72 580 m 72 620 l 73 619 l 73 581 l f " +
 			"272 580 m 272 620 l 271 619 l 271 581 l 272 580 l f " +
 			"q 0 1 -1 0 612 0 cm 450 200 100 1 re f 450 200 m 450 240 l 451 240 l 451 201 l f Q",
+		// Closed thin stroked rounded rectangular frames: standard 4-corner card,
+		// horizontal pill in flipped pixel space, top-rounded hairline card,
+		// 90-degree rotated rounded frame, and a frame starting mid-edge.
+		"rounded_stroked_frames": "0 0 0 RG " +
+			"0.75 w " + roundedRectPath(72, 650, 200, 30, 6, 6, 6, 6) + " S " +
+			"q 0.75 0 0 -0.75 33.75 758.25 cm 1 w " + roundedRectPath(10, 10, 120, 24, 12, 12, 12, 12) + " S Q " +
+			"0 w " + roundedRectPath(72, 590, 200, 30, 0, 0, 8, 8) + " S " +
+			"q 0 1 -1 0 612 0 cm 0.75 w " + roundedRectPath(450, 200, 100, 24, 5, 5, 5, 5) + " S Q " +
+			"0.5 w 150 540 m 266 540 l 269.3137 540 272 542.6863 272 546 c 272 564 l 272 567.3137 269.3137 570 266 570 c " +
+			"78 570 l 74.6863 570 72 567.3137 72 564 c 72 546 l 72 542.6863 74.6863 540 78 540 c 150 540 l h S",
 	} {
 		t.Run(name, func(t *testing.T) {
 			content := rules + " 0 0 0 rg BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET"
@@ -145,6 +155,18 @@ func TestAlignOtherPathsStillNeedPageMask(t *testing.T) {
 		"excessive miter inset":         "72 690 200 1 re f 72 650 m 72 691 l 73 688 l 73 650 l f",
 		"thick mitered bar":             "72 690 200 1 re f 72 650 m 72 691 l 75 690 l 75 650 l f",
 		"stroked mitered trapezoid":     "72 690 200 1 re f 0.5 w 72 650 m 72 691 l 73 690 l 73 650 l h S",
+		"small rounded checkbox":        "0.75 w " + roundedRectPath(72, 650, 10, 10, 2, 2, 2, 2) + " S",
+		"thick rounded frame":           "1.5 w " + roundedRectPath(72, 650, 200, 30, 6, 6, 6, 6) + " S",
+		"dashed rounded frame":          "0.75 w [2 2] 0 d " + roundedRectPath(72, 650, 200, 30, 6, 6, 6, 6) + " S",
+		"filled+stroked rounded frame":  "0.75 w " + roundedRectPath(72, 650, 200, 30, 6, 6, 6, 6) + " B",
+		"open rounded U frame":          "0.75 w 72 680 m 72 656 l 72 652.6863 74.6863 650 78 650 c 266 650 l 269.3137 650 272 652.6863 272 656 c 272 680 l S",
+		"stroked circle":                "0.75 w " + roundedRectPath(72, 650, 30, 30, 15, 15, 15, 15) + " S",
+		"stroked D shape":               "0.75 w 72 650 m 72 680 l 80.2843 680 87 673.2843 87 665 c 87 656.7157 80.2843 650 72 650 c h S",
+		"chamfered octagon":             "0.75 w 78 650 m 266 650 l 272 656 l 272 674 l 266 680 l 78 680 l 72 674 l 72 656 l h S",
+		"concave corner frame":          "0.75 w 78 650 m 266 650 l 266 653.3137 268.6863 656 272 656 c 272 674 l 268.6863 674 266 676.6863 266 680 c 78 680 l 78 676.6863 75.3137 674 72 674 c 72 656 l 75.3137 656 78 653.3137 78 650 c h S",
+		"flat cubic chamfer frame":      "0.75 w 78 650 m 266 650 l 268 652 270 654 272 656 c 272 674 l 270 676 268 678 266 680 c 78 680 l 76 678 74 676 72 674 c 72 656 l 74 654 76 652 78 650 c h S",
+		"skewed rounded frame":          "q 1 0.05 0 1 0 0 cm 0.75 w " + roundedRectPath(72, 650, 200, 30, 6, 6, 6, 6) + " S Q",
+		"multi-subpath rounded frame":   "0.75 w " + roundedRectPath(72, 650, 200, 30, 6, 6, 6, 6) + " 120 665 m 180 665 l S",
 	} {
 		t.Run(name, func(t *testing.T) {
 			content := "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET " + path
@@ -458,4 +480,98 @@ func TestAlignTinyFourTrapezoidSquareStillNeedsPageMask(t *testing.T) {
 		}
 	}
 	require.Equal(t, 4, unordered)
+}
+
+func roundedRectPath(x, y, w, h, rBL, rBR, rTR, rTL float64) string {
+	const k = 0.55228475
+	var b strings.Builder
+	fmt.Fprintf(&b, "%.4f %.4f m ", x+rBL, y)
+	if w-rBL-rBR > 0 {
+		fmt.Fprintf(&b, "%.4f %.4f l ", x+w-rBR, y)
+	}
+	if rBR > 0 {
+		fmt.Fprintf(&b, "%.4f %.4f %.4f %.4f %.4f %.4f c ", x+w-rBR+k*rBR, y, x+w, y+rBR-k*rBR, x+w, y+rBR)
+	}
+	if h-rBR-rTR > 0 {
+		fmt.Fprintf(&b, "%.4f %.4f l ", x+w, y+h-rTR)
+	}
+	if rTR > 0 {
+		fmt.Fprintf(&b, "%.4f %.4f %.4f %.4f %.4f %.4f c ", x+w, y+h-rTR+k*rTR, x+w-rTR+k*rTR, y+h, x+w-rTR, y+h)
+	}
+	if w-rTR-rTL > 0 {
+		fmt.Fprintf(&b, "%.4f %.4f l ", x+rTL, y+h)
+	}
+	if rTL > 0 {
+		fmt.Fprintf(&b, "%.4f %.4f %.4f %.4f %.4f %.4f c ", x+rTL-k*rTL, y+h, x, y+h-rTL+k*rTL, x, y+h-rTL)
+	}
+	if h-rTL-rBL > 0 {
+		fmt.Fprintf(&b, "%.4f %.4f l ", x, y+rBL)
+	}
+	if rBL > 0 {
+		fmt.Fprintf(&b, "%.4f %.4f %.4f %.4f %.4f %.4f c ", x, y+rBL-k*rBL, x+rBL-k*rBL, y, x+rBL, y)
+	}
+	b.WriteString("h")
+	return b.String()
+}
+
+func TestNativeRoundedFrameChecksOnlyPerimeterStripsNotInterior(t *testing.T) {
+	data := redactiontest.FontPDF("0.75 w "+roundedRectPath(72, 650, 200, 30, 8, 8, 8, 8)+" S", rulesFont, "")
+	frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+		SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
+	require.NoError(t, err)
+	engine, err := NewPDFium(QualifiedRecipe())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, engine.Close()) }()
+	native, ok := engine.(*pdfiumEngine)
+	require.True(t, ok)
+	err = native.withInstanceContext(t.Context(), func(ctx context.Context, p pdfium.Pdfium) error {
+		doc, err := p.OpenDocument(&requests.OpenDocument{File: &data})
+		require.NoError(t, err)
+		defer func() {
+			_, err := p.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: doc.Document})
+			require.NoError(t, err)
+		}()
+		loaded, err := p.FPDF_LoadPage(&requests.FPDF_LoadPage{Document: doc.Document, Index: 0})
+		require.NoError(t, err)
+		defer func() {
+			_, err := p.FPDF_ClosePage(&requests.FPDF_ClosePage{Page: loaded.Page})
+			require.NoError(t, err)
+		}()
+		page := requests.Page{ByReference: &loaded.Page}
+		inv, err := nativePageObjects(ctx, p, page)
+		require.NoError(t, err)
+		rules := inv.rules
+		require.Len(t, rules, 1)
+		require.GreaterOrEqual(t, len(rules[0].boxes), 8, "rounded frame proof must use perimeter strips")
+		// Center of hollow interior (172, 665) must stay outside every allowed strip.
+		const centerX, centerY int64 = 1720000, 6650000
+		for _, strip := range rules[0].boxes {
+			inside := centerX >= strip[0] && centerX <= strip[2] && centerY >= strip[1] && centerY <= strip[3]
+			require.False(t, inside, "hollow interior must not be covered by perimeter strip %v", strip)
+		}
+		baseline, cleanup, err := renderNativePage(p, doc.Document, page, frame)
+		require.NoError(t, err)
+		defer cleanup()
+
+		refused, err := acceptNativeRules(ctx, p, doc.Document, page, frame, baseline, rules)
+		require.NoError(t, err)
+		require.Empty(t, refused)
+
+		// Dropping one strip proves ink outside the remaining perimeter fails
+		// closed to the full outer frame bounds.
+		missingStrip := slices.Clone(rules)
+		missingStrip[0].boxes = rules[0].boxes[:len(rules[0].boxes)-1]
+		refused, err = acceptNativeRules(ctx, p, doc.Document, page, frame, baseline, missingStrip)
+		require.NoError(t, err)
+		require.Equal(t, [][4]int64{rules[0].bounds}, refused)
+
+		restored, restoredCleanup, err := renderNativePage(p, doc.Document, page, frame)
+		require.NoError(t, err)
+		defer restoredCleanup()
+		equal, err := nativeImagesEqual(ctx, baseline, restored)
+		require.NoError(t, err)
+		require.True(t, equal, "the proof restores the rounded frame")
+		return nil
+	})
+	require.NoError(t, err)
 }
