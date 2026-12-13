@@ -737,6 +737,7 @@ func nativePageObjects(ctx context.Context, instance pdfium.Pdfium, page request
 		textObjects: make(map[nativeObjectKey]references.FPDF_PAGEOBJECT),
 	}
 	duplicates := make(map[nativeObjectKey]bool)
+	var miteredBars []nativeMiteredBar
 	for index := range count.Count {
 		if index&255 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -764,16 +765,19 @@ func nativePageObjects(ctx context.Context, instance pdfium.Pdfium, page request
 				return nativePageInventory{}, boundsErr
 			}
 			if kind.Type == enums.FPDF_PAGEOBJ_PATH {
-				rule, pathKind, ruleErr := classifyNativePath(instance, object.PageObject, quantized)
+				candidate, ruleErr := classifyNativePath(instance, object.PageObject, quantized)
 				if ruleErr != nil {
 					return nativePageInventory{}, ruleErr
 				}
-				switch pathKind {
+				switch candidate.kind {
 				case nativePathRule:
-					inv.rules = append(inv.rules, rule)
+					inv.rules = append(inv.rules, candidate.rule)
+					continue
+				case nativePathMiteredBar:
+					miteredBars = append(miteredBars, candidate.miter)
 					continue
 				case nativePathInvisible:
-					inv.invisibleRects = append(inv.invisibleRects, rule)
+					inv.invisibleRects = append(inv.invisibleRects, candidate.rule)
 					continue
 				case nativePathOther:
 				}
@@ -802,6 +806,9 @@ func nativePageObjects(ctx context.Context, instance pdfium.Pdfium, page request
 	for key := range duplicates {
 		delete(inv.textObjects, key)
 	}
+	acceptedMitered, refusedMitered := resolveNativeMiteredBars(inv.rules, miteredBars)
+	inv.rules = append(inv.rules, acceptedMitered...)
+	inv.nonText = append(inv.nonText, refusedMitered...)
 	return inv, nil
 }
 
