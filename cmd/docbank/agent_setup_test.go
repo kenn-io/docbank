@@ -210,7 +210,7 @@ func TestAgentSetupPreservesManualWriteUntilReplace(t *testing.T) {
 			}
 			out, err = runCLI(t, "agent", "setup", "--agent", tc.agent)
 			require.ErrorIs(t, err, agentsetup.ErrNotReady)
-			assert.Contains(t, out, "--replace")
+			assert.Contains(t, out, "Remove or rename")
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, manual, string(data))

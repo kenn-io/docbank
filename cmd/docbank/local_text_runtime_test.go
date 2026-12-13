@@ -797,6 +797,7 @@ func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
 		if calls == 1 {
 			return "", &embedlocal.RestartRequiredError{PID: 123}
 		}
+		require.Equal(t, 123, stopped)
 		return "http://127.0.0.1", nil
 	}
 	start := localTextStartupWith(origin, func(_ context.Context, pid int) error { stopped = pid; return nil })
@@ -806,6 +807,7 @@ func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
 	require.Zero(t, stopped)
 	require.NoError(t, start(t.Context(), true, embedlocal.Granite30MModel))
 	require.Equal(t, 123, stopped)
+	require.Equal(t, 2, calls)
 }
 
 func TestLocalTextInstallRestartsOldHelper(t *testing.T) {
@@ -820,6 +822,7 @@ func TestLocalTextInstallRestartsOldHelper(t *testing.T) {
 			if calls == 1 {
 				return "", &embedlocal.RestartRequiredError{PID: 123}
 			}
+			require.Equal(t, 123, stopped)
 			return "http://127.0.0.1/v1", nil
 		},
 		func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
@@ -829,6 +832,7 @@ func TestLocalTextInstallRestartsOldHelper(t *testing.T) {
 		func(_ context.Context, pid int) error { stopped = pid; return nil })
 	require.NoError(t, err)
 	require.Equal(t, 123, stopped)
+	require.Equal(t, 2, calls)
 }
 
 func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
