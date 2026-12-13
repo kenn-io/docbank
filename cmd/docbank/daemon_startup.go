@@ -792,10 +792,6 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 				return atomicfile.WriteFile(filepath.Join(layout.Root, "local-text.covered"), []byte(fingerprint))
 			}
 		}
-		if inherited && !inheritedServer {
-			// Consent can be renewed before the worker starts its first scan.
-			processingService.SetBuilding(true)
-		}
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
 			return runLocalText(ctx, localText, inherited, !inheritedServer, &inheritedReady, logger)
 		}); err != nil {

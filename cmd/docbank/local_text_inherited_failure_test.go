@@ -91,7 +91,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
 	_, err = service.RevokeConsent(t.Context())
 	require.NoError(t, err)
-	service.SetBuilding(false)
+	service.SetBuilding(true)
 	err = runLocalTextWithRetry(t.Context(), setup, true, true, &ready, slog.New(slog.DiscardHandler), func(context.Context) error { return failure })
 	require.ErrorIs(t, err, failure)
 	require.True(t, service.Building(), "inactive consent must retain the incomplete index gate")
@@ -103,7 +103,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	defer cancel()
 	setup.Startup = func(context.Context, bool, string) error { return nil }
 	setup.OnCovered = nil
-	service.SetBuilding(false)
+	service.SetBuilding(true)
 	waits = 0
 	done := make(chan error, 1)
 	waiting := make(chan struct{})
@@ -157,7 +157,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 			}
 			close(started)
 			<-release
-			return ctx.Err()
+			return nil
 		}
 		done := make(chan error, 1)
 		go func() {
@@ -167,12 +167,17 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 		}()
 		<-started
 		require.True(t, service.Building())
-		cancel()
 		close(release)
+		require.Eventually(t, ready.Load, 5*time.Second, time.Millisecond)
+		if !building {
+			require.False(t, service.Building(), "helper recovery must restore completed coverage")
+			require.NoError(t, service.ValidateSearch(ctx, request))
+		}
+		cancel()
 		err = <-done
 		require.ErrorIs(t, err, context.Canceled)
 		require.Equal(t, 2, attempts)
-		require.False(t, ready.Load())
+		require.True(t, ready.Load())
 	}
 }
 

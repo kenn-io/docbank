@@ -484,9 +484,7 @@ func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherit
 
 func runLocalTextWithRetry(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger, wait func(context.Context) error) error {
 	if inherited {
-		if managed {
-			setup.Service.SetBuilding(true)
-		}
+		building := setup.Service.Building()
 		for {
 			active, err := setup.InitializeInherited(ctx, managed)
 			if err == nil {
@@ -496,6 +494,7 @@ func runLocalTextWithRetry(ctx context.Context, setup *processing.LocalTextSetup
 					}
 					continue
 				}
+				setup.Service.SetBuilding(building)
 				break
 			}
 			if !managed || setup.Selected != config.LocalTextProfile {
