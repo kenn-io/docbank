@@ -5,6 +5,7 @@
   import DrawerShell from "./DrawerShell.svelte";
   import { Card, Chip, IconButton, Spinner, LoadError } from "@kenn-io/kit-ui";
   import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { renditionArtifact, type RenditionArtifact } from "./receipts.js";
 
   interface Props {
@@ -19,9 +20,7 @@
   let rendition = $state<RenditionArtifact | null>(null);
   let loading = $state(true);
   let failure = $state.raw<unknown>();
-  const error = $derived(
-    failure === undefined ? "" : failure instanceof Error ? failure.message : String(failure),
-  );
+  const error = $derived(failure === undefined ? "" : errorText(failure));
   let generation = 0;
 
   onMount(() => {

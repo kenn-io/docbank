@@ -1535,6 +1535,8 @@
   // A failed load that left no files on screen, and how to run it again. Other failures use `error`.
   let loadFailure = $state.raw<{ cause: unknown; retry: () => void; title: string } | null>(null);
   let truncated = $state(false);
+  // A count beside a failed load would read as a real zero.
+  const countUnknown = $derived(rows.length === 0 && loadFailure !== null);
   let sortField = $state<SortField>("name");
   let sortDirection = $state<SortDirection>("asc");
   // The order folders and tags open in, kept even when browser storage fails.
@@ -5500,12 +5502,14 @@
                   <div class="location">
                     <div>
                       <span class="location-kind kit-sr-only">Search results</span>
-                      <strong
-                        >{(snapshot.state.firstPage?.total ?? 0).toLocaleString()} result{snapshot
-                          .state.firstPage?.total === 1
-                          ? ""
-                          : "s"}</strong
-                      >
+                      {#if snapshot.state.firstPage}
+                        <strong
+                          >{snapshot.state.firstPage.total.toLocaleString()} result{snapshot.state
+                            .firstPage.total === 1
+                            ? ""
+                            : "s"}</strong
+                        >
+                      {/if}
                     </div>
                   </div>
                   <div class="toolbar-actions">
@@ -5722,11 +5726,13 @@
                             : "Current folder"}
                       </span>
                       {#if activeQuery}
-                        <strong
-                          >{rows.length}{truncated ? "+" : ""} result{rows.length === 1
-                            ? ""
-                            : "s"}</strong
-                        >
+                        {#if !countUnknown}
+                          <strong
+                            >{rows.length}{truncated ? "+" : ""} result{rows.length === 1
+                              ? ""
+                              : "s"}</strong
+                          >
+                        {/if}
                       {:else if tagBrowse}
                         <strong>{activeTag?.name ?? activeTagID}</strong>
                       {:else}
@@ -5764,7 +5770,7 @@
                     </div>
                   </div>
                   <div class="toolbar-actions">
-                    {#if tagBrowse}
+                    {#if tagBrowse && !countUnknown}
                       <span>
                         {rows.length} shown
                         {#if taggedTrashed > 0}
@@ -5772,7 +5778,7 @@
                         {#if truncated}
                           · first {taggedInspected} of {taggedTotal} assignments{/if}
                       </span>
-                    {:else if !activeQuery}
+                    {:else if !activeQuery && !countUnknown}
                       <span
                         >{rows.length}{truncated ? "+" : ""} item{rows.length === 1
                           ? ""

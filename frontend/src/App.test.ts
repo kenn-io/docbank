@@ -3901,3 +3901,33 @@ it("says what to try when a search finds nothing", async () => {
   await searchFor("nothing");
   expect(await screen.findByText("Adjust the search or clear filters.")).toBeTruthy();
 });
+
+it.each(["folder", "search", "tag"])("shows no zero count over a failed %s load", async (view) => {
+  const backend = installFailingBackend();
+  if (view === "folder") {
+    backend.listing = "refused";
+    render(App);
+  } else {
+    render(App);
+    await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
+    await screen.findByText("Empty folder");
+    backend.search = "refused";
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) =>
+      String(input).startsWith("/api/v1/tags/") && String(input).includes("/nodes?")
+        ? Response.json({ detail: "synthetic failure" }, { status: 500 })
+        : original(input, init),
+    );
+    if (view === "search") await searchFor("alpha");
+    else {
+      await fireEvent.click(
+        screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+      );
+      await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
+    }
+  }
+
+  await screen.findByText("Can't load documents");
+  expect(screen.queryByText(/^0 (items?|results?|shown)/)).toBeNull();
+});

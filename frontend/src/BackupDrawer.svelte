@@ -6,6 +6,7 @@
   import { Chip, CopyButton, IconButton, Spinner, Table, LoadError } from "@kenn-io/kit-ui";
   import InspectorDetails from "./InspectorDetails.svelte";
   import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { type BackupSnapshot, type BackupSnapshotList } from "./generated/docbank.js";
   import { formatBytes, formatDate } from "./format.js";
   import { settingsLink } from "./settingsNavigation.js";
@@ -22,9 +23,7 @@
   let loading = $state(true);
   let loaded = $state(false);
   let failure = $state.raw<unknown>();
-  const error = $derived(
-    failure === undefined ? "" : failure instanceof Error ? failure.message : String(failure),
-  );
+  const error = $derived(failure === undefined ? "" : errorText(failure));
   let unconfigured = $state(false);
   let generation = 0;
   const openSettings = settingsLink("backups");

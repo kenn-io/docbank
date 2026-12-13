@@ -5,6 +5,7 @@
   import InspectorDetails, { type InspectorFact } from "./InspectorDetails.svelte";
   import { CopyCommand } from "@kenn-io/kit-ui";
   import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { type AuditVerifyReport } from "./generated/docbank.js";
   import { formatBytes } from "./format.js";
 
@@ -15,9 +16,7 @@
   let protectionDisabled = $state(false);
   let loading = $state(true);
   let failure = $state.raw<unknown>();
-  const error = $derived(
-    failure === undefined ? "" : failure instanceof Error ? failure.message : String(failure),
-  );
+  const error = $derived(failure === undefined ? "" : errorText(failure));
   let controller: AbortController | null = null;
   let generation = 0;
 

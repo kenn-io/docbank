@@ -6,6 +6,7 @@
   import { Chip, IconButton, Spinner, Table, LoadError } from "@kenn-io/kit-ui";
   import InspectorDetails, { type InspectorFact } from "./InspectorDetails.svelte";
   import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { type StorageStatus } from "./generated/docbank.js";
   import { formatBytes } from "./format.js";
 
@@ -20,9 +21,7 @@
   let status = $state<StorageStatus | null>(null);
   let loading = $state(true);
   let failure = $state.raw<unknown>();
-  const error = $derived(
-    failure === undefined ? "" : failure instanceof Error ? failure.message : String(failure),
-  );
+  const error = $derived(failure === undefined ? "" : errorText(failure));
   let generation = 0;
 
   const deadPackedBytes = $derived(status?.dead_packed_bytes ?? 0);

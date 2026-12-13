@@ -833,8 +833,10 @@ it("shows a failed frozen run's code, reruns it, and says what to try when it fi
   await fireEvent.click(await screen.findByRole("button", { name: "Search" }));
   await screen.findByText("Can't load documents");
   expect(screen.getByText("Error code: 500")).toBeTruthy();
+  expect(screen.queryByText("0 results")).toBeNull();
 
   await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("0 results")).toBeTruthy();
   expect(await screen.findByText("Adjust the search or clear filters.")).toBeTruthy();
   expect(screen.queryByText("Can't load documents")).toBeNull();
 });

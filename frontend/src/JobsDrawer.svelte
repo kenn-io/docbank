@@ -5,6 +5,7 @@
   import { Button, IconButton, Spinner, SelectDropdown, Table, LoadError } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
   import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { type Job, type LaneControl, type WatchProcessingStatus } from "./generated/docbank.js";
   import { jobLanes, laneTitle } from "./jobs.js";
   import { formatBytes } from "./format.js";
@@ -21,13 +22,7 @@
   let loading = $state(true);
   // A thrown cause, or the message a successful response carried.
   let loadCause = $state.raw<unknown>();
-  const loadError = $derived(
-    loadCause === undefined
-      ? ""
-      : loadCause instanceof Error
-        ? loadCause.message
-        : String(loadCause),
-  );
+  const loadError = $derived(loadCause === undefined ? "" : errorText(loadCause));
   let actionError = $state("");
   let controls = $state<LaneControl[]>([]);
   let generation = 0;
