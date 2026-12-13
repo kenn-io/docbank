@@ -794,7 +794,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			}
 		}
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
-			return runLocalText(ctx, localText, inherited, !inheritedServer, &inheritedReady, &restartPending, logger)
+			return runLocalText(ctx, localText, inherited, saved, !inheritedServer, &inheritedReady, &restartPending, logger)
 		}); err != nil {
 			return nil, err
 		}

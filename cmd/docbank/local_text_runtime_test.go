@@ -698,7 +698,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 
 				// A failed startup ends the worker, so status asks for a restart.
 				var ready atomic.Bool
-				require.Error(t, runLocalText(t.Context(), inherited, true, true, &ready, &restartPending, slog.New(slog.DiscardHandler)))
+				require.Error(t, runLocalText(t.Context(), inherited, true, false, true, &ready, &restartPending, slog.New(slog.DiscardHandler)))
 				status, err = localTextStatus(t.Context(), profiles, service, restartPending.Load(), inherited, ready.Load())
 				require.NoError(t, err)
 				require.True(t, status.RestartRequired)

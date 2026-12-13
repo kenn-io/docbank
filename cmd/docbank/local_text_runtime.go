@@ -475,7 +475,7 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 	return cfg, selectedProfiles
 }
 
-func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready, restartPending *atomic.Bool, logger *slog.Logger) error {
+func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, saved, managed bool, ready, restartPending *atomic.Bool, logger *slog.Logger) error {
 	if inherited {
 		active, err := setup.InitializeInherited(ctx, managed)
 		if err != nil {
@@ -483,7 +483,7 @@ func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherit
 			restartPending.Store(true)
 			return err
 		}
-		if !active {
+		if !active && !saved {
 			return nil
 		}
 		ready.Store(true)
