@@ -3419,6 +3419,7 @@
     if (!wasSnapshot && !activeQuery && !searchPending && !loadFailure) return;
     if (tagFilterID) void loadTaggedNodes(tagFilterID);
     else if (directory) void loadDirectory(directory.id, false);
+    else void loadRoot();
   }
 
   function reportSubmittedSearch(outcome: Awaited<ReturnType<typeof runSearch>>): void {
@@ -3949,6 +3950,7 @@
     loading = false;
     naturalRerankPending = false;
     naturalProfileDefaultPending = null;
+    error = "";
     return snapshot.run(query, options);
   }
 
@@ -4660,7 +4662,8 @@
       if (request !== generation || session !== webSession) return;
       // This lookup claimed the generation, so a load it replaced cannot clear the spinner.
       loading = false;
-      // Search results draw neither kind of failure, so leave them.
+      // Frozen results stay up, with the failure in their banner. An empty search is left.
+      if (snapshotPage?.rows.length) return handleFailure(cause);
       leaveSnapshotMode();
       handleLoadFailure(cause, () => void openPath(path));
     }
@@ -5563,9 +5566,9 @@
                     <Button size="sm" onclick={clearSearch}>Clear search</Button>
                   </div>
                 </div>
-                {#if snapshot.state.error && snapshot.state.status !== "error"}
+                {#if error || (snapshot.state.error && snapshot.state.status !== "error")}
                   <div class="banner error" data-kit-tone="danger" role="alert">
-                    {snapshot.state.error.message}
+                    {error || snapshot.state.error?.message}
                   </div>
                 {/if}
                 {#if snapshot.retained && !snapshot.recoveryAction && !snapshot.actionsOpen}

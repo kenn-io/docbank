@@ -3805,6 +3805,21 @@ it("shows and copies the server's code when a search fails", async () => {
   expect(screen.queryByText("Can't load documents")).toBeNull();
 });
 
+it("loads the root when a search that failed before it loaded is cleared", async () => {
+  const backend = installFailingBackend();
+  backend.listing = "refused";
+  render(App);
+  await screen.findByText("Can't load documents");
+  backend.search = "refused";
+  await searchFor("alpha");
+  await screen.findByRole("button", { name: "Clear search" });
+
+  backend.listing = "ok";
+  await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
+  expect(screen.queryByText("Can't load documents")).toBeNull();
+});
+
 it("keeps the list and shows the error when a listed child folder is gone", async () => {
   const backend = installFailingBackend();
   render(App);
