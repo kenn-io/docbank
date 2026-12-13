@@ -563,6 +563,23 @@ func TestLocalTextCandidateRejections(t *testing.T) {
 	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
 }
 
+func TestLocalTextCandidateRejectsOversizedGraniteProfile(t *testing.T) {
+	cfg, err := config.Default().WithLocalText(embedlocal.Granite30MModel)
+	require.NoError(t, err)
+	profile := cfg.EmbeddingProfiles[config.LocalTextProfile]
+	profile.MaxInputTokens, profile.Chunk.MaxTokens = 1024, 1024
+	cfg.EmbeddingProfiles["custom"] = profile
+	cfg.ProcessingProfiles["custom"] = config.ProcessingProfileConfig{Embeddings: []string{"custom"}}
+	delete(cfg.ProcessingProfiles, config.LocalTextProfile)
+	_, err = localTextCandidate(cfg, "local", "custom", embedlocal.Granite30MModel)
+	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
+	require.Equal(t, 1024, cfg.EmbeddingProfiles["custom"].MaxInputTokens)
+	separate, err := localTextCandidate(cfg, "local", "", embedlocal.Granite30MModel)
+	require.NoError(t, err)
+	require.Equal(t, 1024, separate.EmbeddingProfiles["custom"].MaxInputTokens)
+	require.Equal(t, 510, separate.EmbeddingProfiles[config.LocalTextProfile].MaxInputTokens)
+}
+
 func TestLocalTextStatusProvider(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
@@ -1042,14 +1059,14 @@ func TestLocalTextSavedNomicUsesGranite(t *testing.T) {
 	require.Contains(t, plan.Models, embedlocal.Granite30MModel)
 }
 
-func TestLocalTextPlanSelectsChunkModel(t *testing.T) {
+func TestLocalTextPlanSelectsChunkModels(t *testing.T) {
 	t.Parallel()
-	for _, model := range []string{embedlocal.TextModel, embedlocal.Granite30MModel} {
-		plan := api.LocalTextPlan{Flow: []api.ProcessingFlowHop{
-			{Capability: "embedding", InputClasses: []string{"image"}, RuntimeDisclosure: api.ProcessingRuntimeDisclosure{Model: "image-model"}},
-			{Capability: "embedding", InputClasses: []string{"rendition_chunk"}, RuntimeDisclosure: api.ProcessingRuntimeDisclosure{Model: model}},
-		}}
-		require.Equal(t, model, localTextPlanModel(plan))
-	}
-	require.Empty(t, localTextPlanModel(api.LocalTextPlan{}))
+	plan := api.LocalTextPlan{Flow: []api.ProcessingFlowHop{
+		{Capability: "embedding", InputClasses: []string{"image"}, RuntimeDisclosure: api.ProcessingRuntimeDisclosure{Model: "image-model"}},
+		{Capability: "embedding", InputClasses: []string{"rendition_chunk"}, RuntimeDisclosure: api.ProcessingRuntimeDisclosure{Model: embedlocal.TextModel}},
+		{Capability: "embedding", InputClasses: []string{"rendition_chunk"}, RuntimeDisclosure: api.ProcessingRuntimeDisclosure{Model: embedlocal.Granite30MModel}},
+		{Capability: "embedding", InputClasses: []string{"rendition_chunk"}, RuntimeDisclosure: api.ProcessingRuntimeDisclosure{Model: embedlocal.TextModel}},
+	}}
+	require.Equal(t, []string{embedlocal.TextModel, embedlocal.Granite30MModel}, localTextPlanModels(plan))
+	require.Empty(t, localTextPlanModels(api.LocalTextPlan{}))
 }

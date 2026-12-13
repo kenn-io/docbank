@@ -163,20 +163,23 @@ func installLocalText(cmd *cobra.Command, plan api.LocalTextPlan) error {
 	if !plan.Managed {
 		return nil
 	}
-	model := localTextPlanModel(plan)
-	if model == "" {
-		return nil
-	}
-	return installLocalTextWithRuntime(cmd, model, embedlocal.Endpoint, embedlocal.Install, stopOldEmbeddingServer)
-}
-
-func localTextPlanModel(plan api.LocalTextPlan) string {
-	for _, hop := range plan.Flow {
-		if hop.Capability == "embedding" && slices.Contains(hop.InputClasses, string(document.EmbeddingInputRenditionChunk)) {
-			return hop.RuntimeDisclosure.Model
+	for _, model := range localTextPlanModels(plan) {
+		if err := installLocalTextWithRuntime(cmd, model, embedlocal.Endpoint, embedlocal.Install, stopOldEmbeddingServer); err != nil {
+			return err
 		}
 	}
-	return ""
+	return nil
+}
+
+func localTextPlanModels(plan api.LocalTextPlan) []string {
+	var models []string
+	for _, hop := range plan.Flow {
+		model := hop.RuntimeDisclosure.Model
+		if hop.Capability == "embedding" && model != "" && slices.Contains(hop.InputClasses, string(document.EmbeddingInputRenditionChunk)) && !slices.Contains(models, model) {
+			models = append(models, model)
+		}
+	}
+	return models
 }
 
 func installLocalTextWithRuntime(cmd *cobra.Command, model string,

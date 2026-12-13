@@ -203,13 +203,17 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 	return plan, service, nil
 }
 
-func textModel(profile configuredProfile) string {
+func (setup *LocalTextSetup) startTextModels(ctx context.Context, managed bool, profile configuredProfile) error {
+	seen := make(map[string]bool)
 	for _, binding := range profile.portable.Embeddings {
-		if binding.InputKind == document.EmbeddingInputRenditionChunk {
-			return binding.Model
+		if binding.InputKind == document.EmbeddingInputRenditionChunk && !seen[binding.Model] {
+			seen[binding.Model] = true
+			if err := setup.Startup(ctx, managed, binding.Model); err != nil {
+				return err
+			}
 		}
 	}
-	return ""
+	return nil
 }
 
 func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool, error) {
@@ -571,7 +575,7 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 	if fingerprint == "" || plan.Fingerprint != fingerprint {
 		return LocalTextPlan{}, ErrPlanChanged
 	}
-	if err := setup.Startup(ctx, plan.Managed, textModel(service.profiles[plan.Profile])); err != nil {
+	if err := setup.startTextModels(ctx, plan.Managed, service.profiles[plan.Profile]); err != nil {
 		return LocalTextPlan{}, err
 	}
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
@@ -727,7 +731,7 @@ func (setup *LocalTextSetup) inheritedStartup(ctx context.Context, managed bool)
 	if setup.ActivityEnd != nil {
 		defer setup.ActivityEnd()
 	}
-	return setup.Startup(ctx, managed, textModel(setup.Service.profiles[setup.Selected]))
+	return setup.startTextModels(ctx, managed, setup.Service.profiles[setup.Selected])
 }
 
 // ProfileConsentActive reports whether every operation in a profile has current consent.

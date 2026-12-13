@@ -87,6 +87,12 @@ func TestLocalTextGraniteModel(t *testing.T) {
 	require.Equal(t, info.MaxTokens-2, profile.MaxInputTokens)
 	require.Equal(t, info.DocumentPrefix+"{{content}}", profile.ModelInput.Document.Template)
 	require.Equal(t, info.QueryPrefix+"{{content}}", profile.ModelInput.Query.Template)
+	profile.MaxInputTokens = info.MaxTokens - 2
+	_, err = LocalTextEmbedding(profile, "local")
+	require.NoError(t, err)
+	profile.MaxInputTokens = 1024
+	_, err = LocalTextEmbedding(profile, "local")
+	require.Error(t, err)
 	profile.Dimensions++
 	_, err = ManagedEmbeddingProfile(profile, nil)
 	require.Error(t, err)

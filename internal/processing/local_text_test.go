@@ -845,6 +845,23 @@ func TestLocalTextInheritedPreviousConsent(t *testing.T) {
 	}
 }
 
+func TestLocalTextStartsEachChunkModel(t *testing.T) {
+	var started []string
+	setup := LocalTextSetup{Startup: func(_ context.Context, managed bool, model string) error {
+		require.True(t, managed)
+		started = append(started, model)
+		return nil
+	}}
+	profile := configuredProfile{portable: document.ProcessingProfileV1{Embeddings: []document.EmbeddingBindingV1{
+		{InputKind: document.EmbeddingInputImage, Model: "image"},
+		{InputKind: document.EmbeddingInputRenditionChunk, Model: "nomic"},
+		{InputKind: document.EmbeddingInputRenditionChunk, Model: "granite"},
+		{InputKind: document.EmbeddingInputRenditionChunk, Model: "nomic"},
+	}}}
+	require.NoError(t, setup.startTextModels(t.Context(), true, profile))
+	require.Equal(t, []string{"nomic", "granite"}, started)
+}
+
 func TestLocalTextInheritedStartupHoldsActivity(t *testing.T) {
 	t.Parallel()
 	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
