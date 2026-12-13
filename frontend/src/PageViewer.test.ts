@@ -156,10 +156,21 @@ it("ignores late inventory after a changed source and reports runtime absence se
   const view = render(PageViewer, props);
   await waitFor(() => expect(release).toBeTruthy());
   await view.rerender({ ...props, source: { ...source, key: "new", size: 101 } });
-  await screen.findByText(/Page runtime unavailable/);
+  await waitFor(() => expect(screen.queryByRole("region", { name: /^Pages of/ })).toBeNull());
   release(response(empty));
   await waitFor(() => expect(signal?.aborted).toBe(true));
   expect(screen.queryByRole("button", { name: "Render page 1" })).toBeNull();
+});
+
+it("shows the PDF itself when it has no page images and none can be made", async () => {
+  const fetcher = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(response({ ...empty, runtime_available: false }));
+  render(PageViewer, props);
+  await waitFor(() =>
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes("web-download"))).toBe(true),
+  );
+  expect(screen.queryByText(/No page inventory/)).toBeNull();
 });
 
 function renderedInventory(dpis = [144]) {

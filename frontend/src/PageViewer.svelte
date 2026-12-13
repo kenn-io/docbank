@@ -40,6 +40,14 @@
         ? "Page previews support documents up to 64 MiB. Download the verified original."
         : "",
   );
+  // Show the file itself when this viewer has no page to show and can't make one.
+  const showOriginal = $derived.by(() => {
+    if (!shown.inventory) return false;
+    const { runtime_available, inventory } = shown.inventory;
+    return source.mimeType === "image/png"
+      ? inventory.frames.length === 0
+      : !runtime_available && inventory.images.length === 0;
+  });
   $effect(() => {
     const key = identity;
     if (sizeError) return;
@@ -63,7 +71,7 @@
 
 {#if sizeError}
   <p class="notice" role="status">{sizeError}</p>
-{:else if source.mimeType === "image/png" && shown.inventory?.inventory.frames.length === 0}
+{:else if showOriginal}
   <OriginalPreview {session} {source} {authorizationRevision} {onauthfailure} />
 {:else}
   <section class="page-viewer" aria-label={`Pages of ${source.name}`}>

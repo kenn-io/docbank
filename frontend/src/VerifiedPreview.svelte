@@ -497,6 +497,11 @@
   .tab-content > div:not([hidden]) {
     height: 100%;
   }
+  /* The PDF reader takes what's left below anything above it. */
+  .tab-content > div:not([hidden]):has(> :global(.original-preview.pdf)) {
+    display: flex;
+    flex-direction: column;
+  }
   .tab-content :global(.original-preview pre),
   .tab-content :global(.original-preview .image-frame),
   .tab-content :global(.verified-text pre) {
