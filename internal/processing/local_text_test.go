@@ -783,6 +783,7 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 }
 
 func TestLocalTextInheritedPreviousConsent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                                                             string
 		revoke, renew, expired, switchDuringStartup, revokeDuringStartup bool
@@ -796,6 +797,7 @@ func TestLocalTextInheritedPreviousConsent(t *testing.T) {
 		{name: "revoked during startup", revokeDuringStartup: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			fixture, base := newLocalTextBackfillFixture(t, newWorkerProvider(t))
 			original := base.Service.profiles["pdf"]
 			gate := newWorkerTestGate()

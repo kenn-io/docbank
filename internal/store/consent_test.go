@@ -13,6 +13,7 @@ import (
 )
 
 func TestGrantInheritedConsentSet(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                          string
 		revoke, grant, expired, renew bool
@@ -25,6 +26,7 @@ func TestGrantInheritedConsentSet(t *testing.T) {
 		{name: "renewed", grant: true, revoke: true, renew: true, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newTestStore(t)
 			source := testProviderAuthorizationRequest()
 			target := source
@@ -60,6 +62,7 @@ func TestGrantInheritedConsentSet(t *testing.T) {
 }
 
 func TestGrantInheritedConsentSetPreservesEarliestExpiryAndTargetDecision(t *testing.T) {
+	t.Parallel()
 	s := newTestStore(t)
 	first := testProviderAuthorizationRequest()
 	second := first
