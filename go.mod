@@ -44,7 +44,7 @@ require (
 	github.com/xdg-go/stringprep v1.0.4
 	github.com/yuin/goldmark/v2 v2.1.16
 	go.kenn.io/kata v0.26.0
-	go.kenn.io/kit v0.66.1-0.20261212222524-ec7097dd6e28
+	go.kenn.io/kit v0.66.1-0.20261212235744-c4ce2f05c851
 	golang.org/x/crypto v0.60.0
 	golang.org/x/image v0.48.0
 	golang.org/x/mod v0.43.0
@@ -145,7 +145,7 @@ require (
 	github.com/yaronf/httpsign v0.6.2 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
-	go.kenn.io/kit/kennembed v0.0.0-20261212222524-ec7097dd6e28 // indirect
+	go.kenn.io/kit/kennembed v0.0.0-20261212235744-c4ce2f05c851 // indirect
 	go.mongodb.org/mongo-driver/v2 v2.10.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 // indirect

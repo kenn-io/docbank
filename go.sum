@@ -379,8 +379,12 @@ go.kenn.io/kit v0.66.1-0.20261212001701-bb0b546299e0 h1:OMcJ/QKGQJZqbRgWxtR65m9G
 go.kenn.io/kit v0.66.1-0.20261212001701-bb0b546299e0/go.mod h1:Na/LJ1k0v6zo9/uNnkrOz1RQlhfNJrq/D9E7OcKWAQI=
 go.kenn.io/kit v0.66.1-0.20261212222524-ec7097dd6e28 h1:b3BkJZOS0+JXllT8AZBwEnpn8p+iedTc+yecpRV1G68=
 go.kenn.io/kit v0.66.1-0.20261212222524-ec7097dd6e28/go.mod h1:8kDcbNxFyl72CFPTJxFvg3jAOJscx3nONcTdotakDZg=
+go.kenn.io/kit v0.66.1-0.20261212235744-c4ce2f05c851 h1:EP5PYXx38ZDX/yRP9kgZmlmzLLg+z9FBYq6gzuEtc8Q=
+go.kenn.io/kit v0.66.1-0.20261212235744-c4ce2f05c851/go.mod h1:8kDcbNxFyl72CFPTJxFvg3jAOJscx3nONcTdotakDZg=
 go.kenn.io/kit/kennembed v0.0.0-20261212222524-ec7097dd6e28 h1:KjmJVrEhru+4DCMDdEGDFXNPvAADyegMVLK+v1vlBkM=
 go.kenn.io/kit/kennembed v0.0.0-20261212222524-ec7097dd6e28/go.mod h1:mshWLO/0u8X6f36qAtanH+W/RixOUkqO8/Jy62UADvE=
+go.kenn.io/kit/kennembed v0.0.0-20261212235744-c4ce2f05c851 h1:Vx2Oqs8Jvy5LMsjoaWqrX9Uu96r9M8dE3rNYnAwEJYE=
+go.kenn.io/kit/kennembed v0.0.0-20261212235744-c4ce2f05c851/go.mod h1:Kg9wqaRcoagzff1Zf9ZGv2LylN3TSnOC1zPB221wPC8=
 go.mongodb.org/mongo-driver/v2 v2.10.0 h1:BYJLuVSu3/xDvToG+VQyoTPS+jxq9tuQDf+1nAlFKSE=
 go.mongodb.org/mongo-driver/v2 v2.10.0/go.mod h1:PxPyIAlsI1jkYZvUNfTr++ggyBP+RSaxHYctt6TcZc4=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
