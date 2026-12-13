@@ -278,16 +278,8 @@ func (s *Store) grantConsentSet(ctx context.Context, requests []ProcessingConsen
 				return errConsentNotUndecided
 			}
 			if active == 0 {
-				incarnation, err := currentProcessingIncarnationIDTx(ctx, tx)
-				if err != nil {
+				if err := s.checkConsentUndecidedTx(ctx, tx, requests, issuedAt); err != nil {
 					return err
-				}
-				fence, err := consentRevocationFenceTx(ctx, tx, s.vaultID, incarnation, source[0].Principal, source[0].Scope, s.postgresSchema != "")
-				if err != nil {
-					return err
-				}
-				if fence != 0 {
-					return errConsentNotUndecided
 				}
 			}
 			for i, request := range requests {

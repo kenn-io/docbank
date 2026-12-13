@@ -107,10 +107,7 @@
     ),
   );
   $effect(() => {
-    if (section !== "search-by-meaning") return;
-    untrack(onreadsearchbymeaning);
-    const timer = setInterval(() => untrack(onreadsearchbymeaning), 5_000);
-    return () => clearInterval(timer);
+    if (section === "search-by-meaning") untrack(onreadsearchbymeaning);
   });
 
   function rowState(

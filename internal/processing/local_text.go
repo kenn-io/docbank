@@ -99,14 +99,12 @@ type LocalTextSetup struct {
 	OnCovered     func(string) error
 	mu            sync.Mutex
 	// mu also guards the skip cache during the daemon's final idle check.
-	skips              map[localTextSkipKey]*localTextSkip
-	skipWarned         bool
-	pageSize           int
-	logger             *slog.Logger
-	strict             bool
-	retryUnavailable   bool
-	skipLimit          int
-	overflowed, worked int
+	skips            map[localTextSkipKey]*localTextSkip
+	skipWarned       bool
+	pageSize         int
+	logger           *slog.Logger
+	strict           bool
+	retryUnavailable bool
 
 	CandidateTarget    func(LocalTextTarget, string) (*Service, []LocalTextRetained, error)
 	SaveTarget         func([]string, LocalTextTarget) error
@@ -627,9 +625,6 @@ func (setup *LocalTextSetup) listTargets(ctx context.Context, after string, limi
 // inheritedConsent checks whether every operation is active or every operation
 // is undecided and the vault has no revocation fence.
 func (setup *LocalTextSetup) inheritedConsent(ctx context.Context) (bool, bool, error) {
-	if setup.RestartPending != nil && setup.RestartPending() {
-		return false, false, nil
-	}
 	service := setup.Service
 	profile, ok := service.profiles[setup.Selected]
 	if !ok {
@@ -856,16 +851,6 @@ func (setup *LocalTextSetup) missingPage(ctx context.Context, fingerprint, after
 }
 
 func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSummary) error {
-	overflow := false
-	defer func() {
-		setup.mu.Lock()
-		defer setup.mu.Unlock()
-		if overflow {
-			setup.overflowed++
-		} else {
-			setup.worked++
-		}
-	}()
 	selector := Selector{Profile: setup.Selected, NodeID: item.NodeID, ContentVersionID: item.ContentVersionID}
 	profile := setup.Service.profiles[setup.Selected]
 	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true}
@@ -878,7 +863,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			return nil
 		}
 		if err == nil && len(jobIDs) == 0 {
-			overflow = setup.skip(item, "")
+			setup.skip(item, "")
 			return nil
 		}
 	} else {
@@ -888,7 +873,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		}
 		if plan.RenditionIneligibleReason != "" {
 			if profileRenditionInput(profile) != document.RenditionInputOriginalFile {
-				overflow = setup.skip(item, "")
+				setup.skip(item, "")
 				return nil
 			}
 			version, err := setup.Service.catalog.ContentVersionByID(ctx, item.ContentVersionID)
@@ -899,7 +884,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 				return binding.InputKind == document.EmbeddingInputOriginalFile
 			})
 			if !directOnly {
-				overflow = setup.skip(item, "")
+				setup.skip(item, "")
 				return nil
 			}
 		}
@@ -910,11 +895,11 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		jobIDs = job.EmbeddingJobIDs
 	}
 	if errors.Is(err, document.ErrTokenizerLimit) {
-		overflow = setup.skip(item, "tokenizer_limit")
+		setup.skip(item, "tokenizer_limit")
 		return nil
 	}
 	if errors.Is(err, ErrRenditionFailed) && !setup.strict {
-		overflow = setup.skip(item, "rendition_failed")
+		setup.skip(item, "rendition_failed")
 		return nil
 	}
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrPlanChanged) {
@@ -966,7 +951,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		}
 	}
 	if err == nil && (skipCode != "" || directOnly) {
-		overflow = setup.skip(item, skipCode)
+		setup.skip(item, skipCode)
 	}
 	return err
 }
@@ -997,7 +982,7 @@ func (setup *LocalTextSetup) rejectedServerInput(ctx context.Context, profile co
 	return false, nil
 }
 
-func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) bool {
+func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) {
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
 	logger := cmp.Or(setup.logger, slog.Default())
@@ -1006,21 +991,17 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) bool 
 	}
 	key := localTextSkipKey{item.ContentVersionID, item.Name}
 	if _, exists := setup.skips[key]; exists {
-		return false
+		return
 	}
-	limit := cmp.Or(setup.skipLimit, localTextSkipLimit)
-	if len(setup.skips) < limit {
+	if len(setup.skips) < localTextSkipLimit {
 		setup.skips[key] = &localTextSkip{seen: true}
 		if code != "" {
 			logger.Warn(cmp.Or(setup.lane, "local-text")+" document skipped", "version", item.ContentVersionID, "code", code)
 		}
-		return false
-	}
-	if !setup.skipWarned {
-		logger.Warn(cmp.Or(setup.lane, "local-text")+" skip limit reached; additional ineligible files will be inspected again", "limit", limit)
+	} else if !setup.skipWarned {
+		logger.Warn(cmp.Or(setup.lane, "local-text")+" skip limit reached; additional ineligible files will be inspected again", "limit", localTextSkipLimit)
 		setup.skipWarned = true
 	}
-	return true
 }
 
 // Pending checks current work before idle shutdown, including imports admitted
@@ -1060,7 +1041,6 @@ func (setup *LocalTextSetup) publicationPending(ctx context.Context) (bool, erro
 func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) error {
 	setup.logger = logger
 	holding := false
-	retryPending := false
 	release := func() {
 		if holding {
 			holding = false
@@ -1073,30 +1053,20 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 	// Publication can finish without a counted write, so poll while holding activity.
 	lane := Backfill[store.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
 		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding },
-		RetryPending: func(pending bool) { retryPending = pending },
 		List: func(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
 			items, err := setup.targets(ctx, after, limit)
 			pending := len(items) > 0
-			completed := err == nil && !pending
-			covered := false
-			if completed {
-				setup.mu.Lock()
-				overflowOnly := setup.overflowed > 0 && setup.worked == 0
-				setup.overflowed, setup.worked = 0, 0
-				setup.mu.Unlock()
-				covered = (after == "" || overflowOnly) && !retryPending
-				if covered {
-					pending, err = setup.publicationPending(ctx)
-					if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile {
-						var active bool
-						active, err = setup.Service.ProfileConsentActive(ctx, setup.Selected)
-						if err == nil && active {
-							if setup.OnCovered != nil && setup.Service.Building() {
-								err = setup.OnCovered(setup.Service.profiles[setup.Selected].record.Fingerprint)
-							}
-							if err == nil {
-								setup.Service.SetBuilding(false)
-							}
+			if err == nil && after == "" && !pending {
+				pending, err = setup.publicationPending(ctx)
+				if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile {
+					var active bool
+					active, err = setup.Service.ProfileConsentActive(ctx, setup.Selected)
+					if err == nil && active {
+						if setup.OnCovered != nil && setup.Service.Building() {
+							err = setup.OnCovered(setup.Service.profiles[setup.Selected].record.Fingerprint)
+						}
+						if err == nil {
+							setup.Service.SetBuilding(false)
 						}
 					}
 				}
@@ -1106,7 +1076,7 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 				if setup.ActivityBegin != nil {
 					setup.ActivityBegin()
 				}
-			} else if err == nil && covered && !pending {
+			} else if err == nil && after == "" && !pending {
 				release()
 			}
 			return items, err
