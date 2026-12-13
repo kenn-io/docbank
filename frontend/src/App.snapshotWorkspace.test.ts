@@ -846,6 +846,7 @@ it("keeps frozen results and the selection when the All files lookup fails", asy
   });
   const root = { id: 1000, name: "", kind: "dir", path: "/", revision: 1, size: 0 };
   const frozen = [row(1), row(2)];
+  const filed = { id: 9, name: "Filed", kind: "dir", path: "/Filed", revision: 1, size: 0 };
   let matches = frozen;
   let lookupFails = false;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -855,7 +856,13 @@ it("keeps frozen results and the selection when the All files lookup fails", asy
         ? Response.json({ detail: "synthetic failure" }, { status: 500 })
         : Response.json(root);
     if (url.startsWith("/api/v1/nodes/1000/children"))
-      return Response.json({ directory: root, items: [], total: 0, limit: 1000, offset: 0 });
+      return Response.json({
+        directory: root,
+        items: [filed],
+        total: 1,
+        limit: 1000,
+        offset: 0,
+      });
     if (url.startsWith("/api/v1/tags?") || url.startsWith("/api/v1/saved-queries?"))
       return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
     if (url === "/api/v1/processing/profiles") return Response.json([]);
@@ -879,6 +886,7 @@ it("keeps frozen results and the selection when the All files lookup fails", asy
   });
 
   render(App);
+  await screen.findAllByText(filed.name);
   await fireEvent.click(await screen.findByRole("button", { name: "Search" }));
   const select = await screen.findByRole("checkbox", { name: `Select ${frozen[1]!.path}` });
   await fireEvent.click(select);
@@ -898,6 +906,10 @@ it("keeps frozen results and the selection when the All files lookup fails", asy
   await fireEvent.click(screen.getByRole("button", { name: "All files" }));
   expect(await screen.findByText("Error code: 500")).toBeTruthy();
   expect(screen.queryByText("0 results")).toBeNull();
+  expect(screen.queryAllByText(filed.name)).toEqual([]);
+  lookupFails = false;
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findAllByText(filed.name);
 });
 
 it("keeps each frozen run's empty outcome after a newer run supersedes it", async () => {

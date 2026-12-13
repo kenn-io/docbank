@@ -3928,6 +3928,7 @@
     const wasActive = snapshot.state.status !== "idle";
     snapshot.reset();
     if (!wasActive) return;
+    if (!resumeLive) replaceRows([], false);
     querySettingsApplied = false;
     if (deferredProfileDefault) {
       naturalProfileDefaultPending = null;
