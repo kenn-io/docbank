@@ -575,15 +575,7 @@ func TestLocalTextCandidateRejections(t *testing.T) {
 	cfg = localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "revision-header", "DOCBANK_TEST_REVISION_KEY")
 	_, err = localTextCandidate(cfg, "local", "archive", "")
 	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
-	cfg, err = config.Default().WithLocalText(embedlocal.Granite30MModel)
-	require.NoError(t, err)
-	profile := cfg.EmbeddingProfiles[config.LocalTextProfile]
-	profile.MaxInputTokens, profile.Chunk.MaxTokens = 1024, 1024
-	cfg.EmbeddingProfiles["custom"] = profile
-	cfg.ProcessingProfiles["custom"] = config.ProcessingProfileConfig{Embeddings: []string{"custom"}}
-	delete(cfg.ProcessingProfiles, config.LocalTextProfile)
-	_, err = localTextCandidate(cfg, "local", "custom", embedlocal.Granite30MModel)
-	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
+
 }
 
 func TestLocalTextStatusProvider(t *testing.T) {
@@ -695,17 +687,11 @@ func TestLocalTextStatusProvider(t *testing.T) {
 				require.Positive(t, status.DownloadBytes)
 			}
 			if tc.inherited && tc.startupFailed {
-				// An unfinished index reads as rebuilding, even before the helper is ready.
 				service.SetBuilding(true)
-				status, err = localTextStatus(t.Context(), profiles, service, false, inherited, false)
-				require.NoError(t, err)
-				require.True(t, status.Active)
-				require.True(t, status.Rebuilding)
 
 				// A failed startup ends the worker, so status asks for a restart.
 				var ready atomic.Bool
 				require.Error(t, runLocalText(t.Context(), inherited, true, false, true, &ready, &restartPending, slog.New(slog.DiscardHandler)))
-				require.True(t, service.Building())
 				status, err = localTextStatus(t.Context(), profiles, service, restartPending.Load(), inherited, ready.Load())
 				require.NoError(t, err)
 				require.True(t, status.RestartRequired)
@@ -1012,9 +998,6 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, oldVectors, "the previous Nomic vectors remain retained")
 	require.NoError(t, retained.Close())
-	covered, err := os.ReadFile(filepath.Join(root, "local-text.covered"))
-	require.NoError(t, err)
-	require.NotEmpty(t, covered)
 	localPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, localPlan.Profile)

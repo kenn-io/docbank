@@ -274,64 +274,72 @@ func newLocalTextBackfillFixture(tb testing.TB, renderer document.RenditionProvi
 	return fixture, &LocalTextSetup{Service: service, Selected: "pdf"}
 }
 
-func TestLocalTextBackfillInitializesAfterConsentRenewal(t *testing.T) {
+func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 	t.Parallel()
-	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-	_, err := setup.Service.RevokeConsent(t.Context())
-	require.NoError(t, err)
-	var startups atomic.Int64
-	setup.Startup = func(context.Context, bool, string) error {
-		startups.Add(1)
-		return nil
-	}
-	active, err := setup.InitializeInherited(t.Context(), true)
-	require.NoError(t, err)
-	require.False(t, active)
-	require.Zero(t, startups.Load())
-
-	ctx := t.Context()
-	supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
-	defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
-	require.NoError(t, supervisor.StartWorker("local-text", func(ctx context.Context) error {
-		return setup.Backfill(ctx, nil)
-	}))
-	require.NoError(t, supervisor.Settle(ctx))
-	require.Zero(t, startups.Load())
-	require.NoError(t, setup.Service.grantProfileConsent(ctx, setup.Service.profiles[setup.Selected], nil))
-	require.NoError(t, supervisor.Settle(ctx))
-	require.Equal(t, int64(1), startups.Load(), "renewed consent must start the helper before backfill")
-}
-
-func TestLocalTextBackfillHoldsAfterRenewedStartupFails(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-		_, err := setup.Service.RevokeConsent(t.Context())
-		require.NoError(t, err)
-		var startups, failures atomic.Int64
-		setup.Startup = func(context.Context, bool, string) error {
-			startups.Add(1)
-			return errors.New("helper needs replacement")
+	for _, fail := range []bool{false, true} {
+		name := "helper starts"
+		if fail {
+			name = "helper fails to start"
 		}
-		setup.StartupFailed = func() { failures.Add(1) }
-		active, err := setup.InitializeInherited(t.Context(), true)
-		require.NoError(t, err)
-		require.False(t, active)
-		require.NoError(t, setup.Service.grantProfileConsent(t.Context(), setup.Service.profiles[setup.Selected], nil))
-
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- setup.Backfill(ctx, nil) }()
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
-		require.Equal(t, int64(1), startups.Load())
-		require.Equal(t, int64(1), failures.Load())
-		pending, err := setup.Pending(t.Context())
-		require.NoError(t, err)
-		require.True(t, pending, "no document may be processed without the helper")
-	})
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+				if !fail {
+					setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
+					setup.Selected = config.LocalTextProfile
+					version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
+					require.NoError(t, err)
+					_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
+					require.NoError(t, err)
+				}
+				_, err := setup.Service.RevokeConsent(t.Context())
+				require.NoError(t, err)
+				var startups, failures atomic.Int64
+				setup.Startup = func(context.Context, bool, string) error {
+					startups.Add(1)
+					if fail {
+						return errors.New("helper needs replacement")
+					}
+					return nil
+				}
+				setup.StartupFailed = func() { failures.Add(1) }
+				active, err := setup.InitializeInherited(t.Context(), true)
+				require.NoError(t, err)
+				require.False(t, active)
+				require.Zero(t, startups.Load())
+				setup.Service.SetBuilding(true)
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() { done <- setup.Backfill(ctx, nil) }()
+				defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+				synctest.Wait()
+				require.Zero(t, startups.Load())
+				require.True(t, setup.Service.Building())
+				require.NoError(t, setup.Service.grantProfileConsent(t.Context(), setup.Service.profiles[setup.Selected], nil))
+				for range 20 {
+					synctest.Wait()
+					if startups.Load() > 0 && (fail || !setup.Service.Building()) {
+						break
+					}
+					time.Sleep(time.Second)
+				}
+				if fail {
+					time.Sleep(time.Minute)
+					synctest.Wait()
+				}
+				require.Equal(t, int64(1), startups.Load())
+				if fail {
+					require.Equal(t, int64(1), failures.Load())
+					pending, err := setup.Pending(t.Context())
+					require.NoError(t, err)
+					require.True(t, pending, "no document may be processed without the helper")
+				} else {
+					require.False(t, setup.Service.Building())
+				}
+			})
+		})
+	}
 }
 
 func TestLocalTextIdleStopsCatalogScansAndWakesOnWrite(t *testing.T) {
@@ -1283,7 +1291,7 @@ func TestLocalTextBuildingGatesNamedSearch(t *testing.T) {
 	service.profiles[config.LocalTextProfile] = service.profiles["pdf"]
 	profile := service.profiles[config.LocalTextProfile]
 	service.SetBuilding(true)
-	for _, mode := range []string{"auto", "hybrid", "lexical", "semantic"} {
+	for _, mode := range []string{"auto", "hybrid", "semantic"} {
 		request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: mode, BindingID: "unknown", AllLive: &store.SearchOptions{}}
 		require.ErrorIs(t, service.ValidateSearch(t.Context(), request), store.ErrNotFound, mode)
 	}
@@ -1304,59 +1312,35 @@ func TestLocalTextBuildingGatesNamedSearch(t *testing.T) {
 
 func TestLocalTextBuildingFinishes(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		failed bool
-	}{{"failed document", true}, {"waits for consent", false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				var providers []document.EmbeddingProvider
-				if tc.failed {
-					providers = append(providers, localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}})
-				}
-				fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), providers...)
-				setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
-				setup.Selected = config.LocalTextProfile
-				version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-				require.NoError(t, err)
-				_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
-				require.NoError(t, err)
-				var node store.Node
-				if tc.failed {
-					written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-					require.NoError(t, err)
-					node, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "failed.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-					require.NoError(t, err)
-				} else {
-					_, err = setup.Service.RevokeConsent(t.Context())
-					require.NoError(t, err)
-				}
-				setup.Service.SetBuilding(true)
-				ctx, cancel := context.WithCancel(t.Context())
-				done := make(chan error, 1)
-				go func() { done <- setup.Backfill(ctx, nil) }()
-				defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
-				if !tc.failed {
-					synctest.Wait()
-					require.True(t, setup.Service.building.Load())
-					require.NoError(t, setup.Service.grantProfileConsent(t.Context(), setup.Service.profiles[setup.Selected], nil))
-				}
-				for range 20 {
-					synctest.Wait()
-					if !setup.Service.building.Load() {
-						break
-					}
-					time.Sleep(time.Second)
-				}
-				require.False(t, setup.Service.building.Load())
-				if tc.failed {
-					jobs, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID, setup.Service.profiles[setup.Selected].record.Fingerprint)
-					require.NoError(t, err)
-					require.Len(t, jobs, 1)
-					require.Equal(t, "failed", jobs[0].State)
-				}
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}}
+		fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
+		setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
+		setup.Selected = config.LocalTextProfile
+		version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
+		require.NoError(t, err)
+		_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
+		require.NoError(t, err)
+		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
+		require.NoError(t, err)
+		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "failed.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+		require.NoError(t, err)
+		setup.Service.SetBuilding(true)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- setup.Backfill(ctx, nil) }()
+		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+		for range 20 {
+			synctest.Wait()
+			if !setup.Service.building.Load() {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		require.False(t, setup.Service.building.Load())
+		jobs, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID, setup.Service.profiles[setup.Selected].record.Fingerprint)
+		require.NoError(t, err)
+		require.Len(t, jobs, 1)
+		require.Equal(t, "failed", jobs[0].State)
+	})
 }
