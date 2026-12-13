@@ -3820,6 +3820,20 @@ it("loads the root when a search that failed before it loaded is cleared", async
   expect(screen.queryByText("Can't load documents")).toBeNull();
 });
 
+it("keeps the list and shows the error when a listed child folder is gone", async () => {
+  const backend = installFailingBackend();
+  render(App);
+  const cell = await screen.findByRole("cell", { name: "Reports" });
+
+  backend.removed = true;
+  await fireEvent.doubleClick(cell);
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "This directory was moved to trash or removed. Go back or reload the vault.",
+  );
+  expect(screen.getByRole("cell", { name: "Reports" })).toBeTruthy();
+  expect(screen.queryByText("This folder was moved or removed")).toBeNull();
+});
+
 it("shows a later, separate error while the failed load stays up", async () => {
   const backend = installFailingBackend();
   const fetchMock = vi.mocked(globalThis.fetch);

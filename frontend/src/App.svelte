@@ -2656,6 +2656,25 @@
     else loadFailure = { cause, retry, title };
   }
 
+  // A kept listing gets the explanation above it; an empty one gets the failed-load view.
+  function handleRemovedFolder(cause: APIError, nodeID: number, member: boolean): void {
+    if (rows.length > 0) {
+      error = member
+        ? "This collection member moved or was removed. Reload the collection."
+        : "This directory was moved to trash or removed. Go back or reload the vault.";
+      return;
+    }
+    // Asking for the removed folder again cannot work, so retry reads the open one.
+    handleLoadFailure(
+      cause,
+      () =>
+        void (directory && directory.id !== nodeID
+          ? loadDirectory(directory.id, false)
+          : loadRoot()),
+      member ? "This collection item was moved or removed" : "This folder was moved or removed",
+    );
+  }
+
   // Settings and the search hint share one read; closing either leaves it to land. A session reset aborts it.
   function readLocalTextStatus(): void {
     localTextRead?.abort();
@@ -2849,19 +2868,11 @@
     } catch (cause) {
       if (request === generation) {
         if (cause instanceof APIError && cause.status === 404) {
-          replaceRows([], false);
-          selectedID = undefined;
-          // Asking for the removed folder again cannot work, so retry reads the open one.
-          handleLoadFailure(
-            cause,
-            () =>
-              void (directory && directory.id !== nodeID
-                ? loadDirectory(directory.id, false)
-                : loadRoot()),
-            preferredRow
-              ? "This collection item was moved or removed"
-              : "This folder was moved or removed",
-          );
+          if (directory?.id === nodeID) {
+            replaceRows([], false);
+            selectedID = undefined;
+          }
+          handleRemovedFolder(cause, nodeID, preferredRow !== undefined);
         } else {
           handleLoadFailure(
             cause,
@@ -3924,6 +3935,7 @@
     loading = false;
     naturalRerankPending = false;
     naturalProfileDefaultPending = null;
+    error = "";
     return snapshot.run(query, options);
   }
 
@@ -4635,6 +4647,9 @@
       if (request !== generation || session !== webSession) return;
       // This lookup claimed the generation, so a load it replaced cannot clear the spinner.
       loading = false;
+      // Frozen results stay up, with the failure in their banner. An empty search is left.
+      if (snapshotPage?.rows.length) return handleFailure(cause);
+      leaveSnapshotMode();
       handleLoadFailure(cause, () => void openPath(path));
     }
   }
@@ -5536,9 +5551,9 @@
                     <Button size="sm" onclick={clearSearch}>Clear search</Button>
                   </div>
                 </div>
-                {#if snapshot.state.error && snapshot.state.status !== "error"}
+                {#if error || (snapshot.state.error && snapshot.state.status !== "error")}
                   <div class="banner error" data-kit-tone="danger" role="alert">
-                    {snapshot.state.error.message}
+                    {error || snapshot.state.error?.message}
                   </div>
                 {/if}
                 {#if snapshot.retained && !snapshot.recoveryAction && !snapshot.actionsOpen}
