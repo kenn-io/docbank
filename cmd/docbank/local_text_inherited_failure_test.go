@@ -29,8 +29,12 @@ func TestSavedLocalTextRevocationSkipsMigration(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", root)
 	t.Setenv("DO_NOT_TRACK", "1")
 	var requests atomic.Int64
+	var embeddings atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		if r.URL.Path == "/v1/embeddings" {
+			embeddings.Add(1)
+		}
 		localTextDiscoveryHandler(embedlocal.Granite30MModel).ServeHTTP(w, r)
 	}))
 	defer server.Close()
@@ -85,5 +89,5 @@ func TestSavedLocalTextRevocationSkipsMigration(t *testing.T) {
 	_, err = connection.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: review.Fingerprint}})
 	require.NoError(t, err)
 	settleDaemon(t)
-	require.Positive(t, requests.Load(), "the import was never sent for indexing")
+	require.Positive(t, embeddings.Load(), "the import was never sent for indexing")
 }

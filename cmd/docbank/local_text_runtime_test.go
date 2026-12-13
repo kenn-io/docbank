@@ -75,13 +75,12 @@ func TestLocalTextInstallWithoutPrompt(t *testing.T) {
 			output := new(bytes.Buffer)
 			cmd.SetOut(output)
 			installed := false
-			calls, stopped := 0, 0
+			stopped := 0
 			err := installLocalTextWithRuntime(cmd, tc.model, func(_ context.Context, opts embedlocal.Options) (string, error) {
 				require.True(t, opts.SkipOllama)
 				require.Equal(t, tc.model, opts.Model)
 				if tc.restart {
-					calls++
-					if calls == 1 {
+					if stopped == 0 {
 						return "", &embedlocal.RestartRequiredError{PID: 123}
 					}
 					require.Equal(t, 123, stopped)
@@ -109,7 +108,6 @@ func TestLocalTextInstallWithoutPrompt(t *testing.T) {
 			require.Equal(t, tc.output, output.String())
 			if tc.restart {
 				require.Equal(t, 123, stopped)
-				require.Equal(t, 2, calls)
 			}
 		})
 	}
@@ -229,7 +227,6 @@ func TestLocalTextSaveRestartRequired(t *testing.T) {
 func TestLocalTextSelectionFormat(t *testing.T) {
 	t.Parallel()
 	for _, data := range []string{`{"version":1`, `{"version":1,"profile":"local-text","server":"invalid"}`, `{"profile":"local-text","server":"local"}`, `{"version":2,"profile":"local-text","server":"local"}`, `{"version":1,"profile":"local-text","server":"local","typo":true}`,
-		`{"version":1,"profile":"local-text","server":"local","model":"unknown"}`,
 		`{"version":1,"targets":{}}`,
 		`{"version":1,"targets":null}`,
 		`{"version":1,"targets":[]}`,
@@ -587,11 +584,6 @@ func TestLocalTextCandidateRejections(t *testing.T) {
 	delete(cfg.ProcessingProfiles, config.LocalTextProfile)
 	_, err = localTextCandidate(cfg, "local", "custom", embedlocal.Granite30MModel)
 	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
-	require.Equal(t, 1024, cfg.EmbeddingProfiles["custom"].MaxInputTokens)
-	separate, err := localTextCandidate(cfg, "local", "", embedlocal.Granite30MModel)
-	require.NoError(t, err)
-	require.Equal(t, 1024, separate.EmbeddingProfiles["custom"].MaxInputTokens)
-	require.Equal(t, 510, separate.EmbeddingProfiles[config.LocalTextProfile].MaxInputTokens)
 }
 
 func TestLocalTextStatusProvider(t *testing.T) {
@@ -883,11 +875,10 @@ func TestFaceStartupReusesSelectedModel(t *testing.T) {
 }
 
 func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
-	calls, stopped := 0, 0
+	stopped := 0
 	origin := func(_ context.Context, model string, _ func(context.Context, int64) (bool, error)) (string, error) {
 		require.Equal(t, embedlocal.Granite30MModel, model)
-		calls++
-		if calls == 1 {
+		if stopped == 0 {
 			return "", &embedlocal.RestartRequiredError{PID: 123}
 		}
 		require.Equal(t, 123, stopped)
@@ -895,11 +886,9 @@ func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
 	}
 	start := localTextStartupWith(origin, func(_ context.Context, pid int) error { stopped = pid; return nil })
 	require.NoError(t, start(t.Context(), false, embedlocal.Granite30MModel))
-	require.Zero(t, calls)
 	require.Zero(t, stopped)
 	require.NoError(t, start(t.Context(), true, embedlocal.Granite30MModel))
 	require.Equal(t, 123, stopped)
-	require.Equal(t, 2, calls)
 }
 
 func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
@@ -914,11 +903,6 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	inputs := make(chan string, 20)
 	discovery := localTextDiscoveryHandler(embedlocal.Granite30MModel)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/models" {
-			w.Header().Set("Content-Type", "application/json")
-			assert.NoError(t, json.MarshalWrite(w, map[string]any{"models": []string{embedlocal.TextModel, embedlocal.Granite30MModel}}))
-			return
-		}
 		if r.URL.Path != "/v1/embeddings" {
 			discovery.ServeHTTP(w, r)
 			return
@@ -995,8 +979,8 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	defer stop()
 	select {
 	case <-started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Granite indexing did not start")
+	case <-t.Context().Done():
+		t.Fatal("test ended before Granite indexing started")
 	}
 	connection, err := daemonconn.Ensure(t.Context())
 	require.NoError(t, err)

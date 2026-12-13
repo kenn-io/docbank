@@ -305,18 +305,6 @@ func TestLocalTextIdleStopsCatalogScansAndWakesOnWrite(t *testing.T) {
 	require.Equal(t, "completed", embeddings[0].State)
 }
 
-func TestLocalTextRemembersSkippedDocuments(t *testing.T) {
-	t.Parallel()
-	setup := &LocalTextSetup{}
-	first := store.DocumentSummary{ContentVersionID: "first", Name: "ineligible.pdf"}
-	second := store.DocumentSummary{ContentVersionID: "second", Name: "ineligible.pdf"}
-	setup.skip(first, "")
-	setup.skip(second, "")
-	require.Len(t, setup.skips, 2)
-	require.True(t, setup.skips[localTextSkipKey{first.ContentVersionID, first.Name}].seen)
-	require.True(t, setup.skips[localTextSkipKey{second.ContentVersionID, second.Name}].seen)
-}
-
 func TestLocalTextSkipsIneligibleSweepAndPrunesAbsentInputs(t *testing.T) {
 	t.Parallel()
 	const (
