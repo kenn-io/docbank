@@ -826,62 +826,6 @@ it("reports a submitted frozen run that finds nothing or fails, and reruns a fai
   expect(searchAction).toHaveBeenCalledTimes(2);
 });
 
-it("shows a failed All files lookup in place of an empty frozen search", async () => {
-  history.replaceState(
-    null,
-    "",
-    `/#web_session=synthetic&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(initialQuery))}`,
-  );
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const root = { id: 1000, name: "", kind: "dir", path: "/", revision: 1, size: 0 };
-  const empty = snapshot(initialQuery, [], {}, 0);
-  let lookupFails = false;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const url = String(input);
-    if (url === "/api/v1/path?path=%2F")
-      return lookupFails
-        ? Response.json({ detail: "synthetic failure" }, { status: 500 })
-        : Response.json(root);
-    if (url.startsWith("/api/v1/nodes/1000/children"))
-      return Response.json({ directory: root, items: [], total: 0, limit: 1000, offset: 0 });
-    if (url.startsWith("/api/v1/tags?") || url.startsWith("/api/v1/saved-queries?"))
-      return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
-    if (url === "/api/v1/processing/profiles") return Response.json([]);
-    if (url === "/api/v1/queries/parse")
-      return Response.json({
-        query: initialQuery,
-        query_fingerprint: empty.query_fingerprint,
-        dependencies: [],
-      });
-    if (url === "/api/v1/queries/highlights")
-      return Response.json({
-        query_fingerprint: empty.query_fingerprint,
-        dependencies: [],
-        terms: [],
-      });
-    if (url === "/api/v1/workspace/queries") return Response.json(empty);
-    throw new Error(`unexpected request: ${url}`);
-  });
-
-  render(App);
-  await fireEvent.click(await screen.findByRole("button", { name: "Search" }));
-  await screen.findByText("0 results");
-  lookupFails = true;
-  await fireEvent.click(screen.getByRole("button", { name: "All files" }));
-  expect(await screen.findByText("Error code: 500")).toBeTruthy();
-  expect(screen.queryByText("0 results")).toBeNull();
-  lookupFails = false;
-  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  await waitFor(() => expect(screen.queryByText("Error code: 500")).toBeNull());
-});
-
 it("keeps frozen results and the selection when the All files lookup fails", async () => {
   history.replaceState(
     null,
@@ -902,6 +846,7 @@ it("keeps frozen results and the selection when the All files lookup fails", asy
   });
   const root = { id: 1000, name: "", kind: "dir", path: "/", revision: 1, size: 0 };
   const frozen = [row(1), row(2)];
+  let matches = frozen;
   let lookupFails = false;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
@@ -927,7 +872,9 @@ it("keeps frozen results and the selection when the All files lookup fails", asy
         terms: [],
       });
     if (url === "/api/v1/workspace/queries")
-      return Response.json(snapshot(JSON.parse(String(init?.body)).query, frozen, {}, 2));
+      return Response.json(
+        snapshot(JSON.parse(String(init?.body)).query, matches, {}, matches.length),
+      );
     return Response.json({ detail: "not under test" }, { status: 404 });
   });
 
@@ -943,8 +890,14 @@ it("keeps frozen results and the selection when the All files lookup fails", asy
     screen.getByRole<HTMLInputElement>("checkbox", { name: `Select ${frozen[1]!.path}` }).checked,
   ).toBe(true);
   // The next frozen run clears the lookup error.
+  matches = [];
   await fireEvent.click(screen.getByRole("button", { name: /^Size/ }));
-  await waitFor(() => expect(screen.queryByText("synthetic failure")).toBeNull());
+  await screen.findByText("0 results");
+  expect(screen.queryByText("synthetic failure")).toBeNull();
+  // With nothing frozen on screen, the failed lookup takes the whole list.
+  await fireEvent.click(screen.getByRole("button", { name: "All files" }));
+  expect(await screen.findByText("Error code: 500")).toBeTruthy();
+  expect(screen.queryByText("0 results")).toBeNull();
 });
 
 it("keeps each frozen run's empty outcome after a newer run supersedes it", async () => {
