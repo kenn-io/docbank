@@ -2659,6 +2659,25 @@
     else loadFailure = { cause, retry, title };
   }
 
+  // A kept listing gets the explanation above it; an empty one gets the failed-load view.
+  function handleRemovedFolder(cause: APIError, nodeID: number, member: boolean): void {
+    if (rows.length > 0) {
+      error = member
+        ? "This collection member moved or was removed. Reload the collection."
+        : "This directory was moved to trash or removed. Go back or reload the vault.";
+      return;
+    }
+    // Asking for the removed folder again cannot work, so retry reads the open one.
+    handleLoadFailure(
+      cause,
+      () =>
+        void (directory && directory.id !== nodeID
+          ? loadDirectory(directory.id, false)
+          : loadRoot()),
+      member ? "This collection item was moved or removed" : "This folder was moved or removed",
+    );
+  }
+
   // Settings and the search hint share one read; closing either leaves it to land. A session reset aborts it.
   function readLocalTextStatus(): void {
     localTextRead?.abort();
@@ -2856,17 +2875,7 @@
             replaceRows([], false);
             selectedID = undefined;
           }
-          // Asking for the removed folder again cannot work, so retry reads the open one.
-          handleLoadFailure(
-            cause,
-            () =>
-              void (directory && directory.id !== nodeID
-                ? loadDirectory(directory.id, false)
-                : loadRoot()),
-            preferredRow
-              ? "This collection item was moved or removed"
-              : "This folder was moved or removed",
-          );
+          handleRemovedFolder(cause, nodeID, preferredRow !== undefined);
         } else {
           handleLoadFailure(
             cause,

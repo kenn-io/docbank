@@ -3752,7 +3752,9 @@ it("keeps the list and shows the error when a listed child folder is gone", asyn
 
   backend.removed = true;
   await fireEvent.doubleClick(cell);
-  expect((await screen.findByRole("alert")).textContent).toContain("node not found");
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "This directory was moved to trash or removed. Go back or reload the vault.",
+  );
   expect(screen.getByRole("cell", { name: "Reports" })).toBeTruthy();
   expect(screen.queryByText("This folder was moved or removed")).toBeNull();
 });
