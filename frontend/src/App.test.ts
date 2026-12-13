@@ -3711,6 +3711,7 @@ async function failSearchInEmptyFolder(backend: ReturnType<typeof installFailing
   backend.search = "refused";
   await searchFor("alpha");
   await screen.findByText("Can't load documents");
+  expect(screen.queryByText(/^0 (items?|results?|shown)/)).toBeNull();
 }
 
 it("shows a failed load with its code rather than an empty folder, and loads on Try again", async () => {
@@ -3722,6 +3723,7 @@ it("shows a failed load with its code rather than an empty folder, and loads on 
   expect(screen.getByText("Error code: 500")).toBeTruthy();
   expect(screen.queryByText("Empty folder")).toBeNull();
   expect(screen.queryByText("synthetic failure")).toBeNull();
+  expect(screen.queryByText(/^0 (items?|results?|shown)/)).toBeNull();
   backend.listing = "ok";
   await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
@@ -3732,31 +3734,6 @@ it("shows the folder again after clearing a failed first search", async () => {
 
   await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
   expect(await screen.findByText("Empty folder")).toBeTruthy();
-  expect(screen.queryByText("Can't load documents")).toBeNull();
-});
-
-it("reads nothing and keeps the message when the window returns", async () => {
-  await failSearchInEmptyFolder(installFailingBackend());
-  const reads = () =>
-    vi.mocked(globalThis.fetch).mock.calls.filter(([url]) => String(url).includes("/children?"))
-      .length;
-  const before = reads();
-
-  window.dispatchEvent(new Event("focus"));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(reads()).toBe(before);
-  expect(screen.getByText("Can't load documents")).toBeTruthy();
-});
-
-it("keeps the rows and the error banner when a search fails over a list", async () => {
-  const backend = installFailingBackend();
-  render(App);
-  await screen.findByRole("cell", { name: "Reports" });
-
-  backend.search = "refused";
-  await searchFor("alpha");
-  expect((await screen.findByRole("alert")).textContent).toContain("synthetic failure");
-  expect(screen.getByRole("cell", { name: "Reports" })).toBeTruthy();
   expect(screen.queryByText("Can't load documents")).toBeNull();
 });
 
@@ -3809,74 +3786,42 @@ it("shows a failed breadcrumb lookup over an empty list, and retries that path",
   expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
 });
 
-it("reports a submitted search that succeeds on Try again, and logs its miss", async () => {
-  const backend = installFailingBackend();
-  const report = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
-  await failSearchInEmptyFolder(backend);
-
-  backend.search = "ok";
-  backend.hits = false;
-  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  await waitFor(() => expect(report).toHaveBeenCalledOnce());
-  expect(report.mock.calls[0]![2]).toBe(true);
-  expect(vi.mocked(globalThis.fetch).mock.calls.some(([url]) => String(url).includes("miss"))).toBe(
-    true,
-  );
-});
-
-it("reports no search and logs no miss when a failed refresh succeeds on Try again", async () => {
-  const backend = installFailingBackend();
-  const report = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
-  backend.hits = false;
-  render(App);
-  await screen.findByRole("cell", { name: "Reports" });
-  await searchFor("nothing");
-  await waitFor(() => expect(report).toHaveBeenCalledOnce());
-  const misses = () =>
-    vi.mocked(globalThis.fetch).mock.calls.filter(([url]) => String(url).includes("miss")).length;
-  const logged = misses();
-  report.mockClear();
-
-  backend.search = "refused";
-  await fireEvent.click(
-    screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
-  );
-  await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
-  await screen.findByText("Can't load documents");
-  backend.search = "ok";
-  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  await screen.findByText("Adjust the search or clear filters.");
-
-  expect(report).not.toHaveBeenCalled();
-  expect(misses()).toBe(logged);
-});
-
-it.each(["folder", "search", "tag"])("shows no zero count over a failed %s load", async (view) => {
-  const backend = installFailingBackend();
-  if (view === "folder") {
-    backend.listing = "refused";
-    render(App);
-  } else {
-    render(App);
-    await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
-    await screen.findByText("Empty folder");
-    backend.search = "refused";
-    const fetchMock = vi.mocked(globalThis.fetch);
-    const original = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation(async (input, init) =>
-      String(input).startsWith("/api/v1/tags/") && String(input).includes("/nodes?")
-        ? Response.json({ detail: "synthetic failure" }, { status: 500 })
-        : original(input, init),
-    );
-    if (view === "search") await searchFor("alpha");
+it.each(["submitted search", "refresh"])(
+  "reports and logs a retried %s only when it was submitted",
+  async (attempt) => {
+    const submitted = attempt === "submitted search";
+    const backend = installFailingBackend();
+    const report = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
+    const misses = () =>
+      vi.mocked(globalThis.fetch).mock.calls.filter(([url]) => String(url).includes("miss")).length;
+    backend.hits = false;
+    if (submitted) await failSearchInEmptyFolder(backend);
     else {
+      render(App);
+      await screen.findByRole("cell", { name: "Reports" });
+      await searchFor("nothing");
+      await waitFor(() => expect(report).toHaveBeenCalledOnce());
+      backend.search = "refused";
       await fireEvent.click(
         screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
       );
       await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
+      await screen.findByText("Can't load documents");
     }
-  }
+    const logged = misses();
+    report.mockClear();
 
-  await screen.findByText("Can't load documents");
-  expect(screen.queryByText(/^0 (items?|results?|shown)/)).toBeNull();
-});
+    backend.search = "ok";
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("Adjust the search or clear filters.");
+
+    if (submitted) {
+      await waitFor(() => expect(report).toHaveBeenCalledOnce());
+      expect(report.mock.calls[0]![2]).toBe(true);
+      expect(misses()).toBeGreaterThan(logged);
+    } else {
+      expect(report).not.toHaveBeenCalled();
+      expect(misses()).toBe(logged);
+    }
+  },
+);

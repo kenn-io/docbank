@@ -116,12 +116,17 @@ it.each(["lookup", "listing"] as const)("retries a failed root %s", async (opera
   expect(screen.queryByText("Can't load documents")).toBeNull();
 });
 
-it("retries a failed search with its query", async () => {
+it("clears a failed first search, and retries a later one with its query", async () => {
   const vault = installVault();
   vault.open();
   await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
   await screen.findByText("Empty folder");
   vault.failing = "search";
+  await searchFor("alpha");
+  await expectFailedLoad();
+  await searchFor("");
+  expect(await screen.findByText("Empty folder")).toBeTruthy();
+  expect(screen.queryByText("Can't load documents")).toBeNull();
   await searchFor("alpha");
   await expectFailedLoad();
 
@@ -131,20 +136,6 @@ it("retries a failed search with its query", async () => {
   await tryAgain();
   expect(await screen.findByRole("cell", { name: /\/Reports/ })).toBeTruthy();
   expect(vault.requests[0]).toBe("search?q=alpha&limit=1000");
-});
-
-it("shows the folder again after clearing a failed first search", async () => {
-  const vault = installVault();
-  vault.open();
-  await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
-  await screen.findByText("Empty folder");
-  vault.failing = "search";
-  await searchFor("alpha");
-  await screen.findByText("Can't load documents");
-
-  await searchFor("");
-  expect(await screen.findByText("Empty folder")).toBeTruthy();
-  expect(screen.queryByText("Can't load documents")).toBeNull();
 });
 
 it("retries the folder whose breadcrumb lookup failed", async () => {
