@@ -3776,20 +3776,43 @@ it("keeps the rows and the error banner when a search fails over a list", async 
   expect(screen.queryByText("Can't load documents")).toBeNull();
 });
 
-it("shows one message and reloads the open folder when a child folder is gone", async () => {
-  const backend = installFailingBackend();
-  render(App);
-  const reports = await screen.findByRole("cell", { name: "Reports" });
+it.each(["folder", "search", "tag"])(
+  "keeps the %s list and shows the error when a listed child folder is gone",
+  async (view) => {
+    const backend = installFailingBackend();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) =>
+      String(input).startsWith("/api/v1/search?")
+        ? Response.json({
+            hits: [
+              { node: selectionNode(2, "Reports", "dir", 1), path: "/Reports", match: "name" },
+            ],
+            limit: 1000,
+            truncated: false,
+          })
+        : original(input, init),
+    );
+    render(App);
+    let cell = await screen.findByRole("cell", { name: "Reports" });
+    if (view === "search") await searchFor("Reports");
+    if (view === "tag") {
+      await fireEvent.click(
+        screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+      );
+      await fireEvent.click(screen.getByRole("option", { name: /^tax \(\d+\)$/ }));
+    }
+    if (view !== "folder") cell = await screen.findByRole("cell", { name: "/Reports" });
 
-  backend.removed = true;
-  await fireEvent.doubleClick(reports);
-  expect(await screen.findByText("This folder was moved or removed")).toBeTruthy();
-  expect(screen.getByText("Error code: 404")).toBeTruthy();
-  expect(screen.queryByText("node not found")).toBeNull();
-  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
-  expect(screen.queryByText("This folder was moved or removed")).toBeNull();
-});
+    backend.removed = true;
+    await fireEvent.doubleClick(cell);
+    expect((await screen.findByRole("alert")).textContent).toContain("node not found");
+    expect(
+      screen.getByRole("cell", { name: view === "folder" ? "Reports" : "/Reports" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("This folder was moved or removed")).toBeNull();
+  },
+);
 
 it("shows a later, separate error while the failed load stays up", async () => {
   const backend = installFailingBackend();

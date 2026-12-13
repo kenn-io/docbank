@@ -2848,8 +2848,10 @@
     } catch (cause) {
       if (request === generation) {
         if (cause instanceof APIError && cause.status === 404) {
-          replaceRows([], false);
-          selectedID = undefined;
+          if (directory?.id === nodeID) {
+            replaceRows([], false);
+            selectedID = undefined;
+          }
           // Asking for the removed folder again cannot work, so retry reads the open one.
           handleLoadFailure(
             cause,

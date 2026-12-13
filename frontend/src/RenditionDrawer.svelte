@@ -18,8 +18,10 @@
   let { session, attachmentID, path, onclose, onauthfailure }: Props = $props();
   let rendition = $state<RenditionArtifact | null>(null);
   let loading = $state(true);
-  let error = $state("");
   let failure = $state.raw<unknown>();
+  const error = $derived(
+    failure === undefined ? "" : failure instanceof Error ? failure.message : String(failure),
+  );
   let generation = 0;
 
   onMount(() => {
@@ -32,7 +34,6 @@
   async function load(): Promise<void> {
     const request = ++generation;
     loading = true;
-    error = "";
     failure = undefined;
     try {
       const next = await renditionArtifact(session, attachmentID);
@@ -45,7 +46,6 @@
         onclose();
         return;
       }
-      error = cause instanceof Error ? cause.message : String(cause);
       failure = cause;
     } finally {
       if (request === generation) loading = false;

@@ -14,8 +14,10 @@
   let report = $state<AuditVerifyReport | null>(null);
   let protectionDisabled = $state(false);
   let loading = $state(true);
-  let error = $state("");
   let failure = $state.raw<unknown>();
+  const error = $derived(
+    failure === undefined ? "" : failure instanceof Error ? failure.message : String(failure),
+  );
   let controller: AbortController | null = null;
   let generation = 0;
 
@@ -75,7 +77,6 @@
     const request = ++generation;
     loading = true;
     report = null;
-    error = "";
     failure = undefined;
     try {
       const status = await generated
@@ -99,7 +100,6 @@
         onauthfailure(cause);
         return;
       }
-      error = cause instanceof Error ? cause.message : String(cause);
       failure = cause;
     } finally {
       if (request === generation) {

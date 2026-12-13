@@ -19,9 +19,15 @@
 
   let items = $state<Job[]>([]);
   let loading = $state(true);
-  let loadError = $state("");
-  // Unset when the message came with a successful response.
+  // A thrown cause, or the message a successful response carried.
   let loadCause = $state.raw<unknown>();
+  const loadError = $derived(
+    loadCause === undefined
+      ? ""
+      : loadCause instanceof Error
+        ? loadCause.message
+        : String(loadCause),
+  );
   let actionError = $state("");
   let controls = $state<LaneControl[]>([]);
   let generation = 0;
@@ -48,7 +54,6 @@
     if (!quiet) {
       loading = true;
       actionError = "";
-      loadError = "";
       loadCause = undefined;
     }
     try {
@@ -56,15 +61,13 @@
       if (request !== generation) return;
       items = next.items;
       controls = next.lanes ?? [];
-      loadError = next.lane_controls_error ?? "";
-      loadCause = undefined;
+      loadCause = next.lane_controls_error;
     } catch (cause) {
       if (request !== generation) return;
       if (cause instanceof APIError && cause.status === 401) {
         handleFailure(cause);
         return;
       }
-      loadError = cause instanceof Error ? cause.message : String(cause);
       loadCause = cause;
     } finally {
       if (request === generation) {
@@ -254,7 +257,7 @@
         align="top"
         title="Can't load jobs"
         onretry={() => void refresh()}
-        {...loadErrorProps(loadCause ?? loadError)}
+        {...loadErrorProps(loadCause)}
       />
     {:else}
       {#if loadError}<p class="error" role="alert">{loadError}</p>{/if}

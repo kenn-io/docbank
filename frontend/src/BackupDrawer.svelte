@@ -21,8 +21,10 @@
   let report = $state<BackupSnapshotList | null>(null);
   let loading = $state(true);
   let loaded = $state(false);
-  let error = $state("");
   let failure = $state.raw<unknown>();
+  const error = $derived(
+    failure === undefined ? "" : failure instanceof Error ? failure.message : String(failure),
+  );
   let unconfigured = $state(false);
   let generation = 0;
   const openSettings = settingsLink("backups");
@@ -43,7 +45,6 @@
   async function refresh(): Promise<void> {
     const request = ++generation;
     loading = true;
-    error = "";
     failure = undefined;
     unconfigured = false;
     try {
@@ -66,7 +67,6 @@
         unconfigured = true;
         return;
       }
-      error = cause instanceof Error ? cause.message : String(cause);
       failure = cause;
     } finally {
       if (request === generation) {

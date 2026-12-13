@@ -19,8 +19,10 @@
 
   let status = $state<StorageStatus | null>(null);
   let loading = $state(true);
-  let error = $state("");
   let failure = $state.raw<unknown>();
+  const error = $derived(
+    failure === undefined ? "" : failure instanceof Error ? failure.message : String(failure),
+  );
   let generation = 0;
 
   const deadPackedBytes = $derived(status?.dead_packed_bytes ?? 0);
@@ -76,7 +78,6 @@
   async function refresh(): Promise<void> {
     const request = ++generation;
     loading = true;
-    error = "";
     failure = undefined;
     try {
       const next = await generated.storageStatus({ refresh: true }, { session });
@@ -89,7 +90,6 @@
         onclose();
         return;
       }
-      error = cause instanceof Error ? cause.message : String(cause);
       failure = cause;
     } finally {
       if (request === generation) loading = false;
