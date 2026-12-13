@@ -846,6 +846,7 @@ func TestLocalTextInheritedPreviousConsent(t *testing.T) {
 }
 
 func TestLocalTextStartsEachChunkModel(t *testing.T) {
+	t.Parallel()
 	var started []string
 	setup := LocalTextSetup{Startup: func(_ context.Context, managed bool, model string) error {
 		require.True(t, managed)
