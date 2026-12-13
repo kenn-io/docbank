@@ -27,12 +27,16 @@ func TestAlignThinRulesAllowWordMasks(t *testing.T) {
 		// pixel space, plus an underline and a two-point bar.
 		"filled": "q 0.75 0 0 -0.75 72 760 cm 0 0 m 304 0 l 304 1 l 0 1 l 0 0 l h f 0 0 m 1 0 l 1 60 l 0 60 l h f Q " +
 			"80 715 90 0.75 re f 72 705 228 2 re f",
-		// Invisible opaque-white background rectangles (page fill, Chromium
-		// printBackground=false shaded cells, DeviceGray, DeviceCMYK, 90-degree rotation)
+		// Invisible opaque-white paths (page fill, Chromium printBackground=false
+		// shaded cells, rounded Bezier cards/pills, white thick/dashed/small
+		// strokes, white fill+stroke, DeviceGray, DeviceCMYK, 90-degree rotation)
 		// combined with thin table borders.
 		"invisible_white_backgrounds": "1 1 1 rg 0 0 612 792 re f " +
 			"1 g 72 680 220 40 re f " +
 			"0 0 0 0 k 72 630 220 40 re f " +
+			"1 1 1 rg 80 580 m 260 580 l 266 580 270 584 270 590 c 270 610 l 270 616 266 620 260 620 c 80 620 l 74 620 70 616 70 610 c 70 590 l 70 584 74 580 80 580 c h f " +
+			"1 1 1 RG 3 w [2 2] 0 d 72 540 120 20 re S [] 0 d " +
+			"1 1 1 rg 1 1 1 RG 2 w 210 540 100 20 re B " +
 			"q 0.75 0 0 -0.75 72 760 cm 1 1 1 rg 9 9 268 24 re f 0 0 0 rg 8 8 270 1 re f Q " +
 			"q 0 1 -1 0 612 0 cm 1 1 1 rg 650 300 40 120 re f Q",
 		// Closed thin stroked rectangular frames: Chromium email .warning box in
@@ -108,11 +112,15 @@ func TestAlignOtherPathsStillNeedPageMask(t *testing.T) {
 		"skewed into a slant":           "q 1 0.002 0 1 0 0 cm 0.2 w 72 600 m 300 600 l S Q",
 		"shaded light gray rect":        "0.9333 0.9333 0.9333 rg 72 650 228 24 re f",
 		"almost white rect":             "0.99 0.99 0.99 rg 72 650 228 24 re f",
-		"white filled and stroke":       "1 1 1 rg 0 0 0 RG 0.5 w 72 650 228 24 re B",
-		"white triangle":                "1 1 1 rg 72 650 m 300 650 l 300 690 l f",
-		"white slanted rect":            "1 1 1 rg 72 650 m 300 651 l 300 691 l 72 690 l f",
-		"early closed subpath":          "1 1 1 rg 72 650 m 300 650 l h 300 690 l 72 690 l f",
+		"almost white rounded card":     "0.99 0.99 0.99 rg 80 650 m 260 650 l 266 650 270 654 270 660 c 270 680 l 70 680 l h f",
+		"almost white thick stroke":     "0.99 0.99 0.99 RG 3 w 72 650 228 24 re S",
+		"white filled and black stroke": "1 1 1 rg 0 0 0 RG 0.5 w 72 650 228 24 re B",
+		"black filled and white stroke": "0 0 0 rg 1 1 1 RG 0.5 w 72 650 228 24 re B",
+		"early closed thin filled bar":  "0 0 0 rg 72 650 m 300 650 l h 300 651 l 72 651 l f",
 		"white covering thinbar":        "0 0 0 rg 72 660 228 1 re f 1 1 1 rg 120 650 40 24 re f",
+		"white rounded covering bar":    "0 0 0 rg 72 660 228 1 re f 1 1 1 rg 120 650 m 160 650 l 164 650 166 654 166 660 c 166 670 l 120 670 l h f",
+		"white stroke covering bar":     "0 0 0 rg 72 660 228 1 re f 1 1 1 RG 3 w 120 650 40 24 re S",
+		"white fill+stroke cover bar":   "0 0 0 rg 72 660 228 1 re f 1 1 1 rg 1 1 1 RG 2 w 120 650 40 24 re B",
 		"white covering frame":          "0.75 w 72 650 200 30 re S 1 1 1 rg 120 645 40 40 re f",
 		"white covering text":           "BT /F1 24 Tf 80 650 Td (HIDDEN) Tj ET 1 1 1 rg 72 640 160 40 re f",
 		"small stroked checkbox":        "1 w 72 650 10 10 re S",
@@ -218,6 +226,36 @@ func TestAlignInvisibleWhiteRectsRejectTransparencyBlendAndPattern(t *testing.T)
 			},
 			wantGaps: 1,
 		},
+		{
+			name:      "non-normal multiply white stroke",
+			content:   "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET q /G1 gs 1 1 1 RG 3 w 72 650 200 30 re S Q",
+			resources: "/ExtGState << /G1 6 0 R >>",
+			extra:     []string{"<< /Type /ExtGState /BM /Multiply /ca 1 /CA 1 >>"},
+			wantGaps:  1,
+		},
+		{
+			name:      "transparent white stroke",
+			content:   "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET q /G1 gs 1 1 1 RG 3 w 72 650 200 30 re S Q",
+			resources: "/ExtGState << /G1 6 0 R >>",
+			extra:     []string{"<< /Type /ExtGState /ca 1 /CA 0 >>"},
+			wantGaps:  1,
+		},
+		{
+			name:      "tiling pattern white stroke",
+			content:   "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET /Pattern CS /P1 SCN 3 w 72 650 200 30 re S",
+			resources: "/Pattern << /P1 6 0 R >>",
+			extra: []string{
+				"<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >> /Length 17 >>\nstream\n1 1 1 rg 0 0 10 10 re f\nendstream",
+			},
+			wantGaps: 1,
+		},
+		{
+			name:      "canceling difference white rounded path",
+			content:   "BT /F1 24 Tf 80 720 Td (SECRET KEEP) Tj ET q /G1 gs 1 1 1 rg 80 650 m 260 650 l 266 650 270 654 270 660 c 270 680 l 70 680 l h f 80 650 m 260 650 l 266 650 270 654 270 660 c 270 680 l 70 680 l h f Q",
+			resources: "/ExtGState << /G1 6 0 R >>",
+			extra:     []string{"<< /Type /ExtGState /BM /Difference /ca 1 /CA 1 >>"},
+			wantGaps:  1,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := pdfWithResources(tc.content, tc.resources, tc.extra...)
@@ -263,20 +301,20 @@ func TestNativeInvisibleRectsFallBackTogetherAndRestore(t *testing.T) {
 		inv, err := nativePageObjects(ctx, p, page)
 		require.NoError(t, err)
 		require.Len(t, inv.rules, 1)
-		require.Len(t, inv.invisibleRects, 2)
+		require.Len(t, inv.invisiblePaths, 2)
 		baseline, cleanup, err := renderNativePage(p, doc.Document, page, frame)
 		require.NoError(t, err)
 		defer cleanup()
 
 		// Only the first white rectangle on its own changes zero pixels.
-		refusedFirst, err := acceptNativeInvisibleRects(ctx, p, doc.Document, page, frame, baseline, inv.invisibleRects[:1])
+		refusedFirst, err := acceptNativeInvisiblePaths(ctx, p, doc.Document, page, frame, baseline, inv.invisiblePaths[:1])
 		require.NoError(t, err)
 		require.Empty(t, refusedFirst)
 
 		// Together with the covering rectangle, both fall back as gaps.
-		refusedAll, err := acceptNativeInvisibleRects(ctx, p, doc.Document, page, frame, baseline, inv.invisibleRects)
+		refusedAll, err := acceptNativeInvisiblePaths(ctx, p, doc.Document, page, frame, baseline, inv.invisiblePaths)
 		require.NoError(t, err)
-		require.Equal(t, [][4]int64{inv.invisibleRects[0].bounds, inv.invisibleRects[1].bounds}, refusedAll)
+		require.Equal(t, [][4]int64{inv.invisiblePaths[0].bounds, inv.invisiblePaths[1].bounds}, refusedAll)
 
 		// Both rectangles are restored cleanly so the covering rectangle still hides the bar.
 		restored, restoredCleanup, err := renderNativePage(p, doc.Document, page, frame)

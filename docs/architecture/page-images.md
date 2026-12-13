@@ -741,7 +741,7 @@ matrix and bounds, so objects sharing a key cannot show which one owns the
 observed characters, and each of them also needs a whole-page mask.
 
 Images, shadings, forms, and drawn paths are unordered gaps too, with two
-bounded exceptions: thin rules/frames and invisible white background rectangles.
+bounded exceptions: thin rules/frames and invisible opaque-white paths.
 
 A thin rule takes one of four shapes:
 
@@ -781,18 +781,18 @@ H, L, or T, or could change how a nearby letter looks, as a bar added to F
 makes it look like E. Such lines and frames are not mapped text, so text review
 does not find them. They stay visible on the rendered page and in its preview.
 
-An invisible background rectangle is a thicker filled axis-aligned rectangle
-with no stroke, no transparency or non-normal blend mode, and a solid
-opaque-white fill (such as the white cell fills browsers emit when printing
-shaded tables without background graphics, or full-page white fills emitted by
-PDF writers). After thin rules are restored, inspection hides every candidate
-white rectangle on the page and renders once more while all text, thin rules,
-and other objects remain visible. The candidates are accepted only when the
-rendered page is pixel-for-pixel identical to the baseline image, proving they
-paint no visible pixels and conceal no visible content. If even one pixel
-changes, every candidate on that page stays an unordered gap. Shaded or colored
-backgrounds, patterns, transparent fills, and non-normal blend modes still need
-a whole-page mask.
+An invisible white path is any other painted path with no transparency or
+non-normal blend mode whose active fill and/or stroke colors are solid opaque
+white (such as the white fills browsers emit for shaded table cells, rounded
+cards, badges, pills, or white borders when printing without background
+graphics, or full-page white fills emitted by PDF writers). After thin rules
+are restored, inspection hides every candidate white path on the page and
+renders once more while all text, thin rules, and other objects remain visible.
+The candidates are accepted only when the rendered page is pixel-for-pixel
+identical to the baseline image, proving they paint no visible pixels and
+conceal no visible content. If even one pixel changes, every candidate on that
+page stays an unordered gap. Shaded or colored backgrounds, patterns,
+transparent paints, and non-normal blend modes still need a whole-page mask.
 
 The pixel path samples the outward-rounded whitespace box without an extra
 border. Sampling never rounds inward to discard boundary pixels, which could

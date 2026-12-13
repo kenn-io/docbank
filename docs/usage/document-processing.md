@@ -257,8 +257,9 @@ a whole-page mask, so you can mask single words in LibreOffice and LaTeX
 documents with tables, in browser PDFs with tables or bordered callouts, and in
 email PDFs that Docbank renders (including warning banners and horizontal
 rules). Opaque-white
-background rectangles that change zero rendered pixels (such as browser table
-fills printed without background graphics or white page fills) also no longer
+paths that change zero rendered pixels (such as browser table cells, rounded
+cards, pills, or white borders printed without background graphics, and white
+page fills) also no longer
 need a whole-page mask; standalone bevels, small stroked squares (such as
 checkboxes), thicker borders, and visible shaded cells still do.
 
