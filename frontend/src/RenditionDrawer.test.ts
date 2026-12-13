@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { cleanup, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import RenditionDrawer from "./RenditionDrawer.svelte";
 import emptyPDF from "./testdata/omission-only-pdf.md?raw";
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("sanitized Markdown drawer", () => {
@@ -105,8 +106,14 @@ describe("sanitized Markdown drawer", () => {
       onauthfailure: vi.fn(),
     });
 
-    expect(await screen.findByText(/no verified rendition mirror is readable/i)).toBeTruthy();
-    expect(screen.getByText(/couldn.t load this document.s saved Markdown text/i)).toBeTruthy();
+    expect(await screen.findByText("Can't load saved Markdown")).toBeTruthy();
+    expect(screen.getByText("Error code: rendition_unavailable")).toBeTruthy();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await fireEvent.click(screen.getByRole("button", { name: /Copy details/ }));
+    expect(writeText).toHaveBeenCalledWith(
+      expect.stringContaining("No verified rendition mirror is readable."),
+    );
     expect(container.querySelector(".rendition-body")).toBeNull();
   });
 });

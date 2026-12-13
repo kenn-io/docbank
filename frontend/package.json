@@ -21,7 +21,7 @@
   "dependencies": {
     "@embedpdf/pdfium": "2.15.1",
     "@embedpdf/svelte-pdf-viewer": "2.15.1",
-    "@kenn-io/kit-ui": "git+https://github.com/kenn-io/kit-ui.git#eedcc4803dadaf1a7d51425662bb725c5ae0292f",
+    "@kenn-io/kit-ui": "git+https://github.com/kenn-io/kit-ui.git#bf0526d4769e9d1a01310f915fd601432d6bca6b",
     "@lucide/svelte": "1.64.0",
     "@noble/hashes": "^2.2.0",
     "leaflet": "1.9.4",
