@@ -61,3 +61,27 @@ func TestPDFPasswordsHomePathFollowsSymlinkBeforeParent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"synthetic"}, got)
 }
+
+func TestRelativeSecretPathsFollowSymlinkBeforeParent(t *testing.T) {
+	clearServerEnvironment(t)
+	base := privateSecretDir(t)
+	t.Chdir(base)
+	require.NoError(t, os.MkdirAll(filepath.Join("other", "sub"), 0o700))
+	require.NoError(t, os.Mkdir("root", 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(base, "other", "sub"), filepath.Join("root", "link")))
+	require.NoError(t, os.WriteFile(filepath.Join("other", "key"), []byte("synthetic-target"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join("root", "key"), []byte("synthetic-lexical"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join("root", "config.toml"),
+		[]byte("[media]\npdf_passwords_file='link/../key'\n"), 0o600))
+
+	cfg, err := Load("root")
+	require.NoError(t, err)
+	passwords, err := ReadPDFPasswords(cfg.Media.PDFPasswordsFile)
+	require.NoError(t, err)
+	require.Equal(t, []string{"synthetic-target"}, passwords)
+
+	kata := KataConfig{Enabled: true, Endpoint: "https://kata.example.com", APIKeyFile: "link/../key"}
+	connection, err := kata.Resolve("root")
+	require.NoError(t, err)
+	require.Equal(t, "synthetic-target", connection.APIKey)
+}

@@ -100,7 +100,7 @@ func (k KataConfig) Resolve(root string) (KataConnection, error) {
 	var key string
 	if path := k.APIKeyFile; path != "" {
 		if !filepath.IsAbs(path) && path != "~" && !strings.HasPrefix(path, "~/") {
-			path = filepath.Join(root, path)
+			path = joinUncleaned(root, path)
 		}
 		value, err := ReadSecretFile(path)
 		if err != nil {
