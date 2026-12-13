@@ -3034,10 +3034,17 @@ it.each(["folder", "tag"])(
       const reads = () =>
         fetchMock.mock.calls.filter(([url]) => String(url).startsWith("/api/v1/nodes/20/children"))
           .length;
+      // A folder that is still gone is read once, without reloading the view.
       const before = reads();
       window.dispatchEvent(new Event("focus"));
       await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(reads()).toBe(before);
+      expect(reads()).toBe(before + 1);
+      expect(screen.getByText("This folder was moved or removed")).toBeTruthy();
+
+      removed = false;
+      window.dispatchEvent(new Event("focus"));
+      expect(await screen.findByRole("cell", { name: "march.txt" })).toBeTruthy();
+      expect(screen.queryByText("This folder was moved or removed")).toBeNull();
     }
   },
 );
@@ -3656,7 +3663,7 @@ it("leaves an empty tag that failed a return read once the tag is removed", asyn
 function installFailingBackend() {
   prepareSelectionApp();
   installSelectionBackend(false);
-  type Answer = "ok" | "refused" | "unreachable";
+  type Answer = "ok" | "refused" | "unreachable" | "gone";
   const backend = {
     listing: "ok" as Answer,
     search: "ok" as Answer,
@@ -3678,6 +3685,7 @@ function installFailingBackend() {
     if (url === "/api/v1/processing/profiles") return Response.json([]);
     if (backend.removed && url.startsWith("/api/v1/nodes/2/children?"))
       return Response.json({ detail: "node not found" }, { status: 404 });
+    if (answer === "gone") return Response.json({ detail: "node not found" }, { status: 404 });
     if (answer === "unreachable") throw new TypeError("Failed to fetch");
     if (answer === "refused")
       return Response.json({ detail: "synthetic failure" }, { status: 500 });
@@ -3773,18 +3781,27 @@ it("shows a later, separate error while the failed load stays up", async () => {
   expect(screen.getByText("Can't load documents")).toBeTruthy();
 });
 
-it("shows a failed breadcrumb lookup over an empty list, and retries that path", async () => {
-  const backend = installFailingBackend();
-  await failSearchInEmptyFolder(backend);
+it.each([
+  ["unreachable", "Error code: network"],
+  ["gone", "Error code: 404"],
+] as const)(
+  "keeps a failed breadcrumb lookup over an empty list on return, and retries that path: %s",
+  async (answer, code) => {
+    const backend = installFailingBackend();
+    await failSearchInEmptyFolder(backend);
 
-  backend.lookup = "unreachable";
-  const crumbs = screen.getByRole("navigation", { name: "Folder path" });
-  await fireEvent.click(within(crumbs).getByRole("button", { name: "All files" }));
-  expect(await screen.findByText("Couldn't reach the server. Error code: network")).toBeTruthy();
-  backend.lookup = "ok";
-  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
-});
+    backend.lookup = answer;
+    const crumbs = screen.getByRole("navigation", { name: "Folder path" });
+    await fireEvent.click(within(crumbs).getByRole("button", { name: "All files" }));
+    expect(await screen.findByText(code, { exact: false })).toBeTruthy();
+    backend.lookup = "ok";
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByText(code, { exact: false })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
+  },
+);
 
 it("leaves the tag view when All files loads only on Try again", async () => {
   const backend = installFailingBackend();

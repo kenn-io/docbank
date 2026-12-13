@@ -1822,8 +1822,10 @@
     void selected;
     if (returned === handledReturns || !session || !folder || loading || emptyVault) return;
     if (hostedRoute || photoMode || docsPage || snapshotActive || activeQuery) return;
-    // A successful read would replace the failed load and its Try again.
-    if (loadFailure && rows.length === 0) return;
+    // A successful read would replace the failed load and its Try again. A removed folder can
+    // come back, so it is still read.
+    if (loadFailure && rows.length === 0 && !loadFailure.title.endsWith("was moved or removed"))
+      return;
     if (document.visibilityState !== "visible") return;
     const controller = new AbortController();
     const options = { session };
@@ -1850,7 +1852,7 @@
   // and show the error; the next return reads it again.
   function handleReturnFailure(cause: unknown): void {
     if (!(cause instanceof APIError && cause.status === 404)) handleFailure(cause);
-    else if (rows.length > 0 || !error) refreshCurrentView();
+    else if (rows.length > 0 || (!error && !loadFailure)) refreshCurrentView();
   }
 
   async function updateFolderList(folder: Node, options: { session: string }): Promise<() => void> {
