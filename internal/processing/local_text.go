@@ -684,6 +684,12 @@ func (setup *LocalTextSetup) inheritedConsent(ctx context.Context) (bool, bool, 
 	return !revoked && err == nil, required != 0, err
 }
 
+// InheritedConsentEligible reports whether the setup holds consent or can still carry it over.
+func (setup *LocalTextSetup) InheritedConsentEligible(ctx context.Context) (bool, error) {
+	eligible, _, err := setup.inheritedConsent(ctx)
+	return eligible, err
+}
+
 // InitializeInherited installs the shared runtime, when managed, before granting undecided consent.
 func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bool) (bool, error) {
 	eligible, _, err := setup.inheritedConsent(ctx)

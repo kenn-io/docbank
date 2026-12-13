@@ -46,12 +46,12 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	request := processing.SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}}
 	service.SetBuilding(true)
-	require.ErrorIs(t, runLocalText(t.Context(), setup, true, true, &ready, logger), failure)
+	require.ErrorIs(t, runLocalText(t.Context(), setup, true, true, &ready, new(atomic.Bool), logger), failure)
 	require.False(t, ready.Load())
 	require.True(t, service.Building())
 	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), processing.ErrSemanticUnavailable)
 	service.SetBuilding(false)
-	require.ErrorIs(t, runLocalText(t.Context(), setup, true, false, &ready, logger), failure)
+	require.ErrorIs(t, runLocalText(t.Context(), setup, true, false, &ready, new(atomic.Bool), logger), failure)
 	require.False(t, service.Building(), "an unmanaged inherited server must not be gated")
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -59,7 +59,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	service.SetBuilding(true)
 	setup.Startup = func(context.Context, bool, string) error { return nil }
 	setup.OnCovered = func(string) error { cancel(); return nil }
-	require.ErrorIs(t, runLocalText(ctx, setup, true, true, &ready, logger), context.Canceled)
+	require.ErrorIs(t, runLocalText(ctx, setup, true, true, &ready, new(atomic.Bool), logger), context.Canceled)
 	require.True(t, ready.Load())
 	require.False(t, service.Building())
 
@@ -68,7 +68,7 @@ func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
 	_, err = service.RevokeConsent(t.Context())
 	require.NoError(t, err)
 	service.SetBuilding(true)
-	require.NoError(t, runLocalText(t.Context(), setup, true, true, &ready, logger))
+	require.NoError(t, runLocalText(t.Context(), setup, true, true, &ready, new(atomic.Bool), logger))
 	require.False(t, ready.Load())
 	require.True(t, service.Building(), "inactive consent must retain the incomplete index gate")
 	choice, err := readLocalText(root)

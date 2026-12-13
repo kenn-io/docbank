@@ -475,36 +475,44 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 	return cfg, selectedProfiles
 }
 
-func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger) error {
+func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready, restartPending *atomic.Bool, logger *slog.Logger) error {
 	if inherited {
 		active, err := setup.InitializeInherited(ctx, managed)
-		if err != nil || !active {
+		if err != nil {
+			// The worker exits here, so only a restart can try again.
+			restartPending.Store(true)
 			return err
+		}
+		if !active {
+			return nil
 		}
 		ready.Store(true)
 	}
 	return setup.Backfill(ctx, logger)
 }
 
-func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending, inherited, inheritedReady bool) (api.LocalTextStatus, error) {
+func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending bool, inherited *processing.LocalTextSetup, inheritedReady bool) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
 	for _, profile := range service.Profiles() {
 		if len(profile.QueryEmbeddingBindings) == 0 {
 			continue
 		}
 		rebuilding := profile.Name == config.LocalTextProfile && service.Building()
-		if inherited && profile.Name == config.LocalTextProfile {
-			active, err := service.ProfileConsentActive(ctx, profile.Name)
+		if inherited != nil && profile.Name == config.LocalTextProfile {
+			eligible, err := service.ProfileConsentActive(ctx, profile.Name)
+			if err == nil && !eligible {
+				eligible, err = inherited.InheritedConsentEligible(ctx)
+			}
 			if err != nil {
 				return status, err
 			}
-			if !active || (!inheritedReady && !rebuilding) {
+			if !eligible || (!inheritedReady && !rebuilding) {
 				continue
 			}
 		}
 		name := profile.QueryEmbeddingBindings[0]
 		binding := profiles[profile.Name].EmbeddingDisclosures[name]
-		status.Active, status.Provider, status.Rebuilding = true, "configured", rebuilding
+		status.Active, status.Provider, status.Rebuilding = true, "configured", rebuilding && !restartPending
 		if endpoint, err := url.Parse(binding.Endpoint); err == nil {
 			if endpoint.Scheme == "managed" {
 				status.Provider = "local"

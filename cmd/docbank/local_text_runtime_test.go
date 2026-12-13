@@ -644,8 +644,17 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			require.NoError(t, err)
 			defer service.Stop()
 			inheritedReady := false
+			var inherited *processing.LocalTextSetup
 			if tc.inherited {
 				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error { return nil }}
+				inherited = setup
+				// Consent that can still carry over reads as rebuilding before the helper starts.
+				service.SetBuilding(true)
+				status, err := localTextStatus(t.Context(), profiles, service, false, setup, false)
+				require.NoError(t, err)
+				require.True(t, status.Active)
+				require.True(t, status.Rebuilding)
+				service.SetBuilding(false)
 				active, err := setup.InitializeInherited(t.Context(), true)
 				require.NoError(t, err)
 				require.True(t, active)
@@ -659,12 +668,17 @@ func TestLocalTextStatusProvider(t *testing.T) {
 				} else {
 					_, err = service.RevokeConsent(t.Context())
 					require.NoError(t, err)
+					service.SetBuilding(true)
+					status, err := localTextStatus(t.Context(), profiles, service, false, setup, false)
+					require.NoError(t, err)
+					require.False(t, status.Active, "revoked consent stays off")
+					service.SetBuilding(false)
 				}
 			}
 			var restartPending atomic.Bool
 			restartPending.Store(tc.pending)
 
-			status, err := localTextStatus(t.Context(), profiles, service, restartPending.Load(), tc.inherited, inheritedReady)
+			status, err := localTextStatus(t.Context(), profiles, service, restartPending.Load(), inherited, inheritedReady)
 			require.NoError(t, err)
 			require.False(t, status.Rebuilding)
 			require.Equal(t, tc.provider, status.Provider)
@@ -677,10 +691,18 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			if tc.inherited && tc.startupFailed {
 				// An unfinished index reads as rebuilding, even before the helper is ready.
 				service.SetBuilding(true)
-				status, err = localTextStatus(t.Context(), profiles, service, false, true, false)
+				status, err = localTextStatus(t.Context(), profiles, service, false, inherited, false)
 				require.NoError(t, err)
 				require.True(t, status.Active)
 				require.True(t, status.Rebuilding)
+
+				// A failed startup ends the worker, so status asks for a restart.
+				var ready atomic.Bool
+				require.Error(t, runLocalText(t.Context(), inherited, true, true, &ready, &restartPending, slog.New(slog.DiscardHandler)))
+				status, err = localTextStatus(t.Context(), profiles, service, restartPending.Load(), inherited, ready.Load())
+				require.NoError(t, err)
+				require.True(t, status.RestartRequired)
+				require.False(t, status.Rebuilding)
 			}
 		})
 	}
@@ -741,6 +763,65 @@ func TestLocalTextStartupActivatesAfterRestart(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSavedLocalTextReadsOnBeforeHelperStarts(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	root := t.TempDir()
+	t.Setenv("DOCBANK_HOME", root)
+	t.Setenv("DO_NOT_TRACK", "1")
+	var held atomic.Bool
+	release := make(chan struct{})
+	discovery := localTextDiscoveryHandler(embedlocal.Granite30MModel)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if held.Load() {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		discovery.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	dir, err := embedlocal.DefaultDir()
+	require.NoError(t, err)
+	endpoint, err := kitdaemon.ParseEndpoint(server.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
+	require.NoError(t, err)
+	_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
+	require.NoError(t, err)
+
+	stop, _ := startServeReady(t)
+	connection, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "auto"}})
+	require.NoError(t, err)
+	_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: "auto", PlanFingerprint: plan.Fingerprint, Consent: true}})
+	require.NoError(t, err)
+	require.NoError(t, connection.Close())
+	stop()
+	waitForDaemonStop(t, root)
+
+	// Finish the index, then restart with the helper unable to answer.
+	stop, _ = startServeReady(t)
+	settleDaemon(t)
+	require.FileExists(t, filepath.Join(root, "local-text.covered"))
+	stop()
+	waitForDaemonStop(t, root)
+	held.Store(true)
+	stop, _ = startServeReady(t)
+	defer stop()
+	defer close(release)
+	connection, err = daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, connection.Close()) }()
+
+	status, err := connection.API().GetLocalTextStatus(t.Context())
+	require.NoError(t, err)
+	require.True(t, status.Active)
+	require.False(t, status.Rebuilding)
 }
 
 func TestInheritedLocalText(t *testing.T) {
