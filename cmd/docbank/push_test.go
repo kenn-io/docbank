@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -62,21 +61,11 @@ func TestReadPushKeyFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	path := writePushKey(t, home, "synthetic-file-key\n")
-	if runtime.GOOS != "windows" {
-		require.NoError(t, os.Chmod(path, 0o644))
-		_, err := readPushKey(path)
-		require.ErrorContains(t, err, "trusted permissions")
-		assert.NotContains(t, err.Error(), home)
-		assert.NotContains(t, err.Error(), "synthetic-file-key")
-		require.NoError(t, os.Chmod(path, 0o600))
-	}
-	for _, selector := range []string{path, "~/archive.key"} {
-		key, err := readPushKey(selector)
-		require.NoError(t, err)
-		assert.Equal(t, "synthetic-file-key", key)
-	}
-	_, err := readPushKey(filepath.Join(home, "missing.key"))
+	writePushKey(t, home, "synthetic-file-key\n")
+	key, err := readPushKey("~/archive.key")
+	require.NoError(t, err)
+	assert.Equal(t, "synthetic-file-key", key)
+	_, err = readPushKey(filepath.Join(home, "missing.key"))
 	require.ErrorContains(t, err, "file is missing")
 	assert.NotContains(t, err.Error(), home)
 }

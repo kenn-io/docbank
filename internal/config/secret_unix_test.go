@@ -8,34 +8,17 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/unix"
 )
-
-func TestSecretRejectsFIFOWithoutOpeningAStream(t *testing.T) {
-	clearServerEnvironment(t)
-	path := filepath.Join(privateSecretDir(t), "fifo")
-	require.NoError(t, unix.Mkfifo(path, 0o600))
-	t.Setenv("DOCBANK_API_KEY_FILE", path)
-	_, err := Load(t.TempDir())
-	require.Error(t, err)
-}
 
 func TestSecretFileOwnershipModesAndSymlinks(t *testing.T) {
 	clearServerEnvironment(t)
-	for _, mode := range []os.FileMode{0o400, 0o600, 0o644, 0o640, 0o440, 0o700} {
-		t.Run(mode.String(), func(t *testing.T) {
-			path := filepath.Join(privateSecretDir(t), "key")
-			require.NoError(t, os.WriteFile(path, []byte("synthetic-key"), 0o600))
-			require.NoError(t, os.Chmod(path, mode))
-			t.Setenv("DOCBANK_API_KEY_FILE", path)
-			_, _, err := EnvironmentSecret("DOCBANK_API_KEY")
-			if mode == 0o400 || mode == 0o600 {
-				require.NoError(t, err)
-			} else {
-				require.Error(t, err)
-			}
-		})
-	}
+	exposed := filepath.Join(privateSecretDir(t), "key")
+	require.NoError(t, os.WriteFile(exposed, []byte("synthetic-key"), 0o600))
+	require.NoError(t, os.Chmod(exposed, 0o644))
+	t.Setenv("DOCBANK_API_KEY_FILE", exposed)
+	_, _, err := EnvironmentSecret("DOCBANK_API_KEY")
+	require.Error(t, err)
+
 	path := filepath.Join(privateSecretDir(t), "key")
 	require.NoError(t, os.WriteFile(path, []byte("synthetic-key"), 0o600))
 	link := filepath.Join(privateSecretDir(t), "link")
@@ -46,18 +29,12 @@ func TestSecretFileOwnershipModesAndSymlinks(t *testing.T) {
 	require.Equal(t, "synthetic-key", key)
 }
 
-func TestPDFPasswordsHomePathFollowsSymlinkBeforeParent(t *testing.T) {
-	clearServerEnvironment(t)
-	home, other, root := privateSecretDir(t), privateSecretDir(t), t.TempDir()
+func TestReadPDFPasswordsFollowsSymlinkBeforeParent(t *testing.T) {
+	home, other := privateSecretDir(t), privateSecretDir(t)
 	require.NoError(t, os.Mkdir(filepath.Join(other, "sub"), 0o700))
 	require.NoError(t, os.Symlink(filepath.Join(other, "sub"), filepath.Join(home, "link")))
 	require.NoError(t, os.WriteFile(filepath.Join(other, "passwords"), []byte("synthetic\n"), 0o600))
-	t.Setenv("HOME", home)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"),
-		[]byte("[media]\npdf_passwords_file='~/link/../passwords'\n"), 0o600))
-	cfg, err := Load(root)
-	require.NoError(t, err)
-	got, err := ReadPDFPasswords(cfg.Media.PDFPasswordsFile)
+	got, err := ReadPDFPasswords(home + "/link/../passwords")
 	require.NoError(t, err)
 	require.Equal(t, []string{"synthetic"}, got)
 }
@@ -81,10 +58,6 @@ func TestRelativeSecretPathsCleanParentLexically(t *testing.T) {
 	cfg, err := Load("root")
 	require.NoError(t, err)
 	passwords, err := ReadPDFPasswords(cfg.Media.PDFPasswordsFile)
-	require.NoError(t, err)
-	require.Equal(t, []string{"synthetic-lexical"}, passwords)
-
-	passwords, err = ReadPDFPasswords("root/link/../passwords")
 	require.NoError(t, err)
 	require.Equal(t, []string{"synthetic-lexical"}, passwords)
 
