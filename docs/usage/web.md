@@ -845,11 +845,13 @@ available text rendition.
 
 When browsing without a text search, selecting a PDF in the inspector reads its
 retained page images without loading the whole PDF or starting a browser PDF
-engine. Open the reader to load the verified original. PNGs with retained page
-geometry also use the retained-page preview. Choose **Render page** when an
-image is missing; this needs the
-[optional local page runtime](../architecture/page-images.md). Other PNGs use
-the verified original-image preview, including when that runtime is
+engine. A PDF with no retained page images, on a Docbank without the
+[optional local page runtime](../architecture/page-images.md), instead loads the
+verified original (up to 64 MiB) and shows it in the PDF reader in the
+inspector. Open the reader to load the verified original of any other PDF. PNGs
+with retained page geometry also use the retained-page preview. Choose
+**Render page** when an image is missing; this needs the page runtime. Other
+PNGs use the verified original-image preview, including when that runtime is
 unavailable.
 
 Choose **Text** to read the verified text rendition for the selected version
