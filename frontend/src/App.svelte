@@ -4620,7 +4620,16 @@
       // loadDirectory claims the next generation before its first await.
       const loadRequest = generation;
       await load;
-      if (loadRequest !== generation || directory?.id !== node.id) return;
+      if (loadRequest !== generation) return;
+      if (directory?.id !== node.id) {
+        // Retry the whole navigation, so success still clears the tag and search.
+        if (
+          loadFailure &&
+          !(loadFailure.cause instanceof APIError && loadFailure.cause.status === 404)
+        )
+          loadFailure = { ...loadFailure, retry: () => void openPath(path) };
+        return;
+      }
       // Clear only after loadDirectory saved the previous view for Back.
       searchQuery = "";
       tagFilterID = "";

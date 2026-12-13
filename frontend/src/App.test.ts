@@ -3786,6 +3786,36 @@ it("shows a failed breadcrumb lookup over an empty list, and retries that path",
   expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
 });
 
+it("leaves the tag view when All files loads only on Try again", async () => {
+  const backend = installFailingBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) =>
+    /^\/api\/v1\/tags\/[^/]+\/nodes\?/.test(String(input))
+      ? Response.json({ items: [], total: 0, limit: 1000, offset: 0 })
+      : original(input, init),
+  );
+  render(App);
+  await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
+  await screen.findByText("Empty folder");
+  await fireEvent.click(
+    screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+  );
+  await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
+  await screen.findByText("No documents with this tag");
+
+  backend.listing = "refused";
+  await fireEvent.click(screen.getByRole("button", { name: "All files" }));
+  await screen.findByText("Can't load documents");
+  backend.listing = "ok";
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+  expect(
+    await screen.findByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+  ).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "Reports" })).toBeTruthy();
+});
+
 it.each(["submitted search", "refresh"])(
   "reports and logs a retried %s only when it was submitted",
   async (attempt) => {

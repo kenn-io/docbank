@@ -12,7 +12,6 @@
     Button,
     Chip,
     EmptyState,
-    LoadError,
     SearchInput,
     Spinner,
     Table,
@@ -21,7 +20,7 @@
     TopBar,
     overlayScrollbars,
   } from "@kenn-io/kit-ui";
-  import { APIError, loadErrorProps } from "./api-transport.js";
+  import { APIError } from "./api-transport.js";
   import * as generated from "./generated/docbank.js";
   import type {
     ContentVerification,
@@ -51,7 +50,6 @@
   } from "./hostedVault.js";
   import type { PickerKind } from "./localFiles.js";
   import { orderRows, reconcileSearchView, type SortDirection, type SortField } from "./rows.js";
-  import { errorText } from "./settingsOptions.js";
   import { selectedSourceFromNode, type LiveSelectedSource } from "./selectedSource.js";
   import { isAppShortcutSuppressed, moveInspection } from "./shortcuts.js";
   import type { UploadTransport } from "./upload.js";
@@ -103,8 +101,6 @@
   let selectedDetail = $state<Node | null>(null);
   let loading = $state(true);
   let error = $state("");
-  // A failed load that left no files on screen, and how to run it again. Other failures use `error`.
-  let loadFailure = $state.raw<{ cause: unknown; retry: () => void } | null>(null);
   let blockingProblem = $state<HostedBlockingProblem | null>(null);
   let truncated = $state(false);
   let sortField = $state<SortField>("name");
@@ -180,17 +176,7 @@
     return crumbs;
   });
 
-  function clearFailure(): void {
-    error = "";
-    loadFailure = null;
-  }
-
-  function showFailure(cause: unknown, retry?: () => void): void {
-    if (retry && rows.length === 0) loadFailure = { cause, retry };
-    else error = errorText(cause);
-  }
-
-  function handleHostedError(cause: unknown, retry?: () => void): void {
+  function handleHostedError(cause: unknown): void {
     if (cause instanceof DOMException && cause.name === "AbortError") return;
     if (cause instanceof APIError && cause.status === 401) {
       onauthfailure(cause);
@@ -207,7 +193,7 @@
       };
       return;
     }
-    showFailure(cause, retry);
+    error = cause instanceof Error ? cause.message : String(cause);
   }
 
   function startRequest(): { id: number; controller: AbortController } {
@@ -225,7 +211,7 @@
     }
     const { id, controller } = startRequest();
     loading = true;
-    clearFailure();
+    error = "";
     activeQuery = "";
     searchQuery = "";
     textCoverage = null;
@@ -238,7 +224,7 @@
       await loadDirectory(root.id);
     } catch (cause) {
       if (id !== requestGeneration || controller.signal.aborted) return;
-      handleHostedError(cause, () => void loadRoot());
+      handleHostedError(cause);
       loading = false;
     }
   }
@@ -246,7 +232,7 @@
   async function loadPath(targetPath: string): Promise<void> {
     const { id, controller } = startRequest();
     loading = true;
-    clearFailure();
+    error = "";
     activeQuery = "";
     textCoverage = null;
     try {
@@ -258,7 +244,7 @@
       await loadDirectory(node.id);
     } catch (cause) {
       if (id !== requestGeneration || controller.signal.aborted) return;
-      handleHostedError(cause, () => void loadPath(targetPath));
+      handleHostedError(cause);
       loading = false;
     }
   }
@@ -266,7 +252,7 @@
   async function loadDirectory(nodeID: number, preferredSelectedID?: number): Promise<void> {
     const { id, controller } = startRequest();
     loading = true;
-    clearFailure();
+    error = "";
     textCoverage = null;
     try {
       const page = await generated.listChildren(
@@ -296,7 +282,7 @@
           : ordered[0]?.node.id;
     } catch (cause) {
       if (id !== requestGeneration || controller.signal.aborted) return;
-      handleHostedError(cause, () => void loadDirectory(nodeID, preferredSelectedID));
+      handleHostedError(cause);
     } finally {
       if (id === requestGeneration) loading = false;
     }
@@ -313,7 +299,7 @@
     const { id, controller } = startRequest();
     searchPending = true;
     loading = true;
-    clearFailure();
+    error = "";
     textCoverage = null;
     try {
       const report = await generated.search(
@@ -351,7 +337,7 @@
       }
     } catch (cause) {
       if (id !== requestGeneration || controller.signal.aborted) return;
-      handleHostedError(cause, () => void submitSearch(q));
+      handleHostedError(cause);
     } finally {
       if (id === requestGeneration) {
         searchPending = false;
@@ -362,7 +348,7 @@
 
   function clearSearch(): void {
     searchQuery = "";
-    if (!activeQuery && !searchPending && !loadFailure) return;
+    if (!activeQuery && !searchPending) return;
     activeQuery = "";
     textCoverage = null;
     if (directory) void loadDirectory(directory.id, selectedID);
@@ -639,12 +625,10 @@
         </Chip>
       </div>
       <div class="hosted-toolbar-right">
-        {#if rows.length > 0 || !loadFailure}
-          <span class="hosted-count">
-            {rows.length}
-            {rows.length === 1 ? "item" : "items"}{#if truncated}+{/if}
-          </span>
-        {/if}
+        <span class="hosted-count">
+          {rows.length}
+          {rows.length === 1 ? "item" : "items"}{#if truncated}+{/if}
+        </span>
         <IconAction
           ariaLabel="Refresh folder"
           tip="Refresh"
@@ -674,12 +658,6 @@
             <Spinner size={18} />
             <span>{searchPending ? "Searching…" : "Loading vault…"}</span>
           </div>
-        {:else if rows.length === 0 && loadFailure}
-          <LoadError
-            title="Can't load documents"
-            onretry={loadFailure.retry}
-            {...loadErrorProps(loadFailure.cause)}
-          />
         {:else if rows.length === 0}
           <div class="hosted-empty">
             {#if activeQuery}

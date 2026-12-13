@@ -229,7 +229,7 @@ it("keeps search and help shortcuts on Imports after running a saved search", as
   fetch.mockImplementation(async (input, init) => {
     if (String(input) === "/api/v1/saved-queries?limit=100&offset=0") return savedQueriesPage();
     if (String(input) === "/api/v1/workspace/queries" && init?.method === "POST")
-      return Response.json(await snapshotEnvelope(query, []));
+      return Response.json(await snapshotEnvelope(query, [], { page_size: 100 }));
     return original(input, init);
   });
   await fireEvent.click(await screen.findByRole("button", { name: "Searches" }));
