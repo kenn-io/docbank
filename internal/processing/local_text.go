@@ -100,7 +100,6 @@ type LocalTextSetup struct {
 	mu            sync.Mutex
 	// mu also guards the skip cache during the daemon's final idle check.
 	skips            map[localTextSkipKey]*localTextSkip
-	skipWarned       bool
 	pageSize         int
 	logger           *slog.Logger
 	strict           bool
@@ -993,14 +992,9 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) {
 	if _, exists := setup.skips[key]; exists {
 		return
 	}
-	if len(setup.skips) < localTextSkipLimit {
-		setup.skips[key] = &localTextSkip{seen: true}
-		if code != "" {
-			logger.Warn(cmp.Or(setup.lane, "local-text")+" document skipped", "version", item.ContentVersionID, "code", code)
-		}
-	} else if !setup.skipWarned {
-		logger.Warn(cmp.Or(setup.lane, "local-text")+" skip limit reached; additional ineligible files will be inspected again", "limit", localTextSkipLimit)
-		setup.skipWarned = true
+	setup.skips[key] = &localTextSkip{seen: true}
+	if code != "" {
+		logger.Warn(cmp.Or(setup.lane, "local-text")+" document skipped", "version", item.ContentVersionID, "code", code)
 	}
 }
 
