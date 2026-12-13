@@ -114,8 +114,10 @@ func (k KataConfig) Resolve(root string) (KataConnection, error) {
 		}
 		key = secret.Value
 	}
+	// Check the size before trimming, so padding cannot hide an oversized credential.
+	oversized := len(key) > 4096
 	key = strings.TrimSpace(key)
-	if key == "" || len(key) > 4096 || strings.ContainsAny(key, "\r\n") {
+	if oversized || key == "" || strings.ContainsAny(key, "\r\n") {
 		return KataConnection{}, errors.New("integrations.kata: credential is missing or invalid")
 	}
 	project := strings.TrimSpace(k.DefaultProject)
