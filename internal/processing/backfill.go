@@ -49,6 +49,8 @@ type Backfill[T any] struct {
 	// Busy reports work whose completion does not change WriteRevision.
 	// A busy lane keeps listing until that work finishes.
 	Busy func() bool
+	// RetryPending reports whether targets are waiting for another attempt.
+	RetryPending func(bool)
 	// List returns targets ordered by key after the given cursor.
 	List func(ctx context.Context, after string, limit int) ([]T, error)
 	// Key returns the ordering key of one target, which is also its cursor.
@@ -98,6 +100,9 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 		var targets []T
 		var err error
 		if !settled {
+			if b.RetryPending != nil {
+				b.RetryPending(len(retries) > 0)
+			}
 			targets, err = b.List(ctx, cursor, b.Page)
 		}
 		if err != nil {

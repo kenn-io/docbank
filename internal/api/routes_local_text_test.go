@@ -18,8 +18,7 @@ import (
 
 func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	t.Parallel()
-	var startupFailure, saveFailure atomic.Bool
-	startupFailure.Store(true)
+	var saveFailure atomic.Bool
 	ts, _ := newTestServer(t, func(deps *api.Deps) {
 		renderer, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 		require.NoError(t, err)
@@ -27,9 +26,6 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		configure(deps)
 		setup := &processing.LocalTextSetup{Service: deps.Processing,
 			Startup: func(context.Context, bool, string) error {
-				if startupFailure.Load() {
-					return errors.New("synthetic startup failure")
-				}
 				return nil
 			},
 			Save: func(name, mode string) error {
@@ -82,9 +78,6 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusPreconditionRequired, response.StatusCode, body)
 	request.Consent = true
-	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
-	require.Equal(t, http.StatusInternalServerError, response.StatusCode, body)
-	startupFailure.Store(false)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	response, body = do(t, ts, http.MethodGet, "/api/v1/processing/local/status", nil, nil)

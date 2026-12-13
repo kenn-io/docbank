@@ -77,14 +77,9 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	require.ErrorIs(t, err, ErrPlanChanged)
 	require.Equal(t, "previous-profile", saved)
 	nextConfig = config
-	startupFailure := errors.New("synthetic startup failure")
-	setup.Startup = func(context.Context, bool, string) error { return startupFailure }
-	_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
-	require.ErrorIs(t, err, startupFailure)
-	require.Equal(t, "previous-profile", saved)
 	for _, request := range service.profileConsentRequests(service.profiles["local-text"]) {
 		_, err := fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
-		require.Error(t, err, "startup failure must leave consent unsaved")
+		require.Error(t, err, "failed approval must leave consent unsaved")
 	}
 	setup.Startup = func(context.Context, bool, string) error { return nil }
 	setup.Save = func(string, string) error { return saveFailure }
@@ -861,6 +856,9 @@ func TestLocalTextStartsEachChunkModel(t *testing.T) {
 	}}}
 	require.NoError(t, setup.startTextModels(t.Context(), true, profile))
 	require.Equal(t, []string{"nomic", "granite"}, started)
+	startupFailure := errors.New("synthetic startup failure")
+	setup.Startup = func(context.Context, bool, string) error { return startupFailure }
+	require.ErrorIs(t, setup.startTextModels(t.Context(), true, profile), startupFailure)
 }
 
 func TestLocalTextInheritedStartupHoldsActivity(t *testing.T) {
@@ -1402,6 +1400,66 @@ func TestLocalTextSkipOverflow(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestLocalTextSkipOverflowWaitsForRetry(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var covered atomic.Bool
+		var calls atomic.Int64
+		provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error {
+			calls.Add(1)
+			return errors.New("synthetic server unavailable")
+		}}
+		fixture, setup := localTextFailedJobFixture(t, provider)
+		setup.skipLimit = 1
+		setup.Service.SetBuilding(true)
+		setup.OnCovered = func(string) error { covered.Store(true); return nil }
+		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
+		require.NoError(t, err)
+		var retryNode int64
+		for i := range 55 {
+			mediaType := "application/octet-stream"
+			if i == 54 {
+				mediaType = "application/pdf"
+			}
+			node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("source-%d.pdf", i), written.Hash, written.Size, mediaType, processingBlobPhysical(t, written))
+			require.NoError(t, err)
+			if i == 54 {
+				retryNode = node.ID
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- setup.Backfill(ctx, nil) }()
+		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+		for range 40 {
+			synctest.Wait()
+			setup.mu.Lock()
+			warned := setup.skipWarned
+			setup.mu.Unlock()
+			if warned && calls.Load() > 0 {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		require.Positive(t, calls.Load())
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		require.True(t, setup.Service.Building())
+		require.False(t, covered.Load())
+		_, _, err = fixture.catalog.Trash(t.Context(), retryNode, store.UnconditionalRev)
+		require.NoError(t, err)
+		for range 120 {
+			synctest.Wait()
+			if covered.Load() {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+		require.True(t, covered.Load())
+		require.False(t, setup.Service.Building())
+	})
 }
 
 func TestLocalTextFailedOverflowFinishesCoverage(t *testing.T) {

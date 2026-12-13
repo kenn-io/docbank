@@ -1085,6 +1085,7 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 	setup.logger = logger
 	setup.retryFailed = !setup.rendered && setup.Selected == config.LocalTextProfile
 	holding := false
+	retryPending := false
 	release := func() {
 		if holding {
 			holding = false
@@ -1097,19 +1098,20 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 	// Publication can finish without a counted write, so poll while holding activity.
 	lane := Backfill[store.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
 		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding },
+		RetryPending: func(pending bool) { retryPending = pending },
 		List: func(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
 			items, err := setup.targets(ctx, after, limit)
 			pending := len(items) > 0
 			completed := err == nil && !pending
 			covered := false
 			if completed {
-				setup.retryFailed = false
 				setup.mu.Lock()
 				overflowOnly := setup.overflowed > 0 && setup.worked == 0
 				setup.overflowed, setup.worked = 0, 0
 				setup.mu.Unlock()
-				covered = after == "" || overflowOnly
+				covered = (after == "" || overflowOnly) && !retryPending
 				if covered {
+					setup.retryFailed = false
 					pending, err = setup.publicationPending(ctx)
 					if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile {
 						var active bool
