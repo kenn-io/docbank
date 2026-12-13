@@ -575,7 +575,6 @@ func TestLocalTextCandidateRejections(t *testing.T) {
 	cfg = localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "revision-header", "DOCBANK_TEST_REVISION_KEY")
 	_, err = localTextCandidate(cfg, "local", "archive", "")
 	require.ErrorIs(t, err, processing.ErrProfileNotConfigured)
-
 }
 
 func TestLocalTextStatusProvider(t *testing.T) {
