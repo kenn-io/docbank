@@ -80,6 +80,10 @@ const test = base.extend<{ readerURL: string }>({
         await writeFile(file, content!);
         await docbank("add", file, "--dest", "/");
       }
+      // Redaction is offered only with a page helper, which this vault lacks.
+      await page.route("**/api/v1/pages/runtime", (route) =>
+        route.fulfill({ json: { runtime_available: true } }),
+      );
       const webURL = await docbank("web", "--no-browser");
       await use(webURL);
     } finally {

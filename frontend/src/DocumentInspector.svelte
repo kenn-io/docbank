@@ -74,6 +74,7 @@
     ontags,
     onremovetag,
     extraActions,
+    redactionAvailable = false,
   }: {
     hosted?: HostedVaultTarget;
     node?: Node;
@@ -91,6 +92,7 @@
     actionsDisabled?: boolean;
     trashing?: boolean;
     previewAvailable?: boolean;
+    redactionAvailable?: boolean;
     preview?: Snippet<[(source: SelectedSource, revision: number) => void]>;
     session?: string;
     source?: SelectedSource;
@@ -198,7 +200,7 @@
   let displayed = $state<{ origin: string; source: SelectedSource; revision: number }>();
   let redacting = $state<{ source: SelectedSource; revision: number }>();
   const redactionAction = $derived(
-    hosted ? null : pdfRedactionAction(source, node, actionsDisabled),
+    hosted ? null : pdfRedactionAction(source, node, actionsDisabled, redactionAvailable),
   );
   const canRedact = $derived(
     !snapshot &&
@@ -445,6 +447,7 @@
 
 {#if redacting && session && onauthfailure}{#key redacting.source.key}<DocumentReader
       startReview
+      {redactionAvailable}
       {node}
       {session}
       source={redacting.source}

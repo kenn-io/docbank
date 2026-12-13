@@ -5543,6 +5543,12 @@ export interface PageRenderRequest {
   selection: PageBinding;
 }
 
+export interface PageRuntimeResponse {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  runtime_available: boolean;
+}
+
 export interface PageSelectionRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -17614,6 +17620,30 @@ return sessionJSON<PageRenderJob>(getCancelPageRenderJobUrl(id),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
     body: JSON.stringify(pageSelectionRequest)
+  }
+);}
+
+
+
+export const getPageRuntimeUrl = () => {
+
+
+
+
+  return `/api/v1/pages/runtime`
+}
+
+/**
+ * @summary Report whether the page helper is ready
+ */
+export const pageRuntime = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<PageRuntimeResponse> => {
+
+  return sessionJSON<PageRuntimeResponse>(getPageRuntimeUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
   }
 );}
 

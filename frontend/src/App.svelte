@@ -501,6 +501,17 @@
     void loadRoot();
     void loadTagCatalog();
     void loadNaturalProfiles(session);
+    void loadPageRuntime(session);
+  }
+
+  async function loadPageRuntime(session: string): Promise<void> {
+    try {
+      const runtime = await generated.pageRuntime({ session });
+      if (session === webSession) redactionAvailable = runtime.runtime_available;
+    } catch (cause) {
+      if (session === webSession && cause instanceof APIError && cause.status === 401)
+        handleFailure(cause);
+    }
   }
 
   function selectLocalVault(): void {
@@ -550,6 +561,7 @@
   }
 
   let hasProductions = $state(false);
+  let redactionAvailable = $state(false);
   let productionsDiscoveryRevision = $state(0);
   $effect(() => {
     void productionsDiscoveryRevision;
@@ -2198,6 +2210,7 @@
     disposeBrowserSession?.();
     webSession = session.token;
     hasProductions = false;
+    redactionAvailable = false;
     keySession = keyLogin;
     error = "";
     uploadChannelError = "";
@@ -6143,6 +6156,7 @@
                     onauthfailure={handleFailure}
                     node={selected.node}
                     path={selected.path}
+                    {redactionAvailable}
                     protected={membership?.protected}
                     tags={selectedTags}
                     tagsLoading={selectedTagsLoading}
@@ -6290,6 +6304,7 @@
           authorizationRevision={reader.revision}
           node={selectedTagsLoading ? undefined : (currentInspectorNode ?? undefined)}
           actionsDisabled={liveSelectionNeedsRefresh}
+          {redactionAvailable}
           onauthfailure={handleFailure}
           onclose={closeReader}
         />

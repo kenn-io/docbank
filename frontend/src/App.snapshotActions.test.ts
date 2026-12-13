@@ -212,6 +212,7 @@ it.each([false, true])(
       if (url === "/api/v1/queries/parse")
         return json({ query, query_fingerprint: first.query_fingerprint, dependencies: [] });
       if (url === "/api/v1/workspace/queries") return json(first);
+      if (url === "/api/v1/pages/runtime") return json({ runtime_available: false });
       if (url.includes("/pages")) {
         journalState.pageReads++;
         return json(second);

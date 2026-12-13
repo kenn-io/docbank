@@ -2,15 +2,37 @@ package api_test
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/store"
 )
+
+func TestPageRuntimeReportsHelperReadiness(t *testing.T) {
+	t.Parallel()
+	for _, ready := range []bool{false, true} {
+		ts, _ := newTestServer(t, func(d *api.Deps) {
+			d.PageRuntimeProvider = func(context.Context) *pagerender.Runtime {
+				if ready {
+					return new(pagerender.Runtime)
+				}
+				return nil
+			}
+		})
+		response, body := do(t, ts, http.MethodGet, "/api/v1/pages/runtime", nil, nil)
+		require.Equal(t, http.StatusOK, response.StatusCode, body)
+		var got api.PageRuntimeResponse
+		require.NoError(t, json.Unmarshal([]byte(body), &got))
+		require.Equal(t, ready, got.RuntimeAvailable)
+	}
+}
 
 func TestPageAPIRequiresExactSelectionAndConfiguredRuntime(t *testing.T) {
 	t.Parallel()

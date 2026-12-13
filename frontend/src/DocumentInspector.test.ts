@@ -326,6 +326,20 @@ it("reuses matching PDF facts, fetches missing or historical facts, and discards
   );
 });
 
+it("offers no redaction without a page helper", async () => {
+  const { selectedSourceFromNode } = await import("./selectedSource.js");
+  const node = { ...fileProps.node, name: "review.pdf", mime_type: "application/pdf" };
+  render(DocumentInspector, {
+    ...fileProps,
+    node,
+    source: selectedSourceFromNode(node, "/review.pdf"),
+    session: "synthetic",
+    authorizationRevision: node.revision,
+    onauthfailure: vi.fn(),
+  });
+  expect(screen.queryByRole("button", { name: "Redact PDF" })).toBeNull();
+});
+
 it("offers redaction only for the live PDF with a usable source size", async () => {
   const { selectedSourceFromNode } = await import("./selectedSource.js");
   const node = { ...fileProps.node, name: "review.pdf", mime_type: "application/pdf" };
@@ -337,6 +351,7 @@ it("offers redaction only for the live PDF with a usable source size", async () 
     session: "synthetic",
     authorizationRevision: node.revision,
     onauthfailure: vi.fn(),
+    redactionAvailable: true,
   };
   const view = render(DocumentInspector, props);
   expect(screen.getByRole("button", { name: "Redact PDF" }).hasAttribute("disabled")).toBe(false);

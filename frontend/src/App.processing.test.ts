@@ -55,6 +55,7 @@ function setup(entry: "header" | "text", deferCompletion = false, state = { vect
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
     if (url === "/api/v1/path?path=%2F") return json(root);
+    if (url === "/api/v1/pages/runtime") return json({ runtime_available: true });
     if (url === "/api/v1/nodes/1/children?limit=1000&offset=0")
       return json({ directory: root, items: [file], total: 1, limit: 1000, offset: 0 });
     if (url === "/api/v1/nodes/2") return json({ ...file, path: "/report.pdf" });
@@ -172,6 +173,12 @@ function setup(entry: "header" | "text", deferCompletion = false, state = { vect
   render(App);
   return { fetchMock, versionID, finishProcessing: () => finishProcessing() };
 }
+
+it("offers redaction once the daemon reports a page helper", async () => {
+  setup("header");
+  await fireEvent.click(await screen.findByRole("cell", { name: "report.pdf" }));
+  expect(await screen.findByRole("button", { name: "Redact PDF" })).toBeTruthy();
+});
 
 it.each(["header", "text"] as const)("opens exact-version processing from %s", async (entry) => {
   const { fetchMock, versionID } = setup(entry);
