@@ -82,7 +82,7 @@
     {:else if error && !rendition}
       <LoadError
         align="top"
-        title="Can't load the saved Markdown"
+        title="Can't load saved Markdown"
         onretry={() => void load()}
         {...loadErrorProps(failure)}
       />

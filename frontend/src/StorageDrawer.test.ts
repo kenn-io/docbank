@@ -106,3 +106,17 @@ describe("storage status drawer", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 });
+
+it("retries an unreachable load from the shared failure state", async () => {
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValueOnce(new TypeError("synthetic connection failure"))
+    .mockReturnValueOnce(new Promise<Response>(() => {}));
+  render(StorageDrawer, { session: "synthetic", onclose: vi.fn(), onauthfailure: vi.fn() });
+  expect(await screen.findByText("Can't load disk use")).toBeTruthy();
+  expect(screen.getByText("Couldn't reach the server. Error code: network")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("Reading disk use…")).toBeTruthy();
+  expect(screen.queryByText("Can't load disk use")).toBeNull();
+});

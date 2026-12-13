@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { cleanup, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import RenditionDrawer from "./RenditionDrawer.svelte";
 import emptyPDF from "./testdata/omission-only-pdf.md?raw";
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("sanitized Markdown drawer", () => {
@@ -105,7 +106,7 @@ describe("sanitized Markdown drawer", () => {
       onauthfailure: vi.fn(),
     });
 
-    expect(await screen.findByText("Can't load the saved Markdown")).toBeTruthy();
+    expect(await screen.findByText("Can't load saved Markdown")).toBeTruthy();
     expect(screen.getByText("Error code: 503 rendition_unavailable")).toBeTruthy();
     expect(container.querySelector(".rendition-body")).toBeNull();
   });

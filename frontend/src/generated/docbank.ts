@@ -4102,6 +4102,7 @@ export interface LocalTextStatus {
   active: boolean;
   download_bytes: number;
   provider: LocalTextStatusProvider;
+  rebuilding?: boolean;
   restart_required: boolean;
   server?: string;
 }

@@ -34,13 +34,20 @@ in name order, then moves it to the shared server with its extractor, chunks,
 comparison metric, normalization setting, and existing vectors. Only new or
 changed content needs embedding.
 
-If another model, text format, or formatted input limit above 2,046 rune tokens
-requires a separate built-in index, the preview tells you before downloading or
-starting work, and your original index stays intact. Vaults without compatible
-indexed recipes use the built-in `local-text` profile with Nomic and the
-plaintext extractor. When no configured recipe moves, an existing saved built-in
-index continues adding missing content, while a moved recipe replaces that
-built-in selection for new imports. Mixed recipes keep image and other bindings
+If another model, text format, or input limit requires a separate built-in
+index, the preview tells you before downloading or starting work, and your
+original index stays intact. Vaults without compatible indexed recipes use the
+built-in `local-text` profile with Granite 30M and the plaintext extractor. Its
+chunks contain up to 510 characters. Saved and inherited built-in Nomic setups
+move automatically on the next daemon start. Configured profiles and
+`--embedding-server` selections keep their model. Docbank rebuilds the index
+in the background; names and text remain searchable until the first pass
+finishes. During the rebuild, hybrid and automatic searches use
+names and text, and explicit semantic searches report that meaning search is
+unavailable. Documents that cannot be indexed by meaning remain searchable by
+name and text. If the embedding server fails to start, restart the daemon to try
+again. The previous Nomic vectors remain stored but unused. A moved
+recipe replaces the built-in selection for new imports. Mixed recipes keep image and other bindings
 on their configured providers. Local setup moves one profile; other configured
 profiles still need their providers. Restarting the daemon restores the saved
 profile, including existing watches.
@@ -240,15 +247,17 @@ are accepted when the font's own text for the glyph spells the same letters.
 Font-mapped ligatures (`ff`, `fi`, `fl`, `ffi`, `ffl`, `st`) in LaTeX and
 LibreOffice PDFs are also accepted without `/ActualText`, and page boxes with
 extra decimal precision (such as LibreOffice A4 exports) pass admission.
-Table borders, underlines, horizontal rules, and thin stroked rectangular
+Table borders, underlines, horizontal rules (including browser `<hr>` inset
+bevels and mitered multi-color CSS borders), and thin stroked rectangular
 frames (at least 24 pt on their longer side, up to 1 pt stroke) no longer need
 a whole-page mask, so you can mask single words in LibreOffice and LaTeX
 documents with tables, in browser PDFs with tables or bordered callouts, and in
-email PDFs that Docbank renders (including warning banners). Opaque-white
+email PDFs that Docbank renders (including warning banners and horizontal
+rules). Opaque-white
 background rectangles that change zero rendered pixels (such as browser table
 fills printed without background graphics or white page fills) also no longer
-need a whole-page mask; small stroked squares (such as checkboxes), thicker
-borders, and visible shaded cells still do.
+need a whole-page mask; standalone bevels, small stroked squares (such as
+checkboxes), thicker borders, and visible shaded cells still do.
 
 The entire PDF must fit within 64 MiB and 16 pages. Retained evidence is capped
 at 8 MiB and the full result at 15 MiB. Preparation work has a 60-second request

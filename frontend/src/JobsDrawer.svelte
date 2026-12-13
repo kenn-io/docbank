@@ -250,7 +250,7 @@
     {:else if loadError && lanes.length === 0}
       <LoadError
         align="top"
-        title="Can't load jobs"
+        title="Can't load background jobs"
         onretry={() => void refresh()}
         {...loadErrorProps(loadCause)}
       />

@@ -329,7 +329,7 @@ func (client *Client) EmbeddingEndpoint(ctx context.Context) string {
 		if err != nil || safefileio.ValidatePrivateDir(dir) != nil || (runtime.GOOS == "windows" && safefileio.ValidatePrivateDirForWrite(dir) != nil) {
 			return ""
 		}
-		endpoint, _ := embedlocal.Endpoint(ctx, embedlocal.Options{DataDir: dir, SkipOllama: true, Model: embedlocal.TextModel})
+		endpoint, _ := embedlocal.Endpoint(ctx, embedlocal.Options{DataDir: dir, SkipOllama: true, Model: client.descriptor.Model})
 		return endpoint
 	}
 	return client.textEndpoint()

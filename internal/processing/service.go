@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -147,6 +148,7 @@ func (profile configuredProfile) hasFaces() bool {
 }
 
 type Service struct {
+	building            atomic.Bool
 	navigationSlots     *semaphore.Weighted
 	textParser          func() parser.Parser
 	catalog             *store.Store
@@ -762,6 +764,15 @@ func (service *Service) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func (service *Service) SetBuilding(building bool) {
+	service.building.Store(building)
+}
+
+// Building reports whether the built-in text index is rebuilding, so search falls back to keywords.
+func (service *Service) Building() bool {
+	return service.building.Load()
 }
 
 func (service *Service) Profiles() []ProfileSummary {
@@ -2005,6 +2016,10 @@ func (service *Service) prepareSearch(
 		mode = retrieval.ModeAuto
 	}
 	requestedMode := mode
+	building := request.Profile == "local-text" && service.building.Load()
+	if building && (mode == retrieval.ModeHybrid || mode == retrieval.ModeAuto) {
+		mode = retrieval.ModeLexical
+	}
 	if request.MediaSources != nil && request.Rerank {
 		return preparedSearch{}, ErrMediaSearchInvalid
 	}
@@ -2032,6 +2047,9 @@ func (service *Service) prepareSearch(
 			binding, bindingErr = selectSelectedMediaSearchBinding(profile.portable, request.BindingID)
 		} else {
 			binding, bindingErr = selectDocumentSearchBinding(profile.portable, request.BindingID, mode)
+		}
+		if building && mode == retrieval.ModeSemantic && (bindingErr == nil || errors.Is(bindingErr, ErrSemanticUnavailable)) {
+			return preparedSearch{}, ErrSemanticUnavailable
 		}
 		if selectedSemantic && errors.Is(bindingErr, ErrSemanticUnavailable) {
 			mode = retrieval.ModeLexical

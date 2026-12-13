@@ -31,7 +31,7 @@ import (
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
-	"go.kenn.io/kit/embedserver"
+	"go.kenn.io/kit/kennembed/embedserver"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

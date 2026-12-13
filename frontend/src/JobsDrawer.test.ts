@@ -216,7 +216,7 @@ describe("background jobs drawer", () => {
         .mockResolvedValueOnce(jobsResponse([]));
       render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
       await vi.advanceTimersByTimeAsync(0);
-      expect(screen.getByText("Can't load jobs")).toBeTruthy();
+      expect(screen.getByText("Can't load background jobs")).toBeTruthy();
       expect(screen.getByText("Error code: 503")).toBeTruthy();
       expect(screen.queryByText("Nothing running")).toBeNull();
       await vi.advanceTimersByTimeAsync(2000);
@@ -232,7 +232,7 @@ describe("background jobs drawer", () => {
       await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       await vi.advanceTimersByTimeAsync(0);
       expect(screen.getByText("Nothing running")).toBeTruthy();
-      expect(screen.queryByText("Can't load jobs")).toBeNull();
+      expect(screen.queryByText("Can't load background jobs")).toBeNull();
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     } finally {
       vi.useRealTimers();

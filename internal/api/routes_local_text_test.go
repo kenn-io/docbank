@@ -23,10 +23,17 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	ts, _ := newTestServer(t, func(deps *api.Deps) {
 		renderer, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 		require.NoError(t, err)
-		configure := configureProcessingTestServiceWithProviders(t, renderer, newProcessingTestEmbeddingProvider(t), true, document.EmbeddingOptional, "local-text")
+		provider := newProcessingTestEmbeddingProvider(t)
+		descriptor := provider.descriptor
+		descriptor.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputRenditionChunk}
+		descriptor.Fingerprint = ""
+		provider.descriptor, err = document.NewEmbeddingDescriptor(descriptor)
+		require.NoError(t, err)
+		configure := configureProcessingTestServiceWithProviders(t, renderer, provider, true, document.EmbeddingOptional, "local-text")
 		configure(deps)
 		setup := &processing.LocalTextSetup{Service: deps.Processing,
-			Startup: func(context.Context, bool, string) error {
+			Startup: func(_ context.Context, _ bool, model string) error {
+				assert.Equal(t, "synthetic-model", model)
 				if startupFailure.Load() {
 					return errors.New("synthetic startup failure")
 				}
@@ -84,6 +91,7 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	request.Consent = true
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusInternalServerError, response.StatusCode, body)
+	require.NotContains(t, body, "synthetic startup failure")
 	startupFailure.Store(false)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
