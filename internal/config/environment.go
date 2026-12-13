@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -140,32 +139,11 @@ func validSecret(value string) bool {
 	return true
 }
 
-// joinUncleaned joins rel to base and keeps "..", which filepath.Join would
-// remove, changing the file named when it follows a symlink.
-func joinUncleaned(base, rel string) string {
-	if base == "" {
-		return rel
-	}
-	return base + string(filepath.Separator) + rel
-}
-
-func absUncleaned(path string) (string, error) {
-	// Windows removes ".." before following links, and Abs handles drive paths.
-	if runtime.GOOS == "windows" {
-		return filepath.Abs(path)
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	return joinUncleaned(cwd, path), nil
-}
-
 // ReadPDFPasswords reads an owner-only password file, preserving spaces.
 func ReadPDFPasswords(path string) ([]string, error) {
 	// OpenSecretFile needs an absolute path; DOCBANK_HOME may be relative.
 	if !filepath.IsAbs(path) {
-		abs, err := absUncleaned(path)
+		abs, err := filepath.Abs(path)
 		if err != nil {
 			return nil, errors.New("cannot resolve PDF passwords file")
 		}

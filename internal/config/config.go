@@ -745,10 +745,7 @@ func resolveConfig(root string, c Config) (Config, error) {
 		// Joining would clean .. and change the meaning after a symlink.
 		c.Media.PDFPasswordsFile = home + strings.TrimPrefix(p, "~")
 	}
-	if p := c.Media.PDFPasswordsFile; p != "" && !filepath.IsAbs(p) {
-		c.Media.PDFPasswordsFile = joinUncleaned(root, p)
-	}
-	var relativePaths []*string
+	relativePaths := []*string{&c.Media.PDFPasswordsFile}
 	for _, profile := range c.EmbeddingProfiles {
 		if profile.Runtime != nil {
 			relativePaths = append(relativePaths, &profile.Runtime.CapabilityManifest)
