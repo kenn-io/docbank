@@ -518,7 +518,7 @@
             {/each}
           </ul>
         {:else if !loading}<p class="tool-muted">
-            No searches yet. Save one from Advanced → Save….
+            No searches yet. Save one from Filter → Save….
           </p>{/if}
         {#if total > 100}<div class="tool-actions">
             <span class="tool-muted">{offset + 1}–{offset + items.length} of {total}</span>

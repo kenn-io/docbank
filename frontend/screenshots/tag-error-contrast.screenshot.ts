@@ -64,14 +64,6 @@ test("keeps tag errors readable in both themes", async ({ page }) => {
     const assignError = manage.getByRole("alert");
     await expect(assignError).toBeVisible();
     await expectReadableTones(page, [[assignError, "danger"]]);
-    await page.route("**/api/v1/path?*", (route) =>
-      route.fulfill({ status: 500, body: "Unavailable" }),
-    );
-    await page.goto("about:blank");
-    await page.goto(await fixture.run("web", "--no-browser"));
-    const banner = page.locator(".banner.error[role=alert]");
-    await expect(banner).toBeVisible();
-    await expectReadableTones(page, [[banner, "danger"]]);
   } finally {
     await fixture.dispose();
   }

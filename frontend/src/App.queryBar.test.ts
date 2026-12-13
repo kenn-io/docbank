@@ -111,7 +111,7 @@ it("opens URL intent and passes the entire edited query to Save without executin
     JSON.parse((screen.getByLabelText("Complete query JSON") as HTMLTextAreaElement).value),
   ).toEqual({ ...query, text: "NOT tag:missing" });
   await fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   expect((screen.getByLabelText("Query syntax") as HTMLTextAreaElement).value).toBe(
     "NOT tag:missing",
   );
@@ -132,12 +132,12 @@ it("opens URL intent and passes the entire edited query to Save without executin
   );
 });
 
-it.each(["Escape", "outside click", "Advanced"])(
+it.each(["Escape", "outside click", "Filter"])(
   "retains unfinished edits after closing with %s and clears the indicator when restored",
   async (close) => {
     start(false);
     await screen.findByRole("searchbox", { name: "Search documents" });
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.input(screen.getByLabelText("Filters JSON"), {
       target: { value: '{"size_min":2}' },
     });
@@ -149,19 +149,19 @@ it.each(["Escape", "outside click", "Advanced"])(
       await fireEvent.pointerUp(overlay, { pointerId: 1 });
       await fireEvent.click(overlay);
     } else {
-      await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+      await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     }
     expect(screen.queryByRole("dialog", { name: "Filters and sort" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Advanced" }).textContent).toContain("•");
-    await fireEvent.focusIn(screen.getByRole("button", { name: "Advanced" }));
+    expect(screen.getByRole("button", { name: "Filter" }).textContent).toContain("•");
+    await fireEvent.focusIn(screen.getByRole("button", { name: "Filter" }));
     expect((await screen.findByRole("tooltip")).textContent).toBe("Unapplied changes");
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     expect((screen.getByLabelText("Filters JSON") as HTMLTextAreaElement).value).toBe(
       '{"size_min":2}',
     );
     await fireEvent.input(screen.getByLabelText("Filters JSON"), { target: { value: "{}" } });
     await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-    expect(screen.getByRole("button", { name: "Advanced" }).textContent).not.toContain("•");
+    expect(screen.getByRole("button", { name: "Filter" }).textContent).not.toContain("•");
     expect(new URLSearchParams(location.hash.slice(1)).has("query")).toBe(false);
   },
 );
@@ -170,7 +170,7 @@ it("runs the top bar with the page size chosen in Advanced", async () => {
   const fetch = start(false);
   const search = await screen.findByRole("searchbox", { name: "Search documents" });
   await fireEvent.input(search, { target: { value: "annual report" } });
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(screen.getByRole("combobox", { name: "Documents per page: 100" }));
   await fireEvent.click(screen.getByRole("option", { name: "250" }));
   await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
@@ -251,7 +251,7 @@ it("uses submitted top-bar text after repairing retained invalid filters", async
   const fetch = start(false);
   const search = await screen.findByRole("searchbox", { name: "Search documents" });
   await fireEvent.input(search, { target: { value: "old text" } });
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.input(screen.getByLabelText("Filters JSON"), {
     target: { value: '{"size_min":' },
   });
@@ -495,7 +495,7 @@ function startWithFolder() {
 
 const sortOf = (name: RegExp) =>
   screen.getByRole("columnheader", { name }).getAttribute("aria-sort");
-const advanced = () => fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+const advanced = () => fireEvent.click(screen.getByRole("button", { name: "Filter" }));
 const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 const changeFilter = () =>
   fireEvent.input(screen.getByLabelText("Filters JSON"), { target: { value: '{"size_min":2}' } });
@@ -565,7 +565,7 @@ it("keeps an Advanced order run from the search box, unless a column is clicked 
   await changeFilter();
   await escape();
   // Other edits keep the draft pending; the pick sorts the list already.
-  expect(screen.getByRole("button", { name: "Advanced" }).textContent).toContain("•");
+  expect(screen.getByRole("button", { name: "Filter" }).textContent).toContain("•");
   expect(sortOf(/Modified/)).toBe("descending");
   // A column clicked after the pick wins over it.
   await fireEvent.click(
@@ -645,7 +645,7 @@ it("leaves a sort-only Advanced draft out of a later plain search", async () => 
   await advanced();
   await chooseModifiedDescending();
   await escape();
-  expect(screen.getByRole("button", { name: "Advanced" }).textContent).not.toContain("•");
+  expect(screen.getByRole("button", { name: "Filter" }).textContent).not.toContain("•");
   const searchBox = screen.getByRole("searchbox", { name: "Search documents" });
   await fireEvent.input(searchBox, { target: { value: "receipt" } });
   await fireEvent.submit(searchBox.closest("form")!);
@@ -666,7 +666,7 @@ it("keeps a Document date pick pending in Advanced, which has no list column", a
   await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
   await fireEvent.click(screen.getByRole("option", { name: "Document date" }));
   await escape();
-  expect(screen.getByRole("button", { name: "Advanced" }).textContent).toContain("•");
+  expect(screen.getByRole("button", { name: "Filter" }).textContent).toContain("•");
   await advanced();
   expect(screen.getByRole("combobox", { name: "Sort by: Document date" })).toBeTruthy();
 });

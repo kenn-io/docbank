@@ -52,6 +52,8 @@ it("offers the docbank web command when API-key sign-in is off", async () => {
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   expect(screen.getByRole("button", { name: "Copy command: docbank web" })).toBeTruthy();
   expect(screen.queryByLabelText("API key")).toBeNull();
+  expect(screen.getByText("Docbank")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Open your Docbank" })).toBeTruthy();
 });
 
 it("shows sign-in before the final duration revoke finishes", async () => {

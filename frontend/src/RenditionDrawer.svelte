@@ -3,8 +3,9 @@
   import FileTextIcon from "@lucide/svelte/icons/file-text";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import DrawerShell from "./DrawerShell.svelte";
-  import { LoadError, Card, Chip, IconButton, Spinner } from "@kenn-io/kit-ui";
-  import { APIError, NetworkError } from "./api-transport.js";
+  import { Card, Chip, IconButton, Spinner, LoadError } from "@kenn-io/kit-ui";
+  import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { renditionArtifact, type RenditionArtifact } from "./receipts.js";
 
   interface Props {
@@ -18,8 +19,8 @@
   let { session, attachmentID, path, onclose, onauthfailure }: Props = $props();
   let rendition = $state<RenditionArtifact | null>(null);
   let loading = $state(true);
-  let error = $state("");
-  let loadFailure = $state<unknown>();
+  let failure = $state.raw<unknown>();
+  const error = $derived(failure === undefined ? "" : errorText(failure));
   let generation = 0;
 
   onMount(() => {
@@ -32,7 +33,7 @@
   async function load(): Promise<void> {
     const request = ++generation;
     loading = true;
-    error = "";
+    failure = undefined;
     try {
       const next = await renditionArtifact(session, attachmentID);
       if (request !== generation) return;
@@ -44,8 +45,7 @@
         onclose();
         return;
       }
-      loadFailure = cause;
-      error = cause instanceof Error ? cause.message : String(cause);
+      failure = cause;
     } finally {
       if (request === generation) loading = false;
     }
@@ -83,10 +83,8 @@
       <LoadError
         align="top"
         title="Can't load saved Markdown"
-        message={error}
-        code={loadFailure instanceof APIError ? loadFailure.code || loadFailure.status : undefined}
-        unreachable={loadFailure instanceof NetworkError}
         onretry={() => void load()}
+        {...loadErrorProps(failure)}
       />
     {:else if rendition}
       {#if error}<p class="error" role="alert">{error}</p>{/if}

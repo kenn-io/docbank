@@ -42,6 +42,7 @@
     Chip,
     CopyCommand,
     EmptyState,
+    LoadError,
     KbdBadge,
     Menu,
     MenuContent,
@@ -162,7 +163,12 @@
     type ProviderSummary,
   } from "./hostedVault.js";
   import { parseNodeVersionLink, resolveNodeVersionLink } from "./nodeVersionLink.js";
-  import { APIError, isCurrentSessionError, mutationsInFlight } from "./api-transport.js";
+  import {
+    APIError,
+    isCurrentSessionError,
+    mutationsInFlight,
+    loadErrorProps,
+  } from "./api-transport.js";
   import { changeNodeTag, documentSearch, liveNodeTags } from "./receipts.js";
   import { rememberSession, takeFragmentSession, type BrowserSession } from "./browser-session.js";
   import { getSignInStatus, signIn, tabSession } from "./web-login.js";
@@ -1526,7 +1532,17 @@
   let naturalProfileDefaultPending = $state<{ request: number; session: string } | null>(null);
   let profileGeneration = 0;
   let error = $state("");
+  // A failed load that left no files on screen, and how to run it again. Other failures use `error`.
+  // `rereadOnReturn` is set when reading the open folder or tag on window return repeats that load.
+  let loadFailure = $state.raw<{
+    cause: unknown;
+    retry: () => void;
+    rereadOnReturn: boolean;
+    title: string;
+  } | null>(null);
   let truncated = $state(false);
+  // A count beside a failed load would read as a real zero.
+  const countUnknown = $derived(rows.length === 0 && loadFailure !== null);
   let sortField = $state<SortField>("name");
   let sortDirection = $state<SortDirection>("asc");
   // The order folders and tags open in, kept even when browser storage fails.
@@ -1762,6 +1778,7 @@
       !docsPage &&
       !snapshotActive &&
       !loading &&
+      !loadFailure &&
       emptyRoot &&
       rows.length === 0,
   );
@@ -1811,6 +1828,8 @@
     void selected;
     if (returned === handledReturns || !session || !folder || loading || emptyVault) return;
     if (hostedRoute || photoMode || docsPage || snapshotActive || activeQuery) return;
+    // Reading the view behind another failed load would replace it with an empty one.
+    if (loadFailure && !loadFailure.rereadOnReturn) return;
     if (document.visibilityState !== "visible") return;
     const controller = new AbortController();
     const options = { session };
@@ -1820,6 +1839,7 @@
         if (controller.signal.aborted) return;
         handledReturns = returned;
         error = "";
+        loadFailure = null;
         apply();
         void loadTagCatalog(false, true);
       })
@@ -1832,11 +1852,12 @@
     return () => controller.abort();
   });
 
-  // A removed folder or tag ends where Refresh would. Other failures leave the list in place
-  // and show the error; the next return reads it again.
+  // A removed folder or tag ends where Refresh would. Other failures keep a list in place
+  // under the error, or replace an empty one; the next return reads it again.
   function handleReturnFailure(cause: unknown): void {
-    if (!(cause instanceof APIError && cause.status === 404)) handleFailure(cause);
-    else if (rows.length > 0 || !error) refreshCurrentView();
+    if (!(cause instanceof APIError && cause.status === 404))
+      handleLoadFailure(cause, refreshCurrentView, true);
+    else if (rows.length > 0 || (!error && !loadFailure)) refreshCurrentView();
   }
 
   async function updateFolderList(folder: Node, options: { session: string }): Promise<() => void> {
@@ -2632,6 +2653,37 @@
     error = cause instanceof Error ? cause.message : String(cause);
   }
 
+  function handleLoadFailure(
+    cause: unknown,
+    retry: () => void,
+    rereadOnReturn = false,
+    title = "Can't load documents",
+  ): void {
+    if ((cause instanceof APIError && cause.status === 401) || rows.length > 0)
+      handleFailure(cause);
+    else loadFailure = { cause, retry, rereadOnReturn, title };
+  }
+
+  // A kept listing gets the explanation above it; an empty one gets the failed-load view.
+  function handleRemovedFolder(cause: APIError, nodeID: number, member: boolean): void {
+    if (rows.length > 0) {
+      error = member
+        ? "This collection member moved or was removed. Reload the collection."
+        : "This directory was moved to trash or removed. Go back or reload the vault.";
+      return;
+    }
+    // Asking for the removed folder again cannot work, so retry reads the open one.
+    handleLoadFailure(
+      cause,
+      () =>
+        void (directory && directory.id !== nodeID
+          ? loadDirectory(directory.id, false)
+          : loadRoot()),
+      true,
+      member ? "This collection item was moved or removed" : "This folder was moved or removed",
+    );
+  }
+
   // Settings and the search hint share one read; closing either leaves it to land. A session reset aborts it.
   function readLocalTextStatus(): void {
     localTextRead?.abort();
@@ -2709,13 +2761,14 @@
     const session = webSession;
     loading = true;
     error = "";
+    loadFailure = null;
     try {
       const root = await generated.resolvePath({ path: "/" }, { session });
       if (request !== generation || session !== webSession) return;
       await loadDirectory(root.id, false);
     } catch (cause) {
       if (request !== generation || session !== webSession) return;
-      handleFailure(cause);
+      handleLoadFailure(cause, () => void loadRoot());
       loading = false;
     }
   }
@@ -2749,6 +2802,7 @@
     naturalRerankPending = false;
     loading = true;
     error = "";
+    loadFailure = null;
     try {
       const page = await generated.listChildren(
         nodeID,
@@ -2823,13 +2877,17 @@
     } catch (cause) {
       if (request === generation) {
         if (cause instanceof APIError && cause.status === 404) {
-          replaceRows([], false);
-          selectedID = undefined;
-          error = preferredRow
-            ? "This collection member moved or was removed. Reload the collection."
-            : "This directory was moved to trash or removed. Go back or reload the vault.";
+          if (directory?.id === nodeID) {
+            replaceRows([], false);
+            selectedID = undefined;
+          }
+          handleRemovedFolder(cause, nodeID, preferredRow !== undefined);
         } else {
-          handleFailure(cause);
+          handleLoadFailure(
+            cause,
+            () => void loadDirectory(nodeID, remember, preferredSelectedID, preferredRow),
+            directory?.id === nodeID && !activeTagID,
+          );
         }
       }
     } finally {
@@ -2870,12 +2928,22 @@
     naturalSearchController = controller;
     const session = webSession;
     const mode = naturalSearchMode;
+    const rerank = naturalRerank;
     const draftRevision = queryDraftRevision;
     const profile = naturalProfile;
     let accepted = false;
     searchPending = true;
     loading = true;
     error = "";
+    loadFailure = null;
+    // A failed meaning search falls back to names, so retry restores what was asked.
+    const retry = () => {
+      naturalSearchMode = mode;
+      naturalRerank = rerank;
+      void runSearch(preferredSelectedID, query, submitted, requestedSort).then((outcome) => {
+        if (submitted) reportSubmittedSearch(outcome);
+      });
+    };
     naturalSearchNote = "";
     naturalRerankPending = false;
     try {
@@ -3055,7 +3123,7 @@
       if (request !== generation || session !== webSession || controller.signal.aborted) return;
       if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
       else if (mode === "names" || !profile) {
-        handleFailure(cause);
+        handleLoadFailure(cause, retry);
         if (submitted) reportFailure(session, "search", cause);
       } else {
         const note = naturalSearchFallbackNote(
@@ -3082,7 +3150,7 @@
           return outcome;
         } catch (fallbackCause) {
           if (request === generation && session === webSession && !controller.signal.aborted) {
-            handleFailure(fallbackCause);
+            handleLoadFailure(fallbackCause, retry);
             if (submitted) reportFailure(session, "search", fallbackCause);
           }
         }
@@ -3265,6 +3333,7 @@
     naturalRerankPending = false;
     loading = true;
     error = "";
+    loadFailure = null;
     try {
       const page = await generated.listTagNodes(
         tagID,
@@ -3290,7 +3359,15 @@
     } catch (cause) {
       if (request === generation) {
         tagFilterID = activeTagID;
-        handleFailure(cause);
+        const gone = cause instanceof APIError && cause.status === 404;
+        const retry = () => {
+          // A deleted tag cannot load again, so drop it and read the open folder.
+          tagFilterID = gone ? "" : tagID;
+          if (!gone) return void loadTaggedNodes(tagID, preferredSelectedID);
+          void loadTagCatalog();
+          void loadDirectory(directory!.id, false);
+        };
+        handleLoadFailure(cause, retry, tagID === activeTagID);
       }
     } finally {
       if (request === generation) loading = false;
@@ -3339,9 +3416,16 @@
       discardQueryDraft();
     }
     searchQuery = "";
-    if (!wasSnapshot && !activeQuery && !searchPending) return;
+    if (!wasSnapshot && !activeQuery && !searchPending && !loadFailure) return;
     if (tagFilterID) void loadTaggedNodes(tagFilterID);
     else if (directory) void loadDirectory(directory.id, false);
+    else void loadRoot();
+  }
+
+  function reportSubmittedSearch(outcome: Awaited<ReturnType<typeof runSearch>>): void {
+    if (!outcome) return;
+    reportSearch(webSession, outcome.type, outcome.empty);
+    if (outcome.empty) recordMiss(outcome.receipt);
   }
 
   async function submitDocumentSearch(): Promise<void> {
@@ -3374,11 +3458,7 @@
     leavePage();
     queryBarOpen = false;
     naturalSearchMode = naturalProfile ? "auto" : "names";
-    const outcome = await runSearch(undefined, undefined, true, sortOnly);
-    if (outcome) {
-      reportSearch(webSession, outcome.type, outcome.empty);
-      if (outcome.empty) recordMiss(outcome.receipt);
-    }
+    reportSubmittedSearch(await runSearch(undefined, undefined, true, sortOnly));
   }
 
   // Whether the draft is the plain-words search plus an order, which the ranked search can run.
@@ -3410,11 +3490,7 @@
     queryBarOpen = false;
     searchQuery = query.text;
     naturalSearchMode = "auto";
-    const outcome = await runSearch(undefined, undefined, true, query.sort);
-    if (outcome) {
-      reportSearch(webSession, outcome.type, outcome.empty);
-      if (outcome.empty) recordMiss(outcome.receipt);
-    }
+    reportSubmittedSearch(await runSearch(undefined, undefined, true, query.sort));
   }
 
   function applyResultSort(sort: Query["sort"]): void {
@@ -3852,6 +3928,7 @@
     const wasActive = snapshot.state.status !== "idle";
     snapshot.reset();
     if (!wasActive) return;
+    if (!resumeLive) replaceRows([], false);
     querySettingsApplied = false;
     if (deferredProfileDefault) {
       naturalProfileDefaultPending = null;
@@ -3874,6 +3951,7 @@
     loading = false;
     naturalRerankPending = false;
     naturalProfileDefaultPending = null;
+    error = "";
     return snapshot.run(query, options);
   }
 
@@ -4568,13 +4646,27 @@
       // loadDirectory claims the next generation before its first await.
       const loadRequest = generation;
       await load;
-      if (loadRequest !== generation || directory?.id !== node.id) return;
+      if (loadRequest !== generation) return;
+      if (directory?.id !== node.id) {
+        // Retry the whole navigation, so success still clears the tag and search.
+        if (
+          loadFailure &&
+          !(loadFailure.cause instanceof APIError && loadFailure.cause.status === 404)
+        )
+          loadFailure = { ...loadFailure, retry: () => void openPath(path) };
+        return;
+      }
       // Clear only after loadDirectory saved the previous view for Back.
       searchQuery = "";
       tagFilterID = "";
     } catch (cause) {
       if (request !== generation || session !== webSession) return;
-      handleFailure(cause);
+      // This lookup claimed the generation, so a load it replaced cannot clear the spinner.
+      loading = false;
+      // Frozen results stay up, with the failure in their banner. An empty search is left.
+      if (snapshotPage?.rows.length) return handleFailure(cause);
+      leaveSnapshotMode();
+      handleLoadFailure(cause, () => void openPath(path));
     }
   }
 
@@ -4703,8 +4795,13 @@
 />
 {#if !webSession}
   <main class="unlock-shell">
-    <Card level="raised" title="Open your Docbank">
+    <Card level="raised">
       <div class="unlock-copy">
+        <div class="unlock-brand">
+          <span class="brand-mark"><LibraryIcon size="15" aria-hidden="true" /></span>
+          Docbank
+        </div>
+        <h1>Open your Docbank</h1>
         {#if keySignInEnabled}
           <p>Sign in with the API key from your Docbank operator.</p>
           <form
@@ -4750,10 +4847,12 @@
       aria-label="Docbank navigation"
       {@attach overlayScrollbars({ axis: "y" })}
     >
-      <div class="brand">
-        <span class="brand-mark"><LibraryIcon size="15" aria-hidden="true" /></span>
-        Docbank
-      </div>
+      {#if !hostSignsIn}
+        <div class="brand">
+          <span class="brand-mark"><LibraryIcon size="15" aria-hidden="true" /></span>
+          Docbank
+        </div>
+      {/if}
       <VaultSwitcher
         providers={hostedProviders}
         discoveries={hostedDiscoveries}
@@ -4943,6 +5042,9 @@
               <ArchiveIcon size="16" aria-hidden="true" />System
             </button></AppTooltip
           >
+          <button type="button" class="nav-item" onclick={() => openSettings()}>
+            <SettingsIcon size="16" aria-hidden="true" />Settings
+          </button>
         </div>
       {/if}
     </nav>
@@ -5047,7 +5149,7 @@
                 <AppTooltip text={queryDraftChanged ? "Unapplied changes" : ""}>
                   <Button
                     size="sm"
-                    label="Advanced"
+                    label="Filter"
                     ariaExpanded={queryBarOpen && !docsPage}
                     onclick={() =>
                       queryBarOpen && !docsPage ? closeQueryEditor() : openQueryEditor()}
@@ -5112,9 +5214,6 @@
                   ><KeyboardIcon size="16" aria-hidden="true" /></IconAction
                 >
               {/if}
-              <IconAction ariaLabel="Settings" onclick={() => openSettings()}>
-                <SettingsIcon size="16" aria-hidden="true" />
-              </IconAction>
               <ThemeToggle />
               {#if showSessionAction}
                 <IconAction ariaLabel={sessionActionLabel} onclick={() => void lock()}>
@@ -5440,12 +5539,14 @@
                   <div class="location">
                     <div>
                       <span class="location-kind kit-sr-only">Search results</span>
-                      <strong
-                        >{(snapshot.state.firstPage?.total ?? 0).toLocaleString()} result{snapshot
-                          .state.firstPage?.total === 1
-                          ? ""
-                          : "s"}</strong
-                      >
+                      {#if snapshot.state.firstPage}
+                        <strong
+                          >{snapshot.state.firstPage.total.toLocaleString()} result{snapshot.state
+                            .firstPage.total === 1
+                            ? ""
+                            : "s"}</strong
+                        >
+                      {/if}
                     </div>
                   </div>
                   <div class="toolbar-actions">
@@ -5466,9 +5567,9 @@
                     <Button size="sm" onclick={clearSearch}>Clear search</Button>
                   </div>
                 </div>
-                {#if snapshot.state.error}
+                {#if error || (snapshot.state.error && snapshot.state.status !== "error")}
                   <div class="banner error" data-kit-tone="danger" role="alert">
-                    {snapshot.state.error.message}
+                    {error || snapshot.state.error?.message}
                   </div>
                 {/if}
                 {#if snapshot.retained && !snapshot.recoveryAction && !snapshot.actionsOpen}
@@ -5499,7 +5600,11 @@
                       data-member-hash={snapshotPage.member_hash}
                     >
                       {#if snapshotPage.rows.length === 0}
-                        <EmptyState title="No matching documents">
+                        <EmptyState
+                          align="top"
+                          title="No matching documents"
+                          description="Adjust the search or clear filters."
+                        >
                           {#snippet icon()}<SearchIcon size="22" />{/snippet}
                         </EmptyState>
                       {:else}
@@ -5631,12 +5736,11 @@
                 {:else if snapshot.state.status === "loading"}
                   <div class="loading"><Spinner size={16} /> Creating frozen snapshot…</div>
                 {:else}
-                  <div class="snapshot-failure">
-                    <p>Couldn't load the snapshot results.</p>
-                    {#if snapshot.state.query && snapshot.state.options}<Button
-                        onclick={runSnapshotAgain}>Run again</Button
-                      >{/if}
-                  </div>
+                  <LoadError
+                    title="Can't load documents"
+                    onretry={runSnapshotAgain}
+                    {...loadErrorProps(snapshot.state.error)}
+                  />
                 {/if}
               {:else}
                 <div class="browser-toolbar">
@@ -5659,11 +5763,13 @@
                             : "Current folder"}
                       </span>
                       {#if activeQuery}
-                        <strong
-                          >{rows.length}{truncated ? "+" : ""} result{rows.length === 1
-                            ? ""
-                            : "s"}</strong
-                        >
+                        {#if !countUnknown}
+                          <strong
+                            >{rows.length}{truncated ? "+" : ""} result{rows.length === 1
+                              ? ""
+                              : "s"}</strong
+                          >
+                        {/if}
                       {:else if tagBrowse}
                         <strong>{activeTag?.name ?? activeTagID}</strong>
                       {:else}
@@ -5701,7 +5807,7 @@
                     </div>
                   </div>
                   <div class="toolbar-actions">
-                    {#if tagBrowse}
+                    {#if tagBrowse && !countUnknown}
                       <span>
                         {rows.length} shown
                         {#if taggedTrashed > 0}
@@ -5709,7 +5815,7 @@
                         {#if truncated}
                           · first {taggedInspected} of {taggedTotal} assignments{/if}
                       </span>
-                    {:else if !activeQuery}
+                    {:else if !activeQuery && !countUnknown}
                       <span
                         >{rows.length}{truncated ? "+" : ""} item{rows.length === 1
                           ? ""
@@ -5836,7 +5942,13 @@
                   </div>
                 {/if}
                 {#if loading}
-                  <div class="loading"><Spinner size={16} /> Loading vault…</div>
+                  <div class="browser-loading"><Spinner label="Loading vault" /></div>
+                {:else if rows.length === 0 && loadFailure}
+                  <LoadError
+                    title={loadFailure.title}
+                    onretry={loadFailure.retry}
+                    {...loadErrorProps(loadFailure.cause)}
+                  />
                 {:else if rows.length === 0}
                   {#if emptyRoot}
                     <EmptyVaultState
@@ -5846,14 +5958,17 @@
                     />
                   {:else}
                     <EmptyState
+                      align={activeQuery ? "top" : "center"}
                       title={activeQuery
                         ? "No matching documents"
                         : tagBrowse
                           ? "No documents with this tag"
                           : "Empty folder"}
-                      description={tagBrowse && taggedTrashed > 0
-                        ? `${taggedTrashed} trashed assignment${taggedTrashed === 1 ? " is" : "s are"} omitted.`
-                        : undefined}
+                      description={activeQuery
+                        ? "Adjust the search or clear filters."
+                        : tagBrowse && taggedTrashed > 0
+                          ? `${taggedTrashed} trashed assignment${taggedTrashed === 1 ? " is" : "s are"} omitted.`
+                          : undefined}
                     >
                       {#snippet icon()}
                         {#if activeQuery}

@@ -3,9 +3,10 @@
   import * as generated from "./generated/docbank.js";
   import { onMount } from "svelte";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
-  import { LoadError, Chip, IconButton, Spinner, Table } from "@kenn-io/kit-ui";
+  import { Chip, IconButton, Spinner, Table, LoadError } from "@kenn-io/kit-ui";
   import InspectorDetails, { type InspectorFact } from "./InspectorDetails.svelte";
-  import { APIError, NetworkError } from "./api-transport.js";
+  import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { type StorageStatus } from "./generated/docbank.js";
   import { formatBytes } from "./format.js";
 
@@ -19,8 +20,8 @@
 
   let status = $state<StorageStatus | null>(null);
   let loading = $state(true);
-  let error = $state("");
-  let loadFailure = $state<unknown>();
+  let failure = $state.raw<unknown>();
+  const error = $derived(failure === undefined ? "" : errorText(failure));
   let generation = 0;
 
   const deadPackedBytes = $derived(status?.dead_packed_bytes ?? 0);
@@ -76,7 +77,7 @@
   async function refresh(): Promise<void> {
     const request = ++generation;
     loading = true;
-    error = "";
+    failure = undefined;
     try {
       const next = await generated.storageStatus({ refresh: true }, { session });
       if (request !== generation) return;
@@ -88,8 +89,7 @@
         onclose();
         return;
       }
-      loadFailure = cause;
-      error = cause instanceof Error ? cause.message : String(cause);
+      failure = cause;
     } finally {
       if (request === generation) loading = false;
     }
@@ -120,10 +120,8 @@
       <LoadError
         align="top"
         title="Can't load disk use"
-        message={error}
-        code={loadFailure instanceof APIError ? loadFailure.code || loadFailure.status : undefined}
-        unreachable={loadFailure instanceof NetworkError}
         onretry={() => void refresh()}
+        {...loadErrorProps(failure)}
       />
     {:else if status}
       {#if error}<p class="error" role="alert">{error}</p>{/if}

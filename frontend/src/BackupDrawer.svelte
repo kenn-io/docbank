@@ -3,9 +3,10 @@
   import * as generated from "./generated/docbank.js";
   import { onMount } from "svelte";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
-  import { LoadError, Chip, CopyButton, IconButton, Spinner, Table } from "@kenn-io/kit-ui";
+  import { Chip, CopyButton, IconButton, Spinner, Table, LoadError } from "@kenn-io/kit-ui";
   import InspectorDetails from "./InspectorDetails.svelte";
-  import { APIError, NetworkError } from "./api-transport.js";
+  import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { type BackupSnapshot, type BackupSnapshotList } from "./generated/docbank.js";
   import { formatBytes, formatDate } from "./format.js";
   import { settingsLink } from "./settingsNavigation.js";
@@ -21,8 +22,8 @@
   let report = $state<BackupSnapshotList | null>(null);
   let loading = $state(true);
   let loaded = $state(false);
-  let error = $state("");
-  let loadFailure = $state<unknown>();
+  let failure = $state.raw<unknown>();
+  const error = $derived(failure === undefined ? "" : errorText(failure));
   let unconfigured = $state(false);
   let generation = 0;
   const openSettings = settingsLink("backups");
@@ -43,7 +44,7 @@
   async function refresh(): Promise<void> {
     const request = ++generation;
     loading = true;
-    error = "";
+    failure = undefined;
     unconfigured = false;
     try {
       const next = await generated.listBackupSnapshots(undefined, { session });
@@ -65,8 +66,7 @@
         unconfigured = true;
         return;
       }
-      loadFailure = cause;
-      error = cause instanceof Error ? cause.message : String(cause);
+      failure = cause;
     } finally {
       if (request === generation) {
         loading = false;
@@ -111,10 +111,8 @@
       <LoadError
         align="top"
         title="Can't load backups"
-        message={error}
-        code={loadFailure instanceof APIError ? loadFailure.code || loadFailure.status : undefined}
-        unreachable={loadFailure instanceof NetworkError}
         onretry={() => void refresh()}
+        {...loadErrorProps(failure)}
       />
     {:else if report?.repository}
       {#if error}<p class="error" role="alert">{error}</p>{/if}

@@ -88,6 +88,13 @@ const query: Query = {
   sort: { field: "path", direction: "asc" },
 };
 
+async function searchFiftyPerPage(): Promise<void> {
+  await screen.findByRole("dialog", { name: "Filters and sort" });
+  await fireEvent.click(screen.getByRole("combobox", { name: "Documents per page: 100" }));
+  await fireEvent.click(screen.getByRole("option", { name: "50" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+}
+
 function row(index: number): SnapshotRow {
   return {
     node_id: index,
@@ -106,8 +113,9 @@ function row(index: number): SnapshotRow {
   };
 }
 
-async function pages(): Promise<[SnapshotPage, SnapshotPage]> {
-  const all = Array.from({ length: 101 }, (_, index) => row(index + 1));
+/** A frozen result read 50 at a time; 51 members need a second page. */
+async function pages(total = 51): Promise<[SnapshotPage, SnapshotPage]> {
+  const all = Array.from({ length: total }, (_, index) => row(index + 1));
   const memberHash = await snapshotMemberHash(all);
   const authority = {
     query,
@@ -118,8 +126,8 @@ async function pages(): Promise<[SnapshotPage, SnapshotPage]> {
     generation: { kind: "native" as const },
     coverage: { configuration: "unconfigured" as const },
     observed_at: "2026-09-11T12:34:00Z",
-    page_size: 100 as const,
-    total: 101,
+    page_size: 50 as const,
+    total,
     total_bytes: all.reduce((sum, item) => sum + item.size, 0),
     facets: [
       "collections",
@@ -143,8 +151,12 @@ async function pages(): Promise<[SnapshotPage, SnapshotPage]> {
     expires_at: "2026-09-11T13:04:00Z",
   };
   return [
-    { ...authority, rows: all.slice(0, 100), next_cursor: "next-page" },
-    { ...authority, rows: all.slice(100), previous_cursor: "previous-page" },
+    {
+      ...authority,
+      rows: all.slice(0, 50),
+      ...(total > 50 ? { next_cursor: "next-page" } : {}),
+    },
+    { ...authority, rows: all.slice(50), previous_cursor: "previous-page" },
   ];
 }
 
@@ -221,8 +233,7 @@ it.each([false, true])(
     });
 
     render(App);
-    await screen.findByRole("dialog", { name: "Filters and sort" });
-    await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    await searchFiftyPerPage();
     await screen.findByRole("cell", { name: "/records/report-1.pdf" });
     await fireEvent.click(screen.getByRole("checkbox", { name: "Select /records/report-1.pdf" }));
     expect(screen.getByText("1 selected")).toBeTruthy();
@@ -235,11 +246,11 @@ it.each([false, true])(
 
     await screen.findByRole("button", { name: "Apply" }, { timeout: 10_000 });
     expect(journalState.pageReadsBeforePrepare).toBe(1);
-    expect(journalState.action?.total).toBe(101);
+    expect(journalState.action?.total).toBe(51);
     expect(journalState.action?.source.member_hash).toBe(first.member_hash);
     expect(
       journalState.action?.batches.flatMap((batch) => batch.members).map((item) => item.node_id),
-    ).toEqual(Array.from({ length: 101 }, (_, index) => index + 1));
+    ).toEqual(Array.from({ length: 51 }, (_, index) => index + 1));
     expect(requests.filter((url) => url === "/api/v1/batch/tags")).toHaveLength(0);
     if (deleted) {
       await screen.findByText("This tag no longer exists.");
@@ -314,8 +325,7 @@ it("shows validated receipt overlays without refreshing frozen membership, count
   });
 
   render(App);
-  await screen.findByRole("dialog", { name: "Filters and sort" });
-  await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  await searchFiftyPerPage();
   await screen.findByRole("cell", { name: "/records/report-1.pdf" });
   const table = screen.getByRole("table", { name: "Snapshot documents" });
   const beforeRows = within(table)
@@ -370,7 +380,7 @@ it.each([
     "",
     `/#web_session=fresh-session&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
   );
-  const [first, second] = await pages();
+  const [first, second] = await pages(pending === "pages" ? 51 : 1);
   const root = {
     id: 1000,
     name: "",
@@ -418,8 +428,7 @@ it.each([
     return json({});
   });
   render(App);
-  await screen.findByRole("dialog", { name: "Filters and sort" });
-  await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  await searchFiftyPerPage();
   await screen.findByRole("cell", { name: "/records/report-1.pdf" });
   await fireEvent.click(screen.getByRole("button", { name: "Tag all…" }));
   await fireEvent.input(screen.getByRole("combobox", { name: "Tag" }), {
@@ -432,7 +441,7 @@ it.each([
   await waitFor(() => expect(waiting).toBe(true));
   try {
     if (discard === "Search again") {
-      await fireEvent.click(screen.getByRole("button", { name: "Advanced", hidden: true }));
+      await fireEvent.click(screen.getByRole("button", { name: "Filter", hidden: true }));
       discard = "Search";
     }
     await fireEvent.click(screen.getAllByRole("button", { name: discard, hidden: true }).at(-1)!);
@@ -454,7 +463,7 @@ it("disables tagging during reruns and ignores the old selection's late receipt"
     "",
     `/#web_session=fresh-session&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
   );
-  const [first] = await pages();
+  const [first] = await pages(1);
   const replacement = { ...first, snapshot_id: "1123456789abcdef0123456789abcdef" };
   const root = {
     id: 1000,
@@ -512,8 +521,7 @@ it("disables tagging during reruns and ignores the old selection's late receipt"
     throw new Error(`unexpected request: ${url}`);
   });
   render(App);
-  await screen.findByRole("dialog", { name: "Filters and sort" });
-  await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  await searchFiftyPerPage();
   await screen.findByRole("cell", { name: "/records/report-1.pdf" });
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select /records/report-1.pdf" }));
   await fireEvent.click(screen.getByRole("button", { name: "Tag selected…" }));
@@ -523,7 +531,7 @@ it("disables tagging during reruns and ignores the old selection's late receipt"
   await fireEvent.click(screen.getByRole("option", { name: "Review (0)" }));
   await fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
   await waitFor(() => expect(confirmedReceipt).toBeDefined());
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced", hidden: true }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter", hidden: true }));
   await fireEvent.click(screen.getByRole("button", { name: "Search", hidden: true }));
   await waitFor(() => expect(creates).toBe(2));
   try {
@@ -595,7 +603,7 @@ it("refreshes the view and tag catalog after recovery closes", async () => {
     throw new Error(`unexpected request: ${url}`);
   });
   render(App);
-  await fireEvent.click(await screen.findByRole("button", { name: "Search" }));
+  await searchFiftyPerPage();
   await screen.findByRole("cell", { name: "/records/report-1.pdf" });
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select /records/report-1.pdf" }));
   await fireEvent.click(screen.getByRole("button", { name: "Tag selected…" }));
@@ -681,8 +689,7 @@ it("keeps the snapshot selection when a report adopts a changed version", async 
     throw new Error(`unexpected request: ${url}`);
   });
   render(App);
-  await screen.findByRole("dialog", { name: "Filters and sort" });
-  await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  await searchFiftyPerPage();
   await screen.findByRole("cell", { name: "/records/report-1.pdf" });
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select /records/report-1.pdf" }));
   await fireEvent.click(screen.getByRole("button", { name: "Report selected documents" }));

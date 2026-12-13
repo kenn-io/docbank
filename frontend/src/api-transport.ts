@@ -39,6 +39,16 @@ export function networkError(cause: unknown, signal?: AbortSignal | null): unkno
     : cause;
 }
 
+/** The props kit-ui's LoadError takes from the cause of a failed load. */
+export function loadErrorProps(cause: unknown) {
+  return {
+    code:
+      cause instanceof APIError ? [cause.status, cause.code].filter(Boolean).join(" ") : undefined,
+    unreachable: cause instanceof NetworkError,
+    message: cause instanceof Error ? cause.message : typeof cause === "string" ? cause : undefined,
+  };
+}
+
 const requestSessionByError = new WeakMap<APIError, string>();
 
 // API failures from browser requests are tied to the tab credential that

@@ -9,12 +9,6 @@
     type SearchByMeaningState,
     type SettingsCategory,
   } from "@kenn-io/kit-ui";
-  import ArchiveIcon from "@lucide/svelte/icons/archive";
-  import CalendarIcon from "@lucide/svelte/icons/calendar";
-  import ImageIcon from "@lucide/svelte/icons/image";
-  import ScanSearchIcon from "@lucide/svelte/icons/scan-search";
-  import FolderIcon from "@lucide/svelte/icons/folder";
-  import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
   import * as generated from "./generated/docbank.js";
   import type { DocbankRestart } from "./docbankRestart.svelte.js";
   import RestartDocbank from "./RestartDocbank.svelte";
@@ -50,12 +44,12 @@
   } = $props();
 
   const categories: SettingsCategory[] = [
-    { id: "backups", label: "Backups", icon: ArchiveIcon },
-    { id: "date-search", label: "Date search", icon: CalendarIcon },
-    { id: "photos", label: "Photos", icon: ImageIcon },
-    { id: "search-by-meaning", label: "Search by meaning", icon: ScanSearchIcon },
-    { id: "watched-folders", label: "Watched folders", icon: FolderIcon },
-    { id: "protected-folders", label: "Protected folders", icon: ShieldCheckIcon },
+    { id: "backups", label: "Backups" },
+    { id: "date-search", label: "Date search" },
+    { id: "photos", label: "Photos" },
+    { id: "search-by-meaning", label: "Search by meaning" },
+    { id: "watched-folders", label: "Watched folders" },
+    { id: "protected-folders", label: "Protected folders" },
   ];
   $effect(() => {
     if (location.hash !== `#${section}`)

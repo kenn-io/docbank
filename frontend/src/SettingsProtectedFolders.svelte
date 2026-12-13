@@ -1,10 +1,11 @@
 <script lang="ts">
   import * as generated from "./generated/docbank.js";
   import { onMount } from "svelte";
-  import { LoadError, Disclosure, Button, Chip, SettingsSection, Spinner } from "@kenn-io/kit-ui";
+  import { Disclosure, Button, Chip, SettingsSection, Spinner, LoadError } from "@kenn-io/kit-ui";
   import InspectorDetails, { type InspectorFact } from "./InspectorDetails.svelte";
   import { CopyCommand } from "@kenn-io/kit-ui";
-  import { APIError, NetworkError } from "./api-transport.js";
+  import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { type AuditVerifyReport } from "./generated/docbank.js";
   import { formatBytes } from "./format.js";
 
@@ -14,8 +15,8 @@
   let report = $state<AuditVerifyReport | null>(null);
   let protectionDisabled = $state(false);
   let loading = $state(true);
-  let error = $state("");
-  let loadFailure = $state<unknown>();
+  let failure = $state.raw<unknown>();
+  const error = $derived(failure === undefined ? "" : errorText(failure));
   let controller: AbortController | null = null;
   let generation = 0;
 
@@ -75,7 +76,7 @@
     const request = ++generation;
     loading = true;
     report = null;
-    error = "";
+    failure = undefined;
     try {
       const status = await generated
         .auditStatus({}, { session: session, signal: active.signal })
@@ -98,8 +99,7 @@
         onauthfailure(cause);
         return;
       }
-      loadFailure = cause;
-      error = cause instanceof Error ? cause.message : String(cause);
+      failure = cause;
     } finally {
       if (request === generation) {
         loading = false;
@@ -117,10 +117,8 @@
       <LoadError
         align="top"
         title="Can't verify protected folders"
-        message={error}
-        code={loadFailure instanceof APIError ? loadFailure.code || loadFailure.status : undefined}
-        unreachable={loadFailure instanceof NetworkError}
         onretry={() => void refresh()}
+        {...loadErrorProps(failure)}
       />
     {:else if report && metadataProblems.length > 0 && !evidence}
       <div class="status" aria-live="polite">

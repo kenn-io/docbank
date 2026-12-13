@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import App from "./App.svelte";
 import * as appOpened from "./app-opened.js";
+import * as actions from "./action-events.js";
 import { batchTagRequestDigest } from "./batch-tags.js";
 import { clearToasts } from "./toast.svelte.js";
 import { VerifiedUploadChannel } from "./upload.js";
@@ -274,9 +275,8 @@ it("supersedes an in-flight search when its tag filter changes", async () => {
     screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
   );
   await fireEvent.click(screen.getByRole("option", { name: "tax (3)" }));
-  expect(await screen.findByText("tag catalog temporarily unavailable")).toBeTruthy();
+  expect(await screen.findByText("Can't load documents")).toBeTruthy();
   expect(screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" })).toBeTruthy();
-  expect(screen.getByText("No documents yet")).toBeTruthy();
 
   await fireEvent.click(
     screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
@@ -658,7 +658,7 @@ it.each(["browse", "search"] as const)(
     );
 
     if (view === "browse") {
-      expect(await screen.findByText("tag view temporarily unavailable")).toBeTruthy();
+      expect(await screen.findByText("Can't load documents")).toBeTruthy();
       expect(browseReads).toBe(3);
       expect(targetAuditReads).toBe(auditReadsBeforeRemoval);
       const tagToAssign = screen.getByRole("combobox", {
@@ -930,14 +930,18 @@ it.each(["/Reports", "/Work/Reports/Quarterly"])(
     await screen.findByText("Moved “Reports” to trash");
     const clear = screen.queryByRole("button", { name: "Clear search" });
     if (clear) await fireEvent.click(clear);
-    await waitFor(() => expect(screen.queryByText("Loading vault…")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Loading vault" })).toBeNull());
     expect(staleReads).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(screen.getByRole("navigation", { name: "Folder path" }).textContent).not.toContain(
         "Reports",
       ),
     );
-    expect(screen.queryByText(/This directory was moved to trash or removed/)).toBeNull();
+    expect(
+      screen.queryByText(
+        /This folder was moved or removed|This directory was moved to trash or removed/,
+      ),
+    ).toBeNull();
     await waitFor(() =>
       expect(screen.getByRole("navigation", { name: "Folder path" }).textContent).toContain(
         parent.id === 4 ? "Work" : "All files",
@@ -1866,7 +1870,7 @@ it("reports tag and query screens", async () => {
   );
   await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
   await waitFor(() => expect(reportScreen).toHaveBeenLastCalledWith("tags"));
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await waitFor(() => expect(reportScreen).toHaveBeenLastCalledWith("search"));
   await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   await waitFor(() => expect(reportScreen).toHaveBeenLastCalledWith("settings"));
@@ -3029,14 +3033,22 @@ it.each(["folder", "tag"])(
 
     if (open === "tag") expect(await screen.findByRole("cell", { name: "zeta.txt" })).toBeTruthy();
     else {
-      expect(await screen.findByText(/This directory was moved to trash or removed/)).toBeTruthy();
+      expect(await screen.findByText("This folder was moved or removed")).toBeTruthy();
       expect(screen.queryByRole("cell", { name: "march.txt" })).toBeNull();
       const reads = () =>
         fetchMock.mock.calls.filter(([url]) => String(url).startsWith("/api/v1/nodes/20/children"))
           .length;
+      // A folder that is still gone is read once, without reloading the view.
       const before = reads();
       window.dispatchEvent(new Event("focus"));
-      await vi.waitFor(() => expect(reads()).toBe(before + 1));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(reads()).toBe(before + 1);
+      expect(screen.getByText("This folder was moved or removed")).toBeTruthy();
+
+      removed = false;
+      window.dispatchEvent(new Event("focus"));
+      expect(await screen.findByRole("cell", { name: "march.txt" })).toBeTruthy();
+      expect(screen.queryByText("This folder was moved or removed")).toBeNull();
     }
   },
 );
@@ -3644,9 +3656,374 @@ it("leaves an empty tag that failed a return read once the tag is removed", asyn
   await waitFor(() => expect(screen.queryByRole("cell", { name: "/alpha.txt" })).toBeNull());
   phase = "failing";
   window.dispatchEvent(new Event("focus"));
-  await screen.findByText(/daemon hiccup/);
+  await screen.findByText("Error code: 500");
 
   phase = "removed";
   window.dispatchEvent(new Event("focus"));
   expect(await screen.findByRole("cell", { name: "zeta.txt" })).toBeTruthy();
+});
+
+// An empty Reports folder. `listing` and `search` choose how the root listing and searches answer.
+function installFailingBackend() {
+  prepareSelectionApp();
+  installSelectionBackend(false);
+  type Answer = "ok" | "refused" | "unreachable";
+  const backend = {
+    listing: "ok" as Answer,
+    search: "ok" as Answer,
+    lookup: "ok" as Answer,
+    hits: true,
+    removed: false,
+  };
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    const answer = url.startsWith("/api/v1/nodes/1/children?")
+      ? backend.listing
+      : url.startsWith("/api/v1/search?")
+        ? backend.search
+        : url.startsWith("/api/v1/path?")
+          ? backend.lookup
+          : "ok";
+    if (url === "/api/v1/processing/profiles") return Response.json([]);
+    if (backend.removed && url.startsWith("/api/v1/nodes/2/children?"))
+      return Response.json({ detail: "node not found" }, { status: 404 });
+    if (answer === "unreachable") throw new TypeError("Failed to fetch");
+    if (answer === "refused")
+      return Response.json({ detail: "synthetic failure" }, { status: 500 });
+    if (url.startsWith("/api/v1/search?") && !backend.hits) {
+      const tag_id = new URL(url, "http://example.com").searchParams.get("tag_id") ?? undefined;
+      return Response.json({ hits: [], limit: 1000, truncated: false, tag_id });
+    }
+    if (url === "/api/v1/nodes/2/children?limit=1000&offset=0")
+      return Response.json({
+        directory: selectionNode(2, "Reports", "dir", 1),
+        items: [],
+        total: 0,
+        limit: 1000,
+        offset: 0,
+      });
+    return original(input, init);
+  });
+  return backend;
+}
+
+async function searchFor(text: string) {
+  const search = screen.getByRole("searchbox", { name: "Search documents" });
+  await fireEvent.input(search, { target: { value: text } });
+  await fireEvent.submit(search.closest("form")!);
+}
+
+async function failSearchInEmptyFolder(backend: ReturnType<typeof installFailingBackend>) {
+  render(App);
+  await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
+  await screen.findByText("Empty folder");
+  backend.search = "refused";
+  await searchFor("alpha");
+  await screen.findByText("Can't load documents");
+}
+
+it("shows a failed load with its code rather than an empty folder, and loads on Try again", async () => {
+  const backend = installFailingBackend();
+  backend.listing = "refused";
+  render(App);
+
+  await screen.findByText("Can't load documents");
+  expect(screen.getByText("Error code: 500")).toBeTruthy();
+  expect(screen.queryByText("Empty folder")).toBeNull();
+  expect(screen.queryByText("synthetic failure")).toBeNull();
+  expect(screen.queryByText(/^0 (items?|results?|shown)/)).toBeNull();
+  backend.listing = "ok";
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
+});
+
+it("offers Try again when an empty folder fails to reload on return, and reads it on the next", async () => {
+  installFailingBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let failing = false;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (failing && url.startsWith("/api/v1/nodes/2/children?"))
+      return Response.json({ code: "maintenance_busy", detail: "busy" }, { status: 503 });
+    return original(input, init);
+  });
+  render(App);
+  await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
+  await screen.findByText("Empty folder");
+
+  failing = true;
+  window.dispatchEvent(new Event("focus"));
+  expect(await screen.findByText("Error code: 503 maintenance_busy")).toBeTruthy();
+  expect(screen.queryByText("Empty folder")).toBeNull();
+
+  failing = false;
+  window.dispatchEvent(new Event("focus"));
+  expect(await screen.findByText("Empty folder")).toBeTruthy();
+  expect(screen.queryByText("Can't load documents")).toBeNull();
+});
+
+it("shows and copies the server's code when a search fails", async () => {
+  const backend = installFailingBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) =>
+    String(input).startsWith("/api/v1/search?")
+      ? Response.json({ code: "maintenance_busy", detail: "synthetic busy" }, { status: 503 })
+      : original(input, init),
+  );
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  await failSearchInEmptyFolder(backend);
+
+  expect(screen.getByText("Error code: 503 maintenance_busy")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: /^Copy details/ }));
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("synthetic busy")),
+  );
+});
+
+it.each(["open folder", "root that never loaded"])(
+  "reloads the %s when a failed search is cleared",
+  async (view) => {
+    const backend = installFailingBackend();
+    if (view === "open folder") await failSearchInEmptyFolder(backend);
+    else {
+      backend.listing = "refused";
+      render(App);
+      await screen.findByText("Can't load documents");
+      backend.search = "refused";
+      await searchFor("alpha");
+    }
+    const clear = await screen.findByRole("button", { name: "Clear search" });
+
+    backend.listing = "ok";
+    await fireEvent.click(clear);
+    if (view === "open folder") expect(await screen.findByText("Empty folder")).toBeTruthy();
+    else expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
+    expect(screen.queryByText("Can't load documents")).toBeNull();
+  },
+);
+
+it("keeps the list and shows the error when a listed child folder is gone", async () => {
+  const backend = installFailingBackend();
+  render(App);
+  const cell = await screen.findByRole("cell", { name: "Reports" });
+
+  backend.removed = true;
+  await fireEvent.doubleClick(cell);
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "This directory was moved to trash or removed. Go back or reload the vault.",
+  );
+  expect(screen.getByRole("cell", { name: "Reports" })).toBeTruthy();
+  expect(screen.queryByText("This folder was moved or removed")).toBeNull();
+});
+
+it("shows a later, separate error while the failed load stays up", async () => {
+  const backend = installFailingBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  // With no vault ID learned from the documents, Photos reads it and reports a failure.
+  fetchMock.mockImplementation(async (input, init) =>
+    String(input).startsWith("/api/v1/audit/status")
+      ? Response.json({ detail: "audit unavailable" }, { status: 500 })
+      : original(input, init),
+  );
+  await failSearchInEmptyFolder(backend);
+
+  await fireEvent.click(screen.getByRole("button", { name: "Photos" }));
+  // Leaving Photos drops an unanswered read.
+  await waitFor(() =>
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/v1/audit/status")).toBe(true),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await fireEvent.click(screen.getByRole("button", { name: "Documents" }));
+
+  expect((await screen.findByRole("alert")).textContent).toContain("audit unavailable");
+  expect(screen.getByText("Can't load documents")).toBeTruthy();
+});
+
+it("shows a failed breadcrumb lookup over an empty list, and retries that path", async () => {
+  const backend = installFailingBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  // Reports sits under Work, so the lookup is of a folder that can be renamed or removed.
+  const work = { ...selectionNode(4, "Work", "dir", 1), path: "/Work" };
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/v1/nodes/2/children?limit=1000&offset=0") {
+      const page = await (await original(input, init)).json();
+      page.directory.path = "/Work/Reports";
+      return Response.json(page);
+    }
+    if (url === "/api/v1/path?path=%2FWork" && backend.lookup === "ok") return Response.json(work);
+    if (url === "/api/v1/nodes/4/children?limit=1000&offset=0")
+      return Response.json({
+        directory: work,
+        items: [selectionNode(5, "plan.txt", "file", 4)],
+        total: 1,
+        limit: 1000,
+        offset: 0,
+      });
+    return original(input, init);
+  });
+  await failSearchInEmptyFolder(backend);
+
+  backend.lookup = "unreachable";
+  const crumbs = screen.getByRole("navigation", { name: "Folder path" });
+  await fireEvent.click(within(crumbs).getByRole("button", { name: "Work" }));
+  expect(await screen.findByText("Error code: network", { exact: false })).toBeTruthy();
+  backend.lookup = "ok";
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("cell", { name: "plan.txt" })).toBeTruthy();
+});
+
+it("leaves the tag view when All files loads only on Try again", async () => {
+  const backend = installFailingBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) =>
+    /^\/api\/v1\/tags\/[^/]+\/nodes\?/.test(String(input))
+      ? Response.json({ items: [], total: 0, limit: 1000, offset: 0 })
+      : original(input, init),
+  );
+  render(App);
+  await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
+  await screen.findByText("Empty folder");
+  await fireEvent.click(
+    screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+  );
+  await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
+  await screen.findByText("No documents with this tag");
+
+  backend.listing = "refused";
+  await fireEvent.click(screen.getByRole("button", { name: "All files" }));
+  await screen.findByText("Can't load documents");
+  backend.listing = "ok";
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+  expect(
+    await screen.findByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+  ).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "Reports" })).toBeTruthy();
+});
+
+it.each(["submitted search", "refresh"])(
+  "reports and logs a retried %s only when it was submitted",
+  async (attempt) => {
+    const submitted = attempt === "submitted search";
+    const backend = installFailingBackend();
+    const report = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
+    const misses = () =>
+      vi.mocked(globalThis.fetch).mock.calls.filter(([url]) => String(url).includes("miss")).length;
+    backend.hits = false;
+    if (submitted) await failSearchInEmptyFolder(backend);
+    else {
+      render(App);
+      await screen.findByRole("cell", { name: "Reports" });
+      await searchFor("nothing");
+      await waitFor(() => expect(report).toHaveBeenCalledOnce());
+      backend.search = "refused";
+      await fireEvent.click(
+        screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+      );
+      await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
+      await screen.findByText("Can't load documents");
+    }
+    const logged = misses();
+    report.mockClear();
+
+    backend.search = "ok";
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("Adjust the search or clear filters.");
+
+    if (submitted) {
+      await waitFor(() => expect(report).toHaveBeenCalledOnce());
+      expect(report.mock.calls[0]![2]).toBe(true);
+      expect(misses()).toBeGreaterThan(logged);
+    } else {
+      expect(report).not.toHaveBeenCalled();
+      expect(misses()).toBe(logged);
+    }
+  },
+);
+
+async function openEmptyReports() {
+  render(App);
+  await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
+  await screen.findByText("Empty folder");
+}
+
+async function pickTaxTag() {
+  await fireEvent.click(
+    screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+  );
+  await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
+}
+
+it.each(["search", "tag", "All files lookup", "All files listing"])(
+  "keeps a failed %s on screen when the window is returned to",
+  async (attempt) => {
+    const backend = installFailingBackend();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) =>
+      /^\/api\/v1\/tags\/[^/]+\/nodes\?/.test(String(input))
+        ? Response.json({ detail: "synthetic failure" }, { status: 500 })
+        : original(input, init),
+    );
+    await openEmptyReports();
+    if (attempt === "search") {
+      backend.search = "refused";
+      await searchFor("alpha");
+    } else if (attempt === "tag") {
+      await pickTaxTag();
+    } else {
+      if (attempt === "All files lookup") backend.lookup = "refused";
+      else backend.listing = "refused";
+      // The sidebar entry comes before the breadcrumb of the same name.
+      await fireEvent.click(screen.getAllByRole("button", { name: "All files" })[0]!);
+    }
+    await screen.findByText("Can't load documents");
+
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByText("Can't load documents")).toBeTruthy();
+    expect(screen.queryByText("Empty folder")).toBeNull();
+  },
+);
+
+it.each([
+  [404, "Empty folder"],
+  [503, "No documents with this tag"],
+])("recovers on Try again when a tag fails to load with %i", async (status, shown) => {
+  installFailingBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let failing = true;
+  let deleted = false;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (deleted && url === "/api/v1/tags?limit=1000&offset=0")
+      return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
+    if (!/^\/api\/v1\/tags\/[^/]+\/nodes\?/.test(url)) return original(input, init);
+    if (!failing) return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
+    deleted = status === 404;
+    return Response.json({ detail: "synthetic failure" }, { status });
+  });
+  const catalogReads = () =>
+    fetchMock.mock.calls.filter(([url]) => url === "/api/v1/tags?limit=1000&offset=0").length;
+  await openEmptyReports();
+  await pickTaxTag();
+  await screen.findByText("Can't load documents");
+  const before = catalogReads();
+
+  // The tag answers again only for the transient case; a deleted one stays gone.
+  failing = status === 404;
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText(shown)).toBeTruthy();
+  expect(screen.queryByText("Can't load documents")).toBeNull();
+  expect(catalogReads() > before).toBe(status === 404);
 });

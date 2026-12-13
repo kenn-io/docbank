@@ -1341,6 +1341,48 @@ it("keeps a non-401 processing failure on the legacy GET path", async () => {
   expect(failure).not.toHaveBeenCalled();
 });
 
+it("retries a failed meaning search by meaning and reranks it again", async () => {
+  const file = node(2, "report.txt", baseVersion);
+  const options: HarnessOptions = {
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        embedding_bindings: ["embed"],
+        reranking_available: true,
+      },
+    ],
+    files: [],
+    baseReport: report("hybrid", [result(file, 1, "tax excerpt")]),
+    baseSearchStatus: 500,
+    legacySearchStatus: 500,
+  };
+  const harness = installHarness(options);
+  render(App);
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "Rerank results" }));
+  await submitSearch("tax form");
+  await screen.findByText("Can't load documents");
+  expect(screen.queryByRole("checkbox", { name: "Rerank results" })).toBeNull();
+  await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
+    target: { value: "unsent" },
+  });
+
+  options.files = [file];
+  delete options.baseSearchStatus;
+  delete options.legacySearchStatus;
+  harness.postBodies.length = 0;
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+  await waitFor(() => expect(harness.postBodies).toHaveLength(2));
+  expect(harness.postBodies.map((body) => [body.query, body.rerank])).toEqual([
+    ["tax form", undefined],
+    ["tax form", true],
+  ]);
+  const checkbox = await screen.findByRole("checkbox", { name: "Rerank results" });
+  expect((checkbox as HTMLInputElement).checked).toBe(true);
+});
+
 function searchWithMeaningOff(localText: HarnessOptions["localText"]) {
   const file = node(2, "notes.txt", baseVersion);
   return installHarness({
@@ -1976,7 +2018,7 @@ it.each(["previously displayed", "same"] as const)(
     await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
       target: { value: query },
     });
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
     await fireEvent.click(screen.getByRole("option", { name: "Size" }));
     await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
@@ -2043,7 +2085,7 @@ it.each(["unrun edit", "failed search"])(
     render(App);
     await submitSearch("annual report");
     await screen.findByText("applied meaning result");
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.input(screen.getByLabelText("Filters JSON"), {
       target: { value: '{"size_min":10}' },
     });
@@ -2061,7 +2103,7 @@ it.each(["unrun edit", "failed search"])(
     ).toBe("annual report");
     expect(harness.postBodies).toHaveLength(1);
     expect(location.hash).toBe("");
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     expect((screen.getByLabelText("Filters JSON") as HTMLTextAreaElement).value).toBe("{}");
     expect(
       screen.queryByText("query snapshot did not finish within its resource budget"),
@@ -2105,7 +2147,7 @@ it("filtered search walkthrough reaches accepted results", async () => {
   await submitSearch("annual report");
   await screen.findByText("report excerpt");
   expect(screen.queryByText("Filters search names and text only.")).toBeNull();
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.input(screen.getByLabelText("Filters JSON"), {
     target: { value: '{"size_min":10}' },
   });
@@ -2120,7 +2162,7 @@ it("filtered search walkthrough reaches accepted results", async () => {
   expect(
     harness.fetchMock.mock.calls.some(([url]) => String(url) === "/api/v1/workspace/queries"),
   ).toBe(true);
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.input(screen.getByLabelText("Filters JSON"), {
     target: { value: "{}" },
   });
@@ -2167,7 +2209,7 @@ it.each([
     await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
       target: { value: "second search" },
     });
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
     await fireEvent.click(screen.getByRole("option", { name: "Size" }));
     await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
@@ -2236,7 +2278,7 @@ it.each(["Advanced", "top bar"])(
     render(App);
     await submitSearch("annual report");
     await screen.findByText("ranked excerpt");
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
     await fireEvent.click(screen.getByRole("option", { name: "Document date" }));
     await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
@@ -2292,18 +2334,18 @@ it.each(["top bar", "Advanced"])(
     await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
       target: { value: "annual report" },
     });
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.click(screen.getByRole("combobox", { name: "Sort by: Path" }));
     await fireEvent.click(screen.getByRole("option", { name: "Size" }));
     if (entry === "top bar") {
-      await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+      await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
       await submitSearch("annual report");
     } else {
       await fireEvent.click(screen.getByRole("button", { name: "Search" }));
     }
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("HTTP 500"));
     if (!screen.queryByRole("dialog", { name: "Filters and sort" }))
-      await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+      await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     expect(screen.getByRole("combobox", { name: "Sort by: Size" })).toBeTruthy();
   },
 );
@@ -2418,7 +2460,7 @@ it.each(["names", "meaning", "frozen"])(
     await screen.findByRole("combobox", { name: "Search syntax: Plain words" });
     await submitSearch("annual report");
     if (mode === "frozen") {
-      await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+      await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
       await fireEvent.input(screen.getByLabelText("Filters JSON"), {
         target: { value: '{"size_min":10}' },
       });
@@ -2429,7 +2471,7 @@ it.each(["names", "meaning", "frozen"])(
     await screen.findByRole("button", { name: "Move to trash" });
     const search = screen.getByRole("searchbox", { name: "Search documents" });
     await fireEvent.input(search, { target: { value: "unfinished draft" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.input(screen.getByLabelText("Filters JSON"), {
       target: { value: '{"size_min":' },
     });
@@ -2465,7 +2507,7 @@ it.each(["names", "meaning", "frozen"])(
         ).toBe("annual report");
       }
       expect((search as HTMLInputElement).value).toBe("unfinished draft");
-      await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+      await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
       expect((screen.getByLabelText("Filters JSON") as HTMLTextAreaElement).value).toBe(
         '{"size_min":',
       );
@@ -2554,7 +2596,7 @@ it("keeps a Sort by change run as a ranked search from the search box", async ()
   render(App);
   const input = await screen.findByRole("searchbox", { name: "Search documents" });
   await fireEvent.input(input, { target: { value: "annual report" } });
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
   await fireEvent.click(screen.getByRole("option", { name: "Size" }));
   await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));

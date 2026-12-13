@@ -72,6 +72,9 @@ export class SnapshotSession {
         offset: 0,
       });
     } catch (error) {
+      if (!this.current(started.epoch)) return;
+      // An empty result can't stand in for a search that failed, here or while it is retried.
+      if (!this.accepted?.page?.rows.length) this.accepted = undefined;
       this.fail(
         started.epoch,
         error,

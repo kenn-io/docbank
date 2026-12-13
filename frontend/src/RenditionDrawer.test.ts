@@ -107,7 +107,7 @@ describe("sanitized Markdown drawer", () => {
     });
 
     expect(await screen.findByText("Can't load saved Markdown")).toBeTruthy();
-    expect(screen.getByText("Error code: rendition_unavailable")).toBeTruthy();
+    expect(screen.getByText("Error code: 503 rendition_unavailable")).toBeTruthy();
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     await fireEvent.click(screen.getByRole("button", { name: /Copy details/ }));

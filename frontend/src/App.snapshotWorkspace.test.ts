@@ -47,6 +47,7 @@ function snapshot(
   rows: SnapshotRow[],
   cursors: { previous_cursor?: string; next_cursor?: string },
   total = 101,
+  pageSize: SnapshotPage["page_size"] = 100,
 ): SnapshotPage {
   return {
     query,
@@ -57,7 +58,7 @@ function snapshot(
     generation: { kind: "native" },
     coverage: { configuration: "unconfigured" },
     observed_at: "2026-09-11T12:34:00Z",
-    page_size: 100,
+    page_size: pageSize,
     total,
     total_bytes: total * 2006,
     rows,
@@ -120,12 +121,18 @@ it("navigates frozen documents across pages and stops at the boundary or expiry"
       disconnect() {}
     },
   );
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  });
   const first = snapshot(
     initialQuery,
-    Array.from({ length: 100 }, (_, index) => row(index + 1)),
+    Array.from({ length: 50 }, (_, index) => row(index + 1)),
     { next_cursor: "next" },
+    51,
+    50,
   );
-  const last = snapshot(initialQuery, [row(101)], { previous_cursor: "previous" });
+  const last = snapshot(initialQuery, [row(51)], { previous_cursor: "previous" }, 51, 50);
   const root = {
     id: 1000,
     name: "",
@@ -185,7 +192,7 @@ it("navigates frozen documents across pages and stops at the boundary or expiry"
     if (url === "/api/v1/workspace/queries") {
       const { query } = JSON.parse(String(init?.body));
       return json({
-        ...snapshot(query, first.rows, { next_cursor: "next" }),
+        ...snapshot(query, first.rows, { next_cursor: "next" }, 51, 50),
         snapshot_id: first.snapshot_id,
       });
     }
@@ -239,16 +246,18 @@ it("navigates frozen documents across pages and stops at the boundary or expiry"
   });
 
   render(App);
-  await fireEvent.click(await screen.findByRole("button", { name: "Search" }));
-  await screen.findByText("Document 1 of 101");
+  await fireEvent.click(await screen.findByRole("combobox", { name: "Documents per page: 100" }));
+  await fireEvent.click(screen.getByRole("option", { name: "50" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  await screen.findByText("Document 1 of 51");
   expect(searchAction).toHaveBeenCalledExactlyOnceWith("synthetic", "text", false);
   searchAction.mockClear();
   await waitFor(() => expect(highlightRequests).toBe(1));
-  const opened = screen.getByRole("cell", { name: "/records/report-100.pdf" }).closest("tr")!;
+  const opened = screen.getByRole("cell", { name: "/records/report-50.pdf" }).closest("tr")!;
   await fireEvent.click(opened, { detail: 1 });
   await fireEvent.click(opened, { detail: 2 });
   await fireEvent.dblClick(opened, { detail: 2 });
-  await screen.findByText("Document 100 of 101");
+  await screen.findByText("Document 50 of 51");
   expect(action).toHaveBeenCalledExactlyOnceWith("synthetic", "document_opened");
   expect(opened.getAttribute("aria-selected")).toBe("true");
   action.mockClear();
@@ -257,9 +266,9 @@ it("navigates frozen documents across pages and stops at the boundary or expiry"
       name: "Next",
     }),
   );
-  await screen.findByText("Document 101 of 101");
+  await screen.findByText("Document 51 of 51");
   expect(cursors).toEqual(["next"]);
-  expect(screen.getByRole("region", { name: "Verified content of report-101.pdf" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Verified content of report-51.pdf" })).toBeTruthy();
   const lastNavigation = within(screen.getByRole("navigation", { name: "Document navigation" }));
   expect((lastNavigation.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(
     true,
@@ -283,15 +292,15 @@ it("navigates frozen documents across pages and stops at the boundary or expiry"
   expect(highlightSetReads).toBeGreaterThan(0);
 
   first.snapshot_id = "1123456789abcdef0123456789abcdef";
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(screen.getByRole("button", { name: "Search" }));
-  await screen.findByText("Document 1 of 101");
+  await screen.findByText("Document 1 of 51");
   await waitFor(() => expect(highlightRequests).toBe(2));
   expect(searchAction).toHaveBeenCalledExactlyOnceWith("synthetic", "text", false);
   searchAction.mockClear();
   const results = screen.getByRole("region", { name: "Frozen query results" });
   await fireEvent.click(within(results).getByRole("button", { name: "Document" }));
-  await screen.findByText("Document 1 of 101");
+  await screen.findByText("Document 1 of 51");
   expect(action).not.toHaveBeenCalled();
 });
 
@@ -537,9 +546,9 @@ it("reruns supported facets and sorting from the complete accepted query", async
       false,
     ),
   );
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   expect(
     (screen.getByRole("searchbox", { name: "Search documents" }) as HTMLInputElement).value,
   ).toBe(initialQuery.text);
@@ -589,7 +598,7 @@ it("hides the live detail card when a snapshot has no selected row", async () =>
   render(App);
   await fireEvent.click(await screen.findByRole("cell", { name: "live-folder" }));
   expect(screen.getByLabelText("Folder details for live-folder")).toBeTruthy();
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(screen.getByRole("button", { name: "Search" }));
   await screen.findByRole("region", { name: "Frozen query results" });
   expect(screen.queryByLabelText("Folder details for live-folder")).toBeNull();
@@ -729,7 +738,7 @@ it("refreshes live metadata and download authority after tagging an inspected fr
   );
 });
 
-it("reports a submitted frozen run that finds nothing or fails", async () => {
+it("reports a submitted frozen run that finds nothing or fails, and reruns a failed one", async () => {
   const searchAction = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
   const failure = vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
   history.replaceState(
@@ -745,6 +754,10 @@ it("reports a submitted frozen run that finds nothing or fails", async () => {
       disconnect() {}
     },
   );
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  });
   const root = { id: 1000, name: "", kind: "dir", path: "/", revision: 1, size: 0 };
   const json = (value: unknown, status = 200) =>
     new Response(JSON.stringify(value), {
@@ -753,7 +766,8 @@ it("reports a submitted frozen run that finds nothing or fails", async () => {
     });
   const empty = snapshot(initialQuery, [], {}, 0);
   let runs = 0;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  const pageSizes: number[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     if (url === "/api/v1/path?path=%2F") return json(root);
     if (url.startsWith("/api/v1/nodes/1000/children"))
@@ -768,30 +782,131 @@ it("reports a submitted frozen run that finds nothing or fails", async () => {
       });
     if (url === "/api/v1/queries/highlights")
       return json({ query_fingerprint: empty.query_fingerprint, dependencies: [], terms: [] });
-    if (url === "/api/v1/workspace/queries")
-      return ++runs === 1
-        ? json(empty)
-        : json({ code: "internal", detail: "synthetic failure" }, runs === 2 ? 500 : 401);
+    if (url === "/api/v1/workspace/queries") {
+      const { page_size } = JSON.parse(String(init?.body));
+      pageSizes.push(page_size);
+      runs++;
+      return runs === 2 || runs === 4
+        ? json({ ...empty, page_size })
+        : json({ code: "internal", detail: "synthetic failure" }, runs === 5 ? 401 : 500);
+    }
     throw new Error(`unexpected request: ${url}`);
   });
 
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Search" }));
   await waitFor(() =>
-    expect(searchAction).toHaveBeenCalledExactlyOnceWith("synthetic", "text", true),
-  );
-  expect(failure).not.toHaveBeenCalled();
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Search" }));
-  await waitFor(() =>
     expect(failure).toHaveBeenCalledExactlyOnceWith("synthetic", "search", expect.any(Error)),
   );
-  expect(searchAction).toHaveBeenCalledOnce();
+  expect(searchAction).not.toHaveBeenCalled();
+  await screen.findByText("Can't load documents");
+  expect(screen.getByText("Error code: 500 internal")).toBeTruthy();
+  expect(screen.queryByText("0 results")).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() =>
+    expect(searchAction).toHaveBeenCalledExactlyOnceWith("synthetic", "text", true),
+  );
+  expect(await screen.findByText("0 results")).toBeTruthy();
+  expect(await screen.findByText("Adjust the search or clear filters.")).toBeTruthy();
+  expect(screen.queryByText("Can't load documents")).toBeNull();
+  // A search that fails after an empty one shows the failure and retries what was asked.
+  await fireEvent.click(screen.getByRole("combobox", { name: "Documents per page: 100" }));
+  await fireEvent.click(screen.getByRole("option", { name: "50" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  await screen.findByText("Can't load documents");
+  expect(screen.queryByText("0 results")).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("0 results")).toBeTruthy();
+  expect(pageSizes).toEqual([100, 100, 50, 50]);
   // A rejected session sends the person to sign in rather than counting a failed search.
   await fireEvent.click(screen.getByRole("button", { name: "Search" }));
-  await waitFor(() => expect(runs).toBe(3));
+  await waitFor(() => expect(runs).toBe(5));
   await screen.findByText(/session expired or was rejected/);
-  expect(failure).toHaveBeenCalledOnce();
+  expect(failure).toHaveBeenCalledTimes(2);
+  expect(searchAction).toHaveBeenCalledTimes(2);
+});
+
+it("keeps frozen results and the selection when the All files lookup fails", async () => {
+  history.replaceState(
+    null,
+    "",
+    `/#web_session=synthetic&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(initialQuery))}`,
+  );
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  });
+  const root = { id: 1000, name: "", kind: "dir", path: "/", revision: 1, size: 0 };
+  const frozen = [row(1), row(2)];
+  const filed = { id: 9, name: "Filed", kind: "dir", path: "/Filed", revision: 1, size: 0 };
+  let matches = frozen;
+  let lookupFails = false;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/v1/path?path=%2F")
+      return lookupFails
+        ? Response.json({ detail: "synthetic failure" }, { status: 500 })
+        : Response.json(root);
+    if (url.startsWith("/api/v1/nodes/1000/children"))
+      return Response.json({
+        directory: root,
+        items: [filed],
+        total: 1,
+        limit: 1000,
+        offset: 0,
+      });
+    if (url.startsWith("/api/v1/tags?") || url.startsWith("/api/v1/saved-queries?"))
+      return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
+    if (url === "/api/v1/processing/profiles") return Response.json([]);
+    if (url === "/api/v1/queries/parse")
+      return Response.json({
+        query: initialQuery,
+        query_fingerprint: snapshot(initialQuery, [], {}, 0).query_fingerprint,
+        dependencies: [],
+      });
+    if (url === "/api/v1/queries/highlights")
+      return Response.json({
+        query_fingerprint: snapshot(initialQuery, [], {}, 0).query_fingerprint,
+        dependencies: [],
+        terms: [],
+      });
+    if (url === "/api/v1/workspace/queries")
+      return Response.json(
+        snapshot(JSON.parse(String(init?.body)).query, matches, {}, matches.length),
+      );
+    return Response.json({ detail: "not under test" }, { status: 404 });
+  });
+
+  render(App);
+  await screen.findAllByText(filed.name);
+  await fireEvent.click(await screen.findByRole("button", { name: "Search" }));
+  const select = await screen.findByRole("checkbox", { name: `Select ${frozen[1]!.path}` });
+  await fireEvent.click(select);
+  lookupFails = true;
+  await fireEvent.click(screen.getByRole("button", { name: "All files" }));
+  expect(await screen.findByText("synthetic failure")).toBeTruthy();
+  expect(screen.getByText("2 results")).toBeTruthy();
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: `Select ${frozen[1]!.path}` }).checked,
+  ).toBe(true);
+  // The next frozen run clears the lookup error.
+  matches = [];
+  await fireEvent.click(screen.getByRole("button", { name: /^Size/ }));
+  await screen.findByText("0 results");
+  expect(screen.queryByText("synthetic failure")).toBeNull();
+  // With nothing frozen on screen, the failed lookup takes the whole list.
+  await fireEvent.click(screen.getByRole("button", { name: "All files" }));
+  expect(await screen.findByText("Error code: 500")).toBeTruthy();
+  expect(screen.queryByText("0 results")).toBeNull();
+  expect(screen.queryAllByText(filed.name)).toEqual([]);
 });
 
 it("keeps each frozen run's empty outcome after a newer run supersedes it", async () => {
@@ -887,7 +1002,7 @@ it("retains edits made while a submitted search is still running", async () => {
   await screen.findByRole("region", { name: "Frozen query results" });
   expect((screen.getByLabelText("Filters JSON") as HTMLTextAreaElement).value).toBe('{"size_min":');
   await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   expect(screen.getByRole("combobox", { name: "Documents per page: 50" })).toBeTruthy();
   expect((screen.getByLabelText("Filters JSON") as HTMLTextAreaElement).value).toBe('{"size_min":');
 });
@@ -1080,7 +1195,7 @@ it("keeps a tagged snapshot and its selection when the inspector removes the act
   );
   await fireEvent.click(await screen.findByRole("option", { name: "frozen (1)" }));
   await screen.findByText("Documents tagged");
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(screen.getByRole("button", { name: "Search" }));
   await screen.findByRole("region", { name: "Frozen query results" });
   await fireEvent.click(screen.getByRole("checkbox", { name: `Select ${frozen.path}` }));
@@ -1212,7 +1327,7 @@ it("uses the inspector's confirmed revision for Tag selected during Advanced sea
   });
   render(App);
   await screen.findByRole("button", { name: "Remove tag frozen" });
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(screen.getByRole("button", { name: "Search" }));
   await fireEvent.click(await screen.findByRole("button", { name: "Add tag" }));
   const dialog = await screen.findByRole("dialog", { name: "Manage tags for report-2.pdf" });

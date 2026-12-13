@@ -2,9 +2,10 @@
   import * as generated from "./generated/docbank.js";
   import { onMount } from "svelte";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
-  import { LoadError, Button, IconButton, Spinner, SelectDropdown, Table } from "@kenn-io/kit-ui";
+  import { Button, IconButton, Spinner, SelectDropdown, Table, LoadError } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
-  import { APIError, NetworkError } from "./api-transport.js";
+  import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { type Job, type LaneControl, type WatchProcessingStatus } from "./generated/docbank.js";
   import { jobLanes, laneTitle } from "./jobs.js";
   import { formatBytes } from "./format.js";
@@ -19,8 +20,9 @@
 
   let items = $state<Job[]>([]);
   let loading = $state(true);
-  let loadError = $state("");
-  let loadFailure = $state<unknown>();
+  // A thrown cause, or the message a successful response carried.
+  let loadCause = $state.raw<unknown>();
+  const loadError = $derived(loadCause === undefined ? "" : errorText(loadCause));
   let actionError = $state("");
   let controls = $state<LaneControl[]>([]);
   let generation = 0;
@@ -47,23 +49,21 @@
     if (!quiet) {
       loading = true;
       actionError = "";
-      loadError = "";
+      loadCause = undefined;
     }
     try {
       const next = await generated.listJobs({ session });
       if (request !== generation) return;
       items = next.items;
       controls = next.lanes ?? [];
-      loadError = next.lane_controls_error ?? "";
-      loadFailure = undefined;
+      loadCause = next.lane_controls_error;
     } catch (cause) {
       if (request !== generation) return;
       if (cause instanceof APIError && cause.status === 401) {
         handleFailure(cause);
         return;
       }
-      loadFailure = cause;
-      loadError = cause instanceof Error ? cause.message : String(cause);
+      loadCause = cause;
     } finally {
       if (request === generation) {
         loading = false;
@@ -251,10 +251,8 @@
       <LoadError
         align="top"
         title="Can't load background jobs"
-        message={loadError}
-        code={loadFailure instanceof APIError ? loadFailure.code || loadFailure.status : undefined}
-        unreachable={loadFailure instanceof NetworkError}
         onretry={() => void refresh()}
+        {...loadErrorProps(loadCause)}
       />
     {:else}
       {#if loadError}<p class="error" role="alert">{loadError}</p>{/if}

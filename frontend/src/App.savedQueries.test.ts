@@ -82,7 +82,7 @@ it("restores a full query beside sign-in without running it as empty-text folder
     ),
   ).toBe(false);
 
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(screen.getByRole("button", { name: "Save…" }));
   await fireEvent.click(screen.getByText("Edit as JSON"));
   expect(
@@ -97,7 +97,7 @@ it("restores a full query beside sign-in without running it as empty-text folder
   expect(
     (screen.getByRole("searchbox", { name: "Search documents" }) as HTMLInputElement).value,
   ).toBe(kept.text);
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(screen.getByRole("button", { name: "Save…" }));
   await fireEvent.click(screen.getByText("Edit as JSON"));
   expect(
@@ -119,14 +119,14 @@ it("restores a full query beside sign-in without running it as empty-text folder
   await fireEvent.click(screen.getByRole("button", { name: "New highlight list" }));
   expect(screen.getByLabelText("Term 1")).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await fireEvent.click(
     screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
   );
   await fireEvent.click(screen.getByRole("option", { name: "review (0)" }));
   await screen.findByText("Documents tagged");
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(screen.getByRole("button", { name: "Save…" }));
   await fireEvent.click(screen.getByText("Edit as JSON"));
   expect(
@@ -141,7 +141,7 @@ it("restores a full query beside sign-in without running it as empty-text folder
     ),
   ).toBe(false);
   await fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(screen.getByRole("button", { name: "Search" }));
   await waitFor(() =>
     expect(

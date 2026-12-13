@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
 import App from "./App.svelte";
 import { root } from "./version-test-fixtures.js";
 
@@ -45,6 +45,8 @@ it("offers no Lock web session in a host-embedded tab signed in by a fragment se
   render(App);
   await screen.findByRole("button", { name: "Photos" });
   expect(screen.queryByRole("button", { name: "Lock web session" })).toBeNull();
+  const nav = screen.getByRole("navigation", { name: "Docbank navigation" });
+  expect(within(nav).queryByText("Docbank")).toBeNull();
 });
 
 it("keeps Sign out for a key sign-in in a host-embedded tab", async () => {

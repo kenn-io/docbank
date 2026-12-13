@@ -207,7 +207,7 @@ describe("background jobs drawer", () => {
   });
 
   it.each([
-    ["initial load", 503, { detail: "busy" }, "busy"],
+    ["initial load", 503, { detail: "busy" }, "busy", "Error code: 503"],
     [
       "lane controls",
       200,
@@ -216,10 +216,11 @@ describe("background jobs drawer", () => {
         lane_controls_error: "Lane controls are unavailable",
       },
       "Lane controls are unavailable",
+      "Error code: unknown",
     ],
   ])(
     "keeps the unavailable %s error while a poll is pending and recovers through retry",
-    async (_failure, status, body, message) => {
+    async (_failure, status, body, message, code) => {
       vi.useFakeTimers();
       const writeText = vi.fn().mockResolvedValue(undefined);
       vi.stubGlobal("navigator", { clipboard: { writeText } });
@@ -236,6 +237,7 @@ describe("background jobs drawer", () => {
         render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
         await vi.advanceTimersByTimeAsync(0);
         expect(screen.getByText("Can't load background jobs")).toBeTruthy();
+        expect(screen.getByText(code)).toBeTruthy();
         expect(screen.queryByText("Nothing running")).toBeNull();
         await vi.advanceTimersByTimeAsync(2000);
         expect(globalThis.fetch).toHaveBeenCalledTimes(2);
