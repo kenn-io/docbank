@@ -273,10 +273,21 @@ it("shows the producer's image understanding text exactly as transcribed", async
   ).resolves.toBe(expected);
 });
 
-it("keeps text from another provider byte-for-byte", async () => {
+it("unescapes punctuation in text from another provider", async () => {
   await expect(
     readArtifact(renditionArtifact(escapedImageText), "compatible-ocr.extract-v1"),
-  ).resolves.toBe(escapedImageText);
+  ).resolves.toBe(
+    "\n\t  # Machine-generated image understanding\n\nflames. C:\\dir \\a\n\t\tline (1)  \n\n",
+  );
+});
+
+it("shows saved text as the document wrote it and keeps code fences", async () => {
+  const markdown =
+    "Vendor\\: Acme \\$1\\,250\\.00 QX\\-4471 C:\\\\dir\n" +
+    "```go\na\n```\nbetween\\.\n```sh\nb\n```\n";
+  await expect(readArtifact(renditionArtifact(markdown))).resolves.toBe(
+    "Vendor: Acme $1,250.00 QX-4471 C:\\dir\n```go\na\n```\nbetween.\n```sh\nb\n```\n",
+  );
 });
 
 it.each(["body digest", "generation header"])("rejects a wrong %s", async (problem) => {
