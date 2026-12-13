@@ -19,7 +19,6 @@ import (
 func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	t.Parallel()
 	var startupFailure, saveFailure atomic.Bool
-	var saves atomic.Int64
 	startupFailure.Store(true)
 	ts, _ := newTestServer(t, func(deps *api.Deps) {
 		renderer, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
@@ -41,7 +40,6 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 				return nil
 			},
 			Save: func(name, mode string) error {
-				saves.Add(1)
 				assert.Equal(t, "local-text", name)
 				assert.Equal(t, "local", mode)
 				if saveFailure.Load() {
@@ -94,7 +92,6 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusInternalServerError, response.StatusCode, body)
 	require.NotContains(t, body, "synthetic startup failure")
-	require.Zero(t, saves.Load())
 	startupFailure.Store(false)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)

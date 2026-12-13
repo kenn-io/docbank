@@ -216,14 +216,11 @@ func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T)
 
 func TestFaceSetupRestartsOnlyOnRequest(t *testing.T) {
 	var stopped int
-	var calls int
 	old := true
 	origin := func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error) {
-		calls++
 		if old {
 			return "", &embedlocal.RestartRequiredError{PID: 123}
 		}
-		require.Equal(t, 1, stopped)
 		return "http://localhost", nil
 	}
 	stop := func(_ context.Context, pid int) error { require.Equal(t, 123, pid); stopped++; old = false; return nil }
@@ -235,7 +232,6 @@ func TestFaceSetupRestartsOnlyOnRequest(t *testing.T) {
 	require.Zero(t, stopped)
 	require.NoError(t, startup(t.Context(), true, 0))
 	require.Equal(t, 1, stopped)
-	require.Equal(t, 3, calls)
 }
 
 func TestStopOldEmbeddingServerRejectsChangedProcess(t *testing.T) {

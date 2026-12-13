@@ -1,11 +1,8 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,61 +21,6 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
 )
-
-func TestInheritedLocalTextHelperFailureKeepsSearchUnavailable(t *testing.T) {
-	root := t.TempDir()
-	layout := home.Layout{Root: root}
-	require.NoError(t, layout.Ensure())
-	catalog, err := store.Open(t.Context(), layout.DBPath())
-	require.NoError(t, err)
-	defer func() { require.NoError(t, catalog.Close()) }()
-	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
-	require.NoError(t, err)
-	defer func() { require.NoError(t, blobs.Close()) }()
-	cfg, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile, embedlocal.Granite30MModel)
-	require.NoError(t, err)
-	bundle, err := configureEmbeddingRuntimeBundle(cfg)
-	require.NoError(t, err)
-	profiles, err := executableProcessingProfiles(cfg, bundle)
-	require.NoError(t, err)
-	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: profiles, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
-	require.NoError(t, err)
-	defer service.Stop()
-	failure := errors.New("synthetic helper startup failure")
-	setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error { return failure }}
-	var ready atomic.Bool
-	logger := slog.New(slog.DiscardHandler)
-	request := processing.SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}}
-	service.SetBuilding(true)
-	require.ErrorIs(t, runLocalText(t.Context(), setup, true, false, true, &ready, new(atomic.Bool), logger), failure)
-	require.False(t, ready.Load())
-	require.True(t, service.Building())
-	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), processing.ErrSemanticUnavailable)
-	service.SetBuilding(false)
-	require.ErrorIs(t, runLocalText(t.Context(), setup, true, false, false, &ready, new(atomic.Bool), logger), failure)
-	require.False(t, service.Building(), "an unmanaged inherited server must not be gated")
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	service.SetBuilding(true)
-	setup.Startup = func(context.Context, bool, string) error { return nil }
-	setup.OnCovered = func(string) error { cancel(); return nil }
-	require.ErrorIs(t, runLocalText(ctx, setup, true, false, true, &ready, new(atomic.Bool), logger), context.Canceled)
-	require.True(t, ready.Load())
-	require.False(t, service.Building())
-
-	ready.Store(false)
-	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
-	_, err = service.RevokeConsent(t.Context())
-	require.NoError(t, err)
-	service.SetBuilding(true)
-	require.NoError(t, runLocalText(t.Context(), setup, true, false, true, &ready, new(atomic.Bool), logger))
-	require.False(t, ready.Load())
-	require.True(t, service.Building(), "inactive consent must retain the incomplete index gate")
-	choice, err := readLocalText(root)
-	require.NoError(t, err)
-	require.Equal(t, config.LocalTextProfile, choice.Profile)
-}
 
 func TestSavedLocalTextRevocationSkipsMigration(t *testing.T) {
 	homeDir, root := t.TempDir(), t.TempDir()

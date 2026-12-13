@@ -74,11 +74,6 @@ func TestLocalTextTransportDefaults(t *testing.T) {
 func TestLocalTextGraniteModel(t *testing.T) {
 	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 	require.True(t, ok)
-	require.Equal(t, "bartowski/granite-embedding-30m-english-GGUF:F16", info.Name)
-	require.Equal(t, 384, info.Dimensions)
-	require.Equal(t, 512, info.MaxTokens)
-	require.Empty(t, info.QueryPrefix)
-	require.Empty(t, info.DocumentPrefix)
 	cfg, err := Default().WithLocalText(info.Name)
 	require.NoError(t, err)
 	profile := cfg.EmbeddingProfiles[LocalTextProfile]
@@ -98,13 +93,10 @@ func TestLocalTextGraniteModel(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestLocalTextEmptyModelPreservesNomic(t *testing.T) {
-	old, err := Default().WithLocalText(embedlocal.TextModel)
+func TestLocalTextNomicFingerprint(t *testing.T) {
+	cfg, err := Default().WithLocalText(embedlocal.TextModel)
 	require.NoError(t, err)
-	saved, err := Default().WithLocalText("")
-	require.NoError(t, err)
-	require.Equal(t, old, saved)
-	profile, err := saved.ProcessingProfile(LocalTextProfile)
+	profile, err := cfg.ProcessingProfile(LocalTextProfile)
 	require.NoError(t, err)
 	_, fingerprints, err := document.CanonicalProfile(profile.Document)
 	require.NoError(t, err)

@@ -34,8 +34,14 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	var portable document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(stored.CanonicalProfile, &portable))
 	portable.Rendition.TrustBoundary = string(renderer.Descriptor().TrustBoundary)
+	embedder := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
+	var embeddings document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, embedder.descriptor).CanonicalProfile, &embeddings))
+	portable.Embeddings = embeddings.Embeddings[:1]
 	config := ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
 		Profiles: map[string]ProfileConfig{"local-text": {Profile: portable, RenditionProvider: renderer,
+			EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
+			Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
 			RerankingProvider:   consumerReranker{source: &consumerSource{}},
 			RerankingProfile:    retrieval.RerankingProfile{ID: "synthetic-reranker", MaxCandidates: 2, MaxExcerptBytes: 4096},
 			RerankingDeadline:   time.Second,
@@ -59,8 +65,8 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	// Preview and apply review the operation without reopening originals.
 	plan, err := setup.Plan(t.Context(), "local")
 	require.NoError(t, err)
-	require.Len(t, plan.Flow, 2)
-	require.Equal(t, "reranking", plan.Flow[1].Capability)
+	require.Len(t, plan.Flow, 4)
+	require.Equal(t, "reranking", plan.Flow[3].Capability)
 	_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
 	require.ErrorIs(t, err, gateFailure)
 	require.Equal(t, "previous-profile", saved)
@@ -77,9 +83,14 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	require.ErrorIs(t, err, ErrPlanChanged)
 	require.Equal(t, "previous-profile", saved)
 	nextConfig = config
+	startupFailure := errors.New("synthetic startup failure")
+	setup.Startup = func(context.Context, bool, string) error { return startupFailure }
+	_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
+	require.ErrorIs(t, err, startupFailure)
+	require.Equal(t, "previous-profile", saved)
 	for _, request := range service.profileConsentRequests(service.profiles["local-text"]) {
 		_, err := fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
-		require.Error(t, err, "failed approval must leave consent unsaved")
+		require.Error(t, err, "startup failure must leave consent unsaved")
 	}
 	setup.Startup = func(context.Context, bool, string) error { return nil }
 	setup.Save = func(string, string) error { return saveFailure }
@@ -703,6 +714,7 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 		partial   bool
 		active    bool
 		unmanaged bool
+		previous  bool
 	}{
 		{name: "undecided", active: true},
 		{name: "shared server", active: true, unmanaged: true},
@@ -714,6 +726,8 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 		{name: "partial grant", partial: true},
 		{name: "expired"},
 		{name: "active", active: true},
+		{name: "previous renewed", previous: true, revoke: true, active: true},
+		{name: "previous expired", previous: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
@@ -721,9 +735,25 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 			portable := original.portable
 			portable.Rendition = new(*portable.Rendition)
 			portable.Rendition.AuthorizationFingerprint = workerHash(tc.name)
-			service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"inherited": {Profile: portable, RenditionProvider: original.provider, EmbeddingProviders: original.embedders, Tokenizers: original.tokenizers}}})
-			require.NoError(t, err)
-			defer service.Stop()
+			makeService := func() *Service {
+				service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"inherited": {Profile: portable, RenditionProvider: original.provider, EmbeddingProviders: original.embedders, Tokenizers: original.tokenizers}}})
+				require.NoError(t, err)
+				t.Cleanup(service.Stop)
+				return service
+			}
+			var err error
+			service := makeService()
+			var previous *Service
+			if tc.previous {
+				portable.Rendition = new(*portable.Rendition)
+				portable.Rendition.AuthorizationFingerprint = workerHash("previous model")
+				previous = makeService()
+				var expiry *time.Time
+				if tc.name == "previous expired" {
+					expiry = new(time.Now().Add(-time.Hour))
+				}
+				require.NoError(t, previous.grantProfileConsent(t.Context(), previous.profiles["inherited"], expiry))
+			}
 			calls := 0
 			setup = &LocalTextSetup{Service: service, Selected: "inherited", Startup: func(_ context.Context, managed bool, model string) error {
 				require.Equal(t, !tc.unmanaged, managed)
@@ -738,12 +768,16 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 				}
 				return nil
 			}}
+			setup.Previous = previous
 			if tc.name == "revoked after grant" {
 				require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["inherited"], nil))
 			}
 			if tc.revoke {
 				_, err = service.RevokeConsent(t.Context())
 				require.NoError(t, err)
+			}
+			if tc.name == "previous renewed" {
+				require.NoError(t, previous.grantProfileConsent(t.Context(), previous.profiles["inherited"], nil))
 			}
 			if tc.name == "reapproved after revocation" {
 				require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["inherited"], nil))
@@ -776,66 +810,6 @@ func TestLocalTextInheritedConsent(t *testing.T) {
 	}
 }
 
-func TestLocalTextInheritedPreviousConsent(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name                                        string
-		revoke, renew, expired, revokeDuringStartup bool
-		want                                        bool
-	}{
-		{name: "active", want: true},
-		{name: "renewed", revoke: true, renew: true, want: true},
-		{name: "revoked", revoke: true},
-		{name: "expired", expired: true},
-		{name: "revoked during startup", revokeDuringStartup: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			fixture, base := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-			original := base.Service.profiles["pdf"]
-			gate := newWorkerTestGate()
-			makeService := func(portable document.ProcessingProfileV1) *Service {
-				service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: gate, SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"inherited": {Profile: portable, RenditionProvider: original.provider, EmbeddingProviders: original.embedders, Tokenizers: original.tokenizers}}})
-				require.NoError(t, err)
-				t.Cleanup(service.Stop)
-				return service
-			}
-			portable := original.portable
-			portable.Rendition = new(*portable.Rendition)
-			portable.Rendition.AuthorizationFingerprint = workerHash("old-model")
-			previous := makeService(portable)
-			portable.Rendition = new(*portable.Rendition)
-			portable.Rendition.AuthorizationFingerprint = workerHash("new-model")
-			current := makeService(portable)
-			var expires *time.Time
-			if tc.expired {
-				expires = new(time.Now().Add(-time.Hour))
-			}
-			require.NoError(t, previous.grantProfileConsent(t.Context(), previous.profiles["inherited"], expires))
-			if tc.revoke {
-				_, err := previous.RevokeConsent(t.Context())
-				require.NoError(t, err)
-			}
-			if tc.renew {
-				require.NoError(t, previous.grantProfileConsent(t.Context(), previous.profiles["inherited"], nil))
-			}
-			setup := &LocalTextSetup{Service: current, Previous: previous, Selected: "inherited", Startup: func(ctx context.Context, _ bool, _ string) error {
-				if tc.revokeDuringStartup {
-					_, err := previous.RevokeConsent(ctx)
-					return err
-				}
-				return nil
-			}}
-			active, err := setup.InitializeInherited(t.Context(), true)
-			require.NoError(t, err)
-			require.Equal(t, tc.want, active)
-			consent, err := current.ProfileConsentActive(t.Context(), "inherited")
-			require.NoError(t, err)
-			require.Equal(t, tc.want, consent)
-		})
-	}
-}
-
 func TestLocalTextStartsEachChunkModel(t *testing.T) {
 	t.Parallel()
 	var started []string
@@ -852,9 +826,6 @@ func TestLocalTextStartsEachChunkModel(t *testing.T) {
 	}}}
 	require.NoError(t, setup.startTextModels(t.Context(), true, profile))
 	require.Equal(t, []string{"nomic", "granite"}, started)
-	startupFailure := errors.New("synthetic startup failure")
-	setup.Startup = func(context.Context, bool, string) error { return startupFailure }
-	require.ErrorIs(t, setup.startTextModels(t.Context(), true, profile), startupFailure)
 }
 
 func TestLocalTextInheritedStartupHoldsActivity(t *testing.T) {
@@ -1252,6 +1223,10 @@ func TestLocalTextBuildingGatesNamedSearch(t *testing.T) {
 	service.profiles[config.LocalTextProfile] = service.profiles["pdf"]
 	profile := service.profiles[config.LocalTextProfile]
 	service.SetBuilding(true)
+	for _, mode := range []string{"auto", "hybrid", "lexical", "semantic"} {
+		request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: mode, BindingID: "unknown", AllLive: &store.SearchOptions{}}
+		require.ErrorIs(t, service.ValidateSearch(t.Context(), request), store.ErrNotFound, mode)
+	}
 	for _, mode := range []string{"auto", "hybrid"} {
 		request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: mode, AllLive: &store.SearchOptions{}}
 		prepared, err := service.prepareSearch(request, profile)
@@ -1267,88 +1242,61 @@ func TestLocalTextBuildingGatesNamedSearch(t *testing.T) {
 	require.Equal(t, retrieval.ModeHybrid, prepared.mode)
 }
 
-func localTextFailedJobFixture(t *testing.T, provider document.EmbeddingProvider) (publicationFixture, *LocalTextSetup) {
-	t.Helper()
-	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
-	setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
-	setup.Selected = config.LocalTextProfile
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-	require.NoError(t, err)
-	_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
-	require.NoError(t, err)
-	return fixture, setup
-}
-
-func TestLocalTextFailedDocumentFinishesCoverage(t *testing.T) {
+func TestLocalTextBuildingFinishes(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}}
-		fixture, setup := localTextFailedJobFixture(t, provider)
-		setup.Service.SetBuilding(true)
-		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "failed.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-		require.NoError(t, err)
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- setup.Backfill(ctx, nil) }()
-		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
-		for range 20 {
-			synctest.Wait()
-			if !setup.Service.building.Load() {
-				break
-			}
-			time.Sleep(time.Second)
-		}
-		require.False(t, setup.Service.building.Load())
-		jobs, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID, setup.Service.profiles[setup.Selected].record.Fingerprint)
-		require.NoError(t, err)
-		require.Len(t, jobs, 1)
-		require.Equal(t, "failed", jobs[0].State)
-	})
-}
-
-func TestLocalTextBuildingWaitsForConsent(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-		setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
-		setup.Selected = config.LocalTextProfile
-		version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-		require.NoError(t, err)
-		_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
-		require.NoError(t, err)
-		_, err = setup.Service.RevokeConsent(t.Context())
-		require.NoError(t, err)
-		setup.Service.SetBuilding(true)
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- setup.Backfill(ctx, nil) }()
-		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
-		synctest.Wait()
-		require.True(t, setup.Service.building.Load())
-		require.NoError(t, setup.Service.grantProfileConsent(t.Context(), setup.Service.profiles[setup.Selected], nil))
-		for range 20 {
-			synctest.Wait()
-			if !setup.Service.building.Load() {
-				break
-			}
-			time.Sleep(time.Second)
-		}
-		require.False(t, setup.Service.building.Load())
-	})
-}
-
-func TestLocalTextBuildingRejectsUnknownBinding(t *testing.T) {
-	t.Parallel()
-	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-	service := setup.Service
-	service.profiles[config.LocalTextProfile] = service.profiles["pdf"]
-	service.SetBuilding(true)
-	for _, mode := range []string{"auto", "hybrid", "lexical", "semantic"} {
-		t.Run(mode, func(t *testing.T) {
-			request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: mode, BindingID: "unknown", AllLive: &store.SearchOptions{}}
-			require.ErrorIs(t, service.ValidateSearch(t.Context(), request), store.ErrNotFound)
+	for _, tc := range []struct {
+		name   string
+		failed bool
+	}{{"failed document", true}, {"waits for consent", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var providers []document.EmbeddingProvider
+				if tc.failed {
+					providers = append(providers, localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), values: []float32{1}})
+				}
+				fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t), providers...)
+				setup.Service.profiles[config.LocalTextProfile] = setup.Service.profiles["pdf"]
+				setup.Selected = config.LocalTextProfile
+				version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
+				require.NoError(t, err)
+				_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
+				require.NoError(t, err)
+				var node store.Node
+				if tc.failed {
+					written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
+					require.NoError(t, err)
+					node, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "failed.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+					require.NoError(t, err)
+				} else {
+					_, err = setup.Service.RevokeConsent(t.Context())
+					require.NoError(t, err)
+				}
+				setup.Service.SetBuilding(true)
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() { done <- setup.Backfill(ctx, nil) }()
+				defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
+				if !tc.failed {
+					synctest.Wait()
+					require.True(t, setup.Service.building.Load())
+					require.NoError(t, setup.Service.grantProfileConsent(t.Context(), setup.Service.profiles[setup.Selected], nil))
+				}
+				for range 20 {
+					synctest.Wait()
+					if !setup.Service.building.Load() {
+						break
+					}
+					time.Sleep(time.Second)
+				}
+				require.False(t, setup.Service.building.Load())
+				if tc.failed {
+					jobs, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID, setup.Service.profiles[setup.Selected].record.Fingerprint)
+					require.NoError(t, err)
+					require.Len(t, jobs, 1)
+					require.Equal(t, "failed", jobs[0].State)
+				}
+			})
 		})
 	}
 }
