@@ -4648,6 +4648,8 @@
       if (request !== generation || session !== webSession) return;
       // This lookup claimed the generation, so a load it replaced cannot clear the spinner.
       loading = false;
+      // Search results draw neither kind of failure, so leave them.
+      leaveSnapshotMode();
       handleLoadFailure(cause, () => void openPath(path));
     }
   }
