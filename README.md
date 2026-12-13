@@ -67,7 +67,13 @@ Windows PowerShell:
 irm https://docbank.ai/install.ps1 | iex
 ```
 
-The installers pick the native Linux, macOS, or Windows archive for amd64 or
+Python ([PyPI](https://pypi.org/project/docbank/)), on Linux, macOS, or Windows:
+
+```bash
+uv tool install docbank   # or: pip install docbank
+```
+
+The install scripts pick the native Linux, macOS, or Windows archive for amd64 or
 arm64. They refuse to install an archive whose digest does not match the
 release's `SHA256SUMS`. You can also download the archives from
 [GitHub Releases](https://github.com/kenn-io/docbank/releases) and verify them

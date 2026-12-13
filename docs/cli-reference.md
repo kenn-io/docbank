@@ -2486,6 +2486,9 @@ Instead, `update` refuses to install and names the package manager's upgrade
 command, such as `brew upgrade docbank`. `--check` still reports the latest
 release with the same guidance.
 
+If you installed from PyPI, run `uv tool upgrade docbank` or
+`pip install --upgrade docbank` instead of `update`.
+
 ## docbank openapi
 
 ```

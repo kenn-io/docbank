@@ -21,7 +21,8 @@ On Windows:
 irm https://docbank.ai/install.ps1 | iex
 ```
 
-Then [try the quickstart](/docs/quickstart/) or read the [setup guide](/docs/setup/).
+The [setup guide](/docs/setup/) also covers installing from PyPI. Then
+[try the quickstart](/docs/quickstart/).
 
 ## Browse and read your documents
 
