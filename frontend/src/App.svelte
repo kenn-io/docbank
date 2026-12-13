@@ -3396,7 +3396,6 @@
     if (!wasSnapshot && !activeQuery && !searchPending && !loadFailure) return;
     if (tagFilterID) void loadTaggedNodes(tagFilterID);
     else if (directory) void loadDirectory(directory.id, false);
-    else void loadRoot();
   }
 
   function reportSubmittedSearch(outcome: Awaited<ReturnType<typeof runSearch>>): void {

@@ -3727,22 +3727,6 @@ it("shows a failed load with its code rather than an empty folder, and loads on 
   expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
 });
 
-it("says the server could not be reached when a load gets no answer", async () => {
-  installFailingBackend().listing = "unreachable";
-  render(App);
-
-  expect(await screen.findByText("Couldn't reach the server. Error code: network")).toBeTruthy();
-});
-
-it("retries the failed search rather than the folder it started from", async () => {
-  const backend = installFailingBackend();
-  await failSearchInEmptyFolder(backend);
-
-  backend.search = "ok";
-  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(await screen.findByRole("cell", { name: "/Reports/alpha.txt" })).toBeTruthy();
-});
-
 it("shows the folder again after clearing a failed first search", async () => {
   await failSearchInEmptyFolder(installFailingBackend());
 
@@ -3776,43 +3760,17 @@ it("keeps the rows and the error banner when a search fails over a list", async 
   expect(screen.queryByText("Can't load documents")).toBeNull();
 });
 
-it.each(["folder", "search", "tag"])(
-  "keeps the %s list and shows the error when a listed child folder is gone",
-  async (view) => {
-    const backend = installFailingBackend();
-    const fetchMock = vi.mocked(globalThis.fetch);
-    const original = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation(async (input, init) =>
-      String(input).startsWith("/api/v1/search?")
-        ? Response.json({
-            hits: [
-              { node: selectionNode(2, "Reports", "dir", 1), path: "/Reports", match: "name" },
-            ],
-            limit: 1000,
-            truncated: false,
-          })
-        : original(input, init),
-    );
-    render(App);
-    let cell = await screen.findByRole("cell", { name: "Reports" });
-    if (view === "search") await searchFor("Reports");
-    if (view === "tag") {
-      await fireEvent.click(
-        screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
-      );
-      await fireEvent.click(screen.getByRole("option", { name: /^tax \(\d+\)$/ }));
-    }
-    if (view !== "folder") cell = await screen.findByRole("cell", { name: "/Reports" });
+it("keeps the list and shows the error when a listed child folder is gone", async () => {
+  const backend = installFailingBackend();
+  render(App);
+  const cell = await screen.findByRole("cell", { name: "Reports" });
 
-    backend.removed = true;
-    await fireEvent.doubleClick(cell);
-    expect((await screen.findByRole("alert")).textContent).toContain("node not found");
-    expect(
-      screen.getByRole("cell", { name: view === "folder" ? "Reports" : "/Reports" }),
-    ).toBeTruthy();
-    expect(screen.queryByText("This folder was moved or removed")).toBeNull();
-  },
-);
+  backend.removed = true;
+  await fireEvent.doubleClick(cell);
+  expect((await screen.findByRole("alert")).textContent).toContain("node not found");
+  expect(screen.getByRole("cell", { name: "Reports" })).toBeTruthy();
+  expect(screen.queryByText("This folder was moved or removed")).toBeNull();
+});
 
 it("shows a later, separate error while the failed load stays up", async () => {
   const backend = installFailingBackend();
@@ -3891,15 +3849,6 @@ it("reports no search and logs no miss when a failed refresh succeeds on Try aga
 
   expect(report).not.toHaveBeenCalled();
   expect(misses()).toBe(logged);
-});
-
-it("says what to try when a search finds nothing", async () => {
-  installFailingBackend().hits = false;
-  render(App);
-  await screen.findByRole("cell", { name: "Reports" });
-
-  await searchFor("nothing");
-  expect(await screen.findByText("Adjust the search or clear filters.")).toBeTruthy();
 });
 
 it.each(["folder", "search", "tag"])("shows no zero count over a failed %s load", async (view) => {

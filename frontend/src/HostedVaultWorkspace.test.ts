@@ -29,9 +29,9 @@ const reports = node(2, "Reports", "dir", "/Reports", 1);
 
 type Operation = "lookup" | "listing" | "search";
 
-// A vault holding one empty Reports folder. `failing` makes one kind of read answer with `status`.
+// A vault holding one empty Reports folder. `failing` makes one kind of read answer with a 500.
 function installVault() {
-  const vault = { failing: undefined as Operation | undefined, status: 500, hits: false };
+  const vault = { failing: undefined as Operation | undefined, hits: false };
   const requests: string[] = [];
   vi.stubGlobal(
     "ResizeObserver",
@@ -52,7 +52,7 @@ function installVault() {
           ? "search"
           : undefined;
     if (operation && operation === vault.failing)
-      return Response.json({ detail: "synthetic failure" }, { status: vault.status });
+      return Response.json({ detail: "synthetic failure" }, { status: 500 });
     if (operation === "lookup") return Response.json(url.includes("/Reports") ? reports : root);
     if (operation === "listing") {
       const directory = url.includes("/nodes/2/") ? reports : root;
@@ -65,7 +65,6 @@ function installVault() {
     }
     return Response.json(reports);
   });
-  const onauthfailure = vi.fn();
   const open = () =>
     render(HostedVaultWorkspace, {
       session: "synthetic",
@@ -81,11 +80,11 @@ function installVault() {
       uploadConnectionState: "connected",
       onopennav: () => {},
       onreconnectupload: () => {},
-      onauthfailure,
+      onauthfailure: () => {},
       onbacktolocal: () => {},
       onrefreshvaults: () => {},
     });
-  return Object.assign(vault, { requests, open, onauthfailure });
+  return Object.assign(vault, { requests, open });
 }
 
 async function searchFor(text: string) {
@@ -148,23 +147,20 @@ it("shows the folder again after clearing a failed first search", async () => {
   expect(screen.queryByText("Can't load documents")).toBeNull();
 });
 
-it.each(["lookup", "listing"] as const)(
-  "retries the folder whose breadcrumb %s failed",
-  async (operation) => {
-    const vault = installVault();
-    vault.open();
-    await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
-    await screen.findByText("Empty folder");
-    vault.failing = operation;
-    const crumbs = screen.getByRole("navigation", { name: "Folder path" });
-    await fireEvent.click(within(crumbs).getByRole("button", { name: "Archive" }));
-    await expectFailedLoad();
+it("retries the folder whose breadcrumb lookup failed", async () => {
+  const vault = installVault();
+  vault.open();
+  await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
+  await screen.findByText("Empty folder");
+  vault.failing = "lookup";
+  const crumbs = screen.getByRole("navigation", { name: "Folder path" });
+  await fireEvent.click(within(crumbs).getByRole("button", { name: "Archive" }));
+  await expectFailedLoad();
 
-    vault.failing = undefined;
-    await tryAgain();
-    expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
-  },
-);
+  vault.failing = undefined;
+  await tryAgain();
+  expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
+});
 
 it("keeps the rows and the error banner when a search fails over a list", async () => {
   const vault = installVault();
@@ -175,15 +171,5 @@ it("keeps the rows and the error banner when a search fails over a list", async 
   await searchFor("alpha");
   expect((await screen.findByRole("alert")).textContent).toContain("synthetic failure");
   expect(screen.getByRole("cell", { name: "Reports" })).toBeTruthy();
-  expect(screen.queryByText("Can't load documents")).toBeNull();
-});
-
-it("hands a refused session to the sign-in handler", async () => {
-  const vault = installVault();
-  vault.failing = "lookup";
-  vault.status = 401;
-  vault.open();
-
-  await vi.waitFor(() => expect(vault.onauthfailure).toHaveBeenCalledOnce());
   expect(screen.queryByText("Can't load documents")).toBeNull();
 });

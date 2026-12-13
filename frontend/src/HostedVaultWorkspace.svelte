@@ -422,7 +422,7 @@
       } else if (isHostedBlockingError(cause)) {
         handleHostedError(cause);
       } else {
-        verifyError = errorText(cause);
+        verifyError = cause instanceof Error ? cause.message : String(cause);
       }
     } finally {
       if (verifyController === controller) verifying = false;
