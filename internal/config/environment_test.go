@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -100,6 +101,27 @@ func TestEnvironmentSecretFilesFailClosed(t *testing.T) {
 		t.Setenv("DOCBANK_API_KEY_FILE", t.TempDir())
 		_, err := Load(t.TempDir())
 		require.Error(t, err)
+	})
+	t.Run("padded path", func(t *testing.T) {
+		clearServerEnvironment(t)
+		dir := privateSecretDir(t)
+		writePrivateSecret(t, filepath.Join(dir, "key"), "synthetic-key")
+		// Windows drops trailing spaces from names, so only "key" exists there.
+		padded := filepath.Join(dir, "key") + " "
+		if runtime.GOOS != "windows" {
+			writePrivateSecret(t, padded, "synthetic-padded-key")
+		}
+		for _, path := range []string{padded, " " + filepath.Join(dir, "key")} {
+			value, err := ReadSecretFile(path)
+			require.ErrorContains(t, err, "leading or trailing whitespace")
+			assert.Empty(t, value)
+			assert.NotContains(t, err.Error(), dir)
+			t.Setenv("DOCBANK_API_KEY_FILE", path)
+			value, _, err = EnvironmentSecret("DOCBANK_API_KEY")
+			require.ErrorContains(t, err, "leading or trailing whitespace")
+			assert.Empty(t, value)
+			assert.NotContains(t, err.Error(), dir)
+		}
 	})
 	t.Run("conflict", func(t *testing.T) {
 		clearServerEnvironment(t)

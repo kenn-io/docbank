@@ -112,6 +112,10 @@ func EnvironmentSecret(name string) (string, bool, error) {
 // ReadSecretFile reads one secret from a private file, expanding a leading ~/
 // and dropping trailing CR/LF. Its errors name neither the path nor the contents.
 func ReadSecretFile(path string) (string, error) {
+	// Ref.Resolve trims the path, which would read a different file.
+	if path != strings.TrimSpace(path) {
+		return "", errors.New("secret file path must not have leading or trailing whitespace")
+	}
 	secret, err := secretref.Ref{File: path}.Resolve()
 	// SourceError's own text includes the path; only its reason is safe to show.
 	if source, ok := errors.AsType[*secretref.SourceError](err); ok {
