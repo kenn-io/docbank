@@ -177,6 +177,16 @@ it.each<
     "On · embed.example.test:4600",
     false,
   ],
+  [
+    "as rebuilding",
+    { status: { ...localOff, active: true, provider: "local", rebuilding: true } },
+    "Rebuilding",
+    false,
+    async () => {
+      expect(screen.getByText("Keyword search works meanwhile")).toBeTruthy();
+      expect(screen.queryByText("On")).toBeNull();
+    },
+  ],
 ])("shows Search by meaning %s", async (_name, setup, text, turnOn, check) => {
   const props = open("search-by-meaning", setup);
   expect(await screen.findByText(text)).toBeTruthy();

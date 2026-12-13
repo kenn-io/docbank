@@ -193,7 +193,7 @@ func inheritedLocalText(profiles map[string]processing.ProfileConfig) (config.Lo
 }
 
 // localTextCandidate moves one compatible recipe, or supplies the plaintext fallback.
-func localTextCandidate(cfg config.Config, mode, name string) (config.Config, error) {
+func localTextCandidate(cfg config.Config, mode, name, model string) (config.Config, error) {
 	if mode != "auto" && mode != "local" {
 		return cfg, processing.ErrProfileNotConfigured
 	}
@@ -233,7 +233,7 @@ func localTextCandidate(cfg config.Config, mode, name string) (config.Config, er
 		return candidate, nil
 	}
 	var err error
-	candidate, err = candidate.WithLocalText()
+	candidate, err = candidate.WithLocalText(model)
 	if err != nil {
 		return cfg, err
 	}
@@ -271,7 +271,7 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 	candidate.ProcessingProfiles = maps.Clone(cfg.ProcessingProfiles)
 	recipe, ok := cfg.ProcessingProfiles[name]
 	if !ok && name == config.LocalTextProfile {
-		local, err := localTextCandidate(cfg, "local", name)
+		local, err := localTextCandidate(cfg, "local", name, embedlocal.TextModel)
 		if err != nil {
 			return cfg, nil, err
 		}
@@ -416,12 +416,13 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	return p, nil
 }
 
-func localTextStartup(ctx context.Context, managed bool, _ string) error {
-	if !managed {
-		return nil
+func localTextStartupWith(origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error) func(context.Context, bool, string) error {
+	return func(ctx context.Context, managed bool, model string) error {
+		if !managed || model == "" {
+			return nil
+		}
+		return startWithRestart(ctx, origin, stop, model, func(context.Context, int64) (bool, error) { return true, nil })
 	}
-	_, err := localEmbeddingOrigin(ctx, embedlocal.TextModel, func(context.Context, int64) (bool, error) { return true, nil })
-	return err
 }
 
 func projectLocalTextProfile(cfg config.Config, profiles map[string]processing.ProfileConfig, candidate config.Config, name string, selected processing.ProfileConfig) (config.Config, error) {
@@ -474,35 +475,54 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 	return cfg, selectedProfiles
 }
 
-func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, managed bool, ready *atomic.Bool, logger *slog.Logger) error {
+func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, saved, managed bool, ready, restartPending *atomic.Bool, logger *slog.Logger) error {
 	if inherited {
-		active, err := setup.InitializeInherited(ctx, managed)
-		if err != nil || !active {
+		active, err := initializeLocalText(ctx, setup, managed, restartPending)
+		if err != nil {
 			return err
+		}
+		if !active && !saved {
+			return nil
 		}
 		ready.Store(true)
 	}
 	return setup.Backfill(ctx, logger)
 }
 
-func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending, inherited, inheritedReady bool) (api.LocalTextStatus, error) {
+// initializeLocalText asks for a daemon restart if the helper fails to start,
+// either now or after consent is renewed.
+func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, managed bool, restartPending *atomic.Bool) (bool, error) {
+	setup.StartupFailed = func() { restartPending.Store(true) }
+	active, err := setup.InitializeInherited(ctx, managed)
+	if err != nil {
+		// The worker exits here, so only a restart can try again.
+		setup.StartupFailed()
+	}
+	return active, err
+}
+
+func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending bool, inherited *processing.LocalTextSetup, inheritedReady bool) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
 	for _, profile := range service.Profiles() {
 		if len(profile.QueryEmbeddingBindings) == 0 {
 			continue
 		}
-		if inherited && profile.Name == config.LocalTextProfile {
-			active, err := service.ProfileConsentActive(ctx, profile.Name)
+		rebuilding := profile.Name == config.LocalTextProfile && service.Building()
+		if inherited != nil && profile.Name == config.LocalTextProfile {
+			eligible, err := service.ProfileConsentActive(ctx, profile.Name)
+			if err == nil && !eligible {
+				eligible, err = inherited.InheritedConsentEligible(ctx)
+			}
 			if err != nil {
 				return status, err
 			}
-			if !active || !inheritedReady {
+			if !eligible || (!inheritedReady && !rebuilding) {
 				continue
 			}
 		}
 		name := profile.QueryEmbeddingBindings[0]
 		binding := profiles[profile.Name].EmbeddingDisclosures[name]
-		status.Active, status.Provider = true, "configured"
+		status.Active, status.Provider, status.Rebuilding = true, "configured", rebuilding && !restartPending
 		if endpoint, err := url.Parse(binding.Endpoint); err == nil {
 			if endpoint.Scheme == "managed" {
 				status.Provider = "local"
@@ -514,7 +534,7 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 		}
 		return status, nil
 	}
-	files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true})
+	files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: embedlocal.Granite30MModel})
 	if err != nil {
 		return status, fmt.Errorf("inspect local embeddings: %w", err)
 	}

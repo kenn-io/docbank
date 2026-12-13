@@ -175,12 +175,12 @@ const MaxProcessingConsentGrants = 2 + 3*document.MaxProcessingEmbeddings
 // GrantConsentSet atomically records the independently scoped grants produced
 // by one reviewed processing plan and gives them one status association.
 func (s *Store) GrantConsentSet(ctx context.Context, requests []ProcessingConsentGrantRequest) ([]ProcessingConsentGrant, error) {
-	return s.grantConsentSet(ctx, requests, false)
+	return s.grantConsentSet(ctx, requests, false, nil)
 }
 
 // GrantConsentSetIfUndecided grants only if every operation is undecided and the scope has no revocation.
 func (s *Store) GrantConsentSetIfUndecided(ctx context.Context, requests []ProcessingConsentGrantRequest) (bool, error) {
-	_, err := s.grantConsentSet(ctx, requests, true)
+	_, err := s.grantConsentSet(ctx, requests, true, nil)
 	if errors.Is(err, errConsentNotUndecided) {
 		return false, nil
 	}
@@ -189,7 +189,19 @@ func (s *Store) GrantConsentSetIfUndecided(ctx context.Context, requests []Proce
 
 var errConsentNotUndecided = errors.New("processing consent is already decided")
 
-func (s *Store) grantConsentSet(ctx context.Context, requests []ProcessingConsentGrantRequest, undecided bool) ([]ProcessingConsentGrant, error) {
+// GrantInheritedConsentSet copies active source grants, or grants an undecided source and target.
+func (s *Store) GrantInheritedConsentSet(ctx context.Context, source []ProviderOperationAuthorizationRequest, target []ProcessingConsentGrantRequest) (bool, error) {
+	if len(source) == 0 || len(source) > MaxProcessingConsentGrants {
+		return false, ErrInvalidProcessingConsentRequest
+	}
+	_, err := s.grantConsentSet(ctx, target, false, source)
+	if errors.Is(err, errConsentNotUndecided) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *Store) grantConsentSet(ctx context.Context, requests []ProcessingConsentGrantRequest, undecided bool, source []ProviderOperationAuthorizationRequest) ([]ProcessingConsentGrant, error) {
 	if len(requests) == 0 || len(requests) > MaxProcessingConsentGrants {
 		return nil, fmt.Errorf("processing consent set must contain between 1 and %d grants", MaxProcessingConsentGrants)
 	}
@@ -237,6 +249,54 @@ func (s *Store) grantConsentSet(ctx context.Context, requests []ProcessingConsen
 		if undecided {
 			if err := s.checkConsentUndecidedTx(ctx, tx, requests, issuedAt); err != nil {
 				return err
+			}
+		}
+		if source != nil {
+			var expiry time.Time
+			active, required := 0, 0
+			for _, request := range source {
+				if request.Principal != requests[0].Principal || request.Scope != requests[0].Scope {
+					return ErrInvalidProcessingConsentRequest
+				}
+				authorization, err := s.authorizeProviderOperationTx(ctx, tx, request, issuedAt)
+				if errors.Is(err, ErrProcessingConsentRequired) {
+					required++
+					continue
+				}
+				if errors.Is(err, ErrProcessingConsentExpired) || errors.Is(err, ErrProcessingConsentRevoked) {
+					return errConsentNotUndecided
+				}
+				if err != nil {
+					return err
+				}
+				active++
+				if !authorization.expiresAt.IsZero() && (expiry.IsZero() || authorization.expiresAt.Before(expiry)) {
+					expiry = authorization.expiresAt
+				}
+			}
+			if active != 0 && required != 0 {
+				return errConsentNotUndecided
+			}
+			if active == 0 {
+				if err := s.checkConsentUndecidedTx(ctx, tx, requests, issuedAt); err != nil {
+					return err
+				}
+			}
+			for i, request := range requests {
+				if request.Principal != source[0].Principal || request.Scope != source[0].Scope {
+					return ErrInvalidProcessingConsentRequest
+				}
+				_, err := s.authorizeProviderOperationTx(ctx, tx, ProviderOperationAuthorizationRequest{Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: request.ProfileFingerprint, DisclosureFingerprint: request.DisclosureFingerprint, InputClasses: request.InputClasses, RetainedArtifactClasses: request.RetainedArtifactClasses}, issuedAt)
+				if !errors.Is(err, ErrProcessingConsentRequired) {
+					if err == nil || errors.Is(err, ErrProcessingConsentExpired) || errors.Is(err, ErrProcessingConsentRevoked) {
+						return errConsentNotUndecided
+					}
+					return err
+				}
+				if !expiry.IsZero() {
+					prepared[i].expiresRaw = expiry.Format(timestampLayout)
+					grants[i].ExpiresAt = &expiry
+				}
 			}
 		}
 		for index := range prepared {

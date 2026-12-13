@@ -118,6 +118,8 @@
     if (pending) return { kind: "downloading", doneBytes: 0, totalBytes: 0 };
     if (!status) return undefined;
     if (status.restart_required) return { kind: "on" };
+    // A total of 0 shows a spinner and the keyword search line without a count.
+    if (status.rebuilding) return { kind: "indexing", done: 0, total: 0 };
     if (status.active) return status.provider === "ollama" ? { kind: "ollama" } : { kind: "on" };
     // A read that is running or failed can't vouch for the download size, so Turn on waits.
     if (stale) return undefined;
@@ -163,6 +165,7 @@
               : {
                   name: "",
                   keepsIndex: "",
+                  turningOn: meaning?.rebuilding ? "Rebuilding" : "Turning on",
                   ...(meaning?.server && { on: `On · ${meaning.server}` }),
                 }}
             readonly={meaningRow.kind === "ollama"}

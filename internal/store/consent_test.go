@@ -12,6 +12,80 @@ import (
 	"go.kenn.io/docbank/document"
 )
 
+func TestGrantInheritedConsentSet(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                          string
+		revoke, grant, expired, renew bool
+		split, want                   bool
+	}{
+		{name: "undecided", want: true},
+		{name: "earliest expiry", grant: true, split: true, want: true},
+		{name: "expired", grant: true, expired: true},
+		{name: "revoked", grant: true, revoke: true},
+		{name: "renewed", grant: true, revoke: true, renew: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestStore(t)
+			source := testProviderAuthorizationRequest()
+			target := source
+			target.ProfileFingerprint = testConsentFingerprint("new-profile")
+			expiry := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+			if tc.expired {
+				expiry = time.Now().UTC().Add(-time.Hour)
+			}
+			sources := []ProviderOperationAuthorizationRequest{source}
+			if tc.split {
+				second := source
+				second.InputClasses = []string{"query_text"}
+				second.RetainedArtifactClasses = nil
+				sources = append(sources, second)
+			}
+			grants := make([]ProcessingConsentGrantRequest, len(sources))
+			for i := range sources {
+				grants[i] = grantRequestForAuthorization(sources[i], &expiry)
+			}
+			if tc.split {
+				grants[0] = grantRequestForAuthorization(source, new(expiry.Add(time.Hour)))
+			}
+			if tc.grant {
+				_, err := s.GrantConsentSet(t.Context(), grants)
+				require.NoError(t, err)
+			}
+			revoke := func() {
+				_, err := s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{Principal: source.Principal, Scope: source.Scope})
+				require.NoError(t, err)
+			}
+			if tc.revoke {
+				revoke()
+			}
+			if tc.renew {
+				_, err := s.GrantConsentSet(t.Context(), grants)
+				require.NoError(t, err)
+			}
+			transferred, err := s.GrantInheritedConsentSet(t.Context(), sources, []ProcessingConsentGrantRequest{grantRequestForAuthorization(target, nil)})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, transferred)
+			if tc.want {
+				authorization, err := s.AuthorizeProviderOperation(t.Context(), target)
+				require.NoError(t, err)
+				if tc.grant {
+					require.True(t, expiry.Equal(authorization.expiresAt))
+				}
+			}
+			if tc.split {
+				revoke()
+				_, err = s.GrantConsentSet(t.Context(), []ProcessingConsentGrantRequest{grantRequestForAuthorization(sources[0], nil), grantRequestForAuthorization(sources[1], nil)})
+				require.NoError(t, err)
+				transferred, err = s.GrantInheritedConsentSet(t.Context(), sources, []ProcessingConsentGrantRequest{grantRequestForAuthorization(target, nil)})
+				require.NoError(t, err)
+				require.False(t, transferred, "a revoked target must not be reauthorized")
+			}
+		})
+	}
+}
+
 func checkProcessingConsentAuthorizesOnlyExactCurrentGrant(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()

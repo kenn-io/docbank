@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,7 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.kenn.io/kit/atomicfile"
 	kitdaemon "go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 
 	"go.kenn.io/docbank/internal/api"
@@ -316,9 +319,12 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		}
 		inherited, inheritedServer = choice.Profile != "" || choice.Targets != nil, choice.Targets != nil
 	}
+	// A saved setup already works, so it reads as ready before the helper starts.
+	saved := !inherited && err == nil && choice.Profile == config.LocalTextProfile && choice.Targets == nil
+	inherited = inherited || saved
 	baseConfig := cfg
-	candidateProfiles := func(mode, name string) (map[string]processing.ProfileConfig, config.Config, error) {
-		candidate, err := localTextCandidate(baseConfig, mode, name)
+	candidateProfiles := func(mode, name, model string) (map[string]processing.ProfileConfig, config.Config, error) {
+		candidate, err := localTextCandidate(baseConfig, mode, name, model)
 		if err != nil {
 			return nil, candidate, err
 		}
@@ -352,7 +358,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			}
 		}
 	} else if choice.Profile != "" {
-		selected, candidate, err := candidateProfiles(choice.Server, choice.Profile)
+		selected, candidate, err := candidateProfiles(choice.Server, choice.Profile, embedlocal.Granite30MModel)
 		if err == nil && selected[choice.Profile].RenditionProvider == nil {
 			err = processing.ErrProfileNotConfigured
 		}
@@ -429,9 +435,10 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 
 	var restartPending, inheritedReady atomic.Bool
+	inheritedReady.Store(saved)
 	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
 		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
-		Startup: localTextStartup,
+		Startup: localTextStartupWith(localEmbeddingOrigin, stopOldEmbeddingServer),
 		Save:    localTextSave(layout.Root, &restartPending, saveLocalText, logger),
 		CheckLocal: func() error {
 			current, err := readLocalText(layout.Root)
@@ -444,8 +451,22 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil
 		},
 	}
+	if inherited && !inheritedServer && choice.Profile == config.LocalTextProfile {
+		previousProfiles, _, err := candidateProfiles(choice.Server, choice.Profile, embedlocal.TextModel)
+		if err != nil {
+			return nil, fmt.Errorf("configuring previous local text profile: %w", err)
+		}
+		previous, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: previousProfiles,
+			EmbeddingHoldsFrom: processingService, MediaMaxBytes: cfg.Media.MaxSourceBytes,
+			Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
+		if err != nil {
+			return nil, fmt.Errorf("configuring previous local text service: %w", err)
+		}
+		localText.Previous = previous
+		addCleanup(func(context.Context) { previous.Stop() })
+	}
 	localText.Candidate = func(mode, name string) (*processing.Service, error) {
-		profiles, _, err := candidateProfiles(mode, name)
+		profiles, _, err := candidateProfiles(mode, name, embedlocal.Granite30MModel)
 		if err != nil {
 			return nil, err
 		}
@@ -565,7 +586,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		WebLoginEnabled: p.webLoginEnabled, APIAddress: p.apiAddr,
 		Processing: processingService, LocalText: localText, PDFText: pdfText, Faces: faces,
 		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
-			return localTextStatus(ctx, processingProfiles, processingService, restartPending.Load(), inherited, inheritedReady.Load())
+			var inheritedSetup *processing.LocalTextSetup
+			if inherited {
+				inheritedSetup = localText
+			}
+			return localTextStatus(ctx, processingProfiles, processingService, restartPending.Load(), inheritedSetup, inheritedReady.Load())
 		}, EnsureEmail: processing.EnsureEmailTarget,
 		PublishEmailDocuments: processing.PublishEmailDocuments,
 		PageRuntimeProvider:   pageRuntime.Wait,
@@ -757,8 +782,19 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		}
 	}
 	if choice.Profile != "" {
+		if choice.Profile == config.LocalTextProfile && choice.Targets == nil && !inheritedServer {
+			for _, profile := range processingService.Profiles() {
+				if profile.Name == config.LocalTextProfile {
+					covered, _ := os.ReadFile(filepath.Join(layout.Root, "local-text.covered"))
+					processingService.SetBuilding(string(covered) != profile.Fingerprint)
+				}
+			}
+			localText.OnCovered = func(fingerprint string) error {
+				return atomicfile.WriteFile(filepath.Join(layout.Root, "local-text.covered"), []byte(fingerprint))
+			}
+		}
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
-			return runLocalText(ctx, localText, inherited, !inheritedServer, &inheritedReady, logger)
+			return runLocalText(ctx, localText, inherited, saved, !inheritedServer, &inheritedReady, &restartPending, logger)
 		}); err != nil {
 			return nil, err
 		}
