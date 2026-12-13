@@ -3960,3 +3960,77 @@ it.each(["submitted search", "refresh"])(
     }
   },
 );
+
+async function openEmptyReports() {
+  render(App);
+  await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
+  await screen.findByText("Empty folder");
+}
+
+async function pickTaxTag() {
+  await fireEvent.click(
+    screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+  );
+  await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
+}
+
+it.each(["search", "tag", "All files lookup", "All files listing"])(
+  "keeps a failed %s on screen when the window is returned to",
+  async (attempt) => {
+    const backend = installFailingBackend();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) =>
+      /^\/api\/v1\/tags\/[^/]+\/nodes\?/.test(String(input))
+        ? Response.json({ detail: "synthetic failure" }, { status: 500 })
+        : original(input, init),
+    );
+    await openEmptyReports();
+    if (attempt === "search") {
+      backend.search = "refused";
+      await searchFor("alpha");
+    } else if (attempt === "tag") {
+      await pickTaxTag();
+    } else {
+      if (attempt === "All files lookup") backend.lookup = "refused";
+      else backend.listing = "refused";
+      // The sidebar entry comes before the breadcrumb of the same name.
+      await fireEvent.click(screen.getAllByRole("button", { name: "All files" })[0]!);
+    }
+    await screen.findByText("Can't load documents");
+
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByText("Can't load documents")).toBeTruthy();
+    expect(screen.queryByText("Empty folder")).toBeNull();
+  },
+);
+
+it.each([
+  [404, "Empty folder"],
+  [503, "No documents with this tag"],
+])("recovers on Try again when a tag fails to load with %i", async (status, shown) => {
+  installFailingBackend();
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let failing = true;
+  fetchMock.mockImplementation(async (input, init) => {
+    if (!/^\/api\/v1\/tags\/[^/]+\/nodes\?/.test(String(input))) return original(input, init);
+    return failing
+      ? Response.json({ detail: "synthetic failure" }, { status })
+      : Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
+  });
+  const catalogReads = () =>
+    fetchMock.mock.calls.filter(([url]) => url === "/api/v1/tags?limit=1000&offset=0").length;
+  await openEmptyReports();
+  await pickTaxTag();
+  await screen.findByText("Can't load documents");
+  const before = catalogReads();
+
+  // The tag answers again only for the transient case; a deleted one stays gone.
+  failing = status === 404;
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText(shown)).toBeTruthy();
+  expect(screen.queryByText("Can't load documents")).toBeNull();
+  expect(catalogReads() > before).toBe(status === 404);
+});

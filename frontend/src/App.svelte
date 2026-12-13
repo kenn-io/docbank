@@ -1533,7 +1533,13 @@
   let profileGeneration = 0;
   let error = $state("");
   // A failed load that left no files on screen, and how to run it again. Other failures use `error`.
-  let loadFailure = $state.raw<{ cause: unknown; retry: () => void; title: string } | null>(null);
+  // `rereadOnReturn` is set when reading the open folder or tag on window return repeats that load.
+  let loadFailure = $state.raw<{
+    cause: unknown;
+    retry: () => void;
+    rereadOnReturn: boolean;
+    title: string;
+  } | null>(null);
   let truncated = $state(false);
   // A count beside a failed load would read as a real zero.
   const countUnknown = $derived(rows.length === 0 && loadFailure !== null);
@@ -1822,6 +1828,8 @@
     void selected;
     if (returned === handledReturns || !session || !folder || loading || emptyVault) return;
     if (hostedRoute || photoMode || docsPage || snapshotActive || activeQuery) return;
+    // Reading the view behind another failed load would replace it with an empty one.
+    if (loadFailure && !loadFailure.rereadOnReturn) return;
     if (document.visibilityState !== "visible") return;
     const controller = new AbortController();
     const options = { session };
@@ -1848,7 +1856,7 @@
   // under the error, or replace an empty one; the next return reads it again.
   function handleReturnFailure(cause: unknown): void {
     if (!(cause instanceof APIError && cause.status === 404))
-      handleLoadFailure(cause, refreshCurrentView);
+      handleLoadFailure(cause, refreshCurrentView, true);
     else if (rows.length > 0 || (!error && !loadFailure)) refreshCurrentView();
   }
 
@@ -2649,11 +2657,12 @@
   function handleLoadFailure(
     cause: unknown,
     retry: () => void,
+    rereadOnReturn = false,
     title = "Can't load documents",
   ): void {
     if ((cause instanceof APIError && cause.status === 401) || rows.length > 0)
       handleFailure(cause);
-    else loadFailure = { cause, retry, title };
+    else loadFailure = { cause, retry, rereadOnReturn, title };
   }
 
   // A kept listing gets the explanation above it; an empty one gets the failed-load view.
@@ -2671,6 +2680,7 @@
         void (directory && directory.id !== nodeID
           ? loadDirectory(directory.id, false)
           : loadRoot()),
+      true,
       member ? "This collection item was moved or removed" : "This folder was moved or removed",
     );
   }
@@ -2877,6 +2887,7 @@
           handleLoadFailure(
             cause,
             () => void loadDirectory(nodeID, remember, preferredSelectedID, preferredRow),
+            directory?.id === nodeID && !activeTagID,
           );
         }
       }
@@ -3349,10 +3360,15 @@
     } catch (cause) {
       if (request === generation) {
         tagFilterID = activeTagID;
-        handleLoadFailure(cause, () => {
-          tagFilterID = tagID;
-          void loadTaggedNodes(tagID, preferredSelectedID);
-        });
+        const gone = cause instanceof APIError && cause.status === 404;
+        const retry = () => {
+          // A deleted tag cannot load again, so drop it and read the open folder.
+          tagFilterID = gone ? "" : tagID;
+          if (!gone) return void loadTaggedNodes(tagID, preferredSelectedID);
+          void loadTagCatalog();
+          void loadDirectory(directory!.id, false);
+        };
+        handleLoadFailure(cause, retry, tagID === activeTagID);
       }
     } finally {
       if (request === generation) loading = false;
@@ -4637,7 +4653,7 @@
           loadFailure &&
           !(loadFailure.cause instanceof APIError && loadFailure.cause.status === 404)
         )
-          loadFailure = { ...loadFailure, retry: () => void openPath(path) };
+          loadFailure = { ...loadFailure, retry: () => void openPath(path), rereadOnReturn: false };
         return;
       }
       // Clear only after loadDirectory saved the previous view for Back.
