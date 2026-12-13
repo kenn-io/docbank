@@ -432,7 +432,7 @@ it.each([
   await waitFor(() => expect(waiting).toBe(true));
   try {
     if (discard === "Search again") {
-      await fireEvent.click(screen.getByRole("button", { name: "Advanced", hidden: true }));
+      await fireEvent.click(screen.getByRole("button", { name: "Filter", hidden: true }));
       discard = "Search";
     }
     await fireEvent.click(screen.getAllByRole("button", { name: discard, hidden: true }).at(-1)!);
@@ -523,7 +523,7 @@ it("disables tagging during reruns and ignores the old selection's late receipt"
   await fireEvent.click(screen.getByRole("option", { name: "Review (0)" }));
   await fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
   await waitFor(() => expect(confirmedReceipt).toBeDefined());
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced", hidden: true }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter", hidden: true }));
   await fireEvent.click(screen.getByRole("button", { name: "Search", hidden: true }));
   await waitFor(() => expect(creates).toBe(2));
   try {

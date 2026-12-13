@@ -120,7 +120,7 @@ indexing is enabled. If restart fails, the choice stays saved, and you can run
 
 To set up local text search in the web app:
 
-1. Open **Settings → Search by meaning** (from the gear icon in the header) and
+1. Open **Settings → Search by meaning** (from **Settings** in the sidebar) and
    review the download size.
 2. Choose **Turn on** to approve setup. Setup starts the server and saves the
    indexing choice for this vault and new imports.

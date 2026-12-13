@@ -417,7 +417,7 @@ it("names a saved tag view when its tag was deleted", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Back to previous directory" }));
   await screen.findByText("Documents tagged");
   await waitFor(() => expect(assignmentReads).toBe(2));
-  await screen.findByText("HTTP 404");
+  await screen.findByText("Error code: 404");
   await waitFor(() => expect(document.title).toBe("Tag · Docbank"));
   finishCatalog(Response.json({ items: [], total: 0, limit: 1000, offset: 0 }));
   await waitFor(() => expect(document.title).toBe("All files · Docbank"));

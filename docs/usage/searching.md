@@ -45,7 +45,7 @@ source exists. To find other documents holding the same bytes, use
 
 To filter PDFs by recorded evidence, pass a PDF fact expression to
 `--pdf-filter`, or select **Query syntax** in the web app and enter the
-expression under **Advanced**. You can save and reopen these queries.
+expression under **Filter**. You can save and reopen these queries.
 
 ```bash
 docbank search --pdf-filter 'pdf_last_signature_covers_file:false'
@@ -742,7 +742,7 @@ matched separately. `NOT date:` does not match a document whose dates are not
 known yet.
 
 To list results by that date, choose **Document date** under **Sort by** in the
-Advanced panel, in either direction. Documents without a known date are listed
+**Filter** panel, in either direction. Documents without a known date are listed
 last. A date error in the query text offers **Focus query error**, which
 selects the term at fault.
 

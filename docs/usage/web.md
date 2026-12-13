@@ -84,8 +84,8 @@ its media type.
   inspected row intact. Search results also keep their own sort order.
 - Click **Document**, **Type**, **Size**, or **Modified** to sort, and click
   the active heading again to reverse the order. Every folder and tag opens in
-  that order, or the one you pick with **Sort by** under **Advanced**, until
-  you pick another. Closing Advanced re-sorts the open folder or tag; **Cancel**
+  that order, or the one you pick with **Sort by** under **Filter**, until
+  you pick another. Closing **Filter** re-sorts the open folder or tag; **Cancel**
   keeps the old order. Directories stay grouped ahead of files in folder views.
   Narrow windows hide **Type** first, then **Modified**. Deep folder paths show
   the first folder and the last two, with the folders in between tucked into
@@ -172,7 +172,7 @@ preserves international filenames.
 ## Edit a complete query
 
 To build a complete query, enter text in the top bar and choose **Plain words**
-or **Query syntax** from its menu. Choose **Advanced** to open **Filters and
+or **Query syntax** from its menu. Choose **Filter** to open **Filters and
 sort**, where you can pick the sort field, direction, and documents per page.
 **More** holds the processing profile selector (shown when more than one profile
 is available) and **Filters JSON** for structured filters. Choose **Search** to
@@ -189,7 +189,7 @@ Choose **Save…** to open a new definition in **Searches** with the entire draf
 or **Run** beside a saved search to open its results. From an import in
 **Imports**, **Search this import** starts a draft scoped to that import. You
 can close the modal by pressing **Escape**, clicking outside, or toggling
-**Advanced**. Edited drafts stay in the tab with a dot on **Advanced**, and
+**Filter**. Edited drafts stay in the tab with a dot on **Filter**, and
 reopening restores unfinished input too. Valid query edits also update the URL
 fragment. Choose **Cancel** to discard the draft and clear its fragment; closing
 an unchanged new draft leaves no dot.
@@ -562,7 +562,7 @@ definitions, and expiry limits.
 
 Open the **Searches** page at `/searches` to run, rename, or delete a saved
 search. You can also open **Run report** and **Recent reports** there. Create
-new searches from **Advanced → Save…**. Choose **Rename** to open the editor
+new searches from **Filter → Save…**. Choose **Rename** to open the editor
 for the name and description fields, where you can expand **Edit as JSON** to
 view the complete definition. Choose **Save changes** to update it or
 **Save as new** to keep a copy. The list paginates in groups of 100. Choose
@@ -572,7 +572,7 @@ view the complete definition. Choose **Save changes** to update it or
 fragment contains query text and filters, so treat copied URLs as private,
 though it does not contain browser-session credentials. Saving a definition
 does not replace the kept draft or change the URL. Choosing **Cancel** in
-advanced search, locking the tab, or having a session expire or get rejected
+**Filters and sort**, locking the tab, or having a session expire or get rejected
 clears the draft and its URL fragment. Drafts do not carry over when you open a
 new session with `docbank web`. Save a named definition before reloading or
 leaving the session if you need it later.
@@ -1138,7 +1138,7 @@ rewrite eligible sparse packs and retire their old files.
 
 ## Change settings
 
-Choose the gear in the header to open **Settings**, or link to a section at
+Choose **Settings** in the sidebar, or link to a section at
 `/settings#backups`, `/settings#date-search`, `/settings#photos`,
 `/settings#search-by-meaning`, `/settings#watched-folders`, or
 `/settings#protected-folders`. Each change saves when you make it. **Search by
@@ -1433,7 +1433,7 @@ credential for these operations:
 | Apply a tag to an exact frozen population | Requires captured node revisions and confirmation. Retries preserve the original operation identities. |
 
 Use the bookmark button to [manage saved queries and highlights](#saved-queries-and-highlights)
-or **Advanced** to [validate and run a complete query](#edit-a-complete-query).
+or **Filter** to [validate and run a complete query](#edit-a-complete-query).
 
 Uploads use a separate WebSocket. The daemon proves its identity to the browser
 before file bytes are sent, including after a connection is replaced. Uploads

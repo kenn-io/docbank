@@ -202,7 +202,7 @@ it("goes from empty Imports to All files", async () => {
 it("retains unfinished Advanced input and execution settings across Imports navigation", async () => {
   start();
   await screen.findByText("No documents yet");
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.click(
     await screen.findByRole("combobox", { name: "Processing profile: Default" }),
   );
@@ -217,7 +217,7 @@ it("retains unfinished Advanced input and execution settings across Imports navi
   await screen.findByRole("main", { name: "Imports" });
   await fireEvent.click(screen.getByRole("button", { name: "All files" }));
   await screen.findByText("No documents yet");
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   expect((screen.getByLabelText("Filters JSON") as HTMLTextAreaElement).value).toBe('{"size_min":');
   expect(screen.getByRole("combobox", { name: "Processing profile: archive" })).toBeTruthy();
   expect(screen.getByRole("combobox", { name: "Documents per page: 250" })).toBeTruthy();
@@ -274,10 +274,10 @@ it("opens Advanced on the first click after loading Imports with a query", async
   start("/imports", `&query=${encodeURIComponent(JSON.stringify(query))}`);
   await screen.findByRole("main", { name: "Imports" });
   expect(screen.queryByRole("dialog", { name: "Filters and sort" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Advanced" }).getAttribute("aria-expanded")).toBe(
+  expect(screen.getByRole("button", { name: "Filter" }).getAttribute("aria-expanded")).toBe(
     "false",
   );
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   expect(await screen.findByRole("dialog", { name: "Filters and sort" })).toBeTruthy();
   expect(location.pathname).toBe("/");
 });
@@ -322,7 +322,8 @@ function serveSettings(fetch: ReturnType<typeof start>) {
 it("restores Settings sections through browser history", async () => {
   serveSettings(start());
   await screen.findByText("No documents yet");
-  await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const nav = screen.getByRole("navigation", { name: "Docbank navigation" });
+  await fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
   const settings = await screen.findByRole("main", { name: "Settings" });
   const current = () => within(settings).getByRole("button", { current: true }).textContent?.trim();
   expect(current()).toBe("Backups");

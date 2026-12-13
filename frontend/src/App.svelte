@@ -42,6 +42,7 @@
     Chip,
     CopyCommand,
     EmptyState,
+    LoadError,
     KbdBadge,
     Menu,
     MenuContent,
@@ -162,7 +163,12 @@
     type ProviderSummary,
   } from "./hostedVault.js";
   import { parseNodeVersionLink, resolveNodeVersionLink } from "./nodeVersionLink.js";
-  import { APIError, isCurrentSessionError, mutationsInFlight } from "./api-transport.js";
+  import {
+    APIError,
+    isCurrentSessionError,
+    mutationsInFlight,
+    loadErrorProps,
+  } from "./api-transport.js";
   import { changeNodeTag, documentSearch, liveNodeTags } from "./receipts.js";
   import { rememberSession, takeFragmentSession, type BrowserSession } from "./browser-session.js";
   import { getSignInStatus, signIn, tabSession } from "./web-login.js";
@@ -1526,6 +1532,8 @@
   let naturalProfileDefaultPending = $state<{ request: number; session: string } | null>(null);
   let profileGeneration = 0;
   let error = $state("");
+  // The last failed document load, and how to run that load again.
+  let loadFailure = $state.raw<{ cause: unknown; retry: () => void } | null>(null);
   let truncated = $state(false);
   let sortField = $state<SortField>("name");
   let sortDirection = $state<SortDirection>("asc");
@@ -1820,6 +1828,7 @@
         if (controller.signal.aborted) return;
         handledReturns = returned;
         error = "";
+        loadFailure = null;
         apply();
         void loadTagCatalog(false, true);
       })
@@ -2617,6 +2626,7 @@
     tagFilterID = "";
     clearBulkSelection();
     error = "";
+    loadFailure = null;
   }
 
   function handleFailure(cause: unknown): void {
@@ -2630,6 +2640,11 @@
       return;
     }
     error = cause instanceof Error ? cause.message : String(cause);
+  }
+
+  function handleLoadFailure(cause: unknown, retry: () => void): void {
+    handleFailure(cause);
+    if (!(cause instanceof APIError && cause.status === 401)) loadFailure = { cause, retry };
   }
 
   // Settings and the search hint share one read; closing either leaves it to land. A session reset aborts it.
@@ -2709,13 +2724,14 @@
     const session = webSession;
     loading = true;
     error = "";
+    loadFailure = null;
     try {
       const root = await generated.resolvePath({ path: "/" }, { session });
       if (request !== generation || session !== webSession) return;
       await loadDirectory(root.id, false);
     } catch (cause) {
       if (request !== generation || session !== webSession) return;
-      handleFailure(cause);
+      handleLoadFailure(cause, () => void loadRoot());
       loading = false;
     }
   }
@@ -2749,6 +2765,7 @@
     naturalRerankPending = false;
     loading = true;
     error = "";
+    loadFailure = null;
     try {
       const page = await generated.listChildren(
         nodeID,
@@ -2829,7 +2846,10 @@
             ? "This collection member moved or was removed. Reload the collection."
             : "This directory was moved to trash or removed. Go back or reload the vault.";
         } else {
-          handleFailure(cause);
+          handleLoadFailure(
+            cause,
+            () => void loadDirectory(nodeID, remember, preferredSelectedID, preferredRow),
+          );
         }
       }
     } finally {
@@ -2876,6 +2896,8 @@
     searchPending = true;
     loading = true;
     error = "";
+    loadFailure = null;
+    const retry = () => void runSearch(preferredSelectedID, query, submitted, requestedSort);
     naturalSearchNote = "";
     naturalRerankPending = false;
     try {
@@ -3055,7 +3077,7 @@
       if (request !== generation || session !== webSession || controller.signal.aborted) return;
       if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
       else if (mode === "names" || !profile) {
-        handleFailure(cause);
+        handleLoadFailure(cause, retry);
         if (submitted) reportFailure(session, "search", cause);
       } else {
         const note = naturalSearchFallbackNote(
@@ -3082,7 +3104,7 @@
           return outcome;
         } catch (fallbackCause) {
           if (request === generation && session === webSession && !controller.signal.aborted) {
-            handleFailure(fallbackCause);
+            handleLoadFailure(fallbackCause, retry);
             if (submitted) reportFailure(session, "search", fallbackCause);
           }
         }
@@ -3265,6 +3287,7 @@
     naturalRerankPending = false;
     loading = true;
     error = "";
+    loadFailure = null;
     try {
       const page = await generated.listTagNodes(
         tagID,
@@ -3290,7 +3313,10 @@
     } catch (cause) {
       if (request === generation) {
         tagFilterID = activeTagID;
-        handleFailure(cause);
+        handleLoadFailure(cause, () => {
+          tagFilterID = tagID;
+          void loadTaggedNodes(tagID, preferredSelectedID);
+        });
       }
     } finally {
       if (request === generation) loading = false;
@@ -3339,9 +3365,10 @@
       discardQueryDraft();
     }
     searchQuery = "";
-    if (!wasSnapshot && !activeQuery && !searchPending) return;
+    if (!wasSnapshot && !activeQuery && !searchPending && !loadFailure) return;
     if (tagFilterID) void loadTaggedNodes(tagFilterID);
     else if (directory) void loadDirectory(directory.id, false);
+    else void loadRoot();
   }
 
   async function submitDocumentSearch(): Promise<void> {
@@ -4703,8 +4730,13 @@
 />
 {#if !webSession}
   <main class="unlock-shell">
-    <Card level="raised" title="Open your Docbank">
+    <Card level="raised">
       <div class="unlock-copy">
+        <div class="unlock-brand">
+          <span class="brand-mark"><LibraryIcon size="15" aria-hidden="true" /></span>
+          Docbank
+        </div>
+        <h1>Open your Docbank</h1>
         {#if keySignInEnabled}
           <p>Sign in with the API key from your Docbank operator.</p>
           <form
@@ -4750,10 +4782,12 @@
       aria-label="Docbank navigation"
       {@attach overlayScrollbars({ axis: "y" })}
     >
-      <div class="brand">
-        <span class="brand-mark"><LibraryIcon size="15" aria-hidden="true" /></span>
-        Docbank
-      </div>
+      {#if !hostSignsIn}
+        <div class="brand">
+          <span class="brand-mark"><LibraryIcon size="15" aria-hidden="true" /></span>
+          Docbank
+        </div>
+      {/if}
       <VaultSwitcher
         providers={hostedProviders}
         discoveries={hostedDiscoveries}
@@ -4943,6 +4977,9 @@
               <ArchiveIcon size="16" aria-hidden="true" />System
             </button></AppTooltip
           >
+          <button type="button" class="nav-item" onclick={() => openSettings()}>
+            <SettingsIcon size="16" aria-hidden="true" />Settings
+          </button>
         </div>
       {/if}
     </nav>
@@ -5047,7 +5084,7 @@
                 <AppTooltip text={queryDraftChanged ? "Unapplied changes" : ""}>
                   <Button
                     size="sm"
-                    label="Advanced"
+                    label="Filter"
                     ariaExpanded={queryBarOpen && !docsPage}
                     onclick={() =>
                       queryBarOpen && !docsPage ? closeQueryEditor() : openQueryEditor()}
@@ -5112,9 +5149,6 @@
                   ><KeyboardIcon size="16" aria-hidden="true" /></IconAction
                 >
               {/if}
-              <IconAction ariaLabel="Settings" onclick={() => openSettings()}>
-                <SettingsIcon size="16" aria-hidden="true" />
-              </IconAction>
               <ThemeToggle />
               {#if showSessionAction}
                 <IconAction ariaLabel={sessionActionLabel} onclick={() => void lock()}>
@@ -5466,7 +5500,7 @@
                     <Button size="sm" onclick={clearSearch}>Clear search</Button>
                   </div>
                 </div>
-                {#if snapshot.state.error}
+                {#if snapshot.state.error && snapshot.state.status !== "error"}
                   <div class="banner error" data-kit-tone="danger" role="alert">
                     {snapshot.state.error.message}
                   </div>
@@ -5499,7 +5533,11 @@
                       data-member-hash={snapshotPage.member_hash}
                     >
                       {#if snapshotPage.rows.length === 0}
-                        <EmptyState title="No matching documents">
+                        <EmptyState
+                          align="top"
+                          title="No matching documents"
+                          description="Adjust the search or clear filters."
+                        >
                           {#snippet icon()}<SearchIcon size="22" />{/snippet}
                         </EmptyState>
                       {:else}
@@ -5631,12 +5669,11 @@
                 {:else if snapshot.state.status === "loading"}
                   <div class="loading"><Spinner size={16} /> Creating frozen snapshot…</div>
                 {:else}
-                  <div class="snapshot-failure">
-                    <p>Couldn't load the snapshot results.</p>
-                    {#if snapshot.state.query && snapshot.state.options}<Button
-                        onclick={runSnapshotAgain}>Run again</Button
-                      >{/if}
-                  </div>
+                  <LoadError
+                    title="Can't load documents"
+                    onretry={runSnapshotAgain}
+                    {...loadErrorProps(snapshot.state.error)}
+                  />
                 {/if}
               {:else}
                 <div class="browser-toolbar">
@@ -5745,7 +5782,7 @@
                   </div>
                 </div>
 
-                {#if error}
+                {#if error && !(loadFailure && rows.length === 0)}
                   <div class="banner error" data-kit-tone="danger" role="alert">{error}</div>
                 {/if}
                 {#if uploadBannerVisible}
@@ -5836,7 +5873,13 @@
                   </div>
                 {/if}
                 {#if loading}
-                  <div class="loading"><Spinner size={16} /> Loading vault…</div>
+                  <div class="browser-loading"><Spinner label="Loading vault" /></div>
+                {:else if rows.length === 0 && loadFailure}
+                  <LoadError
+                    title="Can't load documents"
+                    onretry={loadFailure.retry}
+                    {...loadErrorProps(loadFailure.cause)}
+                  />
                 {:else if rows.length === 0}
                   {#if emptyRoot}
                     <EmptyVaultState
@@ -5846,14 +5889,17 @@
                     />
                   {:else}
                     <EmptyState
+                      align={activeQuery ? "top" : "center"}
                       title={activeQuery
                         ? "No matching documents"
                         : tagBrowse
                           ? "No documents with this tag"
                           : "Empty folder"}
-                      description={tagBrowse && taggedTrashed > 0
-                        ? `${taggedTrashed} trashed assignment${taggedTrashed === 1 ? " is" : "s are"} omitted.`
-                        : undefined}
+                      description={activeQuery
+                        ? "Adjust the search or clear filters."
+                        : tagBrowse && taggedTrashed > 0
+                          ? `${taggedTrashed} trashed assignment${taggedTrashed === 1 ? " is" : "s are"} omitted.`
+                          : undefined}
                     >
                       {#snippet icon()}
                         {#if activeQuery}

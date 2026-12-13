@@ -207,7 +207,7 @@ describe("background jobs drawer", () => {
   });
 
   it.each([
-    ["initial load", 503, { detail: "busy" }, "busy"],
+    ["initial load", 503, { detail: "busy" }, "Error code: 503"],
     [
       "lane controls",
       200,
@@ -215,11 +215,11 @@ describe("background jobs drawer", () => {
         items: [],
         lane_controls_error: "Lane controls are unavailable",
       },
-      "Lane controls are unavailable",
+      "Error code: unknown",
     ],
   ])(
     "keeps the unavailable %s error while a poll is pending and recovers through retry",
-    async (_failure, status, body, message) => {
+    async (_failure, status, body, code) => {
       vi.useFakeTimers();
       try {
         vi.spyOn(globalThis, "fetch")
@@ -233,22 +233,42 @@ describe("background jobs drawer", () => {
           .mockResolvedValueOnce(jobsResponse([]));
         render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
         await vi.advanceTimersByTimeAsync(0);
-        expect(screen.getByRole("alert").textContent).toBe(message);
+        expect(screen.getByText("Can't load jobs")).toBeTruthy();
+        expect(screen.getByText(code)).toBeTruthy();
         expect(screen.queryByText("Nothing running")).toBeNull();
         await vi.advanceTimersByTimeAsync(2000);
         expect(globalThis.fetch).toHaveBeenCalledTimes(2);
-        expect(screen.getByRole("alert").textContent).toBe(message);
+        expect(screen.getByText(code)).toBeTruthy();
         expect(screen.queryByText("Nothing running")).toBeNull();
         await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
         await vi.advanceTimersByTimeAsync(0);
         expect(screen.getByText("Nothing running")).toBeTruthy();
-        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.queryByText("Can't load jobs")).toBeNull();
         expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       } finally {
         vi.useRealTimers();
       }
     },
   );
+
+  it("shows no earlier request's code once a poll answers with a lane controls error", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(Response.json({ detail: "busy" }, { status: 503 }))
+        .mockResolvedValue(
+          Response.json({ items: [], lane_controls_error: "Lane controls are unavailable" }),
+        );
+      render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.getByText("Error code: 503")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(screen.getByText("Error code: unknown")).toBeTruthy();
+      expect(screen.queryByText("Error code: 503")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("shows unavailable lane controls while keeping progress and cancellation", async () => {
     const item = {

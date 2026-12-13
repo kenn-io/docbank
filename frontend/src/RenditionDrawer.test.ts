@@ -105,8 +105,8 @@ describe("sanitized Markdown drawer", () => {
       onauthfailure: vi.fn(),
     });
 
-    expect(await screen.findByText(/no verified rendition mirror is readable/i)).toBeTruthy();
-    expect(screen.getByText(/couldn.t load this document.s saved Markdown text/i)).toBeTruthy();
+    expect(await screen.findByText("Can't load the saved Markdown")).toBeTruthy();
+    expect(screen.getByText("Error code: 503")).toBeTruthy();
     expect(container.querySelector(".rendition-body")).toBeNull();
   });
 });

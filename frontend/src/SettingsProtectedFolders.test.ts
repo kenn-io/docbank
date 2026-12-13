@@ -208,7 +208,8 @@ describe("protected folders settings", () => {
     expect(screen.queryByText("Protected history and content agree")).toBeNull();
 
     rejectRefresh(new Error("verification interrupted"));
-    expect((await screen.findByRole("alert")).textContent).toContain("verification interrupted");
+    expect(await screen.findByText("Can't verify protected folders")).toBeTruthy();
+    expect(screen.getByText("Error code: unknown")).toBeTruthy();
     expect(screen.queryByText("Protected history and content agree")).toBeNull();
   });
 

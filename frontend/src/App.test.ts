@@ -274,9 +274,8 @@ it("supersedes an in-flight search when its tag filter changes", async () => {
     screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
   );
   await fireEvent.click(screen.getByRole("option", { name: "tax (3)" }));
-  expect(await screen.findByText("tag catalog temporarily unavailable")).toBeTruthy();
+  expect(await screen.findByText("Can't load documents")).toBeTruthy();
   expect(screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" })).toBeTruthy();
-  expect(screen.getByText("No documents yet")).toBeTruthy();
 
   await fireEvent.click(
     screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
@@ -658,7 +657,7 @@ it.each(["browse", "search"] as const)(
     );
 
     if (view === "browse") {
-      expect(await screen.findByText("tag view temporarily unavailable")).toBeTruthy();
+      expect(await screen.findByText("Can't load documents")).toBeTruthy();
       expect(browseReads).toBe(3);
       expect(targetAuditReads).toBe(auditReadsBeforeRemoval);
       const tagToAssign = screen.getByRole("combobox", {
@@ -1866,7 +1865,7 @@ it("reports tag and query screens", async () => {
   );
   await fireEvent.click(await screen.findByRole("option", { name: "tax (3)" }));
   await waitFor(() => expect(reportScreen).toHaveBeenLastCalledWith("tags"));
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await waitFor(() => expect(reportScreen).toHaveBeenLastCalledWith("search"));
   await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   await waitFor(() => expect(reportScreen).toHaveBeenLastCalledWith("settings"));
@@ -3649,4 +3648,120 @@ it("leaves an empty tag that failed a return read once the tag is removed", asyn
   phase = "removed";
   window.dispatchEvent(new Event("focus"));
   expect(await screen.findByRole("cell", { name: "zeta.txt" })).toBeTruthy();
+});
+
+// An empty Reports folder. `listing` and `search` choose how the root listing and searches answer.
+function installFailingBackend() {
+  prepareSelectionApp();
+  installSelectionBackend(false);
+  type Answer = "ok" | "refused" | "unreachable";
+  const backend = { listing: "ok" as Answer, search: "ok" as Answer, hits: true };
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    const answer = url.startsWith("/api/v1/nodes/1/children?")
+      ? backend.listing
+      : url.startsWith("/api/v1/search?")
+        ? backend.search
+        : "ok";
+    if (url === "/api/v1/processing/profiles") return Response.json([]);
+    if (answer === "unreachable") throw new TypeError("Failed to fetch");
+    if (answer === "refused")
+      return Response.json({ detail: "synthetic failure" }, { status: 500 });
+    if (url.startsWith("/api/v1/search?") && !backend.hits)
+      return Response.json({ hits: [], limit: 1000, truncated: false });
+    if (url === "/api/v1/nodes/2/children?limit=1000&offset=0")
+      return Response.json({
+        directory: selectionNode(2, "Reports", "dir", 1),
+        items: [],
+        total: 0,
+        limit: 1000,
+        offset: 0,
+      });
+    return original(input, init);
+  });
+  return backend;
+}
+
+async function searchFor(text: string) {
+  const search = screen.getByRole("searchbox", { name: "Search documents" });
+  await fireEvent.input(search, { target: { value: text } });
+  await fireEvent.submit(search.closest("form")!);
+}
+
+async function failSearchInEmptyFolder(backend: ReturnType<typeof installFailingBackend>) {
+  render(App);
+  await fireEvent.doubleClick(await screen.findByRole("cell", { name: "Reports" }));
+  await screen.findByText("Empty folder");
+  backend.search = "refused";
+  await searchFor("alpha");
+  await screen.findByText("Can't load documents");
+}
+
+it("shows a failed load with its code rather than an empty folder, and loads on Try again", async () => {
+  const backend = installFailingBackend();
+  backend.listing = "refused";
+  render(App);
+
+  await screen.findByText("Can't load documents");
+  expect(screen.getByText("Error code: 500")).toBeTruthy();
+  expect(screen.queryByText("Empty folder")).toBeNull();
+  expect(screen.queryByText("synthetic failure")).toBeNull();
+  backend.listing = "ok";
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("cell", { name: "Reports" })).toBeTruthy();
+});
+
+it("says the server could not be reached when a load gets no answer", async () => {
+  installFailingBackend().listing = "unreachable";
+  render(App);
+
+  expect(await screen.findByText("Couldn't reach the server. Error code: network")).toBeTruthy();
+});
+
+it("retries the failed search rather than the folder it started from", async () => {
+  const backend = installFailingBackend();
+  await failSearchInEmptyFolder(backend);
+
+  backend.search = "ok";
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByRole("cell", { name: "/Reports/alpha.txt" })).toBeTruthy();
+});
+
+it("shows the folder again after clearing a failed first search", async () => {
+  await failSearchInEmptyFolder(installFailingBackend());
+
+  await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(await screen.findByText("Empty folder")).toBeTruthy();
+  expect(screen.queryByText("Can't load documents")).toBeNull();
+});
+
+it("removes a failed search's message once a window return reads the folder", async () => {
+  await failSearchInEmptyFolder(installFailingBackend());
+
+  window.dispatchEvent(new Event("focus"));
+  expect(await screen.findByText("Empty folder")).toBeTruthy();
+  expect(screen.queryByText("Can't load documents")).toBeNull();
+});
+
+it("keeps the rows and the error banner when a search fails over a list", async () => {
+  const backend = installFailingBackend();
+  render(App);
+  await screen.findByRole("cell", { name: "Reports" });
+
+  backend.search = "refused";
+  await searchFor("alpha");
+  expect((await screen.findByRole("alert")).textContent).toContain("synthetic failure");
+  expect(screen.getByRole("cell", { name: "Reports" })).toBeTruthy();
+  expect(screen.queryByText("Can't load documents")).toBeNull();
+});
+
+it("says what to try when a search finds nothing", async () => {
+  installFailingBackend().hits = false;
+  render(App);
+  await screen.findByRole("cell", { name: "Reports" });
+
+  await searchFor("nothing");
+  expect(await screen.findByText("Adjust the search or clear filters.")).toBeTruthy();
 });

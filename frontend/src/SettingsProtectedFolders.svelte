@@ -1,10 +1,10 @@
 <script lang="ts">
   import * as generated from "./generated/docbank.js";
   import { onMount } from "svelte";
-  import { Disclosure, Button, Chip, SettingsSection, Spinner } from "@kenn-io/kit-ui";
+  import { Disclosure, Button, Chip, SettingsSection, Spinner, LoadError } from "@kenn-io/kit-ui";
   import InspectorDetails, { type InspectorFact } from "./InspectorDetails.svelte";
   import { CopyCommand } from "@kenn-io/kit-ui";
-  import { APIError } from "./api-transport.js";
+  import { APIError, loadErrorProps } from "./api-transport.js";
   import { type AuditVerifyReport } from "./generated/docbank.js";
   import { formatBytes } from "./format.js";
 
@@ -15,6 +15,7 @@
   let protectionDisabled = $state(false);
   let loading = $state(true);
   let error = $state("");
+  let failure = $state.raw<unknown>();
   let controller: AbortController | null = null;
   let generation = 0;
 
@@ -75,6 +76,7 @@
     loading = true;
     report = null;
     error = "";
+    failure = undefined;
     try {
       const status = await generated
         .auditStatus({}, { session: session, signal: active.signal })
@@ -98,6 +100,7 @@
         return;
       }
       error = cause instanceof Error ? cause.message : String(cause);
+      failure = cause;
     } finally {
       if (request === generation) {
         loading = false;
@@ -112,10 +115,12 @@
     {#if loading && !report}
       <div class="loading"><Spinner size={16} /> Verifying…</div>
     {:else if error && !report}
-      <div class="load-error">
-        <p role="alert">{error}</p>
-        <Button size="sm" onclick={() => void refresh()}>Try again</Button>
-      </div>
+      <LoadError
+        align="top"
+        title="Can't verify protected folders"
+        onretry={() => void refresh()}
+        {...loadErrorProps(failure)}
+      />
     {:else if report && metadataProblems.length > 0 && !evidence}
       <div class="status" aria-live="polite">
         <Chip size="xs" tone="danger" dot>Failed</Chip>
@@ -209,13 +214,6 @@
     color: var(--text-secondary);
   }
 
-  .load-error {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-4);
-  }
-
-  .load-error p,
   .error {
     margin: 0;
     color: var(--accent-red);
