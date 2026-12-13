@@ -1406,49 +1406,55 @@ func TestLocalTextSkipOverflowWaitsForRetry(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var covered atomic.Bool
-		var calls atomic.Int64
+		var calls, clock atomic.Int64
 		provider := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t), embed: func(context.Context) error {
 			calls.Add(1)
 			return errors.New("synthetic server unavailable")
 		}}
 		fixture, setup := localTextFailedJobFixture(t, provider)
+		setup.Service.clock = func() time.Time { return time.Now().UTC().Add(time.Duration(clock.Add(1)) * 10 * time.Second) }
 		setup.skipLimit = 1
 		setup.Service.SetBuilding(true)
 		setup.OnCovered = func(string) error { covered.Store(true); return nil }
 		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
 		require.NoError(t, err)
-		var retryNode int64
-		for i := range 55 {
-			mediaType := "application/octet-stream"
-			if i == 54 {
-				mediaType = "application/pdf"
-			}
-			node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("source-%d.pdf", i), written.Hash, written.Size, mediaType, processingBlobPhysical(t, written))
-			require.NoError(t, err)
-			if i == 54 {
-				retryNode = node.ID
-			}
-		}
+		skipped, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "skipped.pdf", written.Hash, written.Size, "application/octet-stream", processingBlobPhysical(t, written))
+		require.NoError(t, err)
+		setup.skip(store.DocumentSummary{NodeID: skipped.ID, ContentVersionID: skipped.CurrentVersionID, Name: skipped.Name}, "")
+		retry, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "retry.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- setup.Backfill(ctx, nil) }()
 		defer func() { cancel(); require.ErrorIs(t, <-done, context.Canceled) }()
 		for range 40 {
 			synctest.Wait()
-			setup.mu.Lock()
-			warned := setup.skipWarned
-			setup.mu.Unlock()
-			if warned && calls.Load() > 0 {
+			if calls.Load() > 0 {
 				break
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
 		require.Positive(t, calls.Load())
-		time.Sleep(30 * time.Second)
+		// Force another scan while the failed embedding is in retry backoff.
+		_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "overflow.pdf", written.Hash, written.Size, "application/octet-stream", processingBlobPhysical(t, written))
+		require.NoError(t, err)
+		var warned bool
+		for range 400 {
+			synctest.Wait()
+			setup.mu.Lock()
+			warned = setup.skipWarned
+			setup.mu.Unlock()
+			if warned {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		require.True(t, warned)
+		time.Sleep(2 * time.Second)
 		synctest.Wait()
 		require.True(t, setup.Service.Building())
 		require.False(t, covered.Load())
-		_, _, err = fixture.catalog.Trash(t.Context(), retryNode, store.UnconditionalRev)
+		_, _, err = fixture.catalog.Trash(t.Context(), retry.ID, store.UnconditionalRev)
 		require.NoError(t, err)
 		for range 120 {
 			synctest.Wait()

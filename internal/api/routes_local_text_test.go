@@ -18,17 +18,30 @@ import (
 
 func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	t.Parallel()
-	var saveFailure atomic.Bool
+	var startupFailure, saveFailure atomic.Bool
+	var saves atomic.Int64
+	startupFailure.Store(true)
 	ts, _ := newTestServer(t, func(deps *api.Deps) {
 		renderer, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 		require.NoError(t, err)
-		configure := configureProcessingTestServiceWithProviders(t, renderer, newProcessingTestEmbeddingProvider(t), true, document.EmbeddingOptional, "local-text")
+		provider := newProcessingTestEmbeddingProvider(t)
+		descriptor := provider.descriptor
+		descriptor.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputRenditionChunk}
+		descriptor.Fingerprint = ""
+		provider.descriptor, err = document.NewEmbeddingDescriptor(descriptor)
+		require.NoError(t, err)
+		configure := configureProcessingTestServiceWithProviders(t, renderer, provider, true, document.EmbeddingOptional, "local-text")
 		configure(deps)
 		setup := &processing.LocalTextSetup{Service: deps.Processing,
-			Startup: func(context.Context, bool, string) error {
+			Startup: func(_ context.Context, _ bool, model string) error {
+				assert.Equal(t, "synthetic-model", model)
+				if startupFailure.Load() {
+					return errors.New("synthetic startup failure")
+				}
 				return nil
 			},
 			Save: func(name, mode string) error {
+				saves.Add(1)
 				assert.Equal(t, "local-text", name)
 				assert.Equal(t, "local", mode)
 				if saveFailure.Load() {
@@ -78,6 +91,11 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusPreconditionRequired, response.StatusCode, body)
 	request.Consent = true
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
+	require.Equal(t, http.StatusInternalServerError, response.StatusCode, body)
+	require.NotContains(t, body, "synthetic startup failure")
+	require.Zero(t, saves.Load())
+	startupFailure.Store(false)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	response, body = do(t, ts, http.MethodGet, "/api/v1/processing/local/status", nil, nil)
