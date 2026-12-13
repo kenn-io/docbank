@@ -42,10 +42,11 @@ type lexicalOperand struct {
 }
 
 type compiledQueryFragment struct {
-	lexical   []lexicalOperand
-	sql       string
-	args      []any
-	relations compiledQueryRelations
+	lexical        []lexicalOperand
+	sql            string
+	args           []any
+	relations      compiledQueryRelations
+	collapsedSaved bool
 }
 
 // CompiledQuery is one resolved QueryV1 value compiled into an internal,
@@ -494,7 +495,7 @@ func collapsedSavedMembershipForBackend(nested compiledQueryFragment, postgres b
 		) saved_membership
 		WHERE saved_membership.node_id=n.id
 		  AND saved_membership.content_version_id=cv.version_id),0),2)` + suffix,
-		args: nested.args, relations: nested.relations, lexical: nested.lexical,
+		args: nested.args, relations: nested.relations, lexical: nested.lexical, collapsedSaved: true,
 	}
 }
 
@@ -837,7 +838,7 @@ func negateCompiledFragment(fragment compiledQueryFragment) compiledQueryFragmen
 		lexical[i].negated = !lexical[i].negated
 	}
 	return compiledQueryFragment{
-		sql: `NOT (` + fragment.sql + `)`, args: fragment.args, relations: fragment.relations, lexical: lexical,
+		sql: `NOT (` + fragment.sql + `)`, args: fragment.args, relations: fragment.relations, lexical: lexical, collapsedSaved: fragment.collapsedSaved,
 	}
 }
 
@@ -856,6 +857,7 @@ func joinCompiledFragments(parts []compiledQueryFragment, operator string) compi
 	var args []any
 	var relations compiledQueryRelations
 	var lexical []lexicalOperand
+	var collapsedSaved bool
 	for _, part := range parts {
 		if part.sql == "" {
 			continue
@@ -864,8 +866,9 @@ func joinCompiledFragments(parts []compiledQueryFragment, operator string) compi
 		args = append(args, part.args...)
 		relations |= part.relations
 		lexical = append(lexical, part.lexical...)
+		collapsedSaved = collapsedSaved || part.collapsedSaved
 	}
-	return compiledQueryFragment{sql: strings.Join(sqlParts, operator), args: args, relations: relations, lexical: lexical}
+	return compiledQueryFragment{sql: strings.Join(sqlParts, operator), args: args, relations: relations, lexical: lexical, collapsedSaved: collapsedSaved}
 }
 
 func compileExpressionError(start, end int, message string) *query.ExpressionError {
