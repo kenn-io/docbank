@@ -105,3 +105,17 @@ describe("backup snapshots drawer", () => {
     );
   });
 });
+
+it("retries an unreachable load from the shared failure state", async () => {
+  const fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockRejectedValueOnce(new TypeError("synthetic connection failure"))
+    .mockReturnValueOnce(new Promise<Response>(() => {}));
+  render(BackupDrawer, { session: "synthetic", onclose: vi.fn(), onauthfailure: vi.fn() });
+  expect(await screen.findByText("Can't load backups")).toBeTruthy();
+  expect(screen.getByText("Couldn't reach the server. Error code: network")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("Reading backups…")).toBeTruthy();
+  expect(screen.queryByText("Can't load backups")).toBeNull();
+});

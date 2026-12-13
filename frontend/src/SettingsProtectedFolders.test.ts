@@ -58,6 +58,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("protected folders settings", () => {
@@ -208,7 +209,11 @@ describe("protected folders settings", () => {
     expect(screen.queryByText("Protected history and content agree")).toBeNull();
 
     rejectRefresh(new Error("verification interrupted"));
-    expect((await screen.findByRole("alert")).textContent).toContain("verification interrupted");
+    expect(await screen.findByText("Can't verify protected folders")).toBeTruthy();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await fireEvent.click(screen.getByRole("button", { name: /Copy details/ }));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("verification interrupted"));
     expect(screen.queryByText("Protected history and content agree")).toBeNull();
   });
 

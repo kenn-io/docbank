@@ -2,9 +2,9 @@
   import * as generated from "./generated/docbank.js";
   import { onMount } from "svelte";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
-  import { Button, IconButton, Spinner, SelectDropdown, Table } from "@kenn-io/kit-ui";
+  import { LoadError, Button, IconButton, Spinner, SelectDropdown, Table } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
-  import { APIError } from "./api-transport.js";
+  import { APIError, NetworkError } from "./api-transport.js";
   import { type Job, type LaneControl, type WatchProcessingStatus } from "./generated/docbank.js";
   import { jobLanes, laneTitle } from "./jobs.js";
   import { formatBytes } from "./format.js";
@@ -20,6 +20,7 @@
   let items = $state<Job[]>([]);
   let loading = $state(true);
   let loadError = $state("");
+  let loadFailure = $state<unknown>();
   let actionError = $state("");
   let controls = $state<LaneControl[]>([]);
   let generation = 0;
@@ -54,12 +55,14 @@
       items = next.items;
       controls = next.lanes ?? [];
       loadError = next.lane_controls_error ?? "";
+      loadFailure = undefined;
     } catch (cause) {
       if (request !== generation) return;
       if (cause instanceof APIError && cause.status === 401) {
         handleFailure(cause);
         return;
       }
+      loadFailure = cause;
       loadError = cause instanceof Error ? cause.message : String(cause);
     } finally {
       if (request === generation) {
@@ -245,10 +248,14 @@
     {#if loading && lanes.length === 0}
       <div class="loading"><Spinner size={16} /> Loading…</div>
     {:else if loadError && lanes.length === 0}
-      <div class="load-error">
-        <p class="error" role="alert">{loadError}</p>
-        <Button size="sm" onclick={() => void refresh()}>Try again</Button>
-      </div>
+      <LoadError
+        align="top"
+        title="Can't load background jobs"
+        message={loadError}
+        code={loadFailure instanceof APIError ? loadFailure.code || loadFailure.status : undefined}
+        unreachable={loadFailure instanceof NetworkError}
+        onretry={() => void refresh()}
+      />
     {:else}
       {#if loadError}<p class="error" role="alert">{loadError}</p>{/if}
       <div class="job-list" aria-live="polite">
@@ -416,11 +423,6 @@
     align-items: center;
     gap: var(--space-3);
     color: var(--text-secondary);
-  }
-  .load-error {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-3);
   }
   .quiet {
     margin: 0;
