@@ -38,7 +38,7 @@ func TestHTMLPreservesHeadersQuotesWhitespaceAndInventory(t *testing.T) {
 	source := "Subject: =?UTF-8?Q?R=C3=A9sum=C3=A9?=\r\nFrom: Author <author@example.test>\r\nTo: Reader <reader@example.test>\r\nBcc: Private <private@example.test>\r\nDate: Mon, 01 Jan 2024 12:34:56 +0530\r\nMessage-ID: <one@example.test>\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello 世界\r\n  indented\r\n> Full original quote\r\n--m\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=appendix.txt\r\n\r\nsecret attachment bytes\r\n--m--\r\n"
 	got, err := decodedHTML(t, source, "A4")
 	require.NoError(t, err)
-	for _, want := range []string{"Résumé", "author@example.test", "reader@example.test", "private@example.test", "+0530", "one@example.test", "Hello 世界", "  indented", "Full original quote", "appendix.txt", "decoded", "23 bytes", "size:A4 portrait", "margin:12mm", "white-space:pre-wrap"} {
+	for _, want := range []string{"Résumé", "author@example.test", "reader@example.test", "private@example.test", "+0530", "one@example.test", "Hello 世界", "  indented", "Full original quote", "appendix.txt", "decoded", "23 bytes", "size:A4 portrait", "margin:12mm", "white-space:pre-wrap", `ul{list-style-type:"• "}ul ul{list-style-type:"– "}`} {
 		require.Contains(t, string(got.Bytes), want)
 	}
 	require.NotContains(t, string(got.Bytes), "secret attachment bytes")

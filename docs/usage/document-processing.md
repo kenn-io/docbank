@@ -272,8 +272,8 @@ stroke) no longer need
 a whole-page mask, so you can mask single words in LibreOffice and LaTeX
 documents with tables, in browser PDFs with tables, rounded cards, pills, or
 bordered callouts, and in
-email PDFs that Docbank renders (including warning banners and horizontal
-rules). Opaque-white
+email PDFs that Docbank renders (including warning banners, horizontal
+rules, and bulleted lists/attachment inventories). Opaque-white
 paths that change zero rendered pixels (such as browser table cells, rounded
 cards, pills, or white borders printed without background graphics, and white
 page fills) also no longer
