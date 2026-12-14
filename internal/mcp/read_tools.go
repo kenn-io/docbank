@@ -509,12 +509,13 @@ func searchDocuments(
 			attempt.value, err = run(selected.Name, input.BindingID, mode)
 		}
 		if err != nil {
-			facts, _ := toolProblemFacts(err)
-			if !retry(facts.Code) {
+			code := searchFailureCode(err)
+			if code == "vector_backend_unavailable" && mode != "semantic" {
+				attempt.failure = code
+			} else if !retry(code) {
 				return documentSearchResponse{}, err
-			}
-			if mode == "semantic" {
-				if code, _ := stableDomainError(err); code == "consent_required" {
+			} else if mode == "semantic" {
+				if stable, _ := stableDomainError(err); stable == "consent_required" {
 					return documentSearchResponse{}, err
 				}
 				guidance := semanticSearchGuidance(selected.Name, profiles, attempt.failure, input.Rerank)
