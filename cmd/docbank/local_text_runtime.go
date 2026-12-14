@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"net/url"
@@ -565,32 +566,37 @@ func meaningState(f meaningFacts) (string, string) {
 }
 
 func trialLocalTextConsent(ctx context.Context, setup *processing.LocalTextSetup, choice config.LocalTextConfig) (bool, error) {
-	check := func(service *processing.Service, err error, name string) (bool, error) {
-		if err != nil {
-			return false, nil // A choice that cannot be built is not approved.
-		}
-		defer service.Stop()
-		for _, profile := range service.Profiles() {
-			if profile.Name == name {
-				binding, err := firstConsentedQueryBinding(ctx, service, profile)
-				return binding != "", err
-			}
-		}
-		return false, nil
-	}
 	if choice.Targets != nil {
-		for name, selected := range choice.Targets {
-			target := selected.Target
-			trial, _, err := setup.CandidateTarget(processing.LocalTextTarget{EmbeddingServer: target.Server, EmbeddingModel: target.Model, EmbeddingDimensions: target.Dimensions}, name)
-			active, err := check(trial, err, name)
-			if err != nil || active {
-				return active, err
-			}
-		}
-		return false, nil
+		return trialLocalTextTargets(ctx, setup, maps.All(choice.Targets))
 	}
 	trial, err := setup.Candidate(choice.Server, choice.Profile)
-	return check(trial, err, choice.Profile)
+	return trialLocalTextProfile(ctx, trial, err, choice.Profile)
+}
+
+func trialLocalTextTargets(ctx context.Context, setup *processing.LocalTextSetup, targets iter.Seq2[string, config.LocalTextSelection]) (bool, error) {
+	for name, selected := range targets {
+		target := selected.Target
+		trial, _, err := setup.CandidateTarget(processing.LocalTextTarget{EmbeddingServer: target.Server, EmbeddingModel: target.Model, EmbeddingDimensions: target.Dimensions}, name)
+		active, err := trialLocalTextProfile(ctx, trial, err, name)
+		if err != nil || active {
+			return active, err
+		}
+	}
+	return false, nil
+}
+
+func trialLocalTextProfile(ctx context.Context, service *processing.Service, err error, name string) (bool, error) {
+	if err != nil {
+		return false, nil // A choice that cannot be built is not approved.
+	}
+	defer service.Stop()
+	for _, profile := range service.Profiles() {
+		if profile.Name == name {
+			binding, err := firstConsentedQueryBinding(ctx, service, profile)
+			return binding != "", err
+		}
+	}
+	return false, nil
 }
 
 // firstConsentedQueryBinding returns the first query binding of the profile with

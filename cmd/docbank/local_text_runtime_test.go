@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -698,18 +697,6 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			if tc.provider == "" {
 				require.Positive(t, status.DownloadBytes)
 			}
-			if tc.inherited && tc.startupFailed {
-				service.SetBuilding(true)
-
-				// A failed startup ends the worker, so status asks for a restart.
-				var phase atomic.Int32
-				failedSetup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error { return errors.New("startup failed") }}
-				require.Error(t, runLocalText(t.Context(), failedSetup, true, false, true, &phase, &restartPending, slog.New(slog.DiscardHandler)))
-				status, err = localTextStatus(t.Context(), profiles, service, failedSetup, layout.Root, config.LocalTextConfig{}, restartPending.Load(), false, true, inheritedPhase(phase.Load()))
-				require.NoError(t, err)
-				require.True(t, status.RestartRequired)
-				require.False(t, status.Rebuilding)
-			}
 		})
 	}
 }
@@ -725,35 +712,10 @@ func TestDaemonStatusConsentWithdrawal(t *testing.T) {
 	connection, found, err := daemonconn.Running(t.Context())
 	require.NoError(t, err)
 	require.True(t, found)
+	defer func() { require.NoError(t, connection.Close()) }()
 	_, err = connection.API().RevokeDocumentProcessingConsent(t.Context())
 	require.NoError(t, err)
-	defer func() { require.NoError(t, connection.Close()) }()
 	require.Equal(t, meaningStatus{State: "off", Reason: "consent_withdrawn"}, readDaemonMeaning(t))
-	root := os.Getenv("DOCBANK_HOME")
-	rec := waitForDaemon(t, root)
-	originalAddress := rec.Address
-	token := rec.Metadata["shutdown_token"]
-	defer func() {
-		rec.Address = originalAddress
-		rec.Metadata["shutdown_token"] = token
-		_, _ = daemonconn.RuntimeStore(root).Write(rec)
-	}()
-	rec.Metadata["shutdown_token"] = "incorrect-token"
-	_, err = daemonconn.RuntimeStore(root).Write(rec)
-	require.NoError(t, err)
-	require.Equal(t, "unreadable", readDaemonMeaning(t).State)
-	rec.Metadata["shutdown_token"] = token
-	rec.Address = "127.0.0.1:0"
-	_, err = daemonconn.RuntimeStore(root).Write(rec)
-	require.NoError(t, err)
-	require.Equal(t, "unreadable", readDaemonMeaning(t).State)
-	rec.Address = originalAddress
-	_, err = daemonconn.RuntimeStore(root).Write(rec)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(rec.SourcePath, []byte("{damaged"), 0o600))
-	out, err := runCLI(t, "daemon", "status", "--json")
-	require.ErrorContains(t, err, "daemon runtime record is damaged")
-	require.Empty(t, out)
 }
 
 func TestLocalTextStartupActivatesAfterRestart(t *testing.T) {
@@ -1088,6 +1050,7 @@ func TestMeaningState(t *testing.T) {
 		{"shared", meaningFacts{shared: true}, "awaiting_restart", ""},
 		{"own choice", meaningFacts{own: true, shared: true}, "off", ""},
 		{"approved after fence", meaningFacts{fence: true, consentActive: true, shared: true}, "awaiting_restart", ""},
+		{"followed with no phase", meaningFacts{followed: true, phase: phaseNone}, "off", ""},
 		{"off", meaningFacts{}, "off", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1099,11 +1062,34 @@ func TestMeaningState(t *testing.T) {
 }
 
 func TestLocalTextStatusSavedApproval(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
-	for _, configured := range []bool{false, true} {
-		t.Run(strconv.FormatBool(configured), func(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		configured            bool
+		choice                string
+		fence                 bool
+		wantState, wantReason string
+		wantRestart           bool
+	}{
+		{"no choice", false, "", false, "off", "", false},
+		{"shared choice", false, "shared", false, "awaiting_restart", "", true},
+		{"configured ignores shared", true, "shared", false, "off", "", false},
+		{"saved overrides shared", false, "saved", false, "off", "", false},
+		{"unreadable shared", false, "bad shared", false, "unreadable", "", false},
+		{"unreadable saved", false, "bad saved", false, "unreadable", "", false},
+		{"configured ignores unreadable saved", true, "bad saved", false, "off", "", false},
+		{"withdrawn without choice", false, "", true, "off", "consent_withdrawn", false},
+		{"withdrawn ignores unreadable shared", false, "bad shared", true, "off", "consent_withdrawn", false},
+		{"saved approval", false, "approved", true, "off", "", false},
+		{"configured saved approval", true, "approved", true, "off", "", false},
+		{"saved still withdrawn", false, "withdrawn", true, "off", "consent_withdrawn", false},
+		{"configured saved still withdrawn", true, "withdrawn", true, "off", "consent_withdrawn", false},
+		{"restored choice skips trial", false, "restored", true, "off", "consent_withdrawn", false},
+		{"restored target skips trial", false, "target restored", true, "off", "consent_withdrawn", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			homeDir := t.TempDir()
+			t.Setenv("HOME", homeDir)
+			t.Setenv("USERPROFILE", homeDir)
 			layout := home.Layout{Root: t.TempDir()}
 			require.NoError(t, layout.Ensure())
 			catalog, err := store.Open(t.Context(), layout.DBPath())
@@ -1113,7 +1099,7 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 			require.NoError(t, err)
 			defer func() { require.NoError(t, blobs.Close()) }()
 			cfg := config.Default()
-			if configured {
+			if tc.configured {
 				cfg = localTextSourceConfig(t, "http://127.0.0.1:12345", "synthetic", "prefix-free", "DOCBANK_TEST_STATUS_KEY")
 			}
 			bundle, err := configureEmbeddingRuntimeBundle(cfg)
@@ -1136,89 +1122,61 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 			setup := &processing.LocalTextSetup{Service: service, Candidate: func(string, string) (*processing.Service, error) { return makeService(candidateProfiles) }, Startup: func(context.Context, bool, string) error { return nil }, Save: func(name, mode string) error {
 				return saveLocalText(layout.Root, config.LocalTextConfig{Profile: name, Server: mode})
 			}}
-			read := func() api.LocalTextStatus {
-				t.Helper()
-				status, err := localTextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{}, false, configured, false, phaseNone)
+			if tc.fence {
+				_, err = service.RevokeConsent(t.Context())
 				require.NoError(t, err)
-				return status
 			}
-			status := read()
-			require.Equal(t, "off", status.State)
-			require.Empty(t, status.Reason)
-			if !configured {
-				sharedDir, err := embedlocal.DefaultDir()
-				require.NoError(t, err)
-				require.NoError(t, os.MkdirAll(sharedDir, 0o700))
-				sharedFile := filepath.Join(sharedDir, "search-by-meaning-server.json")
-				require.NoError(t, os.WriteFile(sharedFile, []byte(`{"from_the_future":1}`), 0o600))
-				status = read()
-				require.Equal(t, "unreadable", status.State)
-				require.NoError(t, os.Remove(sharedFile))
-			}
-			require.NoError(t, embedlocal.RecordChoice())
-			status = read()
-			if configured {
-				require.Equal(t, "off", status.State)
-				require.False(t, status.RestartRequired)
-			} else {
-				require.Equal(t, "awaiting_restart", status.State)
-				require.True(t, status.RestartRequired)
-			}
-			require.NoError(t, saveLocalText(layout.Root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
-			status = read()
-			require.Equal(t, "off", status.State)
-			require.NoError(t, os.WriteFile(filepath.Join(layout.Root, "local-text.json"), []byte(`{"version":2,"profile":"local-text","server":"local"}`), 0o600))
-			if configured {
-				require.Equal(t, "off", read().State)
-			} else {
-				require.Equal(t, "unreadable", read().State)
-			}
-			require.NoError(t, os.Remove(filepath.Join(layout.Root, "local-text.json")))
-			_, err = service.RevokeConsent(t.Context())
-			require.NoError(t, err)
-			status = read()
-			require.Equal(t, "consent_withdrawn", status.Reason)
-			sharedDir, err := embedlocal.DefaultDir()
-			require.NoError(t, err)
-			if !configured {
-				sharedFile := filepath.Join(sharedDir, "search-by-meaning-server.json")
-				require.NoError(t, os.WriteFile(sharedFile, []byte(`{"from_the_future":1}`), 0o600))
-				status = read()
-				require.Equal(t, "off", status.State)
-				require.Equal(t, "consent_withdrawn", status.Reason)
-				require.NoError(t, os.Remove(sharedFile))
-			}
-			require.NoError(t, os.Remove(filepath.Join(sharedDir, "search-by-meaning")))
-			plan, err := setup.Plan(t.Context(), "local")
-			require.NoError(t, err)
-			_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
-			require.NoError(t, err)
-			status, err = localTextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{}, true, configured, false, phaseNone)
-			require.NoError(t, err)
-			require.Equal(t, "awaiting_restart", status.State)
-			require.Empty(t, status.Reason)
-			require.True(t, status.RestartRequired)
-			_, err = service.RevokeConsent(t.Context())
-			require.NoError(t, err)
-			status = read()
-			require.Equal(t, "consent_withdrawn", status.Reason)
-			targetChoice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{config.LocalTextProfile: {Target: config.LocalTextServer{Server: "http://127.0.0.1:4600", Model: "synthetic", Dimensions: 2}}}}
-			require.NoError(t, saveLocalText(layout.Root, targetChoice))
+			var startupChoice config.LocalTextConfig
 			calls := 0
 			setup.CandidateTarget = func(processing.LocalTextTarget, string) (*processing.Service, []processing.LocalTextRetained, error) {
 				calls++
 				return nil, nil, errors.New("invalid target")
 			}
-			status, err = localTextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{}, true, configured, false, phaseNone)
+			switch tc.choice {
+			case "shared":
+				require.NoError(t, embedlocal.RecordChoice())
+			case "saved":
+				require.NoError(t, embedlocal.RecordChoice())
+				require.NoError(t, saveLocalText(layout.Root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
+			case "bad shared":
+				dir, err := embedlocal.DefaultDir()
+				require.NoError(t, err)
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "search-by-meaning-server.json"), []byte(`{"from_the_future":1}`), 0o600))
+			case "bad saved":
+				require.NoError(t, os.WriteFile(filepath.Join(layout.Root, "local-text.json"), []byte(`{"version":2,"profile":"local-text","server":"local"}`), 0o600))
+			case "approved":
+				plan, err := setup.Plan(t.Context(), "local")
+				require.NoError(t, err)
+				_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
+				require.NoError(t, err)
+			case "target restored":
+				choice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{config.LocalTextProfile: {Target: config.LocalTextServer{Server: "http://127.0.0.1:4600", Model: "synthetic", Dimensions: 2}}}}
+				require.NoError(t, saveLocalText(layout.Root, choice))
+				startupChoice, err = readLocalText(layout.Root)
+				require.NoError(t, err)
+				_, err = localTextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{}, false, tc.configured, false, phaseNone)
+				require.NoError(t, err)
+				require.Equal(t, 1, calls)
+			case "withdrawn", "restored":
+				require.NoError(t, saveLocalText(layout.Root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
+				if tc.choice == "restored" {
+					startupChoice, err = readLocalText(layout.Root)
+					require.NoError(t, err)
+					setup.Candidate = func(string, string) (*processing.Service, error) {
+						t.Error("restored choice must not build a trial")
+						return nil, errors.New("unexpected trial")
+					}
+				}
+			}
+			status, err := localTextStatus(t.Context(), profiles, service, setup, layout.Root, startupChoice, false, tc.configured, false, phaseNone)
 			require.NoError(t, err)
-			require.Equal(t, "off", status.State)
-			require.Equal(t, "consent_withdrawn", status.Reason)
-			require.Equal(t, 1, calls)
-			saved, err := readLocalText(layout.Root)
-			require.NoError(t, err)
-			_, err = localTextStatus(t.Context(), profiles, service, setup, layout.Root, saved, true, configured, false, phaseNone)
-			require.NoError(t, err)
-			require.Equal(t, 1, calls)
+			require.Equal(t, tc.wantState, status.State)
+			require.Equal(t, tc.wantReason, status.Reason)
+			require.Equal(t, tc.wantRestart, status.RestartRequired)
+			if tc.choice == "target restored" {
+				require.Equal(t, 1, calls)
+			}
 		})
 	}
 }
@@ -1271,12 +1229,14 @@ func TestTrialLocalTextConsentTargets(t *testing.T) {
 	})
 	for _, otherName := range []string{"archive", "removed"} {
 		t.Run(otherName, func(t *testing.T) {
-			choice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{otherName: {}, config.LocalTextProfile: {}}}
-			for range 10 {
-				active, err := trialLocalTextConsent(t.Context(), setup, choice)
-				require.NoError(t, err)
-				require.True(t, active)
+			targets := func(yield func(string, config.LocalTextSelection) bool) {
+				if yield(otherName, config.LocalTextSelection{}) {
+					yield(config.LocalTextProfile, config.LocalTextSelection{})
+				}
 			}
+			active, err := trialLocalTextTargets(t.Context(), setup, targets)
+			require.NoError(t, err)
+			require.True(t, active)
 		})
 	}
 }
@@ -1321,16 +1281,14 @@ func TestRunLocalTextPhase(t *testing.T) {
 				var phase atomic.Int32
 				phase.Store(int32(phaseStarting))
 				done := make(chan error, 1)
+				var restartPending atomic.Bool
 				go func() {
-					done <- runLocalText(ctx, setup, true, false, true, &phase, &atomic.Bool{}, slog.New(slog.DiscardHandler))
+					done <- runLocalText(ctx, setup, true, false, true, &phase, &restartPending, slog.New(slog.DiscardHandler))
 				}()
 				synctest.Wait()
 				if outcome == "declined" {
 					require.NoError(t, <-done)
 					require.Equal(t, phaseNone, inheritedPhase(phase.Load()))
-					state, reason := meaningState(meaningFacts{followed: true, phase: inheritedPhase(phase.Load())})
-					require.Equal(t, "off", state)
-					require.Empty(t, reason)
 					return
 				}
 				<-entered
@@ -1340,6 +1298,7 @@ func TestRunLocalTextPhase(t *testing.T) {
 				if outcome == "failed" {
 					require.Error(t, <-done)
 					require.Equal(t, phaseFailed, inheritedPhase(phase.Load()))
+					require.True(t, restartPending.Load())
 					return
 				}
 				require.Equal(t, phaseReady, inheritedPhase(phase.Load()))
@@ -1349,6 +1308,44 @@ func TestRunLocalTextPhase(t *testing.T) {
 }
 
 func TestDaemonStatusMeaningWireValues(t *testing.T) {
+	t.Run("stopped", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("DOCBANK_HOME", dir)
+		out, err := runCLI(t, "daemon", "status", "--json")
+		require.NoError(t, err)
+		var status map[string]any
+		require.NoError(t, json.Unmarshal([]byte(out), &status))
+		require.Equal(t, false, status["running"])
+		require.NotContains(t, status, "search_by_meaning")
+	})
+	t.Run("damaged record", func(t *testing.T) {
+		setupFakeDaemon(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected API call") })
+		records, err := daemonconn.RuntimeStore(os.Getenv("DOCBANK_HOME")).List()
+		require.NoError(t, err)
+		require.Len(t, records, 1)
+		require.NoError(t, os.WriteFile(records[0].SourcePath, []byte("{damaged"), 0o600))
+		out, err := runCLI(t, "daemon", "status", "--json")
+		require.ErrorContains(t, err, "daemon runtime record is damaged")
+		require.Empty(t, out)
+	})
+	for _, failure := range []string{"token", "address"} {
+		t.Run(failure, func(t *testing.T) {
+			setupFakeDaemon(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected API call") })
+			root := os.Getenv("DOCBANK_HOME")
+			records, err := daemonconn.RuntimeStore(root).List()
+			require.NoError(t, err)
+			require.Len(t, records, 1)
+			rec := records[0]
+			if failure == "token" {
+				rec.Metadata["shutdown_token"] = "incorrect-token"
+			} else {
+				rec.Address = "127.0.0.1:0"
+			}
+			_, err = daemonconn.RuntimeStore(root).Write(rec)
+			require.NoError(t, err)
+			require.Equal(t, "unreadable", readDaemonMeaning(t).State)
+		})
+	}
 	for _, tc := range []struct{ state, provider string }{{"future", ""}, {"on", ""}, {"on", "local"}, {"on", "ollama"}, {"on", "configured"}, {"on", "future-provider"}} {
 		t.Run(tc.state+"/"+tc.provider, func(t *testing.T) {
 			setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
@@ -1419,15 +1416,6 @@ func TestLocalTextStatusQueryConsent(t *testing.T) {
 		require.NoError(t, err)
 		service := newService(profiles)
 		defer service.Stop()
-		full, err := service.ProfileConsentActive(t.Context(), "archive")
-		require.NoError(t, err)
-		require.False(t, full, "reranking has not been approved")
-		trial := &processing.LocalTextSetup{CandidateTarget: func(processing.LocalTextTarget, string) (*processing.Service, []processing.LocalTextRetained, error) {
-			return newService(profiles), nil, nil
-		}}
-		active, err = trialLocalTextConsent(t.Context(), trial, config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"archive": {}}})
-		require.NoError(t, err)
-		require.True(t, active)
 		status, err := localTextStatus(t.Context(), profiles, service, &processing.LocalTextSetup{Service: service}, layout.Root, config.LocalTextConfig{}, false, true, false, phaseNone)
 		require.NoError(t, err)
 		require.Equal(t, "on", status.State)

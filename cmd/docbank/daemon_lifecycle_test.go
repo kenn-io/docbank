@@ -137,12 +137,6 @@ func TestLifecycleStartStatusRestartStop(t *testing.T) {
 	out, err := run("daemon", "status")
 	require.Error(t, err) // exit 1 when not running
 	assert.Contains(t, out, "not running")
-	out, err = run("daemon", "status", "--json")
-	require.NoError(t, err, out)
-	var status map[string]any
-	require.NoError(t, json.Unmarshal([]byte(out), &status))
-	require.Equal(t, false, status["running"])
-	require.NotContains(t, status, "search_by_meaning")
 	recs, lerr := daemonconn.RuntimeStore(dir).List()
 	require.NoError(t, lerr)
 	assert.Empty(t, recs, "status must not autostart")
