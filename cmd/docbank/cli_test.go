@@ -1091,6 +1091,40 @@ func TestAddMissingSourceFails(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestAddRejectsEmptySource(t *testing.T) {
+	_ = setupVaultHome(t)
+	src := t.TempDir()
+	t.Chdir(src)
+	file := filepath.Join(src, "synthetic.txt")
+	require.NoError(t, os.WriteFile(file, []byte("synthetic"), 0o600))
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"preflight", []string{"", "--preflight", "--json"}},
+		{"import", []string{"", "--json"}},
+		{"batch", []string{file, "", "--json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := "/empty-" + tc.name
+			args := append([]string{"add"}, tc.args...)
+			args = append(args, "--dest", dest)
+			_, err := runCLI(t, args...)
+			assert.ErrorContains(t, err, "ingest source path must not be empty")
+			assert.Equal(t, exitUsage, commandExitCode(err, true))
+			_, err = runCLI(t, "ls", dest)
+			assert.Error(t, err, "invalid batch must not create its destination")
+		})
+	}
+
+	out, err := runCLI(t, "add", ".", "--dest", "/intentional", "--json")
+	require.NoError(t, err)
+	var report api.IngestReport
+	require.NoError(t, json.Unmarshal([]byte(out), &report))
+	assert.Equal(t, 1, report.Added)
+}
+
 func TestAddRejectsInvalidUTF8SourceBeforeEncoding(t *testing.T) {
 	_ = setupVaultHome(t)
 	invalidPath := filepath.Join(t.TempDir(), string([]byte{'b', 'a', 'd', 0xff}))
