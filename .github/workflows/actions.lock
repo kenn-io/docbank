@@ -18,10 +18,6 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'kenn-io/actions@main'
         - 'kenn-io/kit@v0.68.1'
-    '.github/workflows/deploy-docs.yml':
-        - 'actions/checkout@v7.0.1'
-        - 'actions/setup-node@v7.1.0'
-        - 'kenn-io/kit@v0.68.1'
     '.github/workflows/render-pdf-image.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/render-pdf-pr.yml': []

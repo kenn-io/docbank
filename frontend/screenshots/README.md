@@ -59,7 +59,8 @@ Publish through Kennel's managed captures, as described in
    including its filename and embedded metadata.
 2. Accept the reviewed attempt. Kennel publishes exactly that set as one orphan
    `docs-assets` commit whose tree contains the PNG files in the manifest.
-3. Deploy the documentation. Builds read the current `docs-assets` tip.
+3. [Deploy the documentation](../../docs/README.md#how-do-i-deploy-documentation).
+   Builds read the current `docs-assets` tip.
 
 Generated images do not belong on a source branch. Documentation builds never
 generate screenshots.
