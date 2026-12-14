@@ -43,7 +43,7 @@ require (
 	github.com/tetratelabs/wazero v1.12.0
 	github.com/xdg-go/stringprep v1.0.4
 	github.com/yuin/goldmark/v2 v2.1.16
-	go.kenn.io/kata v0.26.0
+	go.kenn.io/kata v0.27.0
 	go.kenn.io/kit v0.68.1
 	go.kenn.io/kit/kennembed v0.2.1
 	golang.org/x/crypto v0.60.0
@@ -145,6 +145,7 @@ require (
 	github.com/xo/terminfo v1.0.0 // indirect
 	github.com/yaronf/httpsign v0.6.2 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
+	github.com/yuin/goldmark v1.8.6 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	go.mongodb.org/mongo-driver/v2 v2.10.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
