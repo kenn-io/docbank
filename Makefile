@@ -206,7 +206,7 @@ $(CUSTOM_GCL): .custom-gcl.yml
 # build cache key, so every worktree reuses the first worktree's cgo output.
 # Analyzers that reopen source files then follow paths into other worktrees and
 # fail once one is deleted.
-lint lint-ci: GOFLAGS := $(filter-out -trimpath -trimpath=%,$(GOFLAGS)) -trimpath=false
+lint lint-ci: override GOFLAGS := $(filter-out -trimpath -trimpath=%,$(GOFLAGS)) -trimpath=false
 
 lint: $(CUSTOM_GCL) check-timing-suppressions
 	"$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
