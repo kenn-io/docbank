@@ -347,7 +347,7 @@ func sanitizedDaemonError(message, cause error) error {
 		facts = daemonconn.ProblemFacts{Code: "validation", MappedError: store.ErrInvalidSearchScope}
 	}
 	if errors.Is(cause, store.ErrProcessingSourceFenceStaleVersion) {
-		facts = daemonconn.ProblemFacts{Code: "stale_version"}
+		facts = daemonconn.ProblemFacts{Code: "stale_version", MappedError: store.ErrProcessingSourceFenceStaleVersion}
 	}
 	// Answer profile selection can fail locally within a daemon read. Retain
 	// only its stable codes, never the native error or its provider details.
