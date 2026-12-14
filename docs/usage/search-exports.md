@@ -217,6 +217,17 @@ are the required fields and optional controls:
 | `terms` | 1–128 rows. Each has a unique positive `number`, nonempty `expression` of at most 8,192 Unicode characters, `syntax` (`simple` or `advanced`), and `dates.start` / `dates.end` in `YYYY-MM-DD` form. |
 | `date_choices` | Optional evidence-bound choices for captured documents. A reused history request omits these. |
 
+A timestamp with a source timezone that repeats a wall clock uses its first
+occurrence. For a skipped clock it uses the first real instant after the gap.
+For example, `2026-09-06T00:30` in `America/Santiago` resolves to 01:00 on
+September 6, not the previous evening. Date-only values keep their written
+date. A timestamp without a usable source zone stays unresolved unless a
+request or reviewed choice supplies one.
+
+Reports group exact timestamps by calendar-day intervals. If the clock rolls
+back across midnight after a new day starts, a timestamp in the repeated
+part of the previous evening still belongs to the new reporting day.
+
 To target specific documents, copy each current file's node ID, version ID, and
 content hash from the workspace or API, and replace the example request's
 all-document scope with a selection like this synthetic one:
