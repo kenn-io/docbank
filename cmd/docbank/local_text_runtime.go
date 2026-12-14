@@ -362,6 +362,10 @@ func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, 
 	return "", fmt.Errorf("embedding binding %q cannot be created", binding)
 }
 
+// This selector names the text GGUF catalogued in Kenn Kit #528. It does
+// not select a vision projector or open a raw-file lane.
+const nemotron35TextModel = "maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M"
+
 func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTextTarget, direct bool, fallback string) (config.EmbeddingProfileConfig, error) {
 	identity := store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
 	compatibility := "server/" + store.LengthPrefixedSHA256(target.EmbeddingModel) + "/search/v1"
@@ -370,6 +374,13 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	if serverModelFamily(target.EmbeddingModel) != "" {
 		input.Document.Template = "title: none | text: {{content}}"
 		input.Query.Template = "task: search result | query: {{content}}"
+	}
+	if target.EmbeddingModel == nemotron35TextModel {
+		if direct || target.EmbeddingDimensions != 4096 {
+			return p, fmt.Errorf("embedding model %q requires text input and 4096 dimensions", target.EmbeddingModel)
+		}
+		input.Document.Template = "passage: {{content}}"
+		input.Query.Template = "query: {{content}}"
 	}
 	model, _, _ := strings.Cut(target.EmbeddingModel, ":")
 	if model == "nomic-embed-text" {
@@ -383,6 +394,9 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	p.CredentialBinding, p.TrustBoundary = "credential:embedding-server", string(document.EmbeddingTrustOperatorNetwork)
 	p.MaxBatchItems = 0
 	p.Embedder = &embedconfig.Embedder{API: embedconfig.APIKit, BaseURL: target.EmbeddingServer, Model: target.EmbeddingModel, Dims: target.EmbeddingDimensions, FingerprintSalt: identity, TimeoutSeconds: 120, TrustPrivateNetwork: true}
+	if target.EmbeddingModel == nemotron35TextModel {
+		p.Embedder.BatchSize = 8
+	}
 	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: openAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,
 		AllowedCIDRs: []string{"0.0.0.0/0", "::/0"}, ProxyMode: "disabled", ConnectTimeout: config.Duration(10 * time.Second), KeepAlive: config.Duration(30 * time.Second), TLSHandshakeTimeout: config.Duration(10 * time.Second)}
 	endpoint, _ := url.Parse(target.EmbeddingServer)
