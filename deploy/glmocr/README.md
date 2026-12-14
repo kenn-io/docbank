@@ -12,7 +12,7 @@ Only the page-aware SDK endpoint is published, on loopback port `30004`.
 | GLM-OCR model | `zai-org/GLM-OCR@ca5d8b3e287e52589e37c28385d9655ee4372f9d` | MIT |
 | GLM-OCR SDK | `zai-org/GLM-OCR@cef4d0ea120d1741f5cefe8985eee45f6c8eff1d` | Apache-2.0 |
 | PP-DocLayoutV3 | `PaddlePaddle/PP-DocLayoutV3_safetensors@97d101e6db2642e162a1d05392d1b0231c91033e` | Apache-2.0 |
-| vLLM ARM64 image | `vllm/vllm-openai@sha256:4f986370d7737abacc70ac17f86695acd1dc7892a02ad89ac132639d5afee0d0` | Apache-2.0 |
+| vLLM ARM64 image | `vllm/vllm-openai:v0.19.0-aarch64-ubuntu2404@sha256:4f986370d7737abacc70ac17f86695acd1dc7892a02ad89ac132639d5afee0d0` | Apache-2.0 |
 
 The container build installs the SDK from its Git commit and uses artifact
 hashes to pin every package that it adds to the immutable vLLM base, including
@@ -73,7 +73,7 @@ image:
 docker run --rm \
   -v "$GLMOCR_MODEL_ROOT:/models" \
   --entrypoint hf \
-  docbank-glmocr:8b8f214e1837 \
+  docbank-glmocr:556a1beac97d \
   download zai-org/GLM-OCR \
   --revision ca5d8b3e287e52589e37c28385d9655ee4372f9d \
   --local-dir /models/glm-ocr
@@ -81,7 +81,7 @@ docker run --rm \
 docker run --rm \
   -v "$GLMOCR_MODEL_ROOT:/models" \
   --entrypoint hf \
-  docbank-glmocr:8b8f214e1837 \
+  docbank-glmocr:556a1beac97d \
   download PaddlePaddle/PP-DocLayoutV3_safetensors \
   --revision 97d101e6db2642e162a1d05392d1b0231c91033e \
   --local-dir /models/pp-doclayout-v3
