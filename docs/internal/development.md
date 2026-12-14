@@ -84,6 +84,10 @@ git worktree grows the build cache by another full copy. With it,
 identical source in any checkout reuses the same cache entries.
 
 - Run `make <target> GOFLAGS=-trimpath=false` to opt out for one command.
+- `make lint` and `make lint-ci` always run with `-trimpath=false`. cgo's
+  generated code names absolute source paths, but trimmed cache entries leave
+  out the directory, so a linter would read another worktree's files and fail
+  once that worktree is deleted.
 - Plain `go` commands outside Make do not add the flag. Run
   `go env -w GOFLAGS=-trimpath` to make it your default; Make keeps any value
   saved that way.
