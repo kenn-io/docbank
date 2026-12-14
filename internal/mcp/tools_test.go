@@ -418,6 +418,16 @@ func TestToolSchemasPinInputsBoundsAndStableIdentities(t *testing.T) {
 		"coverage":        map[string]any{"binding_required": true, "scoped_documents": 5000, "complete_documents": 5000, "state": "complete"},
 		"skipped_reasons": []any{}, "results": []any{}, "truncated": false, "ttlMs": 0, "cacheScope": "private"}
 	assertSchemaAccepts(t, search.OutputSchema, scopedOutput)
+	savedCoverage := scopedOutput["coverage"]
+	delete(scopedOutput, "coverage")
+	assertSchemaRejects(t, search.OutputSchema, scopedOutput)
+	scopedOutput["profile"] = ""
+	assertSchemaRejects(t, search.OutputSchema, scopedOutput)
+	scopedOutput["actual_mode"] = "lexical"
+	assertSchemaAccepts(t, search.OutputSchema, scopedOutput)
+	scopedOutput["coverage"] = savedCoverage
+	assertSchemaRejects(t, search.OutputSchema, scopedOutput)
+	scopedOutput["profile"], scopedOutput["actual_mode"] = "local", "hybrid"
 	delete(scopedOutput, "vault_id")
 	assertSchemaAccepts(t, search.OutputSchema, scopedOutput)
 	scopedOutput["vault_id"] = testVaultID

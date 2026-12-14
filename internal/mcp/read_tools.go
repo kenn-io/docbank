@@ -446,7 +446,7 @@ type searchDocumentsOutput struct {
 	Profile            string                              `json:"profile"`
 	RequestedMode      string                              `json:"requested_mode"`
 	ActualMode         string                              `json:"actual_mode"`
-	Coverage           searchCoverageOutput                `json:"coverage"`
+	Coverage           *searchCoverageOutput               `json:"coverage,omitempty"`
 	SkippedReasons     []string                            `json:"skipped_reasons"`
 	Results            []searchResultOutput                `json:"results"`
 	Truncated          bool                                `json:"truncated"`
@@ -538,13 +538,18 @@ func searchDocuments(
 						result.report.Degradations = append(result.report.Degradations, guidance)
 					}
 				} else if len(selected.QueryEmbeddingBindings) == 0 {
-					result.report.Degradations = append(result.report.Degradations, semanticSearchGuidance(selected.Name, profiles, "", input.Rerank))
+					guidance := semanticSearchGuidance(selected.Name, profiles, "", input.Rerank)
+					if input.Profile == "" && !input.Rerank && len(profiles) > 1 {
+						guidance = "No profile can search by meaning. Run docbank processing local to add it."
+					}
+					result.report.Degradations = append(result.report.Degradations, guidance)
 				} else if nonQueryBinding {
 					result.report.Degradations = append(result.report.Degradations, fmt.Sprintf("Binding %q cannot search document text by meaning. Returned keyword results; try binding %q.", input.BindingID, selected.QueryEmbeddingBindings[0]))
 				}
 			}
 		}
-		result.report.RequestedMode, result.profile = input.Mode, attempt.profile.Name
+		result.report.RequestedMode = input.Mode
+		result.profile = attempt.reportedProfile(len(profiles), input.Profile, input.Rerank, &result.report).Name
 		if daemon, ok := c.(daemonDocumentClient); ok && len(result.report.Results) == 0 {
 			daemon.RecordMiss(ctx, api.MissLogRequest{
 				Query:            input.Query,
@@ -565,12 +570,14 @@ func searchDocuments(
 	}
 	output := searchDocumentsOutput{AsOf: result.report.AsOf, VaultID: result.vaultID, Profile: result.profile,
 		RequestedMode: result.report.RequestedMode, ActualMode: result.report.ActualMode,
-		Coverage: searchCoverageOutput{BindingRequired: result.report.Coverage.BindingRequired,
-			ScopedDocuments:   result.report.Coverage.ScopedDocuments,
-			CompleteDocuments: result.report.Coverage.CompleteDocuments, State: result.report.Coverage.State},
 		SkippedReasons: slices.Clone(result.report.Degradations),
 		Results:        make([]searchResultOutput, len(result.report.Results)), Truncated: result.report.Truncated,
 		Reranking: result.report.Reranking, privateCache: newPrivateCache()}
+	if result.profile != "" {
+		coverage := result.report.Coverage
+		output.Coverage = &searchCoverageOutput{BindingRequired: coverage.BindingRequired,
+			ScopedDocuments: coverage.ScopedDocuments, CompleteDocuments: coverage.CompleteDocuments, State: coverage.State}
+	}
 	if input.Filters == nil {
 		output.Fence = &sourceFenceOutput{VaultID: result.resolution.Fence.VaultUID,
 			ContentVersionIDs: slices.Clone(result.resolution.Fence.ContentVersionIDs)}
