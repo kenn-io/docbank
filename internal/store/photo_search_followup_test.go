@@ -237,3 +237,51 @@ func TestPhotoSearchSuggestionBadgeCandidates(t *testing.T) {
 		})
 	}
 }
+
+func TestPhotoSearchFilteredPageCountsAndTimeline(t *testing.T) {
+	for _, driver := range walkTestDrivers() {
+		t.Run(driver.name, func(t *testing.T) {
+			for _, timelineFirst := range []bool{false, true} {
+				t.Run(fmt.Sprintf("timeline_first_%t", timelineFirst), func(t *testing.T) {
+					s := newTestStoreWithDriver(t, driver.driver)
+					s.photoSearchTest = &photoSearchTestHooks{}
+					for i, camera := range []string{"Camera A", "Camera B"} {
+						node := browsePhotoNode(t, s, fmt.Sprintf("harbor-%d.jpg", i), browseHash(fmt.Sprintf("filtered-%d", i)), "image/jpeg")
+						browsePhotoMetadata(t, s, node, camera, photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(camera)), exifCapture([]string{"2024-01-01T12:00:00Z", "2023-01-01T12:00:00Z"}[i]))
+					}
+					value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor","sort":{"field":"relevance","direction":"desc"},"filters":{"cameras":["Camera A"]}}`)
+					pageRequest := PhotoBrowseRequest{Query: value}
+					wantPage := uncachedPhotoSearchPage(t, s, pageRequest)
+					countsQuery := value
+					countsQuery.Sort.Field = "capture_time"
+					countsRequest := PhotoBrowseRequest{Query: countsQuery, Facets: []string{"camera", "year"}}
+					timelineRequest := SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}}
+					zero := 0
+					s.photoSearchTest.budget = &zero
+					wantCounts, err := s.ListPhotoAssets(t.Context(), countsRequest, nil)
+					require.NoError(t, err)
+					wantTimeline, err := s.MaterializeQuerySnapshot(t.Context(), timelineRequest)
+					require.NoError(t, err)
+					s.photoSearchTest.budget = nil
+					gotPage, err := s.ListPhotoAssets(t.Context(), pageRequest, nil)
+					require.NoError(t, err)
+					require.Equal(t, wantPage, gotPage)
+					var gotCounts PhotoBrowsePage
+					var gotTimeline SnapshotProjection
+					if timelineFirst {
+						gotTimeline, err = s.MaterializeQuerySnapshot(t.Context(), timelineRequest)
+						require.NoError(t, err)
+						gotCounts, err = s.ListPhotoAssets(t.Context(), countsRequest, nil)
+					} else {
+						gotCounts, err = s.ListPhotoAssets(t.Context(), countsRequest, nil)
+						require.NoError(t, err)
+						gotTimeline, err = s.MaterializeQuerySnapshot(t.Context(), timelineRequest)
+					}
+					require.NoError(t, err)
+					require.Equal(t, wantCounts, gotCounts)
+					require.Equal(t, wantTimeline.Facets, gotTimeline.Facets)
+				})
+			}
+		})
+	}
+}
