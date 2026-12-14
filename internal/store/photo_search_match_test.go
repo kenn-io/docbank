@@ -591,18 +591,31 @@ func TestPhotoSearchMatchSelectedFilters(t *testing.T) {
 	_, err = s.ChangePhotoSetMembers(ctx, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: assets[:1]})
 	require.NoError(t, err)
 	zero := 0
+	searches := 0
+	recordPhotoFTSSearches(t, s, &searches)
 	for _, filters := range []string{`{"cameras":["Camera A"]}`, `{"capture_after":"2024-01-01","capture_before":"2025-01-01"}`, `{"rating_min":3,"rating_max":3}`, `{"set_ids":["` + set.ID + `"]}`} {
-		for _, sort := range []string{"name", "relevance"} {
+		for _, sort := range []string{"name", "relevance", "capture_time"} {
 			value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor","filters":`+filters+`,"sort":{"field":"`+sort+`","direction":"desc"}}`)
 			request := PhotoBrowseRequest{Query: value, Facets: []string{"camera", "year", "rating", "set"}}
+			timelineRequest := SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}}
 			s.photoSearchTest.budget = &zero
 			want, err := s.ListPhotoAssets(ctx, request, nil)
 			require.NoError(t, err)
+			wantTimeline, err := s.MaterializeQuerySnapshot(ctx, timelineRequest)
+			require.NoError(t, err)
 			s.photoSearchTest.budget = nil
+			s.photoSearchMemo = photoSearchMemo{}
+			_, err = s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: value}, nil)
+			require.NoError(t, err)
+			searches = 0
 			got, err := s.ListPhotoAssets(ctx, request, nil)
 			require.NoError(t, err)
+			gotTimeline, err := s.MaterializeQuerySnapshot(ctx, timelineRequest)
+			require.NoError(t, err)
 			require.Equal(t, want, got, filters, sort)
+			require.Equal(t, wantTimeline.Facets, gotTimeline.Facets, filters, sort)
 			require.EqualValues(t, 1, got.Total)
+			require.Zero(t, searches, filters, sort)
 		}
 	}
 }

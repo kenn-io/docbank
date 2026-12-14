@@ -355,7 +355,7 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 
 // BenchmarkPhotoSearchFollowUp measures follow-ups on a synthetic photo vault.
 func BenchmarkPhotoSearchFollowUp(b *testing.B) {
-	s, _ := benchmarkPhotoMixedFixture(b, true, true)
+	s, _ := benchmarkPhotoMixedFixture(b, true, false)
 	value, err := query.Parse([]byte(`{"text":"frame","filters":{"cameras":["Synthetic Camera 01"]},"sort":{"field":"relevance","direction":"desc"}}`))
 	require.NoError(b, err)
 	counts := value
@@ -375,59 +375,6 @@ func BenchmarkPhotoSearchFollowUp(b *testing.B) {
 			b.StartTimer()
 			_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: first, PageSize: 250}, nil)
 			require.NoError(b, err)
-		}
-	})
-	b.Run("camera_switch", func(b *testing.B) {
-		second := value
-		second.Filters.Cameras = []string{"Synthetic Camera 02"}
-		b.ReportAllocs()
-		for range b.N {
-			b.StopTimer()
-			s.photoSearchMemo = photoSearchMemo{}
-			b.StartTimer()
-			_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: value, PageSize: 250}, nil)
-			require.NoError(b, err)
-			_, err = s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: second, PageSize: 250}, nil)
-			require.NoError(b, err)
-		}
-	})
-	b.Run("cold_first_visit", func(b *testing.B) {
-		pageRequest := PhotoBrowseRequest{Query: year, PageSize: 250}
-		countsRequest := PhotoBrowseRequest{Query: yearCounts, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}}
-		timelineRequest := SnapshotRequest{Query: year, FacetsOnly: true, Facets: []string{"capture_day"}}
-		zero := 0
-		s.photoSearchTest.budget = &zero
-		wantPage, err := s.ListPhotoAssets(b.Context(), pageRequest, nil)
-		require.NoError(b, err)
-		wantCounts, err := s.ListPhotoAssets(b.Context(), countsRequest, nil)
-		require.NoError(b, err)
-		wantTimeline, err := s.MaterializeQuerySnapshot(b.Context(), timelineRequest)
-		require.NoError(b, err)
-		s.photoSearchTest.budget = nil
-		b.ReportAllocs()
-		b.ResetTimer()
-		for range b.N {
-			b.StopTimer()
-			s.photoSearchMemo = photoSearchMemo{}
-			b.StartTimer()
-			var page PhotoBrowsePage
-			var counts PhotoBrowsePage
-			var timeline SnapshotProjection
-			var errs [3]error
-			var wg sync.WaitGroup
-			wg.Add(3)
-			go func() { defer wg.Done(); page, errs[0] = s.ListPhotoAssets(b.Context(), pageRequest, nil) }()
-			go func() { defer wg.Done(); counts, errs[1] = s.ListPhotoAssets(b.Context(), countsRequest, nil) }()
-			go func() { defer wg.Done(); timeline, errs[2] = s.MaterializeQuerySnapshot(b.Context(), timelineRequest) }()
-			wg.Wait()
-			b.StopTimer()
-			for _, err := range errs {
-				require.NoError(b, err)
-			}
-			require.Equal(b, wantPage, page)
-			require.Equal(b, wantCounts, counts)
-			require.Equal(b, wantTimeline.Facets, timeline.Facets)
-			b.StartTimer()
 		}
 	})
 	zero := 0
@@ -471,4 +418,69 @@ func BenchmarkPhotoSearchFollowUp(b *testing.B) {
 			})
 		}
 	}
+}
+
+// BenchmarkPhotoSearchFirstVisit measures first searches with an empty search memo.
+func BenchmarkPhotoSearchFirstVisit(b *testing.B) {
+	s, _ := benchmarkPhotoMixedFixture(b, true, true)
+	value, err := query.Parse([]byte(`{"text":"frame","filters":{"cameras":["Synthetic Camera 01"]},"sort":{"field":"relevance","direction":"desc"}}`))
+	require.NoError(b, err)
+	year, err := query.Parse([]byte(`{"text":"frame","filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"},"sort":{"field":"relevance","direction":"desc"}}`))
+	require.NoError(b, err)
+	yearCounts := year
+	yearCounts.Sort.Field = "capture_time"
+	s.photoSearchTest = &photoSearchTestHooks{}
+	b.Run("camera_switch", func(b *testing.B) {
+		second := value
+		second.Filters.Cameras = []string{"Synthetic Camera 02"}
+		b.ReportAllocs()
+		for range b.N {
+			b.StopTimer()
+			s.photoSearchMemo = photoSearchMemo{}
+			b.StartTimer()
+			_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: value, PageSize: 250}, nil)
+			require.NoError(b, err)
+			_, err = s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: second, PageSize: 250}, nil)
+			require.NoError(b, err)
+		}
+	})
+	b.Run("empty_memo_first_visit", func(b *testing.B) {
+		pageRequest := PhotoBrowseRequest{Query: year, PageSize: 250}
+		countsRequest := PhotoBrowseRequest{Query: yearCounts, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}}
+		timelineRequest := SnapshotRequest{Query: year, FacetsOnly: true, Facets: []string{"capture_day"}}
+		zero := 0
+		s.photoSearchTest.budget = &zero
+		wantPage, err := s.ListPhotoAssets(b.Context(), pageRequest, nil)
+		require.NoError(b, err)
+		wantCounts, err := s.ListPhotoAssets(b.Context(), countsRequest, nil)
+		require.NoError(b, err)
+		wantTimeline, err := s.MaterializeQuerySnapshot(b.Context(), timelineRequest)
+		require.NoError(b, err)
+		s.photoSearchTest.budget = nil
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			b.StopTimer()
+			s.photoSearchMemo = photoSearchMemo{}
+			b.StartTimer()
+			var page PhotoBrowsePage
+			var counts PhotoBrowsePage
+			var timeline SnapshotProjection
+			var errs [3]error
+			var wg sync.WaitGroup
+			wg.Add(3)
+			go func() { defer wg.Done(); page, errs[0] = s.ListPhotoAssets(b.Context(), pageRequest, nil) }()
+			go func() { defer wg.Done(); counts, errs[1] = s.ListPhotoAssets(b.Context(), countsRequest, nil) }()
+			go func() { defer wg.Done(); timeline, errs[2] = s.MaterializeQuerySnapshot(b.Context(), timelineRequest) }()
+			wg.Wait()
+			b.StopTimer()
+			for _, err := range errs {
+				require.NoError(b, err)
+			}
+			require.Equal(b, wantPage, page)
+			require.Equal(b, wantCounts, counts)
+			require.Equal(b, wantTimeline.Facets, timeline.Facets)
+			b.StartTimer()
+		}
+	})
 }
