@@ -4,15 +4,19 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +34,8 @@ const (
 const (
 	missLogFileTimeLayout = "20060102T150405.000000000Z"
 	missLogPruneInterval  = time.Hour
+	missLogOrderFile      = ".order"
+	missLogOrderDigits    = 20 // Maximum decimal digits in a uint64.
 
 	missLogMaxTagID     = 128
 	missLogMaxMIMEType  = 128
@@ -219,13 +225,16 @@ type MissLogReceipt struct {
 // MissLogService owns sensitive local search receipts for one vault owner and
 // one daemon lifetime. Portable metadata and telemetry never consume these records.
 type MissLogService struct {
-	mu        sync.Mutex
-	dir       string
-	files     []string        // Oldest first, ordered by creation time and ID.
-	labeled   map[string]bool // Cached labeled status by filename, populated lazily on prune.
-	config    config.MissLogConfig
-	logger    *slog.Logger
-	writeFile func(string, []byte, ...atomicfile.Option) error
+	mu         sync.Mutex
+	dir        string
+	files      []string        // Oldest first, ordered by creation time and sequence.
+	labeled    map[string]bool // Cached labeled status by filename, populated lazily on prune.
+	config     config.MissLogConfig
+	logger     *slog.Logger
+	writeFile  func(string, []byte, ...atomicfile.Option) error
+	newID      func() string
+	sequence   uint64
+	orderReady bool
 }
 
 // NewMissLogService loads the file index and prunes expired and excess receipts.
@@ -246,12 +255,24 @@ func NewMissLogService(ctx context.Context, root string, cfg config.MissLogConfi
 		config:    cfg,
 		logger:    logger,
 		writeFile: atomicfile.WriteFile,
+		newID:     rand.Text,
 	}
+	if s.load(ctx) {
+		if err := s.pruneLocked(ctx, time.Now().UTC()); err != nil {
+			logger.Warn("miss_log_prune_failed")
+		}
+	}
+	return s
+}
+
+func (s *MissLogService) load(ctx context.Context) bool {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		logger.Warn("miss_log_load_failed")
-		return s
+		s.logger.Warn("miss_log_load_failed")
+		return false
 	}
+	s.files = nil
+	clear(s.labeled)
 	for _, entry := range entries {
 		if entry.IsDir() || !isMissLogFile(entry.Name()) {
 			continue
@@ -264,13 +285,11 @@ func NewMissLogService(ctx context.Context, root string, cfg config.MissLogConfi
 			break
 		}
 		if err := os.Remove(filepath.Join(s.dir, entry.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			logger.Warn("miss_log_prune_failed")
+			s.logger.Warn("miss_log_prune_failed")
 		}
 	}
-	if err := s.pruneLocked(ctx, time.Now().UTC()); err != nil {
-		logger.Warn("miss_log_prune_failed")
-	}
-	return s
+	s.loadOrder()
+	return s.orderReady
 }
 
 // Record stores a receipt accepted by the HTTP body limit. Failures leave the search usable.
@@ -286,7 +305,7 @@ func (s *MissLogService) Record(ctx context.Context, request MissLogRequest) {
 	}
 	receipt := MissLogReceipt{
 		MissLogRequest: request,
-		ID:             rand.Text(),
+		ID:             s.newID(),
 		CreatedAt:      time.Now().UTC(),
 	}
 	encoded, err := json.Marshal(receipt)
@@ -303,7 +322,23 @@ func (s *MissLogService) Record(ctx context.Context, request MissLogRequest) {
 		s.logger.Warn("miss_log_write_failed")
 		return
 	}
-	name := receipt.CreatedAt.Format(missLogFileTimeLayout) + "-" + receipt.ID + ".json"
+	if !s.orderReady {
+		s.load(ctx)
+	}
+	if !s.orderReady || s.sequence == math.MaxUint64 {
+		s.logger.Warn("miss_log_write_failed")
+		return
+	}
+	sequence := s.sequence + 1
+	if err := s.writeFile(filepath.Join(s.dir, missLogOrderFile), strconv.AppendUint(nil, sequence, 10), atomicfile.WithPrivate()); err != nil {
+		s.logger.Warn("miss_log_write_failed")
+		if !errors.Is(err, atomicfile.ErrPublished) {
+			return
+		}
+	}
+	s.sequence = sequence
+	// Legacy IDs use base32, so the tilde sorts new records after legacy ties.
+	name := fmt.Sprintf("%s-~%0*d-%s.json", receipt.CreatedAt.Format(missLogFileTimeLayout), missLogOrderDigits, sequence, receipt.ID)
 	if err := s.writeFile(filepath.Join(s.dir, name), encoded, atomicfile.WithPrivate()); err != nil {
 		s.logger.Warn("miss_log_write_failed")
 		if !errors.Is(err, atomicfile.ErrPublished) {
@@ -316,6 +351,41 @@ func (s *MissLogService) Record(ctx context.Context, request MissLogRequest) {
 	if err := s.pruneLocked(context.WithoutCancel(ctx), receipt.CreatedAt); err != nil {
 		s.logger.Warn("miss_log_prune_failed")
 	}
+}
+
+// loadOrder retains cursor order after records are deleted or the service restarts.
+func (s *MissLogService) loadOrder() {
+	file, err := os.Open(filepath.Join(s.dir, missLogOrderFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		for _, name := range s.files {
+			if strings.Contains(name, "-~") {
+				s.logger.Warn("miss_log_load_failed")
+				return
+			}
+		}
+		var seed [8]byte
+		if _, err := rand.Read(seed[:]); err != nil {
+			s.logger.Warn("miss_log_load_failed")
+			return
+		}
+		s.sequence = binary.BigEndian.Uint64(seed[:]) >> 1
+	} else if err != nil {
+		s.logger.Warn("miss_log_load_failed")
+		return
+	} else {
+		defer func() { _ = file.Close() }()
+		data, err := io.ReadAll(io.LimitReader(file, missLogOrderDigits+1))
+		if err != nil || len(data) > missLogOrderDigits {
+			s.logger.Warn("miss_log_load_failed")
+			return
+		}
+		s.sequence, err = strconv.ParseUint(string(data), 10, 64)
+		if err != nil {
+			s.logger.Warn("miss_log_load_failed")
+			return
+		}
+	}
+	s.orderReady = true
 }
 
 // List returns visible receipts newest first, including retained records when disabled.
@@ -581,5 +651,5 @@ func (s *MissLogService) isLabeledLocked(name string) bool {
 }
 
 func isMissLogFile(name string) bool {
-	return strings.HasSuffix(name, ".json") || strings.Contains(name, ".json.tmp-")
+	return strings.HasSuffix(name, ".json") || strings.Contains(name, ".json.tmp-") || strings.HasPrefix(name, "."+missLogOrderFile+".tmp-")
 }
