@@ -39,10 +39,6 @@ gotestsum = mkdir -p gotestsum && scripts/with-test-tmpdir.sh go tool gotestsum 
 # Output directory for make homebrew.
 BINDIR ?= bin
 
-DEFAULT_GOLANGCI_LINT_CACHE := $(shell git rev-parse --path-format=absolute --git-path golangci-lint-cache)
-GOLANGCI_LINT_CACHE ?= $(DEFAULT_GOLANGCI_LINT_CACHE)
-export GOLANGCI_LINT_CACHE
-
 # golangci-lint built with kit's kennlint plugin; rebuilt when its pins change.
 CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
 
@@ -204,6 +200,13 @@ $(CUSTOM_GCL): .custom-gcl.yml
 		exit 1; \
 	fi
 	golangci-lint custom --destination "$(CURDIR)/.cache/golangci-lint" --name custom-gcl
+
+# Lint with absolute source paths. cgo writes each source file's absolute path
+# into its generated code, but -trimpath leaves the directory out of the Go
+# build cache key, so every worktree reuses the first worktree's cgo output.
+# Analyzers that reopen source files then follow paths into other worktrees and
+# fail once one is deleted.
+lint lint-ci: GOFLAGS := $(filter-out -trimpath -trimpath=%,$(GOFLAGS)) -trimpath=false
 
 lint: $(CUSTOM_GCL) check-timing-suppressions
 	"$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
