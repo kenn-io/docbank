@@ -431,6 +431,11 @@ receive `changes_cursor_expired`, call `list_changes` without a cursor, save the
 new checkpoint, rescan the vault, and resume with that cursor. See
 [event kinds and retention](../agents/integration.md#react-to-vault-changes).
 
+A watched file can disappear or return unchanged without a `list_changes`
+event. If you cache `list_documents` results with `source_present` set to
+`true`, repeat the filtered scan from the first page periodically or before
+relying on the list. Do this even with a valid cursor and an empty replay.
+
 `list_documents` uses live keyset pagination rather than a snapshot, and a
 mutation between pages can change later membership or order. Each opaque cursor
 is at most 32 KiB of ASCII, expires after 15 minutes, and authenticates the
