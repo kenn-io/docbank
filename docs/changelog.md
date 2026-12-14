@@ -12,13 +12,73 @@ later are within the
 
 ## Unreleased
 
+### Upgrading
+
+- Built-in search by meaning switches its default local model from Nomic to
+  Granite 30M (~87% less indexing CPU); stock Nomic setups migrate and rebuild
+  in the background on next start (using keywords until ready), while
+  customized setups keep their model.
+- Secret files (`DOCBANK_API_KEY_FILE`, `DOCBANK_MCP_HTTP_TOKEN_FILE`,
+  `docbank push --api-key-file`, `pdf_passwords_file`, and Kata `api_key_file`)
+  now share one [safety rule](configuration.md#secret-files), allowing mounted
+  Kubernetes and Docker Swarm secrets while rejecting looser permissions and
+  pipes.
+- Opt-in QuickTime (`.mov`) transcription (`docbank-docling-asr/v4`) and
+  automatic MP4 video embedding (`original_file_automatic`) each require fresh
+  consent; existing MP4 or explicit-only grants do not carry over.
+- In the web app, **Advanced** is renamed to **Filter**, and **Settings** moves
+  from the header gear icon to the sidebar.
+- `docbank document add ""` and `docbank search ... --under ""` now exit with
+  code 2 instead of targeting the working directory or whole vault; pass `.` to
+  import the current directory.
+- Building from source now requires Go 1.27.5 (including Go 1.27.5 security
+  fixes); no database migration is required.
+
 ### New features
 
-- Local MCP agents (over stdio or a direct loopback HTTP listener) can list,
-  search, browse, and read hosted vaults with `list_hosted_vaults`,
-  `search_hosted_vault`, `list_hosted_folder`, and `read_hosted_document`,
-  using this computer's approval. An approval request returns `approval_url`
-  for the person to open.
+- Read hosted vaults from local MCP agents (`list_hosted_vaults`,
+  `search_hosted_vault`, `list_hosted_folder`, `read_hosted_document`) using
+  this computer's approval.
+- Author, verify, approve, rebind, and match versioned Markdown
+  [answer cards](cli-reference.md#docbank-cards-check) with `docbank cards` and
+  MCP `match_answer_cards`.
+- Opt into a local
+  [private search miss log](configuration.md#private-search-miss-log)
+  (`[miss_log]` and `docbank miss-log`) to record, label, and export empty
+  searches.
+- Look up live current documents by SHA-256 hash (and optional byte size) via
+  `GET /api/v1/content-references?live_current=true` and MCP
+  `find_documents_by_hash`.
+- Transcribe QuickTime (`.mov`) movies through Docling with
+  `docbank-docling-asr/v4` (see
+  [Audio and video transcription](configuration.md#audio-and-video-transcription)).
+- Automatically embed eligible MP4 videos (up to 20,000,000 bytes / 20 MB)
+  across a vault with `auto_discover_video = true` on a Voyage `original_file`
+  binding (see
+  [Automatic MP4 embeddings](configuration.md#automatic-mp4-embeddings)).
+- Use Nemotron 3.5 Embed 8B on a shared Kennembed server for semantic text
+  search via `docbank processing local --embedding-server` (see
+  [Set up local text search](usage/document-processing.md#set-up-local-text-search)).
+- Configure photo maps (**Geoapify** or **USGS**) in
+  **Settings → Photos → Maps**, and turn on built-in search by meaning directly
+  from the web search hint.
+- Mask individual words in native PDF redaction on pages with thin table or
+  horizontal rules, thin stroked rectangular or rounded frames, and invisible
+  opaque-white paths instead of requiring a whole-page mask.
+- Read Kata issue evidence across any visible project, and append citations to
+  additional projects listed in `[integrations.kata] allowed_projects` (see
+  [Cite documents in Kata](usage/kata-evidence.md)).
+
+### Improvements
+
+- Large photo libraries browse, filter, and search 3x–5x faster.
+
+### Bug fixes
+
+- PDFs with ordinary clickable links, such as receipts, invoices, and
+  statements, no longer fail processing with `external_reference`.
+- Opening a search result no longer fails with HTTP 409 while background
+  indexing runs.
 
 ## [v0.20.0](https://github.com/kenn-io/docbank/releases/tag/v0.20.0) — 2026-12-08
 

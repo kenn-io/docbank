@@ -77,8 +77,9 @@ Start with [Importing documents](usage/importing.md) and
 - Read archived email with decoded or raw headers, and follow any attachment to
   the exact version that arrived with the message.
 - Read imported or generated transcripts with speaker labels and timing,
-  transcribe WAV, MP3, M4A (`v2`), and opt-in MP4 sound tracks (`v3`) through
-  Docling ASR, and match search evidence to the exact retained transcript build.
+  transcribe WAV, MP3, M4A (`v2`), opt-in MP4 sound tracks (`v3`), and opt-in
+  QuickTime movies (`v4`) through Docling ASR, and match search evidence to the
+  exact retained transcript build.
 - [Search transcripts for selected recordings](agents/integration.md#search-transcripts-for-exact-recordings)
   by keywords or meaning over HTTP while keeping each recording's identity even
   when multiple recordings share the same audio.
@@ -89,7 +90,12 @@ Start with [Importing documents](usage/importing.md) and
   GPS, asset type, album, or quality scores. Pass `unevaluated` to include
   photos whose quality signals are pending or unavailable. A RAW/JPEG pair
   appears once.
-- Look up every node and version that still refers to a given SHA-256 hash.
+- Look up every node and version that still refers to a given SHA-256 hash, or
+  filter to live current documents only (`live_current=true` or MCP
+  `find_documents_by_hash`).
+- Opt into a [private search miss log](configuration.md#private-search-miss-log)
+  to retain submitted empty searches locally, label each miss, and export
+  reviewed JSONL examples.
 - Download current or earlier content and check its size, hash, and final
   verification result.
 - Save a local download only after the complete temporary file passes
@@ -212,16 +218,21 @@ for how to operate stores and what each one is trusted with.
   reference is unavailable or no longer matches, Docbank fails instead of
   substituting newer text.
 - Check through MCP whether numbers and identifiers in an answer appear in its
-  saved citations, or compare conflicting figures across sources with
-  `find_conflicts`. A match does not prove the answer is true.
+  saved citations, compare conflicting figures across sources with
+  `find_conflicts`, retrieve question passages with optional caller key terms
+  via `answer_question`, or maintain and match verified
+  [answer cards](cli-reference.md#docbank-cards-check) through the CLI and MCP
+  `match_answer_cards`. A match does not prove the answer is true.
 - Create, rename, retire, merge, and split people through the CLI or API, set
   up and confirm local face suggestions in **Photos → People**, and read person
   records through MCP.
 - Connect the local daemon to [hosted vault providers](usage/providers.md),
   open hosted vaults in a local `docbank web` session (or
   [launch directly onto a provider or vault](usage/web.md#open-a-hosted-vault)),
-  and call hosted vaults at `/hosted/<provider>/<vault ID>/api/v1/...` with the
-  daemon API key.
+  call hosted vaults at `/hosted/<provider>/<vault ID>/api/v1/...` with the
+  daemon API key, and read hosted vaults from local MCP agents with
+  `list_hosted_vaults`, `search_hosted_vault`, `list_hosted_folder`, and
+  `read_hosted_document`.
 - Generate the OpenAPI contract offline or fetch it from the running daemon.
 - Act on a document you inspected using its stable ID and revision.
 - Follow progress as one JSON record per line, ending with a final result.
@@ -277,19 +288,23 @@ fit together.
 
 The daemon extracts plain text, EPUB, and PDF text layers locally, and indexes
 new PDFs for ordinary search as they are added. With configuration, it can also
-transcribe audio and opt-in MP4 sound tracks and convert documents through
-Docling (directly or through a separate
+transcribe audio and opt-in MP4 or QuickTime sound tracks and convert documents
+through Docling (directly or through a separate
 [durable conversion worker](usage/conversion-worker.md)), run Mistral OCR,
-enter locked PDF passwords in the browser processing dialog, and use
-[embedding runtimes](configuration.md#embedding-workers-and-credentials) or a
-shared embedding server that lists Docbank. You can configure backups,
-date-search time zone, photo defaults, watched folders, and Search by meaning
-from **Settings** in the web app, and inspect or verify **Protected folders**
-there (enrolling a scope stays a CLI or API action). Installing a provider
-package does not register it with the daemon or prepare imports for semantic
-search. Other processing runs on new imports only after you turn it on, for
-example with local text search, face suggestions, or a watch that routes files
-to a profile.
+enter locked PDF passwords in the browser processing dialog, opt into automatic
+MP4 video embedding, and use
+[embedding runtimes](configuration.md#embedding-workers-and-credentials)
+(including built-in Granite 30M, opt-in Nemotron 3.5 Embed 8B on a shared
+Kennembed server, or a shared embedding server that lists Docbank). You can
+configure backups, date-search time zone, photo defaults and maps, watched
+folders, and Search by meaning from **Settings** in the web app (or turn on
+Search by meaning from the search hint), inspect or verify **Protected
+folders** there (enrolling a scope stays a CLI or API action), and inspect
+search-by-meaning readiness with `docbank daemon status --json`. Installing a
+provider package does not register it with the daemon or prepare imports for
+semantic search. Other processing runs on new imports only after you turn it
+on, for example with local text search, face suggestions, or a watch that
+routes files to a profile.
 
 ## What Docbank does not do
 

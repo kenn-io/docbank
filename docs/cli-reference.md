@@ -446,8 +446,6 @@ one identity, assertion, assignment, or external UID.
 
 ## docbank document dates and people
 
-Not in the latest release yet.
-
 ```sh
 docbank document dates <path-or-id> [--json] [--full]
 docbank document people <path-or-id> [--json] [--full]
@@ -800,8 +798,6 @@ source identity, version retention, import collections, traversal limits, and
 switching from a daemon-owned watch without re-uploading unchanged files.
 
 ## docbank document validity
-
-Not in the latest release yet.
 
 ```text
 docbank document supersede <path-or-id> --replaces <path-or-id> [--note <text>] [--remove]
@@ -1481,8 +1477,6 @@ OK search count=1 query="renewal terms" mode=lexical degraded=false truncated=fa
 
 ### Processing search
 
-Not in the latest release yet: `--as-of`.
-
 ```
 docbank search <query> --mode <lexical|semantic|hybrid|auto> --profile <name> --source-version <uuid> [--source-version <uuid>...] [--binding <name>] [--limit <n>] [--rerank] [--as-of YYYY-MM-DD] [--explain] [--agent | --json]
 ```
@@ -1580,31 +1574,16 @@ the version 1 request format, date choices, counts, and retention limits.
 
 ```
 docbank processing vision-fingerprints [--task <descriptor-id>] --model <model> --trust-boundary <boundary> --endpoint <origin> --deployment-fingerprint <sha256>
-docbank processing local [--server auto|local]
-docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>
+docbank processing local [--server auto|local] [--dry-run --json]
+docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> [--dry-run --json]
 docbank processing faces
 docbank processing profiles [--json]
 docbank processing probe --profile <name> --seeds <dir> [--overwrite]
 docbank processing coverage <version-uuid> --profile <name> [--json]
 docbank processing plan <path-or-id> --profile <name> [--json]
 docbank processing build <path-or-id> --profile <name> --plan-fingerprint <sha256> --consent [--json | --ndjson]
-```
-
-Not in the latest release yet.
-
-```
 docbank processing consent-watch-embeddings <path-or-id> --profile <name> --plan-fingerprint <watch-sha256> --consent
-```
-
-```
 docbank processing status <job-id> [--json]
-```
-
-Not in the latest release yet
-
-```
-docbank processing local [--server auto|local] --dry-run --json
-docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> --dry-run --json
 ```
 
 `vision-fingerprints` prints the descriptor and disclosure fingerprints for a
@@ -1706,12 +1685,7 @@ docbank redaction reserve <preparation.json> <masks.json> <review.json>
 docbank redaction render <preparation.json> <masks.json> <review.json> <output.zip>
   [--allocation <uuid>] [--overwrite] [--json]
 docbank redaction verify <preparation.json> <masks.json> <review.json> <archive.zip> [--json]
-docbank redaction package <selection.json> <recipient.zip> [--json]
-```
-
-Not in the latest release yet:
-
-```
+docbank redaction package <selection.json> <recipient.zip> [--cover-sheet <path>] [--json]
 docbank redaction package verify <recipient.zip> [--selection <selection.json>] [--json]
 ```
 
@@ -1752,18 +1726,11 @@ for limits, exit codes, and recovery.
 
 `package` checks every selected review before downloading completed numbered
 PDFs, then saves their unchanged bytes, sanitized text, DAT, OPT, mapping, and
-receipt in one recipient ZIP. It never overwrites the destination. See
+receipt in one recipient ZIP. It never overwrites the destination. `--cover-sheet`
+writes a deterministic, recipient-safe Markdown delivery cover sheet beside the
+ZIP without overwriting an existing file. See
 [Package completed numbered PDFs](usage/document-processing.md#package-completed-numbered-pdfs-for-a-recipient)
 for the selection format, limits, and recipient import commands.
-
-Not in the latest release yet: `--cover-sheet <path>`.
-
-```
-docbank redaction package <selection.json> <recipient.zip> [--cover-sheet <path>] [--json]
-```
-
-`--cover-sheet` writes a deterministic, recipient-safe Markdown delivery cover
-sheet beside the ZIP without overwriting an existing file.
 
 ## docbank rendition
 
@@ -1811,12 +1778,6 @@ storage maintenance. See the
 capability boundary.
 
 ## docbank web
-
-```
-docbank web [--no-browser]
-```
-
-Not in the latest release yet:
 
 ```
 docbank web [--no-browser] [--provider <name> [--vault <id-or-name>]]

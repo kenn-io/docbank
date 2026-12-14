@@ -258,7 +258,7 @@ output PDF. Keep the complete envelope with its evidence and frames; the map
 alone is not an execution authorization. This command applies no masks and
 creates no retained job or output PDF.
 
-Not in the latest release yet: PDFs printed from a browser no longer report a
+PDFs printed from a browser no longer report a
 gap at every space whose box catches ink from the letter beside it, so you can
 mask a single word. Ligatures such as "ffi" that a browser draws as one glyph
 are accepted when the font's own text for the glyph spells the same letters.
@@ -742,14 +742,14 @@ represented in OPT.
 docbank redaction package selection.json recipient.zip --json
 ```
 
-Not in the latest release yet:
+To also write a deterministic, recipient-safe Markdown cover sheet beside the
+ZIP without replacing an existing file, add `--cover-sheet`:
 
 ```sh
 docbank redaction package selection.json recipient.zip --cover-sheet delivery-cover.md --json
 ```
 
-Passing `--cover-sheet` writes a deterministic, recipient-safe Markdown cover
-sheet beside the ZIP without replacing an existing file. It records the archive
+The cover sheet records the archive
 name, size, whole-archive SHA-256, `receipt.json` SHA-256, load-file and mapping
 hashes, each document's ordered Bates range and PDF/text hashes, and the
 verification boundary, with no private review paths or payloads. JSON output
@@ -874,8 +874,6 @@ PDFium checks for masks and reviewed text against those reviews and for visible
 Bates labels against `receipt.json` across every document in order
 (`masks_text_and_numbers`), and refuses mismatches or unsupported verifier
 versions without falling back.
-
-Not in the latest release yet:
 
 ```sh
 docbank redaction package verify recipient.zip

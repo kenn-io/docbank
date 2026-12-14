@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-08
+last_edited: 2026-12-14
 title: Roadmap
 description: What Docbank does today, what it does not do yet, and what is planned.
 ---
@@ -27,14 +27,14 @@ review, and the next scope decisions.
 | Find documents | Ranked name and text search, highlighted match context in web preview, filtering without a query, document supersession and `--as-of` effective-date ranking, and saved queries and highlight sets in the web app and API | [Searching](usage/searching.md) and [effective dates](usage/search.md#search-by-effective-date) |
 | Review and export | Frozen queries, verified ZIP bundles, dated search reports, load-file packages, and Bates-stamped selected pages | [Web application](usage/web.md) and [export bundles](usage/export-bundles.md) |
 | Redact and number PDFs | Review explicit masks, save or load mask JSON, render and verify a redacted PDF, retain numbered deliveries for recovery, combine up to 16 numbered redactions into one verified recipient ZIP with an optional delivery cover sheet, and verify saved recipient ZIPs offline | [Native PDF review and delivery](usage/document-processing.md#review-and-render-a-native-pdf) |
-| Read email and recordings | Mailbox import, navigation between messages and their attachments, stored email PDFs, imported recordings, timed transcripts for WAV/MP3/M4A and opt-in MP4 sound tracks, and semantic search over selected transcripts | [Web application](usage/web.md#read-archived-email) and [processing](usage/document-processing.md) |
+| Read email and recordings | Mailbox import, navigation between messages and their attachments, stored email PDFs, imported recordings, timed transcripts for WAV/MP3/M4A and opt-in MP4 or QuickTime sound tracks, and semantic search over selected transcripts | [Web application](usage/web.md#read-archived-email) and [processing](usage/document-processing.md) |
 | Organize photos | RAW/JPEG/XMP grouping, a web grid grouped by month or capture session, albums in the web app, CLI, or HTTP API, and metadata and album filters | [Photo assets](usage/photos.md) |
 | Keep earlier content | Immutable versions, revision checks, reversion, and history pruning on request | [Editing and versions](architecture/editing-and-versions.md) |
 | Record origin and evidence | Append-only provenance and permanent audited directory scopes | [Importing](usage/importing.md) and [audited history](usage/audited-history.md) |
 | Recover documents | Trash with restore, permanent deletion as a separate step, garbage collection, and pack reclamation | [Trash and GC](usage/trash-and-gc.md) |
 | Recover a vault | Incremental backups, verified restore into a separate target, and snapshot removal through the embedded API | [Backup and restore](usage/backup.md) |
 | Add physical storage | Verified placement, repair, salvage, and evacuation across filesystem and S3-compatible stores | [Multi-store storage](usage/storage.md) |
-| Integrate an application | Authenticated HTTP API, local MCP server, offline OpenAPI generation, and embedded Go vaults with their own roots | [Agent integration](agents/integration.md), [MCP](usage/mcp.md), and [Embed in Go](embedding.md) |
+| Integrate an application | Authenticated HTTP API, local MCP server (including hosted-vault reads and answer-card matching), offline OpenAPI generation, and embedded Go vaults with their own roots | [Agent integration](agents/integration.md), [MCP](usage/mcp.md), and [Embed in Go](embedding.md) |
 
 Release archives cover Linux, macOS, and Windows on amd64 and arm64. Running
 `docbank update` installs a published release and coordinates the daemon
@@ -93,10 +93,11 @@ In the [web app](usage/web.md), you can browse and search the vault (or switch
 to configured [hosted vaults](usage/providers.md#open-a-hosted-vault-in-the-web-application)),
 upload files, download current or earlier content, manage tags, and trash or
 restore documents across paged trash views. You can also configure backups,
-date-search time zone, photo defaults, watched folders, and Search by meaning
-in **Settings**, inspect and verify **Protected folders** there, set up face
-suggestions in **Photos → People**, and inspect versions, source history, audit
-evidence, background jobs, backup recovery points, and storage health.
+date-search time zone, photo defaults and maps, watched folders, and Search by
+meaning in **Settings** (or turn on Search by meaning from the search hint),
+inspect and verify **Protected folders** there, set up face suggestions in
+**Photos → People**, and inspect versions, source history, audit evidence,
+background jobs, backup recovery points, and storage health.
 
 The [terminal browser](usage/tui.md) gives you tree navigation, search,
 document and version details, a node audit timeline, and trash with restore.
