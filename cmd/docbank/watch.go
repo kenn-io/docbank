@@ -15,7 +15,7 @@ import (
 
 var watchCmd = &cobra.Command{
 	Long: `Watched inboxes are configured in $DOCBANK_HOME/config.toml.
-Use list to inspect them or preview to check Markdown exclusions without importing files.`,
+Use list to inspect watches or preview to check Markdown exclusions.`,
 	GroupID: groupSources,
 	Use:     "watch",
 	Short:   "Inspect configured watched inboxes",
