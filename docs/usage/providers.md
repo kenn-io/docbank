@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-14
+last_edited: 2026-12-02
 title: Hosted vault providers
 description: Connect Docbank to a service that hosts vaults for you, and see which vaults you can open.
 ---
@@ -32,9 +32,7 @@ ID and name. Add `--json` to either command for scripts. The JSON from
 - `vaults`: each vault's `id` on the service, `name`, and Docbank `vault_uuid`.
 
 If the helper reports that you are signed out, sign in to the service's own
-application and run the command again. If you mistype a provider or vault name
-in `provider vaults`, `provider access`, or `docbank web --provider`, the error
-lists the valid configured providers or discovered vaults (with their IDs).
+application and run the command again.
 
 ## Check that you can open a vault
 

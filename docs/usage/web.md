@@ -553,9 +553,7 @@ embedded client.
 
 Open **Searches → Run report** to create a CSV of search counts for selected
 sources and date ranges. Review any unresolved dates before downloading the CSV
-or evidence ZIP. Closing the drawer before running keeps the terms you typed in
-the browser and restores them when you reopen it from the same search; running
-or cancelling clears the draft. **Recent reports** keeps the latest 100 requests and outcomes,
+or evidence ZIP. **Recent reports** keeps the latest 100 requests and outcomes,
 and **Use as draft** runs a request against current data without its old date
 choices. See [Search exports](search-exports.md) for the full workflow, count
 definitions, and expiry limits.
@@ -593,11 +591,7 @@ a highlight set in a document's **Text** tab to apply its ordered colors
 without changing the saved definition. Neither result rows nor document bodies
 are stored in browser preferences.
 
-Edits and deletions use the definition's inspected revision. Closing the editor
-before saving keeps unfinished edits to a saved query or highlight list in the
-browser and restores them when you reopen that form (clearing them once saved or
-cancelled). If a restored edit was typed against an older version, a warning
-above the save buttons tells you that saving replaces the newer version. A stale response
+Edits and deletions use the definition's inspected revision. A stale response
 stays visible without automatically retrying against newer state; reload the
 definitions and reopen the item before deciding again. Deletion requires a
 separate confirmation naming the definition, and it never deletes documents or
@@ -1179,9 +1173,7 @@ restarting Docbank; other changes take effect immediately.
   map changes.
 - **Watched folders.** Add, edit, or remove local import folders without editing
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
-  the change. Folder names use 1 to 64 lowercase letters, numbers, hyphens,
-  underscores, or periods, and pasted quoted paths (such as Windows Explorer's
-  "Copy as path") are accepted. Removing a folder leaves its archived documents in place. A reused
+  the change. Removing a folder leaves its archived documents in place. A reused
   watch name keeps adding versions to its archived documents, as
   [Watched inboxes](../configuration.md#watched-inboxes) explains. As with
   search by meaning, a host app that embeds Docbank brings its view back after
@@ -1436,7 +1428,7 @@ credential for these operations:
 | Plan, preview, run, cancel, and download exports | Owns exact sources, frozen plans, jobs, and verified tickets within this browser session. Download naming cannot select a server destination. |
 | Read verified text and exact-content duplicate context | Revalidates the selected source and rendition identities. Duplicate context is bounded to 16 live-current references. |
 | Read retained email metadata and MIME parts | Source version, decoder generation, part, role, byte size, and SHA-256 are checked before display. Browser reads cannot start decoding. |
-| Read page helper readiness, page geometry, and images; request or cancel page rendering (`GET /api/v1/pages/runtime`, `/pages/inventory`, `/pages/jobs`) | Checks whether the page helper passed its startup check, and binds the source revision, version, page, frame, and renderer recipe. The inspector requests one page at a time. |
+| Read page geometry and images, request or cancel page rendering | Binds the source revision, version, page, frame, and renderer recipe. The inspector requests one page at a time. |
 | Move to trash or restore | Requires the selected node ID and its current revision. |
 | Create a folder (`POST /api/v1/nodes` with no query string) | Makes directories only, for folder uploads. File creation stays on the upload channel. |
 | Add or remove a tag assignment | Requires the selected node ID and its current revision. |

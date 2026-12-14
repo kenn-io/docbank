@@ -696,8 +696,6 @@ must return HTTP 200 and fit within the cap before import. Filters,
 [URL imports](usage/importing.md#import-from-a-url) for naming, skips, and
 fetch provenance.
 
-- An empty source argument (`""`) is rejected with exit code 2; pass `.`
-  explicitly to import the current working directory.
 - A directory argument imports recursively: its basename becomes a directory
   under `--dest` and its relative structure is preserved.
 - An explicitly named directory symlink is followed as the import root, and
@@ -1388,8 +1386,7 @@ excludes directories and retained non-current versions.
 live directory and searches its descendants, excluding the directory itself.
 The CLI sends paths as `under_path`, and the daemon resolves the path and pins
 its stable directory ID for the request. JSON echoes both the authored path and
-`under_node_id`. An empty `--under ""` value exits with code 2, and a file,
-missing node, or trashed directory is rejected.
+`under_node_id`. A file, missing node, or trashed directory is rejected.
 
 `--modified-since` and `--modified-before` accept absolute RFC3339 timestamps
 and filter the live node's current modification time. The lower bound is
@@ -1935,10 +1932,7 @@ providers or this installation's ID. `list` shows saved connections, and
 `access` asks the provider's helper to open one vault by ID or exact name,
 renews the credential once, and ends the open without printing the credential.
 `--actions` defaults to `read`. When approval is needed, `--wait` waits up to
-5 minutes by default, or pass `--wait 0` to exit immediately. Mistyping a
-provider or vault name in `provider vaults`, `provider access`, or
-`docbank web --provider` lists the valid configured providers or discovered
-vaults (with their IDs) in the error. See
+5 minutes by default, or pass `--wait 0` to exit immediately. See
 [Hosted vault providers](usage/providers.md).
 
 ## docbank trash

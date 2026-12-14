@@ -15,211 +15,87 @@ later are within the
 ### Upgrading
 
 - Built-in search by meaning switches its default local model from Nomic to
-  Granite 30M (`384` dimensions, up to `512` tokens). Saved and inherited
-  built-in Nomic setups switch automatically at the next daemon start and
-  rebuild the index in the background. While the rebuild runs, automatic and
-  hybrid searches use keywords, and explicit semantic search reports that it is
-  unavailable; previous Nomic vectors stay stored but unused. Configured
-  profiles, other models, customized settings, and explicit embedding servers
-  keep their model.
+  Granite 30M (~87% less indexing CPU); stock Nomic setups migrate and rebuild
+  in the background on next start (using keywords until ready), while
+  customized setups keep their model.
 - Secret files (`DOCBANK_API_KEY_FILE`, `DOCBANK_MCP_HTTP_TOKEN_FILE`,
-  `docbank push --api-key-file`, `[media] pdf_passwords_file`, and
-  `[integrations.kata] api_key_file`) now share one safety rule. On Linux and
-  macOS, they accept a regular file you own with mode `0400` or `0600`, or a
-  root-owned file others cannot write in directories others cannot write
-  (allowing mounted Kubernetes and Docker Swarm secrets). On Windows, they
-  require owner-only access. `docbank push --api-key-file` now rejects
-  world-writable files and pipes. See
-  [Secret files](configuration.md#secret-files).
-- Opt-in QuickTime (`.mov`) transcription uses `docbank-docling-asr/v4` and
-  requires a reviewed plan and fresh consent; existing `v3` (MP4) grants never
-  cover QuickTime movies.
-- Opt-in automatic MP4 video embedding (`auto_discover_video = true` on a
-  Voyage `original_file` binding) uses a separate `original_file_automatic`
-  consent class keyed to the opted-in bindings; existing explicit-only consent
-  never triggers background MP4 uploads, and adding another automatic binding
-  requires fresh consent.
+  `docbank push --api-key-file`, `pdf_passwords_file`, and Kata `api_key_file`)
+  now share one [safety rule](configuration.md#secret-files), allowing mounted
+  Kubernetes and Docker Swarm secrets while rejecting looser permissions and
+  pipes.
+- Opt-in QuickTime (`.mov`) transcription (`docbank-docling-asr/v4`) and
+  automatic MP4 video embedding (`original_file_automatic`) each require fresh
+  consent; existing MP4 or explicit-only grants do not carry over.
 - In the web app, **Advanced** is renamed to **Filter**, and **Settings** moves
   from the header gear icon to the sidebar.
 - `docbank document add ""` and `docbank search ... --under ""` now exit with
-  code 2 instead of importing the working directory or searching the whole
-  vault. Pass `.` explicitly to import the current working directory.
-- Building from source requires Go 1.27.5 (fixing GO-2026-7037, GO-2026-7038,
-  GO-2026-7039, GO-2026-7049, GO-2026-7051, and GO-2026-7052), and
-  `golang.org/x/net` updates to v0.64.0. SQLite stays at storage schema v50 and
-  PostgreSQL migrations are unchanged, so no database migration is required.
+  code 2 instead of targeting the working directory or whole vault; pass `.` to
+  import the current directory.
+- Building from source now requires Go 1.27.5 (including Go 1.27.5 security
+  fixes); no database migration is required.
 
 ### New features
 
-- Local MCP agents (over stdio or a direct loopback HTTP listener) can list,
-  search, browse, and read hosted vaults with `list_hosted_vaults`,
-  `search_hosted_vault`, `list_hosted_folder`, and `read_hosted_document`,
-  using this computer's approval. An approval request returns `approval_url`
-  for the person to open.
-- Author, verify, approve, rebind, and match Markdown answer cards stored as
-  ordinary versioned documents (`docbank_answer_card: 1`): inspect freshness
-  and latch newly stale cards with `docbank cards check [--deep] [--run]`,
-  approve cards or rebind saved quotes to updated sources with
-  `docbank cards approve [--rebind]`, and match questions against live-verified
-  approved cards with `docbank cards match` and MCP `match_answer_cards`. See
-  [docbank cards check](cli-reference.md#docbank-cards-check) and
-  [MCP setup](usage/mcp.md#tool-catalog).
-- Opt into a private local log of empty searches with `[miss_log]` in
-  `config.toml` (off by default, stored as owner-private files in `miss-log/`,
-  excluded from telemetry, backups, and portable bundles). Submitted empty
-  searches from the CLI, web app, TUI, and daemon-backed MCP are recorded in
-  submission order, and operators can list, label (`missing` with a pinned
-  `--expected` node ID, or `none_in_vault`), export reviewed JSONL, delete, or
-  purge receipts with `docbank miss-log`. See
-  [Private search miss log](configuration.md#private-search-miss-log).
-- Look up only live current documents matching a SHA-256 hash (and optional
-  exact byte `size`) with `GET /api/v1/content-references?live_current=true`
-  and MCP `find_documents_by_hash`, without historical versions or trash
-  affecting totals or paging.
-- Pass up to eight caller key `terms` to MCP `answer_question` to retrieve
-  passages phrased with alternate wording, and inspect the applied reranker's
-  `profile_id` in `POST /api/v1/search`, `docbank search --json`,
-  `search_documents`, and `answer_question` reranking receipts.
+- Read hosted vaults from local MCP agents (`list_hosted_vaults`,
+  `search_hosted_vault`, `list_hosted_folder`, `read_hosted_document`) using
+  this computer's approval.
+- Author, verify, approve, rebind, and match versioned Markdown
+  [answer cards](cli-reference.md#docbank-cards-check) with `docbank cards` and
+  MCP `match_answer_cards`.
+- Opt into a local
+  [private search miss log](configuration.md#private-search-miss-log)
+  (`[miss_log]` and `docbank miss-log`) to record, label, and export empty
+  searches.
+- Look up live current documents by SHA-256 hash (and optional byte size) via
+  `GET /api/v1/content-references?live_current=true` and MCP
+  `find_documents_by_hash`.
+- Pass up to eight alternate key `terms` to MCP `answer_question`, and inspect
+  the applied reranker `profile_id` in search and answer receipts.
 - Transcribe QuickTime (`.mov`) movies through Docling with
-  `docbank-docling-asr/v4` (requiring a picture track; delayed or spliced sound
-  is refused before upload). See
-  [Audio and video transcription](configuration.md#audio-and-video-transcription).
+  `docbank-docling-asr/v4` (see
+  [Audio and video transcription](configuration.md#audio-and-video-transcription)).
 - Automatically embed eligible MP4 videos (up to 20,000,000 bytes / 20 MB)
-  across a vault when a Voyage `original_file` binding sets
-  `auto_discover_video = true` and a vault-wide plan is approved. See
-  [Automatic MP4 embeddings](configuration.md#automatic-mp4-embeddings).
-- Use Nemotron 3.5 Embed 8B (`maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M`,
-  4,096 dimensions) on a shared Kennembed server for semantic search over
-  extracted file text with `docbank processing local --embedding-server`. See
-  [Set up local text search](usage/document-processing.md#set-up-local-text-search).
-- Turn on the photo map directly from **Settings → Photos → Maps** in the web
-  app (**Geoapify** with a free API key, or **USGS (US only)** with no key) and
-  restart Docbank without editing `config.toml` by hand. An unconfigured **Map**
-  view offers **Set up maps**. See [Photo map tiles](configuration.md#photo-map-tiles).
-- Turn on built-in search by meaning directly from the search hint above web
-  search results, showing the download size (or "Already on this computer") and
-  **Restart Docbank** in place. See
-  [Browse tags and search text](usage/web.md#browse-tags-and-search-text).
-- Keep unsent term-report terms and unfinished edits to saved queries or
-  highlight lists in the browser when closing and reopening the form from the
-  same search, clearing drafts on save, run, or cancel and warning if a
-  restored edit was typed against an older version.
-- Report search-by-meaning status (`on`, `off`, `awaiting_restart`, `starting`,
-  `failed`, or `unreadable`, along with `provider`, `server`,
-  `reason: "consent_withdrawn"`, and `restart_required`) in
-  `docbank daemon status --json` and `GET /api/v1/processing/local/status`.
-- Mask individual words in native PDF redaction on pages with thin table rules,
-  underlines, horizontal rules (including browser `<hr>` bevel endcaps and
-  mitered multi-color CSS borders), thin stroked rectangular and rounded
-  rectangular frames (at least 24 pt on their longer side, up to 1 pt stroke),
-  and pixel-proven invisible opaque-white paths of any shape (such as
-  browser-printed shaded cells, rounded cards, pills, and white page
-  backgrounds printed without background graphics), instead of requiring a
-  whole-page mask. Small checkboxes, circles, ovals, thicker borders, and
-  visible shaded cells remain refused. See
-  [Review and render a native PDF](usage/document-processing.md#review-and-render-a-native-pdf)
-  and [Page images](architecture/page-images.md).
-- Read Kata issue evidence across any project visible to the Kata credential,
-  and append citations to additional projects listed in the new optional
-  `[integrations.kata] allowed_projects` setting alongside `default_project`.
-  See [Cite documents in Kata](usage/kata-evidence.md).
+  across a vault with `auto_discover_video = true` on a Voyage `original_file`
+  binding (see
+  [Automatic MP4 embeddings](configuration.md#automatic-mp4-embeddings)).
+- Use Nemotron 3.5 Embed 8B on a shared Kennembed server for semantic text
+  search via `docbank processing local --embedding-server` (see
+  [Set up local text search](usage/document-processing.md#set-up-local-text-search)).
+- Configure photo maps (**Geoapify** or **USGS**) in
+  **Settings → Photos → Maps**, and turn on built-in search by meaning directly
+  from the web search hint.
+- Report search-by-meaning status (`on`, `off`, `starting`, `awaiting_restart`,
+  `failed`, or `unreadable`) in `docbank daemon status --json` and
+  `GET /api/v1/processing/local/status`.
+- Mask individual words in native PDF redaction on pages with thin table or
+  horizontal rules, thin stroked rectangular or rounded frames, and invisible
+  opaque-white paths instead of requiring a whole-page mask.
+- Read Kata issue evidence across any visible project, and append citations to
+  additional projects listed in `[integrations.kata] allowed_projects` (see
+  [Cite documents in Kata](usage/kata-evidence.md)).
 
 ### Improvements
 
-- Cut built-in search-by-meaning indexing CPU use by about 87% by switching the
-  default local model to Granite 30M (from 214 s to 28 s of helper CPU time,
-  7.6x less CPU, on a synthetic vault with 80 text documents and 500 binary
-  attachments on one core).
-- Browse, filter, and search large SQLite photo libraries faster (measured on
-  synthetic 100,000-photo vaults):
-  - Year-filtered browsing starts from the timeline date index when at most
-    half the library matches, cutting total load time from 3.9 s to 0.86 s
-    (4.5x faster; first page 3.9 s to 0.67 s).
-  - Photo search relevance ranking reads display columns only for the returned
-    page (5.4 s to 1.5 s when matching all photos), filter counts match photos
-    once across all five filters (5.9 s to 1.5 s, 4.0x faster; year/camera
-    picked 3.4 s to 2.1 s and 3.3 s to 2.7 s), and filter counts load alongside
-    the first page (1.3–2.2 s sooner).
-  - Follow-up clicks after a broad photo search (picking a year or camera,
-    changing sort, paging, or reopening Filters) reuse the search's match
-    (3.0x–5.6x faster, such as 2.8 s to 0.55 s when picking a year and 1.7 s to
-    0.30 s when reopening Filters).
-  - Duplicate-collapsed browsing checks for an earlier matched copy per photo
-    instead of ranking every file, cutting first-page time from 2.46 s to
-    0.75 s (3.3x faster) and next-page time from 1.52 s to 3.2 ms.
-- Keep fenced lexical search over published renditions
-  (`fence.content_version_ids`) flat up to the 4,096-version limit instead of
-  scaling with matches times fence size, cutting a synthetic 5,000-document
-  common-term search at 4,096 fenced versions from 3,183 ms to 20 ms (158x
-  faster).
-- Add **Try again** buttons and inline setup actions across the web app when
-  folders, tags, searches, Similar documents, Permanent audit history,
-  Collection quality, System drawers, or search banners fail to load; replace
-  **Freeze again** with **Refresh results** while keeping the typed album name;
-  and show `docbank web` in a click-to-copy box on API-key sign-in.
-- List valid configured providers or discovered vaults (with IDs) directly in
-  error messages when a provider or vault name is mistyped in
-  `docbank provider vaults`, `docbank provider access`, or
-  `docbank web --provider`.
-- Show allowed watched-folder name rules and inline validation under **Name**
-  in **Settings → Watched folders** without clearing the other fields.
-- Name the vault folder and guide moving its contents aside (keeping
-  `config.toml`) when starting Docbank against a vault stamped with an
-  unreleased development schema.
-- Document installing and upgrading Docbank release binaries from PyPI
-  (`uv tool install docbank` or `pip install docbank`) in [Setup](setup.md).
+- Browse, filter, search, and page large SQLite photo libraries 3x–5x faster
+  (measured on synthetic 100,000-photo vaults).
+- Keep SQLite fenced lexical search over published renditions flat up to the
+  4,096-version limit instead of scaling with matches times fence size.
 
 ### Bug fixes
 
-- Allow standard clickable `/URI` hyperlink annotations on PDF pages (and
-  catalog `/URI` base dictionaries) during PDF preflight admission so receipts,
-  invoices, and statements with links pass Docling and other PDF providers
-  instead of failing with `external_reference`, while keeping `/OpenAction`,
-  `/AA`, non-Link annotations, and external file specifications refused.
-- Pin each cached query snapshot's lexical generation lease until the snapshot
-  closes or expires so opening verified text from an active search snapshot no
-  longer fails with HTTP 409 `rendition_selection_stale` while background
-  indexing publishes newer generations.
+- Allow standard clickable `/URI` hyperlink annotations during PDF preflight so
+  receipts, invoices, and statements with links no longer fail processing with
+  `external_reference`.
+- Pin cached query snapshots' lexical generation leases so opening verified
+  text from search results no longer fails with HTTP 409 during background
+  indexing.
 - Keep dated search-report timestamps on the correct calendar day across
-  daylight-saving clock changes, including skipped midnight wall times and
-  repeated fall-back hours, for both raw and reviewed timestamps.
-- Show a PDF in the web inspector **Preview** with the built-in PDF reader (up
-  to 64 MiB) when no retained page images exist and the optional page runtime
-  is unavailable, instead of showing "Page runtime unavailable".
-- Show **Redact PDF** in the web app only when the configured page helper
-  passes its startup check (`GET /api/v1/pages/runtime`).
+  daylight-saving clock changes.
+- Fall back to the built-in PDF reader (up to 64 MiB) in web **Preview** when
+  no retained page images exist and the optional page runtime is unavailable.
 - Display saved document text in the web **Text** tab and search preview
-  without Markdown backslash escape marks (keeping backslashes inside code
-  blocks and inline code), so literal searches find terms such as `QX-4471`.
-- Refresh an open folder or tag in the web app automatically when returning to
-  the tab after documents are added from a terminal, agent, or watched folder,
-  keeping the current selection in place.
-- Keep the web file list's chosen sort order across folders, tags, and browser
-  restarts instead of resetting to Name order.
-- Keep the Photos grid scroll position across browser Back and Forward after
-  closing a photo, stop swiping past a failed page load, and keep the selection
-  toolbar wrapped and the grid tappable on phones.
-- Hide **Lock web session** in tabs signed in by a host app that embeds
-  Docbank, and restart Docbank without opening a new system browser window in
-  embedded views (`POST /api/v1/settings/restart` with `{"open_window": false}`).
-- Accept quoted folder paths (such as Windows Explorer's "Copy as path") in
-  **Settings → Watched folders**.
-- Fall back cleanly to defaults when saved browser settings (photo density,
-  file sort order, panel widths, photo details toggle, tag hotkeys, or last
-  smart set) are broken.
-- Fit web copy boxes cleanly to their commands in monospace font and align
-  button text across icon and plain-text buttons on one baseline.
-- Report multi-profile keyword fallbacks in MCP `search_documents` and
-  `answer_question` as `keyword_only_across_profiles` (omitting per-profile
-  coverage) instead of attributing results to the first profile alphabetically.
-- Document in MCP `search_documents` and its missing-scope error that
-  `filters: {}` searches the whole vault.
-- Return a `stale_version` tool error instead of an internal error when MCP
-  `get_document` is called on an older version of a replaced file or a trashed
-  file.
-- Return JSON-RPC `-32602` ("invalid tool arguments") instead of a server error
-  when MCP `list_documents` receives dot segments such as `/pack/./` or
-  `/pack/../other`.
+  without Markdown backslash escape marks so literal searches match terms like
+  `QX-4471`.
 
 ## [v0.20.0](https://github.com/kenn-io/docbank/releases/tag/v0.20.0) — 2026-12-08
 
