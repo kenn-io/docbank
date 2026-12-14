@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-09
+last_edited: 2026-12-14
 title: Configuration
 description: Vault location, data layout, config.toml, and environment variables.
 ---
@@ -317,9 +317,11 @@ repack; you still need to request those reclamation operations explicitly.
 
 ### Kata connection
 
-The optional `[integrations.kata]` section connects document citations to a
-Kata project. It is disabled by default and validates only when a Kata
-operation uses it. See
+The optional `[integrations.kata]` section connects document citations to Kata.
+New issues use `default_project`. Appends can also target projects listed in
+`allowed_projects`, and context reads can reach any project visible to the Kata
+credential. The integration is disabled by default and validates only when a
+Kata operation uses it. See
 [Cite documents in Kata](usage/kata-evidence.md#connect-kata) for fields,
 credential sources, and endpoint restrictions.
 

@@ -120,6 +120,13 @@ func TestFindMarkerFollowsMovedIssue(t *testing.T) {
 	got, err := c.Get(t.Context(), moved.QualifiedRef)
 	require.NoError(t, err)
 	require.Equal(t, moved.UID, got.UID)
+	readback, err := (Service{Kata: c}).Context(t.Context(), ContextRequest{Issue: moved.QualifiedRef})
+	require.NoError(t, err)
+	require.Equal(t, issue.UID, readback.Issue.UID)
+	_, err = (Service{Kata: c}).Context(t.Context(), ContextRequest{Issue: "invisible#abcd"})
+	failure, ok := errors.AsType[*ClientError](err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, "project_unavailable", failure.Code)
 }
 
 func TestInvalidReferencesAndCrossProjectWritesDoNotSendRequests(t *testing.T) {
