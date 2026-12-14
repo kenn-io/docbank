@@ -49,8 +49,6 @@ later are within the
 - Look up live current documents by SHA-256 hash (and optional byte size) via
   `GET /api/v1/content-references?live_current=true` and MCP
   `find_documents_by_hash`.
-- Pass up to eight alternate key `terms` to MCP `answer_question`, and inspect
-  the applied reranker `profile_id` in search and answer receipts.
 - Transcribe QuickTime (`.mov`) movies through Docling with
   `docbank-docling-asr/v4` (see
   [Audio and video transcription](configuration.md#audio-and-video-transcription)).
@@ -64,9 +62,6 @@ later are within the
 - Configure photo maps (**Geoapify** or **USGS**) in
   **Settings → Photos → Maps**, and turn on built-in search by meaning directly
   from the web search hint.
-- Report search-by-meaning status (`on`, `off`, `starting`, `awaiting_restart`,
-  `failed`, or `unreadable`) in `docbank daemon status --json` and
-  `GET /api/v1/processing/local/status`.
 - Mask individual words in native PDF redaction on pages with thin table or
   horizontal rules, thin stroked rectangular or rounded frames, and invisible
   opaque-white paths instead of requiring a whole-page mask.
@@ -76,26 +71,14 @@ later are within the
 
 ### Improvements
 
-- Browse, filter, search, and page large SQLite photo libraries 3x–5x faster
-  (measured on synthetic 100,000-photo vaults).
-- Keep SQLite fenced lexical search over published renditions flat up to the
-  4,096-version limit instead of scaling with matches times fence size.
+- Large photo libraries browse, filter, and search 3x–5x faster.
 
 ### Bug fixes
 
-- Allow standard clickable `/URI` hyperlink annotations during PDF preflight so
-  receipts, invoices, and statements with links no longer fail processing with
-  `external_reference`.
-- Pin cached query snapshots' lexical generation leases so opening verified
-  text from search results no longer fails with HTTP 409 during background
-  indexing.
-- Keep dated search-report timestamps on the correct calendar day across
-  daylight-saving clock changes.
-- Fall back to the built-in PDF reader (up to 64 MiB) in web **Preview** when
-  no retained page images exist and the optional page runtime is unavailable.
-- Display saved document text in the web **Text** tab and search preview
-  without Markdown backslash escape marks so literal searches match terms like
-  `QX-4471`.
+- PDFs with ordinary clickable links, such as receipts, invoices, and
+  statements, no longer fail processing with `external_reference`.
+- Opening a search result no longer fails with HTTP 409 while background
+  indexing runs.
 
 ## [v0.20.0](https://github.com/kenn-io/docbank/releases/tag/v0.20.0) — 2026-12-08
 
