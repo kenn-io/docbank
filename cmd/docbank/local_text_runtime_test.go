@@ -642,6 +642,16 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Profiles: profiles, Gate: api.NewOperationGate(), Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
 			require.NoError(t, err)
 			defer service.Stop()
+			if tc.inherited {
+				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile}
+				service.SetBuilding(true)
+				status, err := localTextStatus(t.Context(), profiles, service, setup, layout.Root, config.LocalTextConfig{}, false, false, true, phaseStarting)
+				require.NoError(t, err)
+				require.True(t, status.Active)
+				require.True(t, status.Rebuilding)
+				require.Equal(t, "starting", status.State)
+				service.SetBuilding(false)
+			}
 			if tc.inherited || tc.provider != "" {
 				for _, profile := range service.Profiles() {
 					if len(profile.QueryEmbeddingBindings) == 0 {
@@ -662,7 +672,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 					_, err = service.RevokeConsent(t.Context())
 					require.NoError(t, err)
 					service.SetBuilding(true)
-					status, err := localTextStatus(t.Context(), profiles, service, &processing.LocalTextSetup{Service: service}, layout.Root, config.LocalTextConfig{}, false, tc.provider != "", true, phaseStarting)
+					status, err := localTextStatus(t.Context(), profiles, service, &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile}, layout.Root, config.LocalTextConfig{}, false, tc.provider != "", true, phaseStarting)
 					require.NoError(t, err)
 					require.False(t, status.Active, "revoked consent stays off")
 					service.SetBuilding(false)
@@ -1117,7 +1127,7 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 			service, err := makeService(profiles)
 			require.NoError(t, err)
 			defer service.Stop()
-			candidateCfg, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile)
+			candidateCfg, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile, "")
 			require.NoError(t, err)
 			candidateBundle, err := configureEmbeddingRuntimeBundle(candidateCfg)
 			require.NoError(t, err)
@@ -1236,7 +1246,7 @@ func TestTrialLocalTextConsentTargets(t *testing.T) {
 	defer live.Stop()
 	_, err = live.RevokeConsent(t.Context())
 	require.NoError(t, err)
-	approved, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile)
+	approved, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile, "")
 	require.NoError(t, err)
 	other := localTextSourceConfig(t, "http://127.0.0.1:12345", "synthetic", "prefix-free", "DOCBANK_TEST_STATUS_KEY")
 	setup := &processing.LocalTextSetup{Service: live, Candidate: func(string, string) (*processing.Service, error) { return makeService(approved), nil }, Startup: func(context.Context, bool, string) error { return nil }, Save: func(string, string) error { return nil }}
@@ -1282,7 +1292,7 @@ func TestRunLocalTextPhase(t *testing.T) {
 			blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
 			require.NoError(t, err)
 			defer func() { require.NoError(t, blobs.Close()) }()
-			cfg, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile)
+			cfg, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile, "")
 			require.NoError(t, err)
 			bundle, err := configureEmbeddingRuntimeBundle(cfg)
 			require.NoError(t, err)

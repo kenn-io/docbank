@@ -438,6 +438,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 
 	var restartPending atomic.Bool
 	var phase atomic.Int32
+	if saved {
+		phase.Store(int32(phaseReady))
+	}
 	if inherited && choice.Profile == "" {
 		phase.Store(int32(phaseFailed))
 	}
@@ -794,7 +797,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 				return atomicfile.WriteFile(filepath.Join(layout.Root, "local-text.covered"), []byte(fingerprint))
 			}
 		}
-		if inherited {
+		if inherited && !saved {
 			phase.Store(int32(phaseStarting))
 		}
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {

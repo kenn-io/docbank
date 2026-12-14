@@ -618,12 +618,28 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 			return status, err
 		}
 		facts.consentActive = facts.consentActive || name != ""
-		if name == "" || (followed && profile.Name == config.LocalTextProfile && phase != phaseReady) {
+		rebuilding := profile.Name == config.LocalTextProfile && service.Building()
+		startingRebuild := followed && phase == phaseStarting && rebuilding && !restartPending
+		if startingRebuild {
+			eligible := name != ""
+			if !eligible {
+				eligible, err = setup.InheritedConsentEligible(ctx)
+				if err != nil {
+					return status, err
+				}
+			}
+			if eligible {
+				name = profile.QueryEmbeddingBindings[0]
+			}
+		}
+		if name == "" || (followed && profile.Name == config.LocalTextProfile && phase != phaseReady && !startingRebuild) {
 			continue
 		}
 		binding := profiles[profile.Name].EmbeddingDisclosures[name]
-		rebuilding := profile.Name == config.LocalTextProfile && service.Building()
 		status.Active, status.Provider, status.State, status.Rebuilding = true, "configured", "on", rebuilding && !restartPending
+		if startingRebuild {
+			status.State = "starting"
+		}
 		if endpoint, err := url.Parse(binding.Endpoint); err == nil {
 			if endpoint.Scheme == "managed" {
 				status.Provider = "local"
