@@ -1,16 +1,62 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
 	"uuid"
 )
+
+type blockedPhotoMatchQuerier struct {
+	metadataQuerier
+
+	queries atomic.Int32
+	release chan struct{}
+}
+
+func (q *blockedPhotoMatchQuerier) QueryRowContext(ctx context.Context, statement string, args ...any) *sql.Row {
+	q.queries.Add(1)
+	<-q.release
+	return q.metadataQuerier.QueryRowContext(ctx, statement, args...)
+}
+
+func TestPhotoSearchMatchConcurrentDeduplication(t *testing.T) {
+	t.Parallel()
+	for _, driverCase := range walkTestDrivers() {
+		t.Run(driverCase.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestStoreWithDriver(t, driverCase.driver)
+			revision, idle := s.writeStamp()
+			read := s.photoSearchRead(revision, idle)
+			synctest.Test(t, func(t *testing.T) {
+				q := &blockedPhotoMatchQuerier{metadataQuerier: s.db, release: make(chan struct{})}
+				done := make(chan error, 2)
+				load := func() {
+					_, err := read.list(t.Context(), q, "SELECT json_array(?)", []any{1})
+					done <- err
+				}
+				go load()
+				synctest.Wait()
+				go load()
+				synctest.Wait()
+				queries := q.queries.Load()
+				close(q.release)
+				require.NoError(t, <-done)
+				require.NoError(t, <-done)
+				require.EqualValues(t, 1, queries)
+			})
+		})
+	}
+}
 
 func TestPhotoSearchCacheSurvivesExportProgress(t *testing.T) {
 	t.Parallel()
