@@ -6253,6 +6253,52 @@ func (c *Client) GetMediaTranscript(ctx context.Context, options *GetMediaTransc
 	return responseParser(ctx, resp)
 }
 
+// PreviewMemoryWatch List included and excluded paths for a local Markdown preview
+func (c *Client) PreviewMemoryWatch(ctx context.Context, options *PreviewMemoryWatchRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PreviewMemoryWatchResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/memory/watches/{name}/preview",
+		Method:     "GET",
+		Options:    options,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*PreviewMemoryWatchResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(PreviewMemoryWatchResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "PreviewMemoryWatchResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[PreviewMemoryWatchErrorResponse](resp, "PreviewMemoryWatchErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/memory/watches/{name}/preview")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // DeleteMissLog Purge private search misses (operator only)
 func (c *Client) DeleteMissLog(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
 	var err error
@@ -22003,6 +22049,37 @@ func (o *GetMediaTranscriptRequestOptions) GetHeader() (map[string]string, error
 	return nil, nil
 }
 
+// PreviewMemoryWatchRequestOptions is the options needed to make a request to PreviewMemoryWatch.
+type PreviewMemoryWatchRequestOptions struct {
+	PathParams *PreviewMemoryWatchPath
+}
+
+// GetPathParams returns the path params as a map.
+func (o *PreviewMemoryWatchRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *PreviewMemoryWatchRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *PreviewMemoryWatchRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *PreviewMemoryWatchRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // ListMissLogRequestOptions is the options needed to make a request to ListMissLog.
 type ListMissLogRequestOptions struct {
 	Query *ListMissLogQuery
@@ -30228,6 +30305,10 @@ type GetMediaTranscriptPath struct {
 	SourceVersionID string `json:"source_version_id"`
 }
 
+type PreviewMemoryWatchPath struct {
+	Name string `json:"name"`
+}
+
 type DeleteMissLogRecordPath struct {
 	ID string `json:"id"`
 }
@@ -32158,6 +32239,20 @@ type RetryMediaSourceErrorResponse = Error
 type GetMediaTranscriptResponse = api.MediaTranscript
 
 type GetMediaTranscriptErrorResponse = Error
+
+type PreviewMemoryWatchResponse = api.MemoryWatchPreview
+
+type PreviewMemoryWatchErrorResponse api.Error
+
+type PreviewMemoryWatchErrorResponseApplicationProblemPlusJSON api.Error
+
+type PreviewMemoryWatchErrorResponseApplicationProblemPlusJSON404 api.Error
+
+type PreviewMemoryWatchErrorResponseApplicationProblemPlusJSON409 api.Error
+
+type PreviewMemoryWatchErrorResponseApplicationProblemPlusJSON422 api.Error
+
+type PreviewMemoryWatchErrorResponseApplicationProblemPlusJSON500 api.Error
 
 type DeleteMissLogErrorResponse = Error
 
@@ -34131,6 +34226,8 @@ type MediaTranscriptEvidence = api.MediaTranscriptEvidence
 type MediaTranscriptUnit = api.MediaTranscriptUnit
 
 type Member = bundle.Member
+
+type MemoryWatchPreview = api.MemoryWatchPreview
 
 type MergePersonRequest = api.MergePersonRequest
 

@@ -4590,6 +4590,17 @@ export interface Member {
   version_id: string;
 }
 
+export interface MemoryWatchPreview {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  destination: string;
+  entry_limit: number;
+  entry_units: number;
+  excluded: string[];
+  included: string[];
+  polling_expected: boolean;
+}
+
 export interface MergePersonRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -10025,6 +10036,8 @@ export interface VersionPruneRequest {
 }
 
 export interface WatchedInbox {
+  /** Set to preview for a read-only Markdown inventory without a runner. */
+  capture_mode?: string;
   capture_on_change: boolean;
   destination: string;
   exclude: string[];
@@ -15907,6 +15920,30 @@ export const getMediaTranscript = async (sourceId: string,
     params: GetMediaTranscriptParams, options?: Parameters<typeof sessionJSON>[1]): Promise<MediaTranscript> => {
 
   return sessionJSON<MediaTranscript>(getGetMediaTranscriptUrl(sourceId,sourceVersionId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getPreviewMemoryWatchUrl = (name: string,) => {
+
+
+
+
+  return `/api/v1/memory/watches/${encodeURIComponent(String(name))}/preview`
+}
+
+/**
+ * @summary List included and excluded paths for a local Markdown preview
+ */
+export const previewMemoryWatch = async (name: string, options?: Parameters<typeof sessionJSON>[1]): Promise<MemoryWatchPreview> => {
+
+  return sessionJSON<MemoryWatchPreview>(getPreviewMemoryWatchUrl(name),
   {
     ...options,
     method: 'GET'

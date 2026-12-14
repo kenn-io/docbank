@@ -1407,6 +1407,7 @@ type WatchProcessingStatus struct {
 // state for one local watched source. Source is intentionally machine-local;
 // Destination is a path in the Docbank virtual tree.
 type WatchedInbox struct {
+	CaptureMode      string                  `json:"capture_mode,omitzero" doc:"Set to preview for a read-only Markdown inventory without a runner."`
 	Processing       *WatchProcessingStatus  `json:"processing,omitzero" doc:"Status for the watch's single profile, when configured."`
 	ProcessingRoutes []WatchProcessingStatus `json:"processing_routes,omitzero" doc:"Status for each configured media-family route. A watch uses either processing or processing_routes."`
 
@@ -1423,6 +1424,9 @@ type WatchedInbox struct {
 	ExcludePatterns []string `json:"exclude_patterns"`
 	Job             *Job     `json:"job,omitempty"`
 }
+
+// MemoryWatchPreview lists relative names without opening file contents.
+type MemoryWatchPreview ingest.MemoryPreview
 
 // WatchedInboxList is returned as an object so the contract can gain
 // aggregate state without changing a top-level JSON array.

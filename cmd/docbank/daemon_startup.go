@@ -235,9 +235,13 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if err := validateConfiguredWatchStores(sigCtx, cfg, catalogStores); err != nil {
 		return nil, err
 	}
+	var runningWatches []config.WatchConfig
 	watchNames := make([]string, 0, len(cfg.Watches))
 	for _, watch := range cfg.Watches {
 		watchNames = append(watchNames, watch.Name)
+		if watch.Memory == "" {
+			runningWatches = append(runningWatches, watch)
+		}
 	}
 	if err := s.DeleteWatchSourceAbsencesExcept(sigCtx, watchNames); err != nil {
 		return nil, err
@@ -410,7 +414,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		}
 	}
 
-	for _, watch := range cfg.Watches {
+	for _, watch := range runningWatches {
 		for _, name := range watchProfileNames([]config.WatchConfig{watch}) {
 			if _, ok := processingProfiles[name]; !ok {
 				return nil, fmt.Errorf("watch %q profile %q has no executable runtime", watch.Name, name)
@@ -469,7 +473,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("configuring media origins: %w", err)
 	}
-	watchProfiles := watchProfileNames(cfg.Watches)
+	watchProfiles := watchProfileNames(runningWatches)
 	processingService, err := processing.NewService(sigCtx, processing.ServiceConfig{
 		Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: processingProfiles,
 		Clock:             processingServiceClock,
@@ -625,6 +629,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		name    string
 		watcher *ingest.Watcher
 	}
+	previews := make(map[string]*ingest.Watcher)
 	configuredWatches := make([]configuredWatch, 0, len(cfg.Watches))
 	for _, watchConfig := range cfg.Watches {
 		watcher, err := ingest.NewWatcher(
@@ -633,6 +638,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		)
 		if err != nil {
 			return nil, fmt.Errorf("configuring watch %q: %w", watchConfig.Name, err)
+		}
+		if watchConfig.Memory == "preview" {
+			watcher.ProtectMemoryPaths(memoryProtectedPaths(cfg, watchConfig.Name)...)
+			previews[watchConfig.Name] = watcher
+			continue
 		}
 		watcher.AfterImport = watchImportAdmission(watchConfig, processingService.AdmitImportedRendition)
 		configuredWatches = append(configuredWatches, configuredWatch{name: watchConfig.Name, watcher: watcher})
@@ -674,7 +684,8 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	})
 	restartForSettings := settingsRestartLauncher(layout.Root, kitdaemon.StartDetached)
 	srv := api.NewServer(api.Deps{
-		Hosted: hostedVaults, EnforceLocalWebListener: true,
+		MemoryWatches: previews,
+		Hosted:        hostedVaults, EnforceLocalWebListener: true,
 		Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
 		Settings:           liveSettings,
 		RestartForSettings: restartForSettings,
@@ -925,7 +936,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	for _, name := range watchProfiles {
 		coveredByLocalText := name == choice.Profile || slices.Contains(selectedProfiles, name)
-		if setup := processingService.WatchEmbeddings(name, cfg.Watches, coveredByLocalText); setup != nil {
+		if setup := processingService.WatchEmbeddings(name, runningWatches, coveredByLocalText); setup != nil {
 			if err := jobSupervisor.StartWorker("embed:watch:"+name, func(ctx context.Context) error { return setup.Backfill(ctx, logger) }); err != nil {
 				return nil, err
 			}
@@ -955,6 +966,25 @@ func startRenditionWorker(
 		return fmt.Errorf("starting rendition worker: %w", err)
 	}
 	return nil
+}
+
+// Memory roots must be disjoint even when a second watch is only a preview.
+func memoryProtectedPaths(cfg config.Config, name string) []string {
+	var paths []string
+	for _, other := range cfg.Watches {
+		if other.Name != name {
+			paths = append(paths, other.Source)
+		}
+	}
+	if cfg.Backup.Repo != "" {
+		paths = append(paths, cfg.Backup.Repo)
+	}
+	for _, binding := range cfg.StoreBindings {
+		if binding.Kind == "filesystem" {
+			paths = append(paths, binding.Path)
+		}
+	}
+	return paths
 }
 
 // watchProfileNames returns the effective routed profiles once, in stable order.

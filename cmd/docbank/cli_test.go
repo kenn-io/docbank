@@ -922,6 +922,34 @@ func TestConfiguredAutomaticPackingPacksAndKeepsDaemonAlive(t *testing.T) {
 	assert.False(t, idleWatched, "automatic packing keeps the background daemon alive")
 }
 
+func TestMarkdownPreviewWithoutWatchRunner(t *testing.T) {
+	home := t.TempDir()
+	source, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "runbook.md"), []byte("private body"), 0600))
+	cfg := fmt.Sprintf("[[watch]]\nname='notes'\nsource=%q\ndestination='/notes'\nmemory='preview'\n", filepath.ToSlash(source))
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(cfg), 0600))
+	t.Setenv("DOCBANK_HOME", home)
+	t.Setenv(daemonconn.EnvBackgroundDaemon, "1")
+	startTestDaemon(t, home)
+	out, err := runCLI(t, "watch", "preview", "notes", "--json")
+	require.NoError(t, err, out)
+	var result api.MemoryWatchPreview
+	require.NoError(t, json.Unmarshal([]byte(out), &result))
+	require.Equal(t, []string{"runbook.md"}, result.Included)
+	require.Empty(t, result.Excluded)
+	require.NoError(t, os.Rename(filepath.Join(source, "runbook.md"), filepath.Join(source, "draft.tmp.md")))
+	out, err = runCLI(t, "watch", "preview", "notes")
+	require.NoError(t, err, out)
+	require.Contains(t, out, `exclude "draft.tmp.md"`)
+	require.NotContains(t, out, "runbook.md")
+	jobs := daemonJobs(t)
+	_, running := jobNamed(jobs, "watch:notes")
+	require.False(t, running)
+	_, idle := jobNamed(jobs, idleTimeoutJob)
+	require.True(t, idle)
+}
+
 func TestConfiguredWatchIngestsFilesAndRemainsObservable(t *testing.T) {
 	home := t.TempDir()
 	source := t.TempDir()

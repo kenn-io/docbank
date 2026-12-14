@@ -110,3 +110,14 @@ func TestCheckoutPathOverlapFindsAliasAmongRetiredCheckouts(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []store.PhotoCheckout{checkouts[1]}, related)
 }
+
+func TestMemoryPreviewRejectsBindAliasToProtectedDescendant(t *testing.T) {
+	protected := writeTree(t, map[string]string{"nested/private.md": "secret"})
+	source := t.TempDir()
+	bindMountForTest(t, filepath.Join(protected, "nested"), source)
+	w := memoryPreviewWatcher(t, source)
+	w.ProtectMemoryPaths(protected)
+	result, err := w.PreviewMemory(t.Context())
+	require.ErrorContains(t, err, "overlaps")
+	require.Zero(t, result)
+}

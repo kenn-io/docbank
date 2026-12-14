@@ -10470,6 +10470,46 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/document/bundle
         name: bundle
+    MemoryWatchPreview:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/MemoryWatchPreview.json
+          format: uri
+          readOnly: true
+          type: string
+        destination:
+          type: string
+        entry_limit:
+          format: int64
+          type: integer
+        entry_units:
+          format: int64
+          type: integer
+        excluded:
+          items:
+            type: string
+          type: array
+        included:
+          items:
+            type: string
+          type: array
+        polling_expected:
+          type: boolean
+      required:
+        - destination
+        - included
+        - excluded
+        - entry_units
+        - entry_limit
+        - polling_expected
+      type: object
+      x-go-type: api.MemoryWatchPreview
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
     MergePersonRequest:
       additionalProperties: false
       properties:
@@ -24069,6 +24109,9 @@ components:
     WatchedInbox:
       additionalProperties: false
       properties:
+        capture_mode:
+          description: Set to preview for a read-only Markdown inventory without a runner.
+          type: string
         capture_on_change:
           type: boolean
         destination:
@@ -28526,6 +28569,63 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Read one exact retained media transcript
+  /api/v1/memory/watches/{name}/preview:
+    get:
+      operationId: previewMemoryWatch
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MemoryWatchPreview"
+          description: OK
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Internal Server Error
+      summary: List included and excluded paths for a local Markdown preview
   /api/v1/miss-log:
     delete:
       operationId: deleteMissLog

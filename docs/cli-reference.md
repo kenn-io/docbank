@@ -2442,6 +2442,18 @@ for its fields.
 This command is inspection only. To change a watch, edit `config.toml` and
 restart the daemon.
 
+Not in the latest release yet
+
+```
+docbank watch preview <name> [--json]
+```
+
+List included and excluded relative paths for a
+[Markdown preview](usage/importing.md#preview-a-markdown-folder) on the
+daemon machine. The report includes the destination and estimated notification
+cost. If `entry_units` exceeds `entry_limit`, `polling_expected` is true.
+A preview appears as inactive in the watch list.
+
 ## docbank update
 
 ```

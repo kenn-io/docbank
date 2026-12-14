@@ -489,6 +489,43 @@ audit history for repeated operational observations. Older readers that do not
 understand these records reject such a snapshot instead of restoring it without
 the collection records.
 
+## Preview a Markdown folder
+
+To see which Markdown files a watch would include, add a separate entry to
+`config.toml` on the daemon machine. Choose a folder outside the vault,
+backup repository, storage bindings, photo checkouts and other watch roots.
+A preview leaves existing watches running. On Linux, use the same mount for
+folders on the same filesystem. Preview rejects separate bind mounts when
+it cannot rule out overlap.
+
+```toml
+[[watch]]
+name = "notes"
+source = "~/notes"
+destination = "/notes"
+memory = "preview"
+exclude = ["private"]
+```
+
+Restart the daemon and run the preview locally.
+
+Not in the latest release yet
+
+```sh
+docbank watch preview notes --json
+```
+
+Each request lists relative paths without reading file contents, importing
+documents or starting a watch worker. For example, `ops/restore.md` appears
+in `included`. The `private` directory appears once in `excluded` and its
+children stay private. Hidden names, temporary copies, symbolic links and
+non-Markdown files are excluded. Default exclusions must stay enabled.
+
+If the inventory exceeds the response limit, choose a smaller source or
+exclude more directories. Edit or remove the entire preview entry in
+`config.toml` and restart to apply changes. Removing only the `memory` line
+turns it into an ordinary watch that can import other file types.
+
 ## Continuously ingest a local inbox
 
 For a folder on another machine, use [folder push](pushing.md), which reads the

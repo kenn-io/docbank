@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/hostedvault"
+	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
@@ -56,6 +57,8 @@ type PublishEmailDocumentsFunc func(context.Context, *store.Store, *blob.Store, 
 
 // Deps assembles everything a Server needs to build its routes.
 type Deps struct {
+	// MemoryWatches holds inert Markdown previews by configured watch name.
+	MemoryWatches         map[string]*ingest.Watcher
 	Settings              *LiveSettings
 	LocalTextStatus       func(context.Context) (LocalTextStatus, error)
 	RestartForSettings    func(ctx context.Context, openWindow bool) (string, error)
