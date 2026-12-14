@@ -128,6 +128,8 @@ Error responses:
 - A `403 token_invalid` response says the Kata token was rejected and asks you
   to configure Kata with that token.
 - Upstream outages return `502` with retry guidance.
+- Appending to a project outside `default_project` and `allowed_projects`
+  returns `422 invalid_kata_evidence`.
 - Kata request rejections return `400`, `413`, or `422` without retry advice.
 - A deleted issue's create replay returns `409 kata_idempotency_deleted` and asks
   you to restore the issue or use a new idempotency key.

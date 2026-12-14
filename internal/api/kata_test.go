@@ -110,6 +110,7 @@ func TestKataHTTPCrossProjectReadAndAppend(t *testing.T) {
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/kata/cite", nil, request)
 	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 	require.Contains(t, body, "not allowed for writes")
+	require.Contains(t, body, "allowed_projects")
 	require.Empty(t, issue().Comments)
 
 	cfg.AllowedProjects = []string{"docbank"}

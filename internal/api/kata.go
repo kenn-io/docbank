@@ -115,7 +115,7 @@ func kataProblem(err error) error {
 		case code == "incompatible_api":
 			return NewError(503, "kata_incompatible", failure.Error())
 		case code == "wrong_project":
-			return NewError(422, "invalid_kata_evidence", "Kata issue project is not allowed for writes")
+			return NewError(422, "invalid_kata_evidence", "Kata issue project is not allowed for writes. Use default_project or add the project to allowed_projects.")
 		case code == "invalid_reference", code == "project_unavailable":
 			return NewError(422, "invalid_kata_evidence", "Kata issue reference is invalid or unavailable")
 		case failure.Status == 400, failure.Status == 413, failure.Status == 422:
