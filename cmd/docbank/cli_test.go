@@ -1093,10 +1093,8 @@ func TestAddMissingSourceFails(t *testing.T) {
 
 func TestAddRejectsEmptySource(t *testing.T) {
 	_ = setupVaultHome(t)
-	src := t.TempDir()
-	t.Chdir(src)
-	file := filepath.Join(src, "synthetic.txt")
-	require.NoError(t, os.WriteFile(file, []byte("synthetic"), 0o600))
+	file := writeSourceFile(t, "synthetic.txt", "synthetic")
+	t.Chdir(filepath.Dir(file))
 
 	for _, tc := range []struct {
 		name string
@@ -1111,10 +1109,10 @@ func TestAddRejectsEmptySource(t *testing.T) {
 			args := append([]string{"add"}, tc.args...)
 			args = append(args, "--dest", dest)
 			_, err := runCLI(t, args...)
-			assert.ErrorContains(t, err, "ingest source path must not be empty")
+			require.ErrorContains(t, err, "ingest source path must not be empty")
 			assert.Equal(t, exitUsage, commandExitCode(err, true))
 			_, err = runCLI(t, "ls", dest)
-			assert.Error(t, err, "invalid batch must not create its destination")
+			require.Error(t, err, "invalid batch must not create its destination")
 		})
 	}
 
