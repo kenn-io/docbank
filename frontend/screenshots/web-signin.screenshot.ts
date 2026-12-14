@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { ensureEmailMetadata } from "../src/generated/docbank.js";
+
 const run = promisify(execFile);
 const repository = path.resolve(import.meta.dirname, "../..");
 const binary = path.join(
@@ -113,20 +115,25 @@ for (const basePath of ["", "/archive", "/assets"]) {
       const added = JSON.parse(await cli(vault, "stat", "/archived-note.eml", "--json")) as {
         current_version_id: string;
       };
-      const ensured = await fetch(
-        `http://127.0.0.1:${firstPort}${basePath}/api/v1/versions/${added.current_version_id}/email`,
-        {
-          method: "POST",
-          headers: {
-            Host: new URL(origin).host,
-            "X-Api-Key": apiKey,
-            "Content-Type": "application/json",
-          },
-          body: "{}",
-          signal: AbortSignal.timeout(60_000),
-        },
-      );
-      expect(ensured.status, await ensured.text()).toBe(200);
+      const fetcher = globalThis.fetch;
+      globalThis.fetch = (input, init) => {
+        const headers = new Headers(init?.headers);
+        headers.set("Host", new URL(origin).host);
+        return fetcher(`http://127.0.0.1:${firstPort}${basePath}${String(input)}`, {
+          ...init,
+          headers,
+        });
+      };
+      try {
+        const decoded = await ensureEmailMetadata(
+          added.current_version_id,
+          {},
+          { headers: { "X-Api-Key": apiKey }, signal: AbortSignal.timeout(60_000) },
+        );
+        expect(decoded.version.id).toBe(added.current_version_id);
+      } finally {
+        globalThis.fetch = fetcher;
+      }
 
       await page.goto(origin);
       const browserCrypto = await page.evaluate(() => ({
