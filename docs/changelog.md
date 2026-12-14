@@ -84,9 +84,9 @@ later are within the
   `docbank-docling-asr/v4` (requiring a picture track; delayed or spliced sound
   is refused before upload). See
   [Audio and video transcription](configuration.md#audio-and-video-transcription).
-- Automatically embed eligible MP4 videos (up to 20 MiB) across a vault when a
-  Voyage `original_file` binding sets `auto_discover_video = true` and a
-  vault-wide plan is approved. See
+- Automatically embed eligible MP4 videos (up to 20,000,000 bytes / 20 MB)
+  across a vault when a Voyage `original_file` binding sets
+  `auto_discover_video = true` and a vault-wide plan is approved. See
   [Automatic MP4 embeddings](configuration.md#automatic-mp4-embeddings).
 - Use Nemotron 3.5 Embed 8B (`maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M`,
   4,096 dimensions) on a shared Kennembed server for semantic search over

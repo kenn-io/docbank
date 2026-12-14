@@ -740,11 +740,16 @@ represented in OPT.
 
 ```sh
 docbank redaction package selection.json recipient.zip --json
+```
+
+To also write a deterministic, recipient-safe Markdown cover sheet beside the
+ZIP without replacing an existing file, add `--cover-sheet`:
+
+```sh
 docbank redaction package selection.json recipient.zip --cover-sheet delivery-cover.md --json
 ```
 
-Passing `--cover-sheet` writes a deterministic, recipient-safe Markdown cover
-sheet beside the ZIP without replacing an existing file. It records the archive
+The cover sheet records the archive
 name, size, whole-archive SHA-256, `receipt.json` SHA-256, load-file and mapping
 hashes, each document's ordered Bates range and PDF/text hashes, and the
 verification boundary, with no private review paths or payloads. JSON output
