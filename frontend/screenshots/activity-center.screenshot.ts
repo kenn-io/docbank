@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createSyntheticCameraFiles } from "./camera-fixture";
+import { emulateColorScheme } from "./color-scheme";
 import { expectReadableTone } from "./tone-contrast";
 
 const exec = promisify(execFile);
@@ -93,7 +94,7 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
       element.scrollIntoView({ block: "start", behavior: "instant" }),
     );
     for (const theme of ["dark", "light"] as const) {
-      await page.emulateMedia({ colorScheme: theme });
+      await emulateColorScheme(page, theme);
       await expectReadableTone(pausedImport.getByText("Paused", { exact: true }), theme, "warning");
       await drawer.screenshot({
         path: path.join(output, `activity-after-${theme}.png`),
@@ -105,7 +106,7 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
       element.scrollIntoView({ block: "start", behavior: "instant" }),
     );
     for (const theme of ["dark", "light"] as const) {
-      await page.emulateMedia({ colorScheme: theme });
+      await emulateColorScheme(page, theme);
       await page.screenshot({
         path: path.join(output, `activity-after-narrow-${theme}.png`),
         animations: "disabled",
@@ -116,7 +117,7 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     await previewWorkers.first().scrollIntoViewIfNeeded();
     await expect(previewWorkers.first()).toBeInViewport();
     for (const theme of ["dark", "light"] as const) {
-      await page.emulateMedia({ colorScheme: theme });
+      await emulateColorScheme(page, theme);
       await page.screenshot({
         path: path.join(output, `activity-after-narrow-previews-${theme}.png`),
         animations: "disabled",

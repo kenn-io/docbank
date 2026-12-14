@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createSyntheticCameraFiles } from "./camera-fixture";
+import { emulateColorScheme } from "./color-scheme";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -57,16 +58,16 @@ test("photo import progress and cancellation are visible", async ({ page }) => {
       await page.setViewportSize({ width, height: 960 });
       await cancel.scrollIntoViewIfNeeded();
       await drawer.screenshot({ path: path.join(output, `web-photo-import-${width}-dark.png`) });
-      await page.emulateMedia({ colorScheme: "light" });
+      await emulateColorScheme(page, "light");
       await drawer.screenshot({ path: path.join(output, `web-photo-import-${width}-light.png`) });
-      await page.emulateMedia({ colorScheme: "dark" });
+      await emulateColorScheme(page, "dark");
     }
     await cancel.click();
     await expect(page.getByText(/^Cancelled$/)).toBeVisible();
-    await page.emulateMedia({ colorScheme: "light" });
+    await emulateColorScheme(page, "light");
     await drawer.screenshot({ path: path.join(output, "web-photo-import-light.png") });
     await page.setViewportSize({ width: 400, height: 960 });
-    await page.emulateMedia({ colorScheme: "dark" });
+    await emulateColorScheme(page, "dark");
     await drawer.screenshot({ path: path.join(output, "web-photo-import-mobile-dark.png") });
   } finally {
     await run("daemon", "stop");
