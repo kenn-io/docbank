@@ -10,7 +10,7 @@ pre-1.0, so public interfaces may still evolve, but vaults created by v0.9.0 and
 later are within the
 [storage compatibility boundary](architecture/storage.md#released-upgrades).
 
-## Unreleased
+## [v0.21.0](https://github.com/kenn-io/docbank/releases/tag/v0.21.0) — 2026-12-14
 
 ### Upgrading
 
