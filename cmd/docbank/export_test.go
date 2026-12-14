@@ -141,6 +141,7 @@ func TestExportCLIHistoricalVersionsAndExplicitRelease(t *testing.T) {
 	require.ErrorContains(t, err, "export_limit")
 	_, err = start(first)
 	require.NoError(t, err)
+	assertDownloadRequiresFilename(t, "export", "download", first)
 	destination := filepath.Join(t.TempDir(), "native.zip")
 	output, err = runCLI(t, "export", "download", first, destination, "--json")
 	require.NoError(t, err)

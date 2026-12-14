@@ -212,6 +212,12 @@ func prepareDestination(label, raw string, overwrite bool, existsHint string) (s
 		return "", usageError(fmt.Errorf("%s %s is not valid UTF-8",
 			label, strconv.QuoteToASCII(raw)))
 	}
+	// Abs cleans trailing separators and "/.", which can turn a directory
+	// request into a file creation or an unintended overwrite.
+	if _, name := filepath.Split(raw); name == "" || name == "." || name == ".." {
+		return "", usageError(fmt.Errorf("%s %s must include a filename",
+			label, strconv.Quote(raw)))
+	}
 	abs, err := filepath.Abs(raw)
 	if err != nil {
 		return "", fmt.Errorf("resolving %s %q: %w", label, raw, err)
