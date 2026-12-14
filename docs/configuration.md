@@ -2095,3 +2095,6 @@ optional `expected`) to a new owner-only local file and prints only counts.
 The log stays out of telemetry, logical backups, and portable bundles. An
 overwrite restore leaves the target's own miss records in place. Filesystem
 snapshots and copies of the vault directory can still retain deleted records.
+Purging retains an opaque ordering value without query text so existing list
+cursors remain valid. Older records with identical timestamps may still appear
+in either order.
