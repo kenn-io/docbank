@@ -303,7 +303,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, fmt.Errorf("configuring executable processing profiles: %w", err)
 	}
 
+	configured := hasTextEmbedding(processingProfiles)
 	choice, err := readLocalText(layout.Root)
+	startupChoice := choice
 	if err != nil {
 		if choice.Targets != nil {
 			return nil, fmt.Errorf("read embedding server selection: %w", err)
@@ -434,8 +436,14 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, fmt.Errorf("configuring processing service: %w", err)
 	}
 
-	var restartPending, inheritedReady atomic.Bool
-	inheritedReady.Store(saved)
+	var restartPending atomic.Bool
+	var phase atomic.Int32
+	if saved {
+		phase.Store(int32(phaseReady))
+	}
+	if inherited && choice.Profile == "" {
+		phase.Store(int32(phaseFailed))
+	}
 	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
 		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
 		Startup: localTextStartupWith(localEmbeddingOrigin, stopOldEmbeddingServer),
@@ -586,11 +594,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		WebLoginEnabled: p.webLoginEnabled, APIAddress: p.apiAddr,
 		Processing: processingService, LocalText: localText, PDFText: pdfText, Faces: faces,
 		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
-			var inheritedSetup *processing.LocalTextSetup
-			if inherited {
-				inheritedSetup = localText
-			}
-			return localTextStatus(ctx, processingProfiles, processingService, restartPending.Load(), inheritedSetup, inheritedReady.Load())
+			return localTextStatus(ctx, processingProfiles, processingService, localText, layout.Root, startupChoice, restartPending.Load(), configured, inherited, inheritedPhase(phase.Load()))
 		}, EnsureEmail: processing.EnsureEmailTarget,
 		PublishEmailDocuments: processing.PublishEmailDocuments,
 		PageRuntimeProvider:   pageRuntime.Wait,
@@ -793,8 +797,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 				return atomicfile.WriteFile(filepath.Join(layout.Root, "local-text.covered"), []byte(fingerprint))
 			}
 		}
+		if inherited && !saved {
+			phase.Store(int32(phaseStarting))
+		}
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
-			return runLocalText(ctx, localText, inherited, saved, !inheritedServer, &inheritedReady, &restartPending, logger)
+			return runLocalText(ctx, localText, inherited, saved, !inheritedServer, &phase, &restartPending, logger)
 		}); err != nil {
 			return nil, err
 		}

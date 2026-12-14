@@ -9,6 +9,8 @@ import (
 )
 
 type LocalTextStatus struct {
+	State    string `json:"state,omitempty" enum:"on,off,awaiting_restart,starting,failed,unreadable"`
+	Reason   string `json:"reason,omitempty" enum:",consent_withdrawn"`
 	Active   bool   `json:"active"`
 	Provider string `json:"provider" enum:",local,ollama,configured"`
 	// Server is the host and path of the embedding server a configured provider uses.

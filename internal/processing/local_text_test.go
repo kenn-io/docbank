@@ -50,6 +50,22 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	service, err := NewService(t.Context(), config)
 	require.NoError(t, err)
 	defer service.Stop()
+	profile := service.profiles["local-text"]
+	binding := profile.portable.Embeddings[0]
+	requests := service.profileConsentRequests(profile)
+	require.Greater(t, len(requests), 1)
+	for _, request := range requests[:len(requests)-1] {
+		_, err = fixture.catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: request.ProfileFingerprint, DisclosureFingerprint: request.DisclosureFingerprint, InputClasses: request.InputClasses, RetainedArtifactClasses: request.RetainedArtifactClasses})
+		require.NoError(t, err)
+	}
+	full, err := service.ProfileConsentActive(t.Context(), "local-text")
+	require.NoError(t, err)
+	require.False(t, full)
+	query, err := service.ProfileQueryConsentActive(t.Context(), "local-text", binding.Name)
+	require.NoError(t, err)
+	require.True(t, query)
+	_, err = service.RevokeConsent(t.Context())
+	require.NoError(t, err)
 	setup := &LocalTextSetup{Service: service, Selected: "local-text"}
 	gateFailure := errors.New("synthetic grant failure")
 	saveFailure := errors.New("synthetic save failure")

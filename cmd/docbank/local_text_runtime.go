@@ -6,11 +6,13 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -166,14 +168,25 @@ const sharedChoiceApp = "docbank"
 // inheritedLocalText follows the shared choice when no profile embeds text:
 // a server that lists Docbank first, then the built-in server.
 func inheritedLocalText(profiles map[string]processing.ProfileConfig) (config.LocalTextConfig, error) {
-	choice := config.LocalTextConfig{}
+	if hasTextEmbedding(profiles) {
+		return config.LocalTextConfig{}, nil
+	}
+	return sharedLocalText()
+}
+
+func hasTextEmbedding(profiles map[string]processing.ProfileConfig) bool {
 	for _, profile := range profiles {
 		for _, binding := range profile.Profile.Embeddings {
 			if provider := profile.EmbeddingProviders[binding.Name]; provider != nil && binding.InputKind != document.EmbeddingInputImage && provider.Descriptor().SupportsTextQuery {
-				return choice, nil
+				return true
 			}
 		}
 	}
+	return false
+}
+
+func sharedLocalText() (config.LocalTextConfig, error) {
+	choice := config.LocalTextConfig{}
 	server, named, err := embedlocal.ServerFor(sharedChoiceApp)
 	if err != nil {
 		return choice, fmt.Errorf("read shared embedding server: %w", err)
@@ -489,16 +502,27 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 	return cfg, selectedProfiles
 }
 
-func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, saved, managed bool, ready, restartPending *atomic.Bool, logger *slog.Logger) error {
+type inheritedPhase int32
+
+const (
+	phaseNone inheritedPhase = iota
+	phaseStarting
+	phaseReady
+	phaseFailed
+)
+
+func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, saved, managed bool, phase *atomic.Int32, restartPending *atomic.Bool, logger *slog.Logger) error {
 	if inherited {
 		active, err := initializeLocalText(ctx, setup, managed, restartPending)
 		if err != nil {
+			phase.Store(int32(phaseFailed))
 			return err
 		}
 		if !active && !saved {
+			phase.Store(int32(phaseNone))
 			return nil
 		}
-		ready.Store(true)
+		phase.Store(int32(phaseReady))
 	}
 	return setup.Backfill(ctx, logger)
 }
@@ -515,28 +539,113 @@ func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, 
 	return active, err
 }
 
-func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, restartPending bool, inherited *processing.LocalTextSetup, inheritedReady bool) (api.LocalTextStatus, error) {
+type meaningFacts struct {
+	unreadable, fence, consentActive, followed, own, shared, pending bool
+	phase                                                            inheritedPhase
+}
+
+func meaningState(f meaningFacts) (string, string) {
+	switch {
+	case f.unreadable:
+		return "unreadable", ""
+	case f.fence && !f.consentActive:
+		return "off", "consent_withdrawn"
+	case f.followed && f.phase == phaseStarting:
+		return "starting", ""
+	case f.followed && f.phase == phaseFailed:
+		return "failed", ""
+	case f.pending:
+		return "awaiting_restart", ""
+	case f.followed:
+		return "off", ""
+	case !f.own && f.shared:
+		return "awaiting_restart", ""
+	default:
+		return "off", ""
+	}
+}
+
+func trialLocalTextConsent(ctx context.Context, setup *processing.LocalTextSetup, choice config.LocalTextConfig) (bool, error) {
+	if choice.Targets != nil {
+		return trialLocalTextTargets(ctx, setup, maps.All(choice.Targets))
+	}
+	trial, err := setup.Candidate(choice.Server, choice.Profile)
+	return trialLocalTextProfile(ctx, trial, err, choice.Profile)
+}
+
+func trialLocalTextTargets(ctx context.Context, setup *processing.LocalTextSetup, targets iter.Seq2[string, config.LocalTextSelection]) (bool, error) {
+	for name, selected := range targets {
+		target := selected.Target
+		trial, _, err := setup.CandidateTarget(processing.LocalTextTarget{EmbeddingServer: target.Server, EmbeddingModel: target.Model, EmbeddingDimensions: target.Dimensions}, name)
+		active, err := trialLocalTextProfile(ctx, trial, err, name)
+		if err != nil || active {
+			return active, err
+		}
+	}
+	return false, nil
+}
+
+func trialLocalTextProfile(ctx context.Context, service *processing.Service, err error, name string) (bool, error) {
+	if err != nil {
+		return false, nil // A choice that cannot be built is not approved.
+	}
+	defer service.Stop()
+	for _, profile := range service.Profiles() {
+		if profile.Name == name {
+			binding, err := firstConsentedQueryBinding(ctx, service, profile)
+			return binding != "", err
+		}
+	}
+	return false, nil
+}
+
+// firstConsentedQueryBinding returns the first query binding of the profile with
+// active query consent, or "" when none has it. Automatic search falls through
+// bindings the same way.
+func firstConsentedQueryBinding(ctx context.Context, service *processing.Service, profile processing.ProfileSummary) (string, error) {
+	for _, name := range profile.QueryEmbeddingBindings {
+		active, err := service.ProfileQueryConsentActive(ctx, profile.Name, name)
+		if err != nil || active {
+			return name, err
+		}
+	}
+	return "", nil
+}
+
+func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, setup *processing.LocalTextSetup, root string, startupChoice config.LocalTextConfig, restartPending, configured, followed bool, phase inheritedPhase) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
+	facts := meaningFacts{followed: followed, phase: phase, pending: restartPending}
 	for _, profile := range service.Profiles() {
 		if len(profile.QueryEmbeddingBindings) == 0 {
 			continue
 		}
+		name, err := firstConsentedQueryBinding(ctx, service, profile)
+		if err != nil {
+			return status, err
+		}
+		facts.consentActive = facts.consentActive || name != ""
 		rebuilding := profile.Name == config.LocalTextProfile && service.Building()
-		if inherited != nil && profile.Name == config.LocalTextProfile {
-			eligible, err := service.ProfileConsentActive(ctx, profile.Name)
-			if err == nil && !eligible {
-				eligible, err = inherited.InheritedConsentEligible(ctx)
+		startingRebuild := followed && phase == phaseStarting && rebuilding && !restartPending
+		if startingRebuild {
+			eligible := name != ""
+			if !eligible {
+				eligible, err = setup.InheritedConsentEligible(ctx)
+				if err != nil {
+					return status, err
+				}
 			}
-			if err != nil {
-				return status, err
-			}
-			if !eligible || (!inheritedReady && !rebuilding) {
-				continue
+			if eligible {
+				name = profile.QueryEmbeddingBindings[0]
 			}
 		}
-		name := profile.QueryEmbeddingBindings[0]
+		if name == "" || (followed && profile.Name == config.LocalTextProfile && phase != phaseReady && !startingRebuild) {
+			continue
+		}
 		binding := profiles[profile.Name].EmbeddingDisclosures[name]
-		status.Active, status.Provider, status.Rebuilding = true, "configured", rebuilding && !restartPending
+		status.Active, status.Provider, status.State, status.Rebuilding = true, "configured", "on", rebuilding && !restartPending
+		if startingRebuild {
+			status.State = "starting"
+		}
 		if endpoint, err := url.Parse(binding.Endpoint); err == nil {
 			if endpoint.Scheme == "managed" {
 				status.Provider = "local"
@@ -548,6 +657,33 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 		}
 		return status, nil
 	}
+	var err error
+	facts.fence, err = service.ConsentRevoked(ctx)
+	if err != nil {
+		return status, err
+	}
+	saved, readErr := readLocalText(root)
+	facts.unreadable = readErr != nil && !configured
+	savedPresent := readErr == nil && (saved.Profile != "" || saved.Targets != nil)
+	facts.own = configured || savedPresent
+	var shared config.LocalTextConfig
+	if !facts.own && !followed && !facts.unreadable {
+		shared, readErr = sharedLocalText()
+		facts.unreadable = readErr != nil && !facts.fence
+		facts.shared = shared.Profile != "" || shared.Targets != nil
+	}
+	if !facts.consentActive && facts.fence && !facts.unreadable {
+		if savedPresent && !reflect.DeepEqual(saved, startupChoice) {
+			facts.consentActive, err = trialLocalTextConsent(ctx, setup, saved)
+		} else if !facts.own && !followed && facts.shared {
+			facts.consentActive, err = trialLocalTextConsent(ctx, setup, shared)
+		}
+		if err != nil {
+			return status, err
+		}
+	}
+	status.State, status.Reason = meaningState(facts)
+	status.RestartRequired = restartPending || status.State == "awaiting_restart"
 	files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: embedlocal.Granite30MModel})
 	if err != nil {
 		return status, fmt.Errorf("inspect local embeddings: %w", err)
