@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-10
+last_edited: 2026-12-14
 title: Cite documents in Kata
 description: Quote verified document passages into Kata issues and reopen their evidence with current source status.
 ---
@@ -30,7 +30,7 @@ enabled = true
 endpoint = "http://127.0.0.1:7777"
 api_key_env = "DOCBANK_KATA_TOKEN"
 default_project = "docbank"
-allowed_projects = ["ops", "notes"] # optional, for appends
+# allowed_projects = ["ops", "notes"] # optional, for appends
 ```
 
 Supply `DOCBANK_KATA_TOKEN` to the Docbank daemon through your process or secret
@@ -103,7 +103,7 @@ docbank kata cite id:12 --start 28 --end 45 --issue docbank#abcd
 ```
 
 Appends can write to `default_project` and any project listed in the optional
-`allowed_projects`; new issues always use `default_project`. Context reads can
+`allowed_projects`. New issues always use `default_project`. Context reads can
 access any project visible to the Kata credential. Appends preserve other
 metadata and existing citations. Docbank saves the pending quotation and its
 local save time together before posting its comment, so retrying the same pinned

@@ -92,6 +92,39 @@ func TestKataHTTPCreateAppendAndStaleness(t *testing.T) {
 	require.Contains(t, body, `"state":"unavailable"`)
 }
 
+func TestKataHTTPCrossProjectReadAndAppend(t *testing.T) {
+	kata, issue := realKataForDocbank(t)
+	t.Setenv("DKE_API_KATA_KEY", "synthetic-kata-token")
+	ref := "docbank#" + issue().Issue.ShortID
+	cfg := config.KataConfig{Enabled: true, Endpoint: kata, APIKeyEnv: "DKE_API_KATA_KEY", DefaultProject: "ops"}
+	ts, s := newTestServer(t, func(d *api.Deps) { d.Cfg.Integrations.Kata = cfg })
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/kata/context", nil, kataevidence.ContextRequest{Issue: ref})
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.Contains(t, body, `"qualified_ref":"`+ref+`"`)
+	resp, body = do(t, ts, http.MethodPost, "/api/v1/kata/context", nil, kataevidence.ContextRequest{Issue: "unknown#abcd"})
+	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
+	require.NotContains(t, body, "writes")
+
+	node := createFileWithContent(t, ts, s, "/notes.txt", "hello")
+	request := kataevidence.CiteRequest{Issue: ref, Selector: kataevidence.Selector{NodeID: node.ID, EndRune: 5}}
+	resp, body = do(t, ts, http.MethodPost, "/api/v1/kata/cite", nil, request)
+	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
+	require.Contains(t, body, "not allowed for writes")
+	require.Empty(t, issue().Comments)
+
+	cfg.AllowedProjects = []string{"docbank"}
+	ts, s = newTestServer(t, func(d *api.Deps) { d.Cfg.Integrations.Kata = cfg })
+	node = createFileWithContent(t, ts, s, "/notes.txt", "hello")
+	request.Selector.NodeID = node.ID
+	for range 2 {
+		resp, body = do(t, ts, http.MethodPost, "/api/v1/kata/cite", nil, request)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	}
+	comments := issue().Comments
+	require.Len(t, comments, 1)
+	require.Contains(t, comments[0].Body, "> hello")
+}
+
 func TestKataHTTPRenditionAndGeneratedClient(t *testing.T) {
 	kata, issue := realKataForDocbank(t)
 	t.Setenv("DKE_API_KATA_KEY", "synthetic-kata-token")

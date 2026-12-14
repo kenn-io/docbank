@@ -72,7 +72,7 @@ type Client struct {
 }
 
 func NewClient(cfg config.KataConnection) *Client {
-	c := &Client{project: cfg.Project, allowedProjects: slices.Clone(cfg.AllowedProjects), projects: make(map[string]int64),
+	c := &Client{project: cfg.Project, allowedProjects: cfg.AllowedProjects, projects: make(map[string]int64),
 		http: &http.Client{Timeout: operationTimeout, Transport: boundedTransport{base: http.DefaultTransport},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	// NewDefaultClient fails only when an option fails; both options are infallible.

@@ -49,6 +49,16 @@ func TestKataAllowedProjectsTOML(t *testing.T) {
 	}
 }
 
+func TestKataAllowedProjectsTOMLReplacesExistingList(t *testing.T) {
+	cfg := IntegrationsConfig{Kata: KataConfig{AllowedProjects: []string{"ops"}}}
+	_, err := toml.Decode("[kata]\nallowed_projects = ['notes']", &cfg)
+	require.NoError(t, err)
+	require.Equal(t, []string{"notes"}, cfg.Kata.AllowedProjects)
+	_, err = toml.Decode("[kata]\nallowed_projects = []", &cfg)
+	require.NoError(t, err)
+	require.Empty(t, cfg.Kata.AllowedProjects)
+}
+
 func TestKataConfigErrorsOnlyBlockIntegrationResolution(t *testing.T) {
 	t.Setenv("DKE_TEST_KATA_KEY", "synthetic-token")
 	for _, tc := range []struct {

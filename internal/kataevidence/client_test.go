@@ -156,26 +156,6 @@ func TestInvalidReferencesAndCrossProjectWritesDoNotSendRequests(t *testing.T) {
 	require.Zero(t, requests.Load())
 }
 
-func TestAllowedProjectAppendAndReadScope(t *testing.T) {
-	c, api, _ := realClient(t)
-	_, err := api.InitProject(t.Context(), &wire.InitProjectRequestOptions{Body: &wire.InitProjectBody{Name: new("ops"), Actor: new("docbank")}})
-	require.NoError(t, err)
-	c.project = "ops"
-	issue, err := c.Create(t.Context(), "create-ops", "Synthetic issue", "", nil)
-	require.NoError(t, err)
-	c.project = "docbank"
-	c.allowedProjects = []string{"ops"}
-	s := Service{Kata: c, Archive: &memoryArchive{}}
-	request := CiteRequest{Issue: issue.QualifiedRef, Selector: Selector{NodeID: 2, EndRune: 5}}
-	_, err = s.Cite(t.Context(), request)
-	require.NoError(t, err)
-	_, err = s.Cite(t.Context(), request)
-	require.NoError(t, err)
-	readback, err := s.Context(t.Context(), ContextRequest{Issue: issue.QualifiedRef})
-	require.NoError(t, err)
-	require.Len(t, readback.Passages, 1)
-}
-
 func TestClientClassifiesKataAuthenticationAndMissingIssue(t *testing.T) {
 	c, _, _ := realClient(t)
 	_, err := c.Get(t.Context(), "missing")

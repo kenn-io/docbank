@@ -40,7 +40,11 @@ func (k *KataConfig) UnmarshalTOML(value any) error {
 	for field, value := range table {
 		if field == "allowed_projects" {
 			items, valid := value.([]any)
-			k.decodeInvalid = k.decodeInvalid || !valid
+			if !valid {
+				k.decodeInvalid = true
+				continue
+			}
+			k.AllowedProjects = nil
 			for _, item := range items {
 				project, valid := item.(string)
 				k.decodeInvalid = k.decodeInvalid || !valid
