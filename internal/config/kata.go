@@ -27,7 +27,9 @@ type KataConfig struct {
 	DefaultProject      string   `toml:"default_project"`
 	AllowedProjects     []string `toml:"allowed_projects"`
 	TrustPrivateNetwork bool     `toml:"trust_private_network"`
-	decodeInvalid       bool
+
+	decodeInvalid              bool
+	allowedProjectsTypeInvalid bool
 }
 
 // UnmarshalTOML defers shape errors in this optional section until a Kata operation.
@@ -41,13 +43,13 @@ func (k *KataConfig) UnmarshalTOML(value any) error {
 		if field == "allowed_projects" {
 			items, valid := value.([]any)
 			if !valid {
-				k.decodeInvalid = true
+				k.allowedProjectsTypeInvalid = true
 				continue
 			}
 			k.AllowedProjects = nil
 			for _, item := range items {
 				project, valid := item.(string)
-				k.decodeInvalid = k.decodeInvalid || !valid
+				k.allowedProjectsTypeInvalid = k.allowedProjectsTypeInvalid || !valid
 				k.AllowedProjects = append(k.AllowedProjects, project)
 			}
 			continue
@@ -93,6 +95,9 @@ type KataConnection struct {
 
 // Resolve validates only this integration and reads the selected credential at use time.
 func (k KataConfig) Resolve(root string) (KataConnection, error) {
+	if k.allowedProjectsTypeInvalid {
+		return KataConnection{}, errors.New("integrations.kata: allowed_projects must be an array of project names")
+	}
 	if k.decodeInvalid {
 		return KataConnection{}, errors.New("integrations.kata: invalid field or type; credentials require api_key_env or api_key_file")
 	}

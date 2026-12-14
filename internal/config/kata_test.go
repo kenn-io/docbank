@@ -21,8 +21,8 @@ func TestKataAllowedProjectsTOML(t *testing.T) {
 		{"empty", `[]`, ""},
 		{"duplicate", `["ops", "ops"]`, "duplicate allowed_projects"},
 		{"invalid", `["bad#project"]`, "invalid or duplicate allowed_projects"},
-		{"mixed", `["ops", 1]`, "invalid field or type"},
-		{"scalar", `"ops"`, "invalid field or type"},
+		{"mixed", `["ops", 1]`, "allowed_projects must be an array of project names"},
+		{"scalar", `"ops"`, "allowed_projects must be an array of project names"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

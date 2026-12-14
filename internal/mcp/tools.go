@@ -774,7 +774,9 @@ func domainErrorMessage(code string) string {
 	case "kata_unconfigured":
 		return "Enable and configure integrations.kata for the selected vault."
 	case "invalid_kata_evidence":
-		return "Select one exact bounded document passage and supply the required create or append fields."
+		return "To cite evidence, select one exact bounded document passage and supply the required create or append fields. " +
+			"For appends, the issue's project must be the configured default_project or listed in allowed_projects. " +
+			"Context reads need a valid issue reference visible to the Kata credential."
 	case "kata_idempotency_conflict":
 		return "This create key already identifies a different request; inspect the existing issue and use a new key for a different action."
 	case "kata_evidence_changed":
