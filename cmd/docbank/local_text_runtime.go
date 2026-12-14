@@ -552,10 +552,10 @@ func meaningState(f meaningFacts) (string, string) {
 		return "off", "consent_withdrawn"
 	case f.followed && f.phase == phaseStarting:
 		return "starting", ""
-	case f.pending:
-		return "awaiting_restart", ""
 	case f.followed && f.phase == phaseFailed:
 		return "failed", ""
+	case f.pending:
+		return "awaiting_restart", ""
 	case f.followed:
 		return "off", ""
 	case !f.own && f.shared:

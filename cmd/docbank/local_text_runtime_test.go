@@ -598,7 +598,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 		{"server_with_path", "", "configured", "http://embed.example.test:4600/api/v1/servers/alpha", "embed.example.test:4600/api/v1/servers/alpha", false, false, false, false},
 		{"shared_binding_after_move", "http://127.0.0.1:11434", "local", "", "", false, true, false, false},
 		{"inherited_revoked", "", "", "", "", false, false, true, false},
-		{"inherited_startup_failed", "", "", "", "", false, false, true, true},
+		{"inherited_startup_failed", "", "", "", "", true, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			layout := home.Layout{Root: t.TempDir()}
@@ -1046,7 +1046,7 @@ func TestMeaningState(t *testing.T) {
 		{"starting", meaningFacts{followed: true, phase: phaseStarting}, "starting", ""},
 		{"starting precedes pending", meaningFacts{followed: true, phase: phaseStarting, pending: true}, "starting", ""},
 		{"failed", meaningFacts{followed: true, phase: phaseFailed}, "failed", ""},
-		{"pending precedes failed", meaningFacts{followed: true, phase: phaseFailed, pending: true}, "awaiting_restart", ""},
+		{"failed precedes pending", meaningFacts{followed: true, phase: phaseFailed, pending: true}, "failed", ""},
 		{"shared", meaningFacts{shared: true}, "awaiting_restart", ""},
 		{"own choice", meaningFacts{own: true, shared: true}, "off", ""},
 		{"approved after fence", meaningFacts{fence: true, consentActive: true, shared: true}, "awaiting_restart", ""},
@@ -1307,6 +1307,24 @@ func TestRunLocalTextPhase(t *testing.T) {
 	}
 }
 
+func TestDaemonStatusRunningProviderNeedsRestart(t *testing.T) {
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/processing/local/status", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"state":"on","active":true,"provider":"configured","server":"embed.example.test","download_bytes":0,"restart_required":true}`)
+	})
+	out, err := runCLI(t, "daemon", "status", "--json")
+	require.NoError(t, err)
+	var result struct {
+		Meaning map[string]any `json:"search_by_meaning"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &result))
+	require.Equal(t, "on", result.Meaning["state"])
+	require.Equal(t, "configured", result.Meaning["provider"])
+	require.Equal(t, "embed.example.test", result.Meaning["server"])
+	require.Equal(t, true, result.Meaning["restart_required"])
+}
+
 func TestDaemonStatusMeaningWireValues(t *testing.T) {
 	t.Run("stopped", func(t *testing.T) {
 		dir := t.TempDir()
@@ -1318,6 +1336,7 @@ func TestDaemonStatusMeaningWireValues(t *testing.T) {
 		require.Equal(t, false, status["running"])
 		require.NotContains(t, status, "search_by_meaning")
 	})
+
 	t.Run("damaged record", func(t *testing.T) {
 		setupFakeDaemon(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected API call") })
 		records, err := daemonconn.RuntimeStore(os.Getenv("DOCBANK_HOME")).List()

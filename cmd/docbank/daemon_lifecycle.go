@@ -122,10 +122,11 @@ var daemonStatusCmd = &cobra.Command{
 }
 
 type meaningStatus struct {
-	State    string `json:"state"`
-	Reason   string `json:"reason,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Server   string `json:"server,omitempty"`
+	State           string `json:"state"`
+	Reason          string `json:"reason,omitempty"`
+	Provider        string `json:"provider,omitempty"`
+	Server          string `json:"server,omitempty"`
+	RestartRequired bool   `json:"restart_required,omitempty"`
 }
 
 func readMeaningStatus(ctx context.Context, discovered bool) meaningStatus {
@@ -142,7 +143,7 @@ func readMeaningStatus(ctx context.Context, discovered bool) meaningStatus {
 	if err != nil || status == nil || !slices.Contains([]string{"on", "off", "awaiting_restart", "starting", "failed", "unreadable"}, status.State) || !slices.Contains([]string{"", "local", "ollama", "configured"}, status.Provider) {
 		return unreadable
 	}
-	return meaningStatus{State: status.State, Reason: status.Reason, Provider: status.Provider, Server: status.Server}
+	return meaningStatus{State: status.State, Reason: status.Reason, Provider: status.Provider, Server: status.Server, RestartRequired: status.RestartRequired}
 }
 
 // daemonLifetime is empty for a foreground daemon, which has no idle exit.
