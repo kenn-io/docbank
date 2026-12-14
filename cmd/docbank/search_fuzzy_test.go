@@ -76,3 +76,37 @@ func TestSearchUnderPathHumanSummary(t *testing.T) {
 		require.Contains(t, out.String(), tc.want)
 	}
 }
+
+func TestSearchEmptyUnder(t *testing.T) {
+	setupVaultHome(t)
+	source := writeSourceFile(t, "invoice.txt", "synthetic invoice")
+	for _, dir := range []string{"/cases/alpha", "/cases/beta"} {
+		_, err := runCLI(t, "add", source, "--dest", dir)
+		require.NoError(t, err)
+	}
+
+	for _, format := range []string{"--json", "--agent"} {
+		out, err := runCLI(t, "search", "invoice", format)
+		require.NoError(t, err)
+		require.Contains(t, out, "/cases/alpha/invoice.txt")
+		require.Contains(t, out, "/cases/beta/invoice.txt")
+		out, err = runCLI(t, "search", "invoice", "--under", "/cases/alpha", format)
+		require.NoError(t, err)
+		require.Contains(t, out, "/cases/alpha/invoice.txt")
+		require.NotContains(t, out, "/cases/beta/invoice.txt")
+	}
+
+	for _, flags := range [][]string{
+		{"--json"}, {"--agent"}, {"--fuzzy"}, {"--mode", "lexical"},
+		{"--mode", "semantic"}, {"--mode", "hybrid"}, {"--mode", "auto"},
+	} {
+		t.Run(flags[len(flags)-1], func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			resetFlags(rootCmd)
+			args := append([]string{"search", "invoice", "--under", ""}, flags...)
+			require.Equal(t, exitUsage, runProcess(args, &stdout, &stderr), stderr.String())
+			require.Contains(t, stderr.String(), "--under")
+			require.Empty(t, stdout.String())
+		})
+	}
+}
