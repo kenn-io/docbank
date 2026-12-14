@@ -120,6 +120,13 @@ func TestFindMarkerFollowsMovedIssue(t *testing.T) {
 	got, err := c.Get(t.Context(), moved.QualifiedRef)
 	require.NoError(t, err)
 	require.Equal(t, moved.UID, got.UID)
+	readback, err := (Service{Kata: c}).Context(t.Context(), ContextRequest{Issue: moved.QualifiedRef})
+	require.NoError(t, err)
+	require.Equal(t, issue.UID, readback.Issue.UID)
+	_, err = (Service{Kata: c}).Context(t.Context(), ContextRequest{Issue: "invisible#abcd"})
+	failure, ok := errors.AsType[*ClientError](err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, "project_unavailable", failure.Code)
 }
 
 func TestInvalidReferencesAndCrossProjectWritesDoNotSendRequests(t *testing.T) {
@@ -147,6 +154,26 @@ func TestInvalidReferencesAndCrossProjectWritesDoNotSendRequests(t *testing.T) {
 	require.Error(t, err)
 	require.Error(t, c.Comment(t.Context(), "abcd", "", "body"))
 	require.Zero(t, requests.Load())
+}
+
+func TestAllowedProjectAppendAndReadScope(t *testing.T) {
+	c, api, _ := realClient(t)
+	_, err := api.InitProject(t.Context(), &wire.InitProjectRequestOptions{Body: &wire.InitProjectBody{Name: new("ops"), Actor: new("docbank")}})
+	require.NoError(t, err)
+	c.project = "ops"
+	issue, err := c.Create(t.Context(), "create-ops", "Synthetic issue", "", nil)
+	require.NoError(t, err)
+	c.project = "docbank"
+	c.allowedProjects = []string{"ops"}
+	s := Service{Kata: c, Archive: &memoryArchive{}}
+	request := CiteRequest{Issue: issue.QualifiedRef, Selector: Selector{NodeID: 2, EndRune: 5}}
+	_, err = s.Cite(t.Context(), request)
+	require.NoError(t, err)
+	_, err = s.Cite(t.Context(), request)
+	require.NoError(t, err)
+	readback, err := s.Context(t.Context(), ContextRequest{Issue: issue.QualifiedRef})
+	require.NoError(t, err)
+	require.Len(t, readback.Passages, 1)
 }
 
 func TestClientClassifiesKataAuthenticationAndMissingIssue(t *testing.T) {

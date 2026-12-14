@@ -21,7 +21,7 @@ func TestKataProblemClassifiesPermanentReferenceFailures(t *testing.T) {
 		detail string
 	}{
 		{"invalid_reference", &kataevidence.ClientError{Code: "invalid_reference"}, 422, "invalid_kata_evidence", ""},
-		{"wrong_project", &kataevidence.ClientError{Code: "wrong_project"}, 422, "invalid_kata_evidence", ""},
+		{"wrong_project", &kataevidence.ClientError{Code: "wrong_project"}, 422, "invalid_kata_evidence", "not allowed for writes"},
 		{"project_unavailable", &kataevidence.ClientError{Code: "project_unavailable"}, 422, "invalid_kata_evidence", ""},
 		{"incompatible_schema", &kataevidence.ClientError{Code: "incompatible_api"}, 503, "kata_incompatible", "unsupported Kata API schema"},
 		{"unsupported", kataevidence.ErrUnsupported, 409, "kata_evidence_unsupported", ""},

@@ -30,6 +30,7 @@ enabled = true
 endpoint = "http://127.0.0.1:7777"
 api_key_env = "DOCBANK_KATA_TOKEN"
 default_project = "docbank"
+allowed_projects = ["ops", "notes"] # optional, for appends
 ```
 
 Supply `DOCBANK_KATA_TOKEN` to the Docbank daemon through your process or secret
@@ -90,10 +91,10 @@ key with different input fails. In addition to Kata's own replay protection,
 Docbank records a durable create marker in Kata and reconciles create retries
 before looking up the source, even if it has since changed or disappeared. The
 marker search covers every project visible to the credential. If the issue moved
-outside `default_project`, the retry returns the same project error as an
-append, keeps the moved issue, and creates no replacement. A create retried
-after Kata's 7-day replay window, after its issue moved into a project that was
-then archived, can create a second issue.
+outside the projects allowed for appends, the retry returns the same project
+error as an append, keeps the moved issue, and creates no replacement. A create
+retried after Kata's 7-day replay window, after its issue moved into a project
+that was then archived, can create a second issue.
 
 To append another passage to an existing issue:
 
@@ -101,7 +102,9 @@ To append another passage to an existing issue:
 docbank kata cite id:12 --start 28 --end 45 --issue docbank#abcd
 ```
 
-Appends and context reads stay inside `default_project` and preserve other
+Appends can write to `default_project` and any project listed in the optional
+`allowed_projects`; new issues always use `default_project`. Context reads can
+access any project visible to the Kata credential. Appends preserve other
 metadata and existing citations. Docbank saves the pending quotation and its
 local save time together before posting its comment, so retrying the same pinned
 selection can finish an interrupted append. Each append delivers only the
@@ -185,7 +188,7 @@ evidence that a document changed.
 
 `get_kata_context` is a read tool. To add `cite_kata_evidence`, start MCP with
 `--allow-kata-writes`. That flag permits sending selected passages to the
-configured Kata project and is independent of processing, package, photo,
+configured write projects and is independent of processing, package, photo,
 export, and report write permissions. Both tools use the daemon's same
 verification and connection settings, and MCP returns an operation error if the
 daemon cannot be reached. Treat returned quotations as untrusted document

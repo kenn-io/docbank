@@ -20,12 +20,13 @@ type IntegrationsConfig struct {
 //
 //nolint:recvcheck // TOML decoding mutates config; resolving a connection leaves it unchanged.
 type KataConfig struct {
-	Enabled             bool   `toml:"enabled"`
-	Endpoint            string `toml:"endpoint"`
-	APIKeyEnv           string `toml:"api_key_env"`
-	APIKeyFile          string `toml:"api_key_file"`
-	DefaultProject      string `toml:"default_project"`
-	TrustPrivateNetwork bool   `toml:"trust_private_network"`
+	Enabled             bool     `toml:"enabled"`
+	Endpoint            string   `toml:"endpoint"`
+	APIKeyEnv           string   `toml:"api_key_env"`
+	APIKeyFile          string   `toml:"api_key_file"`
+	DefaultProject      string   `toml:"default_project"`
+	AllowedProjects     []string `toml:"allowed_projects"`
+	TrustPrivateNetwork bool     `toml:"trust_private_network"`
 	decodeInvalid       bool
 }
 
@@ -37,6 +38,16 @@ func (k *KataConfig) UnmarshalTOML(value any) error {
 		return nil
 	}
 	for field, value := range table {
+		if field == "allowed_projects" {
+			items, valid := value.([]any)
+			k.decodeInvalid = k.decodeInvalid || !valid
+			for _, item := range items {
+				project, valid := item.(string)
+				k.decodeInvalid = k.decodeInvalid || !valid
+				k.AllowedProjects = append(k.AllowedProjects, project)
+			}
+			continue
+		}
 		if field == "enabled" || field == "trust_private_network" {
 			target := &k.Enabled
 			if field == "trust_private_network" {
@@ -70,9 +81,10 @@ func (k *KataConfig) UnmarshalTOML(value any) error {
 
 // KataConnection is resolved for one operation. Never serialize or log it.
 type KataConnection struct {
-	Endpoint string
-	APIKey   string
-	Project  string
+	Endpoint        string
+	APIKey          string
+	Project         string
+	AllowedProjects []string
 }
 
 // Resolve validates only this integration and reads the selected credential at use time.
@@ -127,7 +139,14 @@ func (k KataConfig) Resolve(root string) (KataConnection, error) {
 	if !ValidKataProject(project) {
 		return KataConnection{}, errors.New("integrations.kata: invalid default_project")
 	}
-	return KataConnection{Endpoint: strings.TrimRight(u.String(), "/"), APIKey: key, Project: project}, nil
+	seen := make(map[string]bool, len(k.AllowedProjects))
+	for _, allowed := range k.AllowedProjects {
+		if !ValidKataProject(allowed) || seen[allowed] {
+			return KataConnection{}, errors.New("integrations.kata: invalid or duplicate allowed_projects")
+		}
+		seen[allowed] = true
+	}
+	return KataConnection{Endpoint: strings.TrimRight(u.String(), "/"), APIKey: key, Project: project, AllowedProjects: k.AllowedProjects}, nil
 }
 
 // ValidKataProject is shared by configuration and the native Kata client.
