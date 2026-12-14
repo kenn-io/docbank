@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-02
+last_edited: 2026-12-14
 title: Web application
 description: Find, read, organize, and export documents in the local, authenticated web app.
 ---
@@ -52,8 +52,9 @@ sidebar. In Photos, the sidebar shows **Library**, **Map**, **Albums**,
 **People**, and your album list. Switching between Documents and Photos keeps
 your place until the session locks, while leaving an album resets its view. You
 can open Library at `/photos`, the album index at `/photos/albums`, People at
-`/photos/people`, or an album at `/photos/albums/{id}`. Map requires
-[tile configuration](../configuration.md#photo-map-tiles) and a restart. See
+`/photos/people`, or an album at `/photos/albums/{id}`. Map can be turned on from **Settings → Photos → Maps** (or configured through
+[photo map tiles](../configuration.md#photo-map-tiles)) and takes effect after
+a restart. See
 [Browse photos](photos.md#browse-in-the-web-app) for more on the photo workspace.
 
 In the Documents sidebar, choose **All files**, **Searches**, **Productions**
@@ -552,7 +553,9 @@ embedded client.
 
 Open **Searches → Run report** to create a CSV of search counts for selected
 sources and date ranges. Review any unresolved dates before downloading the CSV
-or evidence ZIP. **Recent reports** keeps the latest 100 requests and outcomes,
+or evidence ZIP. Closing the drawer before running keeps the terms you typed in
+the browser and restores them when you reopen it from the same search; running
+or cancelling clears the draft. **Recent reports** keeps the latest 100 requests and outcomes,
 and **Use as draft** runs a request against current data without its old date
 choices. See [Search exports](search-exports.md) for the full workflow, count
 definitions, and expiry limits.
@@ -590,7 +593,11 @@ a highlight set in a document's **Text** tab to apply its ordered colors
 without changing the saved definition. Neither result rows nor document bodies
 are stored in browser preferences.
 
-Edits and deletions use the definition's inspected revision. A stale response
+Edits and deletions use the definition's inspected revision. Closing the editor
+before saving keeps unfinished edits to a saved query or highlight list in the
+browser and restores them when you reopen that form (clearing them once saved or
+cancelled). If a restored edit was typed against an older version, a warning
+above the save buttons tells you that saving replaces the newer version. A stale response
 stays visible without automatically retrying against newer state; reload the
 definitions and reopen the item before deciding again. Deletion requires a
 separate confirmation naming the definition, and it never deletes documents or
@@ -1147,9 +1154,9 @@ rewrite eligible sparse packs and retire their old files.
 Choose **Settings** in the sidebar, or link to a section at
 `/settings#backups`, `/settings#date-search`, `/settings#photos`,
 `/settings#search-by-meaning`, `/settings#watched-folders`, or
-`/settings#protected-folders`. Each change saves when you make it. **Search by
-meaning** and **Watched folders** changes take effect after restarting Docbank;
-other changes take effect immediately.
+`/settings#protected-folders`. Each change saves when you make it. **Photos →
+Maps**, **Search by meaning**, and **Watched folders** changes take effect after
+restarting Docbank; other changes take effect immediately.
 
 - **Backups.** Enter a folder and choose **Set up folder**. Docbank creates a
   backup repository there, or opens the one already there, and saves the
@@ -1165,17 +1172,23 @@ other changes take effect immediately.
 - **Photos.** **Display** chooses whether a photo with both files shows its
   RAW file or its processed image. **Automatic** uses the default, RAW first.
   A photo's own display choice still wins. **Hidden photos stay unlocked for** sets how long
-  the next unlock of **Hidden** lasts.
+  the next unlock of **Hidden** lasts. **Maps** turns on the photo map with
+  **Geoapify** (worldwide coverage, free API key required), **USGS (US only)**
+  (no key required), or **Off**; hand-written `[web.map_tiles]` settings appear
+  as **Custom (config.toml)**. Choose **Save** and **Restart Docbank** to apply
+  map changes.
 - **Watched folders.** Add, edit, or remove local import folders without editing
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
-  the change. Removing a folder leaves its archived documents in place. A reused
+  the change. Folder names use 1 to 64 lowercase letters, numbers, hyphens,
+  underscores, or periods, and pasted quoted paths (such as Windows Explorer's
+  "Copy as path") are accepted. Removing a folder leaves its archived documents in place. A reused
   watch name keeps adding versions to its archived documents, as
   [Watched inboxes](../configuration.md#watched-inboxes) explains. As with
   search by meaning, a host app that embeds Docbank brings its view back after
   the restart instead of opening a new window.
 
-Only a browser on Docbank's own computer can change the backup folder, manage
-watched folders, or trigger **Restart Docbank**. Such a browser can create a
+Only a browser on Docbank's own computer can change the backup folder, change
+the photo map provider, manage watched folders, or trigger **Restart Docbank**. Such a browser can create a
 backup repository at any path the Docbank process can write. A browser signed in
 from another computer sees an error for those actions instead. If another window
 changes the schedule, photo settings, or watched folders first, the section
@@ -1250,9 +1263,7 @@ not document defects.
 When you configure at least one provider, local `docbank web` sessions show a
 vault switcher in the sidebar. Choose a hosted vault to browse, search,
 preview, verify, download, and upload documents while Docbank hides local-only
-features. You can also launch directly onto a provider or vault.
-
-Not in the latest release yet:
+features. You can also launch directly onto a provider or vault:
 
 ```bash
 docbank web --provider work
@@ -1417,14 +1428,15 @@ credential for these operations:
 | Verify permanent audit history | Does not run general metadata/content verification or backup verification. |
 | Read background jobs and physical storage status | Can pause or resume supported lanes, set visual preview concurrency, and cancel individual storage operations. |
 | List backup snapshots and create a manual backup | Lists snapshots from the configured repository and starts manual snapshots through **Settings → Backups** (**Back up now**). |
-| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing watched folders, or restarting Docbank requires a loopback browser on Docbank's own computer. |
+| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing the photo map provider, changing watched folders, or restarting Docbank requires a loopback browser on Docbank's own computer. |
+| Submit empty-search receipts (`POST /api/v1/miss-log`) | Records submitted empty searches (capped at 64 KiB) when `[miss_log]` is enabled. Listing, labeling, deleting, and purging receipts stay master-key only. |
 | Browse, search, preview, verify, download, and upload in hosted vaults | Requires a local `docbank web` session on loopback; API-key browser sign-in sessions are refused with `hosted_browser_disabled`. |
 | List trash | Returns a bounded list of restorable roots. |
 | Prepare, preview, or cancel an exact-version download | Writes only a private temporary file, enforces preview MIME and size limits, and issues one expiring ticket for that file. |
 | Plan, preview, run, cancel, and download exports | Owns exact sources, frozen plans, jobs, and verified tickets within this browser session. Download naming cannot select a server destination. |
 | Read verified text and exact-content duplicate context | Revalidates the selected source and rendition identities. Duplicate context is bounded to 16 live-current references. |
 | Read retained email metadata and MIME parts | Source version, decoder generation, part, role, byte size, and SHA-256 are checked before display. Browser reads cannot start decoding. |
-| Read page geometry and images, request or cancel page rendering | Binds the source revision, version, page, frame, and renderer recipe. The inspector requests one page at a time. |
+| Read page helper readiness, page geometry, and images; request or cancel page rendering (`GET /api/v1/pages/runtime`, `/pages/inventory`, `/pages/jobs`) | Checks whether the page helper passed its startup check, and binds the source revision, version, page, frame, and renderer recipe. The inspector requests one page at a time. |
 | Move to trash or restore | Requires the selected node ID and its current revision. |
 | Create a folder (`POST /api/v1/nodes` with no query string) | Makes directories only, for folder uploads. File creation stays on the upload channel. |
 | Add or remove a tag assignment | Requires the selected node ID and its current revision. |

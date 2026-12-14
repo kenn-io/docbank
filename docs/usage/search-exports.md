@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-31
+last_edited: 2026-12-14
 title: Search exports
 description: Export search counts for a date range as CSV, review date evidence, and verify the frozen evidence ZIP.
 ---
@@ -31,6 +31,9 @@ original files or complete retained text instead, use
    start document processing.
 3. Add your search expressions with an inclusive start and end date for each
    row, and choose **Simple** or **Advanced** [query syntax](searching.md).
+   Closing the drawer before creating keeps the terms you typed in the browser
+   and restores them when you reopen it from the same search; creating or
+   cancelling clears the draft.
 4. If needed, adjust the report timezone and coverage under **Options**, then
    select **Create report**.
 5. If any dates need review, select **Review dates**, inspect the evidence, and

@@ -549,9 +549,7 @@ Unchanged rescans add no work.
 You can also let a routed profile embed published text, including ASR
 transcripts. Run `docbank processing plan <path-or-id> --profile <name>` to
 review the embedding providers and the watch scope. Use the displayed watch
-embedding fingerprint to opt in.
-
-Not in the latest release yet.
+embedding fingerprint to opt in:
 
 ```bash
 docbank processing consent-watch-embeddings <path-or-id> --profile <name> \
