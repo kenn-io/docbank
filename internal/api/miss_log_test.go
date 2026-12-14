@@ -98,9 +98,9 @@ func TestMissLogTiedTimestampsKeepOrderAcrossRestartAndPruning(t *testing.T) {
 		dir := filepath.Join(root, "miss-log")
 		require.NoError(t, os.MkdirAll(dir, 0o700))
 		legacy := MissLogReceipt{
-			MissLogRequest: MissLogRequest{Query: "first"},
-			ID:             strings.Repeat("Z", 27),
-			CreatedAt:      time.Now().UTC(),
+			Query:     "first",
+			ID:        strings.Repeat("Z", 27),
+			CreatedAt: time.Now().UTC(),
 		}
 		data, err := json.Marshal(legacy)
 		require.NoError(t, err)

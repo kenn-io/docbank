@@ -373,7 +373,7 @@ func (s *MissLogService) loadOrder() {
 		s.logger.Warn("miss_log_load_failed")
 		return
 	} else {
-		defer file.Close()
+		defer func() { _ = file.Close() }()
 		data, err := io.ReadAll(io.LimitReader(file, missLogOrderDigits+1))
 		if err != nil || len(data) > missLogOrderDigits {
 			s.logger.Warn("miss_log_load_failed")
