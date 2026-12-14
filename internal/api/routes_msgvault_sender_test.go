@@ -67,8 +67,7 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	require.NoError(t, err)
 	facts := func() api.VersionPeople {
 		t.Helper()
-		_, err := processing.BackfillDocumentPeopleTargets(ctx, s, []store.DocumentPeopleTarget{{ContentVersionID: version}})
-		require.NoError(t, err)
+		require.NoError(t, processing.RebuildDocumentPeople(ctx, s.Store))
 		response, body := get(t, ts, "/api/v1/versions/"+version+"/people", nil)
 		require.Equal(t, http.StatusOK, response.StatusCode, body)
 		require.NotContains(t, body, "unlinked@example.test")
@@ -76,6 +75,7 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 		require.NotContains(t, body, archive)
 		var people api.VersionPeople
 		require.NoError(t, json.Unmarshal([]byte(body), &people))
+		require.Equal(t, "published", people.State)
 		return people
 	}
 	people := facts()
@@ -96,11 +96,17 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.LinkExternalIdentity(ctx, store.PersonExternalIdentity{PersonID: p.PersonID, System: "msgvault", ArchiveID: archive, UID: "vendor-uid", UIDKind: "vcard_uid", UIDState: "current"}, p.Revision)
 	require.NoError(t, err)
+	// Consume the identity change so only the sender update can schedule this version.
+	require.NoError(t, processing.RebuildDocumentPeople(ctx, s.Store))
 	old, err := s.PrepareDocumentPeopleInputs(ctx, version)
 	require.NoError(t, err)
-	params.Sender = &api.MsgvaultSender{Kind: "vcard_uid", Value: "vendor-uid", SentAt: "2026-01-02T03:04:05Z", Revision: 1}
+	params.Sender = &api.MsgvaultSender{Kind: "vcard_uid", Value: "vendor-uid", SentAt: "2026-01-03T03:04:05Z", Revision: 1}
 	require.EqualValues(t, 2, send(params, master, http.StatusOK))
 	require.ErrorIs(t, s.MarkDocumentPeopleFailed(ctx, old, "derivation_failed"), store.ErrPeopleInputsChanged)
+	require.Len(t, facts().Edges, 1)
+	_, body = get(t, ts, "/api/v1/versions/"+version+"/people?disclosure=full", nil)
+	require.Contains(t, body, params.Sender.SentAt)
+
 	params.MessageRef = strings.Repeat("c", 64)
 	params.Sender.Revision = 0
 	require.EqualValues(t, 1, send(params, master, http.StatusOK))
@@ -115,7 +121,6 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	}
 	_, body = get(t, ts, "/api/v1/versions/"+version+"/people?disclosure=full", nil)
 	require.Contains(t, body, "vendor-uid")
-	require.Contains(t, body, "2026-01-02T03:04:05Z")
 	search := func() int {
 		t.Helper()
 		r, b := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries", master, `{"query":{"syntax":"advanced","text":"from:\"Synthetic Vendor\""}}`)
@@ -125,6 +130,21 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 		return len(page.Rows)
 	}
 	require.Equal(t, 1, search())
+
+	// A second message still supports the sender until both are withdrawn.
+	withdraw := params
+	withdraw.Sender = &api.MsgvaultSender{Kind: "withdrawn", Revision: 1}
+	require.EqualValues(t, 2, send(withdraw, master, http.StatusOK))
+	require.Len(t, facts().Edges, 1)
+	require.Equal(t, 1, search())
+	withdraw.MessageRef = strings.Repeat("b", 64)
+	withdraw.Sender.Revision = 2
+	require.EqualValues(t, 3, send(withdraw, master, http.StatusOK))
+	people = facts()
+	require.Empty(t, people.Edges)
+	require.Empty(t, people.Unresolved)
+	require.Zero(t, search())
+
 	_, err = s.AssertDocumentPerson(ctx, store.PersonDocumentAssertion{ContentVersionID: version, PersonID: p.PersonID, Role: "sender", Action: "suppress", Revision: 1})
 	require.NoError(t, err)
 	params.MessageRef = strings.Repeat("d", 64)
