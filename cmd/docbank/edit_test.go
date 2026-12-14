@@ -169,6 +169,10 @@ func TestEditFailureAndConcurrentReplacementDoNotOverwrite(t *testing.T) {
 
 	finished := <-done
 	require.ErrorContains(t, finished.err, "revision mismatch", finished.out)
+	code := commandExitCode(finished.err, true)
+	require.Equal(t, exitStale, code)
+	require.Equal(t, "hint: Local edits were discarded. Reopen the current vault version before editing again.",
+		commandErrorHint(editCmd, finished.err, code, true))
 	out, err = runCLI(t, "cat", "/inbox/notes.txt")
 	require.NoError(t, err)
 	assert.Equal(t, string(concurrent), out)
