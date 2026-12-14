@@ -417,6 +417,7 @@ var codeToTypedErr = map[string]error{
 	"rendition_operator_required":     store.ErrRenditionJobOperatorRequired,
 	"search_query_required":           store.ErrSearchQueryRequired,
 	"not_found":                       store.ErrNotFound,
+	"memory_watch_unavailable":        store.ErrNotFound,
 	"exists":                          store.ErrExists,
 	"push_source_trashed":             store.ErrPushSourceTrashed,
 	"cycle":                           store.ErrCycle,

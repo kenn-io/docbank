@@ -10,7 +10,7 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-const missLogCacheControlNoStore = "no-store"
+const cacheControlNoStore = "no-store"
 
 // MissLogPage contains sensitive receipts and is available only to the operator.
 type MissLogPage struct {
@@ -62,7 +62,7 @@ func registerMissLogRoutes(api huma.API, d Deps) {
 			return nil, missLogFailure()
 		}
 		page := MissLogPage{Items: items, Limit: in.Limit, NextBefore: next}
-		return &pageOutput{CacheControl: missLogCacheControlNoStore, Body: page}, nil
+		return &pageOutput{CacheControl: cacheControlNoStore, Body: page}, nil
 	})
 
 	huma.Register(api, huma.Operation{

@@ -41,3 +41,12 @@ func TestWatchSettingsResultRestartsForRuntimeChanges(t *testing.T) {
 	saved.Watches[0].DefaultExcludes = new(false)
 	require.True(t, watchSettingsResult(saved, running).RestartRequired)
 }
+
+func TestWatchSettingsOmitReadOnlyPreviews(t *testing.T) {
+	t.Parallel()
+	saved := config.Config{Watches: []config.WatchConfig{{Name: "notes", Memory: "preview"}, {Name: "archive"}}}
+	result := watchSettingsResult(saved, saved)
+	require.Len(t, result.Items, 1)
+	require.Equal(t, "archive", result.Items[0].Name)
+	require.False(t, result.RestartRequired)
+}

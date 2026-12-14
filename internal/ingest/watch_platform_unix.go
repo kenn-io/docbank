@@ -3,6 +3,7 @@
 package ingest
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -45,4 +46,10 @@ func fileChangeTime(_ *os.File, info fs.FileInfo) int64 {
 		return 0
 	}
 	return stat.Ctimespec.Nano()
+}
+
+// The device is available from Lstat without opening the file.
+func memoryLeafOnMount(_ context.Context, _ *os.File, _ string, info fs.FileInfo, mount watchMount) (bool, error) {
+	leaf, _, err := watchMetadataForFile(nil, info)
+	return mount.same(leaf), err
 }

@@ -3,6 +3,7 @@
 package ingest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -58,4 +59,42 @@ func fileChangeTime(_ *os.File, info fs.FileInfo) int64 {
 		return 0
 	}
 	return stat.Ctim.Nano()
+}
+
+// A bind mount may cover a single file. Stat it relative to the pinned
+// directory without opening any file contents during preview.
+func memoryLeafOnMount(ctx context.Context, dir *os.File, name string, _ fs.FileInfo, mount watchMount) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	var st unix.Statx_t
+	if err := unix.Statx(int(dir.Fd()), name, unix.AT_SYMLINK_NOFOLLOW|unix.AT_STATX_DONT_SYNC, unix.STATX_MNT_ID|unix.STATX_TYPE, &st); err != nil {
+		return false, fmt.Errorf("checking Memory entry mount: %w", err)
+	}
+	if st.Mask&unix.STATX_MNT_ID == 0 || st.Mask&unix.STATX_TYPE == 0 {
+		return false, errors.New("missing Memory entry mount or type")
+	}
+	return mount.same(watchMount(st.Mnt_id)) && st.Mode&unix.S_IFMT == unix.S_IFREG, nil
+}
+
+// A bind mount can place a protected descendant at the source root with
+// no common ancestor visible to PathsOverlap. Fail closed on ambiguous
+// aliases instead of scanning an unrelated backup or another watch.
+func previewRootsOverlap(ctx context.Context, source, protected string) (bool, error) {
+	if overlap, err := PathsOverlap(ctx, source, protected); overlap || err != nil {
+		return overlap, err
+	}
+	var a, b unix.Statx_t
+	for _, target := range []struct {
+		name string
+		stat *unix.Statx_t
+	}{{source, &a}, {protected, &b}} {
+		if err := unix.Statx(unix.AT_FDCWD, target.name, unix.AT_STATX_DONT_SYNC, unix.STATX_MNT_ID, target.stat); err != nil {
+			return false, fmt.Errorf("checking preview root mount: %w", err)
+		}
+		if target.stat.Mask&unix.STATX_MNT_ID == 0 {
+			return false, errors.New("missing preview root mount identity")
+		}
+	}
+	return a.Dev_major == b.Dev_major && a.Dev_minor == b.Dev_minor && a.Mnt_id != b.Mnt_id, nil
 }

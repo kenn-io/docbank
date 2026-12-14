@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -44,6 +45,9 @@ func registerWatchRoutes(api huma.API, d Deps) {
 				Exclude:         append([]string{}, watch.Exclude...),
 				ExcludePatterns: append([]string{}, watch.EffectiveExcludePatterns()...),
 			}
+			if watch.Memory == "preview" {
+				item.CaptureMode = "preview"
+			}
 			item.Processing = watchProcessingStatus(ctx, d, watch.Profile)
 			item.ProcessingRoutes = watchProcessingRoutes(ctx, d, watch.Profiles)
 			if job, ok := jobsByName["watch:"+watch.Name]; ok {
@@ -52,6 +56,34 @@ func registerWatchRoutes(api huma.API, d Deps) {
 			out.Body.Items = append(out.Body.Items, item)
 		}
 		return out, nil
+	})
+
+	type previewOutput struct {
+		CacheControl string `header:"Cache-Control"`
+		Body         MemoryWatchPreview
+	}
+	huma.Register(api, huma.Operation{
+		OperationID: "previewMemoryWatch", Method: http.MethodGet, Path: "/api/v1/memory/watches/{name}/preview",
+		Summary: "List included and excluded paths for a local Markdown preview",
+		Errors:  []int{401, 403, 404, 409},
+	}, func(ctx context.Context, in *struct {
+		Name string `path:"name"`
+	}) (*previewOutput, error) {
+		if err := requireLoopbackPeer(ctx, "Preview a Markdown watch on the computer running Docbank"); err != nil {
+			return nil, err
+		}
+		w := d.MemoryWatches[in.Name]
+		if w == nil {
+			return nil, NewError(http.StatusNotFound, "memory_watch_unavailable", "Markdown preview unavailable")
+		}
+		preview, err := w.PreviewMemory(ctx)
+		if errors.Is(err, ingest.ErrMemoryPreviewTooLarge) {
+			return nil, NewError(http.StatusConflict, "memory_preview_too_large", "Preview exceeds the inventory limit. Narrow the source folder or exclude more directories.")
+		}
+		if err != nil {
+			return nil, NewError(http.StatusConflict, "memory_preview_failed", "Cannot safely preview this watch. Check the source and watch configuration.")
+		}
+		return &previewOutput{CacheControl: cacheControlNoStore, Body: MemoryWatchPreview(preview)}, nil
 	})
 }
 

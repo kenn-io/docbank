@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -484,7 +485,8 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 
 	persistent := os.Getenv(daemonconn.EnvPersistentDaemon) == "true"
 	var idleTimeout time.Duration
-	if background && !persistent && cfg.Server.IdleTimeout.Std() > 0 && len(cfg.Watches) == 0 && cfg.Storage.PackInterval.Std() == 0 && drainMCP == nil {
+	hasRunner := slices.ContainsFunc(cfg.Watches, func(w config.WatchConfig) bool { return w.Memory == "" })
+	if background && !persistent && cfg.Server.IdleTimeout.Std() > 0 && !hasRunner && cfg.Storage.PackInterval.Std() == 0 && drainMCP == nil {
 		idleTimeout = cfg.Server.IdleTimeout.Std()
 	}
 	rtStore := daemonconn.RuntimeStore(layout.Root)

@@ -56,6 +56,9 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 	if action != "add" && watchIndex < 0 {
 		return nil, Config{}, fmt.Errorf("watch %q does not exist", name)
 	}
+	if watchIndex >= 0 && original.Watches[watchIndex].Memory != "" {
+		return nil, Config{}, fmt.Errorf("edit Memory watch %q in config.toml", name)
+	}
 	// A file holds either one inline array or [[watch]] sections. position is the
 	// edited watch's place among the array items, which include comments, or sections.
 	var arrayKV *parser.KeyValue

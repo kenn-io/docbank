@@ -15,7 +15,7 @@ import (
 
 var watchCmd = &cobra.Command{
 	Long: `Watched inboxes are configured in $DOCBANK_HOME/config.toml.
-This command only lists them; edit that config to change what is watched.`,
+Use list to inspect them or preview to check Markdown exclusions without importing files.`,
 	GroupID: groupSources,
 	Use:     "watch",
 	Short:   "Inspect configured watched inboxes",
@@ -69,6 +69,10 @@ func writeWatchedInboxes(w io.Writer, items []api.WatchedInbox) error {
 		if item.CaptureOnChange {
 			capture = "prompt"
 		}
+		if item.CaptureMode != "" {
+			capture = item.CaptureMode
+			status = "inactive"
+		}
 		tags := fmt.Sprintf("%q", item.Tags)
 		if item.TagError != "" {
 			tags += " (" + item.TagError + ")"
@@ -109,6 +113,51 @@ func writeWatchedInboxes(w io.Writer, items []api.WatchedInbox) error {
 
 func init() {
 	watchListCmd.Flags().BoolVar(&watchListJSON, "json", false, "print JSON to stdout")
-	watchCmd.AddCommand(watchListCmd)
+	watchPreviewCmd.Flags().BoolVar(&watchPreviewJSON, "json", false, "print JSON to stdout")
+	watchCmd.AddCommand(watchListCmd, watchPreviewCmd)
 	rootCmd.AddCommand(watchCmd)
+}
+
+func writeWatchPreview(w io.Writer, p api.MemoryWatchPreview, asJSON bool) error {
+	if asJSON {
+		return writeCLIJSON(w, p)
+	}
+	if _, err := fmt.Fprintf(w, "destination=%q\n", p.Destination); err != nil {
+		return fmt.Errorf("writing watch preview summary: %w", err)
+	}
+	for _, name := range p.Included {
+		if _, err := fmt.Fprintf(w, "include %q\n", name); err != nil {
+			return fmt.Errorf("writing watch preview included path: %w", err)
+		}
+	}
+	for _, name := range p.Excluded {
+		if _, err := fmt.Fprintf(w, "exclude %q\n", name); err != nil {
+			return fmt.Errorf("writing watch preview excluded path: %w", err)
+		}
+	}
+	_, err := fmt.Fprintf(w, "entry_units=%d entry_limit=%d polling_expected=%t\n",
+		p.EntryUnits, p.EntryLimit, p.PollingExpected)
+	if err != nil {
+		return fmt.Errorf("writing watch preview limits: %w", err)
+	}
+	return nil
+}
+
+var watchPreviewJSON bool
+var watchPreviewCmd = &cobra.Command{
+	Use:     "preview <name>",
+	Short:   "List included and excluded paths for a local Markdown preview",
+	Example: "  docbank watch preview notes --json",
+	Args:    cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := daemonconn.Ensure(cmd.Context())
+		if err != nil {
+			return err
+		}
+		preview, err := c.PreviewMemoryWatch(cmd.Context(), args[0])
+		if err != nil {
+			return err
+		}
+		return writeWatchPreview(cmd.OutOrStdout(), preview, watchPreviewJSON)
+	},
 }
