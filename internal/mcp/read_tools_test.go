@@ -42,6 +42,39 @@ var (
 	}()
 )
 
+func TestGetDocumentReportsStaleVersion(t *testing.T) {
+	for _, change := range []string{"replacement", "trash"} {
+		t.Run(change, func(t *testing.T) {
+			f := newNativeExportFixture(t)
+			file := f.addFile(t, "synthetic-private-name.txt", "version one")
+			server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, f.lease)
+			args := map[string]any{"node_id": file.NodeID, "content_version_id": file.VersionID}
+			call := func() []byte {
+				return exchangeRaw(t, server, requestFor("tools/call", map[string]any{
+					"name": "get_document", "arguments": args,
+				}))
+			}
+			require.NotEqual(t, true, decodeResult(t, call())["isError"])
+			node, err := f.catalog.NodeByID(t.Context(), file.NodeID)
+			require.NoError(t, err)
+			if change == "replacement" {
+				hash, size, err := f.blobs.WriteContext(t.Context(), strings.NewReader("version two"))
+				require.NoError(t, err)
+				_, _, err = f.catalog.ReplaceContent(t.Context(), node.ID, node.Revision, hash, size, "text/plain")
+				require.NoError(t, err)
+			} else {
+				_, _, err = f.catalog.Trash(t.Context(), node.ID, node.Revision)
+				require.NoError(t, err)
+			}
+			raw := call()
+			result := decodeResult(t, raw)
+			require.Equal(t, true, result["isError"])
+			require.Equal(t, "stale_version", objectField(t, result, "structuredContent")["code"])
+			require.NotContains(t, string(raw), "synthetic-private-name.txt")
+		})
+	}
+}
+
 func TestNineReadToolHandlersReturnBoundedPrivateStructuredResults(t *testing.T) {
 	daemon := newReadToolDaemon(t)
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
