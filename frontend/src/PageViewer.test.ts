@@ -136,7 +136,7 @@ it("preserves the operation UUID after an ambiguous response and never owns a re
   expect(paths.filter((p) => p.includes("/cancel"))).toHaveLength(0);
 });
 
-it("ignores late inventory after a changed source and reports runtime absence separately", async () => {
+it("aborts and ignores late inventory after the source changes", async () => {
   let release!: (v: Response) => void;
   let signal: AbortSignal | null | undefined;
   vi.spyOn(globalThis, "fetch")
@@ -156,10 +156,55 @@ it("ignores late inventory after a changed source and reports runtime absence se
   const view = render(PageViewer, props);
   await waitFor(() => expect(release).toBeTruthy());
   await view.rerender({ ...props, source: { ...source, key: "new", size: 101 } });
-  await screen.findByText(/Page runtime unavailable/);
+  await waitFor(() => expect(screen.queryByRole("region", { name: /^Pages of/ })).toBeNull());
   release(response(empty));
   await waitFor(() => expect(signal?.aborted).toBe(true));
   expect(screen.queryByRole("button", { name: "Render page 1" })).toBeNull();
+});
+
+it("shows the PDF itself when it has no page images and none can be made", async () => {
+  const bytes = new TextEncoder().encode("%PDF-1.7 synthetic");
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const pdf = { ...source, blobHash: hash, size: bytes.length };
+  Object.defineProperty(URL, "createObjectURL", {
+    configurable: true,
+    value: vi.fn(() => "blob:original"),
+  });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.endsWith("inventory"))
+      return response({
+        runtime_available: false,
+        inventory: {
+          ...empty.inventory,
+          source: { ...binding.source, sha256: hash, size: pdf.size },
+        },
+      });
+    if (!url.includes("?ticket="))
+      return response({
+        phase: "ready",
+        received: pdf.size,
+        total: pdf.size,
+        url: "/api/daemon/web-download/file?ticket=original",
+        name: pdf.name,
+        version_id: pdf.versionID,
+        blob_hash: hash,
+      });
+    return new Response(bytes, {
+      headers: {
+        "Content-Type": pdf.mimeType,
+        "Content-Length": String(pdf.size),
+        "Content-Digest": `sha-256=:${createHash("sha256").update(bytes).digest("base64")}:`,
+        "X-Docbank-Content-Version": pdf.versionID,
+        "X-Docbank-Blob-Hash": hash,
+        "X-Docbank-Blob-Size": String(pdf.size),
+      },
+    });
+  });
+  const view = render(PageViewer, { ...props, source: pdf });
+  await waitFor(() => expect(view.container.querySelector(".original-preview.pdf")).toBeTruthy());
+  expect(screen.queryByText(/No page inventory/)).toBeNull();
 });
 
 function renderedInventory(dpis = [144]) {

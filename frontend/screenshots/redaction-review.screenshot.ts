@@ -1230,3 +1230,57 @@ test("reviews masks and downloads the exact verified PDF in the browser", async 
   if (failure) throw failure;
   await rm(scratch, { recursive: true, force: true });
 });
+
+test("waits for live details before offering redaction", async ({ page }) => {
+  page.setDefaultTimeout(15_000);
+  const binary = process.env.DOCBANK_SCREENSHOT_BINARY!,
+    inspector = process.env.DOCBANK_REDACTION_REVIEW_INSPECTOR!;
+  const scratch = await mkdtemp(path.join(tmpdir(), "docbank-redaction-details-"));
+  const env = {
+    ...process.env,
+    DOCBANK_HOME: path.join(scratch, "vault"),
+    DOCBANK_TELEMETRY_ENABLED: "0",
+  };
+  const run = async (...args: string[]) =>
+    (await exec(binary, args, { cwd: repository, env, timeout: 60_000 })).stdout.trim();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    const renderer =
+      process.env.DOCBANK_TEST_PDFTOPPM ?? (await exec("which", ["pdftoppm"])).stdout.trim();
+    const limiter = (await exec("which", ["prlimit"])).stdout.trim();
+    await exec(
+      "go",
+      [
+        "run",
+        "-tags",
+        "fts5",
+        "./frontend/screenshots/bates-recovery-fixture.go",
+        scratch,
+        inspector,
+        renderer,
+        limiter,
+      ],
+      { cwd: repository, env, timeout: 120_000 },
+    );
+    await run("add", path.join(scratch, "two-pages.pdf"), "--dest", "/", "--json");
+    await page.route(/\/api\/v1\/nodes\/\d+\/tags\?/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(await run("web", "--no-browser"));
+    await page.getByRole("cell", { name: "two-pages.pdf", exact: true }).dblclick();
+    const reader = page.getByRole("dialog", { name: "Read two-pages.pdf" });
+    await expect(reader.locator("embedpdf-container img").first()).toBeVisible();
+    await expect(reader.getByRole("button", { name: "Redact PDF", exact: true })).toHaveCount(0);
+    release();
+    await expect(reader.getByRole("button", { name: "Redact PDF", exact: true })).toBeEnabled();
+  } finally {
+    release();
+    await page.goto("about:blank");
+    await run("daemon", "stop");
+    await rm(scratch, { recursive: true, force: true });
+  }
+});

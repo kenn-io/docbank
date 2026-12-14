@@ -1671,6 +1671,315 @@ func TestInspectResolvesAndBoundsAuthoritativePDFObjects(t *testing.T) {
 		assert.True(t, record.Eligible, record.Reason)
 	})
 
+	// Clickable page Link annotations with plain /S /URI actions (and a catalog
+	// /URI base dictionary) are passive hyperlink metadata rather than remote
+	// resources fetched during conversion. Automatic triggers (/OpenAction, /AA),
+	// non-Link annotations, action smuggling, and external file specifications
+	// must still be rejected as external_reference.
+	t.Run("clickable hyperlinks and URI boundaries", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			objects  []string
+			eligible bool
+		}{
+			{
+				name:     "inline link annotation URI action",
+				eligible: true,
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [<< /Type /Annot /Subtype /Link /Rect [72 700 200 720] /A << /Type /Action /S /URI /URI (https://example.com/receipt) >> >>] >>",
+				},
+			},
+			{
+				name:     "indirect link annotation and URI action with flags and page back-ref",
+				eligible: true,
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [72 700 200 720] /F 4 /P 3 0 R /A 5 0 R >>",
+					"<< /Type /Action /S /URI /URI (https://example.com/invoice) /IsMap false >>",
+				},
+			},
+			{
+				name:     "minimal link omitting optional Type with hex URI and mailto",
+				eligible: true,
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R] >>",
+					"<< /Subtype /Link /Rect [0 0 100 20] /A << /S /URI /URI <68747470733a2f2f6578616d706c652e636f6d> >> >>",
+					"<< /Subtype /Link /Rect [0 30 100 50] /A << /S /URI /URI 6 0 R >> >>",
+					"(mailto:billing@example.com)",
+				},
+			},
+			{
+				name:     "indirect Annots array across nested Pages tree",
+				eligible: true,
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Pages /Parent 2 0 R /Kids [4 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Annots 5 0 R >>",
+					"[6 0 R << /Subtype /Link /Rect [0 30 100 50] /A << /S /URI /URI (https://example.com/inline) >> >>]",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A 7 0 R >>",
+					"<< /S /URI /URI (https://example.com/indirect) >>",
+				},
+			},
+			{
+				name:     "tagged PDF link referenced from both Page Annots and StructTreeRoot OBJR",
+				eligible: true,
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 6 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A 5 0 R >>",
+					"<< /Type /Action /S /URI /URI (https://example.com/tagged) >>",
+					"<< /Type /StructTreeRoot /K [7 0 R] >>",
+					"<< /Type /StructElem /S /Link /P 6 0 R /K << /Type /OBJR /Pg 3 0 R /Obj 4 0 R >> >>",
+				},
+			},
+			{
+				name:     "multiple link annotations sharing one indirect URI action",
+				eligible: true,
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A 6 0 R >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 30 100 50] /A 6 0 R >>",
+					"<< /S /URI /URI (https://example.com/shared) >>",
+				},
+			},
+			{
+				name:     "catalog URI base dictionary with relative link",
+				eligible: true,
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R /URI << /Base (https://example.com/) >> >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A << /S /URI /URI (receipts/42) >> >>",
+				},
+			},
+			{
+				name:     "indirect catalog URI base dictionary",
+				eligible: true,
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R /URI 4 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+					"<< /Base (https://example.com/) >>",
+				},
+			},
+			{
+				name:     "link URI action with safe internal GoTo Next",
+				eligible: true,
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A << /S /URI /URI (https://example.com) /Next << /S /GoTo /D [3 0 R /Fit] >> >> >>",
+				},
+			},
+			{
+				name: "shared indirect URI action also used in OpenAction",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R /OpenAction 5 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A 5 0 R >>",
+					"<< /S /URI /URI (https://example.invalid/ssrf) >>",
+				},
+			},
+			{
+				name: "page AA open URI action",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /AA << /O << /S /URI /URI (https://example.invalid/page-open) >> >> >>",
+				},
+			},
+			{
+				name: "catalog AA close URI action",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R /AA << /WC << /S /URI /URI (https://example.invalid/close) >> >> >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+				},
+			},
+			{
+				name: "link annotation AA hover URI action",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /AA << /E << /S /URI /URI (https://example.invalid/hover) >> >> >>",
+				},
+			},
+			{
+				name: "widget annotation URI action",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Widget /Rect [0 0 100 20] /A << /S /URI /URI (https://example.invalid/widget) >> >>",
+				},
+			},
+			{
+				name: "link-shaped dict outside Page Annots",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R /Extra << /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A << /S /URI /URI (https://example.invalid/fake) >> >> >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+				},
+			},
+			{
+				name: "link annotation GoToR action",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A << /S /GoToR /F (remote.pdf) /D [0 /Fit] >> >>",
+				},
+			},
+			{
+				name: "link annotation Launch action",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A << /S /Launch /F (program.exe) >> >>",
+				},
+			},
+			{
+				name: "link annotation SubmitForm URL action",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A << /S /SubmitForm /F << /FS /URL /F (https://example.invalid/submit) >> >> >>",
+				},
+			},
+			{
+				name: "link URI action smuggling file spec path",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A << /S /URI /URI (https://example.com) /F (/etc/passwd) >> >>",
+				},
+			},
+			{
+				name: "link URI action smuggling FS URL",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A << /S /URI /URI (https://example.com) /FS /URL >> >>",
+				},
+			},
+			{
+				name: "link URI action chaining Launch via Next",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A << /S /URI /URI (https://example.com) /Next << /S /Launch /F (program.exe) >> >> >>",
+				},
+			},
+			{
+				name: "link URI action chaining URI via Next",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A << /S /URI /URI (https://example.com) /Next << /S /URI /URI (https://example.invalid/second) >> >> >>",
+				},
+			},
+			{
+				name: "link action missing /S /URI",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A << /URI (https://example.invalid) >> >>",
+				},
+			},
+			{
+				name: "link action pointing to stream dict",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /A 5 0 R >>",
+					"<< /S /URI /URI (https://example.invalid) /Length 4 >>\nstream\ndata\nendstream",
+				},
+			},
+			{
+				name: "catalog URI dict smuggling file spec path",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R /URI << /Base (https://example.com/) /F (/etc/passwd) >> >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+				},
+			},
+			{
+				name: "catalog URI holding action dict instead of Base dict",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R /URI << /S /URI /URI (https://example.invalid) >> >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+				},
+			},
+			{
+				name: "URI entry placed directly on Link annotation instead of /A",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /S /URI /URI (https://example.invalid) >>",
+				},
+			},
+			{
+				name: "link annotation with polyglot /S entry",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>",
+					"<< /Type /Annot /Subtype /Link /Rect [0 0 100 20] /S /GoTo /A << /S /URI /URI (https://example.invalid) >> >>",
+				},
+			},
+			{
+				name: "URI Base dictionary on non-catalog object",
+				objects: []string{
+					"<< /Type /Catalog /Pages 2 0 R /Extra << /URI << /Base (https://example.com/) >> >> >>",
+					"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+					"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				pdf := syntheticPDFObjects("pdf-links", tc.objects)
+				record, err := media.InspectCapability(t.Context(), bytes.NewReader(pdf),
+					inspectionPolicy(pdf, "report.pdf", "application/pdf"))
+				require.NoError(t, err)
+				assert.Equal(t, tc.eligible, record.Eligible, record.Reason)
+				if tc.eligible {
+					assert.Equal(t, media.CapabilityReasonEligible, record.Reason)
+					pages, countErr := media.CountPDFPages(t.Context(), pdf)
+					require.NoError(t, countErr)
+					assert.Equal(t, int64(1), pages)
+				} else {
+					assert.Equal(t, media.CapabilityReasonExternalReference, record.Reason)
+					_, countErr := media.CountPDFPages(t.Context(), pdf)
+					require.Error(t, countErr)
+				}
+			})
+		}
+	})
+
 	t.Run("xref and object streams", func(t *testing.T) {
 		bodies := []string{
 			"<< /Type /Catalog /Pages 2 0 R >>",

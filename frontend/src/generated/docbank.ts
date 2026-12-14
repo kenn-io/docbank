@@ -4096,14 +4096,37 @@ export const LocalTextStatusProvider = {
   configured: 'configured',
 } as const;
 
+export type LocalTextStatusReason = typeof LocalTextStatusReason[keyof typeof LocalTextStatusReason];
+
+
+export const LocalTextStatusReason = {
+  '': '',
+  consent_withdrawn: 'consent_withdrawn',
+} as const;
+
+export type LocalTextStatusState = typeof LocalTextStatusState[keyof typeof LocalTextStatusState];
+
+
+export const LocalTextStatusState = {
+  on: 'on',
+  off: 'off',
+  awaiting_restart: 'awaiting_restart',
+  starting: 'starting',
+  failed: 'failed',
+  unreadable: 'unreadable',
+} as const;
+
 export interface LocalTextStatus {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   active: boolean;
   download_bytes: number;
   provider: LocalTextStatusProvider;
+  reason?: LocalTextStatusReason;
+  rebuilding?: boolean;
   restart_required: boolean;
   server?: string;
+  state?: LocalTextStatusState;
 }
 
 export interface LookupPhotoFlagsRequest {
@@ -5540,6 +5563,12 @@ export interface PageRenderRequest {
      */
   pages: number[];
   selection: PageBinding;
+}
+
+export interface PageRuntimeResponse {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  runtime_available: boolean;
 }
 
 export interface PageSelectionRequest {
@@ -8580,6 +8609,13 @@ export interface ResolvedTextCitation {
   text_sha256: string;
 }
 
+export interface RestartForSettingsRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @nullable */
+  open_window?: boolean | null;
+}
+
 export interface RevertNodeContentRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -9047,6 +9083,16 @@ export interface SetSettingsRequest {
   backup_folder?: string | null;
   /** @nullable */
   date_search_timezone?: string | null;
+  /**
+     * API key, required for geoapify
+     * @nullable
+     */
+  map_key?: string | null;
+  /**
+     * Photo map to save: off, geoapify, or usgs
+     * @nullable
+     */
+  map_provider?: string | null;
 }
 
 export interface SourceRequest {
@@ -9872,6 +9918,9 @@ export interface WindowSettings {
   readonly $schema?: string;
   backup_folder: string;
   date_search_timezone: string;
+  /** Saved photo map: off, geoapify, usgs, or custom. Absent when config.toml can't be read. */
+  map_provider?: string;
+  map_restart_required: boolean;
 }
 
 export type WorkspaceQueryCreateRequestDisclosure = typeof WorkspaceQueryCreateRequestDisclosure[keyof typeof WorkspaceQueryCreateRequestDisclosure];
@@ -17598,6 +17647,30 @@ return sessionJSON<PageRenderJob>(getCancelPageRenderJobUrl(id),
 
 
 
+export const getPageRuntimeUrl = () => {
+
+
+
+
+  return `/api/v1/pages/runtime`
+}
+
+/**
+ * @summary Report whether the page helper is ready
+ */
+export const pageRuntime = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<PageRuntimeResponse> => {
+
+  return sessionJSON<PageRuntimeResponse>(getPageRuntimeUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
 export const getResolvePathUrl = (params: ResolvePathParams,) => {
   const normalizedParams = new URLSearchParams();
 
@@ -22462,16 +22535,30 @@ export const getRestartForSettingsUrl = () => {
 }
 
 /**
- * @summary Restart Docbank after changing search by meaning or watched folders
+ * @summary Restart Docbank after changing search by meaning, watched folders, or the photo map
  */
-export const restartForSettings = async ( options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
+export const restartForSettings = async (restartForSettingsRequest?: RestartForSettingsRequest, options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
 
-  return sessionEmpty<void>(getRestartForSettingsUrl(),
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionEmpty<void>(getRestartForSettingsUrl(),
   {
     ...options,
-    method: 'POST'
-
-
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(restartForSettingsRequest)
   }
 );}
 

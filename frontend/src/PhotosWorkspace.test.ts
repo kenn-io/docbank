@@ -67,13 +67,15 @@ vi.mock("./PhotoMap.svelte", () => ({
   },
 }));
 
+vi.mock("./photoMapLimit.js", () => ({ mapPhotoLimit: 3 }));
+
 vi.mock("./action-events.js", () => ({
   reportAction: vi.fn(),
   reportSearch: vi.fn(),
   reportFailure: vi.fn(),
 }));
 
-const tiles = { tile_url: "", host: "", attribution: "", max_zoom: 19 };
+const tiles = { tile_url: "", host: "", attribution: "", max_zoom: 19, provider: "off" };
 
 beforeEach(() => {
   localStorage.setItem("docbank.photoMetadata", "closed");
@@ -151,6 +153,7 @@ it.each([false, true])(
         host: "tiles.example.org",
         attribution: "Example",
         max_zoom: 19,
+        provider: "custom",
       },
     };
     const view = render(PhotosWorkspace, props);
@@ -1220,6 +1223,7 @@ it.each(["edit", "Undo"] as const)(
         host: "tiles.example.org",
         attribution: "Example",
         max_zoom: 19,
+        provider: "custom",
       },
     });
     let notify: (receipt: PhotoAuthoredReceipt, tags: api.Tag[]) => Promise<void>;
@@ -2010,6 +2014,10 @@ it("renders disabled maps without fetching and keeps the Library selection on Es
     onphotochange: vi.fn(),
   });
   await screen.findByText("Maps are disabled");
+  expect(screen.queryByText(/config\.toml/)).toBeNull();
+  expect(screen.getByRole("link", { name: "Set up maps" }).getAttribute("href")).toMatch(
+    /\/settings#photos$/,
+  );
   await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
   expect([...photos.selection.selectedIDs]).toEqual(["photo-1"]);
   expect(fetcher).not.toHaveBeenCalled();
@@ -2032,6 +2040,7 @@ it("shows the Map limit notice only for capped results and bounds loading progre
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
   });
@@ -2055,7 +2064,11 @@ it("shows the Map limit notice only for capped results and bounds loading progre
   await waitFor(() => expect(screen.queryByText(/^Showing the newest /)).toBeNull());
   photos.cursor = undefined;
   await tick();
-  expect(screen.getByText(/^Showing the newest 19,999 of 21,000 located photos/)).toBeTruthy();
+  expect(
+    screen.getByText(
+      `Showing the newest ${(mapPhotoLimit - 1).toLocaleString()} of ${(mapPhotoLimit + 1000).toLocaleString()} located photos. Narrow your search to see the rest.`,
+    ),
+  ).toBeTruthy();
   photos.dispose();
 });
 
@@ -2073,6 +2086,7 @@ it("reopens the map where it was after a remount", async () => {
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
     photoID: "",
@@ -2117,6 +2131,7 @@ function openMapViewerSetup(mapMode = true, hidden = false) {
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
     photoID: "",
@@ -2381,6 +2396,7 @@ it("viewer follows the Map query while the viewport filters its grid", async () 
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
     photoID: "",
@@ -2421,6 +2437,7 @@ function mapRecoverySetup() {
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
     photoID: "",
@@ -2524,6 +2541,7 @@ it.each(["library", "map", "hidden", "album"])(
         host: "tiles.example.org",
         attribution: "Example",
         max_zoom: 19,
+        provider: "custom",
       },
       albumID: scope === "album" ? "album-1" : "",
       onadd: add,
@@ -2652,6 +2670,7 @@ it("exports explicit Map selections without offering the broader Library query",
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
     onexport,
@@ -3328,6 +3347,7 @@ it.each([false, true])(
         host: "tiles.example.org",
         attribution: "Example",
         max_zoom: 19,
+        provider: "custom",
       },
     });
     if (mapMode) {
@@ -4513,6 +4533,7 @@ it("renders Map search status for a fallback", async () => {
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
   });

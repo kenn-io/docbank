@@ -2,9 +2,11 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,20 +15,39 @@ import (
 	"go.kenn.io/docbank/internal/query"
 )
 
-func BenchmarkPhotoBrowse10K(b *testing.B) { benchmarkPhotoBrowse(b, 10000) }
+func BenchmarkPhotoBrowse10K(b *testing.B) { benchmarkPhotoBrowse(b, 10000, 0) }
 
-func BenchmarkPhotoBrowse100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000) }
+func BenchmarkPhotoBrowse100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 0) }
 
-func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
+// BenchmarkPhotoBrowseCopies100K gives every tenth photo a copy of the photo
+// before it, so duplicate collapse has real sets to rank.
+func BenchmarkPhotoBrowseCopies100K(b *testing.B) { benchmarkPhotoBrowse(b, 100000, 10) }
+
+// benchmarkPhotoBrowse builds assetCount photos. With copyEvery above zero,
+// every copyEvery-th photo is a second file sharing the previous photo's content.
+func benchmarkPhotoBrowse(b *testing.B, assetCount, copyEvery int) {
 	b.Helper()
 	b.StopTimer()
 	s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 	require.NoError(b, err)
 	b.Cleanup(func() { require.NoError(b, s.Close()) })
 	ctx := b.Context()
+	copies, distinctCaptured := 0, 0
 	for i := range assetCount {
-		node, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("capture-%05d.jpg", i), browseHash(fmt.Sprintf("benchmark-source-%d", i)), 20, "image/jpeg")
+		source, name := i, fmt.Sprintf("capture-%05d.jpg", i)
+		isCopy := copyEvery > 0 && i%copyEvery == copyEvery-1
+		if isCopy {
+			source, name = i-1, fmt.Sprintf("copy-%05d.jpg", i)
+			copies++
+		}
+		node, err := s.CreateFile(ctx, s.RootID(), name, browseHash(fmt.Sprintf("benchmark-source-%d", source)), 20, "image/jpeg")
 		require.NoError(b, err)
+		if isCopy {
+			continue
+		}
+		if i < assetCount*9/10 {
+			distinctCaptured++
+		}
 		fields := []document.SourceMetadataFieldV1{photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Synthetic Camera"))}
 		if i < assetCount*9/10 {
 			stamp := time.Date(2024, 1, 1, 3, 4, 5, 0, time.UTC).Add(time.Duration(i/2) * time.Hour).Format("2006-01-02T15:04:05")
@@ -52,9 +73,10 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 	var assets, heads, projected, captured int
 	require.NoError(b, s.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM photo_assets), (SELECT count(*) FROM source_metadata_heads), (SELECT count(*) FROM photo_technical_metadata), (SELECT count(*) FROM photo_technical_metadata WHERE capture_time IS NOT NULL)`).Scan(&assets, &heads, &projected, &captured))
 	require.Equal(b, assetCount, assets)
-	require.Equal(b, assetCount, heads)
-	require.Equal(b, assetCount, projected)
-	require.Equal(b, assetCount*9/10, captured)
+	distinct := assetCount - copies
+	require.Equal(b, distinct, heads)
+	require.Equal(b, distinct, projected)
+	require.Equal(b, distinctCaptured, captured)
 	b.Logf("go=%s driver=%s assets=%d active_heads=%d projected=%d captured=%d missing=%d page_size=50 capture_mix=omitted_UTC_offset_fraction repeated_keys=pairs later_boundary=after_first_50", runtime.Version(), DefaultSQLiteDriver().Name(), assets, heads, projected, captured, assetCount-captured)
 	recipes := map[string]string{}
 	for size, edge := range map[string]int{"grid": 512, "fit": 2560, "large": 4096} {
@@ -70,8 +92,25 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 		{"capture_desc", `{"sort":{"field":"capture_time","direction":"desc"}}`},
 		{"import", `{"sort":{"field":"import_time","direction":"desc"}}`},
 		{"duplicates", `{"sort":{"field":"import_time","direction":"desc"},"filters":{"collapse_duplicates":true}}`},
+		{"duplicates_capture", `{"sort":{"field":"capture_time","direction":"asc"},"filters":{"collapse_duplicates":true}}`},
+		// Only copy files match, so each is its own representative.
+		{"copies_filtered", `{"syntax":"advanced","text":"name:copy","sort":{"field":"capture_time","direction":"asc"},"filters":{"collapse_duplicates":true}}`},
 		{"capture_range", `{"sort":{"field":"capture_time","direction":"asc"},"filters":{"capture_after":"2024-03-01","capture_before":"2024-04-01"}}`},
 	} {
+		wantTotal := int64(assetCount)
+		switch tc.name {
+		case "duplicates", "duplicates_capture":
+			wantTotal = int64(distinct)
+		case "copies_filtered":
+			if copyEvery == 0 {
+				continue
+			}
+			wantTotal = int64(copies)
+		case "capture_range":
+			if copyEvery > 0 {
+				continue
+			}
+		}
 		value, err := query.Parse([]byte(tc.raw))
 		require.NoError(b, err)
 		request := PhotoBrowseRequest{Query: value, PageSize: 50, Recipes: recipes}
@@ -152,7 +191,7 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 		require.Len(b, first.Items, 50)
 		require.NotNil(b, first.Next)
 		if tc.name != "capture_range" {
-			require.Equal(b, int64(assetCount), first.Total)
+			require.Equal(b, wantTotal, first.Total)
 		} else {
 			require.Equal(b, int64(1488), first.Total)
 		}
@@ -177,6 +216,37 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 	}
 	value, err := query.Parse([]byte(`{"sort":{"field":"capture_time","direction":"desc"}}`))
 	require.NoError(b, err)
+	// A visit loads the first page, the filter counts, and the timeline together.
+	for _, collapse := range []bool{false, true} {
+		visit := value
+		visit.Filters.CollapseDuplicates = collapse
+		b.Run(fmt.Sprintf("visit/collapse_%t", collapse), func(b *testing.B) {
+			b.ReportAllocs()
+			for range b.N {
+				var wg sync.WaitGroup
+				errs := make([]error, 3)
+				calls := []func() error{
+					func() error {
+						_, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: visit, PageSize: 50, Recipes: recipes}, nil)
+						return err
+					},
+					func() error {
+						_, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: visit, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set"}}, nil)
+						return err
+					},
+					func() error {
+						_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: visit, Facets: []string{"capture_day"}})
+						return err
+					},
+				}
+				for i, call := range calls {
+					wg.Go(func() { errs[i] = call() })
+				}
+				wg.Wait()
+				require.NoError(b, errors.Join(errs...))
+			}
+		})
+	}
 	b.Run("timeline", func(b *testing.B) {
 		request := SnapshotRequest{FacetsOnly: true, Query: value, Facets: []string{"capture_day"}}
 		b.ReportAllocs()
@@ -191,9 +261,8 @@ func benchmarkPhotoBrowse(b *testing.B, assetCount int) {
 	})
 }
 
-// BenchmarkPhotoStackMixed100K measures browsing, including freshness checks,
-// with interleaved two-frame bursts in healthy and stale source folders.
-func BenchmarkPhotoStackMixed100K(b *testing.B) {
+func benchmarkPhotoMixedFixture(b *testing.B, cameras bool) (*Store, string) {
+	b.Helper()
 	b.StopTimer()
 	s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 	require.NoError(b, err)
@@ -219,6 +288,9 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 				continue
 			}
 			metadata := document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1, Fields: []document.SourceMetadataFieldV1{photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(stamp, stamp, document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, ""))}}
+			if cameras {
+				metadata.Fields = append(metadata.Fields, photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(fmt.Sprintf("Synthetic Camera %02d", (i/2)%40))))
+			}
 			canonical, checksum, err := document.MarshalSourceMetadataV1(metadata)
 			if err != nil {
 				return err
@@ -240,6 +312,14 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 		}
 		return nil
 	}))
+	return s, current
+}
+
+// BenchmarkPhotoStackMixed100K measures browsing, including freshness checks,
+// with interleaved two-frame bursts in healthy and stale source folders.
+func BenchmarkPhotoStackMixed100K(b *testing.B) {
+	s, current := benchmarkPhotoMixedFixture(b, false)
+	ctx := b.Context()
 	value, err := query.Parse([]byte(`{"sort":{"field":"capture_time","direction":"asc"}}`))
 	require.NoError(b, err)
 	request := PhotoBrowseRequest{Stacks: true, SourceMetadataFingerprint: current, Query: value, PageSize: 250}
@@ -266,5 +346,72 @@ func BenchmarkPhotoStackMixed100K(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// BenchmarkPhotoSearchFollowUp measures follow-ups on a synthetic photo vault.
+func BenchmarkPhotoSearchFollowUp(b *testing.B) {
+	s, _ := benchmarkPhotoMixedFixture(b, true)
+	value, err := query.Parse([]byte(`{"text":"frame","filters":{"cameras":["Synthetic Camera 01"]},"sort":{"field":"relevance","direction":"desc"}}`))
+	require.NoError(b, err)
+	counts := value
+	counts.Sort.Field = "capture_time"
+	year, err := query.Parse([]byte(`{"text":"frame","filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"},"sort":{"field":"relevance","direction":"desc"}}`))
+	require.NoError(b, err)
+	yearCounts := year
+	yearCounts.Sort.Field = "capture_time"
+	s.photoSearchTest = &photoSearchTestHooks{}
+	first := value
+	first.Filters.Cameras = nil
+	b.Run("first_page", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			b.StopTimer()
+			s.photoSearchMemo = photoSearchMemo{}
+			b.StartTimer()
+			_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: first, PageSize: 250}, nil)
+			require.NoError(b, err)
+		}
+	})
+	zero := 0
+	for _, part := range []string{"page_camera", "page_year", "counts_camera", "counts_year", "timeline"} {
+		for _, enabled := range []bool{false, true} {
+			label := "uncached"
+			if enabled {
+				label = "cached"
+				s.photoSearchTest.budget = nil
+			} else {
+				s.photoSearchTest.budget = &zero
+			}
+			b.Run(part+"/"+label, func(b *testing.B) {
+				run := func() error {
+					switch part {
+					case "page_camera", "page_year":
+						selected := value
+						if part == "page_year" {
+							selected = year
+						}
+						_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: selected, PageSize: 250}, nil)
+						return err
+					case "counts_camera", "counts_year":
+						selected := counts
+						if part == "counts_year" {
+							selected = yearCounts
+						}
+						_, err := s.ListPhotoAssets(b.Context(), PhotoBrowseRequest{Query: selected, PageSize: 1, Facets: []string{"camera", "lens", "year", "location", "set", "rating", "flag", "label"}}, nil)
+						return err
+					default:
+						_, err := s.MaterializeQuerySnapshot(b.Context(), SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
+						return err
+					}
+				}
+				require.NoError(b, run())
+				b.ReportAllocs()
+				b.ResetTimer()
+				for range b.N {
+					require.NoError(b, run())
+				}
+			})
+		}
 	}
 }

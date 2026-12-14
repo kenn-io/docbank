@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -27,8 +28,9 @@ func ResolveWindowBackupFolder(root, folder string) (string, error) {
 	return cfg.Repo, nil
 }
 
-// PrepareWindowSettings validates the edited file without publishing it.
-func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string) ([]byte, error) {
+// PrepareWindowSettings validates the edited file without publishing it. Nil
+// values stay unchanged.
+func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string, mapTiles *MapTilesConfig) ([]byte, error) {
 	path := filepath.Join(root, "config.toml")
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -38,15 +40,26 @@ func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string) ([
 	if err != nil {
 		return nil, fmt.Errorf("parsing settings: %w", err)
 	}
-	for _, edit := range []struct {
-		table, key string
-		value      *string
-	}{{"backup", "repo", backupRepo}, {"web", "timeline_timezone", timelineTimezone}} {
-		if edit.value == nil {
-			continue
-		}
+	type setting struct {
+		key   parser.Key
+		value any
+	}
+	var edits []setting
+	if backupRepo != nil {
+		edits = append(edits, setting{parser.Key{"backup", "repo"}, *backupRepo})
+	}
+	if timelineTimezone != nil {
+		edits = append(edits, setting{parser.Key{"web", "timeline_timezone"}, *timelineTimezone})
+	}
+	if mapTiles != nil {
+		edits = append(edits,
+			setting{parser.Key{"web", "map_tiles", "tile_url"}, mapTiles.TileURL},
+			setting{parser.Key{"web", "map_tiles", "attribution"}, mapTiles.Attribution},
+			setting{parser.Key{"web", "map_tiles", "max_zoom"}, mapTiles.MaxZoom})
+	}
+	for _, edit := range edits {
 		var encoded bytes.Buffer
-		if err := toml.NewEncoder(&encoded).Encode(map[string]string{"value": *edit.value}); err != nil {
+		if err := toml.NewEncoder(&encoded).Encode(map[string]any{"value": edit.value}); err != nil {
 			return nil, fmt.Errorf("encoding setting: %w", err)
 		}
 		parsed, err := tomledit.Parse(&encoded)
@@ -54,23 +67,63 @@ func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string) ([
 			return nil, fmt.Errorf("parsing encoded setting: %w", err)
 		}
 		value := parsed.First("value").Value
-		if entry := doc.First(edit.table, edit.key); entry != nil {
-			entry.Value.X = value.X
-		} else if table := doc.First(edit.table); table != nil && table.IsMapping() {
+		if setFold(doc, edit.key, value) {
+			continue
+		}
+		// Add the key to the deepest table the file already has.
+		n := len(edit.key) - 1
+		for n > 0 && firstFold(doc, edit.key[:n]) == nil {
+			n--
+		}
+		var table *tomledit.Entry
+		if n > 0 {
+			table = firstFold(doc, edit.key[:n])
+		}
+		added := &parser.KeyValue{Name: edit.key[n:], Value: value}
+		switch {
+		case table != nil && table.IsMapping():
 			fields, ok := table.Value.X.(parser.Inline)
 			if !ok {
-				return nil, fmt.Errorf("%s is not an inline table", edit.table)
+				return nil, fmt.Errorf("%s is not an inline table", edit.key[:n])
 			}
-			fields = append(fields, &parser.KeyValue{Name: parser.Key{edit.key}, Value: value})
+			fields = append(fields, added)
 			table.Value.X = fields
-		} else if table != nil && table.IsSection() {
-			table.Items = append(table.Items, &parser.KeyValue{Name: parser.Key{edit.key}, Value: value})
-		} else {
-			doc.Global.Items = append(doc.Global.Items, &parser.KeyValue{Name: parser.Key{edit.table, edit.key}, Value: value})
+		case table != nil && table.IsSection():
+			table.Items = append(table.Items, added)
+		default:
+			added.Name = edit.key
+			doc.Global.Items = append(doc.Global.Items, added)
 		}
 	}
 	data, _, err = renderSettings(root, doc)
 	return data, err
+}
+
+// firstFold finds the first entry with key, matching names the way the
+// loader does, without regard to case.
+func firstFold(doc *tomledit.Document, key parser.Key) *tomledit.Entry {
+	var first *tomledit.Entry
+	doc.Scan(func(full parser.Key, e *tomledit.Entry) bool {
+		if len(full) == len(key) && slices.EqualFunc(full, key, strings.EqualFold) {
+			first = e
+		}
+		return first == nil
+	})
+	return first
+}
+
+// setFold sets every entry with key, matching names without regard to case,
+// and reports whether any matched.
+func setFold(doc *tomledit.Document, key parser.Key, value parser.Value) bool {
+	var found bool
+	doc.Scan(func(full parser.Key, e *tomledit.Entry) bool {
+		if len(full) == len(key) && slices.EqualFunc(full, key, strings.EqualFold) {
+			e.Value.X = value.X
+			found = true
+		}
+		return true
+	})
+	return found
 }
 
 // renderSettings formats an edited file and validates the configuration it holds.

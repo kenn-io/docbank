@@ -244,10 +244,6 @@ it("returns verified inert rendition text", async () => {
   ).resolves.toBe("Verified <script>alert('blocked')</script>");
 });
 
-const escapedImageText =
-  "\n\t  # Machine\\-generated image understanding\n\n" +
-  "flames\\. C:\\\\dir \\a\n\t\tline \\(1\\)  \n\n";
-
 it("shows the producer's image understanding text exactly as transcribed", async () => {
   const markdown = readFileSync(
     "../document/testdata/image-understanding-reader.golden.md",
@@ -273,10 +269,15 @@ it("shows the producer's image understanding text exactly as transcribed", async
   ).resolves.toBe(expected);
 });
 
-it("keeps text from another provider byte-for-byte", async () => {
-  await expect(
-    readArtifact(renditionArtifact(escapedImageText), "compatible-ocr.extract-v1"),
-  ).resolves.toBe(escapedImageText);
+it("shows saved text as the document wrote it and leaves its code alone", async () => {
+  const fence = '```py\nre.compile(r"\\d+\\.\\d+")\n\\\\server\\share\n```';
+  const span = "`find . -name \\*.go`";
+  // A literal backtick, then an escaped backslash, each right before a code span.
+  const adjacent = "\\``x\\.y` QX\\-4471 `z`\n\\\\`x\\.y`";
+  const markdown = `Vendor\\: Acme \\$1\\,250\\.00 QX\\-4471 C:\\\\dir\n${fence}\n\\\`not code\\. ${span} end\\.\n${adjacent}\n`;
+  await expect(readArtifact(renditionArtifact(markdown), "pdftext.in-process-v1")).resolves.toBe(
+    `Vendor: Acme $1,250.00 QX-4471 C:\\dir\n${fence}\n\`not code. ${span} end.\n\`\`x\\.y\` QX-4471 \`z\`\n\\\`x\\.y\`\n`,
+  );
 });
 
 it.each(["body digest", "generation header"])("rejects a wrong %s", async (problem) => {

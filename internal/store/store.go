@@ -29,6 +29,10 @@ type Store struct {
 	db                       *sql.DB
 	writeDB                  *sql.DB
 	writeRevision            atomic.Uint64
+	photoSearchRevision      atomic.Uint64
+	commitsInFlight          atomic.Int32
+	photoSearchMemo          photoSearchMemo
+	photoSearchTest          *photoSearchTestHooks
 	postgresConfig           *pgx.ConnConfig // Pinned runtime configuration for independently owned read pools.
 	postgresSchema           string          // Empty for SQLite; PostgreSQL pools use this schema as their search path.
 	postgresPrimaryBound     bool
@@ -641,9 +645,9 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 			return fmt.Errorf("acquiring storage writer: %w", err)
 		}
 	}
-	// PostgreSQL uses the existing broad post-commit invalidation. SQLite's
-	// temporary triggers can narrow that signal to tables Photos reads.
-	capture, dropped := notifyPhotos && s.postgresSchema == "" && s.hasPhotoSubscribers(), false
+	// SQLite's temporary triggers narrow search cache and event invalidation to
+	// tables Photos reads. Fall back to broad invalidation if capture fails.
+	capture, dropped := (counts && s.hasPhotoSearchEntries() || notifyPhotos && s.hasPhotoSubscribers()) && s.postgresSchema == "", false
 	if capture {
 		if capture, err = s.photoEvents.beginPhotoCapture(ctx, tx); err != nil {
 			return err
@@ -681,11 +685,27 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 		}
 	}
 	changed := capture && photoChanged(ctx, tx)
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("%w: %w", errCommitTx, err)
+	if wrote {
+		// Readers bracket their SQLite snapshot with this stamp, so a commit
+		// cannot appear in the snapshot under the previous revision.
+		s.commitsInFlight.Add(1)
+		if !capture || changed {
+			s.photoSearchRevision.Add(1)
+		}
+		if s.photoSearchTest != nil && s.photoSearchTest.beforeCommitHook != nil {
+			s.photoSearchTest.beforeCommitHook()
+		}
 	}
+	commitErr := tx.Commit()
 	if wrote {
 		s.writeRevision.Add(1)
+		if !capture || changed {
+			s.photoSearchRevision.Add(1)
+		}
+		s.commitsInFlight.Add(-1)
+	}
+	if commitErr != nil {
+		return fmt.Errorf("%w: %w", errCommitTx, commitErr)
 	}
 	if dropped {
 		s.photoEvents.installed.Store(false)

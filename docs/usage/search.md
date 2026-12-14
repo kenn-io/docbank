@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-14
+last_edited: 2026-12-14
 title: Automatic and processing search
 description: Choose automatic retrieval or an explicit profile and source-version set.
 ---
@@ -71,8 +71,6 @@ reranking are disabled.
 ## Search by effective date
 
 Processing search ranks documents in force ahead of superseded, expired, and future documents before applying the result limit. It keeps their retrieval scores. The PATH column explains each out-of-force result, for example `(superseded by /leases/lease-2025.pdf)`. Agent output includes `validity` and `validity_reason` fields.
-
-Not in the latest release yet:
 
 ```bash
 docbank search renewal --as-of 2024-06-01

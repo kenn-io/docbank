@@ -174,14 +174,14 @@
             : cause instanceof APIError && cause.code === "stale_revision"
               ? "This smart set changed. Reopen it from Albums to use the latest version."
               : cause instanceof APIError && cause.code === "photo_snapshot_member_not_in_library"
-                ? "A photo left Library while freezing. Try freezing again."
+                ? "A photo left Library while freezing. Try again."
                 : cause instanceof APIError && cause.code === "snapshot_gone"
-                  ? "Frozen results are unavailable. Try freezing again."
+                  ? "Frozen results are unavailable. Try again."
                   : cause instanceof APIError && cause.code === "snapshot_too_large"
-                    ? "Too many photos. Narrow the search and freeze again."
+                    ? "Too many photos. Narrow the search and try again."
                     : cause instanceof APIError &&
                         ["snapshot_capacity", "snapshot_busy"].includes(cause.code)
-                      ? "Photo searches are busy. Try freezing again in a moment."
+                      ? "Photo searches are busy. Try again in a moment."
                       : cause instanceof Error
                         ? cause.message
                         : String(cause);
@@ -222,7 +222,7 @@
   {:else if photos.frozenExpired && !dialog}
     <span role="alert">Frozen results expired.</span>
     {#if saved}<Button size="sm" disabled={busy || photos.blocking} onclick={() => void freeze()}
-        >Freeze again</Button
+        >Refresh results</Button
       >{/if}
   {:else if saved}
     <span class="smart-set-summary">
@@ -265,11 +265,12 @@
       <TextInput ariaLabel={dialog === "smart" ? "Search name" : "Album name"} bind:value={name} />
       {#if error}<p role="alert">{error}</p>{/if}
       {#if dialog === "album" && photos.frozenExpired}<p role="alert">
-          Frozen results expired. Freeze again to save this album.
+          Frozen results expired. Refresh results to save this album.
         </p>{/if}
       {#if dialog === "album" && !frozen}<Button
           disabled={busy || !saved}
-          onclick={() => void freeze()}>Freeze again</Button
+          onclick={() => void freeze()}
+          >{photos.frozenExpired ? "Refresh results" : "Freeze again"}</Button
         >{/if}
       {#if dialog === "album"}<PhotoAlbumPending
           {albums}

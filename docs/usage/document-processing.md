@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-31
+last_edited: 2026-12-14
 title: Document processing
 description: Preview, consent to, and run document processing. The original version is never changed.
 ---
@@ -34,13 +34,20 @@ in name order, then moves it to the shared server with its extractor, chunks,
 comparison metric, normalization setting, and existing vectors. Only new or
 changed content needs embedding.
 
-If another model, text format, or formatted input limit above 2,046 rune tokens
-requires a separate built-in index, the preview tells you before downloading or
-starting work, and your original index stays intact. Vaults without compatible
-indexed recipes use the built-in `local-text` profile with Nomic and the
-plaintext extractor. When no configured recipe moves, an existing saved built-in
-index continues adding missing content, while a moved recipe replaces that
-built-in selection for new imports. Mixed recipes keep image and other bindings
+If another model, text format, or input limit requires a separate built-in
+index, the preview tells you before downloading or starting work, and your
+original index stays intact. Vaults without compatible indexed recipes use the
+built-in `local-text` profile with Granite 30M and the plaintext extractor. Its
+chunks contain up to 510 characters. Saved and inherited built-in Nomic setups
+move automatically on the next daemon start. Configured profiles and
+`--embedding-server` selections keep their model. Docbank rebuilds the index
+in the background; names and text remain searchable until the first pass
+finishes. During the rebuild, hybrid and automatic searches use
+names and text, and explicit semantic searches report that meaning search is
+unavailable. Documents that cannot be indexed by meaning remain searchable by
+name and text. If the embedding server fails to start, restart the daemon to try
+again. The previous Nomic vectors remain stored but unused. A moved
+recipe replaces the built-in selection for new imports. Mixed recipes keep image and other bindings
 on their configured providers. Local setup moves one profile; other configured
 profiles still need their providers. Restarting the daemon restores the saved
 profile, including existing watches.
@@ -62,6 +69,20 @@ can't reach files that stay with Voyage. A text-only model leaves
 media unchanged. The preview lists each moved profile and the providers retained
 within consented profiles, with reasons.
 If nothing can move, the command saves nothing and exits with an error.
+
+For opt-in Nemotron 3.5 Embed 8B on a shared Kennembed server, select the Q4_K_M
+text model and its native vector width:
+
+```bash
+docbank processing local --embedding-server http://127.0.0.1:8080/v1 --embedding-model maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M --embedding-dimensions 4096
+```
+
+The server must already serve that model. Docbank applies `passage: ` to extracted
+text chunks and `query: ` to searches. Eligible rendition bindings keep their
+chunking settings and use a new vector space. Try a small vault first: a
+4,096-value float32 vector takes 16 KiB per chunk before index overhead. PDFs, Office files and
+scans need a processing profile that already extracts or OCRs their text; this
+setting does not add an extractor or send original files to Nemotron.
 
 To see what setup would do before you run it, add `--dry-run --json` to either
 command. It lists each current or newly selected embedding lane, with its
@@ -120,7 +141,7 @@ indexing is enabled. If restart fails, the choice stays saved, and you can run
 
 To set up local text search in the web app:
 
-1. Open **Settings → Search by meaning** (from the gear icon in the header) and
+1. Open **Settings → Search by meaning** (from **Settings** in the sidebar) and
    review the download size.
 2. Choose **Turn on** to approve setup. Setup starts the server and saves the
    indexing choice for this vault and new imports.
@@ -137,6 +158,7 @@ embedding server and listed Docbank among the apps that use it, Docbank indexes
 through that server at its next launch instead, and **Search by meaning** shows
 the server's address. If setup fails, choose **Turn on** to try again. Existing
 configured providers keep their settings and win over both shared choices.
+`docbank daemon status --json` reports whether search by meaning is on, off, awaiting a restart, starting, failed, or unreadable.
 
 For other processing, configure a profile along with its referenced rendition,
 embedding, and retrieval profiles, then pick a name listed by
@@ -220,10 +242,13 @@ selection changed, inspect it again before retrying.
 Human output shows source, evidence, and map digests, plus each page's byte
 span, accepted atom count, and ordered and unordered gap counts, without
 printing original text. `--json` returns the complete
-`native-pdf-preparation/v1` envelope, **including unredacted text**. Treat
-any saved JSON like the original document. Agents can use the same JSON command
-or authenticated `POST /api/v1/redaction/prepare`. The browser uses the same
-preparation in its [PDF review editor](#review-a-pdf-in-the-browser). Local MCP agents can
+`native-pdf-preparation/v1` envelope, **including unredacted text**. Treat any
+saved JSON like the original document. Agents can use the same JSON command or
+authenticated `POST /api/v1/redaction/prepare`. The browser uses the same
+preparation in its [PDF review editor](#review-a-pdf-in-the-browser). The web
+app offers **Redact PDF** only when the
+[page helper](../architecture/page-images.md) is configured and passes its
+startup check; the daemon log records why a check failed. Local MCP agents can
 [save a preparation for the same resolver](mcp.md#prepare-a-retained-pdf-for-review).
 
 Preparation returns coverage gaps for you to inspect. Every ordered gap must be
@@ -233,20 +258,28 @@ output PDF. Keep the complete envelope with its evidence and frames; the map
 alone is not an execution authorization. This command applies no masks and
 creates no retained job or output PDF.
 
-Not in the latest release yet: PDFs printed from a browser no longer report a
+PDFs printed from a browser no longer report a
 gap at every space whose box catches ink from the letter beside it, so you can
 mask a single word. Ligatures such as "ffi" that a browser draws as one glyph
 are accepted when the font's own text for the glyph spells the same letters.
 Font-mapped ligatures (`ff`, `fi`, `fl`, `ffi`, `ffl`, `st`) in LaTeX and
 LibreOffice PDFs are also accepted without `/ActualText`, and page boxes with
 extra decimal precision (such as LibreOffice A4 exports) pass admission.
-Table borders, underlines and horizontal rules drawn as thin horizontal or
-vertical lines or bars no longer need a whole-page mask, so you can mask single
-words in LibreOffice and LaTeX documents with tables, in browser PDFs with
-tables, and in email PDFs that Docbank renders. Opaque-white background
-rectangles that change zero rendered pixels (such as browser table fills printed
-without background graphics or white page fills) also no longer need a
-whole-page mask; visible shaded cells still do.
+Table borders, underlines, horizontal rules (including browser `<hr>` inset
+bevels and mitered multi-color CSS borders), and thin stroked rectangular or
+rounded rectangular frames (at least 24 pt on their longer side, up to 1 pt
+stroke) no longer need
+a whole-page mask, so you can mask single words in LibreOffice and LaTeX
+documents with tables, in browser PDFs with tables, rounded cards, pills, or
+bordered callouts, and in
+email PDFs that Docbank renders (including warning banners and horizontal
+rules). Opaque-white
+paths that change zero rendered pixels (such as browser table cells, rounded
+cards, pills, or white borders printed without background graphics, and white
+page fills) also no longer
+need a whole-page mask; standalone bevels, circles, ovals, small stroked
+squares (such as
+checkboxes), thicker borders, and visible shaded cells still do.
 
 The entire PDF must fit within 64 MiB and 16 pages. Retained evidence is capped
 at 8 MiB and the full result at 15 MiB. Preparation work has a 60-second request
@@ -709,14 +742,14 @@ represented in OPT.
 docbank redaction package selection.json recipient.zip --json
 ```
 
-Not in the latest release yet:
+To also write a deterministic, recipient-safe Markdown cover sheet beside the
+ZIP without replacing an existing file, add `--cover-sheet`:
 
 ```sh
 docbank redaction package selection.json recipient.zip --cover-sheet delivery-cover.md --json
 ```
 
-Passing `--cover-sheet` writes a deterministic, recipient-safe Markdown cover
-sheet beside the ZIP without replacing an existing file. It records the archive
+The cover sheet records the archive
 name, size, whole-archive SHA-256, `receipt.json` SHA-256, load-file and mapping
 hashes, each document's ordered Bates range and PDF/text hashes, and the
 verification boundary, with no private review paths or payloads. JSON output
@@ -841,8 +874,6 @@ PDFium checks for masks and reviewed text against those reviews and for visible
 Bates labels against `receipt.json` across every document in order
 (`masks_text_and_numbers`), and refuses mismatches or unsupported verifier
 versions without falling back.
-
-Not in the latest release yet:
 
 ```sh
 docbank redaction package verify recipient.zip

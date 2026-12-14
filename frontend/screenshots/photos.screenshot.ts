@@ -327,9 +327,9 @@ test("Hidden photos lock, unlock, unhide, expire, and discard previews", async (
     await tab.close();
     const token = new URLSearchParams(webURL.hash.slice(1)).get("web_session")!;
     await withPhotoAPI(webURL, () => revokeWebSession(undefined, { session: token }));
-    await expect(
-      page.getByText("The browser session expired or was rejected. Run `docbank web` again."),
-    ).toBeVisible({ timeout: 6000 });
+    await expect(page.getByText("The browser session expired or was rejected.")).toBeVisible({
+      timeout: 6000,
+    });
     await expect(page.locator("[data-asset]")).toHaveCount(0);
   });
 });

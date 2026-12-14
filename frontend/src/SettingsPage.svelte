@@ -9,20 +9,14 @@
     type SearchByMeaningState,
     type SettingsCategory,
   } from "@kenn-io/kit-ui";
-  import ArchiveIcon from "@lucide/svelte/icons/archive";
-  import CalendarIcon from "@lucide/svelte/icons/calendar";
-  import ImageIcon from "@lucide/svelte/icons/image";
-  import ScanSearchIcon from "@lucide/svelte/icons/scan-search";
-  import FolderIcon from "@lucide/svelte/icons/folder";
-  import ShieldCheckIcon from "@lucide/svelte/icons/shield-check";
   import * as generated from "./generated/docbank.js";
-  import { APIError } from "./api-transport.js";
+  import type { DocbankRestart } from "./docbankRestart.svelte.js";
+  import RestartDocbank from "./RestartDocbank.svelte";
   import SettingsBackups from "./SettingsBackups.svelte";
   import SettingsDefaults from "./SettingsDefaults.svelte";
   import SettingsWatchedFolders from "./SettingsWatchedFolders.svelte";
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
-    errorText,
     type SearchByMeaningSetup,
     type SettingsSectionID,
     type TagChoices,
@@ -33,6 +27,7 @@
     session,
     tags,
     searchByMeaning,
+    restart,
     onauthfailure,
     onreadsearchbymeaning,
     onturnonsearchbymeaning,
@@ -42,18 +37,19 @@
     session: string;
     tags: TagChoices;
     searchByMeaning: SearchByMeaningSetup;
+    restart: DocbankRestart;
     onauthfailure: (cause: unknown) => void;
-    onreadsearchbymeaning: () => () => void;
+    onreadsearchbymeaning: () => void;
     onturnonsearchbymeaning: () => void;
   } = $props();
 
   const categories: SettingsCategory[] = [
-    { id: "backups", label: "Backups", icon: ArchiveIcon },
-    { id: "date-search", label: "Date search", icon: CalendarIcon },
-    { id: "photos", label: "Photos", icon: ImageIcon },
-    { id: "search-by-meaning", label: "Search by meaning", icon: ScanSearchIcon },
-    { id: "watched-folders", label: "Watched folders", icon: FolderIcon },
-    { id: "protected-folders", label: "Protected folders", icon: ShieldCheckIcon },
+    { id: "backups", label: "Backups" },
+    { id: "date-search", label: "Date search" },
+    { id: "photos", label: "Photos" },
+    { id: "search-by-meaning", label: "Search by meaning" },
+    { id: "watched-folders", label: "Watched folders" },
+    { id: "protected-folders", label: "Protected folders" },
   ];
   $effect(() => {
     if (location.hash !== `#${section}`)
@@ -97,56 +93,33 @@
   });
 
   const meaning = $derived(searchByMeaning.status);
-  const meaningRow = $derived(rowState(meaning, searchByMeaning.pending));
-  let restarting = $state(false);
-  let restartError = $state("");
-  let restartStarted = $state(false);
-  let restartTimedOut = $state(false);
-  // Set when the server only restarts for the computer running Docbank.
-  let restartHint = $state("");
-  let watchRefresh = $state(0);
-
+  const meaningRow = $derived(
+    rowState(
+      meaning,
+      searchByMeaning.pending,
+      searchByMeaning.reading || !!searchByMeaning.readError,
+    ),
+  );
   $effect(() => {
-    if (section === "search-by-meaning") return untrack(onreadsearchbymeaning);
-  });
-
-  $effect(() => {
-    if (!restartStarted) return;
-    const timer = setTimeout(() => (restartTimedOut = true), 15_000);
-    return () => clearTimeout(timer);
+    if (section === "search-by-meaning") untrack(onreadsearchbymeaning);
   });
 
   function rowState(
     status: generated.LocalTextStatus | undefined,
     pending: boolean,
+    stale: boolean,
   ): SearchByMeaningState | undefined {
     if (pending) return { kind: "downloading", doneBytes: 0, totalBytes: 0 };
     if (!status) return undefined;
     if (status.restart_required) return { kind: "on" };
+    // A total of 0 shows a spinner and the keyword search line without a count.
+    if (status.rebuilding) return { kind: "indexing", done: 0, total: 0 };
     if (status.active) return status.provider === "ollama" ? { kind: "ollama" } : { kind: "on" };
+    // A read that is running or failed can't vouch for the download size, so Turn on waits.
+    if (stale) return undefined;
     return status.download_bytes > 0
       ? { kind: "off", downloadBytes: status.download_bytes }
       : { kind: "downloaded" };
-  }
-
-  async function restart(): Promise<void> {
-    restarting = true;
-    restartError = "";
-    restartHint = "";
-    try {
-      await generated.restartForSettings({ session });
-      restartStarted = true;
-    } catch (cause) {
-      if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
-      else if (cause instanceof APIError && cause.code === "restart_not_required") {
-        onreadsearchbymeaning();
-        watchRefresh++;
-      } else if (cause instanceof APIError && cause.code === "loopback_only")
-        restartHint = errorText(cause);
-      else restartError = errorText(cause);
-    } finally {
-      restarting = false;
-    }
   }
 </script>
 
@@ -158,25 +131,15 @@
       {:else if id === "search-by-meaning"}
         {@render searchByMeaningSection()}
       {:else if id === "watched-folders"}
-        <SettingsWatchedFolders
-          {session}
-          {tags}
-          {onauthfailure}
-          {restarting}
-          {restartStarted}
-          {restartTimedOut}
-          {watchRefresh}
-          onrestart={restart}
-        />
-        {#if restartHint}<p class="hint" role="status">{restartHint}</p>{/if}
-        {#if restartError}<p class="error" role="alert">{restartError}</p>{/if}
+        <SettingsWatchedFolders {session} {tags} {onauthfailure} {restart} />
       {:else if id === "protected-folders"}
         <SettingsProtectedFolders {session} {onauthfailure} />
       {:else}
-        {#key id}<SettingsDefaults
+        {#key `${id}:${restart.notRequired}`}<SettingsDefaults
             section={id === "photos" ? "photos" : "date-search"}
             {session}
             {onauthfailure}
+            restart={restartControl}
           />{/key}
       {/if}
     {/snippet}
@@ -196,6 +159,7 @@
               : {
                   name: "",
                   keepsIndex: "",
+                  turningOn: meaning?.rebuilding ? "Rebuilding" : "Turning on",
                   ...(meaning?.server && { on: `On · ${meaning.server}` }),
                 }}
             readonly={meaningRow.kind === "ollama"}
@@ -214,35 +178,14 @@
         <Button size="sm" onclick={() => onreadsearchbymeaning()}>Try again</Button>
       {/if}
       {#if meaning?.restart_required}
-        {#if restartHint}
-          <p class="hint" role="status">
-            {#each restartHint.split("docbank daemon restart") as part, i}{#if i}<code
-                  >docbank daemon restart</code
-                >{/if}{part}{/each}
-          </p>
-        {:else}
-          <Button
-            tone="info"
-            surface="soft"
-            busy={restarting}
-            busyLabel="Restarting"
-            disabled={restartStarted}
-            onclick={() => void restart()}>Restart Docbank</Button
-          >
-        {/if}
-        {#if restartTimedOut}
-          <p class="error" role="alert">
-            If a new window didn't open, open Docbank from Kenn or run <code>docbank web</code>.
-          </p>
-        {:else if restartStarted}
-          <p class="status" role="status">Continuing in a new window</p>
-        {/if}
-        {#if restartError}
-          <p class="error" role="alert">{restartError}</p>
-        {/if}
+        <RestartDocbank {restart} />
       {/if}
     </div>
   </SettingsSection>
+{/snippet}
+
+{#snippet restartControl()}
+  <RestartDocbank {restart} />
 {/snippet}
 
 <style>
@@ -327,24 +270,7 @@
     color: var(--text-secondary);
   }
 
-  .status {
-    color: var(--text-secondary);
-  }
-
   .error {
     color: var(--accent-red);
-  }
-
-  .hint {
-    color: var(--text-secondary);
-    line-height: 1.6;
-  }
-
-  .hint code {
-    padding: 0.1em 0.4em;
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface-hover);
-    font-size: 0.85em;
-    white-space: nowrap;
   }
 </style>

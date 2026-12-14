@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   loadTagHotkeys,
   isTagHotkeyVaultID,
@@ -20,30 +20,33 @@ function memoryStorage() {
   };
 }
 
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubGlobal("localStorage", memoryStorage()));
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe("tag hotkey preferences", () => {
   it("persists only versioned digit-to-tag IDs in a vault UUID namespace", () => {
-    const storage = memoryStorage();
-    expect(saveTagHotkeys(storage, vaultA, { "1": tax, "9": reviewed })).toBe(true);
+    const storage = localStorage;
+    expect(saveTagHotkeys(vaultA, { "1": tax, "9": reviewed })).toBe(true);
 
     expect(tagHotkeyStorageKey(vaultA)).toBe(`docbank:tag-hotkeys:v1:${vaultA}`);
     expect(storage.getItem(tagHotkeyStorageKey(vaultA))).toBe(
       JSON.stringify({ version: 1, bindings: { "1": tax, "9": reviewed } }),
     );
-    expect(loadTagHotkeys(storage, vaultA)).toEqual({
+    expect(loadTagHotkeys(vaultA)).toEqual({
       "1": tax,
       "9": reviewed,
     });
   });
 
   it("isolates preferences for two vaults", () => {
-    const storage = memoryStorage();
-    saveTagHotkeys(storage, vaultA, { "1": tax });
-    saveTagHotkeys(storage, vaultB, { "1": reviewed });
+    saveTagHotkeys(vaultA, { "1": tax });
+    saveTagHotkeys(vaultB, { "1": reviewed });
 
-    expect(loadTagHotkeys(storage, vaultA)).toEqual({ "1": tax });
-    expect(loadTagHotkeys(storage, vaultB)).toEqual({ "1": reviewed });
+    expect(loadTagHotkeys(vaultA)).toEqual({ "1": tax });
+    expect(loadTagHotkeys(vaultB)).toEqual({ "1": reviewed });
   });
 
   it.each([
@@ -53,9 +56,9 @@ describe("tag hotkey preferences", () => {
     ["bad key", JSON.stringify({ version: 1, bindings: { "0": tax } })],
     ["bad tag ID", JSON.stringify({ version: 1, bindings: { "1": "tax" } })],
   ])("rejects %s", (_name, payload) => {
-    const storage = memoryStorage();
+    const storage = localStorage;
     storage.setItem(tagHotkeyStorageKey(vaultA), payload);
-    expect(loadTagHotkeys(storage, vaultA)).toEqual({});
+    expect(loadTagHotkeys(vaultA)).toEqual({});
   });
 
   it("tolerates blocked storage reads and writes", () => {
@@ -68,17 +71,19 @@ describe("tag hotkey preferences", () => {
       }),
     };
 
-    expect(loadTagHotkeys(blocked, vaultA)).toEqual({});
-    expect(saveTagHotkeys(blocked, vaultA, { "1": tax })).toBe(false);
+    vi.stubGlobal("localStorage", blocked);
+    expect(loadTagHotkeys(vaultA)).toEqual({});
+    expect(saveTagHotkeys(vaultA, { "1": tax })).toBe(false);
   });
 
   it("rejects untrusted vault namespaces and invalid values before storage", () => {
-    const storage = memoryStorage();
+    const storage = localStorage;
     expect(isTagHotkeyVaultID(vaultA)).toBe(true);
     expect(isTagHotkeyVaultID("short-lived-session")).toBe(false);
-    expect(loadTagHotkeys(storage, "short-lived-session")).toEqual({});
-    expect(saveTagHotkeys(storage, "short-lived-session", { "1": tax })).toBe(false);
-    expect(saveTagHotkeys(storage, vaultA, { "1": "tax" })).toBe(false);
-    expect(storage.entries.size).toBe(0);
+    expect(loadTagHotkeys("short-lived-session")).toEqual({});
+    expect(saveTagHotkeys("short-lived-session", { "1": tax })).toBe(false);
+    expect(saveTagHotkeys(vaultA, { "1": "tax" })).toBe(false);
+    expect(storage.getItem(tagHotkeyStorageKey("short-lived-session"))).toBeNull();
+    expect(storage.getItem(tagHotkeyStorageKey(vaultA))).toBeNull();
   });
 });

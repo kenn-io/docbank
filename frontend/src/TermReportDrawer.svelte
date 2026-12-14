@@ -1,3 +1,8 @@
+<script module lang="ts">
+  import { Drafts, draftKey } from "@kenn-io/kit-ui";
+  const reportDrafts = new Drafts("docbank-term-report");
+</script>
+
 <script lang="ts">
   import { drawerPage } from "./drawerNavigation.js";
   import DrawerShell from "./DrawerShell.svelte";
@@ -68,7 +73,52 @@
       terms: [newTerm(1, initialExpression)],
     };
   }
-  let draft = $state<Request>(untrack(newDraft));
+  // Each search the report starts from has its own draft. Typed terms come back; dates stay fresh.
+  let key = untrack(() => draftKey("terms", initialExpression));
+  const termsKey = () => key;
+  const typed = (terms: Term[]) => terms.map(({ expression, syntax }) => ({ expression, syntax }));
+  function storedTerms(): Term[] | undefined {
+    try {
+      const value = JSON.parse(reportDrafts.get(termsKey()) ?? "null");
+      if (
+        value?.v === 1 &&
+        Array.isArray(value.terms) &&
+        value.terms.length &&
+        value.terms.every(
+          (term: { expression: unknown; syntax: unknown }) =>
+            typeof term?.expression === "string" && typeof term.syntax === "string",
+        )
+      )
+        return value.terms.map((term: { expression: string; syntax: string }, i: number) => ({
+          ...newTerm(i + 1, term.expression),
+          syntax: term.syntax,
+        }));
+    } catch {
+      // A damaged draft is ignored.
+    }
+  }
+  let draft = $state<Request>(
+    untrack(() => {
+      const fresh = newDraft();
+      return { ...fresh, terms: storedTerms() ?? fresh.terms };
+    }),
+  );
+  let baseline = untrack(() => JSON.stringify(typed(newDraft().terms)));
+  let written = false;
+
+  $effect(() => {
+    if (!editing) return;
+    const value = JSON.stringify(typed(draft.terms));
+    untrack(() => {
+      if (value !== baseline) {
+        reportDrafts.set(termsKey(), JSON.stringify({ v: 1, terms: typed(draft.terms) }));
+        written = true;
+      } else if (written) {
+        reportDrafts.discard(termsKey());
+        written = false;
+      }
+    });
+  });
   let history = $state<TermReportHistory[]>([]);
   let historyTotal = $state(0);
   let historyLoading = $state(false);
@@ -302,13 +352,18 @@
 
   function openDraft(): void {
     clearSelectionConflict();
-    draft = newDraft();
+    key = draftKey("terms", initialExpression);
+    const fresh = newDraft();
+    baseline = JSON.stringify(typed(fresh.terms));
+    draft = { ...fresh, terms: storedTerms() ?? fresh.terms };
     editing = true;
     error = "";
     notice = null;
   }
 
   function cancelDraft(): void {
+    if (written) reportDrafts.discard(termsKey());
+    written = false;
     clearSelectionConflict();
     editing = false;
     error = "";
@@ -317,7 +372,7 @@
 
   function useHistory(item: TermReportHistory): void {
     clearSelectionConflict();
-    editing = true;
+    if (!editing) openDraft();
     const source = item.request;
     draft = {
       ...source,
@@ -360,6 +415,7 @@
     }
     busy = true;
     const submittedFingerprint = JSON.stringify(draft);
+    const submittedTerms = reportDrafts.get(termsKey());
     const submittedSelection = JSON.stringify(draft.selected_documents);
     const currentSession = session;
     const epoch = generation;
@@ -371,6 +427,11 @@
         date_choices: [],
       };
       const summary = await api.createTermReport(request, { session: currentSession });
+      // Terms typed after this report started stay stored.
+      if (reportDrafts.get(termsKey()) === submittedTerms) {
+        reportDrafts.discard(termsKey());
+        written = false;
+      }
       if (epoch !== generation || currentSession !== session) return;
       if (submittedSelection === JSON.stringify(draft.selected_documents)) clearSelectionConflict();
       review = [];

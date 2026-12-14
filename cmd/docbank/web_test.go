@@ -193,18 +193,28 @@ func TestRunWebHostedProviderAndVaultTargets(t *testing.T) {
 		require.ErrorContains(t, err, "--vault requires --provider")
 	})
 
-	t.Run("invalid provider name fails validation", func(t *testing.T) {
+	t.Run("unknown or badly formed provider name lists the providers", func(t *testing.T) {
 		c, _ := newServer("", nil, http.StatusOK)
 		var out bytes.Buffer
-		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "Bad Name"}, nil)
-		require.ErrorContains(t, err, "invalid provider name")
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "Work"}, nil)
+		require.EqualError(t, err, `no provider named "Work"; providers: "work"`)
 	})
 
-	t.Run("unknown provider fails clearly", func(t *testing.T) {
-		c, _ := newServer("", nil, http.StatusOK)
+	t.Run("unknown vault name lists the vaults in order", func(t *testing.T) {
+		c, _ := newServer("", []map[string]string{
+			{"id": vaultA, "name": "Studio documents"},
+			{"id": vaultB, "name": "Archive"},
+		}, http.StatusOK)
 		var out bytes.Buffer
-		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "missing"}, nil)
-		require.ErrorContains(t, err, `no provider named "missing"`)
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "work", vault: "x"}, nil)
+		require.EqualError(t, err, `provider work has no vault "x"; vaults: "Archive" (ID `+vaultB+`), "Studio documents" (ID `+vaultA+`)`)
+	})
+
+	t.Run("unknown vault name on a provider without vaults says so", func(t *testing.T) {
+		c, _ := newServer("", []map[string]string{}, http.StatusOK)
+		var out bytes.Buffer
+		err := runWeb(t.Context(), &out, t.TempDir(), c, webOptions{noBrowser: true, provider: "work", vault: "x"}, nil)
+		require.EqualError(t, err, `provider work has no vault "x"; vaults: none`)
 	})
 
 	t.Run("canonical vault UUID opens hosted route under base_path without calling discovery", func(t *testing.T) {

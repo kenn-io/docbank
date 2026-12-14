@@ -1,16 +1,53 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/kit/safefileio"
 )
+
+func TestKataAllowedProjectsTOML(t *testing.T) {
+	t.Setenv("DKE_TEST_KATA_KEY", "synthetic-token")
+	for _, tc := range []struct{ name, value, wantError string }{
+		{"valid", `["ops", "notes"]`, ""},
+		{"empty", `[]`, ""},
+		{"duplicate", `["ops", "ops"]`, "duplicate allowed_projects"},
+		{"invalid", `["bad#project"]`, "invalid or duplicate allowed_projects"},
+		{"mixed", `["ops", 1]`, "allowed_projects must be an array of project names"},
+		{"scalar", `"ops"`, "allowed_projects must be an array of project names"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			text := "[integrations.kata]\nenabled=true\nendpoint='http://127.0.0.1:7777'\napi_key_env='DKE_TEST_KATA_KEY'\nallowed_projects=" + tc.value
+			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(text), 0600))
+			cfg, err := Load(root)
+			require.NoError(t, err)
+			connection, err := cfg.Integrations.Kata.Resolve(root)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			if tc.name == "valid" {
+				require.Equal(t, []string{"ops", "notes"}, connection.AllowedProjects)
+			}
+			var encoded bytes.Buffer
+			require.NoError(t, toml.NewEncoder(&encoded).Encode(map[string]any{"integrations": cfg.Integrations}))
+			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), encoded.Bytes(), 0600))
+			reloaded, err := Load(root)
+			require.NoError(t, err)
+			require.Equal(t, cfg.Integrations.Kata.AllowedProjects, reloaded.Integrations.Kata.AllowedProjects)
+		})
+	}
+}
 
 func TestKataConfigErrorsOnlyBlockIntegrationResolution(t *testing.T) {
 	t.Setenv("DKE_TEST_KATA_KEY", "synthetic-token")
@@ -110,7 +147,7 @@ func TestKataEndpointRestrictionsAndNormalization(t *testing.T) {
 }
 
 func TestKataCredentials(t *testing.T) {
-	root := t.TempDir()
+	root := privateSecretDir(t)
 	t.Setenv("DKE_TEST_KATA_KEY", "synthetic-token")
 	cfg := KataConfig{Enabled: true, Endpoint: "http://127.0.0.1:7777", APIKeyEnv: "DKE_TEST_KATA_KEY"}
 	got, err := cfg.Resolve(root)
@@ -126,13 +163,20 @@ func TestKataCredentials(t *testing.T) {
 	got, err = cfg.Resolve(root)
 	require.NoError(t, err)
 	require.Equal(t, "synthetic-file-token", got.APIKey)
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
+	cfg.APIKeyFile = "~/kata-key"
+	got, err = cfg.Resolve(t.TempDir())
+	require.NoError(t, err)
+	require.Equal(t, "synthetic-file-token", got.APIKey)
 	require.NoError(t, os.WriteFile(keyFile, []byte("synthetic-file-token"+strings.Repeat(" ", 4096)), 0600))
 	_, err = cfg.Resolve(root)
-	require.ErrorContains(t, err, "at most 4096 bytes")
+	require.ErrorContains(t, err, "credential is missing or invalid")
 	missing := cfg
 	missing.APIKeyFile = "missing-key"
 	_, err = missing.Resolve(root)
-	require.ErrorContains(t, err, "api_key_file is missing or unreadable")
+	require.ErrorContains(t, err, "api_key_file: file is missing")
+	require.NotContains(t, err.Error(), "missing-key")
 	cfg.APIKeyEnv = "DKE_TEST_KATA_KEY"
 	_, err = cfg.Resolve(root)
 	require.ErrorContains(t, err, "exactly one")

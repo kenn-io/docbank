@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -82,6 +84,17 @@ var daemonStatusCmd = &cobra.Command{
 		}
 		rec, info, ok, err := daemonconn.Find(cmd.Context(), layout.Root)
 		out := map[string]any{"running": ok}
+		if daemonStatusJSON {
+			var unreachable *kitdaemon.UnreachableError
+			live := rec.PID != 0 || (errors.As(err, &unreachable) && unreachable.Record.PID != 0)
+			if !ok && live {
+				out["running"] = true
+				err = nil
+			}
+			if ok || live {
+				out["search_by_meaning"] = readMeaningStatus(cmd.Context(), ok)
+			}
+		}
 		switch {
 		case err != nil:
 			return err
@@ -106,6 +119,31 @@ var daemonStatusCmd = &cobra.Command{
 		}
 		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  ")), out)
 	},
+}
+
+type meaningStatus struct {
+	State           string `json:"state"`
+	Reason          string `json:"reason,omitempty"`
+	Provider        string `json:"provider,omitempty"`
+	Server          string `json:"server,omitempty"`
+	RestartRequired bool   `json:"restart_required,omitempty"`
+}
+
+func readMeaningStatus(ctx context.Context, discovered bool) meaningStatus {
+	unreadable := meaningStatus{State: "unreadable"}
+	if !discovered {
+		return unreadable
+	}
+	connection, found, err := daemonconn.Running(ctx)
+	if err != nil || !found {
+		return unreadable
+	}
+	defer func() { _ = connection.Close() }()
+	status, err := connection.API().GetLocalTextStatus(ctx)
+	if err != nil || status == nil || !slices.Contains([]string{"on", "off", "awaiting_restart", "starting", "failed", "unreadable"}, status.State) || !slices.Contains([]string{"", "local", "ollama", "configured"}, status.Provider) {
+		return unreadable
+	}
+	return meaningStatus{State: status.State, Reason: status.Reason, Provider: status.Provider, Server: status.Server, RestartRequired: status.RestartRequired}
 }
 
 // daemonLifetime is empty for a foreground daemon, which has no idle exit.
@@ -149,7 +187,7 @@ var daemonStopCmd = &cobra.Command{
 	},
 }
 
-var daemonRestartOpenWeb bool
+var daemonRestartOpenWeb, daemonRestartKeepLifetime bool
 
 var daemonRestartCmd = &cobra.Command{
 	Example: `  docbank daemon restart`,
@@ -163,7 +201,7 @@ daemon was running.`,
 		if err != nil {
 			return err
 		}
-		rec, wasRunning, err := daemonconn.Restart(cmd.Context(), layout.Root, !daemonRestartOpenWeb)
+		rec, wasRunning, err := daemonconn.Restart(cmd.Context(), layout.Root, !daemonRestartOpenWeb && !daemonRestartKeepLifetime)
 		if err != nil {
 			return err
 		}
@@ -189,6 +227,8 @@ daemon was running.`,
 func init() {
 	daemonRestartCmd.Flags().BoolVar(&daemonRestartOpenWeb, "open-web", false, "open the web application after restarting")
 	_ = daemonRestartCmd.Flags().MarkHidden("open-web")
+	daemonRestartCmd.Flags().BoolVar(&daemonRestartKeepLifetime, "keep-lifetime", false, "keep an automatic daemon automatic after restarting")
+	_ = daemonRestartCmd.Flags().MarkHidden("keep-lifetime")
 	daemonStatusCmd.Flags().BoolVar(&daemonStatusJSON, "json", false, "print JSON to stdout")
 	daemonCmd.AddCommand(daemonRunCmd, daemonStartCmd, daemonStatusCmd, daemonStopCmd, daemonRestartCmd)
 	rootCmd.AddCommand(daemonCmd)

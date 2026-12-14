@@ -10,7 +10,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function setup(entry: "header" | "text", deferCompletion = false) {
+function setup(
+  entry: "header" | "text",
+  deferCompletion = false,
+  state: { vectors: boolean; runtimeFailures?: number } = { vectors: true },
+) {
   history.replaceState(null, "", "/#web_session=short-lived&web_upload_secret=proof");
   vi.stubGlobal(
     "ResizeObserver",
@@ -51,10 +55,15 @@ function setup(entry: "header" | "text", deferCompletion = false) {
   };
   const json = (value: unknown) => Response.json(value);
   let extracted = false;
+  let runtimeFailures = state.runtimeFailures ?? 0;
   let finishProcessing!: () => void;
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
     if (url === "/api/v1/path?path=%2F") return json(root);
+    if (url === "/api/v1/pages/runtime") {
+      if (runtimeFailures-- > 0) throw new TypeError("Failed to fetch");
+      return json({ runtime_available: true });
+    }
     if (url === "/api/v1/nodes/1/children?limit=1000&offset=0")
       return json({ directory: root, items: [file], total: 1, limit: 1000, offset: 0 });
     if (url === "/api/v1/nodes/2") return json({ ...file, path: "/report.pdf" });
@@ -132,7 +141,7 @@ function setup(entry: "header" | "text", deferCompletion = false) {
           name: "private",
           fingerprint,
           rendition: true,
-          embedding_bindings: entry === "header" ? ["embed"] : [],
+          embedding_bindings: entry === "header" && state.vectors ? ["embed"] : [],
         },
       ]);
     if (url === "/api/v1/processing/plans")
@@ -172,6 +181,16 @@ function setup(entry: "header" | "text", deferCompletion = false) {
   render(App);
   return { fetchMock, versionID, finishProcessing: () => finishProcessing() };
 }
+
+it("retries a failed page helper read on Refresh", async () => {
+  const { fetchMock } = setup("header", false, { vectors: true, runtimeFailures: 1 });
+  await fireEvent.click(await screen.findByRole("cell", { name: "report.pdf" }));
+  await screen.findByRole("button", { name: "Extract text" });
+  expect(fetchMock.mock.calls.some(([input]) => input === "/api/v1/pages/runtime")).toBe(true);
+  expect(screen.queryByRole("button", { name: "Redact PDF" })).toBeNull();
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
+  expect(await screen.findByRole("button", { name: "Redact PDF" })).toBeTruthy();
+});
 
 it.each(["header", "text"] as const)("opens exact-version processing from %s", async (entry) => {
   const { fetchMock, versionID } = setup(entry);
@@ -232,3 +251,21 @@ it.each([false, true])(
     ).toBeTruthy();
   },
 );
+
+it("opens search by meaning settings from Similar documents", async () => {
+  const state = { vectors: true };
+  setup("header", false, state);
+  await fireEvent.click(await screen.findByRole("cell", { name: "report.pdf" }));
+  const similarButton = await screen.findByRole("button", {
+    name: "Find documents similar to report.pdf",
+  });
+  state.vectors = false;
+  await fireEvent.click(similarButton);
+  const drawer = await screen.findByRole("region", { name: "Similar documents" });
+  await fireEvent.click(
+    await within(drawer).findByRole("button", { name: "Set up search by meaning" }),
+  );
+  expect(location.pathname).toBe("/settings");
+  expect(location.hash).toBe("#search-by-meaning");
+  expect(screen.queryByRole("region", { name: "Similar documents" })).toBeNull();
+});

@@ -121,6 +121,9 @@ SHA-256, and size. No operation falls back to the current head.
 | Cancel an exact job | `POST /api/v1/pages/jobs/{id}/cancel` |
 | Read PNG bytes bound to source, page, frame, recipe and image hashes | `GET /api/v1/pages/image` |
 
+`GET /api/v1/pages/runtime` names no document and reports whether the page
+helper is ready. The web app offers **Redact PDF** only when it is.
+
 The OpenAPI document describes the request fields. Inventory returns complete
 frame and count authority separately from available images and their actual
 recipes, and it rejects responses with more than 16,000 retained image
@@ -738,40 +741,63 @@ matrix and bounds, so objects sharing a key cannot show which one owns the
 observed characters, and each of them also needs a whole-page mask.
 
 Images, shadings, forms, and drawn paths are unordered gaps too, with two
-bounded exceptions: thin table rules and invisible white background rectangles.
+bounded exceptions: thin rules/frames and invisible opaque-white paths.
 
-A thin rule is a path whose PDFium bounds are at most two points across and that
-takes one of two shapes. Office and LaTeX documents stroke one unclosed straight
-segment that is horizontal or vertical on the page, with no fill or dash
-pattern. Those bounds include the stroke width on both sides, so this admits
-strokes up to one point wide. Browsers, including Docbank's own email PDFs, fill
-a rectangle with no stroke: four straight edges that alternate between
-horizontal and vertical on the page, so bars up to two points thick qualify.
-Inspection hides every rule on the page and renders it once more. The page's
-rules are accepted only if every changed pixel lies inside some rule's
-one-pixel-bordered box. Otherwise every rule on that page stays an unordered
-gap. A diagonal, curve, dot, corner, other polygon, path that is both filled and
-stroked, or thicker line still needs a whole-page mask.
+A thin rule takes one of four shapes:
+
+- Office and LaTeX documents stroke one unclosed straight segment that is
+  horizontal or vertical on the page, with no fill or dash pattern and PDFium
+  bounds at most two points across (which includes the stroke width on both
+  sides, admitting strokes up to one point wide).
+- Browsers, including Docbank's own email PDFs, fill an axis-aligned rectangle
+  with no stroke and bounds at most two points across, so bars up to two points
+  thick qualify.
+- Browsers also fill axis-aligned convex trapezoids with no stroke for mitered
+  multi-color CSS borders and `<hr>` inset bevel endcaps: two parallel
+  horizontal or vertical edges at most two points apart, with the longer edge
+  containing the shorter and each miter inset at most two points. Longer
+  trapezoids (over four points) qualify only when every mitered end overlaps a
+  perpendicular rule over four points long; shorter bevel endcaps (at most four
+  points) qualify only when unmitered filled rectangular bars over four points
+  long cover their entire bounding box.
+- Browsers (including Docbank's email `.warning` boxes, rounded cards, and
+  pills) and LaTeX also stroke a closed, undashed, axis-aligned rectangular or
+  rounded rectangular frame with no fill, effective stroke width at most one
+  point on both axes, and a longer side of at least 24 points (keeping small
+  checkboxes and body-size `0`/`O` squares refused). Rounded frames must have
+  at least one pair of opposite straight sides of at least one point (keeping
+  circles, ovals, and `D`-shapes refused) and convex quarter-ellipse corner
+  arcs whose radii do not exceed half the box span.
+
+Inspection hides every rule on the page and renders it once more. For lines,
+bars, and mitered bars, every changed pixel must lie inside some rule's
+one-pixel-bordered box; for stroked rectangular and rounded frames, every
+changed pixel must lie inside tight perimeter strips along the frame's straight
+edges and curved corners (never its interior). Otherwise every rule on that
+page stays an unordered gap. A standalone bevel or trapezoid, diagonal, circle,
+oval, concave or chamfered corner, curve, dot, corner, open three-sided frame,
+other polygon, path that is both filled and stroked, small stroked square, or
+thicker line still needs a whole-page mask.
 
 A rule on its own can read as a hyphen, a minus sign, a vertical bar, or the
-letter l or I, and several horizontal and vertical rules could be arranged to
-look like letters such as E, H, L, or T, or could change how a nearby letter
-looks, as a bar added to F makes it look like E. Such lines are not mapped text,
-so text review does not find them. They stay visible on the rendered page and in
-its preview.
+letter l or I, a stroked frame can form a box or large O/0, and several
+horizontal and vertical rules could be arranged to look like letters such as E,
+H, L, or T, or could change how a nearby letter looks, as a bar added to F
+makes it look like E. Such lines and frames are not mapped text, so text review
+does not find them. They stay visible on the rendered page and in its preview.
 
-An invisible background rectangle is a thicker filled axis-aligned rectangle
-with no stroke, no transparency or non-normal blend mode, and a solid
-opaque-white fill (such as the white cell fills browsers emit when printing
-shaded tables without background graphics, or full-page white fills emitted by
-PDF writers). After thin rules are restored, inspection hides every candidate
-white rectangle on the page and renders once more while all text, thin rules,
-and other objects remain visible. The candidates are accepted only when the
-rendered page is pixel-for-pixel identical to the baseline image, proving they
-paint no visible pixels and conceal no visible content. If even one pixel
-changes, every candidate on that page stays an unordered gap. Shaded or colored
-backgrounds, patterns, transparent fills, and non-normal blend modes still need
-a whole-page mask.
+An invisible white path is any other painted path with no transparency or
+non-normal blend mode whose active fill and/or stroke colors are solid opaque
+white (such as the white fills browsers emit for shaded table cells, rounded
+cards, badges, pills, or white borders when printing without background
+graphics, or full-page white fills emitted by PDF writers). After thin rules
+are restored, inspection hides every candidate white path on the page and
+renders once more while all text, thin rules, and other objects remain visible.
+The candidates are accepted only when the rendered page is pixel-for-pixel
+identical to the baseline image, proving they paint no visible pixels and
+conceal no visible content. If even one pixel changes, every candidate on that
+page stays an unordered gap. Shaded or colored backgrounds, patterns,
+transparent paints, and non-normal blend modes still need a whole-page mask.
 
 The pixel path samples the outward-rounded whitespace box without an extra
 border. Sampling never rounds inward to discard boundary pixels, which could

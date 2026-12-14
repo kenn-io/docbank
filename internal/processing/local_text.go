@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -88,6 +89,7 @@ type LocalTextPlan struct {
 // happens on daemon restart, so all consumers keep one effective identity.
 type LocalTextSetup struct {
 	Service       *Service
+	Previous      *Service
 	Candidate     func(mode, name string) (*Service, error)
 	Selected      string
 	Startup       func(context.Context, bool, string) error
@@ -95,10 +97,10 @@ type LocalTextSetup struct {
 	CheckLocal    func() error
 	ActivityBegin func()
 	ActivityEnd   func()
+	OnCovered     func(string) error
 	mu            sync.Mutex
 	// mu also guards the skip cache during the daemon's final idle check.
 	skips            map[localTextSkipKey]*localTextSkip
-	skipWarned       bool
 	pageSize         int
 	logger           *slog.Logger
 	strict           bool
@@ -112,6 +114,12 @@ type LocalTextSetup struct {
 	coveredByLocalText bool
 	// watches holds, by name, the configured watches that can route to Selected.
 	watches map[string]config.WatchConfig
+	// StartupFailed reports that the helper failed to start after consent was renewed.
+	StartupFailed func()
+	// skippedStartup holds InitializeInherited's managed argument while the
+	// helper still waits for consent.
+	skippedStartup *bool
+	startupErr     error
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
@@ -188,6 +196,19 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 	plan.Fingerprint = fmt.Sprintf("%x", sha256.Sum256(encoded))
 	keep = true
 	return plan, service, nil
+}
+
+func (setup *LocalTextSetup) startTextModels(ctx context.Context, managed bool, profile configuredProfile) error {
+	seen := make(map[string]bool)
+	for _, binding := range profile.portable.Embeddings {
+		if binding.InputKind == document.EmbeddingInputRenditionChunk && !seen[binding.Model] {
+			seen[binding.Model] = true
+			if err := setup.Startup(ctx, managed, binding.Model); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool, error) {
@@ -549,7 +570,7 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 	if fingerprint == "" || plan.Fingerprint != fingerprint {
 		return LocalTextPlan{}, ErrPlanChanged
 	}
-	if err := setup.Startup(ctx, plan.Managed, mode); err != nil {
+	if err := setup.startTextModels(ctx, plan.Managed, service.profiles[plan.Profile]); err != nil {
 		return LocalTextPlan{}, err
 	}
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
@@ -634,13 +655,77 @@ func (setup *LocalTextSetup) inheritedConsent(ctx context.Context) (bool, bool, 
 	if active != 0 {
 		return required == 0, false, nil
 	}
+	if setup.Previous != nil {
+		previous := setup.Previous
+		profile, ok := previous.profiles[setup.Selected]
+		if !ok {
+			return false, false, ErrProfileNotConfigured
+		}
+		oldActive, oldRequired := 0, 0
+		for _, request := range previous.profileConsentRequests(profile) {
+			_, err := previous.catalog.AuthorizeProviderOperation(ctx, request)
+			state, err := processingConsentState(err)
+			if err != nil {
+				return false, false, err
+			}
+			switch state {
+			case "active":
+				oldActive++
+			case "required":
+				oldRequired++
+			default:
+				return false, false, nil
+			}
+		}
+		if oldActive != 0 {
+			return oldRequired == 0, oldRequired == 0, nil
+		}
+	}
 	revoked, err := service.catalog.HasConsentRevocation(ctx, service.principal, service.scope)
 	return !revoked && err == nil, required != 0, err
 }
 
+// InheritedConsentEligible reports whether the setup holds consent or can still carry it over.
+func (setup *LocalTextSetup) InheritedConsentEligible(ctx context.Context) (bool, error) {
+	eligible, _, err := setup.inheritedConsent(ctx)
+	return eligible, err
+}
+
+// startupEligible records a helper start skipped for lack of consent.
+func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) (bool, error) {
+	eligible, _, err := setup.inheritedConsent(ctx)
+	if err == nil && !eligible {
+		setup.skippedStartup = &managed
+	}
+	return eligible, err
+}
+
+// startedTargets lists targets once any skipped helper has started. A failed
+// start is not retried and holds the lane until the daemon restarts.
+func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
+	if setup.skippedStartup != nil {
+		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
+		if err != nil {
+			return nil, err
+		}
+		if active {
+			managed := *setup.skippedStartup
+			setup.skippedStartup = nil
+			setup.startupErr = setup.inheritedStartup(ctx, managed)
+			if setup.startupErr != nil && setup.StartupFailed != nil {
+				setup.StartupFailed()
+			}
+		}
+	}
+	if setup.startupErr != nil {
+		return nil, setup.startupErr
+	}
+	return setup.targets(ctx, after, limit)
+}
+
 // InitializeInherited installs the shared runtime, when managed, before granting undecided consent.
 func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bool) (bool, error) {
-	eligible, _, err := setup.inheritedConsent(ctx)
+	eligible, err := setup.startupEligible(ctx, managed)
 	if err != nil || !eligible {
 		return false, err
 	}
@@ -654,7 +739,13 @@ func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bo
 			return err
 		}
 		if undecided {
-			active, err = setup.Service.catalog.GrantConsentSetIfUndecided(ctx, setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], nil))
+			grants := setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], nil)
+			if setup.Previous != nil {
+				old := setup.Previous
+				active, err = setup.Service.catalog.GrantInheritedConsentSet(ctx, old.profileConsentRequests(old.profiles[setup.Selected]), grants)
+			} else {
+				active, err = setup.Service.catalog.GrantConsentSetIfUndecided(ctx, grants)
+			}
 			return err
 		}
 		active = true
@@ -670,7 +761,12 @@ func (setup *LocalTextSetup) inheritedStartup(ctx context.Context, managed bool)
 	if setup.ActivityEnd != nil {
 		defer setup.ActivityEnd()
 	}
-	return setup.Startup(ctx, managed, "local")
+	return setup.startTextModels(ctx, managed, setup.Service.profiles[setup.Selected])
+}
+
+// ConsentRevoked reports whether a revocation fence exists for this service.
+func (s *Service) ConsentRevoked(ctx context.Context) (bool, error) {
+	return s.catalog.HasConsentRevocation(ctx, s.principal, s.scope)
 }
 
 // ProfileConsentActive reports whether every operation in a profile has current consent.
@@ -690,6 +786,30 @@ func (s *Service) ProfileConsentActive(ctx context.Context, name string) (bool, 
 		}
 	}
 	return true, nil
+}
+
+// ProfileQueryConsentActive reports consent for the selected text-query binding.
+func (s *Service) ProfileQueryConsentActive(ctx context.Context, name, bindingName string) (bool, error) {
+	profile, ok := s.profiles[name]
+	if !ok {
+		return false, nil
+	}
+	binding, err := selectDocumentSearchBinding(profile.portable, bindingName, retrieval.ModeSemantic)
+	if err != nil {
+		return false, err
+	}
+	provider := profile.embedders[binding.Name]
+	if provider == nil || !provider.Descriptor().SupportsTextQuery {
+		return false, nil
+	}
+	request := embeddingConsentRequest(profile, binding, s.principal, s.scope, false)
+	request.InputClasses = []string{"query_text"}
+	request.RetainedArtifactClasses = nil
+	if _, err = s.catalog.AuthorizeProviderOperation(ctx, request); err == nil {
+		return true, nil
+	}
+	_, err = processingConsentState(err)
+	return false, err
 }
 
 func (setup *LocalTextSetup) targetPageSize() int {
@@ -940,14 +1060,9 @@ func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) {
 	if _, exists := setup.skips[key]; exists {
 		return
 	}
-	if len(setup.skips) < localTextSkipLimit {
-		setup.skips[key] = &localTextSkip{seen: true}
-		if code != "" {
-			logger.Warn(cmp.Or(setup.lane, "local-text")+" document skipped", "version", item.ContentVersionID, "code", code)
-		}
-	} else if !setup.skipWarned {
-		logger.Warn(cmp.Or(setup.lane, "local-text")+" skip limit reached; additional ineligible files will be inspected again", "limit", localTextSkipLimit)
-		setup.skipWarned = true
+	setup.skips[key] = &localTextSkip{seen: true}
+	if code != "" {
+		logger.Warn(cmp.Or(setup.lane, "local-text")+" document skipped", "version", item.ContentVersionID, "code", code)
 	}
 }
 
@@ -1001,10 +1116,22 @@ func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) 
 	lane := Backfill[store.DocumentSummary]{Name: cmp.Or(setup.lane, "local-text"), Page: 50, IdleDelay: time.Second, Logger: logger,
 		WriteRevision: setup.Service.catalog.WriteRevision, Busy: func() bool { return holding },
 		List: func(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
-			items, err := setup.targets(ctx, after, limit)
+			items, err := setup.startedTargets(ctx, after, limit)
 			pending := len(items) > 0
 			if err == nil && after == "" && !pending {
 				pending, err = setup.publicationPending(ctx)
+				if err == nil && !pending && !setup.rendered && setup.Selected == config.LocalTextProfile {
+					var active bool
+					active, err = setup.Service.ProfileConsentActive(ctx, setup.Selected)
+					if err == nil && active {
+						if setup.OnCovered != nil && setup.Service.Building() {
+							err = setup.OnCovered(setup.Service.profiles[setup.Selected].record.Fingerprint)
+						}
+						if err == nil {
+							setup.Service.SetBuilding(false)
+						}
+					}
+				}
 			}
 			if pending && !holding {
 				holding = true

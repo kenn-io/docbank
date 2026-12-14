@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-02
+last_edited: 2026-12-14
 title: Web application
 description: Find, read, organize, and export documents in the local, authenticated web app.
 ---
@@ -52,8 +52,9 @@ sidebar. In Photos, the sidebar shows **Library**, **Map**, **Albums**,
 **People**, and your album list. Switching between Documents and Photos keeps
 your place until the session locks, while leaving an album resets its view. You
 can open Library at `/photos`, the album index at `/photos/albums`, People at
-`/photos/people`, or an album at `/photos/albums/{id}`. Map requires
-[tile configuration](../configuration.md#photo-map-tiles) and a restart. See
+`/photos/people`, or an album at `/photos/albums/{id}`. Map can be turned on from **Settings → Photos → Maps** (or configured through
+[photo map tiles](../configuration.md#photo-map-tiles)) and takes effect after
+a restart. See
 [Browse photos](photos.md#browse-in-the-web-app) for more on the photo workspace.
 
 In the Documents sidebar, choose **All files**, **Searches**, **Productions**
@@ -72,20 +73,24 @@ actions to **Upload files**, **Upload folder**, **Import mailbox**, or **Watch a
 folder** (which opens **Settings → Watched folders**), alongside a copyable
 terminal import command and coding-agent prompt. If you add documents from a
 terminal or an agent and return to the window, the empty-vault view reloads the
-file listing automatically. Each file shows an icon and a plain type name, so
-you do not need to recognize its media type.
+file listing automatically. An open folder or tag also updates when you return.
+Each file shows an icon and a plain type name, so you do not need to recognize
+its media type.
 
 - Click a row once to inspect it. The authority card updates without opening
   or downloading the file.
 - To open a folder, double-click it, select it and press **Enter**, or choose
   **Open** in the authority card.
 - Use the back arrow to return to the previous folder or search view, with its
-  inspected row and sort order intact.
+  inspected row intact. Search results also keep their own sort order.
 - Click **Document**, **Type**, **Size**, or **Modified** to sort, and click
-  the active heading again to reverse the order. Directories stay grouped ahead
-  of files in folder views. Narrow windows hide **Type** first, then
-  **Modified**. Deep folder paths show the first folder and the last two, with
-  the folders in between tucked into the **…** menu.
+  the active heading again to reverse the order. Every folder and tag opens in
+  that order, or the one you pick with **Sort by** under **Filter**, until
+  you pick another. Closing **Filter** re-sorts the open folder or tag; **Cancel**
+  keeps the old order. Directories stay grouped ahead of files in folder views.
+  Narrow windows hide **Type** first, then **Modified**. Deep folder paths show
+  the first folder and the last two, with the folders in between tucked into
+  the **…** menu.
 - Use refresh to reload the current directory by its ID. If another client
   renamed or moved that directory, the browser adopts its current canonical
   path.
@@ -168,7 +173,7 @@ preserves international filenames.
 ## Edit a complete query
 
 To build a complete query, enter text in the top bar and choose **Plain words**
-or **Query syntax** from its menu. Choose **Advanced** to open **Filters and
+or **Query syntax** from its menu. Choose **Filter** to open **Filters and
 sort**, where you can pick the sort field, direction, and documents per page.
 **More** holds the processing profile selector (shown when more than one profile
 is available) and **Filters JSON** for structured filters. Choose **Search** to
@@ -185,7 +190,7 @@ Choose **Save…** to open a new definition in **Searches** with the entire draf
 or **Run** beside a saved search to open its results. From an import in
 **Imports**, **Search this import** starts a draft scoped to that import. You
 can close the modal by pressing **Escape**, clicking outside, or toggling
-**Advanced**. Edited drafts stay in the tab with a dot on **Advanced**, and
+**Filter**. Edited drafts stay in the tab with a dot on **Filter**, and
 reopening restores unfinished input too. Valid query edits also update the URL
 fragment. Choose **Cancel** to discard the draft and clear its fragment; closing
 an unchanged new draft leaves no dot.
@@ -350,12 +355,13 @@ browser session does not keep the drawer's job handle.
 ## Review and redact a PDF
 
 To redact a live PDF, open it and choose **Redact PDF** in the reader, or use
-the same action in the Documents inspector. Mark rectangles or whole pages in
-the same reader, inspect the verified output and sanitized text, and download
-one ZIP. Closing the review returns you to the reader's page and zoom, and
-unsaved masks ask for confirmation before Docbank discards them. The original
-stays unchanged. Reviews are temporary and require the configured Linux amd64
-page runtime. See the
+the same action in the Documents inspector. The action appears only when the
+Linux amd64 [page helper](../architecture/page-images.md) is configured and
+passes its startup check; the daemon log records why a check failed. Mark
+rectangles or whole pages in the same reader, inspect the verified output and
+sanitized text, and download one ZIP. Closing the review returns you to the
+reader's page and zoom, and unsaved masks ask for confirmation before Docbank
+discards them. The original stays unchanged. Reviews are temporary. See the
 [browser PDF review workflow](document-processing.md#review-a-pdf-in-the-browser)
 for coverage gaps, private review files, expiry, and download limits.
 
@@ -558,7 +564,7 @@ definitions, and expiry limits.
 
 Open the **Searches** page at `/searches` to run, rename, or delete a saved
 search. You can also open **Run report** and **Recent reports** there. Create
-new searches from **Advanced → Save…**. Choose **Rename** to open the editor
+new searches from **Filter → Save…**. Choose **Rename** to open the editor
 for the name and description fields, where you can expand **Edit as JSON** to
 view the complete definition. Choose **Save changes** to update it or
 **Save as new** to keep a copy. The list paginates in groups of 100. Choose
@@ -568,7 +574,7 @@ view the complete definition. Choose **Save changes** to update it or
 fragment contains query text and filters, so treat copied URLs as private,
 though it does not contain browser-session credentials. Saving a definition
 does not replace the kept draft or change the URL. Choosing **Cancel** in
-advanced search, locking the tab, or having a session expire or get rejected
+**Filters and sort**, locking the tab, or having a session expire or get rejected
 clears the draft and its URL fragment. Drafts do not carry over when you open a
 new session with `docbank web`. Save a named definition before reloading or
 leaving the session if you need it later.
@@ -798,12 +804,15 @@ results and preserves the version selected by a frozen snapshot.
 PDFs open in EmbedPDF with search, zoom, page navigation, thumbnails, text
 selection, and printing. **Download** saves the selected original, and
 **Redact PDF** switches live PDFs to review in the same workspace while frozen
-search results stay read-only. Its rendering engine and fonts ship with
-Docbank; viewing a PDF needs no optional server runtime or external asset
-download. PDF previews are limited to 64 MiB. Markdown displays headings,
-lists, tables, and code blocks; Docbank sanitizes embedded HTML and removes
-form controls before display, and links open in a separate tab. Other eligible
-UTF-8 text appears as plain text, with text previews limited to 16 MiB.
+search results stay read-only. It appears only when the
+[page helper](../architecture/page-images.md) is configured and passes its
+startup check; the daemon log records why a check failed. The viewer's
+rendering engine and fonts ship with Docbank; viewing a PDF needs no optional
+server runtime or external asset download. PDF previews are limited to 64 MiB.
+Markdown displays headings, lists, tables, and code blocks; Docbank sanitizes
+embedded HTML and removes form controls before display, and links open in a
+separate tab. Other eligible UTF-8 text appears as plain text, with text
+previews limited to 16 MiB.
 
 The inspector also previews bounded PNG, JPEG, and WebP images, and animated
 WebP images may animate in the browser. Docbank verifies the selected version
@@ -837,11 +846,13 @@ available text rendition.
 
 When browsing without a text search, selecting a PDF in the inspector reads its
 retained page images without loading the whole PDF or starting a browser PDF
-engine. Open the reader to load the verified original. PNGs with retained page
-geometry also use the retained-page preview. Choose **Render page** when an
-image is missing; this needs the
-[optional local page runtime](../architecture/page-images.md). Other PNGs use
-the verified original-image preview, including when that runtime is
+engine. A PDF with no retained page images, on a Docbank without the
+[optional local page runtime](../architecture/page-images.md), instead loads the
+verified original (up to 64 MiB) and shows it in the PDF reader in the
+inspector. Open the reader to load the verified original of any other PDF. PNGs
+with retained page geometry also use the retained-page preview. Choose
+**Render page** when an image is missing; this needs the page runtime. Other
+PNGs use the verified original-image preview, including when that runtime is
 unavailable.
 
 Choose **Text** to read the verified text rendition for the selected version
@@ -964,9 +975,13 @@ external-content pinning are not browser workflows.
 
 To enable text search by meaning, open **Settings → Search by meaning**, review
 the download size, and choose **Turn on** to approve setup. Choose **Restart Docbank**
-when prompted. A new window opens while Docbank restarts and signs you in. Indexing starts
-after the restart and covers existing documents and new imports. The
-search-results hint opens this section when search by meaning is off. A successful
+when prompted. A new window opens while Docbank restarts and signs you in. In a host
+app that embeds Docbank, no window opens, and the host brings its Docbank view back. Indexing starts
+after the restart and covers existing documents and new imports. Matches by
+meaning appear as documents are indexed, so early searches may match only names
+and text. When search by meaning is off, the hint above search results shows the
+download size (or "Already on this computer"), **Turn on**, and **Restart Docbank**,
+so you can turn it on without leaving your results. A successful
 built-in Turn on records the choice for other tools on this computer that share
 the built-in server. If another tool recorded it, Docbank installs any missing
 shared files and starts indexing at its next launch. If another tool recorded a
@@ -1130,12 +1145,12 @@ rewrite eligible sparse packs and retire their old files.
 
 ## Change settings
 
-Choose the gear in the header to open **Settings**, or link to a section at
+Choose **Settings** in the sidebar, or link to a section at
 `/settings#backups`, `/settings#date-search`, `/settings#photos`,
 `/settings#search-by-meaning`, `/settings#watched-folders`, or
-`/settings#protected-folders`. Each change saves when you make it. **Search by
-meaning** and **Watched folders** changes take effect after restarting Docbank;
-other changes take effect immediately.
+`/settings#protected-folders`. Each change saves when you make it. **Photos →
+Maps**, **Search by meaning**, and **Watched folders** changes take effect after
+restarting Docbank; other changes take effect immediately.
 
 - **Backups.** Enter a folder and choose **Set up folder**. Docbank creates a
   backup repository there, or opens the one already there, and saves the
@@ -1151,15 +1166,21 @@ other changes take effect immediately.
 - **Photos.** **Display** chooses whether a photo with both files shows its
   RAW file or its processed image. **Automatic** uses the default, RAW first.
   A photo's own display choice still wins. **Hidden photos stay unlocked for** sets how long
-  the next unlock of **Hidden** lasts.
+  the next unlock of **Hidden** lasts. **Maps** turns on the photo map with
+  **Geoapify** (worldwide coverage, free API key required), **USGS (US only)**
+  (no key required), or **Off**; hand-written `[web.map_tiles]` settings appear
+  as **Custom (config.toml)**. Choose **Save** and **Restart Docbank** to apply
+  map changes.
 - **Watched folders.** Add, edit, or remove local import folders without editing
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
   the change. Removing a folder leaves its archived documents in place. A reused
   watch name keeps adding versions to its archived documents, as
-  [Watched inboxes](../configuration.md#watched-inboxes) explains.
+  [Watched inboxes](../configuration.md#watched-inboxes) explains. As with
+  search by meaning, a host app that embeds Docbank brings its view back after
+  the restart instead of opening a new window.
 
-Only a browser on Docbank's own computer can change the backup folder, manage
-watched folders, or trigger **Restart Docbank**. Such a browser can create a
+Only a browser on Docbank's own computer can change the backup folder, change
+the photo map provider, manage watched folders, or trigger **Restart Docbank**. Such a browser can create a
 backup repository at any path the Docbank process can write. A browser signed in
 from another computer sees an error for those actions instead. If another window
 changes the schedule, photo settings, or watched folders first, the section
@@ -1234,9 +1255,7 @@ not document defects.
 When you configure at least one provider, local `docbank web` sessions show a
 vault switcher in the sidebar. Choose a hosted vault to browse, search,
 preview, verify, download, and upload documents while Docbank hides local-only
-features. You can also launch directly onto a provider or vault.
-
-Not in the latest release yet:
+features. You can also launch directly onto a provider or vault:
 
 ```bash
 docbank web --provider work
@@ -1401,7 +1420,8 @@ credential for these operations:
 | Verify permanent audit history | Does not run general metadata/content verification or backup verification. |
 | Read background jobs and physical storage status | Can pause or resume supported lanes, set visual preview concurrency, and cancel individual storage operations. |
 | List backup snapshots and create a manual backup | Lists snapshots from the configured repository and starts manual snapshots through **Settings → Backups** (**Back up now**). |
-| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing watched folders, or restarting Docbank requires a loopback browser on Docbank's own computer. |
+| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing the photo map provider, changing watched folders, or restarting Docbank requires a loopback browser on Docbank's own computer. |
+| Submit empty-search receipts (`POST /api/v1/miss-log`) | Records submitted empty searches (capped at 64 KiB) when `[miss_log]` is enabled. Listing, labeling, deleting, and purging receipts stay master-key only. |
 | Browse, search, preview, verify, download, and upload in hosted vaults | Requires a local `docbank web` session on loopback; API-key browser sign-in sessions are refused with `hosted_browser_disabled`. |
 | List trash | Returns a bounded list of restorable roots. |
 | Prepare, preview, or cancel an exact-version download | Writes only a private temporary file, enforces preview MIME and size limits, and issues one expiring ticket for that file. |
@@ -1423,7 +1443,7 @@ credential for these operations:
 | Apply a tag to an exact frozen population | Requires captured node revisions and confirmation. Retries preserve the original operation identities. |
 
 Use the bookmark button to [manage saved queries and highlights](#saved-queries-and-highlights)
-or **Advanced** to [validate and run a complete query](#edit-a-complete-query).
+or **Filter** to [validate and run a complete query](#edit-a-complete-query).
 
 Uploads use a separate WebSocket. The daemon proves its identity to the browser
 before file bytes are sent, including after a connection is replaced. Uploads

@@ -2,8 +2,8 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -20,13 +20,16 @@ type IntegrationsConfig struct {
 //
 //nolint:recvcheck // TOML decoding mutates config; resolving a connection leaves it unchanged.
 type KataConfig struct {
-	Enabled             bool   `toml:"enabled"`
-	Endpoint            string `toml:"endpoint"`
-	APIKeyEnv           string `toml:"api_key_env"`
-	APIKeyFile          string `toml:"api_key_file"`
-	DefaultProject      string `toml:"default_project"`
-	TrustPrivateNetwork bool   `toml:"trust_private_network"`
-	decodeInvalid       bool
+	Enabled             bool     `toml:"enabled"`
+	Endpoint            string   `toml:"endpoint"`
+	APIKeyEnv           string   `toml:"api_key_env"`
+	APIKeyFile          string   `toml:"api_key_file"`
+	DefaultProject      string   `toml:"default_project"`
+	AllowedProjects     []string `toml:"allowed_projects"`
+	TrustPrivateNetwork bool     `toml:"trust_private_network"`
+
+	decodeInvalid              bool
+	allowedProjectsTypeInvalid bool
 }
 
 // UnmarshalTOML defers shape errors in this optional section until a Kata operation.
@@ -37,6 +40,20 @@ func (k *KataConfig) UnmarshalTOML(value any) error {
 		return nil
 	}
 	for field, value := range table {
+		if field == "allowed_projects" {
+			items, valid := value.([]any)
+			if !valid {
+				k.allowedProjectsTypeInvalid = true
+				continue
+			}
+			k.AllowedProjects = nil
+			for _, item := range items {
+				project, valid := item.(string)
+				k.allowedProjectsTypeInvalid = k.allowedProjectsTypeInvalid || !valid
+				k.AllowedProjects = append(k.AllowedProjects, project)
+			}
+			continue
+		}
 		if field == "enabled" || field == "trust_private_network" {
 			target := &k.Enabled
 			if field == "trust_private_network" {
@@ -70,13 +87,17 @@ func (k *KataConfig) UnmarshalTOML(value any) error {
 
 // KataConnection is resolved for one operation. Never serialize or log it.
 type KataConnection struct {
-	Endpoint string
-	APIKey   string
-	Project  string
+	Endpoint        string
+	APIKey          string
+	Project         string
+	AllowedProjects []string
 }
 
 // Resolve validates only this integration and reads the selected credential at use time.
 func (k KataConfig) Resolve(root string) (KataConnection, error) {
+	if k.allowedProjectsTypeInvalid {
+		return KataConnection{}, errors.New("integrations.kata: allowed_projects must be an array of project names")
+	}
 	if k.decodeInvalid {
 		return KataConnection{}, errors.New("integrations.kata: invalid field or type; credentials require api_key_env or api_key_file")
 	}
@@ -97,28 +118,27 @@ func (k KataConfig) Resolve(root string) (KataConnection, error) {
 	if (k.APIKeyEnv == "") == (k.APIKeyFile == "") {
 		return KataConnection{}, errors.New("integrations.kata: select exactly one of api_key_env or api_key_file")
 	}
-	// This config exposes only env/file sources; secretref itself also permits literals.
-	ref := secretref.Ref{Env: k.APIKeyEnv, File: k.APIKeyFile}
-	if ref.File != "" {
-		if !filepath.IsAbs(ref.File) {
-			ref.File = filepath.Join(root, ref.File)
+	var key string
+	if path := k.APIKeyFile; path != "" {
+		if !filepath.IsAbs(path) && path != "~" && !strings.HasPrefix(path, "~/") {
+			path = filepath.Join(root, path)
 		}
-		// secretref reads whole files; retain this integration's credential size limit.
-		info, err := os.Stat(ref.File)
+		value, err := ReadSecretFile(path)
 		if err != nil {
-			return KataConnection{}, errors.New("integrations.kata: api_key_file is missing or unreadable")
+			return KataConnection{}, fmt.Errorf("integrations.kata: api_key_file: %w", err)
 		}
-		if info.Size() > 4096 {
-			return KataConnection{}, errors.New("integrations.kata: api_key_file must contain at most 4096 bytes")
+		key = value
+	} else {
+		secret, err := secretref.Ref{Env: k.APIKeyEnv}.Resolve()
+		if err != nil {
+			return KataConnection{}, errors.New("integrations.kata: credential is missing or invalid")
 		}
+		key = secret.Value
 	}
-	secret, err := ref.Resolve()
-	if err != nil {
-		return KataConnection{}, errors.New("integrations.kata: credential is missing or invalid")
-	}
-	key := secret.Value
+	// Check the size before trimming, so padding cannot hide an oversized credential.
+	oversized := len(key) > 4096
 	key = strings.TrimSpace(key)
-	if key == "" || len(key) > 4096 || strings.ContainsAny(key, "\r\n") {
+	if oversized || key == "" || strings.ContainsAny(key, "\r\n") {
 		return KataConnection{}, errors.New("integrations.kata: credential is missing or invalid")
 	}
 	project := strings.TrimSpace(k.DefaultProject)
@@ -128,7 +148,14 @@ func (k KataConfig) Resolve(root string) (KataConnection, error) {
 	if !ValidKataProject(project) {
 		return KataConnection{}, errors.New("integrations.kata: invalid default_project")
 	}
-	return KataConnection{Endpoint: strings.TrimRight(u.String(), "/"), APIKey: key, Project: project}, nil
+	seen := make(map[string]bool, len(k.AllowedProjects))
+	for _, allowed := range k.AllowedProjects {
+		if !ValidKataProject(allowed) || seen[allowed] {
+			return KataConnection{}, errors.New("integrations.kata: invalid or duplicate allowed_projects")
+		}
+		seen[allowed] = true
+	}
+	return KataConnection{Endpoint: strings.TrimRight(u.String(), "/"), APIKey: key, Project: project, AllowedProjects: k.AllowedProjects}, nil
 }
 
 // ValidKataProject is shared by configuration and the native Kata client.

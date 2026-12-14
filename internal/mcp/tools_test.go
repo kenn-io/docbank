@@ -42,8 +42,8 @@ func TestToolSchemas(t *testing.T) {
 // Budgets fit the current catalog exactly; a larger catalog needs a reviewed
 // raise.
 const (
-	defaultToolCatalogBudget  = 164_565
-	allWriteToolCatalogBudget = 262_648
+	defaultToolCatalogBudget  = 164_647
+	allWriteToolCatalogBudget = 262_730
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
@@ -269,6 +269,31 @@ func TestRegisteredToolsRejectUnknownArgumentsBeforeHandlers(t *testing.T) {
 	assert.Equal(t, "invalid tool arguments", wireErr.Message)
 }
 
+func TestSearchDocumentsMissingScopeNamesSelectors(t *testing.T) {
+	const scopeMessage = "invalid tool arguments: search_documents needs filters ({} searches the whole vault) or content_version_ids"
+	for _, tc := range []struct {
+		name      string
+		arguments map[string]any
+		message   string
+	}{
+		{name: "no scope", arguments: map[string]any{"query": "orchard planning", "profile": "local"}, message: scopeMessage},
+		{name: "no scope and invalid mode", arguments: map[string]any{"query": "orchard", "mode": "fuzzy"}, message: "invalid tool arguments"},
+		{name: "no scope and impossible as_of date", arguments: map[string]any{"query": "orchard", "as_of": "2026-02-30"}, message: "invalid tool arguments"},
+		{name: "no scope and blank query keeps the generic error", arguments: map[string]any{"query": " "}, message: "invalid tool arguments"},
+		{name: "null filters", arguments: map[string]any{"query": "orchard", "filters": nil}, message: "invalid tool arguments"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wireErr := decodeWireError(t, callToolWire(t, "search_documents", tc.arguments))
+			assert.Equal(t, int64(jsonrpc.CodeInvalidParams), wireErr.Code)
+			assert.Equal(t, tc.message, wireErr.Message)
+		})
+	}
+
+	// Only unscoped blank queries are refused; a scoped one reaches the handler.
+	blank := decodeResult(t, callToolWire(t, "search_documents", map[string]any{"query": " ", "filters": map[string]any{}}))
+	assert.Equal(t, "daemon_unavailable", objectField(t, blank, "structuredContent")["code"])
+}
+
 func TestRegisteredToolsEnforceDaemonIdentityAndTimeGrammars(t *testing.T) {
 	validUUID := "00000000-0000-4000-8000-000000000007"
 	invalidUUIDs := []string{
@@ -393,6 +418,16 @@ func TestToolSchemasPinInputsBoundsAndStableIdentities(t *testing.T) {
 		"coverage":        map[string]any{"binding_required": true, "scoped_documents": 5000, "complete_documents": 5000, "state": "complete"},
 		"skipped_reasons": []any{}, "results": []any{}, "truncated": false, "ttlMs": 0, "cacheScope": "private"}
 	assertSchemaAccepts(t, search.OutputSchema, scopedOutput)
+	savedCoverage := scopedOutput["coverage"]
+	delete(scopedOutput, "coverage")
+	assertSchemaRejects(t, search.OutputSchema, scopedOutput)
+	scopedOutput["profile"] = ""
+	assertSchemaRejects(t, search.OutputSchema, scopedOutput)
+	scopedOutput["actual_mode"] = "lexical"
+	assertSchemaAccepts(t, search.OutputSchema, scopedOutput)
+	scopedOutput["coverage"] = savedCoverage
+	assertSchemaRejects(t, search.OutputSchema, scopedOutput)
+	scopedOutput["profile"], scopedOutput["actual_mode"] = "local", "hybrid"
 	delete(scopedOutput, "vault_id")
 	assertSchemaAccepts(t, search.OutputSchema, scopedOutput)
 	scopedOutput["vault_id"] = testVaultID

@@ -2,9 +2,10 @@
   import * as generated from "./generated/docbank.js";
   import { onMount } from "svelte";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
-  import { Button, IconButton, Spinner, SelectDropdown, Table } from "@kenn-io/kit-ui";
+  import { Button, IconButton, Spinner, SelectDropdown, Table, LoadError } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
-  import { APIError } from "./api-transport.js";
+  import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { type Job, type LaneControl, type WatchProcessingStatus } from "./generated/docbank.js";
   import { jobLanes, laneTitle } from "./jobs.js";
   import { formatBytes } from "./format.js";
@@ -19,7 +20,9 @@
 
   let items = $state<Job[]>([]);
   let loading = $state(true);
-  let loadError = $state("");
+  // A thrown cause, or the message a successful response carried.
+  let loadCause = $state.raw<unknown>();
+  const loadError = $derived(loadCause === undefined ? "" : errorText(loadCause));
   let actionError = $state("");
   let controls = $state<LaneControl[]>([]);
   let generation = 0;
@@ -46,21 +49,21 @@
     if (!quiet) {
       loading = true;
       actionError = "";
-      loadError = "";
+      loadCause = undefined;
     }
     try {
       const next = await generated.listJobs({ session });
       if (request !== generation) return;
       items = next.items;
       controls = next.lanes ?? [];
-      loadError = next.lane_controls_error ?? "";
+      loadCause = next.lane_controls_error;
     } catch (cause) {
       if (request !== generation) return;
       if (cause instanceof APIError && cause.status === 401) {
         handleFailure(cause);
         return;
       }
-      loadError = cause instanceof Error ? cause.message : String(cause);
+      loadCause = cause;
     } finally {
       if (request === generation) {
         loading = false;
@@ -245,10 +248,12 @@
     {#if loading && lanes.length === 0}
       <div class="loading"><Spinner size={16} /> Loading…</div>
     {:else if loadError && lanes.length === 0}
-      <div class="load-error">
-        <p class="error" role="alert">{loadError}</p>
-        <Button size="sm" onclick={() => void refresh()}>Try again</Button>
-      </div>
+      <LoadError
+        align="top"
+        title="Can't load background jobs"
+        onretry={() => void refresh()}
+        {...loadErrorProps(loadCause)}
+      />
     {:else}
       {#if loadError}<p class="error" role="alert">{loadError}</p>{/if}
       <div class="job-list" aria-live="polite">
@@ -416,11 +421,6 @@
     align-items: center;
     gap: var(--space-3);
     color: var(--text-secondary);
-  }
-  .load-error {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-3);
   }
   .quiet {
     margin: 0;

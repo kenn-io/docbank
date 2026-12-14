@@ -359,6 +359,203 @@ func TestPhotoSuggestionRanksBelowAuthoredTextAndMarksItself(t *testing.T) {
 	require.Equal(t, owned.ID, snapshot.Rows[0].AssetID, "a frozen snapshot keeps the same order")
 }
 
+func TestPhotoSuggestionCollapsedSharedRAW(t *testing.T) {
+	t.Parallel()
+	for _, dc := range walkTestDrivers() {
+		t.Run(dc.name, func(t *testing.T) {
+			s := newTestStoreWithDriver(t, dc.driver)
+			s.photoSearchTest = &photoSearchTestHooks{}
+			ctx := t.Context()
+			_, err := s.SetPhotoSettings(ctx, 1, PhotoSettingsUpdate{Preference: new("image")})
+			require.NoError(t, err)
+			suggested := albumAsset(t, s, "suggested.jpg")
+			plain := albumAsset(t, s, "plain.jpg")
+			hash := browseHash("shared-raw-suggestion")
+			suggestedRAW := browsePhotoNode(t, s, "harbor-suggested.cr2", hash, "application/octet-stream")
+			plainRAW := browsePhotoNode(t, s, "harbor-plain.cr2", hash, "application/octet-stream")
+			suggested, err = s.AttachPhotoFile(ctx, suggested.ID, suggested.Revision, suggestedRAW.ID, PhotoRoleRAW, nil)
+			require.NoError(t, err)
+			_, err = s.AttachPhotoFile(ctx, plain.ID, plain.Revision, plainRAW.ID, PhotoRoleRAW, nil)
+			require.NoError(t, err)
+			_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, plainRAW.ID)
+			require.NoError(t, err)
+			putPhotoSuggestion(t, s, suggested, document.PhotoDescription{Caption: "harbor"})
+			value := snapshotTestQuery(t, `{"text":"harbor","filters":{"collapse_duplicates":true},"sort":{"field":"relevance","direction":"desc"}}`)
+			request := PhotoBrowseRequest{Query: value}
+			check := func(t *testing.T) {
+				t.Helper()
+				page, err := s.ListPhotoAssets(ctx, request, nil)
+				require.NoError(t, err)
+				require.Len(t, page.Items, 2)
+				for _, item := range page.Items {
+					require.Equal(t, item.AssetID == suggested.ID, item.MatchedAISuggestion)
+				}
+			}
+			t.Run("first relevance", check)
+			searches := 0
+			recordPhotoFTSSearches(t, s, &searches)
+			t.Run("cached relevance", check)
+			require.Zero(t, searches)
+			zero := 0
+			s.photoSearchTest.budget = &zero
+			t.Run("uncached relevance", check)
+		})
+	}
+}
+
+func TestPhotoSuggestionCollapsedPositive(t *testing.T) {
+	t.Parallel()
+	for _, dc := range walkTestDrivers() {
+		t.Run(dc.name, func(t *testing.T) {
+			s := newTestStoreWithDriver(t, dc.driver)
+			s.photoSearchTest = &photoSearchTestHooks{}
+			ctx := t.Context()
+			hash := browseHash("suggestion-collapsed-positive")
+			first := browsePhotoNode(t, s, "alpha.jpg", hash, "image/jpeg")
+			browsePhotoNode(t, s, "bravo-harbor.jpg", hash, "image/jpeg")
+			_, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
+			require.NoError(t, err)
+			asset, err := s.PhotoAssetForNode(ctx, first.ID)
+			require.NoError(t, err)
+			putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "harbor"})
+			for _, text := range []string{"harbor", "harbor AND NOT name:other"} {
+				t.Run(text, func(t *testing.T) {
+					value := snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":%q,"filters":{"collapse_duplicates":true},"sort":{"field":"relevance","direction":"desc"}}`, text))
+					request := PhotoBrowseRequest{Query: value}
+					check := func(t *testing.T) {
+						t.Helper()
+						page, err := s.ListPhotoAssets(ctx, request, nil)
+						require.NoError(t, err)
+						require.Len(t, page.Items, 1)
+						require.Equal(t, first.ID, page.Items[0].NodeID)
+						require.True(t, page.Items[0].MatchedAISuggestion)
+					}
+					t.Run("first relevance", check)
+					t.Run("cached relevance", check)
+					request.Query.Sort.Field = "name"
+					t.Run("stored-key sort", check)
+					request.Query.Sort.Field = "relevance"
+					zero := 0
+					s.photoSearchTest.budget = &zero
+					t.Run("uncached relevance", check)
+					s.photoSearchTest.budget = nil
+				})
+			}
+			hash = browseHash("suggestion-collapsed-positive-authored")
+			authored := browsePhotoNode(t, s, "authored-a-harbor.jpg", hash, "image/jpeg")
+			browsePhotoNode(t, s, "authored-b-harbor.jpg", hash, "image/jpeg")
+			_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, authored.ID)
+			require.NoError(t, err)
+			authoredAsset, err := s.PhotoAssetForNode(ctx, authored.ID)
+			require.NoError(t, err)
+			putPhotoSuggestion(t, s, authoredAsset, document.PhotoDescription{Caption: "harbor"})
+			value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:authored AND harbor","filters":{"collapse_duplicates":true},"sort":{"field":"relevance","direction":"desc"}}`)
+			request := PhotoBrowseRequest{Query: value}
+			check := func(t *testing.T) {
+				t.Helper()
+				page, err := s.ListPhotoAssets(ctx, request, nil)
+				require.NoError(t, err)
+				require.Len(t, page.Items, 1)
+				require.Equal(t, authored.ID, page.Items[0].NodeID)
+				require.False(t, page.Items[0].MatchedAISuggestion)
+			}
+			t.Run("authored first relevance", check)
+			t.Run("authored cached relevance", check)
+			request.Query.Sort.Field = "name"
+			t.Run("authored stored-key sort", check)
+			request.Query.Sort.Field = "relevance"
+			zero := 0
+			s.photoSearchTest.budget = &zero
+			t.Run("authored uncached relevance", check)
+		})
+	}
+}
+
+func TestPhotoSuggestionCollapsedNegation(t *testing.T) {
+	t.Parallel()
+	for _, dc := range walkTestDrivers() {
+		t.Run(dc.name, func(t *testing.T) {
+			s := newTestStoreWithDriver(t, dc.driver)
+			s.photoSearchTest = &photoSearchTestHooks{}
+			ctx := t.Context()
+			hash := browseHash("suggestion-collapsed-negation")
+			first := browsePhotoNode(t, s, "alpha-harbor.jpg", hash, "image/jpeg")
+			second := browsePhotoNode(t, s, "bravo-harbor.jpg", hash, "image/jpeg")
+			_, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
+			require.NoError(t, err)
+			asset, err := s.PhotoAssetForNode(ctx, first.ID)
+			require.NoError(t, err)
+			putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "coast"})
+			_, err = s.CreateSavedQuery(ctx, "Coast", "", SavedQueryKindQuery, []byte(`{"text":"coast"}`))
+			require.NoError(t, err)
+			_, err = s.CreateSavedQuery(ctx, "Harbor without coast", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"harbor AND NOT coast"}`))
+			require.NoError(t, err)
+			searches := 0
+			recordPhotoFTSSearches(t, s, &searches)
+			for _, text := range []string{"harbor AND NOT coast", "harbor AND NOT saved:Coast", `saved:"Harbor without coast"`} {
+				t.Run(text, func(t *testing.T) {
+					value := snapshotTestQuery(t, fmt.Sprintf(`{"syntax":"advanced","text":%q,"filters":{"collapse_duplicates":true},"sort":{"field":"relevance","direction":"desc"}}`, text))
+					request := PhotoBrowseRequest{Query: value}
+					check := func(t *testing.T) {
+						t.Helper()
+						page, err := s.ListPhotoAssets(ctx, request, nil)
+						require.NoError(t, err)
+						require.Len(t, page.Items, 1)
+						require.Equal(t, second.ID, page.Items[0].NodeID)
+						require.True(t, page.Items[0].MatchedAISuggestion)
+					}
+					t.Run("first relevance", check)
+					searches = 0
+					t.Run("cached relevance", check)
+					require.Zero(t, searches)
+					request.Query.Sort.Field = "name"
+					t.Run("stored-key sort", check)
+					request.Query.Sort.Field = "relevance"
+					zero := 0
+					s.photoSearchTest.budget = &zero
+					t.Run("uncached relevance", check)
+					s.photoSearchTest.budget = nil
+				})
+			}
+		})
+	}
+	t.Run("saved search with collapse", func(t *testing.T) {
+		s := newTestStore(t)
+		ctx := t.Context()
+		hash := browseHash("saved-suggestion-duplicates")
+		first := browsePhotoNode(t, s, "alpha.jpg", hash, "image/jpeg")
+		second := browsePhotoNode(t, s, "bravo-harbor.jpg", hash, "image/jpeg")
+		plain := browsePhotoNode(t, s, "bravo-plain.jpg", browseHash("saved-suggestion-plain"), "image/jpeg")
+		_, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
+		require.NoError(t, err)
+		asset, err := s.PhotoAssetForNode(ctx, first.ID)
+		require.NoError(t, err)
+		putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "harbor"})
+		_, err = s.CreateSavedQuery(ctx, "Choice", "", SavedQueryKindQuery, []byte(`{"text":"harbor","filters":{"collapse_duplicates":true}}`))
+		require.NoError(t, err)
+		for _, tc := range []struct{ name, sort string }{{"first relevance", "relevance"}, {"cached relevance", "relevance"}, {"name", "name"}} {
+			t.Run(tc.name, func(t *testing.T) {
+				page := browsePhotoPage(t, s, fmt.Sprintf(`{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":%q,"direction":"desc"}}`, tc.sort))
+				require.Len(t, page.Items, 2)
+				if tc.sort == "relevance" {
+					require.Equal(t, plain.ID, page.Items[0].NodeID)
+					require.Equal(t, second.ID, page.Items[1].NodeID)
+				}
+				for _, item := range page.Items {
+					require.Equal(t, item.NodeID == second.ID, item.MatchedAISuggestion)
+				}
+			})
+		}
+		zero := 0
+		s.photoSearchTest = &photoSearchTestHooks{budget: &zero}
+		page := browsePhotoPage(t, s, `{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":"relevance","direction":"desc"}}`)
+		require.Len(t, page.Items, 2)
+		require.Equal(t, plain.ID, page.Items[0].NodeID)
+		require.Equal(t, second.ID, page.Items[1].NodeID)
+		require.True(t, page.Items[1].MatchedAISuggestion)
+	})
+}
+
 func TestPhotoSuggestionPlainMatchCanComeFromAnotherFile(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

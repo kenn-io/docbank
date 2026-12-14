@@ -446,8 +446,6 @@ one identity, assertion, assignment, or external UID.
 
 ## docbank document dates and people
 
-Not in the latest release yet.
-
 ```sh
 docbank document dates <path-or-id> [--json] [--full]
 docbank document people <path-or-id> [--json] [--full]
@@ -788,7 +786,7 @@ accepted hashes.
 | `--to` | required | HTTP or HTTPS daemon origin; redirects are refused |
 | `--name` | required | Stable source name: 1–64 lowercase letters, digits, `-`, `_`, or `.` |
 | `--dest` | required | Absolute virtual directory for new source identities |
-| `--api-key-file` | none | Read the key from this file instead of the environment |
+| `--api-key-file` | none | Read the key from this [secret file](configuration.md#secret-files) instead of the environment |
 | `--watch` | false | Keep scanning until interrupted |
 | `--exclude` | none | Literal basename or source-relative path; repeatable |
 | `--settle-time` | `30s` | Unchanged window before uploading in watch mode |
@@ -800,8 +798,6 @@ source identity, version retention, import collections, traversal limits, and
 switching from a daemon-owned watch without re-uploading unchanged files.
 
 ## docbank document validity
-
-Not in the latest release yet.
 
 ```text
 docbank document supersede <path-or-id> --replaces <path-or-id> [--note <text>] [--remove]
@@ -1481,8 +1477,6 @@ OK search count=1 query="renewal terms" mode=lexical degraded=false truncated=fa
 
 ### Processing search
 
-Not in the latest release yet: `--as-of`.
-
 ```
 docbank search <query> --mode <lexical|semantic|hybrid|auto> --profile <name> --source-version <uuid> [--source-version <uuid>...] [--binding <name>] [--limit <n>] [--rerank] [--as-of YYYY-MM-DD] [--explain] [--agent | --json]
 ```
@@ -1580,31 +1574,16 @@ the version 1 request format, date choices, counts, and retention limits.
 
 ```
 docbank processing vision-fingerprints [--task <descriptor-id>] --model <model> --trust-boundary <boundary> --endpoint <origin> --deployment-fingerprint <sha256>
-docbank processing local [--server auto|local]
-docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>
+docbank processing local [--server auto|local] [--dry-run --json]
+docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> [--dry-run --json]
 docbank processing faces
 docbank processing profiles [--json]
 docbank processing probe --profile <name> --seeds <dir> [--overwrite]
 docbank processing coverage <version-uuid> --profile <name> [--json]
 docbank processing plan <path-or-id> --profile <name> [--json]
 docbank processing build <path-or-id> --profile <name> --plan-fingerprint <sha256> --consent [--json | --ndjson]
-```
-
-Not in the latest release yet.
-
-```
 docbank processing consent-watch-embeddings <path-or-id> --profile <name> --plan-fingerprint <watch-sha256> --consent
-```
-
-```
 docbank processing status <job-id> [--json]
-```
-
-Not in the latest release yet
-
-```
-docbank processing local [--server auto|local] --dry-run --json
-docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> --dry-run --json
 ```
 
 `vision-fingerprints` prints the descriptor and disclosure fingerprints for a
@@ -1627,7 +1606,8 @@ After saving, `probe` prints the profile's `descriptor_fingerprint` and
 provider disclosures, then enables it without a prompt and downloads any
 missing server and model files. An indexed compatible Nomic profile keeps its
 extractor, chunks, and vectors when it moves to the shared server, while setup
-previews a rebuild when another model requires a new built-in index. It saves
+previews a rebuild with Granite 30M when a new built-in index is needed. Names
+and text remain searchable while that index builds. It saves
 the selected profile and server outside `config.toml`, then restarts and
 reconnects the daemon. Both `auto` and `local` select Kit's shared per-user
 server. See [Local text search](usage/document-processing.md#set-up-local-text-search).
@@ -1705,12 +1685,7 @@ docbank redaction reserve <preparation.json> <masks.json> <review.json>
 docbank redaction render <preparation.json> <masks.json> <review.json> <output.zip>
   [--allocation <uuid>] [--overwrite] [--json]
 docbank redaction verify <preparation.json> <masks.json> <review.json> <archive.zip> [--json]
-docbank redaction package <selection.json> <recipient.zip> [--json]
-```
-
-Not in the latest release yet:
-
-```
+docbank redaction package <selection.json> <recipient.zip> [--cover-sheet <path>] [--json]
 docbank redaction package verify <recipient.zip> [--selection <selection.json>] [--json]
 ```
 
@@ -1751,18 +1726,11 @@ for limits, exit codes, and recovery.
 
 `package` checks every selected review before downloading completed numbered
 PDFs, then saves their unchanged bytes, sanitized text, DAT, OPT, mapping, and
-receipt in one recipient ZIP. It never overwrites the destination. See
+receipt in one recipient ZIP. It never overwrites the destination. `--cover-sheet`
+writes a deterministic, recipient-safe Markdown delivery cover sheet beside the
+ZIP without overwriting an existing file. See
 [Package completed numbered PDFs](usage/document-processing.md#package-completed-numbered-pdfs-for-a-recipient)
 for the selection format, limits, and recipient import commands.
-
-Not in the latest release yet: `--cover-sheet <path>`.
-
-```
-docbank redaction package <selection.json> <recipient.zip> [--cover-sheet <path>] [--json]
-```
-
-`--cover-sheet` writes a deterministic, recipient-safe Markdown delivery cover
-sheet beside the ZIP without overwriting an existing file.
 
 ## docbank rendition
 
@@ -1810,12 +1778,6 @@ storage maintenance. See the
 capability boundary.
 
 ## docbank web
-
-```
-docbank web [--no-browser]
-```
-
-Not in the latest release yet:
 
 ```
 docbank web [--no-browser] [--provider <name> [--vault <id-or-name>]]
@@ -2253,6 +2215,7 @@ launch intent is recorded, and `idle_timeout` as the effective duration string
 when recorded, while older records omit unavailable fields. Foreground daemons
 report `explicit_start: false` without `idle_timeout`. Depending on the prior
 state, `restart` prints `restarted: ...` or `started (was not running): ...`.
+For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider, an `off` state may include `reason: "consent_withdrawn"`, and `restart_required` is included when a restart is needed. If a damaged runtime record leaves daemon ownership uncertain, the command returns an error rather than reporting that the daemon is stopped.
 
 Data commands start a daemon automatically when needed. Use `daemon start` for
 explicit control, such as inspecting logs before sending data commands. It
@@ -2484,6 +2447,9 @@ A binary built for a package manager such as Homebrew never replaces itself.
 Instead, `update` refuses to install and names the package manager's upgrade
 command, such as `brew upgrade docbank`. `--check` still reports the latest
 release with the same guidance.
+
+If you installed from PyPI, run `uv tool upgrade docbank` or
+`pip install --upgrade docbank` instead of `update`.
 
 ## docbank openapi
 

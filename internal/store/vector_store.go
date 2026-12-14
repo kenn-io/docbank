@@ -39,7 +39,7 @@ const sqliteVectorSearchLimit = 4096
 // other vector spaces.
 const (
 	maxSQLiteVectorDimensions   = 8192
-	maxPostgresVectorDimensions = 4000
+	maxPostgresVectorDimensions = 16000
 )
 
 // ErrVectorIndexBackendUnavailable reports a PostgreSQL vault whose server has
@@ -185,7 +185,7 @@ func vectorStoreModel(space EmbeddingVectorSpaceRecord) (vector.Generation, erro
 func (v *vectorStore) validateSpaceShape(model vector.Generation) error {
 	if v.pg != nil {
 		if model.Dimensions <= 0 || model.Dimensions > maxPostgresVectorDimensions {
-			return fmt.Errorf("%w: %d dimensions exceeds PostgreSQL halfvec HNSW limit of %d",
+			return fmt.Errorf("%w: %d dimensions exceeds PostgreSQL halfvec limit of %d",
 				ErrVectorIndexSpaceUnsupported, model.Dimensions, maxPostgresVectorDimensions)
 		}
 		return nil

@@ -114,6 +114,7 @@ function setup(scoped = false, onnavigate = vi.fn(), mapMode = false) {
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     },
     albumID: scoped ? album.id : "",
     onnavigate,

@@ -62,14 +62,20 @@ var daemonRunCmd = &cobra.Command{
 
 type embeddingRuntimeReadiness interface{ Ready() bool }
 
-func settingsRestartLauncher(root string, start func(context.Context, kitdaemon.StartDetachedOptions) error) func(context.Context) (string, error) {
+func settingsRestartLauncher(root string, start func(context.Context, kitdaemon.StartDetachedOptions) error) func(context.Context, bool) (string, error) {
 	var started atomic.Bool
-	return func(ctx context.Context) (string, error) {
+	return func(ctx context.Context, openWindow bool) (string, error) {
 		if !started.CompareAndSwap(false, true) {
 			return "", nil
 		}
+		args := []string{"daemon", "restart"}
+		if openWindow {
+			args = append(args, "--open-web")
+		} else {
+			args = append(args, "--keep-lifetime")
+		}
 		err := start(ctx, kitdaemon.StartDetachedOptions{
-			Args: []string{"daemon", "restart", "--open-web"},
+			Args: args,
 			Env:  append(os.Environ(), "DOCBANK_HOME="+root), Stderr: os.Stderr,
 			Exited: func(error) { started.Store(false) },
 		})

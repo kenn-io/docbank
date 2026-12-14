@@ -5,6 +5,7 @@
 
 <script lang="ts">
   import { webURL } from "./web-path.js";
+  import { settingsLink } from "./settingsNavigation.js";
   import IconAction from "./IconAction.svelte";
   import PhotoSearchStatus from "./PhotoSearchStatus.svelte";
   import { reportAction, reportFailure } from "./action-events.js";
@@ -31,6 +32,7 @@
     Chip,
     Spinner,
     Notice,
+    Setting,
     overlayScrollbars,
     type ShortcutManager,
   } from "@kenn-io/kit-ui";
@@ -96,7 +98,7 @@
     onhelp,
     title = "Library",
     mapMode = false,
-    tiles = { tile_url: "", host: "", attribution: "", max_zoom: 19 },
+    tiles = { tile_url: "", host: "", attribution: "", max_zoom: 19, provider: "off" },
     albums,
     albumID = "",
     onnavigate = () => {},
@@ -146,6 +148,7 @@
     uploadChannelError?: string;
     toolbarLead?: Snippet;
   } = $props();
+  const mapSettings = settingsLink("photos");
   let cull = $state.raw<CullRun>();
   let cullPhoto = $state.raw<PhotoBrowseRow>();
   const culling = $derived(photos.culling);
@@ -226,21 +229,14 @@
   }
   const album = $derived(albums?.items.find((item) => item.id === albumID));
   const editor = $derived(photos.authored);
-  let metadataOpen = $state(readMetadataPreference());
+  const metadataPreference = new Setting("docbank.photoMetadata", true, {
+    parse: (value) => (value === "open" ? true : value === "closed" ? false : undefined),
+    format: (value) => (value ? "open" : "closed"),
+  });
+  let metadataOpen = $state(metadataPreference.value);
   let detailsWidth = $state(readPanelWidth("photos"));
-  function readMetadataPreference(): boolean {
-    try {
-      return localStorage.getItem("docbank.photoMetadata") !== "closed";
-    } catch {
-      return true;
-    }
-  }
   $effect(() => {
-    try {
-      localStorage.setItem("docbank.photoMetadata", metadataOpen ? "open" : "closed");
-    } catch {
-      /* Browser storage is optional. */
-    }
+    metadataPreference.set(metadataOpen);
   });
   const inspectorFaces = untrack(() => {
     const owner = photos,
@@ -1178,10 +1174,9 @@
   {@attach overlayScrollbars({ axis: "both" })}
 >
   {#if mapMode && !tiles.tile_url}
-    <EmptyState
-      title="Maps are disabled"
-      description="Configure [web.map_tiles] in config.toml and restart Docbank."
-    />
+    <EmptyState title="Maps are disabled" class="maps-disabled">
+      <p>Pick a map provider to see photos by place. <a {...mapSettings}>Set up maps</a></p>
+    </EmptyState>
   {:else}
     {#if mapMode}
       <div class="map-disclosure">
@@ -1914,6 +1909,26 @@
 {/if}
 
 <style>
+  /* The hint and its link sit where the description would, in its muted style. */
+  :global(.maps-disabled) :global(.kit-empty-state__actions) {
+    margin-top: 0;
+  }
+
+  :global(.maps-disabled) p {
+    margin: 0;
+    max-width: 380px;
+    color: var(--text-muted);
+    font-size: var(--font-size-sm);
+    line-height: 1.45;
+    text-wrap: balance;
+  }
+
+  :global(.maps-disabled) a {
+    color: var(--accent-blue);
+    font-weight: var(--font-weight-medium);
+    text-underline-offset: 0.2em;
+  }
+
   .best-shots-review {
     display: flex;
     gap: var(--space-3);

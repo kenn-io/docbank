@@ -42,10 +42,11 @@ type lexicalOperand struct {
 }
 
 type compiledQueryFragment struct {
-	lexical   []lexicalOperand
-	sql       string
-	args      []any
-	relations compiledQueryRelations
+	lexical        []lexicalOperand
+	sql            string
+	args           []any
+	relations      compiledQueryRelations
+	collapsedSaved bool
 }
 
 // CompiledQuery is one resolved QueryV1 value compiled into an internal,
@@ -64,6 +65,7 @@ type CompiledQuery struct {
 	roleMatches       []compiledRoleMatch
 	safePeople        bool
 	safeDates         bool
+	captureSeek       bool
 	eventState        DocumentEventState
 }
 
@@ -87,6 +89,7 @@ type queryCompiler struct {
 	// predicates read its current version without looking the display up.
 	photoDisplayNode     bool
 	photoMetadataDensity func(string) (bool, error)
+	captureSeek          bool
 	pdfOnly              bool
 	photoHidden          bool
 	safePeople           bool
@@ -120,9 +123,17 @@ func (c queryCompiler) compile(
 		return CompiledQuery{}, err
 	}
 	zone, defaulted := resolveDocumentDateZones(&resolved, QueryDefaultZone(ctx))
-	if r, ok := resolver.(queryResolver); ok && !c.postgres && c.photoDisplayMetadata && c.photoMetadataSet {
-		c.photoMetadataDensity = func(value string) (bool, error) {
-			return r.photoMetadataHeadsFirst(ctx, value)
+	if r, ok := resolver.(queryResolver); ok && !c.postgres && c.photoDisplayMetadata {
+		if c.photoMetadataSet {
+			c.photoMetadataDensity = func(value string) (bool, error) {
+				return r.photoMetadataHeadsFirst(ctx, value)
+			}
+		}
+		// A capture range covering most of the timeline gains nothing from a seek.
+		if seek, args := captureSeekTerms(resolved.Query.Filters); seek != "" {
+			if c.captureSeek, err = r.photoCaptureNarrow(ctx, seek, args); err != nil {
+				return CompiledQuery{}, err
+			}
 		}
 	}
 	predicate, err := c.compileResolvedQuery(resolved)
@@ -142,6 +153,7 @@ func (c queryCompiler) compile(
 		eventState:        c.eventState,
 		safePeople:        c.safePeople,
 		safeDates:         c.safeDates,
+		captureSeek:       c.captureSeek,
 	}
 	compiled.roleMatches, err = c.collectRoleMatches(resolved)
 	if err != nil {
@@ -483,7 +495,7 @@ func collapsedSavedMembershipForBackend(nested compiledQueryFragment, postgres b
 		) saved_membership
 		WHERE saved_membership.node_id=n.id
 		  AND saved_membership.content_version_id=cv.version_id),0),2)` + suffix,
-		args: nested.args, relations: nested.relations, lexical: nested.lexical,
+		args: nested.args, relations: nested.relations, lexical: nested.lexical, collapsedSaved: true,
 	}
 }
 
@@ -826,7 +838,7 @@ func negateCompiledFragment(fragment compiledQueryFragment) compiledQueryFragmen
 		lexical[i].negated = !lexical[i].negated
 	}
 	return compiledQueryFragment{
-		sql: `NOT (` + fragment.sql + `)`, args: fragment.args, relations: fragment.relations, lexical: lexical,
+		sql: `NOT (` + fragment.sql + `)`, args: fragment.args, relations: fragment.relations, lexical: lexical, collapsedSaved: fragment.collapsedSaved,
 	}
 }
 
@@ -845,6 +857,7 @@ func joinCompiledFragments(parts []compiledQueryFragment, operator string) compi
 	var args []any
 	var relations compiledQueryRelations
 	var lexical []lexicalOperand
+	var collapsedSaved bool
 	for _, part := range parts {
 		if part.sql == "" {
 			continue
@@ -853,8 +866,9 @@ func joinCompiledFragments(parts []compiledQueryFragment, operator string) compi
 		args = append(args, part.args...)
 		relations |= part.relations
 		lexical = append(lexical, part.lexical...)
+		collapsedSaved = collapsedSaved || part.collapsedSaved
 	}
-	return compiledQueryFragment{sql: strings.Join(sqlParts, operator), args: args, relations: relations, lexical: lexical}
+	return compiledQueryFragment{sql: strings.Join(sqlParts, operator), args: args, relations: relations, lexical: lexical, collapsedSaved: collapsedSaved}
 }
 
 func compileExpressionError(start, end int, message string) *query.ExpressionError {

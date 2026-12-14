@@ -2147,6 +2147,7 @@ it.each([
     host: "tiles.example.org",
     attribution: "Example",
     max_zoom: 19,
+    provider: "custom",
   });
   document.head.append(meta);
   let finish!: (value: Response) => void,
@@ -2267,6 +2268,7 @@ it.each(["retry", "poll", "changed authority"])(
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     });
     document.head.append(meta);
     let changeID = "first",
@@ -2387,6 +2389,7 @@ it.each(["albums", "map"])("shows Album not found for an unknown %s", async (vie
     host: "tiles.example.org",
     attribution: "Example",
     max_zoom: 19,
+    provider: "custom",
   });
   document.head.append(meta);
   stubPhotoFetch(
@@ -2444,6 +2447,7 @@ it.each(["album", "direct album", "Hidden", "existing gps_bounds"])(
       host: "tiles.example.org",
       attribution: "Example",
       max_zoom: 19,
+      provider: "custom",
     });
     document.head.append(meta);
     const queries: { projection?: string; hidden: boolean; query: Query }[] = [];
@@ -4147,6 +4151,7 @@ it("resume requests Map authored revalidation", async () => {
     host: "tiles.example.org",
     attribution: "Example",
     max_zoom: 19,
+    provider: "custom",
   });
   document.head.append(meta);
   const fetcher = vi.fn(async (url: string) => {
@@ -4818,11 +4823,7 @@ it("closes Hidden setup and reports an expired session after a 401 save", async 
   const { photos, submit, hidden, setSave } = await hideSetupFlow();
   setSave(async () => Response.json({ detail: "Session expired" }, { status: 401 }));
   await submit();
-  expect(
-    await screen.findByText(
-      "The browser session expired or was rejected. Run `docbank web` again.",
-    ),
-  ).toBeTruthy();
+  expect(await screen.findByText("The browser session expired or was rejected.")).toBeTruthy();
   await waitFor(() => expect(photos.hiding).toBe(false));
   expect(screen.queryByRole("dialog", { name: "Set a Hidden passcode" })).toBeNull();
   expect(hidden.size).toBe(0);
@@ -5531,7 +5532,7 @@ it("clears the live update alert once the event stream opens again", async () =>
   expect(screen.queryByText("Failed to fetch")).toBeNull();
 });
 
-it("keeps the search bar on Albums and hides empty Albums and unconfigured Map navigation", async () => {
+it("shows Map navigation when tiles are unavailable", async () => {
   history.replaceState(null, "", "/photos/albums#web_session=synthetic&web_upload_secret=proof");
   storage();
   stubPhotoFetch(
@@ -5544,7 +5545,7 @@ it("keeps the search bar on Albums and hides empty Albums and unconfigured Map n
   render(App);
   await screen.findByText("No albums yet");
   const nav = screen.getByRole("navigation", { name: "Docbank navigation" });
-  expect(within(nav).queryByRole("button", { name: "Map" })).toBeNull();
+  expect(within(nav).getByRole("button", { name: "Map" })).toBeTruthy();
   expect(within(nav).queryByRole("heading", { name: "Albums" })).toBeNull();
   expect(within(nav).getAllByText("Albums")).toHaveLength(1);
   expect(screen.getByRole("searchbox", { name: "Search photos" })).toBeTruthy();

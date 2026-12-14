@@ -35,6 +35,10 @@ type PageInventoryResponse struct {
 	Inventory        store.PageInventory `json:"inventory"`
 }
 
+type PageRuntimeResponse struct {
+	RuntimeAvailable bool `json:"runtime_available"`
+}
+
 type PageImageRequest struct {
 	NodeID       int64  `query:"node_id" minimum:"1"`
 	Revision     int64  `query:"revision" minimum:"1"`
@@ -69,6 +73,9 @@ func pageError(err error) error {
 }
 
 func registerPageRoutes(humaAPI huma.API, d Deps, g *OperationGate) {
+	huma.Register(humaAPI, huma.Operation{OperationID: "pageRuntime", Method: http.MethodGet, Path: "/api/v1/pages/runtime", Summary: "Report whether the page helper is ready"}, func(ctx context.Context, _ *struct{}) (*struct{ Body PageRuntimeResponse }, error) {
+		return &struct{ Body PageRuntimeResponse }{Body: PageRuntimeResponse{RuntimeAvailable: d.pageRuntime(ctx) != nil}}, nil
+	})
 	huma.Register(humaAPI, huma.Operation{OperationID: "pageInventory", Method: http.MethodPost, Path: "/api/v1/pages/inventory", Summary: "Read physical frames and retained exact-version page images", MaxBodyBytes: 8192}, func(ctx context.Context, in *struct{ Body PageSelectionRequest }) (*struct{ Body PageInventoryResponse }, error) {
 		inventory, err := d.Store.PageInventory(ctx, in.Body.Selection)
 		if err != nil {

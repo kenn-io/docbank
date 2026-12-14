@@ -3,9 +3,10 @@
   import * as generated from "./generated/docbank.js";
   import { onMount } from "svelte";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
-  import { Button, Chip, CopyButton, IconButton, Spinner, Table } from "@kenn-io/kit-ui";
+  import { Chip, CopyButton, IconButton, Spinner, Table, LoadError } from "@kenn-io/kit-ui";
   import InspectorDetails from "./InspectorDetails.svelte";
-  import { APIError } from "./api-transport.js";
+  import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { type BackupSnapshot, type BackupSnapshotList } from "./generated/docbank.js";
   import { formatBytes, formatDate } from "./format.js";
   import { settingsLink } from "./settingsNavigation.js";
@@ -21,7 +22,8 @@
   let report = $state<BackupSnapshotList | null>(null);
   let loading = $state(true);
   let loaded = $state(false);
-  let error = $state("");
+  let failure = $state.raw<unknown>();
+  const error = $derived(failure === undefined ? "" : errorText(failure));
   let unconfigured = $state(false);
   let generation = 0;
   const openSettings = settingsLink("backups");
@@ -42,7 +44,7 @@
   async function refresh(): Promise<void> {
     const request = ++generation;
     loading = true;
-    error = "";
+    failure = undefined;
     unconfigured = false;
     try {
       const next = await generated.listBackupSnapshots(undefined, { session });
@@ -64,7 +66,7 @@
         unconfigured = true;
         return;
       }
-      error = cause instanceof Error ? cause.message : String(cause);
+      failure = cause;
     } finally {
       if (request === generation) {
         loading = false;
@@ -106,10 +108,12 @@
         <a class="settings-link" {...openSettings}>Open backup settings</a>
       </div>
     {:else if error && !report}
-      <div class="load-error">
-        <p role="alert">{error}</p>
-        <Button size="sm" onclick={() => void refresh()}>Try again</Button>
-      </div>
+      <LoadError
+        align="top"
+        title="Can't load backups"
+        onretry={() => void refresh()}
+        {...loadErrorProps(failure)}
+      />
     {:else if report?.repository}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="repository">
@@ -183,13 +187,6 @@
     color: var(--text-secondary);
   }
 
-  .load-error {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-4);
-  }
-
-  .load-error p,
   .error {
     margin: 0;
     color: var(--accent-red);

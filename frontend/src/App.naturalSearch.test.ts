@@ -25,10 +25,16 @@ const localOff = {
   restart_required: false,
 };
 const localSaved = { ...localOff, download_bytes: 0, restart_required: true };
-const localPlan = { fingerprint: "f".repeat(64), server: "local", flow: [] };
+const localPlan = {
+  fingerprint: "f".repeat(64),
+  server: "local",
+  flow: [],
+  download_bytes: 290_000_000,
+};
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -144,7 +150,12 @@ interface HarnessOptions {
   nodeFailure?: { id: number; status: number };
   tagSearch?: unknown;
   snapshotRows?: SnapshotRow[];
-  localText?: { status: () => unknown; apply: () => Promise<Response> };
+  localText?: {
+    status: () => unknown;
+    plan?: () => unknown;
+    apply?: () => Promise<Response>;
+    restart?: () => Response;
+  };
 }
 
 function installHarness(options: HarnessOptions) {
@@ -199,6 +210,7 @@ function installHarness(options: HarnessOptions) {
   let baseCalls = 0;
   let legacyCalls = 0;
   const localSetups: unknown[] = [];
+  const restarts: unknown[] = [];
   const nodeCalls = new Map<number, number>();
   const rerankPending = new Promise<Response>((resolve) => {
     rerankResolve = resolve;
@@ -345,13 +357,18 @@ function installHarness(options: HarnessOptions) {
       );
     }
     if (options.localText && url === "/api/v1/processing/local/status") {
-      const status = options.localText.status();
+      const status = await options.localText.status();
       return status instanceof Response ? status : json(status);
     }
-    if (options.localText && url === "/api/v1/processing/local/plans") return json(localPlan);
+    if (options.localText && url === "/api/v1/processing/local/plans")
+      return json(await (options.localText.plan?.() ?? localPlan));
     if (options.localText && url === "/api/v1/processing/local/setup") {
       localSetups.push(JSON.parse(String(init?.body)));
-      return options.localText.apply();
+      return options.localText.apply?.() ?? json(localPlan);
+    }
+    if (options.localText && url === "/api/v1/settings/restart") {
+      restarts.push(JSON.parse(String(init?.body)));
+      return options.localText.restart?.() ?? new Response(null, { status: 202 });
     }
     if (url.startsWith("/api/v1/audit/status?")) return json({ enabled: false, scopes: [] });
     if (url.startsWith("/api/v1/nodes/") && url.includes("/tags?"))
@@ -372,6 +389,7 @@ function installHarness(options: HarnessOptions) {
     resolveChildren: (response: Response) => childrenResolve?.(response),
     legacyCalls: () => legacyCalls,
     localSetups,
+    restarts,
   };
 }
 
@@ -1034,6 +1052,7 @@ it.each([
       profiles: [],
       profilesPending: true,
       legacyPending,
+      localText: { status: () => localOff },
       files: [file],
       baseReport: report("lexical", []),
       tagSearch: { hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 },
@@ -1049,12 +1068,9 @@ it.each([
       harness.resolveLegacy(
         json({ hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 }),
       );
-    const note = await screen.findByText(/Search by meaning is off/);
+    const hint = await meaningHint();
     expect(screen.getByText("/late.txt")).toBeTruthy();
-    await fireEvent.click(within(note).getByRole("button", { name: "Turn on" }));
-    await screen.findByRole("main", { name: "Settings" });
-    expect(location.pathname).toBe("/settings");
-    expect(location.hash).toBe("#search-by-meaning");
+    expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
   },
 );
 
@@ -1325,6 +1341,48 @@ it("keeps a non-401 processing failure on the legacy GET path", async () => {
   expect(failure).not.toHaveBeenCalled();
 });
 
+it("retries a failed meaning search by meaning and reranks it again", async () => {
+  const file = node(2, "report.txt", baseVersion);
+  const options: HarnessOptions = {
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        embedding_bindings: ["embed"],
+        reranking_available: true,
+      },
+    ],
+    files: [],
+    baseReport: report("hybrid", [result(file, 1, "tax excerpt")]),
+    baseSearchStatus: 500,
+    legacySearchStatus: 500,
+  };
+  const harness = installHarness(options);
+  render(App);
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "Rerank results" }));
+  await submitSearch("tax form");
+  await screen.findByText("Can't load documents");
+  expect(screen.queryByRole("checkbox", { name: "Rerank results" })).toBeNull();
+  await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
+    target: { value: "unsent" },
+  });
+
+  options.files = [file];
+  delete options.baseSearchStatus;
+  delete options.legacySearchStatus;
+  harness.postBodies.length = 0;
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+  await waitFor(() => expect(harness.postBodies).toHaveLength(2));
+  expect(harness.postBodies.map((body) => [body.query, body.rerank])).toEqual([
+    ["tax form", undefined],
+    ["tax form", true],
+  ]);
+  const checkbox = await screen.findByRole("checkbox", { name: "Rerank results" });
+  expect((checkbox as HTMLInputElement).checked).toBe(true);
+});
+
 function searchWithMeaningOff(localText: HarnessOptions["localText"]) {
   const file = node(2, "notes.txt", baseVersion);
   return installHarness({
@@ -1336,10 +1394,19 @@ function searchWithMeaningOff(localText: HarnessOptions["localText"]) {
   });
 }
 
+async function meaningHint(): Promise<HTMLElement> {
+  return waitFor(() => {
+    const line = [...document.querySelectorAll<HTMLElement>(".search-note")].find((note) =>
+      /search by meaning|Restart required/i.test(note.textContent ?? ""),
+    );
+    if (!line) throw new Error("the search by meaning hint is not shown");
+    return line;
+  });
+}
+
 async function openSearchByMeaning(): Promise<HTMLElement> {
-  const note = await screen.findByText(/Search by meaning is off/);
-  await fireEvent.click(within(note).getByRole("button", { name: "Turn on" }));
-  return screen.findByRole("main", { name: "Settings" });
+  await meaningHint();
+  return openSearchByMeaningSettings();
 }
 
 async function closeSettings(): Promise<void> {
@@ -1362,7 +1429,146 @@ async function turnOnAndClose(): Promise<void> {
   await closeSettings();
 }
 
-it("keeps setup running across Settings visits and drops the off hint once saved", async () => {
+it.each([false, true])(
+  "turns on search by meaning and restarts from the search hint (embedded: %s)",
+  async (embedded) => {
+    vi.stubGlobal("__KENN_EMBEDDED_KENN_LINKS__", embedded);
+    let status: unknown = localOff;
+    const harness = searchWithMeaningOff({
+      status: () => status,
+      apply: () => {
+        status = localSaved;
+        return Promise.resolve(json(localPlan));
+      },
+    });
+    render(App);
+    await submitSearch("notes");
+    const hint = await meaningHint();
+    expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+
+    await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
+    await within(hint).findByText("Restart required");
+    expect(harness.localSetups).toHaveLength(1);
+    expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
+
+    await submitSearch("notes again");
+    const currentHint = await meaningHint();
+    await fireEvent.click(within(currentHint).getByRole("button", { name: "Restart Docbank" }));
+    await waitFor(() => expect(harness.restarts).toEqual([{ open_window: !embedded }]));
+  },
+);
+
+it("hides Turn on while a later search's read is pending", async () => {
+  let release: () => void = () => {};
+  let reads = 0;
+  searchWithMeaningOff({
+    status: async () => {
+      if (reads++ === 1) return new Promise((resolve) => (release = () => resolve(localOff)));
+      return localOff;
+    },
+  });
+  render(App);
+  await submitSearch("notes");
+  expect(await within(await meaningHint()).findByRole("button", { name: "Turn on" })).toBeTruthy();
+
+  await submitSearch("notes again");
+  await waitFor(() => expect(reads).toBe(2));
+  const hint = await meaningHint();
+  expect(await within(hint).findByText("Search by meaning is off")).toBeTruthy();
+  expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
+  release();
+  expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
+});
+
+it("keeps the hint usable after leaving Settings during a status read", async () => {
+  let release: () => void = () => {};
+  let reads = 0;
+  searchWithMeaningOff({
+    status: async () => {
+      if (reads++ < 2) await new Promise<void>((resolve) => (release = resolve));
+      return localOff;
+    },
+  });
+  render(App);
+  await submitSearch("notes");
+  await waitFor(() => expect(reads).toBe(1));
+  await openSearchByMeaning();
+  await waitFor(() => expect(reads).toBe(2));
+  await closeSettings();
+  release();
+  const hint = await meaningHint();
+  expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
+});
+
+it.each([false, true])("asks again when setup size changes (refresh: %s)", async (refresh) => {
+  let status: unknown = { ...localOff, download_bytes: 0 };
+  let reads = 0;
+  let releasePlan: (plan: typeof localPlan) => void = () => {};
+  const pendingPlan = new Promise<typeof localPlan>((resolve) => (releasePlan = resolve));
+  const harness = searchWithMeaningOff({
+    status: () => {
+      reads++;
+      return status;
+    },
+    plan: () => pendingPlan,
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
+  await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
+  expect(await within(hint).findByText(/Turning on search by meaning/)).toBeTruthy();
+  if (refresh) {
+    status = localOff;
+    await submitSearch("notes again");
+    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
+  }
+  releasePlan(localPlan);
+  const currentHint = await meaningHint();
+  await waitFor(() =>
+    expect(within(currentHint).queryByText(/Turning on search by meaning/)).toBeNull(),
+  );
+  expect(harness.localSetups).toHaveLength(0);
+  expect(await within(currentHint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+  await fireEvent.click(within(currentHint).getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
+});
+
+it("shows the read error rather than Restart when no restart is pending and the re-read fails", async () => {
+  let status: unknown = localSaved;
+  searchWithMeaningOff({
+    status: () => status,
+    restart: () =>
+      Response.json(
+        { code: "restart_not_required", detail: "No restart is required." },
+        { status: 409 },
+      ),
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  const restart = await within(hint).findByRole("button", { name: "Restart Docbank" });
+  status = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
+  await fireEvent.click(restart);
+  expect(await within(hint).findByText("Daemon busy")).toBeTruthy();
+  expect(within(hint).queryByRole("button", { name: "Restart Docbank" })).toBeNull();
+  expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
+
+  status = localOff;
+  await fireEvent.click(within(hint).getByRole("button", { name: "Try again" }));
+  expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
+});
+
+it("guides a reload instead of offering Turn on when search by meaning is already on", async () => {
+  searchWithMeaningOff({ status: () => ({ ...localOff, active: true }) });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText(/Reload this page/)).toBeTruthy();
+  expect(within(hint).queryByRole("button", { name: "Turn on" })).toBeNull();
+});
+
+it("keeps setup running across Settings visits", async () => {
   let status: unknown = localOff;
   let applied: (response: Response) => void = () => {};
   const harness = searchWithMeaningOff({
@@ -1386,7 +1592,6 @@ it("keeps setup running across Settings visits and drops the off hint once saved
   expect(harness.localSetups).toHaveLength(1);
   await closeSettings();
   expect(harness.legacyCalls()).toBe(2);
-  expect(screen.queryByText(/Search by meaning is off/)).toBeNull();
 });
 
 it.each([
@@ -1414,7 +1619,7 @@ it.each([
   expect(within(drawer).queryByRole("alert")).toBeNull();
 });
 
-it("keeps the last status and a failed setup while the re-read fails", async () => {
+it("shows a failed status read in Settings after a failed setup", async () => {
   let status: unknown = localOff;
   searchWithMeaningOff({
     status: () => status,
@@ -1430,8 +1635,7 @@ it("keeps the last status and a failed setup while the re-read fails", async () 
   const drawer = await openSearchByMeaning();
   await fireEvent.click(await within(drawer).findByRole("button", { name: "Turn on" }));
   expect(await within(drawer).findByText("Daemon busy")).toBeTruthy();
-  expect(within(drawer).getByText("Download failed")).toBeTruthy();
-  expect(within(drawer).getByText("Off", { exact: true })).toBeTruthy();
+  expect(await within(drawer).findByText("Download failed")).toBeTruthy();
 });
 
 it("keeps the restart step after setup when the first re-read fails", async () => {
@@ -1449,7 +1653,6 @@ it("keeps the restart step after setup when the first re-read fails", async () =
   await fireEvent.click(await within(drawer).findByRole("button", { name: "Turn on" }));
   expect(await within(drawer).findByText("Restart required")).toBeTruthy();
   await closeSettings();
-  expect(screen.queryByText(/Search by meaning is off/)).toBeNull();
 
   status = new Response(JSON.stringify({ detail: "Daemon busy" }), { status: 503 });
   drawer = await openSearchByMeaningSettings();
@@ -1466,9 +1669,10 @@ it.each(["reading status", "turning on"])(
     });
     render(App);
     await submitSearch("notes");
-    const drawer = await openSearchByMeaning();
     if (step === "turning on")
-      await fireEvent.click(await within(drawer).findByRole("button", { name: "Turn on" }));
+      await fireEvent.click(
+        await within(await meaningHint()).findByRole("button", { name: "Turn on" }),
+      );
     expect(await screen.findByText(/browser session expired or was rejected/)).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
   },
@@ -1572,18 +1776,25 @@ it("ignores an aborted natural search completion", async () => {
 
 it("shows why natural search controls could not load instead of the off hint", async () => {
   const file = node(2, "report.txt", baseVersion);
-  installHarness({
+  const options: HarnessOptions = {
     profiles: [],
     profilesStatus: 503,
     files: [file],
     baseReport: report("lexical", []),
     tagSearch: { hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 },
-  });
+  };
+  installHarness(options);
   render(App);
   expect(await screen.findByText(/Natural-language search unavailable.*503/)).toBeTruthy();
   await submitSearch("report");
   await screen.findByText("/report.txt");
   expect(screen.queryByText(/Search by meaning is off/)).toBeNull();
+  const banner = screen
+    .getByText(/Natural-language search unavailable/)
+    .closest(".banner") as HTMLElement;
+  options.profilesStatus = undefined;
+  await fireEvent.click(within(banner).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByText(/Natural-language search unavailable/)).toBeNull());
 });
 
 it.each([500, 401])(
@@ -1807,7 +2018,7 @@ it.each(["previously displayed", "same"] as const)(
     await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
       target: { value: query },
     });
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
     await fireEvent.click(screen.getByRole("option", { name: "Size" }));
     await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
@@ -1874,7 +2085,7 @@ it.each(["unrun edit", "failed search"])(
     render(App);
     await submitSearch("annual report");
     await screen.findByText("applied meaning result");
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.input(screen.getByLabelText("Filters JSON"), {
       target: { value: '{"size_min":10}' },
     });
@@ -1892,7 +2103,7 @@ it.each(["unrun edit", "failed search"])(
     ).toBe("annual report");
     expect(harness.postBodies).toHaveLength(1);
     expect(location.hash).toBe("");
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     expect((screen.getByLabelText("Filters JSON") as HTMLTextAreaElement).value).toBe("{}");
     expect(
       screen.queryByText("query snapshot did not finish within its resource budget"),
@@ -1936,7 +2147,7 @@ it("filtered search walkthrough reaches accepted results", async () => {
   await submitSearch("annual report");
   await screen.findByText("report excerpt");
   expect(screen.queryByText("Filters search names and text only.")).toBeNull();
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.input(screen.getByLabelText("Filters JSON"), {
     target: { value: '{"size_min":10}' },
   });
@@ -1951,7 +2162,7 @@ it("filtered search walkthrough reaches accepted results", async () => {
   expect(
     harness.fetchMock.mock.calls.some(([url]) => String(url) === "/api/v1/workspace/queries"),
   ).toBe(true);
-  await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
   await fireEvent.input(screen.getByLabelText("Filters JSON"), {
     target: { value: "{}" },
   });
@@ -1998,7 +2209,7 @@ it.each([
     await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
       target: { value: "second search" },
     });
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
     await fireEvent.click(screen.getByRole("option", { name: "Size" }));
     await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
@@ -2067,7 +2278,7 @@ it.each(["Advanced", "top bar"])(
     render(App);
     await submitSearch("annual report");
     await screen.findByText("ranked excerpt");
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
     await fireEvent.click(screen.getByRole("option", { name: "Document date" }));
     await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
@@ -2123,18 +2334,18 @@ it.each(["top bar", "Advanced"])(
     await fireEvent.input(screen.getByRole("searchbox", { name: "Search documents" }), {
       target: { value: "annual report" },
     });
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.click(screen.getByRole("combobox", { name: "Sort by: Path" }));
     await fireEvent.click(screen.getByRole("option", { name: "Size" }));
     if (entry === "top bar") {
-      await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+      await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
       await submitSearch("annual report");
     } else {
       await fireEvent.click(screen.getByRole("button", { name: "Search" }));
     }
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("HTTP 500"));
     if (!screen.queryByRole("dialog", { name: "Filters and sort" }))
-      await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+      await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     expect(screen.getByRole("combobox", { name: "Sort by: Size" })).toBeTruthy();
   },
 );
@@ -2249,7 +2460,7 @@ it.each(["names", "meaning", "frozen"])(
     await screen.findByRole("combobox", { name: "Search syntax: Plain words" });
     await submitSearch("annual report");
     if (mode === "frozen") {
-      await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+      await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
       await fireEvent.input(screen.getByLabelText("Filters JSON"), {
         target: { value: '{"size_min":10}' },
       });
@@ -2260,7 +2471,7 @@ it.each(["names", "meaning", "frozen"])(
     await screen.findByRole("button", { name: "Move to trash" });
     const search = screen.getByRole("searchbox", { name: "Search documents" });
     await fireEvent.input(search, { target: { value: "unfinished draft" } });
-    await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await fireEvent.input(screen.getByLabelText("Filters JSON"), {
       target: { value: '{"size_min":' },
     });
@@ -2296,7 +2507,7 @@ it.each(["names", "meaning", "frozen"])(
         ).toBe("annual report");
       }
       expect((search as HTMLInputElement).value).toBe("unfinished draft");
-      await fireEvent.click(screen.getByRole("button", { name: "Advanced" }));
+      await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
       expect((screen.getByLabelText("Filters JSON") as HTMLTextAreaElement).value).toBe(
         '{"size_min":',
       );
@@ -2365,4 +2576,38 @@ it("records an empty natural search once and skips refreshes", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
   await waitFor(() => expect(harness.postBodies).toHaveLength(2));
   expect(harness.misses).toHaveLength(1);
+});
+
+it("keeps a Sort by change run as a ranked search from the search box", async () => {
+  const file = node(2, "report.txt", baseVersion);
+  installHarness({
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        embedding_bindings: ["embed"],
+        reranking_available: false,
+      },
+    ],
+    files: [file],
+    baseReport: report("hybrid", [result(file, 1, "ranked excerpt")]),
+  });
+  render(App);
+  const input = await screen.findByRole("searchbox", { name: "Search documents" });
+  await fireEvent.input(input, { target: { value: "annual report" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+  await fireEvent.click(screen.getByRole("combobox", { name: /^Sort by:/ }));
+  await fireEvent.click(screen.getByRole("option", { name: "Size" }));
+  await fireEvent.click(screen.getByRole("combobox", { name: "Direction: Ascending" }));
+  await fireEvent.click(screen.getByRole("option", { name: "Descending" }));
+  await fireEvent.keyDown(window, { key: "Escape" });
+  await fireEvent.submit(input.closest("form")!);
+  await screen.findByText("ranked excerpt");
+  await fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  await waitFor(() => expect(screen.queryByText("ranked excerpt")).toBeNull());
+  await screen.findByRole("cell", { name: "report.txt" });
+  expect(screen.getByRole("columnheader", { name: /Size/ }).getAttribute("aria-sort")).toBe(
+    "descending",
+  );
 });

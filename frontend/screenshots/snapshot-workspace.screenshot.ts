@@ -541,7 +541,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     await expect(page.getByRole("complementary", { name: "Snapshot facets" })).toBeVisible();
 
     // A filter the daemon refuses leaves the frozen results in place.
-    await page.getByRole("button", { name: "Advanced", exact: true }).click();
+    await page.getByRole("button", { name: "Filter", exact: true }).click();
     const editor = page.getByRole("dialog", { name: "Filters and sort" });
     await editor.getByText("More", { exact: true }).click();
     await editor

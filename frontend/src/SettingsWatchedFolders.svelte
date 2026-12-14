@@ -21,26 +21,20 @@
   import SettingsField from "./SettingsField.svelte";
   import TagLabel from "./TagLabel.svelte";
   import TagPicker from "./TagPicker.svelte";
+  import type { DocbankRestart } from "./docbankRestart.svelte.js";
+  import RestartDocbank from "./RestartDocbank.svelte";
   import { errorText, isStale, staleWrite } from "./settingsOptions.js";
 
   let {
     session,
     tags,
     onauthfailure,
-    onrestart,
-    restarting,
-    restartStarted,
-    restartTimedOut,
-    watchRefresh,
+    restart,
   }: {
     session: string;
     tags: TagChoices;
     onauthfailure: (cause: unknown) => void;
-    onrestart: () => Promise<void>;
-    restarting: boolean;
-    restartStarted: boolean;
-    restartTimedOut: boolean;
-    watchRefresh: number;
+    restart: DocbankRestart;
   } = $props();
   let saved = $state<api.SavedWatches>();
   let form = $state<api.WatchSettings>();
@@ -53,6 +47,7 @@
   let error = $state("");
   let notice = $state("");
   let destinationError = $state("");
+  let nameError = $state("");
   let exclusions = $state(ruleText([]));
   let patterns = $state(ruleText([]));
   const blank = (): api.WatchSettings => ({
@@ -80,7 +75,7 @@
     void load();
   });
   $effect(() => {
-    if (watchRefresh) void load();
+    if (restart.notRequired) void load();
   });
   // The picker searches every tag, so the remaining catalog pages load too.
   $effect(() => {
@@ -105,7 +100,7 @@
     adding = isNew;
     exclusions = ruleText(watch.exclude);
     patterns = ruleText(watch.exclude_patterns);
-    error = destinationError = notice = "";
+    error = destinationError = nameError = notice = "";
   }
   function destinationFailure(cause: unknown, destination: string): string {
     if (!(cause instanceof APIError) || cause.status !== 422) return "";
@@ -114,10 +109,19 @@
       ? "Destination has an invalid folder name"
       : "";
   }
+  // Mirrors validateWatch in internal/config: 1 to 64 bytes of a-z, 0-9, -, _, and ".".
+  function nameFailure(cause: unknown, name: string): string {
+    if (!(cause instanceof APIError) || !cause.message.includes("[[watch]] name")) return "";
+    if (!/^[a-z0-9._-]*$/.test(name))
+      return "Use only lowercase letters, numbers, hyphens (-), underscores (_), or periods (.)";
+    return name.length > 64 ? "Use 1 to 64 characters" : "";
+  }
   async function save(remove = false) {
     if (!form || busy || tagPending) return;
     busy = true;
-    error = destinationError = "";
+    error = destinationError = nameError = "";
+    // Name stays editable while Save is busy, so the error judges what was sent.
+    const submitted = form.name;
     try {
       const value = {
         ...form,
@@ -139,8 +143,11 @@
         await load();
         return;
       }
-      if (!remove && form) destinationError = destinationFailure(cause, form.destination);
-      if (!destinationError) failure(cause);
+      if (!remove && form) {
+        if (form.name === submitted) nameError = nameFailure(cause, form.name);
+        if (!nameError) destinationError = destinationFailure(cause, form.destination);
+      }
+      if (!nameError && !destinationError) failure(cause);
     } finally {
       busy = false;
     }
@@ -165,10 +172,19 @@
           label="Name"
           id="watch-name"
           hint={adding
-            ? "Reusing a name can update documents with matching paths. Use a new name for an unrelated folder."
+            ? "Example: my-documents. Use lowercase letters, numbers, hyphens, underscores, or periods. Reusing a name can update documents with matching paths. Use a new name for an unrelated folder."
             : ""}
+          error={nameError}
         >
-          <TextInput id="watch-name" bind:value={form.name} disabled={!adding} required />
+          <TextInput
+            id="watch-name"
+            bind:value={form.name}
+            disabled={!adding}
+            invalid={!!nameError}
+            ariaDescribedby="watch-name-hint watch-name-error"
+            oninput={() => (nameError = "")}
+            required
+          />
         </SettingsField>
         <SettingsField
           label="Source"
@@ -286,22 +302,7 @@
       <Button size="sm" onclick={() => edit(blank(), true)}>Add folder</Button>
       {#if saved.restart_required}<div class="restart">
           <Chip size="xs" uppercase={false} tone="warning">Restart required</Chip>
-          <Button
-            size="sm"
-            tone="info"
-            surface="solid"
-            busy={restarting}
-            busyLabel="Restarting"
-            disabled={restartStarted}
-            onclick={() => void onrestart()}>Restart Docbank</Button
-          >
-          {#if restartTimedOut}
-            <p class="error" role="alert">
-              If a new window didn't open, open Docbank from Kenn or run <code>docbank web</code>.
-            </p>
-          {:else if restartStarted}
-            <p class="secondary" role="status">Continuing in a new window</p>
-          {/if}
+          <RestartDocbank {restart} size="sm" />
         </div>{/if}
     {/if}
   </div>

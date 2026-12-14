@@ -1478,6 +1478,7 @@ func configureProcessingTestServiceWithProviders(t *testing.T, rendition documen
 			renditionProvider = nil
 		}
 		descriptor := embedding.Descriptor()
+		var tokenizers map[string]document.Tokenizer
 		profile.Embeddings = []document.EmbeddingBindingV1{{
 			Activation: activation, AuthorizationFingerprint: processingTestHash("embedding-authorization"),
 			CompatibilityID: descriptor.CompatibilityID, CredentialBinding: "credential:test",
@@ -1489,6 +1490,11 @@ func configureProcessingTestServiceWithProviders(t *testing.T, rendition documen
 			Name: "semantic", Normalization: descriptor.Normalization, QueryFormatter: descriptor.QueryFormatter,
 			ScalarEncoding: descriptor.ScalarEncoding, TrustBoundary: string(descriptor.TrustBoundary),
 		}}
+		if descriptor.InputKinds[0] == document.EmbeddingInputRenditionChunk {
+			profile.Embeddings[0].MaxInputTokens = 512
+			profile.Embeddings[0].Chunk = &document.EmbeddingChunkPolicyV1{ContextFingerprint: processingTestHash("embedding-context"), Formatter: "synthetic/v1", MaxTokens: 512, Tokenizer: "qualification", TokenizerRevision: "v1", TruncationPolicy: document.TruncationPolicyReject}
+			tokenizers = map[string]document.Tokenizer{"semantic": mediaQualificationTokenizer{}}
+		}
 		gate := api.NewOperationGate()
 		deps.Gate = gate
 		classifiers := map[string]func(error) (processing.EmbeddingProviderFailure, time.Duration){}
@@ -1503,6 +1509,7 @@ func configureProcessingTestServiceWithProviders(t *testing.T, rendition documen
 			Profiles: map[string]processing.ProfileConfig{name: {
 				Profile: profile, RenditionProvider: renditionProvider,
 				EmbeddingProviders: map[string]document.EmbeddingProvider{"semantic": embedding}, EmbeddingClassifiers: classifiers,
+				Tokenizers: tokenizers,
 			}},
 		})
 		require.NoError(t, err)

@@ -2,11 +2,11 @@
   import { reportFailure, reportSearch } from "./action-events.js";
   import * as generated from "./generated/docbank.js";
   import { onMount } from "svelte";
-  import { Chip, SelectDropdown, Spinner } from "@kenn-io/kit-ui";
+  import { Button, Chip, SelectDropdown, Spinner } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
+  import "./toolForm.css";
   import { APIError } from "./api-transport.js";
   import { documentSimilar } from "./receipts.js";
-  import { processingSetupURL } from "./processing-summary.js";
   import type {
     DocumentSimilarReport,
     Node,
@@ -20,10 +20,19 @@
     path: string;
     onclose: () => void;
     onauthfailure: (cause: unknown) => void;
+    onsetup: () => void;
     scopeVersionIDs?: string[];
   }
 
-  let { session, node, path, onclose, onauthfailure, scopeVersionIDs = [] }: Props = $props();
+  let {
+    session,
+    node,
+    path,
+    onclose,
+    onauthfailure,
+    onsetup,
+    scopeVersionIDs = [],
+  }: Props = $props();
 
   const maxScope = 4096;
   let profiles = $state<ProcessingProfileSummary[]>([]);
@@ -122,15 +131,15 @@
     {#if loading && profiles.length === 0}
       <p class="muted"><Spinner size={14} /> Loading…</p>
     {:else if error && profiles.length === 0}
-      <p class="error" role="alert">{error}</p>
+      <div class="tool-heading">
+        <p class="error" role="alert">{error}</p>
+        <Button size="sm" onclick={() => void load()}>Try again</Button>
+      </div>
     {:else if profiles.length === 0}
-      <p>
-        No profile stores search vectors. <a
-          href={processingSetupURL}
-          target="_blank"
-          rel="noreferrer">Set one up</a
-        >
-      </p>
+      <div class="tool-heading">
+        <p>No profile stores search vectors.</p>
+        <Button size="sm" tone="info" onclick={onsetup}>Set up search by meaning</Button>
+      </div>
     {:else}
       {#if profiles.length > 1}
         <SelectDropdown
@@ -142,7 +151,10 @@
         />
       {/if}
       {#if error}
-        <p class="error" role="alert">{error}</p>
+        <div class="tool-heading">
+          <p class="error" role="alert">{error}</p>
+          <Button size="sm" onclick={() => void findSimilar()}>Try again</Button>
+        </div>
       {:else if scopeVersionIDs.length > maxScope}
         <p class="warning" data-kit-tone="warning">Narrow this view to at most 4,096 files.</p>
       {:else if busy}

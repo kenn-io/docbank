@@ -136,7 +136,7 @@ Rotation applies to the displayed photo in the grid, viewer, and album cover wit
 
 ## Browse in the web app
 
-To view your photos in the browser, run `docbank web` and choose **Photos** in the sidebar. **Library** opens at `/photos` with the newest captures first. In the sidebar, **System** opens **Disk use**, **Running now**, and **Backups**, plus links to **Search by meaning** and **Protected folders** in **Settings** (opened from the gear icon in the header).
+To view your photos in the browser, run `docbank web` and choose **Photos** in the sidebar. **Library** opens at `/photos` with the newest captures first. In the sidebar, **System** opens **Disk use**, **Running now**, and **Backups**, plus links to **Search by meaning** and **Protected folders** in **Settings**, which is also in the sidebar.
 
 If a photo has no readable capture date, Docbank places it in the month its file was last modified, provided Docbank recorded that time; the viewer then shows **File modified** and leaves **Captured** blank. Photos with neither date appear under **Undated**. On the right, the date rail lists years and months, including dates beyond the loaded grid, with no day choices. Hover over a year or month to see its photo count. As you scroll, Docbank loads more photos and reveals older years. When undated photos exist, the rail ends with "N undated", where N is the undated count. Choose **Load more** to continue from the same position when more results remain.
 
@@ -188,7 +188,7 @@ After saving a smart set, choose **Freeze results** to capture its current match
 
 ![A saved photo search shown as a smart set, with Freeze results](https://docbank.ai/assets/generated/web-photo-smart-set.png)
 
-A frozen result holds at most 250,000 assets; larger freeze requests fail before saving a run receipt. A freeze also fails without a receipt if any matching photo leaves **Library** before the run is saved. Expired snapshots and assets that are missing, hidden, excluded, or trashed also fail before creating an album. Authored-field, tag, content, and display-file edits keep the frozen asset membership intact. If results expire while you are naming an album, choose **Freeze** again; the album name stays in the form.
+A frozen result holds at most 250,000 assets; larger freeze requests fail before saving a run receipt. A freeze also fails without a receipt if any matching photo leaves **Library** before the run is saved. Expired snapshots and assets that are missing, hidden, excluded, or trashed also fail before creating an album. Authored-field, tag, content, and display-file edits keep the frozen asset membership intact. If results expire while you are naming an album, choose **Refresh results**; the album name stays in the form.
 
 ## Hidden photos
 
@@ -589,7 +589,7 @@ Metadata JSONL v1 includes `trash` and `restore` receipts recording the operatio
 
 When you open **Map** from an album, it plots that album's GPS photos. Otherwise, it plots GPS photos matching your current **Library** search and filters. Hidden photos are never mapped. Metadata results sort by capture date, while Meaning and Hybrid results sort by relevance.
 
-To enable **Map**, configure [photo map tiles](../configuration.md#photo-map-tiles) in `[web.map_tiles]` and restart Docbank; **Map** stays hidden from the sidebar until then. Choose **Map** beside **Library** to browse GPS-positioned photos from the current query. Nearby photos group into numbered clusters. Click a marker to open the photo viewer, or click a cluster to zoom in or spread overlapping markers so you can open each photo. Pressing **Escape** returns focus to the marker or its cluster and keeps the map position. The map also keeps its position when an access check conceals and refreshes it, while switching workspaces resets the map position.
+To enable **Map**, open **Settings** → **Photos**, pick a provider under **Maps**, choose **Save**, and then choose **Restart Docbank**. **Geoapify** needs a free API key; **USGS** needs none but covers only the United States. Until then, **Map** in the sidebar explains that maps are off and offers **Set up maps**. To use another provider, see [photo map tiles](../configuration.md#photo-map-tiles). Choose **Map** beside **Library** to browse GPS-positioned photos from the current query. Nearby photos group into numbered clusters. Click a marker to open the photo viewer, or click a cluster to zoom in or spread overlapping markers so you can open each photo. Pressing **Escape** returns focus to the marker or its cluster and keeps the map position. The map also keeps its position when an access check conceals and refreshes it, while switching workspaces resets the map position.
 
 ![Map with photo clusters beside the photos in view](https://docbank.ai/assets/generated/photo-map-enabled-1440-dark.png)
 

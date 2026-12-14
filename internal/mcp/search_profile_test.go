@@ -25,7 +25,7 @@ func TestSearchDocumentsProfileCandidates(t *testing.T) {
 		{name: "semantic retries", mode: "semantic", want: []string{"z-local-text:first:semantic", "z-local-text:second:semantic"}, wantProfile: "z-local-text", actual: "semantic"},
 		{name: "semantic consent before index failure", mode: "semantic", failures: true, firstFailure: "processing_consent_required", want: []string{"z-local-text:first:semantic", "z-local-text:second:semantic"}, code: "consent_required", guidance: "consent"},
 		{name: "semantic index before consent failure", mode: "semantic", failure: "processing_consent_required", firstFailure: "stale_index", want: []string{"z-local-text:first:semantic", "z-local-text:second:semantic"}, code: "semantic_unavailable", guidance: "stale_index"},
-		{name: "exhausted auto uses default", mode: "auto", failures: true, want: []string{"z-local-text:first:hybrid", "z-local-text:second:hybrid", "a-captions::lexical"}, wantProfile: "a-captions", actual: "lexical", guidance: "check the daemon log"},
+		{name: "exhausted auto omits arbitrary profile", mode: "auto", failures: true, want: []string{"z-local-text:first:hybrid", "z-local-text:second:hybrid", "a-captions::lexical"}, actual: "lexical", guidance: "check the daemon log"},
 		{name: "provider failure guidance", mode: "hybrid", profile: "z-local-text", binding: "second", failure: "processing_failed", want: []string{"z-local-text:second:hybrid", "z-local-text:second:lexical"}, wantProfile: "z-local-text", actual: "lexical", guidance: "check the daemon log"},
 		{name: "semantic unavailable guidance", mode: "hybrid", profile: "z-local-text", binding: "second", failure: "semantic_unavailable", want: []string{"z-local-text:second:hybrid", "z-local-text:second:lexical"}, wantProfile: "z-local-text", actual: "lexical", guidance: "configure a text-query embedding binding"},
 		{name: "semantic provider failure guidance", mode: "semantic", profile: "z-local-text", binding: "second", failure: "processing_failed", want: []string{"z-local-text:second:semantic"}, code: "semantic_unavailable", guidance: "check the daemon log"},
@@ -123,6 +123,12 @@ func TestSearchDocumentsProfileCandidates(t *testing.T) {
 				return
 			}
 			require.Equal(t, tc.wantProfile, output["profile"])
+			if tc.wantProfile == "" {
+				require.NotContains(t, output, "coverage")
+				require.Contains(t, output["skipped_reasons"], "keyword_only_across_profiles")
+			} else {
+				require.Contains(t, output, "coverage")
+			}
 			require.Equal(t, tc.actual, output["actual_mode"])
 			require.Equal(t, tc.mode, output["requested_mode"])
 			if tc.guidance != "" {

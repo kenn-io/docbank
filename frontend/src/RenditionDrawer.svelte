@@ -3,8 +3,9 @@
   import FileTextIcon from "@lucide/svelte/icons/file-text";
   import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
   import DrawerShell from "./DrawerShell.svelte";
-  import { Button, Card, Chip, IconButton, Spinner } from "@kenn-io/kit-ui";
-  import { APIError } from "./api-transport.js";
+  import { Card, Chip, IconButton, Spinner, LoadError } from "@kenn-io/kit-ui";
+  import { APIError, loadErrorProps } from "./api-transport.js";
+  import { errorText } from "./settingsOptions.js";
   import { renditionArtifact, type RenditionArtifact } from "./receipts.js";
 
   interface Props {
@@ -18,7 +19,8 @@
   let { session, attachmentID, path, onclose, onauthfailure }: Props = $props();
   let rendition = $state<RenditionArtifact | null>(null);
   let loading = $state(true);
-  let error = $state("");
+  let failure = $state.raw<unknown>();
+  const error = $derived(failure === undefined ? "" : errorText(failure));
   let generation = 0;
 
   onMount(() => {
@@ -31,7 +33,7 @@
   async function load(): Promise<void> {
     const request = ++generation;
     loading = true;
-    error = "";
+    failure = undefined;
     try {
       const next = await renditionArtifact(session, attachmentID);
       if (request !== generation) return;
@@ -43,7 +45,7 @@
         onclose();
         return;
       }
-      error = cause instanceof Error ? cause.message : String(cause);
+      failure = cause;
     } finally {
       if (request === generation) loading = false;
     }
@@ -78,11 +80,12 @@
     {#if loading && !rendition}
       <div class="loading"><Spinner size={16} /> Verifying retained Markdown…</div>
     {:else if error && !rendition}
-      <div class="load-error">
-        <p role="alert">{error}</p>
-        <p>Docbank couldn't load this document's saved Markdown text.</p>
-        <Button size="sm" onclick={() => void load()}>Try again</Button>
-      </div>
+      <LoadError
+        align="top"
+        title="Can't load saved Markdown"
+        onretry={() => void load()}
+        {...loadErrorProps(failure)}
+      />
     {:else if rendition}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       <div class="identity-grid">
@@ -177,12 +180,6 @@
     gap: var(--space-3);
     color: var(--text-secondary);
   }
-  .load-error {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-3);
-  }
-  .load-error p,
   .error {
     margin: 0;
     color: var(--accent-red);

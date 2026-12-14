@@ -4,6 +4,7 @@ import TermReportDrawer from "./TermReportDrawer.svelte";
 import { drawerPage } from "./drawerNavigation.js";
 
 beforeEach(() => {
+  localStorage.clear();
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     configurable: true,
     value: vi.fn(),
@@ -811,4 +812,206 @@ it("clears the conflict after a successful rerun", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
   await screen.findByText("Counts ready", { exact: false });
   expect(screen.queryByRole("button", { name: "Refresh selection" })).toBeNull();
+});
+
+function openReport(initialExpression = "", page = false) {
+  return render(TermReportDrawer, {
+    props: { session: "session", initialExpression, onclose: vi.fn(), onauthfailure: vi.fn() },
+    context: page ? new Map([[drawerPage, true]]) : undefined,
+  });
+}
+const term2 = () => screen.getByRole("textbox", { name: "Expression for term 2" });
+
+it("restores typed report terms after reopening and clears them once the report runs", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) =>
+    init?.method === "POST" ? json(oldSummary) : json({ items: [], total: 0 }),
+  );
+  openReport();
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "beta" } });
+  cleanup();
+  openReport();
+  expect(term2()).toHaveProperty("value", "beta");
+  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 1" }), {
+    target: { value: "alpha" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  await screen.findByText("Counts ready", { exact: false });
+  cleanup();
+  openReport();
+  expect(screen.queryByRole("textbox", { name: "Expression for term 2" })).toBeNull();
+});
+
+it("restores typed report terms when Run report opens the form, and Cancel clears them", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
+  openReport("", true);
+  await fireEvent.click(await screen.findByRole("button", { name: "Run report" }));
+  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 1" }), {
+    target: { value: "typed" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Run report" }));
+  expect(screen.getByRole("textbox", { name: "Expression for term 1" })).toHaveProperty(
+    "value",
+    "",
+  );
+  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 1" }), {
+    target: { value: "kept" },
+  });
+  cleanup();
+  openReport("", true);
+  await fireEvent.click(await screen.findByRole("button", { name: "Run report" }));
+  expect(screen.getByRole("textbox", { name: "Expression for term 1" })).toHaveProperty(
+    "value",
+    "kept",
+  );
+});
+
+it("opens with the expression the caller passed instead of a stored draft", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
+  openReport("old");
+  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 1" }), {
+    target: { value: "stale" },
+  });
+  cleanup();
+  openReport("fresh");
+  expect(screen.getByRole("textbox", { name: "Expression for term 1" })).toHaveProperty(
+    "value",
+    "fresh",
+  );
+});
+
+it("restores report terms for the same search the report started from", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
+  openReport("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "beta" } });
+  cleanup();
+  openReport("alpha");
+  expect(term2()).toHaveProperty("value", "beta");
+});
+
+it("stores only what was typed, so restored terms get today's dates", async () => {
+  const bodies: { terms: { dates: { end: string } }[] }[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    if (init?.method === "POST") {
+      bodies.push(JSON.parse(String(init.body)));
+      return json(oldSummary);
+    }
+    return json({ items: [], total: 0 });
+  });
+  openReport("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "beta" } });
+  const stored = Object.entries(localStorage).find(([key]) => key.includes("docbank-term-report"));
+  expect(stored?.[1]).not.toContain("dates");
+  cleanup();
+  openReport("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  await waitFor(() => expect(bodies).toHaveLength(1));
+  expect(bodies[0].terms.map((term) => term.dates.end)).toEqual(
+    Array(2).fill(new Date().toISOString().slice(0, 10)),
+  );
+});
+
+it("keeps terms typed after an earlier report started", async () => {
+  let finish!: () => void;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    if (init?.method === "POST")
+      return new Promise<Response>((resolve) => {
+        finish = () => resolve(json(oldSummary));
+      });
+    return json({ items: [], total: 0 });
+  });
+  const first = openReport("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "beta" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  first.unmount();
+  openReport("alpha");
+  await fireEvent.input(term2(), { target: { value: "gamma" } });
+  finish();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  cleanup();
+  openReport("alpha");
+  expect(term2()).toHaveProperty("value", "gamma");
+});
+
+it("keeps report drafts for two searches independently", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
+  for (const [search, extra] of [
+    ["alpha", "beta"],
+    ["other", "gamma"],
+  ]) {
+    openReport(search);
+    await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+    await fireEvent.input(term2(), { target: { value: extra } });
+    cleanup();
+  }
+  openReport("alpha");
+  expect(term2()).toHaveProperty("value", "beta");
+});
+
+it("keeps the previous search draft when history opens a closed form for another search", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+    String(url).startsWith("/api/v1/search-exports?")
+      ? json({ items: [{ request: original, summary: oldSummary }], total: 1 })
+      : json({ items: [], total: 0 }),
+  );
+  openReport("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "alpha draft" } });
+  cleanup();
+
+  const report = openReport("alpha", true);
+  await report.rerender({ initialExpression: "beta" });
+  await fireEvent.click(await screen.findByRole("button", { name: "Use as draft" }));
+  await fireEvent.input(screen.getByRole("textbox", { name: "Expression for term 1" }), {
+    target: { value: "history edit" },
+  });
+  cleanup();
+
+  openReport("alpha");
+  expect(term2()).toHaveProperty("value", "alpha draft");
+  cleanup();
+  openReport("beta");
+  expect(screen.getByRole("textbox", { name: "Expression for term 1" })).toHaveProperty(
+    "value",
+    "history edit",
+  );
+});
+
+it("keeps each search's report draft when the search changes while editing", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ items: [], total: 0 }));
+  openReport("other");
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "other draft" } });
+  cleanup();
+
+  const report = openReport("alpha", true);
+  await fireEvent.click(await screen.findByRole("button", { name: "Run report" }));
+  await report.rerender({ initialExpression: "other" });
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "alpha draft" } });
+  cleanup();
+
+  openReport("other");
+  expect(term2()).toHaveProperty("value", "other draft");
+});
+
+it("keeps a search's report draft when an unchanged report from another search runs", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) =>
+    init?.method === "POST" ? json(oldSummary) : json({ items: [], total: 0 }),
+  );
+  openReport("alpha");
+  await fireEvent.click(screen.getByRole("button", { name: "Add term" }));
+  await fireEvent.input(term2(), { target: { value: "beta" } });
+  cleanup();
+  openReport("other");
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  await screen.findByText("Counts ready", { exact: false });
+  cleanup();
+  openReport("alpha");
+  expect(term2()).toHaveProperty("value", "beta");
 });

@@ -32,6 +32,12 @@ const CurrentContentMembershipCTE = `current_content_members AS (
 // prefiltered winner.
 const DuplicateRepresentativeOrder = `modified_at ASC, node_id ASC`
 
+// duplicateEarlierThan is the SQL test that node alias earlier precedes node
+// alias later in DuplicateRepresentativeOrder. Keep it in step with that order.
+func duplicateEarlierThan(earlier, later string) string {
+	return `(` + earlier + `.modified_at<` + later + `.modified_at OR (` + earlier + `.modified_at=` + later + `.modified_at AND ` + earlier + `.id<` + later + `.id))`
+}
+
 // compareDuplicateRepresentatives applies DuplicateRepresentativeOrder to Go candidates.
 func compareDuplicateRepresentatives(aModified string, aNode int64, bModified string, bNode int64) int {
 	if order := cmp.Compare(aModified, bModified); order != 0 {

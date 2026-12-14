@@ -62,7 +62,7 @@ test("complete query validation uses the real compiler without executing", async
     await expect(editor).toBeHidden();
     await page.getByRole("combobox", { name: /^Search syntax/ }).click();
     await page.getByRole("option", { name: "Query syntax", exact: true }).click();
-    await page.getByRole("button", { name: "Advanced", exact: true }).click();
+    await page.getByRole("button", { name: "Filter", exact: true }).click();
     await editor.getByLabel("Query syntax", { exact: true }).fill("name:manual OR archive");
     await expect(editor.getByRole("status", { name: "Query valid" })).toBeVisible();
     await mkdir(screenshots!, { recursive: true, mode: 0o700 });

@@ -637,6 +637,8 @@ func TestDaemonBoundaryCopiesSafeProblemFactsWithoutRawCause(t *testing.T) {
 		{name: "mapped domain error", code: "not_found", mapped: store.ErrNotFound},
 		{name: "local invalid search scope", localCause: fmt.Errorf("synthetic-secret /private/vault private-document: %w", store.ErrInvalidSearchScope),
 			code: "validation", mapped: store.ErrInvalidSearchScope},
+		{name: "local stale version", localCause: fmt.Errorf("synthetic-secret /private/vault private-document: %w", store.ErrProcessingSourceFenceStaleVersion),
+			code: "stale_version", mapped: store.ErrProcessingSourceFenceStaleVersion},
 		{name: "unknown problem", code: "synthetic_unknown"},
 		{name: "scope overflow", code: "scope_too_large", observed: 4097, wantObserved: 4097},
 		{name: "one-byte code", code: "a"},

@@ -68,6 +68,27 @@ available, has exactly one matching entry, and matches the archive's checksum. E
 installer also rejects any archive that contains anything other than the
 expected top-level executable.
 
+### Python (PyPI)
+
+Install the release binary from [PyPI](https://pypi.org/project/docbank/) with
+`uv` or `pip`:
+
+```bash
+uv tool install docbank   # or: pip install docbank
+```
+
+To run a command once without installing, use `uvx docbank version`.
+
+PyPI has wheels for macOS 14 or newer, glibc-based Linux, and Windows, each
+on x86-64 and ARM64. They need Python 3.9 or newer.
+
+Upgrade with the same tool. `docbank update` would replace the binary without
+telling `uv` or `pip`.
+
+```bash
+uv tool upgrade docbank   # or: pip install --upgrade docbank
+```
+
 ### Manual installation
 
 1. Download your platform's archive and `SHA256SUMS` from

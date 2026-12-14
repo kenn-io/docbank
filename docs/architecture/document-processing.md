@@ -291,7 +291,7 @@ were lost, the worker builds a replacement generation with its own generation-sc
 set rows. Searches keep the old head until the replacement publishes. Reader
 leases keep a replaced generation readable until the queries using it end; the
 worker then reserves and drops its rows. A space whose dimensions exceed the
-backend limit (8,192 on SQLite, 4,000 on PostgreSQL) or that fails for any
+backend limit (8,192 on SQLite, 16,000 on PostgreSQL) or that fails for any
 other non-transient reason is skipped and reported on the worker job, so other
 spaces keep indexing.
 

@@ -701,8 +701,191 @@ func checkPDFReferences(context *model.Context, allowEmptyPassword, allowExterna
 	return context, nil
 }
 
+type pdfRefWalkMode uint8
+
+const (
+	pdfRefStrict pdfRefWalkMode = iota
+	pdfRefPageAnnots
+	pdfRefPageAnnot
+	pdfRefLinkAction
+)
+
+type pdfPageTree struct {
+	pages  map[int]bool
+	annots map[int]bool
+}
+
 func pdfHasExternalReference(context *model.Context) (bool, error) {
-	return pdfWalkDicts(context, func(dictionary types.Dict) (bool, error) { return pdfDictHasExternalReference(context, dictionary) })
+	if context.Root == nil {
+		return false, errors.New("PDF catalog is missing")
+	}
+	pageTree, err := pdfCollectPageTree(context)
+	if err != nil {
+		return false, err
+	}
+	rootNumber := context.Root.ObjectNumber.Value()
+	type walkItem struct {
+		object       types.Object
+		mode         pdfRefWalkMode
+		objectNumber int
+	}
+	type visitKey struct {
+		number int
+		mode   pdfRefWalkMode
+	}
+	pending := []walkItem{{object: *context.Root, mode: pdfRefStrict}}
+	visited := make(map[visitKey]bool, len(context.Table))
+	for len(pending) != 0 {
+		item := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		switch value := item.object.(type) {
+		case types.IndirectRef:
+			number := value.ObjectNumber.Value()
+			mode := item.mode
+			// Tagged PDFs reference page annotations from both /Annots and
+			// /StructTreeRoot /OBJR; promote indirect page-attached annotations
+			// regardless of which edge reaches them first.
+			if mode == pdfRefStrict && pageTree.annots[number] {
+				mode = pdfRefPageAnnot
+			}
+			key := visitKey{number: number, mode: mode}
+			if visited[key] {
+				continue
+			}
+			visited[key] = true
+			resolved, err := context.Dereference(value)
+			if err != nil {
+				return false, fmt.Errorf("dereference PDF object %d: %w", number, err)
+			}
+			if resolved != nil {
+				pending = append(pending, walkItem{object: resolved, mode: mode, objectNumber: number})
+			}
+		case types.Dict:
+			isCatalog := item.objectNumber == rootNumber
+			external, err := pdfDictHasExternalReference(context, value, item.mode, isCatalog)
+			if err != nil || external {
+				return external, err
+			}
+			isLinkAnnot := false
+			if item.mode == pdfRefPageAnnot {
+				isLinkAnnot, err = pdfIsLinkAnnotation(context, value)
+				if err != nil {
+					return false, err
+				}
+			}
+			isPage := item.objectNumber > 0 && pageTree.pages[item.objectNumber]
+			for key, child := range value {
+				childMode := pdfRefStrict
+				switch {
+				case isLinkAnnot && key == "A":
+					childMode = pdfRefLinkAction
+				case isPage && key == "Annots":
+					childMode = pdfRefPageAnnots
+				}
+				pending = append(pending, walkItem{object: child, mode: childMode})
+			}
+		case types.Array:
+			childMode := pdfRefStrict
+			if item.mode == pdfRefPageAnnots {
+				childMode = pdfRefPageAnnot
+			}
+			for _, child := range value {
+				pending = append(pending, walkItem{object: child, mode: childMode})
+			}
+		case types.StreamDict:
+			pending = append(pending, walkItem{object: value.Dict, mode: pdfRefStrict})
+		case *types.StreamDict:
+			pending = append(pending, walkItem{object: value.Dict, mode: pdfRefStrict})
+		case types.ObjectStreamDict:
+			pending = append(pending, walkItem{object: value.Dict, mode: pdfRefStrict})
+		case *types.ObjectStreamDict:
+			pending = append(pending, walkItem{object: value.Dict, mode: pdfRefStrict})
+		case types.XRefStreamDict:
+			pending = append(pending, walkItem{object: value.Dict, mode: pdfRefStrict})
+		case *types.XRefStreamDict:
+			pending = append(pending, walkItem{object: value.Dict, mode: pdfRefStrict})
+		}
+	}
+	return false, nil
+}
+
+// pdfCollectPageTree walks the catalog's /Pages tree to record the object
+// numbers of pages and page-attached annotations. Only annotations attached to
+// a page can carry an exempted clickable URI link action.
+func pdfCollectPageTree(context *model.Context) (pdfPageTree, error) {
+	tree := pdfPageTree{
+		pages:  make(map[int]bool),
+		annots: make(map[int]bool),
+	}
+	rootDict, err := context.DereferenceDict(*context.Root)
+	if err != nil {
+		return pdfPageTree{}, fmt.Errorf("dereference PDF catalog: %w", err)
+	}
+	if rootDict == nil {
+		return tree, nil
+	}
+	pagesRef, ok := rootDict["Pages"]
+	if !ok {
+		return tree, nil
+	}
+	visited := make(map[int]bool)
+	var walk func(object types.Object, depth int) error
+	walk = func(object types.Object, depth int) error {
+		if depth > maxPDFPageTreeDepth {
+			return errors.New("PDF page tree depth exceeded")
+		}
+		var objNum int
+		if ref, ok := object.(types.IndirectRef); ok {
+			objNum = ref.ObjectNumber.Value()
+			if visited[objNum] {
+				return nil
+			}
+			visited[objNum] = true
+		}
+		dict, err := context.DereferenceDict(object)
+		if err != nil {
+			return fmt.Errorf("dereference PDF page tree node: %w", err)
+		}
+		if dict == nil {
+			return nil
+		}
+		if kidsObj, hasKids := dict["Kids"]; hasKids {
+			kids, err := context.DereferenceArray(kidsObj)
+			if err != nil {
+				return fmt.Errorf("dereference PDF page tree kids: %w", err)
+			}
+			for _, kid := range kids {
+				if err := walk(kid, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+		nodeType, err := pdfDictName(context, dict, "Type")
+		if err != nil {
+			return err
+		}
+		if nodeType == "Page" {
+			if objNum > 0 {
+				tree.pages[objNum] = true
+			}
+			if annotsObj, hasAnnots := dict["Annots"]; hasAnnots {
+				annots, err := context.DereferenceArray(annotsObj)
+				if err != nil {
+					return fmt.Errorf("dereference PDF page annotations: %w", err)
+				}
+				for _, annot := range annots {
+					if ref, ok := annot.(types.IndirectRef); ok {
+						tree.annots[ref.ObjectNumber.Value()] = true
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if err := walk(pagesRef, 0); err != nil {
+		return pdfPageTree{}, err
+	}
+	return tree, nil
 }
 
 func pdfWalkDicts(context *model.Context, visit func(types.Dict) (bool, error)) (bool, error) {
@@ -755,9 +938,26 @@ func pdfWalkDicts(context *model.Context, visit func(types.Dict) (bool, error)) 
 	return false, nil
 }
 
-func pdfDictHasExternalReference(context *model.Context, dictionary types.Dict) (bool, error) {
+func pdfDictHasExternalReference(context *model.Context, dictionary types.Dict, mode pdfRefWalkMode, isCatalog bool) (bool, error) {
 	if dictionary.HasEntry("URI") {
-		return true, nil
+		allowed := false
+		switch {
+		case isCatalog:
+			var err error
+			allowed, err = pdfIsCatalogURIDict(context, dictionary)
+			if err != nil {
+				return false, err
+			}
+		case mode == pdfRefLinkAction:
+			var err error
+			allowed, err = pdfIsPlainURIAction(context, dictionary)
+			if err != nil {
+				return false, err
+			}
+		}
+		if !allowed {
+			return true, nil
+		}
 	}
 	action, err := pdfDictName(context, dictionary, "S")
 	if err != nil {
@@ -795,6 +995,72 @@ func pdfDictHasExternalReference(context *model.Context, dictionary types.Dict) 
 		}
 	}
 	return false, nil
+}
+
+// pdfIsLinkAnnotation reports whether dictionary is a PDF Link annotation
+// (ISO 32000-1 §12.5.6.5). /Type is optional and, if present, must be /Annot.
+// Rejecting dictionaries with /S keeps an action dictionary from posing as an
+// annotation.
+func pdfIsLinkAnnotation(context *model.Context, dictionary types.Dict) (bool, error) {
+	subtype, err := pdfDictName(context, dictionary, "Subtype")
+	if err != nil || subtype != "Link" {
+		return false, err
+	}
+	if dictionary.HasEntry("Type") {
+		dictType, err := pdfDictName(context, dictionary, "Type")
+		if err != nil || dictType != "Annot" {
+			return false, err
+		}
+	}
+	if dictionary.HasEntry("S") {
+		return false, nil
+	}
+	return true, nil
+}
+
+// pdfIsPlainURIAction reports whether dictionary is a plain URI action
+// dictionary (ISO 32000-1 §12.6.4.7): /S is /URI, optional /Type is /Action,
+// and /URI resolves to a string literal or hex string. Callers still check the
+// dictionary for GoToR, Launch, /FS /URL, and file specification path keys, and
+// walk its children (such as /Next) under strict rules.
+func pdfIsPlainURIAction(context *model.Context, dictionary types.Dict) (bool, error) {
+	action, err := pdfDictName(context, dictionary, "S")
+	if err != nil || action != "URI" {
+		return false, err
+	}
+	if dictionary.HasEntry("Type") {
+		dictType, err := pdfDictName(context, dictionary, "Type")
+		if err != nil || dictType != "Action" {
+			return false, err
+		}
+	}
+	return pdfDictHasStringEntry(context, dictionary, "URI")
+}
+
+// pdfIsCatalogURIDict reports whether the catalog's /URI entry is a document
+// URI dictionary (ISO 32000-1 §12.6.4.7, Table 207) with an optional string
+// /Base entry. The dictionary itself is still walked under strict rules so any
+// nested external-reference entries inside it are rejected.
+func pdfIsCatalogURIDict(context *model.Context, dictionary types.Dict) (bool, error) {
+	object, ok := dictionary["URI"]
+	if !ok {
+		return false, nil
+	}
+	resolved, err := context.Dereference(object)
+	if err != nil {
+		return false, fmt.Errorf("dereference PDF dictionary %q: %w", "URI", err)
+	}
+	uriDict, ok := resolved.(types.Dict)
+	if !ok {
+		return false, nil
+	}
+	if uriDict.HasEntry("Base") {
+		isString, err := pdfDictHasStringEntry(context, uriDict, "Base")
+		if err != nil || !isString {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // pdfFileSpecPathKeys are the entries of a file specification that hold a path.

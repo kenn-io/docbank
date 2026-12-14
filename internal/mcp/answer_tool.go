@@ -279,6 +279,9 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 			}
 		}
 		daemon, _ = c.(daemonDocumentClient)
+		if len(fence.Fence.ContentVersionIDs) > 0 {
+			selected = attempt.reportedProfile(len(profiles), input.Profile, input.Rerank, &report)
+		}
 		return response{fence: fence, profile: selected, binding: binding, report: report, hits: hits, failure: failure, executed: len(fence.Fence.ContentVersionIDs) > 0, truncated: truncated, documents: docs, pageCoverage: pageCoverage}, nil
 	})
 	if err != nil {
@@ -304,7 +307,6 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 	out.Receipt.ObservedScopeCount = result.fence.ObservedScopeCount
 	out.Receipt.VaultID = result.fence.Fence.VaultUID
 	out.Receipt.FenceFingerprint = result.fence.FenceFingerprint
-	out.Receipt.Profile = &answerProfile{Name: result.profile.Name, Fingerprint: result.profile.Fingerprint}
 	out.Receipt.BindingID = result.binding
 	out.Receipt.SearchExecuted = result.executed
 	if result.executed {
@@ -326,7 +328,10 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 		out.Receipt.Degradations = []string{}
 	}
 	coverage := result.report.Coverage
-	out.Receipt.Coverage = &coverage
+	if result.profile.Name != "" {
+		out.Receipt.Profile = &answerProfile{Name: result.profile.Name, Fingerprint: result.profile.Fingerprint}
+		out.Receipt.Coverage = &coverage
+	}
 	out.Receipt.Reranking = result.report.Reranking
 	out.CoverageComplete = (result.report.ActualMode == "semantic" || result.report.ActualMode == "hybrid") && coverage.State == "complete"
 	if result.binding == "" || (result.report.ActualMode != "semantic" && result.report.ActualMode != "hybrid") {
@@ -340,7 +345,7 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 	if !result.executed {
 		out.CoverageComplete = true
 	}
-	if coverage.State != "complete" {
+	if out.Receipt.Coverage != nil && coverage.State != "complete" {
 		out.CoverageReasons = append(out.CoverageReasons, "embeddings_incomplete")
 	}
 	if len(out.PagesWithoutText) > 0 {
@@ -492,6 +497,17 @@ type profileSearchAttempt[T any] struct {
 	value            T
 	profile          api.ProcessingProfileSummary
 	binding, failure string
+}
+
+// reportedProfile keeps the daemon's execution profile separate from the
+// provenance of lexical hits. An automatic keyword search can read text
+// across profiles; the first profile's embedding coverage does not describe it.
+func (a profileSearchAttempt[T]) reportedProfile(count int, requested string, rerank bool, report *api.DocumentSearchReport) api.ProcessingProfileSummary {
+	if count > 1 && requested == "" && !rerank && a.binding == "" && report.ActualMode == "lexical" {
+		report.Degradations = append(report.Degradations, "keyword_only_across_profiles")
+		return api.ProcessingProfileSummary{}
+	}
+	return a.profile
 }
 
 // tryProfileSearch shares candidate order while callers decide retry and fallback policy.

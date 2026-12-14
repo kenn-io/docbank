@@ -30,12 +30,13 @@ const (
 	mapTileMaxBytes = 2 << 20
 )
 
-// webMapTiles exposes the provider host while keeping its keyed URL server-side.
+// webMapTiles exposes the provider host and kind while keeping its keyed URL server-side.
 type webMapTiles struct {
 	TileURL     string `json:"tile_url"`
 	Host        string `json:"host"`
 	Attribution string `json:"attribution"`
 	MaxZoom     int    `json:"max_zoom"`
+	Provider    string `json:"provider"`
 }
 
 var documentPages = []string{"/searches", "/productions", "/imports", "/trash", "/settings"}
@@ -114,7 +115,7 @@ func configureWebMap(indexHTML []byte, tiles config.MapTilesConfig) []byte {
 	if !bytes.Contains(indexHTML, []byte("</head>")) {
 		panic("api: embedded web index is missing </head>")
 	}
-	public := webMapTiles{Attribution: tiles.Attribution, MaxZoom: tiles.MaxZoom}
+	public := webMapTiles{Attribution: tiles.Attribution, MaxZoom: tiles.MaxZoom, Provider: tiles.Provider()}
 	if tiles.TileURL != "" {
 		public.TileURL = webMapTilePath + "/{z}/{x}/{y}"
 		public.Host = tiles.Host()

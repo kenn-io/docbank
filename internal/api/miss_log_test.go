@@ -2,11 +2,13 @@ package api
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -87,6 +89,115 @@ func TestMissLogRecordingOptInAndPersistence(t *testing.T) {
 	}
 }
 
+func TestMissLogTiedTimestampsKeepOrderAcrossRestartAndPruning(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		cfg := config.Default().MissLog
+		cfg.Enabled, cfg.MaxRecords = true, 2
+		dir := filepath.Join(root, "miss-log")
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		legacy := MissLogReceipt{
+			Query:     "first",
+			ID:        strings.Repeat("Z", 27),
+			CreatedAt: time.Now().UTC(),
+		}
+		data, err := json.Marshal(legacy)
+		require.NoError(t, err)
+		name := legacy.CreatedAt.Format(missLogFileTimeLayout) + "-" + legacy.ID + ".json"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), data, 0o600))
+
+		svc := NewMissLogService(t.Context(), root, cfg, nil)
+		svc.Record(t.Context(), MissLogRequest{Query: "second"})
+		rows, _, err := svc.List(t.Context(), 10, "")
+		require.NoError(t, err)
+		require.Len(t, rows, 2)
+		require.Equal(t, []string{"second", "first"}, []string{rows[0].Query, rows[1].Query})
+
+		svc = NewMissLogService(t.Context(), root, cfg, nil)
+		svc.Record(t.Context(), MissLogRequest{Query: "third"})
+		svc = NewMissLogService(t.Context(), root, cfg, nil)
+		page, next, err := svc.List(t.Context(), 1, "")
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, "third", page[0].Query)
+		require.NotEmpty(t, next)
+		page, next, err = svc.List(t.Context(), 1, next)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, "second", page[0].Query)
+		page, next, err = svc.List(t.Context(), 1, next)
+		require.NoError(t, err)
+		require.Empty(t, page)
+		require.Empty(t, next)
+	})
+}
+
+func TestMissLogCursorExcludesNewerTiedRecordAfterDeleteAndRestart(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		root := t.TempDir()
+		svc := newTestMissLogService(t, root, true)
+		svc.newID = func() string { return "AAAAAAAAAAAAAAAAAAAAAAAAAA" }
+		svc.Record(t.Context(), MissLogRequest{Query: "first"})
+		svc.newID = func() string { return "ZZZZZZZZZZZZZZZZZZZZZZZZZZ" }
+		svc.Record(t.Context(), MissLogRequest{Query: "second"})
+
+		page, cursor, err := svc.List(t.Context(), 1, "")
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, "second", page[0].Query)
+		require.NoError(t, svc.Delete(t.Context(), page[0].ID))
+
+		svc = newTestMissLogService(t, root, true)
+		svc.newID = func() string { return "BBBBBBBBBBBBBBBBBBBBBBBBBB" }
+		svc.Record(t.Context(), MissLogRequest{Query: "third"})
+		page, _, err = svc.List(t.Context(), 1, cursor)
+		require.NoError(t, err)
+		require.Len(t, page, 1)
+		require.Equal(t, "first", page[0].Query)
+	})
+}
+
+func TestMissLogDoesNotReuseOrderWhenMetadataIsLost(t *testing.T) {
+	t.Parallel()
+	for name, damage := range map[string]func(string) error{
+		"missing":   os.Remove,
+		"invalid":   func(path string) error { return os.WriteFile(path, []byte("invalid"), 0o600) },
+		"oversized": func(path string) error { return os.WriteFile(path, []byte(strings.Repeat("1", 21)), 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			svc := newTestMissLogService(t, root, true)
+			svc.Record(t.Context(), MissLogRequest{Query: "first"})
+			require.NoError(t, damage(filepath.Join(root, "miss-log", missLogOrderFile)))
+
+			svc = newTestMissLogService(t, root, true)
+			svc.Record(t.Context(), MissLogRequest{Query: "second"})
+			rows, _, err := svc.List(t.Context(), 10, "")
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, "first", rows[0].Query)
+		})
+	}
+}
+
+func TestMissLogResumesWhenDirectoryBecomesAvailable(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dir := filepath.Join(root, "miss-log")
+	require.NoError(t, os.WriteFile(dir, nil, 0o600))
+	svc := newTestMissLogService(t, root, true)
+	require.NoError(t, os.Remove(dir))
+
+	svc.Record(t.Context(), MissLogRequest{Query: "recovered"})
+	rows, _, err := svc.List(t.Context(), 10, "")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "recovered", rows[0].Query)
+}
+
 func TestMissLogRetentionCursorAndLabelExemptionFromCountPrune(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -133,7 +244,8 @@ func TestMissLogRetentionCursorAndLabelExemptionFromCountPrune(t *testing.T) {
 		require.Empty(t, rows)
 		entries, err := os.ReadDir(filepath.Join(root, "miss-log"))
 		require.NoError(t, err)
-		require.Empty(t, entries)
+		require.Len(t, entries, 1)
+		require.Equal(t, missLogOrderFile, entries[0].Name())
 	})
 }
 
@@ -179,8 +291,14 @@ func TestMissLogIdleDaemonPrunesExpiredFilesWhenDisabled(t *testing.T) {
 		dir := filepath.Join(root, "miss-log")
 		entries, err := os.ReadDir(dir)
 		require.NoError(t, err)
-		require.Len(t, entries, 1)
-		path := filepath.Join(dir, entries[0].Name())
+		require.Len(t, entries, 2)
+		var path string
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".json") {
+				path = filepath.Join(dir, entry.Name())
+			}
+		}
+		require.NotEmpty(t, path)
 
 		// Reopen with recording disabled and run the server's background pruner.
 		cfg := config.Default()
@@ -226,7 +344,8 @@ func TestMissLogSanitizesFailuresAndPurgesAllFiles(t *testing.T) {
 	require.NoError(t, svc.Purge(t.Context()))
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
-	require.Empty(t, entries)
+	require.Len(t, entries, 1)
+	require.Equal(t, missLogOrderFile, entries[0].Name())
 	rows, _, err := svc.List(t.Context(), 10, "")
 	require.NoError(t, err)
 	require.Empty(t, rows)
@@ -286,7 +405,8 @@ func TestMissLogLabelValidationPermissionsAndConcurrency(t *testing.T) {
 			wg.Wait()
 			entries, err := os.ReadDir(dir)
 			require.NoError(t, err)
-			require.Empty(t, entries)
+			require.Len(t, entries, 1)
+			require.Equal(t, missLogOrderFile, entries[0].Name())
 		}
 	}
 }

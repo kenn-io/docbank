@@ -22,4 +22,8 @@ func TestPageBrowserAllowlist(t *testing.T) {
 		require.False(t, webSessionRequestAllowed(httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)))
 	}
 	require.False(t, webSessionRequestAllowed(httptest.NewRequestWithContext(t.Context(), http.MethodPost, image, nil)))
+	runtime := "/api/v1/pages/runtime"
+	require.True(t, webSessionRequestAllowed(httptest.NewRequestWithContext(t.Context(), http.MethodGet, runtime, nil)))
+	require.False(t, webSessionRequestAllowed(httptest.NewRequestWithContext(t.Context(), http.MethodPost, runtime, nil)))
+	require.False(t, webSessionRequestAllowed(httptest.NewRequestWithContext(t.Context(), http.MethodGet, runtime+"?extra=1", nil)))
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -62,15 +63,16 @@ func IsGuardConflict(err error) bool {
 
 // Client uses only the explicitly resolved Docbank connection.
 type Client struct {
-	project       string
-	api           *wire.Client
-	http          *http.Client
-	projects      map[string]int64
-	schemaChecked bool
+	project         string
+	allowedProjects []string
+	api             *wire.Client
+	http            *http.Client
+	projects        map[string]int64
+	schemaChecked   bool
 }
 
 func NewClient(cfg config.KataConnection) *Client {
-	c := &Client{project: cfg.Project, projects: make(map[string]int64),
+	c := &Client{project: cfg.Project, allowedProjects: cfg.AllowedProjects, projects: make(map[string]int64),
 		http: &http.Client{Timeout: operationTimeout, Transport: boundedTransport{base: http.DefaultTransport},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	// NewDefaultClient fails only when an option fails; both options are infallible.
@@ -424,7 +426,7 @@ func (c *Client) splitRef(ref string, write bool) (string, string, error) {
 	if !config.ValidKataProject(project) || !validID(id) {
 		return "", "", &ClientError{Code: "invalid_reference"}
 	}
-	if write && project != c.project {
+	if write && project != c.project && !slices.Contains(c.allowedProjects, project) {
 		return "", "", &ClientError{Code: "wrong_project"}
 	}
 	return project, id, nil

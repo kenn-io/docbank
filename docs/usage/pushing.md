@@ -21,8 +21,9 @@ ssh -N -L 7778:127.0.0.1:7777 archive-host
 ```
 
 Next, pass the daemon's configured API key in `DOCBANK_API_KEY`, or store it in
-a file that only you can read. A key file takes precedence over the environment
-variable. If the daemon uses an ephemeral key, get its current value from the
+a [secret file](../configuration.md#secret-files), such as one only you can
+read. A key file takes precedence over the environment variable. It must be a
+file: a pipe such as `<(command)` is refused. If the daemon uses an ephemeral key, get its current value from the
 owner-private runtime record on the daemon host. Keep keys out of command
 arguments and source folders, then run `docbank push`:
 

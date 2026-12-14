@@ -115,18 +115,21 @@ test("reads PDFs and Markdown from file rows without a page runtime", async ({
   const pdfRow = page
     .getByRole("row")
     .filter({ has: page.getByRole("cell", { name: "Sample.pdf", exact: true }) });
-  await pdfRow.click();
   const inspector = page.getByRole("complementary", { name: "Document inspector" });
+  // The first row is selected on load; let its Preview finish before counting Sample's.
+  await expect(inspector.locator("embedpdf-container img").first()).toBeVisible();
+  expect(originalLoads).toBe(1);
+  await pdfRow.click();
   await expect(inspector.getByText("Verifying page…", { exact: true })).toBeHidden();
-  await expect(inspector.getByRole("region", { name: "Pages of Sample.pdf" })).toBeVisible();
-  expect(originalLoads).toBe(0);
-  expect(page.workers()).toHaveLength(0);
+  // With no page runtime, Preview shows the PDF itself.
+  await expect.poll(() => originalLoads).toBe(2);
+  await expect(inspector.locator("embedpdf-container img").first()).toBeVisible();
+  const previewWorkers = page.workers().length;
 
   await pdfRow.dblclick();
   const reader = page.getByRole("dialog", { name: "Read Sample.pdf" });
   await expect(reader.locator("embedpdf-container img").first()).toBeVisible();
-  expect(originalLoads).toBe(1);
-  await expect(reader.getByRole("button", { name: "Redact PDF", exact: true })).toBeEnabled();
+  expect(originalLoads).toBe(3);
   // A mounted viewer must leave Copy outside its shadow root to the browser.
   await page.evaluate(() => navigator.clipboard.writeText("Clipboard sentinel"));
   await reader.getByText("Sample.pdf", { exact: true }).evaluate((element) => {
@@ -189,7 +192,6 @@ test("reads PDFs and Markdown from file rows without a page runtime", async ({
   await page.screenshot({ path: path.join(output!, "pdf-reader.png") });
   await page.setViewportSize({ width: 640, height: 500 });
   await expect(reader.getByRole("button", { name: "Close", exact: true })).toBeInViewport();
-  await expect(reader.getByRole("button", { name: "Redact PDF", exact: true })).toBeInViewport();
   await page.screenshot({ path: path.join(output!, "pdf-reader-narrow.png") });
   await page.setViewportSize({ width: 1440, height: 960 });
   await reader.getByRole("button", { name: "Document Menu" }).click();
@@ -204,7 +206,8 @@ test("reads PDFs and Markdown from file rows without a page runtime", async ({
   await reader.getByRole("button", { name: "Close", exact: true }).click();
   await expect(reader).toBeHidden();
   await expect(pdfRow).toBeFocused();
-  await expect.poll(() => page.workers().length).toBe(0);
+  // Closing the reader releases its workers; Preview keeps its own.
+  await expect.poll(() => page.workers().length).toBe(previewWorkers);
   await pdfRow.press("Enter");
   await expect(reader.locator("embedpdf-container img").first()).toBeVisible();
   await page.keyboard.press("Escape");
@@ -250,7 +253,6 @@ test("reads PDFs and Markdown from file rows without a page runtime", async ({
   const frozenPDF = page.locator("tr[data-snapshot-node]").filter({ hasText: "Sample.pdf" });
   await frozenPDF.dblclick();
   await expect(reader.locator("embedpdf-container img").first()).toBeVisible();
-  await expect(reader.getByRole("button", { name: "Redact PDF", exact: true })).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(frozenPDF).toBeFocused();
   // Hold a consumed download at the network boundary, then close its reader.
@@ -432,7 +434,6 @@ for (const [filename, module] of [
     await row.dblclick();
     await expect(reader.getByRole("alert")).toContainText("The reader could not load");
     await expect(reader.getByRole("button", { name: "Download", exact: true })).toBeEnabled();
-    await page.unroute(chunk);
 
     if (module === "PDFReader") {
       await reader.getByRole("button", { name: "Reload Docbank" }).click();
@@ -457,12 +458,12 @@ for (const [filename, module] of [
       await reader.getByRole("button", { name: "Keep working" }).click();
       await reader.getByRole("button", { name: "Close" }).click();
       await uploadAfterReload(page, "after-canceled-reload.txt");
-      await page.route(chunk, (route) => route.abort());
       await row.dblclick();
       await expect(reader.getByRole("alert")).toContainText("The reader could not load");
-      await page.unroute(chunk);
     }
 
+    // Unrouted only now, so Preview can't load the module before the failure is checked.
+    await page.unroute(chunk);
     await reader.getByRole("button", { name: "Reload Docbank" }).click();
     await reader.getByRole("button", { name: "Reload anyway" }).click();
     await expect(reader).toBeHidden();
@@ -476,29 +477,3 @@ for (const [filename, module] of [
     }
   });
 }
-
-test("waits for live details before offering redaction", async ({ page, readerURL }) => {
-  page.setDefaultTimeout(15_000);
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await page.route(/\/api\/v1\/nodes\/\d+\/tags\?/, async (route) => {
-    await held;
-    await route.continue();
-  });
-  try {
-    await page.goto(readerURL);
-    await page
-      .getByRole("row")
-      .filter({ has: page.getByRole("cell", { name: "Sample.pdf", exact: true }) })
-      .dblclick();
-    const reader = page.getByRole("dialog", { name: "Read Sample.pdf" });
-    await expect(reader.locator("embedpdf-container img").first()).toBeVisible();
-    await expect(reader.getByRole("button", { name: "Redact PDF", exact: true })).toHaveCount(0);
-    release();
-    await expect(reader.getByRole("button", { name: "Redact PDF", exact: true })).toBeEnabled();
-  } finally {
-    release();
-  }
-});

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-09
+last_edited: 2026-12-14
 title: Configuration
 description: Vault location, data layout, config.toml, and environment variables.
 ---
@@ -317,9 +317,11 @@ repack; you still need to request those reclamation operations explicitly.
 
 ### Kata connection
 
-The optional `[integrations.kata]` section connects document citations to a
-Kata project. It is disabled by default and validates only when a Kata
-operation uses it. See
+The optional `[integrations.kata]` section connects document citations to Kata.
+New issues use `default_project`. Appends can also target projects listed in
+`allowed_projects`, and context reads can reach any project visible to the Kata
+credential. The integration is disabled by default and validates only when a
+Kata operation uses it. See
 [Cite documents in Kata](usage/kata-evidence.md#connect-kata) for fields,
 credential sources, and endpoint restrictions.
 
@@ -547,9 +549,7 @@ Unchanged rescans add no work.
 You can also let a routed profile embed published text, including ASR
 transcripts. Run `docbank processing plan <path-or-id> --profile <name>` to
 review the embedding providers and the watch scope. Use the displayed watch
-embedding fingerprint to opt in.
-
-Not in the latest release yet.
+embedding fingerprint to opt in:
 
 ```bash
 docbank processing consent-watch-embeddings <path-or-id> --profile <name> \
@@ -1270,9 +1270,8 @@ pdf_passwords_file = "pdf-passwords.txt" # optional; relative to the config root
 ```
 
 `pdf_passwords_file` supplies passwords for locked PDFs processed by the built-in
-PDF text extractor, Docling, or Mistral. The file must be a regular file owned by the current user with Unix
-mode `0400` or `0600`, or a private protected Windows ACL, and it can hold at
-most 16 KiB and 128 passwords. Put one password per line; Docbank ignores blank
+PDF text extractor, Docling, or Mistral. It is a [secret file](#secret-files)
+that can hold at most 16 KiB and 128 passwords. Put one password per line; Docbank ignores blank
 lines and preserves spaces. When you first set or change this path, restart the
 daemon. Edits to the file itself take effect on the next build. See
 [Password-protected PDFs](usage/document-processing.md#password-protected-pdfs).
@@ -1627,7 +1626,7 @@ explicit builds covers only the files the operator selects. Follow the
 
 #### Local text indexing
 
-To approve Nomic indexing for the vault and future imports, run
+To approve local text indexing for the vault and future imports, run
 `docbank processing local --server local`. Setup previews the profile and all
 provider disclosures, downloads any missing server and model files, and needs
 no confirmation. It starts the shared server, grants consent, saves the
@@ -1636,7 +1635,7 @@ vault's `config.toml`, and restarts the daemon, leaving your TOML intact.
 
 If you already have an indexed compatible Nomic profile, setup moves it to
 Kit's shared per-user server with its extractor, chunks, and vectors; otherwise
-it builds a separate `local-text` index with Nomic v1.5 and the plaintext
+it builds a separate `local-text` index with Granite 30M and the plaintext
 extractor. Both `auto` and `local` select Kit's shared per-user server, while
 other processing profiles keep their configured providers.
 
@@ -1965,14 +1964,32 @@ forwarding headers do not change that peer check.
 
 Nonempty startup overrides take precedence over TOML, while empty variables
 keep the TOML values. `DOCBANK_API_KEY` and `DOCBANK_API_KEY_FILE` cannot both
-be nonempty. A selected file must be a readable, non-symlink regular file owned
-by the process user and contain a valid nonempty key. On Unix, its mode must be
-`0400` or `0600`. On Windows, its protected ACL must grant access only to the
-current user or token owner and trusted system administrators; owner-only read
-access is sufficient. Missing, unreadable, empty, or oversized files fail
-startup instead of falling back. Docbank strips one trailing LF or CRLF and
-bounds file keys before parsing. Secrets are resolved once per process; restart
-the process to rotate them.
+be nonempty. A selected file must be a [secret file](#secret-files) that
+contains a valid nonempty key. Missing, unreadable, empty, or oversized files
+fail startup instead of falling back. Docbank strips trailing CR and LF bytes.
+Secrets are resolved once per process; restart the process to rotate them.
+
+## Secret files
+
+`DOCBANK_API_KEY_FILE`, `DOCBANK_MCP_HTTP_TOKEN_FILE`, `docbank push
+--api-key-file`, `[media] pdf_passwords_file`, and `[integrations.kata]
+api_key_file` follow one rule. A leading `~/` means your home folder. Errors
+show neither the path nor the contents.
+
+On Linux and macOS:
+
+- The file is a regular file that you own with mode `0400` or `0600`, or one
+  that root owns and others cannot write. Others may read a root-owned file.
+- No folder on the way to it is writable by group or others, unless the folder
+  is sticky, as `/tmp` is.
+- Links are followed only when you or root own them.
+
+On Linux, secret files on network or FUSE filesystems or carrying POSIX ACLs are
+also refused.
+
+On Windows, the file is not a link, and its protected ACL grants access only to
+the current user or token owner and trusted system administrators. Owner-only
+read access is sufficient.
 
 ## Usage reporting
 
@@ -1991,8 +2008,29 @@ changing them. Development builds never send telemetry.
 
 ## Photo map tiles
 
-Maps stay disabled until you configure a raster tile provider and restart the
-daemon:
+Maps stay disabled until you choose a tile provider and restart the daemon. In
+the web app, open **Settings** → **Photos**, pick a provider under **Maps**,
+choose **Save**, then choose **Restart Docbank**. Settings offers two
+providers:
+
+- **Geoapify** needs a free API key from
+  [Geoapify](https://myprojects.geoapify.com/). Its maps cover the world and
+  zoom to level 20.
+- **USGS (US only)** needs no key. It draws the United States to
+  zoom level 16 and only a rough world map elsewhere.
+
+Saving sets `tile_url`, `attribution`, and `max_zoom` for `web.map_tiles` in
+`config.toml`. It updates those keys where the file already has them and adds
+the rest to the most specific table the file already has, so after a save they may sit under `[web]` as
+`map_tiles.tile_url` or at the top as `web.map_tiles.tile_url` rather than in a
+`[web.map_tiles]` section. Choosing **Off** clears the address and credit line.
+Settings changes maps only on the computer running Docbank.
+
+For any other provider, edit `config.toml` and restart the daemon; Settings
+then shows the map as **Custom (config.toml)**. If the file already sets any
+`map_tiles` key, change those keys where they are; adding a second
+`[web.map_tiles]` section, or one beside dotted `map_tiles` keys, makes the
+file invalid. A file with no map keys can use a section:
 
 ```toml
 [web.map_tiles]
@@ -2057,3 +2095,6 @@ optional `expected`) to a new owner-only local file and prints only counts.
 The log stays out of telemetry, logical backups, and portable bundles. An
 overwrite restore leaves the target's own miss records in place. Filesystem
 snapshots and copies of the vault directory can still retain deleted records.
+Purging retains an opaque ordering value without query text so existing list
+cursors remain valid. Older records with identical timestamps may still appear
+in either order.

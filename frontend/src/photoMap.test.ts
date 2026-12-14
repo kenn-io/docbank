@@ -11,6 +11,7 @@ it("reads the same-origin tile template, provider host, attribution and max zoom
     host: "tiles.example.org",
     attribution: "Example provider",
     max_zoom: 17,
+    provider: "custom",
   };
   const meta = document.createElement("meta");
   meta.name = "docbank-map-tiles";
@@ -20,5 +21,11 @@ it("reads the same-origin tile template, provider host, attribution and max zoom
 });
 
 it("keeps maps disabled without an embedded provider", () => {
-  expect(mapTiles()).toEqual({ tile_url: "", host: "", attribution: "", max_zoom: 19 });
+  expect(mapTiles()).toEqual({
+    tile_url: "",
+    host: "",
+    attribution: "",
+    max_zoom: 19,
+    provider: "off",
+  });
 });

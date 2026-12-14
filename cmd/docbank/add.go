@@ -49,6 +49,9 @@ Exit 1 if any file failed (each failure is listed).`,
 	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
 		urlMode := false
 		for _, arg := range args {
+			if arg == "" {
+				return usageError(errors.New("ingest source path must not be empty"))
+			}
 			urlMode = urlMode || isURLSource(arg)
 		}
 		if urlMode && (len(args) != 1 || len(addInclude) > 0 || len(addExclude) > 0 || addPreflight || addReplace) {

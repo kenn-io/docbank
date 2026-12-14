@@ -8805,6 +8805,51 @@ func (c *Client) CancelPageRenderJob(ctx context.Context, options *CancelPageRen
 	return responseParser(ctx, resp)
 }
 
+// PageRuntime Report whether the page helper is ready
+func (c *Client) PageRuntime(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*PageRuntimeResponseJSON, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/pages/runtime",
+		Method:     "GET",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*PageRuntimeResponseJSON, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(PageRuntimeResponseJSON)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "PageRuntimeResponseJSON", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[PageRuntimeErrorResponse](resp, "PageRuntimeErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/pages/runtime")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // ResolvePath Resolve an absolute virtual path to its node
 func (c *Client) ResolvePath(ctx context.Context, options *ResolvePathRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ResolvePathResponse, error) {
 	var err error
@@ -15340,12 +15385,14 @@ func (c *Client) SetSettings(ctx context.Context, options *SetSettingsRequestOpt
 	return responseParser(ctx, resp)
 }
 
-// RestartForSettings Restart Docbank after changing search by meaning or watched folders
-func (c *Client) RestartForSettings(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
+// RestartForSettings Restart Docbank after changing search by meaning, watched folders, or the photo map
+func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
-		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/settings/restart",
-		Method:     "POST",
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/settings/restart",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
 	}
 
 	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
@@ -27669,6 +27716,34 @@ func (o *SetSettingsRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// RestartForSettingsRequestOptions is the options needed to make a request to RestartForSettings.
+type RestartForSettingsRequestOptions struct {
+	Body *RestartForSettingsBody
+}
+
+// GetPathParams returns the path params as a map.
+func (o *RestartForSettingsRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *RestartForSettingsRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *RestartForSettingsRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *RestartForSettingsRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // RemoveSettingsWatchRequestOptions is the options needed to make a request to RemoveSettingsWatch.
 type RemoveSettingsWatchRequestOptions struct {
 	Body   *RemoveSettingsWatchBody
@@ -30642,6 +30717,8 @@ type ValidateDocumentSearchBody = DocumentSearchValidationRequest
 
 type SetSettingsBody = SetSettingsRequest
 
+type RestartForSettingsBody = RestartForSettingsRequest
+
 type RemoveSettingsWatchBody = WatchSettings
 
 type AddSettingsWatchBody = WatchSettings
@@ -32001,6 +32078,10 @@ type GetPageRenderJobErrorResponse = Error
 type CancelPageRenderJobResponse = store.PageRenderJob
 
 type CancelPageRenderJobErrorResponse = Error
+
+type PageRuntimeResponseJSON = api.PageRuntimeResponse
+
+type PageRuntimeErrorResponse = Error
 
 type ResolvePathResponse = api.Node
 
@@ -33830,6 +33911,8 @@ type PageRendererIdentity = document.PageRendererIdentity
 
 type PageRuntimeIdentity = document.PageRuntimeIdentity
 
+type PageRuntimeResponse = api.PageRuntimeResponse
+
 type PageSelectionRequest = api.PageSelectionRequest
 
 type PageSource = document.PageSource
@@ -34382,6 +34465,12 @@ type ResolvedDocumentSourceFence = api.ResolvedDocumentSourceFence
 
 type ResolvedTextCitation = document.ResolvedTextCitation
 
+type RestartForSettingsRequest struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema     *string `json:"$schema,omitempty"`
+	OpenWindow *bool   `json:"open_window,omitempty"`
+}
+
 type RetentionDisclosurePolicyV1 = document.RetentionDisclosurePolicyV1
 
 type RetrievalPolicyV1 = document.RetrievalPolicyV1
@@ -34553,6 +34642,12 @@ type SetSettingsRequest struct {
 	Schema             *string `json:"$schema,omitempty"`
 	BackupFolder       *string `json:"backup_folder,omitempty"`
 	DateSearchTimezone *string `json:"date_search_timezone,omitempty"`
+
+	// MapKey API key, required for geoapify
+	MapKey *string `json:"map_key,omitempty"`
+
+	// MapProvider Photo map to save: off, geoapify, or usgs
+	MapProvider *string `json:"map_provider,omitempty"`
 }
 
 type Sort = query.Sort
@@ -34762,6 +34857,10 @@ type WindowSettings struct {
 	Schema             *string `json:"$schema,omitempty"`
 	BackupFolder       string  `json:"backup_folder"`
 	DateSearchTimezone string  `json:"date_search_timezone"`
+
+	// MapProvider Saved photo map: off, geoapify, usgs, or custom. Absent when config.toml can't be read.
+	MapProvider        *string `json:"map_provider,omitempty"`
+	MapRestartRequired bool    `json:"map_restart_required"`
 }
 
 type WorkspaceFacetValue = api.WorkspaceFacetValue

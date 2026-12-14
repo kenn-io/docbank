@@ -21,7 +21,8 @@ On Windows:
 irm https://docbank.ai/install.ps1 | iex
 ```
 
-Then [try the quickstart](/docs/quickstart/) or read the [setup guide](/docs/setup/).
+The [setup guide](/docs/setup/) also covers installing from PyPI. Then
+[try the quickstart](/docs/quickstart/).
 
 ## Browse and read your documents
 
@@ -50,8 +51,8 @@ you can check it against the original.
   as HTML or plain text, look at its headers, and move between a message and
   its attachments.
 - **Recordings.** Import a transcript, or have a Docling service you configure
-  transcribe WAV, MP3, M4A, or opt-in MP4 recordings. Search results can point
-  to the part of the recording that matched.
+  transcribe WAV, MP3, M4A, or opt-in MP4 and QuickTime recordings. Search
+  results can point to the part of the recording that matched.
 
 [Search and filter documents](/docs/usage/searching/) ·
 [Configure search by meaning](/docs/usage/search/) ·

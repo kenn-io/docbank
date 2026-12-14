@@ -1,9 +1,9 @@
+import { Setting } from "@kenn-io/kit-ui";
+
 export const TAG_HOTKEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"] as const;
 
 export type TagHotkey = (typeof TAG_HOTKEYS)[number];
 export type TagHotkeyBindings = Partial<Record<TagHotkey, string>>;
-
-type PreferenceStorage = Pick<Storage, "getItem" | "setItem">;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -30,44 +30,39 @@ export function tagHotkeyStorageKey(vaultID: string): string {
   return `docbank:tag-hotkeys:v1:${vaultID}`;
 }
 
-export function loadTagHotkeys(
-  storage: Pick<PreferenceStorage, "getItem">,
-  vaultID: string,
-): TagHotkeyBindings {
-  if (!isTagHotkeyVaultID(vaultID)) return {};
-  try {
-    const raw = storage.getItem(tagHotkeyStorageKey(vaultID));
-    if (raw === null) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const envelope = parsed as Record<string, unknown>;
-    if (
-      envelope.version !== 1 ||
-      Object.keys(envelope).some((key) => key !== "version" && key !== "bindings")
-    ) {
-      return {};
-    }
-    return normalizeBindings(envelope.bindings) ?? {};
-  } catch {
-    return {};
-  }
+function tagHotkeySetting(vaultID: string) {
+  return new Setting<TagHotkeyBindings>(
+    tagHotkeyStorageKey(vaultID),
+    {},
+    {
+      parse(raw) {
+        try {
+          const parsed: unknown = JSON.parse(raw);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+          const envelope = parsed as Record<string, unknown>;
+          if (
+            envelope.version !== 1 ||
+            Object.keys(envelope).some((key) => key !== "version" && key !== "bindings")
+          ) {
+            return undefined;
+          }
+          return normalizeBindings(envelope.bindings);
+        } catch {
+          return undefined;
+        }
+      },
+      format: (bindings) => JSON.stringify({ version: 1, bindings }),
+    },
+  );
 }
 
-export function saveTagHotkeys(
-  storage: Pick<PreferenceStorage, "setItem">,
-  vaultID: string,
-  bindings: TagHotkeyBindings,
-): boolean {
+export function loadTagHotkeys(vaultID: string): TagHotkeyBindings {
+  return isTagHotkeyVaultID(vaultID) ? tagHotkeySetting(vaultID).value : {};
+}
+
+export function saveTagHotkeys(vaultID: string, bindings: TagHotkeyBindings): boolean {
   if (!isTagHotkeyVaultID(vaultID)) return false;
   const normalized = normalizeBindings(bindings);
   if (!normalized) return false;
-  try {
-    storage.setItem(
-      tagHotkeyStorageKey(vaultID),
-      JSON.stringify({ version: 1, bindings: normalized }),
-    );
-    return true;
-  } catch {
-    return false;
-  }
+  return tagHotkeySetting(vaultID).set(normalized);
 }

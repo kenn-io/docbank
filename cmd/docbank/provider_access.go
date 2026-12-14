@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"slices"
@@ -71,7 +72,7 @@ approval ends, and never the credential.`,
 		}
 		entry, ok := file.Providers[args[0]]
 		if !ok {
-			return usageError(fmt.Errorf("no provider named %q; run docbank provider list", args[0]))
+			return usageError(unknownProviderError(args[0], slices.Collect(maps.Keys(file.Providers))))
 		}
 		connection := config.HostedProviderConnection(file, entry)
 		// Without this an interrupt ends the process before it can end an
@@ -141,7 +142,9 @@ func chooseProviderVault(vaults []provider.Vault, name, wanted string) (provider
 	case 1:
 		return found[0], nil
 	case 0:
-		return provider.Vault{}, fmt.Errorf("provider %s has no vault %q; run docbank provider vaults %s", name, wanted, name)
+		return provider.Vault{}, unknownVaultError(name, wanted, vaults, func(vault provider.Vault) (string, uuid.UUID) {
+			return vault.Name, vault.ID
+		})
 	default:
 		return provider.Vault{}, fmt.Errorf("provider %s has %d vaults named %q; name one by its ID", name, len(found), wanted)
 	}

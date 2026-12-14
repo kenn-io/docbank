@@ -761,7 +761,16 @@ func searchDocumentsSchemas() (schema, schema) {
 		"results":         arraySchema(result, 100),
 		"truncated":       booleanSchema(),
 	}), cacheRequired("profile", "requested_mode",
-		"actual_mode", "coverage", "skipped_reasons", "results", "truncated")...)
+		"actual_mode", "skipped_reasons", "results", "truncated")...)
+	// Only a keyword search across profiles can omit profile coverage.
+	output["dependentSchemas"] = schema{"profile": schema{
+		"if": schema{"properties": schema{"profile": enumSchema("")}},
+		"then": schema{
+			"properties": schema{"actual_mode": enumSchema("lexical")},
+			"not":        schema{kataRequiredField: []string{"coverage"}},
+		},
+		"else": schema{kataRequiredField: []string{"coverage"}},
+	}}
 	output["if"] = schema{kataRequiredField: []string{"fence"}}
 	output["then"] = schema{
 		kataRequiredField: []string{schemaVaultIDField, "fence_fingerprint", "observed_scope_count"},

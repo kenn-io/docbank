@@ -23,6 +23,7 @@
     startReview = false,
     onpublished,
     onproductions,
+    redactionAvailable = false,
   }: {
     session: string;
     hosted?: HostedVaultTarget;
@@ -34,6 +35,7 @@
     onhostederror?: (cause: APIError) => void;
     onclose: () => void;
     startReview?: boolean;
+    redactionAvailable?: boolean;
     onpublished?: () => void;
     onproductions?: () => void;
   } = $props();
@@ -41,7 +43,7 @@
   let review = $state<ReturnType<typeof RedactionReview>>();
   let reviewTrigger = $state<HTMLElement>();
   const redactionAction = $derived(
-    hosted ? null : pdfRedactionAction(source, node, actionsDisabled),
+    hosted ? null : pdfRedactionAction(source, node, actionsDisabled, redactionAvailable),
   );
   const redactionDisabled = $derived(redactionAction?.disabledReason ?? "");
   const pdf = $derived(source.mimeType.split(";")[0]?.trim().toLowerCase() === "application/pdf");

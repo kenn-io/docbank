@@ -587,7 +587,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
     await expect(page.locator(".photo-map-cluster").first()).toBeVisible();
     await expect.poll(() => providerRequests).toBeGreaterThan(beforeFailure);
     await expect(page.getByRole("alert")).toHaveText(
-      `Map tiles from ${providerHost} couldn't load. Check [web.map_tiles], then restart Docbank.`,
+      `Map tiles from ${providerHost} couldn't load. Check tile_url in config.toml, then restart Docbank.`,
     );
     await page.screenshot({
       path: path.join(output!, "photo-map-tile-error-1440-dark.png"),

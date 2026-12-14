@@ -29,6 +29,19 @@ func (r queryResolver) photoMetadataHeadsFirst(ctx context.Context, value string
 	return dense, nil
 }
 
+// photoCaptureNarrow reports whether at most half the timeline's photos
+// fall in the sort-key range, reading just over half of them to say so.
+func (r queryResolver) photoCaptureNarrow(ctx context.Context, seek string, args []any) (bool, error) {
+	var narrow bool
+	err := r.q.QueryRowContext(ctx, `WITH half AS MATERIALIZED (SELECT COUNT(*)/2 AS n FROM photo_timeline)
+ SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM photo_timeline pl WHERE `+seek+` LIMIT (SELECT n+1 FROM half))) <= (SELECT n FROM half)`,
+		args...).Scan(&narrow)
+	if err != nil {
+		return false, fmt.Errorf("checking photo capture range: %w", err)
+	}
+	return narrow, nil
+}
+
 func (r queryResolver) Resolve(
 	ctx context.Context, kind query.ReferenceKind, value string, byID bool,
 ) (query.Reference, error) {
