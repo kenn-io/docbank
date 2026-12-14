@@ -769,8 +769,6 @@ func (s *Service) ConsentRevoked(ctx context.Context) (bool, error) {
 	return s.catalog.HasConsentRevocation(ctx, s.principal, s.scope)
 }
 
-const consentActive = "active"
-
 // ProfileConsentActive reports whether every operation in a profile has current consent.
 func (s *Service) ProfileConsentActive(ctx context.Context, name string) (bool, error) {
 	profile, ok := s.profiles[name]
@@ -783,7 +781,7 @@ func (s *Service) ProfileConsentActive(ctx context.Context, name string) (bool, 
 		if err != nil {
 			return false, err
 		}
-		if state != consentActive {
+		if state != "active" {
 			return false, nil
 		}
 	}
@@ -807,9 +805,11 @@ func (s *Service) ProfileQueryConsentActive(ctx context.Context, name, bindingNa
 	request := embeddingConsentRequest(profile, binding, s.principal, s.scope, false)
 	request.InputClasses = []string{"query_text"}
 	request.RetainedArtifactClasses = nil
-	_, err = s.catalog.AuthorizeProviderOperation(ctx, request)
-	state, err := processingConsentState(err)
-	return state == consentActive, err
+	if _, err = s.catalog.AuthorizeProviderOperation(ctx, request); err == nil {
+		return true, nil
+	}
+	_, err = processingConsentState(err)
+	return false, err
 }
 
 func (setup *LocalTextSetup) targetPageSize() int {
