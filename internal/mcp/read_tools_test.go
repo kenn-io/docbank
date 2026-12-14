@@ -23,13 +23,21 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/store"
 )
 
 func TestListDocumentsPathPrefixOverStdio(t *testing.T) {
+	var requests atomic.Int32
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		switch r.URL.Path {
 		case "/api/v1/documents":
-			writeDaemonJSON(t, w, api.DocumentPage{PathPrefix: "/café", Sort: "path", Direction: "asc", PageSize: 50, Items: []api.DocumentSummary{}})
+			query, err := store.NormalizeDocumentCatalogQuery(store.DocumentCatalogQuery{PathPrefix: r.URL.Query().Get("path_prefix")})
+			if !assert.NoError(t, err) {
+				http.Error(w, "invalid query", http.StatusUnprocessableEntity)
+				return
+			}
+			writeDaemonJSON(t, w, api.DocumentPage{PathPrefix: query.PathPrefix, Sort: "path", Direction: "asc", PageSize: 50, Items: []api.DocumentSummary{}})
 		case "/api/v1/vault":
 			writeDaemonJSON(t, w, api.VaultIdentity{VaultID: testVaultID})
 		default:
@@ -46,7 +54,9 @@ func TestListDocumentsPathPrefixOverStdio(t *testing.T) {
 		_ = clientWriter.Close()
 		_ = clientReader.Close()
 		_ = output.Close()
-		<-done
+		if err := <-done; err != nil {
+			assert.ErrorIs(t, err, context.Canceled)
+		}
 	})
 	reader := bufio.NewReader(clientReader)
 	var initialize map[string]any
@@ -56,7 +66,7 @@ func TestListDocumentsPathPrefixOverStdio(t *testing.T) {
 	require.NoError(t, err)
 	_, err = io.WriteString(clientWriter, `{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n")
 	require.NoError(t, err)
-	for _, prefix := range []string{"/pack/./", "/pack/../other"} {
+	for _, prefix := range []string{"/pack/./", "/pack/../other", strings.Repeat("/a", 257)} {
 		writeStdioJSON(t, clientWriter, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{
 			"name": "list_documents", "arguments": map[string]any{"path_prefix": prefix},
 		}})
@@ -66,6 +76,7 @@ func TestListDocumentsPathPrefixOverStdio(t *testing.T) {
 		assert.EqualValues(t, jsonrpc.CodeInvalidParams, wireErr.Code, prefix)
 		assert.Equal(t, "invalid tool arguments", wireErr.Message)
 	}
+	assert.Zero(t, requests.Load())
 	writeStdioJSON(t, clientWriter, map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{
 		"name": "list_documents", "arguments": map[string]any{"path_prefix": "//cafe\u0301//"},
 	}})
@@ -73,6 +84,7 @@ func TestListDocumentsPathPrefixOverStdio(t *testing.T) {
 	require.NoError(t, err)
 	result := decodeResult(t, frame)
 	assert.Equal(t, "/café", objectField(t, result, "structuredContent")["path_prefix"])
+	assert.EqualValues(t, 2, requests.Load())
 }
 
 const (

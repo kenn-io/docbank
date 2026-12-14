@@ -374,7 +374,7 @@ func listDocuments(
 	if err := decodeReadArguments(raw, &input); err != nil {
 		return listDocumentsOutput{}, nil, err
 	}
-	if _, err := store.NormalizeDocumentCatalogQuery(store.DocumentCatalogQuery{PathPrefix: input.PathPrefix}); errors.Is(err, store.ErrInvalidName) {
+	if _, err := store.NormalizeDocumentCatalogQuery(store.DocumentCatalogQuery{PathPrefix: input.PathPrefix}); errors.Is(err, store.ErrInvalidDocumentQuery) {
 		return listDocumentsOutput{}, nil, invalidToolArgumentsError()
 	}
 	type response struct {
