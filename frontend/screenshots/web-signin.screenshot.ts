@@ -107,6 +107,26 @@ for (const basePath of ["", "/archive", "/assets"]) {
         ].join("\r\n"),
       );
       await cli(vault, "add", email, "--dest", "/");
+      // A background worker decodes added email, and the Email tab shows
+      // "decoding is pending" without retrying when it opens first. Decode it
+      // now so a slow host cannot lose that race.
+      const added = JSON.parse(await cli(vault, "stat", "/archived-note.eml", "--json")) as {
+        current_version_id: string;
+      };
+      const ensured = await fetch(
+        `http://127.0.0.1:${firstPort}${basePath}/api/v1/versions/${added.current_version_id}/email`,
+        {
+          method: "POST",
+          headers: {
+            Host: new URL(origin).host,
+            "X-Api-Key": apiKey,
+            "Content-Type": "application/json",
+          },
+          body: "{}",
+          signal: AbortSignal.timeout(60_000),
+        },
+      );
+      expect(ensured.status, await ensured.text()).toBe(200);
 
       await page.goto(origin);
       const browserCrypto = await page.evaluate(() => ({
