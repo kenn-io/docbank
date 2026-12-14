@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-31
+last_edited: 2026-12-14
 title: Document processing
 description: Preview, consent to, and run document processing. The original version is never changed.
 ---
@@ -69,6 +69,20 @@ can't reach files that stay with Voyage. A text-only model leaves
 media unchanged. The preview lists each moved profile and the providers retained
 within consented profiles, with reasons.
 If nothing can move, the command saves nothing and exits with an error.
+
+For opt-in Nemotron 3.5 Embed 8B on a shared Kennembed server, select the Q4_K_M
+text model and its native vector width:
+
+```bash
+docbank processing local --embedding-server http://127.0.0.1:8080/v1 --embedding-model maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M --embedding-dimensions 4096
+```
+
+The server must already serve that model. Docbank applies `passage: ` to extracted
+text chunks and `query: ` to searches. Eligible rendition bindings keep their
+chunking settings and use a new vector space. Try a small vault first: a
+4,096-value float32 vector takes 16 KiB per chunk before index overhead. PDFs, Office files and
+scans need a processing profile that already extracts or OCRs their text; this
+setting does not add an extractor or send original files to Nemotron.
 
 To see what setup would do before you run it, add `--dry-run --json` to either
 command. It lists each current or newly selected embedding lane, with its

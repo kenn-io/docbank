@@ -84,6 +84,35 @@ func TestLocalTextServerMediaEligibility(t *testing.T) {
 	}
 }
 
+func TestLocalTextServerNemotronRenditionChunks(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	source := cfg.EmbeddingProfiles["semantic"]
+	target := processing.LocalTextTarget{
+		EmbeddingServer:     "http://127.0.0.1:12346/v1",
+		EmbeddingModel:      nemotron35TextModel,
+		EmbeddingDimensions: 4096,
+	}
+
+	candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
+	require.NoError(t, err)
+	profile, err := candidate.EmbeddingProfile("semantic")
+	require.NoError(t, err)
+	require.Equal(t, string(document.EmbeddingInputRenditionChunk), profile.InputKind)
+	require.Equal(t, source.Chunk, profile.Chunk)
+	require.Equal(t, source.MaxInputTokens, profile.MaxInputTokens)
+	require.Equal(t, 4096, profile.Dimensions)
+	require.Equal(t, 8, profile.MaxBatchItems)
+	require.Equal(t, "passage: {{content}}", profile.ModelInput.Document.Template)
+	require.Equal(t, "query: {{content}}", profile.ModelInput.Query.Template)
+	require.NotEqual(t, source.CompatibilityID, profile.CompatibilityID)
+	require.NotEqual(t, source.DescriptorFingerprint, profile.DescriptorFingerprint)
+	_, err = serverEmbedding(source, target, true, "")
+	require.ErrorContains(t, err, "requires text input and 4096 dimensions")
+	target.EmbeddingDimensions = 384
+	_, err = serverEmbedding(source, target, false, "")
+	require.ErrorContains(t, err, "requires text input and 4096 dimensions")
+}
+
 func TestLocalTextServerRetainsContextualText(t *testing.T) {
 	cfg, profile := voyageTextRuntimeConfig(t)
 	profile.Model = voyage.ContextualModel
@@ -446,9 +475,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, connection.Close())
 	stopInProcess()
 	start()
-	textServer := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{"text-model"}))
+	textServer := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{nemotron35TextModel}))
 	defer textServer.Close()
-	output, err = exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", textServer.URL, "--embedding-model", "text-model", "--embedding-dimensions", "2").CombinedOutput()
+	output, err = exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", textServer.URL, "--embedding-model", nemotron35TextModel, "--embedding-dimensions", "4096").CombinedOutput()
 	require.NoError(t, err, string(output))
 	stop()
 	stopAfterSwitch := startServe(t)
@@ -488,6 +517,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	}
 	require.Equal(t, secondServer.URL, actualMediaEndpoint)
 	require.Equal(t, textServer.URL, textEndpoint)
+	nemotronResults, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "archive", Query: "lease renewal", Mode: "semantic", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(nemotronResults.Results, func(result api.DocumentSearchResult) bool { return result.NodeID == textReceipt.Node.ID }), "selecting Nemotron must rebuild semantic search over existing extracted file text")
 	require.NoError(t, connection.Close())
 	stopAfterSwitch()
 }
@@ -517,6 +549,7 @@ func TestLocalTextServerModelInput(t *testing.T) {
 		{"embeddinggemma-2-text-r914f7f8", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"embeddinggemma2-text-f32-768-v1", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"nomic-embed-text:v1.5", "search_document: synthetic passage", "search_query: synthetic question"},
+		{nemotron35TextModel, "passage: synthetic passage", "query: synthetic question"},
 		{"Example@V2", "synthetic passage", "synthetic question"},
 		{strings.Repeat("m", 200), "synthetic passage", "synthetic question"},
 	} {
@@ -538,7 +571,11 @@ func TestLocalTextServerModelInput(t *testing.T) {
 				handler.ServeHTTP(w, r)
 			}))
 			defer server.Close()
-			target := processing.LocalTextTarget{EmbeddingServer: server.URL, EmbeddingModel: tc.model, EmbeddingDimensions: 2}
+			dims := 2
+			if tc.model == nemotron35TextModel {
+				dims = 4096
+			}
+			target := processing.LocalTextTarget{EmbeddingServer: server.URL, EmbeddingModel: tc.model, EmbeddingDimensions: dims}
 			candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
 			require.NoError(t, err)
 			profile := candidate.EmbeddingProfiles["semantic"]
