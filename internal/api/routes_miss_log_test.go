@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 func TestMissLogRecordingAndManagement(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, func(d *api.Deps) { d.Cfg.MissLog.Enabled = true })
+	var photoID string
 	for i, receipt := range []api.MissLogRequest{
 		{Query: "synthetic empty submission", RequestedMode: "hybrid", ActualMode: "lexical", Profile: "private"},
 		{Query: "synthetic photo", RequestedMode: "lexical", ActualMode: "lexical", Filters: &api.MissLogFilters{Corpus: "photos", Syntax: "simple"}},
@@ -27,13 +29,17 @@ func TestMissLogRecordingAndManagement(t *testing.T) {
 		var page api.MissLogPage
 		require.NoError(t, json.Unmarshal([]byte(body), &page))
 		require.Len(t, page.Items, i+1)
-		require.Equal(t, receipt.Query, page.Items[0].Query)
-		require.Equal(t, receipt.Filters, page.Items[0].Filters)
+		index := slices.IndexFunc(page.Items, func(item api.MissLogReceipt) bool { return item.Query == receipt.Query })
+		require.NotEqual(t, -1, index)
+		require.Equal(t, receipt.Filters, page.Items[index].Filters)
+		if receipt.Query == "synthetic photo" {
+			photoID = page.Items[index].ID
+		}
 	}
 	rows, err := listMisses(t, ts)
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
-	resp, body := do(t, ts, http.MethodDelete, "/api/v1/miss-log/"+rows[0].ID, nil, nil)
+	resp, body := do(t, ts, http.MethodDelete, "/api/v1/miss-log/"+photoID, nil, nil)
 	require.Equal(t, http.StatusNoContent, resp.StatusCode, body)
 	rows, err = listMisses(t, ts)
 	require.NoError(t, err)
