@@ -161,6 +161,7 @@ type metadataPersonMatchCandidate struct {
 
 // personMetadataTables exports the person records in dependency order.
 var personMetadataTables = []metadataRecordCodec{
+	msgvaultSenderMetadata,
 	newMetadataTable(metadataTable[metadataPerson]{record: metadataPerson{Type: metadataPersonType}, table: "persons",
 		suffix: "ORDER BY person_id", validate: validateMetadataPerson, checkExport: true}),
 	newMetadataTable(metadataTable[metadataPersonIdentity]{record: metadataPersonIdentity{Type: metadataPersonIdentityType}, table: "person_identities",
@@ -452,6 +453,11 @@ func validatePersonMetadataState(ctx context.Context, q metadataQuerier, version
 			return fmt.Errorf("validating person metadata records: %w", err)
 		}
 	}
+	if version >= msgvaultSendersStorageSchemaVersion {
+		if err := validateMsgvaultSenderState(ctx, q); err != nil {
+			return err
+		}
+	}
 	// Receipts and candidate evidence describe past edits. Later merges, retirement,
 	// identity removal, or version deletion do not invalidate retained history.
 	checks := []struct {
@@ -617,8 +623,12 @@ type metadataPersonAssertionBeforePhotoMark struct {
 }
 
 func personMetadataTablesForSchema(version int) []metadataRecordCodec {
+	tables := personMetadataTables
+	if version < msgvaultSendersStorageSchemaVersion {
+		tables = slices.DeleteFunc(slices.Clone(tables), func(t metadataRecordCodec) bool { return t.kind() == msgvaultSenderMetadata.kind() })
+	}
 	if version >= photoFaceDecisionsStorageSchemaVersion {
-		return personMetadataTables
+		return tables
 	}
 	legacy := map[string]metadataRecordCodec{
 		metadataPersonType: newMetadataTable(metadataTable[metadataPersonBeforeKey]{record: metadataPersonBeforeKey{Type: metadataPersonType}, table: "persons", suffix: "ORDER BY person_id", checkExport: true, validate: func(v metadataPersonBeforeKey) error {
@@ -628,7 +638,7 @@ func personMetadataTablesForSchema(version int) []metadataRecordCodec {
 			return validateMetadataPersonAssertion(metadataPersonDocumentAssertion{Type: v.Type, AssertionID: v.AssertionID, ContentVersionID: v.ContentVersionID, PersonID: v.PersonID, Role: v.Role, Action: v.Action, Note: v.Note, RecordedAt: v.RecordedAt, Revision: v.Revision})
 		}}),
 	}
-	tables := slices.Clone(personMetadataTables)
+	tables = slices.Clone(tables)
 	for i, table := range tables {
 		if codec, ok := legacy[table.kind()]; ok {
 			tables[i] = codec

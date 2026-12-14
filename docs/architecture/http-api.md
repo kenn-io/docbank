@@ -154,6 +154,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `POST /photos/checkouts/{id}/retire` | request retirement; release holds and reservation when queued or running work finishes or is cancelled | Implemented |
 | `GET /photos/checkouts` · `GET /photos/checkouts/{id}` | list checkout definitions or read checkout status with paged entries and their `working_state` | Implemented |
 | `GET /people` · `POST /people` | list, search, and create active canonical people | Implemented |
+| `POST /people/msgvault-sender` | check or update one mirrored message sender on an exact upload receipt | Implemented |
 | `GET /people/by-id/{person_id}` | inspect one person, its identities, and its external UIDs | Implemented |
 | `PATCH /people/by-id/{person_id}` · `POST /people/by-id/{person_id}/retire` | rename or retire one person under `If-Match` | Implemented |
 | `POST /people/by-id/{person_id}/merge` · `POST /people/by-id/{person_id}/split` | merge or split person authority under revision and operation fences | Implemented |
@@ -1828,6 +1829,44 @@ making durable changes, giving you exact selected-set membership without
 inferring omissions from a truncated tag listing. Both routes require
 authentication, and browser sessions can call only these exact POST paths
 without query arguments.
+
+## Mirrored attachment senders
+
+A mirror with the vault API key can use `POST /api/v1/people/msgvault-sender`
+after uploading a file. A browser session cannot use this route. The key
+authorizes the mirror to state a source claim, not to verify a sender or create
+a contact. Use this only with a trusted archive. The route does not accept
+a role, recipients, or a list of other thread participants.
+
+1. Send the upload receipt's `node_id`, `content_version_id` and `blob_hash`,
+   plus the archive's `archive_id` and a stable opaque `message_ref`. The hash,
+   archive and message keys are 64 lowercase hex digits. Leave out `sender`.
+   The node must still point to this uploaded version and hash.
+2. Check the response for `protocol: "msgvault-sender/v1"`, the same
+   `content_version_id` and `message_ref`, and a nonnegative `revision` (zero
+   when absent). Do not send an identity if this probe fails.
+3. Read the current sender and repeat the request with `sender`. For example,
+   `{"kind":"email","value":"sender@example.test","sent_at":"2026-01-02T03:04:05Z","revision":0}`.
+   Prefer the linked `vcard_uid`. Other supported kinds are `email`, `phone`
+   and `handle` (`service/value`). Use UTC RFC 3339 with no trailing fractional
+   zeros for `sent_at`, or omit it if unknown. Set `kind` to `withdrawn`
+   with an empty value when the sender is no longer known.
+
+The version, archive and message identify one occurrence. An identical retry is
+a no-op. A stale replacement returns 412. Recheck the receipt and reread the
+message before retrying. A forwarded file can have several senders.
+
+After the normal People rebuild, `get_document_people` shows the `sender` role,
+`source_asserted` basis and `msgvault_sender` evidence for linked identities.
+`from:` uses those same edges. Unlinked senders remain unresolved. Safe
+disclosure omits external tuples, raw sender values and message times for these
+claims. Full disclosure can show the address or UID for unresolved claims and
+the send time for resolved ones. Suppressing a sender in Docbank still takes
+precedence over updates from the mirror.
+
+Source claims travel in metadata backups, including revisions for withdrawals.
+Audited vaults reject writes and vaults with these records cannot enroll in
+audit mode. Do not enable sender mirroring if you need audit enrollment.
 
 ## People search
 

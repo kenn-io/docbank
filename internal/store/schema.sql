@@ -2809,6 +2809,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS custodian_primary_package
 CREATE UNIQUE INDEX IF NOT EXISTS custodian_primary_document
     ON custodian_assignments(content_version_id) WHERE scope_kind='document' AND rank='primary' AND retired_at IS NULL;
 
+CREATE TABLE IF NOT EXISTS msgvault_senders (
+    content_version_id TEXT NOT NULL REFERENCES content_versions(version_id) ON DELETE CASCADE,
+    archive_id TEXT NOT NULL,
+    message_ref TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    sender_kind TEXT NOT NULL,
+    sender_value TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    PRIMARY KEY (content_version_id, archive_id, message_ref)
+);
+
 CREATE TABLE IF NOT EXISTS person_document_assertions (
 	photo_mark INTEGER NOT NULL DEFAULT 0 CHECK (photo_mark IN (0,1)),
     assertion_id TEXT PRIMARY KEY NOT NULL,

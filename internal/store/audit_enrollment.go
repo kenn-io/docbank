@@ -105,6 +105,9 @@ func (s *Store) initializeAuditAuthorityWithInput(
 func (s *Store) buildInitialAuditEnrollment(
 	ctx context.Context, tx metadataQuerier, input initialAuditEnrollmentInput,
 ) (initialAuditEnrollmentSet, error) {
+	if err := requireNoMsgvaultSenders(ctx, tx); err != nil {
+		return initialAuditEnrollmentSet{}, err
+	}
 	if err := requireNoValidityDeclarations(ctx, tx); err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}

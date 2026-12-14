@@ -1,0 +1,137 @@
+package api_test
+
+import (
+	"encoding/json/v2"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/store"
+)
+
+func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	ts, s := newTestServer(t, nil)
+	content := []byte("synthetic receipt")
+	resp, raw := sendUpload(t, ts.URL, ts.Client(), s.RootID(), uploadRequest{
+		name: "receipt.txt", content: content, expectedHash: uploadIdentity(content), expectedSize: int64(len(content)),
+	})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, raw)
+	var upload api.UploadReceipt
+	require.NoError(t, json.Unmarshal([]byte(raw), &upload))
+	version := upload.Node.CurrentVersionID
+	archive := strings.Repeat("a", 64)
+	params := api.MsgvaultSenderRequest{NodeID: upload.Node.ID, VersionID: version, BlobHash: upload.Node.BlobHash,
+		ArchiveID: archive, MessageRef: strings.Repeat("b", 64)}
+	master := map[string]string{"X-Api-Key": testAPIKey}
+	send := func(req api.MsgvaultSenderRequest, headers map[string]string, status int) int64 {
+		t.Helper()
+		body, err := json.Marshal(req)
+		require.NoError(t, err)
+		response, payload := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/people/msgvault-sender", headers, string(body))
+		require.Equal(t, status, response.StatusCode, payload)
+		if status != http.StatusOK {
+			return -1
+		}
+		var receipt api.MsgvaultSenderReceipt
+		require.NoError(t, json.Unmarshal([]byte(payload), &receipt))
+		require.Equal(t, "msgvault-sender/v1", receipt.Protocol)
+		require.Equal(t, req.MessageRef, receipt.MessageRef)
+		require.Equal(t, version, receipt.VersionID)
+		require.NotContains(t, payload, archive)
+		return receipt.Revision
+	}
+	send(params, nil, http.StatusUnauthorized)
+	send(params, map[string]string{api.WebSessionHeader: issueWebSession(t, ts)}, http.StatusForbidden)
+	require.Zero(t, send(params, master, http.StatusOK))
+	params.Sender = &api.MsgvaultSender{Kind: "email", Value: "unlinked@example.test", SentAt: "2026-01-02T03:04:05Z"}
+	require.EqualValues(t, 1, send(params, master, http.StatusOK))
+	require.EqualValues(t, 1, send(params, master, http.StatusOK))
+	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, store.DocumentEventsDeriverFingerprint))
+	targets, err := s.MissingDocumentEventTargetsAfter(ctx, store.DocumentEventsDeriverFingerprint, "", 100)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	target := targets[0]
+	evidence, err := s.LoadDocumentEventEvidence(ctx, target)
+	require.NoError(t, err)
+	events, _, err := processing.DeriveDocumentEvents(evidence)
+	require.NoError(t, err)
+	eventJSON, _, err := document.MarshalDocumentEventsV1(events)
+	require.NoError(t, err)
+	_, err = s.PublishDocumentEvents(ctx, target, store.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, eventJSON)
+	require.NoError(t, err)
+	facts := func() api.VersionPeople {
+		t.Helper()
+		_, err := processing.BackfillDocumentPeopleTargets(ctx, s, []store.DocumentPeopleTarget{{ContentVersionID: version}})
+		require.NoError(t, err)
+		response, body := get(t, ts, "/api/v1/versions/"+version+"/people", nil)
+		require.Equal(t, http.StatusOK, response.StatusCode, body)
+		require.NotContains(t, body, "unlinked@example.test")
+		require.NotContains(t, body, "vendor-uid")
+		require.NotContains(t, body, archive)
+		var people api.VersionPeople
+		require.NoError(t, json.Unmarshal([]byte(body), &people))
+		return people
+	}
+	people := facts()
+	require.Empty(t, people.Edges)
+	require.Len(t, people.Unresolved, 1)
+	require.Equal(t, "msgvault_sender", people.Unresolved[0].EvidenceKind)
+	_, body := get(t, ts, "/api/v1/versions/"+version+"/people?disclosure=full", nil)
+	require.Contains(t, body, "unlinked@example.test")
+	p, err := s.CreatePerson(ctx, "Synthetic Vendor", "operator")
+	require.NoError(t, err)
+	_, err = s.AddPersonIdentity(ctx, p.PersonID, p.Revision, store.PersonIdentity{Kind: "email", ValueDisplay: "unlinked@example.test", Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: "synthetic", Confidence: "operator_asserted"})
+	require.NoError(t, err)
+	people = facts()
+	require.Len(t, people.Edges, 1)
+	require.Equal(t, p.PersonID, people.Edges[0].PersonID)
+	require.Equal(t, "source_asserted", people.Edges[0].Basis)
+	p, _, err = s.PersonByID(ctx, p.PersonID)
+	require.NoError(t, err)
+	_, err = s.LinkExternalIdentity(ctx, store.PersonExternalIdentity{PersonID: p.PersonID, System: "msgvault", ArchiveID: archive, UID: "vendor-uid", UIDKind: "vcard_uid", UIDState: "current"}, p.Revision)
+	require.NoError(t, err)
+	old, err := s.PrepareDocumentPeopleInputs(ctx, version)
+	require.NoError(t, err)
+	params.Sender = &api.MsgvaultSender{Kind: "vcard_uid", Value: "vendor-uid", SentAt: "2026-01-02T03:04:05Z", Revision: 1}
+	require.EqualValues(t, 2, send(params, master, http.StatusOK))
+	require.ErrorIs(t, s.MarkDocumentPeopleFailed(ctx, old, "derivation_failed"), store.ErrPeopleInputsChanged)
+	params.MessageRef = strings.Repeat("c", 64)
+	params.Sender.Revision = 0
+	require.EqualValues(t, 1, send(params, master, http.StatusOK))
+	people = facts()
+	require.Empty(t, people.Unresolved)
+	require.Len(t, people.Edges, 2)
+	require.NotEqual(t, people.Edges[0].EvidenceID, people.Edges[1].EvidenceID)
+	for _, edge := range people.Edges {
+		require.Equal(t, "source_asserted", edge.Basis)
+		require.Equal(t, "sender", edge.Role)
+		require.Equal(t, p.PersonID, edge.PersonID)
+	}
+	_, body = get(t, ts, "/api/v1/versions/"+version+"/people?disclosure=full", nil)
+	require.Contains(t, body, "vendor-uid")
+	require.Contains(t, body, "2026-01-02T03:04:05Z")
+	search := func() int {
+		t.Helper()
+		r, b := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries", master, `{"query":{"syntax":"advanced","text":"from:\"Synthetic Vendor\""}}`)
+		require.Equal(t, http.StatusOK, r.StatusCode, b)
+		var page api.WorkspaceQueryResponse
+		require.NoError(t, json.Unmarshal([]byte(b), &page))
+		return len(page.Rows)
+	}
+	require.Equal(t, 1, search())
+	_, err = s.AssertDocumentPerson(ctx, store.PersonDocumentAssertion{ContentVersionID: version, PersonID: p.PersonID, Role: "sender", Action: "suppress", Revision: 1})
+	require.NoError(t, err)
+	params.MessageRef = strings.Repeat("d", 64)
+	require.EqualValues(t, 1, send(params, master, http.StatusOK))
+	people = facts()
+	require.Empty(t, people.Edges)
+	require.Len(t, people.Assertions, 1)
+	require.Equal(t, "suppress", people.Assertions[0].Action)
+	require.Zero(t, search())
+}

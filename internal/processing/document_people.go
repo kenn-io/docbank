@@ -59,6 +59,9 @@ func resolveDocumentPeopleWithEdgeLimit(in store.DocumentPeopleInputs, maxEdges 
 		if strings.HasPrefix(claim.ActorKey, "external_uid:") {
 			basis, confidence = "external_uid", "supplied_identity"
 		}
+		if claim.EvidenceKind == "msgvault_sender" {
+			basis, confidence = "source_asserted", "supplied_identity"
+		}
 		edge := document.DocumentPersonEdgeV1{
 			PersonID: matches[0].PersonID, Role: claim.Role, ActorKey: claim.ActorKey,
 			EvidenceKind: claim.EvidenceKind, EvidenceID: claim.EvidenceID,
@@ -159,7 +162,7 @@ func backfillDocumentPeopleTarget(ctx context.Context, catalog DocumentPeopleCat
 			_, err = catalog.PublishDocumentPeople(ctx, store.DocumentPeoplePublication{
 				People: people, Resolution: report, InputsSHA256: hex.EncodeToString(digest[:]),
 				ResolverFingerprint: DocumentPeopleResolverFingerprint, NodeID: input.NodeID,
-				BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+				BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision, SenderRevision: input.SenderRevision,
 			})
 		}
 	}

@@ -4730,6 +4730,51 @@ export interface MovePhotoRejectsRequest {
   targets: PhotoRejectTarget[];
 }
 
+export type MsgvaultSenderKind = typeof MsgvaultSenderKind[keyof typeof MsgvaultSenderKind];
+
+
+export const MsgvaultSenderKind = {
+  vcard_uid: 'vcard_uid',
+  email: 'email',
+  phone: 'phone',
+  handle: 'handle',
+  withdrawn: 'withdrawn',
+} as const;
+
+export interface MsgvaultSender {
+  kind: MsgvaultSenderKind;
+  /** @minimum 0 */
+  revision: number;
+  /** @maxLength 35 */
+  sent_at?: string;
+  /** @maxLength 320 */
+  value: string;
+}
+
+export interface MsgvaultSenderReceipt {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  content_version_id: string;
+  message_ref: string;
+  protocol: string;
+  revision: number;
+}
+
+export interface MsgvaultSenderRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @pattern ^[a-f0-9]{64}$ */
+  archive_id: string;
+  /** @pattern ^[a-f0-9]{64}$ */
+  blob_hash: string;
+  content_version_id: string;
+  /** @pattern ^[a-f0-9]{64}$ */
+  message_ref: string;
+  /** @minimum 1 */
+  node_id: number;
+  sender?: MsgvaultSender;
+}
+
 export interface NativeGlyph {
   /**
      * @minItems 4
@@ -9783,6 +9828,7 @@ export interface VersionPersonEdge {
   person_id: string;
   raw_label: string;
   role: string;
+  sent_at?: string;
 }
 
 export interface VersionUnresolvedName {
@@ -18227,6 +18273,44 @@ return sessionJSON<FaceCandidateDecisionResult>(getDecideFaceCandidateUrl(candid
     method: 'POST',
     headers: { 'Content-Type': 'application/json',...headers, ...getHeaders(options?.headers) },
     body: JSON.stringify(faceCandidateDecisionRequest)
+  }
+);}
+
+
+
+export const getSyncMsgvaultSenderUrl = () => {
+
+
+
+
+  return `/api/v1/people/msgvault-sender`
+}
+
+/**
+ * @summary Read or replace one source sender on a mirrored upload
+ */
+export const syncMsgvaultSender = async (msgvaultSenderRequest: MsgvaultSenderRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<MsgvaultSenderReceipt> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<MsgvaultSenderReceipt>(getSyncMsgvaultSenderUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(msgvaultSenderRequest)
   }
 );}
 

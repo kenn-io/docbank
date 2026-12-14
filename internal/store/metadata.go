@@ -1692,6 +1692,11 @@ func validateMetadataStateWithVaultIdentity(
 			return err
 		}
 		if active {
+			if layout.schemaVersion >= msgvaultSendersStorageSchemaVersion {
+				if err := requireNoMsgvaultSenders(ctx, tx); err != nil {
+					return err
+				}
+			}
 			if err := requireNoValidityDeclarations(ctx, tx); err != nil {
 				return err
 			}

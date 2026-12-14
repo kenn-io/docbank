@@ -299,6 +299,7 @@ var postgresEnrollmentCatalogs = []string{
 	"package_volumes",
 	"page_documents",
 	"page_render_jobs",
+	"msgvault_senders",
 	"person_document_assertions",
 	"photo_change_receipts",
 	"photo_files",
