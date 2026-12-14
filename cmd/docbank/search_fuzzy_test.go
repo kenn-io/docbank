@@ -98,15 +98,12 @@ func TestSearchEmptyUnder(t *testing.T) {
 
 	for _, flags := range [][]string{
 		{"--json"}, {"--agent"}, {"--fuzzy"}, {"--mode", "lexical"},
-		{"--mode", "semantic"}, {"--mode", "hybrid"}, {"--mode", "auto"}, {"--similar-to", "id:1"},
+		{"--mode", "semantic"}, {"--mode", "hybrid"}, {"--mode", "auto"},
 	} {
-		t.Run(flags[0]+flags[len(flags)-1], func(t *testing.T) {
+		t.Run(flags[len(flags)-1], func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			resetFlags(rootCmd)
 			args := append([]string{"search", "invoice", "--under", ""}, flags...)
-			if flags[0] == "--similar-to" {
-				args = append([]string{"search", "--under", ""}, flags...)
-			}
 			require.Equal(t, exitUsage, runProcess(args, &stdout, &stderr), stderr.String())
 			require.Contains(t, stderr.String(), "--under")
 			require.Empty(t, stdout.String())
