@@ -14806,6 +14806,12 @@ components:
           uniqueItems: true
         hidden:
           type: boolean
+        jump_grouping:
+          description: Preserve the start of a session when jumping in sessions grouping; omitted uses sessions.
+          enum:
+            - months
+            - sessions
+          type: string
         jump_month:
           description: Start a Captured, newest first list at this month.
           pattern: ^[0-9]{4}-(0[1-9]|1[0-2])$

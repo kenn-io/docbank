@@ -3025,6 +3025,7 @@ it("restarts at an unloaded month and restores newer photos", async () => {
   await photos.jumpTo("2024-02", false);
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).jump_month).toBe("2024-02");
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).jump_grouping).toBe("months");
   expect(photos.from).toBe("2024-02");
   fetcher.mockClear();
   await photos.jumpTo("2024-01", true);
@@ -3032,6 +3033,19 @@ it("restarts at an unloaded month and restores newer photos", async () => {
   await photos.showNewer("2024-01");
   expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).jump_month).toBeUndefined();
   expect(photos.seek).toBe("2024-01");
+  photos.dispose();
+});
+
+it("sends sessions grouping when jumping and refreshing", async () => {
+  const fetcher = vi.fn(async (_url: string, _init: RequestInit) => response([photo(1)]));
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  photos.grouping = "sessions";
+  await photos.jumpTo("2024-02", false);
+  await photos.refresh();
+  for (const call of fetcher.mock.calls) {
+    expect(JSON.parse(call[1].body as string).jump_grouping).toBe("sessions");
+  }
   photos.dispose();
 });
 

@@ -742,7 +742,7 @@ export class Photos {
         facets: [],
         page_size: this.projection ? 1000 : 250,
         ...(cursor ? { cursor } : {}),
-        ...(!cursor && jumpMonth ? { jump_month: jumpMonth } : {}),
+        ...(!cursor && jumpMonth ? { jump_month: jumpMonth, jump_grouping: this.grouping } : {}),
         ...(snapshotID ? { snapshot_id: snapshotID } : {}),
       },
       { session: this.session, signal },

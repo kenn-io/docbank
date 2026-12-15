@@ -1072,6 +1072,7 @@ func TestPhotoJumpRejectsIncompatibleRequests(t *testing.T) {
 		"map":       {Query: api.QueryPayload(`{}`), JumpMonth: "2024-12", Projection: "map"},
 		"ascending": {Query: api.QueryPayload(`{"sort":{"field":"capture_time","direction":"asc"}}`), JumpMonth: "2024-12"},
 		"semantic":  {Query: api.QueryPayload(`{"mode":"semantic","text":"photo"}`), JumpMonth: "2024-12"},
+		"grouping":  {Query: api.QueryPayload(`{"sort":{"field":"capture_time","direction":"desc"}}`), JumpMonth: "2024-12", JumpGrouping: "years"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, request)

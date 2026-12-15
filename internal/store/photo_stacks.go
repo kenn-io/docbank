@@ -1293,9 +1293,11 @@ func (s *Store) listPhotoStackPage(
 	if jump && boundary != nil {
 		for boundary != nil {
 			previous := boundary.Key
-			boundary, err = sessionEdge(boundary)
-			if err != nil || boundary == nil {
-				break
+			if sessionEdge != nil {
+				boundary, err = sessionEdge(boundary)
+				if err != nil || boundary == nil {
+					break
+				}
 			}
 			components, crossErr := pager.crossing(ctx, boundary)
 			if crossErr != nil {

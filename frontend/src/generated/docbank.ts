@@ -7009,6 +7009,17 @@ export const PhotoBrowseRequestFacetsItem = {
   label: 'label',
 } as const;
 
+/**
+ * Preserve the start of a session when jumping in sessions grouping; omitted uses sessions.
+ */
+export type PhotoBrowseRequestJumpGrouping = typeof PhotoBrowseRequestJumpGrouping[keyof typeof PhotoBrowseRequestJumpGrouping];
+
+
+export const PhotoBrowseRequestJumpGrouping = {
+  months: 'months',
+  sessions: 'sessions',
+} as const;
+
 export type PhotoBrowseRequestProjection = typeof PhotoBrowseRequestProjection[keyof typeof PhotoBrowseRequestProjection];
 
 
@@ -7025,6 +7036,8 @@ export interface PhotoBrowseRequest {
   /** @maxItems 8 */
   facets?: PhotoBrowseRequestFacetsItem[];
   hidden?: boolean;
+  /** Preserve the start of a session when jumping in sessions grouping; omitted uses sessions. */
+  jump_grouping?: PhotoBrowseRequestJumpGrouping;
   /**
      * Start a Captured, newest first list at this month.
      * @pattern ^[0-9]{4}-(0[1-9]|1[0-2])$

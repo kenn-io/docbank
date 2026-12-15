@@ -58,6 +58,7 @@ func (s *Store) LookupPhotoFlags(ctx context.Context, assetIDs []string) ([]Phot
 // PhotoBrowseRequest supplies query meaning and exact preview recipe identities.
 type PhotoBrowseRequest struct {
 	JumpMonth                 string
+	JumpGrouping              string
 	SourceMetadataFingerprint string
 	Stacks                    bool
 	Hidden                    bool
@@ -528,13 +529,16 @@ func (s *Store) ListPhotoAssets(
 				}
 			}
 		}
-		if jump && boundary != nil && !stackSort {
+		if jump && boundary != nil && !stackSort && request.JumpGrouping != "months" {
 			boundary, err = sessionEdge(boundary)
 			if err != nil {
 				return err
 			}
 		}
 		if stackSort {
+			if request.JumpGrouping == "months" {
+				sessionEdge = nil
+			}
 			err = s.listPhotoStackPage(ctx, q, scope, settings.BurstGapSeconds, primary == "DESC", request.PageSize, boundary, identity, readRaw, &page, request.SourceMetadataFingerprint, jump, sessionEdge)
 		} else {
 			page.Items, err = readRaw(boundary, request.PageSize+1)
@@ -1279,6 +1283,9 @@ func (s *Store) hydratePhotoPreviews(ctx context.Context, q metadataQuerier, req
 }
 
 func normalizePhotoBrowseRequest(request PhotoBrowseRequest) (PhotoBrowseRequest, error) {
+	if request.JumpGrouping != "" && request.JumpGrouping != "months" && request.JumpGrouping != "sessions" {
+		return request, ErrInvalidPhotoQuery
+	}
 	if request.JumpMonth != "" {
 		if _, err := time.Parse("2006-01", request.JumpMonth); err != nil || request.Query.Sort.Field != "capture_time" || request.Query.Sort.Direction != "desc" {
 			return request, ErrInvalidPhotoQuery

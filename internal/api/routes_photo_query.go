@@ -111,6 +111,7 @@ func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryServic
 			return nil, FromStoreError(store.ErrInvalidPhotoQuery)
 		}
 		request.JumpMonth = in.Body.JumpMonth
+		request.JumpGrouping = in.Body.JumpGrouping
 		if in.Body.Projection == "map" {
 			request.Recipes = map[string]string{"grid": recipes["grid"]}
 		}
