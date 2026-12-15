@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/recordtime"
+	"go.kenn.io/docbank/report"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,8 +29,7 @@ func TestScreenshotIDs(t *testing.T) {
 }
 
 func TestScreenshotSeed(t *testing.T) {
-	previousIDs, previousTime, previousPlan := screenshotID, catalogTime, archivePlan
-	t.Cleanup(func() { screenshotID, catalogTime, archivePlan = previousIDs, previousTime, previousPlan })
+	t.Cleanup(configureScreenshotIDs)
 	t.Setenv("DOCBANK_FIXED_EPOCH", "2026-01-15T10:00:00Z")
 	t.Setenv("DOCBANK_SCREENSHOT_SEED", "example")
 	configureScreenshotIDs()
@@ -39,7 +39,18 @@ func TestScreenshotSeed(t *testing.T) {
 	dir, err := s.Mkdir(t.Context(), s.rootID, "proof")
 	require.NoError(t, err)
 	assert.Equal(t, "2026-01-15T10:00:00.000000000Z", dir.ModifiedAt)
+	budget := report.NewBudget(8 << 20)
+	defer func() { _ = budget.Close() }()
+	observe := func() time.Time {
+		frame, err := s.MaterializeTermReportFrame(t.Context(), termFrameRequest(), report.CoverageSelection{Configuration: "unconfigured"}, budget, budget)
+		require.NoError(t, err)
+		return frame.ObservedAt
+	}
+	earlier, later := observe(), observe()
+	assert.True(t, earlier.Before(later))
 	configureScreenshotIDs()
+	assert.Equal(t, earlier, observe())
+	assert.Equal(t, later, observe())
 	again, err := newDisplayUUID("photo")
 	require.NoError(t, err)
 	assert.Equal(t, first, again)
@@ -51,8 +62,7 @@ func TestScreenshotSeed(t *testing.T) {
 }
 
 func TestScreenshotExportAfterLongSetup(t *testing.T) {
-	previousIDs, previousTime, previousPlan := screenshotID, catalogTime, archivePlan
-	t.Cleanup(func() { screenshotID, catalogTime, archivePlan = previousIDs, previousTime, previousPlan })
+	t.Cleanup(configureScreenshotIDs)
 	t.Setenv(recordtime.FixedEpochEnv, "2026-01-15T10:00:00Z")
 	t.Setenv("DOCBANK_SCREENSHOT_START", "")
 	t.Setenv("DOCBANK_SCREENSHOT_SEED", "example")

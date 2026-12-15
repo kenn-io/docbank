@@ -20,6 +20,8 @@ var ErrUnknownReportCollection = errors.New("unknown report collection")
 
 const termReportSearchMissing = "missing"
 
+var reportObservationTime = Now
+
 type termReportVersion struct {
 	identity           report.Identity
 	size               int64
@@ -60,7 +62,7 @@ func (s *Store) MaterializeTermReportFrame(
 				return err
 			}
 		}
-		frame = report.Frame{VaultID: s.VaultID(), Request: request, ObservedAt: catalogTime().UTC(),
+		frame = report.Frame{VaultID: s.VaultID(), Request: request, ObservedAt: reportObservationTime().UTC(),
 			GenerationKind: "native", CoverageSelection: selection}
 		if generation.ID != "" {
 			frame.GenerationKind = "rendition"
