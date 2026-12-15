@@ -421,6 +421,9 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		return method == http.MethodPost && r.URL.RawQuery == ""
 	}
 	if r.URL.RawQuery == "" {
+		if method == http.MethodGet && path == "/api/v1/email-pdf/runtime" {
+			return true
+		}
 		if method == http.MethodPost && path == "/api/v1/email-pdfs" {
 			return true
 		}

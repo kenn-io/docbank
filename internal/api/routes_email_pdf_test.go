@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +29,31 @@ func TestEmailPDFUnavailableDoesNotQueueOrFabricateOutput(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
 	require.Contains(t, body, "email_pdf_unavailable")
 	require.Contains(t, body, reason)
+}
+
+func TestEmailPDFRuntimeReportsCurrentSubmitter(t *testing.T) {
+	t.Parallel()
+	var ready atomic.Bool
+	submit := func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error) {
+		return document.EmailPDFJob{}, nil
+	}
+	ts, _ := newTestServer(t, func(d *api.Deps) {
+		d.RequestEmailPDF = submit
+		d.EmailPDFStatus = func() (func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error), string) {
+			if ready.Load() {
+				return submit, ""
+			}
+			return nil, "not configured"
+		}
+	})
+	for _, available := range []bool{false, true, false} {
+		ready.Store(available)
+		response, body := do(t, ts, http.MethodGet, "/api/v1/email-pdf/runtime", nil, nil)
+		require.Equal(t, http.StatusOK, response.StatusCode, body)
+		var got api.EmailPDFRuntimeResponse
+		require.NoError(t, json.Unmarshal([]byte(body), &got))
+		require.Equal(t, available, got.RuntimeAvailable)
+	}
 }
 
 type emailPDFTestRenderer []byte
