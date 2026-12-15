@@ -1,17 +1,18 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const screenshots = process.env.DOCBANK_SCREENSHOT_DIR!;
 
 test("saved queries and literal highlight management", async ({ page }) => {
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-saved-query-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-saved-query-"));
   const vault = path.join(workspace, "vault");
   const run = async (...args: string[]) =>
     (

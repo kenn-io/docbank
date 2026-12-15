@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -69,7 +70,7 @@ test("real Takeout exports verified PDFs and explicit attachment occurrences thr
     "requires the explicit synthetic pinned-renderer proof environment",
   );
   test.setTimeout(900_000);
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-email-batch-proof-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-email-batch-proof-"));
   const vault = path.join(workspace, "vault");
   const run = async (...args: string[]) =>
     (

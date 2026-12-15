@@ -1,13 +1,14 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { inspect, promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import type { DatePage, Identity, JobList, Node, Plan, Summary } from "../src/generated/docbank.js";
 import { appendNodeProvenance, getGetTermReportUrl, getNode } from "../src/generated/docbank.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -21,7 +22,7 @@ test("qualifies selected reports and original exports under a mount", async ({ p
     throw new Error("DOCBANK_SCREENSHOT_BINARY must name an absolute branch binary");
   }
   await access(binary);
-  const scratch = await mkdtemp(path.join(tmpdir(), "docbank-report-export-"));
+  const scratch = await fixedTempDir(path.join(tmpdir(), "docbank-report-export-"));
   const vault = path.join(scratch, "vault");
   const basePath = "/archive";
   const run = async (...args: string[]) =>

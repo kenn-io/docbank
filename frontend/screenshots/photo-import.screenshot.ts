@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createSyntheticCameraFiles } from "./camera-fixture";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -16,7 +17,7 @@ const output = process.env.DOCBANK_SCREENSHOT_DIR;
 if (!output) throw new Error("DOCBANK_SCREENSHOT_DIR is required");
 
 test("photo import progress and cancellation are visible", async ({ page }) => {
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-photo-import-screenshot-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-photo-import-screenshot-"));
   const vault = path.join(workspace, "vault");
   const lock = path.join(workspace, "locks");
   const source = path.join(workspace, "camera");

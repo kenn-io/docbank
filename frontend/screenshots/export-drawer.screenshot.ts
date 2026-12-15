@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -30,7 +31,7 @@ test("downloads the exact 1001-member frozen source through the real export work
   page,
 }) => {
   test.setTimeout(900_000);
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-export-proof-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-export-proof-"));
   const vault = path.join(workspace, "vault"),
     sources = path.join(workspace, "Export proof");
   const run = async (...args: string[]) =>

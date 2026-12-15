@@ -1,16 +1,17 @@
 import { expect, test as base } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { repository } from "./photo-fixture.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 
 const test = base.extend<{ run: (...args: string[]) => Promise<string> }>({
   run: async ({}, use) => {
-    const workspace = await mkdtemp(path.join(tmpdir(), "docbank-search-hint-"));
+    const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-search-hint-"));
     const binary = process.env.DOCBANK_SCREENSHOT_BINARY ?? path.join(repository, "bin", "docbank");
     const env = {
       ...process.env,

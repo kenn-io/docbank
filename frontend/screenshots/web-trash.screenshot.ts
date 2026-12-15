@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import { parseCSV } from "../test-support/csv.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 const execFileAsync = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -119,7 +120,7 @@ test.describe("Docbank web screenshots", () => {
   }
 
   test.beforeAll(async () => {
-    workspace = await mkdtemp(path.join(tmpdir(), "docbank-screenshot-"));
+    workspace = await fixedTempDir(path.join(tmpdir(), "docbank-screenshot-"));
     vault = path.join(workspace, "vault");
     await mkdir(path.dirname(visiblePageCSVScreenshotPath), { recursive: true, mode: 0o700 });
     await rm(tagCatalogScreenshotPath, { force: true });

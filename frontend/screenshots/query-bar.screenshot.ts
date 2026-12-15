@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -14,7 +15,7 @@ test.skip(
   "DOCBANK_QUERY_BAR_SCREENSHOT_DIR is required for PR-only query-bar captures",
 );
 test("complete query validation uses the real compiler without executing", async ({ page }) => {
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-query-bar-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-query-bar-"));
   const run = async (...args: string[]) =>
     (
       await exec(

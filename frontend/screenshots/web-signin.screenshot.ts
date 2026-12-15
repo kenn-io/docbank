@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { fixedTempDir } from "./fixed-inputs";
 
 const run = promisify(execFile);
 const repository = path.resolve(import.meta.dirname, "../..");
@@ -76,7 +77,7 @@ for (const basePath of ["", "/archive", "/assets"]) {
     page,
   }) => {
     page.setDefaultTimeout(15_000);
-    const workspace = await mkdtemp(path.join(tmpdir(), "docbank-web-signin-"));
+    const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-web-signin-"));
     const vault = path.join(workspace, "vault");
     const otherVault = path.join(workspace, "other-vault");
     const apiKey = "synthetic-api-key-0123456789abcdef";

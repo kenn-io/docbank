@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import type { PhotoBrowsePage } from "../src/generated/docbank.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -20,7 +21,7 @@ test("photo search, whole-library facets and bounded relevance use the real vaul
   test.setTimeout(900_000);
   const workspace =
     process.env.DOCBANK_PHOTO_PROOF_WORKSPACE ??
-    (await mkdtemp(path.join(repository, ".superpowers", "photo-search-proof-")));
+    (await fixedTempDir(path.join(repository, ".superpowers", "photo-search-proof-")));
   const vault = path.join(workspace, "vault");
   const env = {
     ...process.env,

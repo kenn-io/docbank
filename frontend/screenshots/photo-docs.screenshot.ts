@@ -1,9 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { photoFixture } from "./photo-fixture.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 const output = process.env.DOCBANK_SCREENSHOT_DIR;
 if (!output) throw new Error("DOCBANK_SCREENSHOT_DIR is required");
@@ -41,7 +42,7 @@ test("photo library, viewer, timeline, search, albums, cull and trash", async ({
   test.setTimeout(600_000);
   page.setDefaultTimeout(30_000);
   await mkdir(output, { recursive: true, mode: 0o700 });
-  const fixture = photoFixture(await mkdtemp(path.join(tmpdir(), "docbank-photo-docs-")));
+  const fixture = photoFixture(await fixedTempDir(path.join(tmpdir(), "docbank-photo-docs-")));
   try {
     await fixture.seed(150, "-map", "-rejects", "-current-metadata");
     await openLibrary(page, fixture.run);
@@ -123,7 +124,7 @@ test("burst stacks in the library and in cull", async ({ page }) => {
   test.setTimeout(300_000);
   page.setDefaultTimeout(30_000);
   await mkdir(output, { recursive: true, mode: 0o700 });
-  const fixture = photoFixture(await mkdtemp(path.join(tmpdir(), "docbank-photo-docs-")));
+  const fixture = photoFixture(await fixedTempDir(path.join(tmpdir(), "docbank-photo-docs-")));
   try {
     await fixture.seed(24, "-bursts", "-current-metadata");
     await openLibrary(page, fixture.run);

@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createSyntheticCameraFiles } from "./camera-fixture";
 import { expectReadableTone } from "./tone-contrast";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -17,7 +18,7 @@ const output = process.env.DOCBANK_SCREENSHOT_DIR!;
 
 test("activity lanes and controls use the real daemon", async ({ browser }) => {
   test.setTimeout(240_000);
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-activity-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-activity-"));
   const env = {
     ...process.env,
     DOCBANK_HOME: path.join(workspace, "vault"),

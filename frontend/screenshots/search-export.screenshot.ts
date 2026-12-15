@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -14,7 +15,7 @@ test.skip(!screenshots, "DOCBANK_TERM_REPORT_SCREENSHOT_DIR enables PR-only repo
 
 test("reports selected versions and preserves historical downloads", async ({ page }) => {
   test.setTimeout(240_000);
-  const scratch = await mkdtemp(path.join(tmpdir(), "docbank-search-"));
+  const scratch = await fixedTempDir(path.join(tmpdir(), "docbank-search-"));
   const vault = path.join(scratch, "vault");
   const run = async (...args: string[]) =>
     (

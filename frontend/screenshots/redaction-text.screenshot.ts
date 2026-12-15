@@ -8,7 +8,7 @@ import type {
 } from "@embedpdf/svelte-pdf-viewer";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, readFile, writeFile, rm, mkdtemp } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -17,6 +17,7 @@ import {
   standardTextFonts,
   variedTextCases,
 } from "./redaction-text-fixture.js";
+import { fixedTempDir } from "./fixed-inputs";
 const exec = promisify(execFile),
   repository = process.cwd();
 const captures = process.env.DOCBANK_REDACTION_REVIEW_SCREENSHOT_DIR;
@@ -70,7 +71,7 @@ test("masks selected PDF text using native spans and verified delivery", async (
   test.setTimeout(360000);
   const binary = process.env.DOCBANK_SCREENSHOT_BINARY!,
     inspector = process.env.DOCBANK_REDACTION_REVIEW_INSPECTOR!;
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-text-selection-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-text-selection-"));
   const env = {
     ...process.env,
     DOCBANK_HOME: path.join(workspace, "vault"),

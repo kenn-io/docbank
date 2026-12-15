@@ -1,12 +1,13 @@
 import { revokeWebSession } from "../src/generated/docbank.js";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { listPhotoAssets } from "../src/generated/docbank.js";
 import { output, withPhotoFixture } from "./photo-workspace-fixture.js";
 import { photoFixture, repository, withPhotoAPI } from "./photo-fixture.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const binary =
@@ -58,7 +59,9 @@ test("paging keeps the bottom of the photo grid stable while loading", async ({ 
 
 test("photo inspector keeps Apply reachable at 400×480", async ({ page }) => {
   test.setTimeout(300_000);
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "metadata-search-proof-"));
+  const workspace = await fixedTempDir(
+    path.join(repository, ".superpowers", "metadata-search-proof-"),
+  );
   const fixture = photoFixture(workspace);
   try {
     await fixture.seed(12, "-pair");
@@ -556,7 +559,7 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
   test.setTimeout(900_000);
   const workspace =
     process.env.DOCBANK_PHOTO_PROOF_WORKSPACE ??
-    (await mkdtemp(path.join(repository, ".superpowers", "photos-proof-")));
+    (await fixedTempDir(path.join(repository, ".superpowers", "photos-proof-")));
   const { run, seed, dispose } = photoFixture(workspace);
   const requests = new Map<string, number>();
   let listings = 0;
@@ -1049,7 +1052,7 @@ test("photo loupe keeps painted geometry and crop through delayed resolution upg
   page,
 }) => {
   test.setTimeout(300_000);
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "loupe-geometry-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "loupe-geometry-"));
   const env = {
     ...process.env,
     DOCBANK_HOME: path.join(workspace, "vault"),
@@ -1269,7 +1272,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
   browser,
 }) => {
   test.setTimeout(480_000);
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "loupe-proof-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "loupe-proof-"));
   const vault = path.join(workspace, "vault");
   const env = {
     ...process.env,

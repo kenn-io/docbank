@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { fixedTempDir } from "./fixed-inputs";
 
 const run = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -20,7 +21,7 @@ test("publishes selected pages from a sealed synthetic package through the real 
   page,
 }) => {
   test.setTimeout(180_000);
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-bates-screenshot-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-bates-screenshot-"));
   const vault = path.join(workspace, "vault");
   const docbank = async (...args: string[]): Promise<string> =>
     (

@@ -3,7 +3,7 @@ import { croppedReviewPDF } from "./redaction-review-fixture.js";
 import { expect, test, type Route, type Locator } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -15,6 +15,7 @@ import type {
   ScrollPlugin,
   DocumentManagerPlugin,
 } from "@embedpdf/svelte-pdf-viewer";
+import { fixedTempDir } from "./fixed-inputs";
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const captures = process.env.DOCBANK_REDACTION_REVIEW_SCREENSHOT_DIR;
@@ -37,7 +38,7 @@ test("reviews masks and downloads the exact verified PDF in the browser", async 
     throw new Error("Explicit branch binaries required");
   const scratch =
     process.env.DOCBANK_REDACTION_REVIEW_WORKSPACE ??
-    (await mkdtemp(path.join(tmpdir(), "docbank-redaction-browser-")));
+    (await fixedTempDir(path.join(tmpdir(), "docbank-redaction-browser-")));
   const env = {
     ...process.env,
     DOCBANK_HOME: path.join(scratch, "vault"),
@@ -1235,7 +1236,7 @@ test("waits for live details before offering redaction", async ({ page }) => {
   page.setDefaultTimeout(15_000);
   const binary = process.env.DOCBANK_SCREENSHOT_BINARY!,
     inspector = process.env.DOCBANK_REDACTION_REVIEW_INSPECTOR!;
-  const scratch = await mkdtemp(path.join(tmpdir(), "docbank-redaction-details-"));
+  const scratch = await fixedTempDir(path.join(tmpdir(), "docbank-redaction-details-"));
   const env = {
     ...process.env,
     DOCBANK_HOME: path.join(scratch, "vault"),

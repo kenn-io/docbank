@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { fixedTempDir } from "./fixed-inputs";
 
 const run = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -34,7 +35,7 @@ test.describe("TUI packages screenshot", () => {
     // The import below can outlast the test timeout on a slow disk. Its
     // no-progress check bounds this setup instead.
     test.setTimeout(0);
-    workspace = await mkdtemp(path.join(tmpdir(), "docbank-tui-packages-"));
+    workspace = await fixedTempDir(path.join(tmpdir(), "docbank-tui-packages-"));
     vault = path.join(workspace, "vault");
     const volume = path.join(workspace, "package", "VOL001");
     await mkdir(path.join(volume, "DATA"), { recursive: true, mode: 0o700 });

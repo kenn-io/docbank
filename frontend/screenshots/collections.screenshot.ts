@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -12,7 +13,7 @@ const screenshots = process.env.DOCBANK_SCREENSHOT_DIR;
 if (!screenshots) throw new Error("DOCBANK_SCREENSHOT_DIR is required");
 
 test("import collections, label conflicts and stable document navigation", async ({ page }) => {
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-collections-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-collections-"));
   const vault = path.join(workspace, "vault");
   const run = async (...args: string[]) =>
     (

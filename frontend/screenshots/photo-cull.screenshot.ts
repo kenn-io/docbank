@@ -1,8 +1,9 @@
 import { captureThemes } from "./capture-themes.js";
 import { expect, test, type Locator } from "@playwright/test";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 const output = process.env.DOCBANK_CULL_SCREENSHOT_DIR;
 test.skip(!output, "DOCBANK_CULL_SCREENSHOT_DIR enables synthetic cull and compare proof");
@@ -20,7 +21,7 @@ async function waitForPreviews(images: Locator) {
 test("culls, resumes saved membership and compares manual closeups", async ({ page }) => {
   test.setTimeout(300_000);
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "cull-proof-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "cull-proof-"));
   const fixture = photoFixture(workspace);
   try {
     await fixture.seed(12, "-pair", "-current-metadata");

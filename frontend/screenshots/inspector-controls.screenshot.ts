@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { fixedTempDir } from "./fixed-inputs";
 
 const run = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -18,7 +19,7 @@ test.skip(!output, "DOCBANK_INSPECTOR_CONTROLS_PROOF_DIR enables the inspector c
 
 test("keeps inspector tabs stable and tag removal accessible", async ({ page }) => {
   page.setDefaultTimeout(15_000);
-  const workspace = await mkdtemp(
+  const workspace = await fixedTempDir(
     path.join(process.platform === "win32" ? tmpdir() : "/tmp", "docbank-inspector-controls-"),
   );
   const vault = path.join(workspace, "vault");
@@ -145,7 +146,7 @@ test("keeps inspector tabs stable and tag removal accessible", async ({ page }) 
 });
 
 test("keeps folder metadata and file preview bounds stable while browsing", async ({ page }) => {
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-inspector-browsing-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-inspector-browsing-"));
   const docbank = async (...args: string[]) =>
     (
       await run(binary, args, {

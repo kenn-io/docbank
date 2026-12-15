@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 for (const prior of [false, true]) {
   test(`rejected folder plan preserves saved progress, prior selection: ${prior}`, async ({
@@ -10,7 +11,9 @@ for (const prior of [false, true]) {
   }) => {
     page.setDefaultTimeout(15_000);
     await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-    const workspace = await mkdtemp(path.join(repository, ".superpowers", "import-rejection-"));
+    const workspace = await fixedTempDir(
+      path.join(repository, ".superpowers", "import-rejection-"),
+    );
     const fixture = photoFixture(workspace);
     const errors: { type: string; code?: string; status?: number }[] = [];
     page.on("websocket", (socket) =>

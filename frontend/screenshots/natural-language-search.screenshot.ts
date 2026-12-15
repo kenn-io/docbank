@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -9,6 +9,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import * as generated from "../src/generated/docbank.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -20,7 +21,7 @@ const output = process.env.DOCBANK_NATURAL_SEARCH_SCREENSHOT_DIR;
 test("natural-language search renders processing controls and live rows", async ({ page }) => {
   test.skip(!output, "DOCBANK_NATURAL_SEARCH_SCREENSHOT_DIR is required");
   test.setTimeout(180_000);
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-natural-search-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-natural-search-"));
   const vault = path.join(workspace, "vault");
   let calls = 0;
   let daemon: ChildProcess | undefined;

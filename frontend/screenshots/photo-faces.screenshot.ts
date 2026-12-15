@@ -1,9 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import * as api from "../src/generated/docbank.js";
 import { captureThemes } from "./capture-themes.js";
 import { photoFixture, repository, withPhotoAPI } from "./photo-fixture.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 const output = process.env.DOCBANK_FACES_SCREENSHOT_DIR;
 test.use({ actionTimeout: 15_000 });
@@ -11,7 +12,7 @@ test.skip(!output, "DOCBANK_FACES_SCREENSHOT_DIR enables synthetic face review p
 
 test("shows detected faces in the inspector and loupe", async ({ page }) => {
   const fixture = photoFixture(
-    await mkdtemp(path.join(repository, ".superpowers", "detected-faces-proof-")),
+    await fixedTempDir(path.join(repository, ".superpowers", "detected-faces-proof-")),
   );
   try {
     await fixture.seed(3, "--detected-faces");
@@ -61,7 +62,7 @@ test("names and corrects faces in Loupe, inspector, and Cull", async ({ page }) 
   test.setTimeout(300_000);
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
-    await mkdtemp(path.join(repository, ".superpowers", "faces-proof-")),
+    await fixedTempDir(path.join(repository, ".superpowers", "faces-proof-")),
   );
   try {
     await fixture.seed(3, "--namesakes");
@@ -282,7 +283,7 @@ test("pages to an existing person and shows authored namesake rotation", async (
   test.setTimeout(300_000);
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
-    await mkdtemp(path.join(repository, ".superpowers", "faces-search-proof-")),
+    await fixedTempDir(path.join(repository, ".superpowers", "faces-search-proof-")),
   );
   try {
     await fixture.seed(3, "--face-search");
@@ -395,7 +396,7 @@ test("continues an incomplete group of 300 namesakes", async ({ page }) => {
   test.setTimeout(300_000);
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
-    await mkdtemp(path.join(repository, ".superpowers", "faces-namesakes-proof-")),
+    await fixedTempDir(path.join(repository, ".superpowers", "faces-namesakes-proof-")),
   );
   try {
     await fixture.seed(1, "--many-namesakes", "--face-search");

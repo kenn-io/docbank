@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import type { SnapshotPage as QuerySnapshotPage } from "../src/snapshots.js";
 import { expectReadableTones } from "./tone-contrast.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 const execFileAsync = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -210,7 +211,7 @@ async function resumeRetained(page: Page): Promise<void> {
 }
 
 test("retries an interrupted send from an already-open recovery tab", async ({ page, context }) => {
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-snapshot-workspace-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-snapshot-workspace-"));
   const vault = path.join(workspace, "vault");
   const source = path.join(workspace, "synthetic.txt");
   const run = async (...args: string[]) =>
@@ -304,7 +305,7 @@ test("retries an interrupted send from an already-open recovery tab", async ({ p
 
 for (const outcome of ["success", "response loss"] as const) {
   test(`keeps an action stale across tabs after a late ${outcome}`, async ({ page, context }) => {
-    const workspace = await mkdtemp(path.join(tmpdir(), "docbank-snapshot-workspace-"));
+    const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-snapshot-workspace-"));
     const vault = path.join(workspace, "vault");
     const source = path.join(workspace, "synthetic");
     const checkpoint = path.join(workspace, "action.json");
@@ -473,7 +474,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
   context,
 }) => {
   test.setTimeout(900_000);
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-snapshot-workspace-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-snapshot-workspace-"));
   const vault = path.join(workspace, "vault");
   const source = path.join(workspace, "synthetic", "Workspace review");
   const run = async (...args: string[]) =>

@@ -1,13 +1,14 @@
 import { chromium, expect, test } from "@playwright/test";
-import { mkdir, mkdtemp, readFile, writeFile, stat, utimes } from "node:fs/promises";
+import { mkdir, readFile, writeFile, stat, utimes } from "node:fs/promises";
 import path from "node:path";
 import type { PhotoBrowsePage } from "../src/generated/docbank.js";
 import { photoFixture, repository } from "./photo-fixture.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 test("resumes the complete selection and source after a daemon and browser restart", async () => {
   test.setTimeout(180_000);
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "import-resume-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "import-resume-"));
   const fixture = photoFixture(workspace);
   const profile = path.join(workspace, "browser");
   let browser = await chromium.launchPersistentContext(profile);

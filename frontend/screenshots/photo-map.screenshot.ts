@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { fixedTempDir } from "./fixed-inputs";
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const binary =
@@ -18,7 +19,7 @@ test.skip(!output, "DOCBANK_MAP_PROOF_DIR enables synthetic map proof");
 test("photo map privacy, clusters, marker return and mobile grid", async ({ page }) => {
   test.setTimeout(300_000);
   await mkdir(output!, { recursive: true });
-  const workspace = await mkdtemp(path.join(output!, "map-proof-"));
+  const workspace = await fixedTempDir(path.join(output!, "map-proof-"));
   const vault = path.join(workspace, "vault");
   const env = {
     ...process.env,

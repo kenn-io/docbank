@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { photoFixture, repository } from "./photo-fixture.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 const output = process.env.DOCBANK_ALBUMS_SCREENSHOT_DIR;
 test.skip(!output, "DOCBANK_ALBUMS_SCREENSHOT_DIR enables synthetic album proof");
@@ -10,7 +11,7 @@ test.skip(!output, "DOCBANK_ALBUMS_SCREENSHOT_DIR enables synthetic album proof"
 test("organizes a 10,000-photo query through the dock, B and sidebar drag", async ({ page }) => {
   test.setTimeout(900_000);
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "albums-proof-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "albums-proof-"));
   const { run, seed, dispose } = photoFixture(workspace);
   const adds: unknown[] = [];
   let albumID = "";

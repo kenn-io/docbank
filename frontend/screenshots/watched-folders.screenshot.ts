@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { photoFixture } from "./photo-fixture.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 test.skip(
   process.platform !== "linux" || process.env.DOCBANK_WATCHED_FOLDERS_TEST !== "1",
@@ -11,7 +12,7 @@ test.skip(
 
 test("folders added in Settings import their files after restart", async ({ page, context }) => {
   test.setTimeout(150_000);
-  const workspace = await mkdtemp(path.join(os.tmpdir(), "docbank-watch-flow-"));
+  const workspace = await fixedTempDir(path.join(os.tmpdir(), "docbank-watch-flow-"));
   const source = path.join(workspace, "source");
   const launchFile = path.join(workspace, "launch");
   const bin = path.join(workspace, "bin");

@@ -1,14 +1,15 @@
 import { expect, test } from "@playwright/test";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 const output = process.env.DOCBANK_PHOTOS_SCREENSHOT_DIR;
 test.skip(!output, "DOCBANK_PHOTOS_SCREENSHOT_DIR enables synthetic photo proof");
 
 test("Meaning search explains metadata fallback and captures it for Cull", async ({ page }) => {
   test.setTimeout(300_000);
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "photo-meaning-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "photo-meaning-"));
   const fixture = photoFixture(workspace);
   try {
     await fixture.seed(12);

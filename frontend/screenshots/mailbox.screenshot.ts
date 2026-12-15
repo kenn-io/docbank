@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile, stat } from "node:fs/promises";
+import { mkdir, rm, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
+import { fixedTempDir } from "./fixed-inputs";
 
 const run = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -65,7 +66,7 @@ test.describe("mailbox import screenshot", () => {
   }
 
   test.beforeAll(async () => {
-    workspace = await mkdtemp(path.join(tmpdir(), "docbank-mailbox-screenshot-"));
+    workspace = await fixedTempDir(path.join(tmpdir(), "docbank-mailbox-screenshot-"));
     vault = path.join(workspace, "vault");
     zipPath = path.join(workspace, "Synthetic Takeout.zip");
     await mkdir(output, { recursive: true, mode: 0o700 });
