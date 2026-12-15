@@ -131,7 +131,7 @@
           <p>No snapshots yet</p>
         </div>
       {:else}
-        <Table bare unsorted ariaLabel="Backup snapshots" class="snapshots">
+        <Table bare unsorted aria-label="Backup snapshots" class="snapshots">
           <thead
             ><tr
               ><th scope="col">Snapshot</th><th scope="col">Type</th><th scope="col">Content</th><th

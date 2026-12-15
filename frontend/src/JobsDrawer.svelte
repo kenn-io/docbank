@@ -331,7 +331,7 @@
         {/each}
       </div>
       {#if lanes.length > 0}
-        <Table bare unsorted ariaLabel="All workers" class="workers">
+        <Table bare unsorted aria-label="All workers" class="workers">
           <thead
             ><tr
               ><th scope="col">Worker</th><th scope="col">Status</th><th scope="col"
