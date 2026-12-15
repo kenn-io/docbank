@@ -276,8 +276,8 @@
     {@attach overlayScrollbars({ axis: "both", host: frame })}
     onscroll={() => {
       if (initialized && container && container.scrollTop !== scrollTop) {
-        scrollTop = container.scrollTop;
         if (seek) oncanceljump?.();
+        scrollTop = container.scrollTop;
         seek = "";
         chosenYear = "";
       }

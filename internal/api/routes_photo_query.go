@@ -86,7 +86,7 @@ func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryServic
 		frozen := value.Mode != query.ModeLexical || in.Body.SnapshotID != ""
 		var ranking store.PhotoRanking
 		if in.Body.JumpMonth != "" && (in.Body.Cursor != "" || in.Body.SnapshotID != "" || in.Body.Projection != "") {
-			return nil, FromStoreError(store.ErrInvalidPhotoQuery)
+			return nil, FromStoreError(fmt.Errorf("%w: jump_month can't be combined with cursor, snapshot_id, or projection", store.ErrInvalidPhotoQuery))
 		}
 		if in.Body.Cursor != "" && in.Body.SnapshotID == "" {
 			if value.Mode != query.ModeLexical && !request.Hidden {
@@ -108,7 +108,7 @@ func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryServic
 			frozen = false
 		}
 		if in.Body.JumpMonth != "" && frozen {
-			return nil, FromStoreError(store.ErrInvalidPhotoQuery)
+			return nil, FromStoreError(fmt.Errorf("%w: jump_month needs a lexical query", store.ErrInvalidPhotoQuery))
 		}
 		request.JumpMonth = in.Body.JumpMonth
 		request.JumpGrouping = in.Body.JumpGrouping

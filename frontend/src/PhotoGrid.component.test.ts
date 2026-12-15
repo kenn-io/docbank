@@ -105,6 +105,49 @@ it("keeps a pending date jump aligned after density changes while loading", asyn
   await cache.dispose();
 });
 
+it("keeps the scroll position the user chose while a date jump is pending", async () => {
+  const rows = Array.from({ length: 40 }, (_, id) =>
+    photo(id, new Date(Date.UTC(2025, 6, 1) - id * 86_400_000 * 20).toISOString()),
+  );
+  const grouper = createPhotoGrouper();
+  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  let bound = 50;
+  const previous = 50;
+  const oncanceljump = vi.fn(() => {
+    bound = previous;
+  });
+  const view = render(PhotoGrid, {
+    ...grouper.sync(rows, "months", new Set<string>()),
+    loadedItems: rows,
+    cache,
+    selectedIDs: new Set<string>(),
+    targetRowHeight: 200,
+    loading: false,
+    seek: "2020-01",
+    more: true,
+    onselect: vi.fn(),
+    oncheck: vi.fn(),
+    onopen: vi.fn(),
+    onloadmore: vi.fn(),
+    oncanceljump,
+    get scrollTop() {
+      return bound;
+    },
+    set scrollTop(value: number) {
+      bound = value;
+    },
+  });
+  const scroll = view.getByTestId("photo-scroll");
+  await waitFor(() => expect(scroll.scrollTop).toBe(previous));
+  scroll.scrollTop = 400;
+  scroll.dispatchEvent(new Event("scroll"));
+  await tick();
+  expect(oncanceljump).toHaveBeenCalled();
+  expect(bound).toBe(400);
+  expect(scroll.scrollTop).toBe(400);
+  await cache.dispose();
+});
+
 it("keeps mounted sections bounded while appending to 50,000 capture sessions", async () => {
   const rows = Array.from({ length: 100_000 }, (_, id) =>
     photo(id, new Date(Date.UTC(2025, 0, 1) - Math.floor(id / 2) * 5 * 3600_000).toISOString()),

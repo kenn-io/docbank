@@ -1262,8 +1262,11 @@ func (s *Store) hydratePhotoPreviews(ctx context.Context, q metadataQuerier, req
 
 func normalizePhotoBrowseRequest(request PhotoBrowseRequest) (PhotoBrowseRequest, error) {
 	if request.JumpMonth != "" {
-		if _, err := time.Parse("2006-01", request.JumpMonth); err != nil || request.Query.Sort.Field != "capture_time" || request.Query.Sort.Direction != "desc" {
-			return request, ErrInvalidPhotoQuery
+		if _, err := time.Parse("2006-01", request.JumpMonth); err != nil {
+			return request, fmt.Errorf("%w: jump_month must be YYYY-MM", ErrInvalidPhotoQuery)
+		}
+		if request.Query.Sort.Field != "capture_time" || request.Query.Sort.Direction != "desc" {
+			return request, fmt.Errorf("%w: jump_month requires sort capture_time descending", ErrInvalidPhotoQuery)
 		}
 	}
 	if request.PageSize == 0 {
