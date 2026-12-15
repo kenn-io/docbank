@@ -1552,7 +1552,7 @@
                       {groups}
                       changedFrom={grouped.changedFrom}
                       appendedFrom={photos.appendedFrom}
-                      loadedItems={mapMode ? shown : photos.items}
+                      loadedItems={mapMode ? shown : photos.displayItems}
                       narrow={narrow.current}
                       timeline={mapMode ? undefined : photos.timeline}
                       timelineError={mapMode ? "" : photos.timelineError}

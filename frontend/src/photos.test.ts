@@ -3085,6 +3085,25 @@ it("keeps the last timeline jump when the first request is still pending", async
   photos.dispose();
 });
 
+it("seeks locally in the shown photos after a month jump fails", async () => {
+  const fetcher = vi.fn(async (_url: string, init: RequestInit) =>
+    JSON.parse(init.body as string).jump_month
+      ? Response.json({ code: "down" }, { status: 500 })
+      : response([photo(1)]),
+  );
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  photos.from = "2024-06";
+  await photos.jumpTo("2024-02", false);
+  expect(photos.displayItems.map((item) => item.asset_id)).toEqual(["photo-1"]);
+  fetcher.mockClear();
+  photos.jumpTo("2024-05", true);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(photos.seek).toBe("2024-05");
+  photos.dispose();
+});
+
 it("restores the previous photos when a pending timeline jump is cancelled", async () => {
   let finish!: (response: Response) => void;
   const fetcher = vi.fn((_url: string, init: RequestInit) => {

@@ -485,7 +485,8 @@ export class Photos {
   }
 
   jumpTo(month: string, hasMonth: boolean) {
-    if (hasMonth && (!this.from || month < this.from)) {
+    const shownFrom = this.pendingJump?.from ?? this.from;
+    if (hasMonth && (!shownFrom || month < shownFrom)) {
       this.seek = month;
       return;
     }
