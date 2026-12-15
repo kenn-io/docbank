@@ -317,6 +317,23 @@ func (s *Store) ListPhotoAssets(
 				break
 			}
 		}
+		// Reuse the current list's count after a timeline restart. The search memo
+		// invalidates it when a photo write changes the scoped results.
+		var countKey [32]byte
+		memoCount := !postgres && sortField == "capture_time" && compiled.Query.Sort.Direction == "desc" && read != nil
+		if memoCount {
+			countKey, err = photoSearchKey(struct{ Kind, Identity, Generation string }{"photo-jump-count", identity, generation.ID})
+			if err != nil {
+				return err
+			}
+			if boundary == nil && !counted {
+				if cached, found := read.lookup(countKey); found {
+					if total, parseErr := strconv.ParseInt(cached, 10, 64); parseErr == nil && total >= 0 {
+						page.Total, counted = total, true
+					}
+				}
+			}
+		}
 		// Stored-key sorts count here; relevance ranking counts the matches it ranks.
 		if boundary == nil && !counted && ok {
 			countScope := scope
@@ -340,6 +357,9 @@ func (s *Store) ListPhotoAssets(
 			}
 		} else if boundary != nil {
 			page.Total = boundary.Total
+		}
+		if memoCount && boundary == nil {
+			read.remember(countKey, strconv.FormatInt(page.Total, 10))
 		}
 		if sortField == "relevance" {
 			var population *compiledQueryFragment

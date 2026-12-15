@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -173,6 +174,73 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 			plan := explainPlan(t, readDB, (*counts)[0])
 			require.Contains(t, plan, "photo_timeline_sort_key", tc.name)
 		}
+	}
+}
+
+func TestPhotoJumpCountTracksChanges(t *testing.T) {
+	for _, filtered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("filtered=%t", filtered), func(t *testing.T) {
+			s := captureSeekVault(t)
+			counts := recordPhotoCounts(t, s)
+			request := captureRequest(t, "desc")
+			request.Stacks = false
+			if filtered {
+				request.Query.Filters.Kinds = []string{"photo"}
+			}
+			first, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			require.NotEmpty(t, *counts)
+			*counts = nil
+			request.JumpMonth = "2024-01"
+			jump, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			require.Equal(t, first.Total, jump.Total)
+			require.Empty(t, *counts, "the jump reuses the full list's count")
+			request.JumpMonth = ""
+			restarted, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			require.Equal(t, first.Total, restarted.Total)
+			require.Empty(t, *counts, "a restart reuses the full list's count")
+			request.JumpMonth = "2024-01"
+			browsePhotoNode(t, s, "new-photo.jpg", browseHash("new-photo.jpg"), "image/jpeg")
+			jump, err = s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			require.Equal(t, first.Total+1, jump.Total)
+			require.NotEmpty(t, *counts, "a photo change invalidates the count")
+		})
+	}
+}
+
+func TestPhotoJumpCountSnapshotRace(t *testing.T) {
+	for _, order := range []string{"before pin", "after pin"} {
+		t.Run(order, func(t *testing.T) {
+			s := captureSeekVault(t)
+			s.photoSearchTest = &photoSearchTestHooks{}
+			request := captureRequest(t, "desc")
+			request.Stacks = false
+			first, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			add := func() {
+				_, addErr := s.CreateFile(t.Context(), s.RootID(), "race-photo.jpg", browseHash("race-photo.jpg"), 10, "image/jpeg")
+				require.NoError(t, addErr)
+			}
+			if order == "before pin" {
+				s.photoSearchTest.beforeLexicalReadHook = func() { s.photoSearchTest.beforeLexicalReadHook = nil; add() }
+			} else {
+				s.photoSearchTest.afterLexicalPinHook = func() { s.photoSearchTest.afterLexicalPinHook = nil; add() }
+			}
+			request.JumpMonth = "2024-01"
+			jump, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			want := first.Total
+			if order == "before pin" {
+				want++
+			}
+			require.Equal(t, want, jump.Total)
+			jump, err = s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			require.Equal(t, first.Total+1, jump.Total)
+		})
 	}
 }
 
