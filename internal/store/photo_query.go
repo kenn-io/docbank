@@ -479,11 +479,17 @@ func (s *Store) ListPhotoAssets(
 			if boundary == nil {
 				return nil, nil
 			}
-			older, err := readRaw(boundary, 1)
-			if err != nil || len(older) == 0 || older[0].position.Missing {
+			statement, args, err := scope.bind(`SELECT `+sortKey+` FROM `+from+` WHERE `+scope.where()+` AND `+sortKey+`>'' AND `+sortKey+`<=? ORDER BY `+sortKey+` DESC LIMIT 1`, boundary.Key)
+			if err != nil {
 				return nil, err
 			}
-			last := older[0].position.Key
+			var last string
+			if err := q.QueryRowContext(ctx, statement, args...).Scan(&last); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil, nil
+				}
+				return nil, err
+			}
 			key, id := boundary.Key, ""
 			for {
 				statement, args, err := scope.bind(`SELECT `+sortKey+`,a.asset_id FROM `+from+` WHERE `+scope.where()+` AND `+sortKey+`>=? AND (`+sortKey+`>? OR (`+sortKey+`=? AND a.asset_id>?)) ORDER BY `+sortKey+` ASC,a.asset_id ASC LIMIT 256`, key, key, key, id)
