@@ -3,6 +3,7 @@
 package store
 
 import (
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,7 +18,7 @@ import (
 )
 
 func TestScreenshotIDs(t *testing.T) {
-	a, b := fixtureIDs("vault"), fixtureIDs("vault")
+	a, b := fixtureIDs("vault", ""), fixtureIDs("vault", "")
 	first := a("photo")
 	require.NoError(t, validateUUIDv4(first))
 	assert.Equal(t, first, b("photo"))
@@ -25,7 +26,30 @@ func TestScreenshotIDs(t *testing.T) {
 	second := a("photo")
 	assert.NotEqual(t, first, second)
 	assert.Equal(t, second, b("photo"))
-	assert.NotEqual(t, first, fixtureIDs("other")("photo"))
+	assert.NotEqual(t, first, fixtureIDs("other", "")("photo"))
+}
+
+// A daemon restarted in the same capture run continues its vault's sequence
+// rather than reusing identifiers the vault already holds.
+func TestScreenshotIDsContinueAfterRestart(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "ids.json")
+	reference := fixtureIDs("vault", "")
+	want := []string{reference("import"), reference("import"), reference("import")}
+	first := fixtureIDs("vault", state)
+	assert.Equal(t, want[:2], []string{first("import"), first("import")})
+	restarted := fixtureIDs("vault", state)
+	assert.Equal(t, want[2], restarted("import"))
+}
+
+func TestScreenshotIDStateIsPerVaultAndSeed(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("DOCBANK_HOME", "")
+	assert.Empty(t, fixtureIDState("daemon"))
+	t.Setenv("DOCBANK_HOME", "/vaults/one")
+	one := fixtureIDState("daemon")
+	assert.NotEqual(t, one, fixtureIDState("photo"))
+	t.Setenv("DOCBANK_HOME", "/vaults/two")
+	assert.NotEqual(t, one, fixtureIDState("daemon"))
 }
 
 func TestScreenshotSeed(t *testing.T) {
