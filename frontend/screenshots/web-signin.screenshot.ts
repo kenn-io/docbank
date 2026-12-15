@@ -7,6 +7,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fixedTempDir } from "./fixed-inputs";
 
+import { ensureEmailMetadata } from "../src/generated/docbank.js";
+
 const run = promisify(execFile);
 const repository = path.resolve(import.meta.dirname, "../..");
 const binary = path.join(
@@ -108,6 +110,31 @@ for (const basePath of ["", "/archive", "/assets"]) {
         ].join("\r\n"),
       );
       await cli(vault, "add", email, "--dest", "/");
+      // A background worker decodes added email, and the Email tab shows
+      // "decoding is pending" without retrying when it opens first. Decode it
+      // now so a slow host cannot lose that race.
+      const added = JSON.parse(await cli(vault, "stat", "/archived-note.eml", "--json")) as {
+        current_version_id: string;
+      };
+      const fetcher = globalThis.fetch;
+      globalThis.fetch = (input, init) => {
+        const headers = new Headers(init?.headers);
+        headers.set("Host", new URL(origin).host);
+        return fetcher(`http://127.0.0.1:${firstPort}${basePath}${String(input)}`, {
+          ...init,
+          headers,
+        });
+      };
+      try {
+        const decoded = await ensureEmailMetadata(
+          added.current_version_id,
+          {},
+          { headers: { "X-Api-Key": apiKey }, signal: AbortSignal.timeout(60_000) },
+        );
+        expect(decoded.version.id).toBe(added.current_version_id);
+      } finally {
+        globalThis.fetch = fetcher;
+      }
 
       await page.goto(origin);
       const browserCrypto = await page.evaluate(() => ({

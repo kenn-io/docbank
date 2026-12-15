@@ -79,6 +79,14 @@
       "enabled": false
     },
     {
+      "description": [
+        "GLM-OCR freezes the vLLM base image, vLLM version, Dockerfile hash, and deployment fingerprint together across deploy/glmocr and document/glmocr. Update them manually after requalification."
+      ],
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["deploy/glmocr/Dockerfile"],
+      "enabled": false
+    },
+    {
       "matchManagers": ["pep621"],
       "groupName": "Python dependencies",
       "groupSlug": "python-dependencies"
