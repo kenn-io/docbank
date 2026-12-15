@@ -7991,6 +7991,8 @@ export interface ProcessingProfileSummary {
   query_embedding_bindings: string[];
   rendition: boolean;
   reranking_available?: boolean;
+  /** The profile reads text files only, never PDFs */
+  text_files_only?: boolean;
 }
 
 export interface Profile {

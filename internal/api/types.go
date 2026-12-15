@@ -51,6 +51,7 @@ type ProcessingProfileSummary struct {
 	Name                   string   `json:"name"`
 	Fingerprint            string   `json:"fingerprint" pattern:"^[0-9a-f]{64}$"`
 	Rendition              bool     `json:"rendition"`
+	TextFilesOnly          bool     `json:"text_files_only,omitzero" doc:"The profile reads text files only, never PDFs"`
 	EmbeddingBindings      []string `json:"embedding_bindings"`
 	QueryEmbeddingBindings []string `json:"query_embedding_bindings"`
 	RerankingAvailable     bool     `json:"reranking_available,omitzero"`

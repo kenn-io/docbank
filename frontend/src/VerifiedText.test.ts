@@ -242,32 +242,52 @@ it.each(["", "local-text"])(
   },
 );
 
-it.each([false, true])(
-  "keeps a frozen query's recorded absence of PDF text (search context: %s)",
-  async (searchContext) => {
+it.each([
+  ["", false],
+  ["", true],
+  ["local-text", false],
+  ["local-text", true],
+])(
+  "reads PDF text for a saved result under profile %j that recorded none (search context: %s)",
+  async (profileName, searchContext) => {
     const fetchMock = stubPDFDaemon(pdf);
     render(VerifiedText, {
       ...props,
       source: pdf,
-      profileName: "local-text",
+      profileName,
       observed: { configuration: "configured", profileFingerprint: "b".repeat(64) },
       searchContext,
-      onprocess: vi.fn(),
     });
-    await vi.waitFor(() => expect(screen.queryByText("Loading text…")).toBeNull());
-    expect(screen.getAllByText(sentence)).toHaveLength(1);
-    expect(screen.queryByText(body)).toBeNull();
-    expect(screen.queryByText("This version hasn't been processed.")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Process…" })).toBeNull();
-    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(await screen.findByText(body)).toBeTruthy();
+    expect(screen.queryAllByText(sentence)).toHaveLength(searchContext ? 0 : 1);
     const request = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
       profile: string;
-      observed: { profile_fingerprint: string };
+      observed?: unknown;
     };
-    expect(request.profile).toBe("local-text");
-    expect(request.observed.profile_fingerprint).toBe("b".repeat(64));
+    expect(request.profile).toBe("docbank-pdf-text");
+    expect(request.observed).toBeUndefined();
   },
 );
+
+it.each([
+  ["another profile", "archive", {}],
+  ["recorded PDF text", "local-text", { attachmentID: "d".repeat(64), buildID: "e".repeat(64) }],
+])("keeps a saved result's observation of %s", async (_, profileName, recorded) => {
+  const fetchMock = stubPDFDaemon(pdf);
+  render(VerifiedText, {
+    ...props,
+    source: pdf,
+    profileName,
+    observed: { configuration: "configured", profileFingerprint: "b".repeat(64), ...recorded },
+  });
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  const request = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+    profile: string;
+    observed: { profile_fingerprint: string };
+  };
+  expect(request.profile).toBe(profileName);
+  expect(request.observed.profile_fingerprint).toBe("b".repeat(64));
+});
 
 it("leaves a text file on the built-in search by meaning's profile", async () => {
   const file = { ...source, name: "notes.txt", path: "/notes.txt", mimeType: "text/plain" };

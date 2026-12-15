@@ -6,7 +6,7 @@
   import DrawerShell from "./DrawerShell.svelte";
   import "./toolForm.css";
   import { APIError } from "./api-transport.js";
-  import { localTextProfile, meaningSkipsPDFsNote } from "./naturalSearch.js";
+  import { isLocalText, meaningSkipsPDFsNote } from "./naturalSearch.js";
   import { parseMediaType } from "./query.js";
   import { documentSimilar } from "./receipts.js";
   import type {
@@ -45,7 +45,8 @@
   let error = $state("");
   let generation = 0;
   const uncoveredPDF = $derived(
-    profileName === localTextProfile && parseMediaType(node.mime_type ?? "") === "application/pdf",
+    isLocalText(profiles.find((profile) => profile.name === profileName)) &&
+      parseMediaType(node.mime_type ?? "") === "application/pdf",
   );
 
   onMount(() => {

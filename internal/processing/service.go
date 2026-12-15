@@ -36,6 +36,7 @@ import (
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/upload"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
@@ -260,6 +261,7 @@ type ProfileSummary struct {
 	Name                   string
 	Fingerprint            string
 	Rendition              bool
+	TextFilesOnly          bool
 	EmbeddingBindings      []string
 	QueryEmbeddingBindings []string
 	MediaFallbackBindings  map[string]string
@@ -793,6 +795,7 @@ func (service *Service) Profiles() []ProfileSummary {
 		sort.Strings(queryBindings)
 		result = append(result, ProfileSummary{Name: name, Fingerprint: profile.record.Fingerprint,
 			Rendition: profile.portable.Rendition != nil, EmbeddingBindings: bindings,
+			TextFilesOnly:          profile.portable.Rendition != nil && profile.portable.Rendition.AdapterContract == config.PlaintextRenditionAdapter,
 			QueryEmbeddingBindings: queryBindings, MediaFallbackBindings: maps.Clone(profile.mediaFallbackBindings),
 			RerankingAvailable: profile.rerankingProvider != nil})
 	}

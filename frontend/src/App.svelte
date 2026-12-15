@@ -234,7 +234,7 @@
   import { UploadReconnect, type UploadConnectionState } from "./uploadReconnect.js";
   import {
     evidenceKindLabels,
-    localTextProfile,
+    isLocalText,
     meaningSkipsPDFsNote,
     naturalSearchFallbackNote,
     naturalSearchPlaceholder,
@@ -1754,7 +1754,7 @@
   );
   const activeTag = $derived(tagCatalog.find((tag) => tag.id === activeTagID));
   const naturalProfile = $derived(selectNaturalSearchProfile(naturalProfiles));
-  const meaningSkipsPDFs = $derived(naturalProfile?.name === localTextProfile);
+  const meaningSkipsPDFs = $derived(isLocalText(naturalProfile));
   const similarAvailable = $derived(
     naturalProfiles.some((profile) => profile.embedding_bindings.length > 0),
   );
@@ -3132,12 +3132,11 @@
         if (submitted) reportFailure(session, "search", cause);
       } else {
         // The built-in setup has no index the user can build.
-        const note =
-          profile.name === localTextProfile &&
-          cause instanceof APIError &&
-          cause.code === "index_unavailable"
-            ? ""
-            : naturalSearchFallbackNote(cause instanceof Error ? cause.message : String(cause));
+        const unbuilt =
+          isLocalText(profile) && cause instanceof APIError && cause.code === "index_unavailable";
+        const note = naturalSearchFallbackNote(
+          unbuilt ? "" : cause instanceof Error ? cause.message : String(cause),
+        );
         naturalSearchMode = "names";
         naturalRerank = false;
         naturalRerankPending = false;

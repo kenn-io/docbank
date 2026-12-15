@@ -17788,6 +17788,9 @@ components:
           type: boolean
         reranking_available:
           type: boolean
+        text_files_only:
+          description: The profile reads text files only, never PDFs
+          type: boolean
       required:
         - name
         - fingerprint

@@ -2627,24 +2627,35 @@ const unbuiltIndex = {
 };
 
 it.each([
-  ["local-text", undefined],
-  ["local-text", unbuiltIndex],
-  ["private", undefined],
-  ["private", unbuiltIndex],
-])("says which PDFs search by meaning skips under %s (%j)", async (name, problem) => {
+  ["local-text", true, undefined],
+  ["local-text", true, unbuiltIndex],
+  ["local-text", false, undefined],
+  ["local-text", false, unbuiltIndex],
+  ["private", false, undefined],
+  ["private", false, unbuiltIndex],
+])("says which PDFs search by meaning skips under %s (%j, %j)", async (name, textOnly, problem) => {
   const file = node(2, "report.txt", baseVersion);
   const harness = installHarness({
-    profiles: [{ name, fingerprint: "a".repeat(64), rendition: true, embedding_bindings: ["e"] }],
+    profiles: [
+      {
+        name,
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        text_files_only: textOnly,
+        embedding_bindings: ["e"],
+      },
+    ],
     files: [file],
     baseReport: report("hybrid", [result(file, 1, "needle excerpt")]),
     baseSearchProblem: problem,
   });
-  const skips = name === "local-text";
-  const unbuilt =
-    "Natural-language search unavailable: The search index needs building.. Showing names and text.";
+  const skips = textOnly;
+  const unbuilt = skips
+    ? "Natural-language search unavailable. Showing names and text."
+    : "Natural-language search unavailable: The search index needs building.. Showing names and text.";
   const notes = () => {
     expect(screen.queryAllByText(uncoveredPDFs)).toHaveLength(skips ? 1 : 0);
-    expect(screen.queryAllByText(unbuilt)).toHaveLength(problem && !skips ? 1 : 0);
+    expect(screen.queryAllByText(unbuilt)).toHaveLength(problem ? 1 : 0);
   };
   render(App);
   await screen.findByRole("searchbox", { name: "Search documents" });

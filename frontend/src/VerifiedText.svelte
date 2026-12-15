@@ -83,27 +83,27 @@
   const uncoveredPDF = $derived(
     meaningSkipsPDFs && parseMediaType(source.mimeType) === "application/pdf",
   );
-  // A frozen query keeps its recorded profile.
-  const requestProfile = $derived(
-    uncoveredPDF && !observed && (profileName === "" || profileName === localTextProfile)
-      ? pdfTextProfile
-      : profileName,
+  // A saved result keeps its observation when that records PDF text.
+  const readsPDFText = $derived(
+    uncoveredPDF &&
+      (profileName === "" || profileName === localTextProfile) &&
+      !observed?.attachmentID &&
+      !observed?.buildID,
   );
-  const frozenWithoutPDFText = $derived(
-    uncoveredPDF && !!observed && resolution?.profile.name === localTextProfile,
-  );
+  const requestProfile = $derived(readsPDFText ? pdfTextProfile : profileName);
+  const requestObserved = $derived(readsPDFText ? undefined : observed);
   const loadKey = $derived(
     [
       session,
       source.key,
       authorizationRevision,
       requestProfile,
-      observed?.configuration ?? "",
-      observed?.profileFingerprint ?? "",
-      observed?.generationID ?? "",
-      observed?.coverageState ?? "",
-      observed?.attachmentID ?? "",
-      observed?.buildID ?? "",
+      requestObserved?.configuration ?? "",
+      requestObserved?.profileFingerprint ?? "",
+      requestObserved?.generationID ?? "",
+      requestObserved?.coverageState ?? "",
+      requestObserved?.attachmentID ?? "",
+      requestObserved?.buildID ?? "",
     ].join(":"),
   );
   const highlightTerms = $derived(
@@ -127,7 +127,7 @@
       source,
       authorizationRevision,
       requestProfile,
-      observed,
+      requestObserved,
     }));
     if (!inputs.active) return;
     const controller = new AbortController();
@@ -145,7 +145,7 @@
       inputs.source,
       inputs.authorizationRevision,
       inputs.requestProfile,
-      inputs.observed,
+      inputs.requestObserved,
       controller.signal,
     )
       .then(async (next) => {
@@ -475,8 +475,6 @@
     {#if marked.truncated}<p class="notice" role="status">
         Showing the first 5,000 non-overlapping matches.
       </p>{/if}
-  {:else if frozenWithoutPDFText}
-    {#if searchContext}<p class="setup">{meaningSkipsPDFsNote}</p>{/if}
   {:else if resolution?.state === "unconfigured"}
     <p class="setup">
       <span>Text extraction isn't set up.</span>
