@@ -411,7 +411,7 @@ func (s *Store) insertPhotoFileTx(ctx context.Context, tx *sql.Tx, member PhotoF
 	} else if count != 0 {
 		return s.refreshPhotoMemberTx(ctx, tx, member)
 	}
-	fileID, err := newUUIDv4()
+	fileID, err := newDisplayUUID("photo-file")
 	if err != nil {
 		return fmt.Errorf("allocating photo file ID: %w", err)
 	}
