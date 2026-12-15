@@ -236,6 +236,7 @@
     evidenceKindLabels,
     meaningSkipsPDFs,
     meaningSkipsPDFsNote,
+    meaningIndexDown,
     naturalSearchFallbackNote,
     naturalSearchPlaceholder,
     naturalSearchRequest,
@@ -3144,7 +3145,7 @@
           cause instanceof APIError &&
           cause.code === "index_unavailable";
         const note = naturalSearchFallbackNote(
-          unbuilt ? "" : cause instanceof Error ? cause.message : String(cause),
+          unbuilt ? meaningIndexDown : cause instanceof Error ? cause.message : String(cause),
         );
         naturalSearchMode = "names";
         naturalRerank = false;

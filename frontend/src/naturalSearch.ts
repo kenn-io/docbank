@@ -9,6 +9,7 @@ export interface NaturalSearchRequestMode {
 
 export const pdfTextProfile = "docbank-pdf-text";
 export const meaningSkipsPDFsNote = "PDFs aren't covered by search by meaning yet.";
+export const meaningIndexDown = "The meaning search index is unavailable";
 
 function naturalQueryBindings(profile: ProcessingProfileSummary): string[] {
   return profile.query_embedding_bindings ?? profile.embedding_bindings;
