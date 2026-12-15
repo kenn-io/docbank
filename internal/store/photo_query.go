@@ -316,8 +316,8 @@ func (s *Store) ListPhotoAssets(
 				break
 			}
 		}
-		// A jump uses the count just computed for the same live query. The search
-		// memo invalidates it when a photo write changes the scoped results.
+		// Reuse the current list's count after a timeline restart. The search memo
+		// invalidates it when a photo write changes the scoped results.
 		var countKey [32]byte
 		memoCount := !postgres && sortField == "capture_time" && compiled.Query.Sort.Direction == "desc" && read != nil
 		if memoCount {
@@ -325,7 +325,7 @@ func (s *Store) ListPhotoAssets(
 			if err != nil {
 				return err
 			}
-			if request.JumpMonth != "" && boundary == nil && !counted {
+			if boundary == nil && !counted {
 				if cached, found := read.lookup(countKey); found {
 					if total, parseErr := strconv.ParseInt(cached, 10, 64); parseErr == nil && total >= 0 {
 						page.Total, counted = total, true

@@ -196,6 +196,12 @@ func TestPhotoJumpCountTracksChanges(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, first.Total, jump.Total)
 			require.Empty(t, *counts, "the jump reuses the full list's count")
+			request.JumpMonth = ""
+			restarted, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			require.Equal(t, first.Total, restarted.Total)
+			require.Empty(t, *counts, "a restart reuses the full list's count")
+			request.JumpMonth = "2024-01"
 			browsePhotoNode(t, s, "new-photo.jpg", browseHash("new-photo.jpg"), "image/jpeg")
 			jump, err = s.ListPhotoAssets(t.Context(), request, nil)
 			require.NoError(t, err)
