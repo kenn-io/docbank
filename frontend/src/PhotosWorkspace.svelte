@@ -752,6 +752,7 @@
     localReturn = undefined;
   }
   export function captureReturn(element: HTMLElement = document.activeElement as HTMLElement) {
+    photos.cancelJump();
     photos.seek = "";
     openingElement = element;
     openingID =

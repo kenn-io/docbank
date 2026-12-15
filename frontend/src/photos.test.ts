@@ -3081,12 +3081,14 @@ it("restores the previous photos when a pending timeline jump is cancelled", asy
   stubPhotoFetch(fetcher);
   const photos = new Photos("scoped", vi.fn());
   await photos.loadMore();
+  photos.check("photo-1", true, false, ["photo-1"]);
   const pending = photos.jumpTo("2024-02", false);
   expect(photos.displayItems.map((item) => item.asset_id)).toEqual(["photo-1"]);
   photos.cancelJump();
   finish(response([photo(2)]));
   await pending;
   expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-1"]);
+  expect([...photos.selectedIDs]).toEqual(["photo-1"]);
   expect(photos.from).toBe("");
   expect(photos.seek).toBe("");
   photos.dispose();

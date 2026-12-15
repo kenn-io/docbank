@@ -327,6 +327,8 @@ export class Photos {
     started: boolean;
     from: string;
     scrollTop: number;
+    selection: SelectionState<string>;
+    allResults: boolean;
   }>();
   get displayItems() {
     return this.pendingJump?.items ?? this.items;
@@ -495,6 +497,8 @@ export class Photos {
       started: this.started,
       from: this.from,
       scrollTop: this.scrollTop,
+      selection: this.selection,
+      allResults: this.allResults,
     };
     const newest = this.timeline?.values.reduce(
       (latest, day) => (day.key.slice(0, 7) > latest ? day.key.slice(0, 7) : latest),
@@ -521,6 +525,8 @@ export class Photos {
     this.started = previous.started;
     this.from = previous.from;
     this.scrollTop = previous.scrollTop;
+    this.selection = previous.selection;
+    this.allResults = previous.allResults;
     this.seek = "";
     this.error = "";
   }
