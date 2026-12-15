@@ -56,6 +56,12 @@ func TestFixedEpochStampsStoredTimesAndKeepsLifetimes(t *testing.T) {
 			assert.Equal(t, epoch, recorded)
 		}
 
+		file, err := s.CreateFile(ctx, dir.ID, "report", fakeHash("a"), 1, "text/plain")
+		require.NoError(t, err)
+		validity, err := s.NodeValidity(ctx, file.ID, "")
+		require.NoError(t, err)
+		assert.Equal(t, epoch.Format(time.DateOnly), validity.AsOf)
+
 		// The upload's 24-hour lifetime is measured on the same clock that
 		// stamped it, so a fixed start months in the past does not expire it.
 		req := MailboxContainerRequest{ID: "container-epoch", Owner: "owner-epoch", SHA256: fakeHash("cc"), Size: 3, Format: "mbox"}
