@@ -500,6 +500,7 @@
 <style>
   .verified-text {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-5);
   }
   /* Search context fills Preview, and its text scrolls within the remaining height. */
