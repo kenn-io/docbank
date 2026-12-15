@@ -109,24 +109,11 @@ describe("similar documents drawer", () => {
     expect(action).toHaveBeenCalledExactlyOnceWith("short-lived", "semantic", false);
   });
 
-  it("stays silent when the file has no vectors yet", async () => {
-    const action = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
-    vi.spyOn(processingAPI, "documentSimilar").mockResolvedValue({
-      ...report,
-      state: "unavailable",
-      results: [],
-    });
-    setup();
-    expect(
-      await screen.findByText("This file has no search vectors yet. Process it first."),
-    ).toBeTruthy();
-    expect(action).not.toHaveBeenCalled();
-  });
-
   it.each([
     [["semantic"], "PDFs aren't covered by search by meaning yet."],
     [[], "This file has no search vectors yet. Process it first."],
   ])("explains an unavailable PDF when %j skips PDFs", async (skipping, message) => {
+    const action = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
     vi.spyOn(processingAPI, "documentSimilar").mockResolvedValue({
       ...report,
       state: "unavailable",
@@ -134,6 +121,7 @@ describe("similar documents drawer", () => {
     });
     setup([versionID], ["semantic"], false, "application/pdf", skipping);
     expect(await screen.findByText(message)).toBeTruthy();
+    expect(action).not.toHaveBeenCalled();
   });
 
   it("reports a failed similar search once", async () => {
