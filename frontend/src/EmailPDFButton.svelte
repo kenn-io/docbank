@@ -120,8 +120,17 @@
 <style>
   .email-pdf {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.65rem;
     margin-top: 1rem;
+  }
+  .email-pdf :global(.kit-button) {
+    height: auto;
+    white-space: normal;
+  }
+  /* An empty status stays announced to screen readers without taking a gap. */
+  p:empty {
+    position: absolute;
   }
   p {
     margin: 0;

@@ -303,7 +303,7 @@
     display: grid;
     gap: var(--space-3);
     min-width: 0;
-    padding-bottom: var(--space-3);
+    padding-bottom: var(--space-5);
     font-size: var(--font-size-sm);
   }
   .heading {
