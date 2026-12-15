@@ -319,9 +319,11 @@ trust_boundary = "local_process"
         .poll(() => tmux(["capture-pane", "-p", "-t", "natural"]), { timeout: 20_000 })
         .toContain("source.txt");
       await tmux(["send-keys", "-t", "natural", "/", "solar maintenance", "Enter"]);
+      // The query shows in the input line as soon as it is typed; wait for the
+      // results view, with every result, before capturing it.
       await expect
         .poll(() => tmux(["capture-pane", "-p", "-t", "natural"]), { timeout: 20_000 })
-        .toContain("solar maintenance");
+        .toMatch(/Search "solar maintenance"[\s\S]*4 result\(s\)[\s\S]*"\/garden\.txt"/);
       const terminal = await tmux(["capture-pane", "-p", "-t", "natural"]);
       await writeFile(path.join(output!, "tui-natural-search.txt"), terminal);
       await page.setViewportSize({ width: 1440, height: 1100 });
