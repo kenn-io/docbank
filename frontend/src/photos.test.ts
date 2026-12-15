@@ -3132,6 +3132,7 @@ it("refuses an unloaded timeline jump while edits are unsaved", async () => {
   photos.authored.stage({ caption: "Unapplied" });
   fetcher.mockClear();
   expect(photos.jumpTo("2024-02", false)).toBe(false);
+  expect(photos.authored.notice).toBe("Apply or clear your metadata edits before changing photos.");
   await photos.showNewer("2024-02");
   expect(photos.seek).toBe("");
   expect(photos.from).toBe("");
