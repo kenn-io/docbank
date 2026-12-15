@@ -23,7 +23,7 @@ func TestRecordedDeadline(t *testing.T) {
 		assert.Equal(t, epoch.Add(59*time.Second), Now())
 		time.Sleep(time.Second)
 		synctest.Wait()
-		assert.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+		require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
 		assert.False(t, Now().Before(expiry))
 	})
 }

@@ -278,7 +278,10 @@ func TestWorkerRecordsDeterministicFailuresWithoutOpeningOversizeBlob(t *testing
 func TestWorkerRetriesTransientOpenFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// Retry eligibility and the worker must agree even off the runtime clock.
-		recordtime.Start(time.Now().Add(-90 * 24 * time.Hour))
+		t.Setenv(recordtime.FixedEpochEnv, time.Now().Add(-90*24*time.Hour).Format(time.RFC3339))
+		t.Setenv("DOCBANK_SCREENSHOT_START", "")
+		_, err := recordtime.StartFixedEpochFromEnv()
+		require.NoError(t, err)
 		defer recordtime.Start(time.Time{})
 		dir := t.TempDir()
 		s, err := store.Open(t.Context(), filepath.Join(dir, "docbank.db"))

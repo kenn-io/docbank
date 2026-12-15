@@ -708,7 +708,7 @@ func newContentVersionOperation() (contentVersionOperation, error) {
 	if err != nil {
 		return contentVersionOperation{}, err
 	}
-	operationID, err := newUUIDv4()
+	operationID, err := newDisplayUUID("version-operation")
 	if err != nil {
 		return contentVersionOperation{}, err
 	}
