@@ -74,11 +74,15 @@ export async function screenshot(
   });
 }
 
-// The mailbox and export clients choose their own operation IDs.
+// The mailbox, snapshot and export clients choose their own operation IDs.
 export async function seedOperationIDs(page: Page) {
   if (!process.env.DOCBANK_FIXED_EPOCH) return;
   await page.addInitScript(() => {
-    let next = 0;
-    crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++next).padStart(12, "0")}`;
+    // Recovery proofs navigate and reload the same tab between actions.
+    crypto.randomUUID = () => {
+      const next = Number(sessionStorage.getItem("screenshot-operation") ?? 0) + 1;
+      sessionStorage.setItem("screenshot-operation", String(next));
+      return `00000000-0000-4000-8000-${String(next).padStart(12, "0")}`;
+    };
   });
 }

@@ -4,6 +4,12 @@ package store
 
 import (
 	"testing"
+	"testing/synctest"
+	"time"
+	"uuid"
+
+	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/recordtime"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,8 +28,8 @@ func TestScreenshotIDs(t *testing.T) {
 }
 
 func TestScreenshotSeed(t *testing.T) {
-	previousIDs, previousTime := screenshotID, catalogTime
-	t.Cleanup(func() { screenshotID, catalogTime = previousIDs, previousTime })
+	previousIDs, previousTime, previousPlan := screenshotID, catalogTime, archivePlan
+	t.Cleanup(func() { screenshotID, catalogTime, archivePlan = previousIDs, previousTime, previousPlan })
 	t.Setenv("DOCBANK_FIXED_EPOCH", "2026-01-15T10:00:00Z")
 	t.Setenv("DOCBANK_SCREENSHOT_SEED", "example")
 	configureScreenshotIDs()
@@ -42,4 +48,46 @@ func TestScreenshotSeed(t *testing.T) {
 	ordinary, err := newDisplayUUID("photo")
 	require.NoError(t, err)
 	assert.NotEqual(t, first, ordinary)
+}
+
+func TestScreenshotExportAfterLongSetup(t *testing.T) {
+	previousIDs, previousTime, previousPlan := screenshotID, catalogTime, archivePlan
+	t.Cleanup(func() { screenshotID, catalogTime, archivePlan = previousIDs, previousTime, previousPlan })
+	t.Setenv(recordtime.FixedEpochEnv, "2026-01-15T10:00:00Z")
+	t.Setenv("DOCBANK_SCREENSHOT_START", "")
+	t.Setenv("DOCBANK_SCREENSHOT_SEED", "example")
+	configureScreenshotIDs()
+	synctest.Test(t, func(t *testing.T) {
+		epoch, err := recordtime.StartFixedEpochFromEnv()
+		require.NoError(t, err)
+		defer recordtime.Start(time.Time{})
+		ctx := t.Context()
+		s := newTestStore(t)
+		n, err := s.CreateFile(ctx, s.RootID(), "sample.txt", fakeHash("a1"), 1, "text/plain")
+		require.NoError(t, err)
+		members := []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}
+		time.Sleep(11 * time.Minute)
+		source, err := s.CreateExportSource(ctx, "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "upload", Total: 1, MemberHash: ExportMemberHash(members)}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, exportTime(Now().Add(10*time.Minute)), source.ExpiresAt)
+		require.NoError(t, s.PutExportChunk(ctx, "owner", source.ID, 0, members))
+		time.Sleep(time.Minute)
+		sealed, err := s.SealExportSource(ctx, "owner", source.ID)
+		require.NoError(t, err)
+		assert.Equal(t, exportTime(Now().Add(10*time.Minute)), sealed.ExpiresAt)
+		plan, err := s.CreateExportPlan(ctx, "owner", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: sealed.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
+		require.NoError(t, err)
+		assert.Equal(t, exportTime(Now().Add(10*time.Minute)), plan.ExpiresAt)
+		_, err = s.QueueExportJob(ctx, "owner", bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
+		require.NoError(t, err)
+		claim, err := s.ClaimExportJob(ctx)
+		require.NoError(t, err)
+		archive, err := s.ExportPlanForClaim(ctx, claim)
+		require.NoError(t, err)
+		assert.Equal(t, exportTime(epoch), archive.CreatedAt)
+		assert.Equal(t, exportTime(epoch), archive.Source.CreatedAt)
+		digest, err := bundle.Fingerprint(archive, func(visit func(bundle.Document) error) error { return s.WalkExportDocuments(ctx, plan.ID, visit) })
+		require.NoError(t, err)
+		assert.Equal(t, plan.Fingerprint, digest)
+	})
 }

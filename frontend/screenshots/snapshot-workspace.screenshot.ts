@@ -6,7 +6,14 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { fixedTempDir, screenshot, expect, test, type Page } from "./fixed-inputs";
+import {
+  fixedTempDir,
+  screenshot,
+  seedOperationIDs,
+  expect,
+  test,
+  type Page,
+} from "./fixed-inputs";
 import type { SnapshotPage as QuerySnapshotPage } from "../src/snapshots.js";
 import { expectReadableTones } from "./tone-contrast.js";
 
@@ -553,6 +560,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     expect(((await expired.json()) as { code?: unknown }).code).toBe("snapshot_gone");
 
     await page.addInitScript(() => localStorage.setItem("docbank-theme", "dark"));
+    await seedOperationIDs(page);
     await page.goto(originalURL);
     await runSnapshot(page);
     await expect(rangeText("1–100 of 1,001")).toBeVisible();

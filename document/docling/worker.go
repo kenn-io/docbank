@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 // WorkerDocumentDescriptor declares the durable operator-network document pilot.
@@ -276,7 +277,7 @@ func (client *Client) renderWorker(ctx context.Context, upload document.Authoriz
 				return document.RenditionResult{}, err
 			}
 		}
-		run.completed = time.Now().UTC()
+		run.completed = recordtime.Now().UTC()
 		if err := run.operation.Check(); err != nil {
 			run.operation.Cancel()
 			clear(run.source)

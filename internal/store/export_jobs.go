@@ -23,7 +23,11 @@ func (s *Store) ExportPlanForClaim(ctx context.Context, claim ExportClaim) (bund
 	if err := s.CheckExportClaim(ctx, claim); err != nil {
 		return bundle.Plan{}, err
 	}
-	return loadExportPlan(ctx, s.db, claim.Job.PlanID)
+	plan, err := loadExportPlan(ctx, s.db, claim.Job.PlanID)
+	if err != nil {
+		return bundle.Plan{}, err
+	}
+	return archivePlan(plan), nil
 }
 
 func loadExportJob(ctx context.Context, q metadataQuerier, id string) (bundle.Job, error) {

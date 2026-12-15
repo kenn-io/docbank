@@ -68,7 +68,7 @@ const playwright = (args, env) =>
 const check = async (result) => {
   if (result.error) throw result.error;
   if (result.status === 0) return;
-  await rm(scratch, { recursive: true, force: true });
+  console.error(`Capture failed. Retained ${scratch} in case a daemon is still running.`);
   await rm(staging, { recursive: true, force: true });
   process.exit(result.status ?? 1);
 };

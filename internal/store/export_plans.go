@@ -159,7 +159,7 @@ func (s *Store) createExportPlan(ctx context.Context, owner string, r bundle.Pla
 				return e
 			}
 		}
-		plan = bundle.Plan{PhotoRender: r.PhotoRender, Format: bundle.Format, ID: r.OperationID, VaultID: s.vaultID, Toolchain: runtime.Version(), Source: source, Roles: slices.Clone(r.Roles), Total: source.Total, CreatedAt: exportTime(catalogTime()), ExpiresAt: exportTime(catalogTime().Add(10 * time.Minute))}
+		plan = bundle.Plan{PhotoRender: r.PhotoRender, Format: bundle.Format, ID: r.OperationID, VaultID: s.vaultID, Toolchain: runtime.Version(), Source: source, Roles: slices.Clone(r.Roles), Total: source.Total, CreatedAt: nowRFC3339(), ExpiresAt: exportDeadline(10 * time.Minute)}
 		if r.VolumeLimits != nil {
 			plan.VolumeLimits = new(*r.VolumeLimits)
 		}
@@ -411,8 +411,13 @@ func walkExportDocuments(ctx context.Context, q metadataQuerier, id string, visi
 	})
 }
 
+// The fingerprint and archive writer must see the same plan. Only the
+// screenshot build supplies fixture dates for this copy. Stored admission
+// deadlines and the plan returned to the browser always advance normally.
+var archivePlan = func(plan bundle.Plan) bundle.Plan { return plan }
+
 func exportPlanFingerprint(ctx context.Context, q metadataQuerier, p bundle.Plan) (string, error) {
-	return bundle.Fingerprint(p, func(visit func(bundle.Document) error) error {
+	return bundle.Fingerprint(archivePlan(p), func(visit func(bundle.Document) error) error {
 		return walkExportDocumentBytes(ctx, q, p.ID, func(raw []byte) error {
 			var d bundle.Document
 			if err := json.Unmarshal(raw, &d, json.RejectUnknownMembers(true)); err != nil {

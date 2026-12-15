@@ -83,9 +83,11 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     await expect(page.getByRole("button", { name: /^Cancel Importing photos/ })).toHaveCount(2);
     await expect(page.getByRole("button", { name: "Resume Moving stored files" })).toBeVisible();
     await page.getByRole("button", { name: "Resume Importing photos" }).click();
-    await expect
-      .poll(async () => (await bulkImport())?.completed_objects ?? 0, { timeout: 60_000 })
-      .toBeGreaterThan(0);
+    const processed = expect.poll(async () => (await bulkImport())?.completed_objects ?? 0, {
+      timeout: 60_000,
+    });
+    if (env.DOCBANK_SCREENSHOT_IMPORT_CHECKPOINT) await processed.toBe(2);
+    else await processed.toBeGreaterThan(0);
     await expect(importing).toBeVisible();
     await expect(importing.getByText(/^\d+ of \d+ groups$/)).toBeVisible();
     await page.getByRole("button", { name: "Pause Importing photos" }).click();

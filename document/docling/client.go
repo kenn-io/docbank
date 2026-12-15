@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/document/providerhttp"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -307,7 +308,7 @@ func (client *Client) newRendering(ctx context.Context, metadata document.Author
 	if err != nil {
 		return nil, err
 	}
-	return &rendering{operation: operation, metadata: metadata, authorization: authorization, includeMarkdown: client.descriptor.ReturnsMarkdown && authorization.MaxProviderMarkdownBytes > 0, started: time.Now().UTC()}, nil
+	return &rendering{operation: operation, metadata: metadata, authorization: authorization, includeMarkdown: client.descriptor.ReturnsMarkdown && authorization.MaxProviderMarkdownBytes > 0, started: recordtime.Now().UTC()}, nil
 }
 func (client *Client) readSource(run *rendering, upload document.AuthorizedUpload) error {
 	source, err := run.operation.ReadUpload(upload)
@@ -334,7 +335,7 @@ func (run *rendering) completedAt() time.Time {
 	if !run.completed.IsZero() {
 		return run.completed
 	}
-	return time.Now().UTC()
+	return recordtime.Now().UTC()
 }
 
 func (client *Client) convert(run *rendering, fields [][2]string) (taskResponse, doclingResult, error) {

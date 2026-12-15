@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/docbank/document/internal/formatdetect"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/document/providerhttp"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -146,7 +147,7 @@ func (client *RenditionClient) Render(
 		return document.RenditionResult{}, err
 	}
 	defer operation.Cancel()
-	startedAt := time.Now().UTC()
+	startedAt := recordtime.Now().UTC()
 	source, err := operation.ReadUpload(upload)
 	if err != nil {
 		return document.RenditionResult{}, err
@@ -180,7 +181,7 @@ func (client *RenditionClient) Render(
 		return document.RenditionResult{}, renditionProvider.Classified(document.RenditionErrorPolicyRejected,
 			"Mistral OCR page count changed", ErrCapabilityContract)
 	}
-	completedAt := time.Now().UTC()
+	completedAt := recordtime.Now().UTC()
 	if err := operation.Check(); err != nil {
 		return document.RenditionResult{}, err
 	}

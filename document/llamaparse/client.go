@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/providerhttp"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -178,7 +179,7 @@ func (client *Client) RenderResumable(
 			return document.RenditionResult{}, submitErr
 		}
 		jobID = job.ID
-		checkpointedAt := time.Now().UTC()
+		checkpointedAt := recordtime.Now().UTC()
 		handle := encodeResumeHandle(resumeStateV1{
 			jobID: jobID, authorizationFingerprint: resumeState.authorizationFingerprint,
 			submittedAt: state.startedAt, checkpointedAt: checkpointedAt,
@@ -204,7 +205,7 @@ func (client *Client) RenderResumable(
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
-	acceptedAt := time.Now().UTC()
+	acceptedAt := recordtime.Now().UTC()
 	if resume == nil {
 		state.completedAt = acceptedAt
 	}
@@ -309,7 +310,7 @@ func (client *Client) submit(
 		return jobResponse{}, provider.Classified(document.RenditionErrorPolicyRejected,
 			"LlamaParse request exceeds profile limit", nil)
 	}
-	state.startedAt = time.Now().UTC()
+	state.startedAt = recordtime.Now().UTC()
 	response, err := client.executor.Do(state.operation, &state.usage, providerutil.Request{
 		Stage: providerutil.StageSubmission, Method: http.MethodPost, Path: uploadPath,
 		Upload: body, MaxResponseBytes: client.profile.MaxControlBytes,

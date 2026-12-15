@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/document/providerhttp"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -169,7 +170,7 @@ func (client *Client) RenderResumable(
 	if client == nil {
 		return document.RenditionResult{}, errors.New("reducto client is required")
 	}
-	startedAt := time.Now().UTC()
+	startedAt := recordtime.Now().UTC()
 	resumeFacts, err := client.validateInvocation(upload, authorization, resume)
 	if err != nil {
 		return document.RenditionResult{}, err
@@ -218,7 +219,7 @@ func (client *Client) RenderResumable(
 	}
 	completedAt := state.completedAt
 	if resume == nil {
-		completedAt = time.Now().UTC()
+		completedAt = recordtime.Now().UTC()
 	}
 	result.Receipt, err = providerutil.NewReceipt(provider, providerutil.Receipt{
 		Descriptor: client.descriptor, Authorization: authorization, SourceSHA256: authorization.SourceSHA256,
@@ -356,7 +357,7 @@ func (client *Client) submit(
 	if err := json.Unmarshal(response.Body, &result); err != nil || validateJobToken(result.JobID) != nil {
 		return "", provider.AmbiguousSubmission(provider.Malformed("Reducto submission schema changed", err))
 	}
-	state.submittedAt = time.Now().UTC()
+	state.submittedAt = recordtime.Now().UTC()
 	if err := client.checkpoint(checkpoint, result.JobID, state); err != nil {
 		return "", err
 	}
