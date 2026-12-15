@@ -15,6 +15,15 @@ const staging = path.join(workspaceRoot, ".screenshots.next");
 const captures = path.join(workspaceRoot, ".screenshots.capture");
 const manifestPath = path.join(repositoryRoot, "scripts", "docs-assets.txt");
 
+// Some screens show the absolute path of a seeded import folder. The default
+// temporary directory on macOS is per-user (/var/folders/...), so captures
+// use a directory under /tmp instead. Its name is fixed so the paths in the
+// screenshots are the same on every run, which also means two captures on one
+// machine must not run at the same time. Claim it before building or clearing
+// earlier results, so a run that finds it occupied changes nothing.
+const scratch = path.join(process.platform === "win32" ? tmpdir() : "/tmp", "docbank-screenshots");
+await mkdir(scratch, { mode: 0o700 });
+
 const build = spawnSync("make", ["build", "BUILD_TAGS=fts5 screenshots"], {
   cwd: repositoryRoot,
   stdio: "inherit",
@@ -26,13 +35,6 @@ await rm(staging, { recursive: true, force: true });
 await rm(captures, { recursive: true, force: true });
 await mkdir(staging, { recursive: true, mode: 0o700 });
 await mkdir(captures, { recursive: true, mode: 0o700 });
-// Some screens show the absolute path of a seeded import folder. The default
-// temporary directory on macOS is per-user (/var/folders/...), so captures
-// use a directory under /tmp instead. Its name is fixed so the paths in the
-// screenshots are the same on every run, which also means two captures on one
-// machine must not run at the same time.
-const scratch = path.join(process.platform === "win32" ? tmpdir() : "/tmp", "docbank-screenshots");
-await mkdir(scratch, { mode: 0o700 });
 // Screens show when demo files were added and changed. The daemons these runs
 // start record those times from this fixed start, so they repeat between runs.
 const fixedEpoch = "2026-01-15T10:00:00Z";
