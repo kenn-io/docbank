@@ -1756,7 +1756,6 @@
   const activeTag = $derived(tagCatalog.find((tag) => tag.id === activeTagID));
   const naturalProfile = $derived(selectNaturalSearchProfile(naturalProfiles));
   const naturalSkipsPDFs = $derived(meaningSkipsPDFs(naturalProfile));
-  const pdfCoverageShown = $derived(naturalSkipsPDFs && !!activeQuery && !snapshotActive);
   function textSkipsPDFs(profileName: string | undefined): boolean {
     const profile = profileName
       ? naturalProfiles.find((item) => item.name === profileName)
@@ -5881,7 +5880,7 @@
                     />
                   </div>
                 {/if}
-                {#if naturalSearchNote === searchByMeaningOff && !pdfCoverageShown}
+                {#if naturalSearchNote === searchByMeaningOff}
                   <!-- Discovery can finish after the search, so the hint waits for it to confirm. -->
                   {#if naturalProfilesLoaded && !naturalProfile}
                     {@const status = localText.status}
@@ -5921,12 +5920,9 @@
                         >{/if}
                     </div>
                   {/if}
-                {:else if naturalSearchNote || pdfCoverageShown}
+                {:else if naturalSearchNote}
                   <div class="banner search-note" role="status" aria-live="polite">
-                    {#if naturalSearchNote && naturalSearchNote !== searchByMeaningOff}
-                      <span>{naturalSearchNote}</span>
-                    {/if}
-                    {#if pdfCoverageShown}<span>{meaningSkipsPDFsNote}</span>{/if}
+                    {naturalSearchNote}
                   </div>
                 {/if}
                 {#if naturalProfilesError}
@@ -5940,6 +5936,11 @@
                 {#if naturalRerankPending}
                   <div class="banner search-note" role="status" aria-live="polite">
                     Reranking results… Base results are shown.
+                  </div>
+                {/if}
+                {#if naturalSkipsPDFs && activeQuery && !snapshotActive}
+                  <div class="banner search-note" role="status" aria-live="polite">
+                    {meaningSkipsPDFsNote}
                   </div>
                 {/if}
                 {#if shortcutError}

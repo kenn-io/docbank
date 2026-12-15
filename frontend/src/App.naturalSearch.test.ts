@@ -2653,12 +2653,6 @@ it.each([
   const notes = () => {
     expect(screen.queryAllByText(uncoveredPDFs)).toHaveLength(skips ? 1 : 0);
     expect(screen.queryAllByText(unbuilt)).toHaveLength(problem ? 1 : 0);
-    // Both sentences share one notice.
-    if (skips && problem) {
-      expect(screen.getByText(unbuilt).closest('[role="status"]')).toBe(
-        screen.getByText(uncoveredPDFs).closest('[role="status"]'),
-      );
-    }
   };
   render(App);
   await screen.findByRole("searchbox", { name: "Search documents" });
