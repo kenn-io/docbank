@@ -2939,7 +2939,7 @@ func (s *Store) authorizeRenditionPublicationTx(
 		return errors.New("processing consent retained artifact classes do not match rendition build artifacts")
 	}
 	if _, err := s.authorizeProviderOperationTx(
-		ctx, tx, authorization.consent, time.Now().UTC(),
+		ctx, tx, authorization.consent, Now().UTC(),
 	); err != nil {
 		return fmt.Errorf("authorizing rendition publication: %w", err)
 	}

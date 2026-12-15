@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/report"
@@ -61,7 +60,7 @@ func (s *Store) MaterializeTermReportFrame(
 				return err
 			}
 		}
-		frame = report.Frame{VaultID: s.VaultID(), Request: request, ObservedAt: time.Now().UTC(),
+		frame = report.Frame{VaultID: s.VaultID(), Request: request, ObservedAt: Now().UTC(),
 			GenerationKind: "native", CoverageSelection: selection}
 		if generation.ID != "" {
 			frame.GenerationKind = "rendition"

@@ -744,5 +744,5 @@ func requireLogicalMutationSupported(ctx context.Context, q metadataQuerier) err
 const timestampLayout = pgschema.TimestampLayout
 
 func nowRFC3339() string {
-	return time.Now().UTC().Format(timestampLayout)
+	return Now().UTC().Format(timestampLayout)
 }

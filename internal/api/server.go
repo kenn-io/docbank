@@ -244,7 +244,7 @@ func NewServer(d Deps) *Server {
 	}
 	if d.Store != nil {
 		s.reportBudget = report.NewBudget(report.DefaultBudgetBytes)
-		s.termReports = store.NewReportCache(time.Now, s.reportBudget)
+		s.termReports = store.NewReportCache(store.Now, s.reportBudget)
 	}
 	g := d.Gate
 	if g == nil {

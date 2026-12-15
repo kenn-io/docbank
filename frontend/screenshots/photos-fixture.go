@@ -73,6 +73,9 @@ func main() {
 	ctx := context.Background()
 	layout := home.Layout{Root: args[0]}
 	check(layout.Ensure())
+	// Record the same fixed start as the daemon, so fixture timestamps repeat.
+	_, epochErr := store.StartFixedEpochFromEnv()
+	check(epochErr)
 	s, err := store.Open(ctx, layout.DBPath())
 	check(err)
 	defer func() { check(s.Close()) }()

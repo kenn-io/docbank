@@ -34,6 +34,9 @@ await mkdir(captures, { recursive: true, mode: 0o700 });
 const scratch = path.join(process.platform === "win32" ? tmpdir() : "/tmp", "docbank-screenshots");
 await rm(scratch, { recursive: true, force: true });
 await mkdir(scratch, { recursive: true, mode: 0o700 });
+// Screens show when demo files were added and changed. The daemons these runs
+// start record those times from this fixed start, so they repeat between runs.
+const fixedEpoch = "2026-01-15T10:00:00Z";
 
 const playwrightCLI = path.join(frontendRoot, "node_modules", "@playwright", "test", "cli.js");
 const playwright = (args, env) =>
@@ -51,7 +54,14 @@ const playwright = (args, env) =>
     {
       cwd: frontendRoot,
       stdio: "inherit",
-      env: { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch, ...env },
+      env: {
+        ...process.env,
+        TMPDIR: scratch,
+        TMP: scratch,
+        TEMP: scratch,
+        DOCBANK_FIXED_EPOCH: fixedEpoch,
+        ...env,
+      },
     },
   );
 const check = async (result) => {

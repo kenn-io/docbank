@@ -66,7 +66,7 @@ type ReportCache struct {
 
 func NewReportCache(now func() time.Time, budget report.Budget) *ReportCache {
 	if now == nil {
-		now = time.Now
+		now = Now
 	}
 	cache := &ReportCache{now: now, budget: budget, entries: make(map[string]*cacheEntry),
 		builders: make(map[*activeBuild]struct{}), ownerHandles: make(map[string]int),

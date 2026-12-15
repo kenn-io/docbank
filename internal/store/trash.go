@@ -532,7 +532,7 @@ func (s *Store) trashEmpty(
 	var args []any
 	if olderThan > 0 {
 		where += ` AND trashed_at <= $1`
-		args = append(args, time.Now().UTC().Add(-olderThan).Format(timestampLayout))
+		args = append(args, Now().UTC().Add(-olderThan).Format(timestampLayout))
 	}
 	// Media, mailbox, and package authority retain exact content versions.
 	// Exclude their source and attachment subtrees so a retained document

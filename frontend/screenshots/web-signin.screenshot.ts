@@ -33,6 +33,7 @@ function envFor(vault: string): NodeJS.ProcessEnv {
     "SystemRoot",
     "USERPROFILE",
     "LOCALAPPDATA",
+    "DOCBANK_FIXED_EPOCH",
   ]) {
     if (process.env[name]) env[name] = process.env[name];
   }

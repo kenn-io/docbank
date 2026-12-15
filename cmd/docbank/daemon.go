@@ -157,6 +157,10 @@ type serveReady struct {
 // A non-nil ready runs once the runtime record, listeners, and supervised jobs
 // are in place, just before the HTTP servers start.
 func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
+	fixedEpoch, err := store.StartFixedEpochFromEnv()
+	if err != nil {
+		return err
+	}
 	layout, err := home.Resolve()
 	if err != nil {
 		return err
@@ -215,6 +219,9 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	logger, closeLogger, err := buildServeLogger(layout, background)
 	if err != nil {
 		return err
+	}
+	if !fixedEpoch.IsZero() {
+		logger.Info("recording timestamps from a fixed start", "start", fixedEpoch)
 	}
 	defer func() {
 		// Drain buffered stderr logs briefly without hanging shutdown on a wedged pipe.

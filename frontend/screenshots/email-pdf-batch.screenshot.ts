@@ -84,6 +84,7 @@ test("real Takeout exports verified PDFs and explicit attachment occurrences thr
             LANG: "C.UTF-8",
             DOCBANK_HOME: vault,
             DOCBANK_TELEMETRY_ENABLED: "0",
+            DOCBANK_FIXED_EPOCH: process.env.DOCBANK_FIXED_EPOCH,
             XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
             DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
           },
