@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/emailpdf"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -31,28 +33,34 @@ func TestEmailPDFUnavailableDoesNotQueueOrFabricateOutput(t *testing.T) {
 	require.Contains(t, body, reason)
 }
 
-func TestEmailPDFRuntimeReportsCurrentSubmitter(t *testing.T) {
+func TestEmailPDFRuntimeReportsConfiguration(t *testing.T) {
 	t.Parallel()
-	var ready atomic.Bool
-	submit := func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error) {
-		return document.EmailPDFJob{}, nil
-	}
-	ts, _ := newTestServer(t, func(d *api.Deps) {
-		d.RequestEmailPDF = submit
-		d.EmailPDFStatus = func() (func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error), string) {
-			if ready.Load() {
-				return submit, ""
+	for _, configured := range []bool{false, true} {
+		t.Run(strconv.FormatBool(configured), func(t *testing.T) {
+			var ready atomic.Bool
+			submit := func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error) {
+				return document.EmailPDFJob{}, nil
 			}
-			return nil, "not configured"
-		}
-	})
-	for _, available := range []bool{false, true, false} {
-		ready.Store(available)
-		response, body := do(t, ts, http.MethodGet, "/api/v1/email-pdf/runtime", nil, nil)
-		require.Equal(t, http.StatusOK, response.StatusCode, body)
-		var got api.EmailPDFRuntimeResponse
-		require.NoError(t, json.Unmarshal([]byte(body), &got))
-		require.Equal(t, available, got.RuntimeAvailable)
+			ts, _ := newTestServer(t, func(d *api.Deps) {
+				if configured {
+					d.Cfg.EmailPDF = &config.EmailPDFConfig{}
+				}
+				d.EmailPDFStatus = func() (func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error), string) {
+					if ready.Load() {
+						return submit, ""
+					}
+					return nil, "renderer unavailable"
+				}
+			})
+			for _, available := range []bool{false, true, false} {
+				ready.Store(available)
+				response, body := do(t, ts, http.MethodGet, "/api/v1/email-pdf/runtime", nil, nil)
+				require.Equal(t, http.StatusOK, response.StatusCode, body)
+				var got api.EmailPDFRuntimeResponse
+				require.NoError(t, json.Unmarshal([]byte(body), &got))
+				require.Equal(t, configured, got.RuntimeAvailable)
+			}
+		})
 	}
 }
 
