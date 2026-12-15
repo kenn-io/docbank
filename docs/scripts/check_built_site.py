@@ -22,7 +22,8 @@ class PageParser(html.parser.HTMLParser):
             self.title = True
         if tag == "meta" and values.get("content"):
             key = values.get("property") or values.get("name")
-            if key:
+            # Twitter uses the first (wide) Open Graph image.
+            if key and not (key.startswith("og:image") and key in self.metadata):
                 self.metadata[key] = values["content"]
             if values.get("name") == "description":
                 self.description = True

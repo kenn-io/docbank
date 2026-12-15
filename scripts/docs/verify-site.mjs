@@ -18,10 +18,6 @@ const requiredMetadata = [
   "og:description",
   "og:url",
   "og:site_name",
-  "og:image",
-  "og:image:width",
-  "og:image:height",
-  "og:image:alt",
   "twitter:card",
   "twitter:title",
   "twitter:description",
@@ -60,6 +56,7 @@ function attributes(raw) {
 
 function parsePage(contents) {
   const metadata = new Map();
+  const previews = [];
   const urls = [];
   const images = [];
   const anchors = new Set();
@@ -74,7 +71,13 @@ function parsePage(contents) {
     }
     if (tag === "meta" && attrs.get("content")) {
       const key = attrs.get("property") ?? attrs.get("name");
-      if (key) metadata.set(key, attrs.get("content"));
+      if (key === "og:image") {
+        previews.push({ url: attrs.get("content") });
+      } else if (previews.length && ["og:image:width", "og:image:height", "og:image:alt"].includes(key)) {
+        previews.at(-1)[key.slice("og:image:".length)] = attrs.get("content");
+      } else if (key) {
+        metadata.set(key, attrs.get("content"));
+      }
     }
     for (const key of ["href", "src"]) {
       if (attrs.get(key)) urls.push(attrs.get(key));
@@ -86,6 +89,7 @@ function parsePage(contents) {
     canonical,
     images,
     metadata,
+    previews,
     title: /<title(?:\s[^>]*)?>\s*[^<\s][^<]*<\/title>/i.test(contents),
     urls,
   };
@@ -245,16 +249,24 @@ export async function verifySite({ site, sources }) {
         errors.push(`${relative}: og:url does not match its route`);
       }
     }
-    for (const key of ["og:image", "twitter:image"]) {
-      const imageUrl = parsed.metadata.get(key);
-      if (!imageUrl) continue;
+    const [wide, square] = parsed.previews;
+    if (parsed.previews.length !== 2 || wide.url === square.url ||
+        wide.height !== "630" || square.height !== "1200" ||
+        parsed.previews.some((image) => image.width !== "1200" || !image.alt)) {
+      errors.push(`${relative}: expected 1200×630 and 1200×1200 Open Graph images in that order with alt text`);
+    }
+    if (parsed.metadata.get("twitter:card") !== "summary_large_image" ||
+        parsed.metadata.get("twitter:image") !== wide?.url) {
+      errors.push(`${relative}: Twitter must use the wide Open Graph image with summary_large_image`);
+    }
+    for (const { url: imageUrl } of parsed.previews) {
       if (!imageUrl.startsWith(`${canonicalOrigin}/`)) {
-        errors.push(`${relative}: ${key} must be an absolute ${canonicalOrigin}/ URL: ${imageUrl}`);
+        errors.push(`${relative}: og:image must be an absolute ${canonicalOrigin}/ URL: ${imageUrl}`);
         continue;
       }
       const target = targetForUrl(site, relative, imageUrl);
       if (!target || target.error || !fileSet.has(target.relative)) {
-        errors.push(`${relative}: broken ${key} URL ${imageUrl}`);
+        errors.push(`${relative}: broken og:image URL ${imageUrl}`);
       }
     }
     if (/fonts\.(?:googleapis|gstatic)\.com/i.test(contents)) {

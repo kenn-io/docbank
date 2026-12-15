@@ -23,6 +23,9 @@ function html(canonical, link = "") {
 <meta property="og:site_name" content="Docbank"><meta property="og:image" content="https://docbank.ai/og.png">
 <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Docbank — Agent-native document system of record">
+<meta property="og:image" content="https://docbank.ai/og-square.png">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="1200">
+<meta property="og:image:alt" content="Docbank — Agent-native document system of record">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Docbank"><meta name="twitter:description" content="Docbank fixture.">
 <meta name="twitter:image" content="https://docbank.ai/og.png">
@@ -41,6 +44,7 @@ async function repositoryFixture(t) {
   await write(repoRoot, "website/scripts/site.js", "export {};\n");
   await write(repoRoot, "website/favicon.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>\n');
   await write(repoRoot, "website/og.png", "og png fixture");
+  await write(repoRoot, "website/og-square.png", "square png fixture");
   await write(repoRoot, "scripts/install.sh", "#!/bin/sh\n");
   await write(repoRoot, "scripts/install.ps1", "# installer\n");
   await write(repoRoot, "scripts/docs-assets.txt", "capture.png\n");
@@ -96,6 +100,7 @@ test("assembles all tiers and public assets into one site root", async (t) => {
     "index.html",
     "index.md",
     "og.png",
+    "og-square.png",
     "guide/index.html",
     "guide.md",
     "docs/index.html",
