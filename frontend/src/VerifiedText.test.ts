@@ -259,7 +259,7 @@ it("reads a result that recorded no text back as saved", async () => {
     ...uncovered,
     source: pdf,
     profileName: "local-text",
-    observed: { configuration: "configured", profileFingerprint },
+    observed: { configuration: "configured", profileFingerprint, coverageState: "unprocessed" },
   });
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
   expect(sent(fetchMock).profile).toBe("local-text");
