@@ -448,6 +448,20 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
       .getByRole("button", { name: "Map", exact: true })
       .click();
     await expect(page.getByText("Loading located photos: 0 of 0", { exact: true })).toBeVisible();
+    // The query is deliberately pending, but Leaflet fades in the basemap independently.
+    const waitForTiles = () =>
+      page.waitForFunction(() => {
+        const tiles = Array.from(document.querySelectorAll(".leaflet-tile"));
+        return (
+          tiles.length > 0 &&
+          tiles.every(
+            (tile) =>
+              tile.classList.contains("leaflet-tile-loaded") &&
+              getComputedStyle(tile).opacity === "1",
+          )
+        );
+      });
+    await waitForTiles();
     await screenshot(page, {
       path: path.join(output!, "photo-map-loading-1440-dark.png"),
       animations: "disabled",
@@ -456,6 +470,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
     await page.locator(".map-tabs").getByRole("button", { name: "Map", exact: true }).click();
     releasePage();
     await page.getByText("Page unavailable", { exact: true }).waitFor();
+    await waitForTiles();
     await screenshot(page, {
       path: path.join(output!, "photo-map-retry-400-dark.png"),
       animations: "disabled",
