@@ -515,28 +515,30 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     const originalURL = queryURL(rawURL, untaggedQuery);
     const api = sessionAPI(originalURL);
     // Facets freeze with the query. People evidence can finish after text extraction.
-    await expect
-      .poll(
-        async () => {
-          const snapshot = await api.json<QuerySnapshotPage>("/api/v1/workspace/queries", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              query: untaggedQuery,
-              page_size: 50,
-              facets: ["text_coverage", "person_role"],
-            }),
-          });
-          const text = snapshot.facets.find((facet) => facet.dimension === "text_coverage");
-          const people = snapshot.facets.find((facet) => facet.dimension === "person_role");
-          return {
-            indexed: text?.values.find((value) => value.key === "complete")?.count,
-            people: people?.available,
-          };
-        },
-        { timeout: 120_000 },
-      )
-      .toEqual({ indexed: 1001, people: true });
+    const waitForIndex = (query: Query) =>
+      expect
+        .poll(
+          async () => {
+            const snapshot = await api.json<QuerySnapshotPage>("/api/v1/workspace/queries", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                query,
+                page_size: 50,
+                facets: ["text_coverage", "person_role"],
+              }),
+            });
+            const text = snapshot.facets.find((facet) => facet.dimension === "text_coverage");
+            const people = snapshot.facets.find((facet) => facet.dimension === "person_role");
+            return {
+              indexed: text?.values.find((value) => value.key === "complete")?.count,
+              people: people?.available,
+            };
+          },
+          { timeout: 120_000 },
+        )
+        .toEqual({ indexed: 1001, people: true });
+    await waitForIndex(untaggedQuery);
     const tags = await api.json<{ items: Tag[] }>("/api/v1/tags?limit=1000&offset=0");
     const reviewTag = tags.items.find((tag) => tag.name === "Review checkpoint");
     const fenceTag = tags.items.find((tag) => tag.name === "Fence marker");
@@ -736,6 +738,8 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
 
     // A later revision fences a new exact run. It is never refreshed to make
     // the original request apply to changed documents.
+    // Tagging changes revisions and starts another indexing pass.
+    await waitForIndex(reviewQuery);
     await page.goto(queryURL(rawURL, reviewQuery));
     await runSnapshot(page);
     await expect(rangeText("1–100 of 1,001")).toBeVisible();
