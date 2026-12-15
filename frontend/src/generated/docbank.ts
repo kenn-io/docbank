@@ -3255,7 +3255,7 @@ export interface EmailPDFRequest {
 export interface EmailPDFRuntimeResponse {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
-  runtime_available: boolean;
+  configured: boolean;
 }
 
 export interface EmailPending {

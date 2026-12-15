@@ -21,9 +21,7 @@ async function show(runtime: boolean, receipts: unknown[]) {
   const fetchMock = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (input) =>
-      Response.json(
-        input === "/api/v1/email-pdf/runtime" ? { runtime_available: runtime } : receipts,
-      ),
+      Response.json(input === "/api/v1/email-pdf/runtime" ? { configured: runtime } : receipts),
     );
   render(EmailPDFButton, {
     session: "short-lived",

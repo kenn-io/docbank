@@ -36,7 +36,7 @@
       .catch(report);
     void emailPDFRuntime({ session, signal: controller.signal })
       .then((runtime) => {
-        renderable = runtime.runtime_available;
+        renderable = runtime.configured;
       })
       .catch(report);
   });

@@ -58,7 +58,7 @@ func TestEmailPDFRuntimeReportsConfiguration(t *testing.T) {
 				require.Equal(t, http.StatusOK, response.StatusCode, body)
 				var got api.EmailPDFRuntimeResponse
 				require.NoError(t, json.Unmarshal([]byte(body), &got))
-				require.Equal(t, configured, got.RuntimeAvailable)
+				require.Equal(t, configured, got.Configured)
 			}
 		})
 	}

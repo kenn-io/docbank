@@ -6539,10 +6539,10 @@ components:
           format: uri
           readOnly: true
           type: string
-        runtime_available:
+        configured:
           type: boolean
       required:
-        - runtime_available
+        - configured
       type: object
       x-go-type: api.EmailPDFRuntimeResponse
       x-go-type-import:
