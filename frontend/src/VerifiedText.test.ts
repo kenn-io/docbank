@@ -252,27 +252,26 @@ it.each([
   expect(sent(fetchMock).profile).toBe("docbank-pdf-text");
 });
 
-it("reads a result that recorded no text back as saved", async () => {
-  const fetchMock = stubPDFDaemon(pdf);
-  const profileFingerprint = "c".repeat(64);
-  render(VerifiedText, {
-    ...uncovered,
-    source: pdf,
-    profileName: "local-text",
-    observed: { configuration: "configured", profileFingerprint, coverageState: "unprocessed" },
-  });
-  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
-  expect(sent(fetchMock).profile).toBe("local-text");
-  expect(sent(fetchMock).observed?.profile_fingerprint).toBe(profileFingerprint);
-});
+const savedFingerprint = "c".repeat(64);
+const savedNoText = {
+  ...props,
+  textSkipsPDFs: true,
+  observed: {
+    configuration: "configured" as const,
+    profileFingerprint: savedFingerprint,
+    coverageState: "unprocessed" as const,
+  },
+};
 
 it.each([
-  ["a text file", { ...source, name: "notes.txt", mimeType: "text/plain" }, uncovered],
-  ["a PDF under a profile that reads PDFs", pdf, props],
-])("keeps the profile of %s", async (_, current, currentProps) => {
+  ["a text file", { ...source, name: "notes.txt", mimeType: "text/plain" }, uncovered, undefined],
+  ["a PDF under a profile that reads PDFs", pdf, props, undefined],
+  ["a saved result that recorded no text", pdf, savedNoText, savedFingerprint],
+])("keeps the profile of %s", async (_, current, currentProps, fingerprint) => {
   const fetchMock = stubPDFDaemon(current);
   render(VerifiedText, { ...currentProps, source: current, profileName: "archive" });
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
   expect(sent(fetchMock).profile).toBe("archive");
+  expect(sent(fetchMock).observed?.profile_fingerprint).toBe(fingerprint);
   expect(screen.queryByText(sentence)).toBeNull();
 });

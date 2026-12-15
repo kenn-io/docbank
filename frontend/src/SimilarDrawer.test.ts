@@ -31,7 +31,7 @@ function setup(
           name,
           fingerprint: "a".repeat(64),
           rendition: true,
-          pdf_skipping_bindings: skipping,
+          ...(skipping.length > 0 && { pdf_skipping_bindings: skipping }),
           embedding_bindings: bindings,
           query_embedding_bindings: [],
         })),

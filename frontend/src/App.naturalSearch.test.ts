@@ -2638,7 +2638,7 @@ it.each([
         name: "private",
         fingerprint: "a".repeat(64),
         rendition: true,
-        pdf_skipping_bindings: skips ? ["e"] : [],
+        ...(skips && { pdf_skipping_bindings: ["e"] }),
         embedding_bindings: ["direct", "e"],
         query_embedding_bindings: ["e"],
       },
