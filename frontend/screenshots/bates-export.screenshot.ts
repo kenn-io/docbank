@@ -80,6 +80,13 @@ test("publishes selected pages from a sealed synthetic package through the real 
     await page.getByRole("button", { name: "Productions", exact: true }).click();
     const productions = page.getByRole("main", { name: "Productions" });
     const rows = productions.getByRole("list", { name: "Productions" }).getByRole("listitem");
+    // The list shows the package and the export as separate rows until it has
+    // loaded the export's snapshot, then merges them into one row.
+    await expect(
+      rows
+        .filter({ hasText: "Synthetic-Bates-production" })
+        .filter({ hasText: "CASE000001–CASE000002" }),
+    ).toHaveCount(1);
     await expect(rows).toHaveCount(1);
     await expect(rows.locator("summary")).toContainText("Synthetic-Bates-production");
     await expect(rows.locator("summary")).toContainText("CASE000001–CASE000002");
