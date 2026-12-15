@@ -145,6 +145,17 @@ var releasedStorageSchemas = []releasedStorageSchema{
 		restoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
 	},
+	{
+		version: 50, release: "v0.20.0", backupSuffix: ".schema-v50.bak",
+		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
+			return validateReleasedLayout(ctx, db, "v0.20.0", schemaV48Layout, addV50Columns)
+		},
+		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
+			return exportReleasedMetadataSnapshot(ctx, source, dst, 50)
+		},
+		restoreSourceState:         restoreV48SourceState,
+		keepsProcessingIncarnation: true,
+	},
 }
 
 var (
@@ -187,7 +198,7 @@ var currentSchemaTables = [...]string{
 	"document_people_state", "person_match_candidates", "person_document_assertions", "photo_faces", "photo_face_scans",
 	"document_people_generations", "document_people_heads", "document_people_builds",
 	"document_people",
-	"node_supersessions", "node_effective_windows",
+	"node_supersessions", "node_effective_windows", "msgvault_senders",
 }
 
 // ReleasedSchemaUpgradeStatus describes whether a SQLite database file needs a
@@ -1229,10 +1240,22 @@ func queryTableColumns(ctx context.Context, q metadataQuerier, table string) ([]
 	return columns, nil
 }
 
-func validateReleasedLayout(ctx context.Context, db *sql.DB, release, layout string) error {
+// v0.20.0 kept the v48 columns and added only the document validity
+// and embedding admission fields. Their records already travel in JSONL.
+func addV50Columns(columns map[string][]string) {
+	columns["node_effective_windows"] = []string{"effective_from", "effective_to", "node_id"}
+	columns["node_supersessions"] = []string{"note", "predecessor_node_id", "recorded_at", "successor_node_id"}
+	columns["embedding_explicit_requests"] = []string{"binding_id", "generation_id"}
+	columns["embedding_input_generations"] = append([]string{"admission_origin"}, columns["embedding_input_generations"]...)
+}
+
+func validateReleasedLayout(ctx context.Context, db *sql.DB, release, layout string, extensions ...func(map[string][]string)) error {
 	var columns map[string][]string
 	if err := json.Unmarshal([]byte(layout), &columns); err != nil {
 		return fmt.Errorf("reading released %s columns: %w", release, err)
+	}
+	for _, extend := range extensions {
+		extend(columns)
 	}
 	for table, want := range columns {
 		got, err := queryTableColumns(ctx, db, table)

@@ -69,6 +69,7 @@ type DocumentPeopleInputs struct {
 	NodeRevision      int64
 	BindingEpoch      int64
 	CandidateOverflow int64
+	SenderRevision    int64 `json:",omitzero"`
 	Actors            []DocumentPeopleActor
 	Bindings          map[string][]Person
 	Custodians        []CustodianAssignment
@@ -91,6 +92,7 @@ type DocumentPeoplePublication struct {
 	NodeID              int64
 	NodeRevision        int64
 	BindingEpoch        int64
+	SenderRevision      int64
 }
 
 type DocumentPeopleHead struct {
@@ -133,6 +135,10 @@ func (s *Store) PrepareDocumentPeopleInputs(ctx context.Context, versionID strin
 			return err
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&input.BindingEpoch); err != nil {
+			return err
+		}
+		input.SenderRevision, err = msgvaultSenderRevisionTx(ctx, tx, versionID)
+		if err != nil {
 			return err
 		}
 		if err := s.checkDocumentPeopleInputRowBoundsTx(ctx, tx, versionID); err != nil {
@@ -188,6 +194,24 @@ func (s *Store) PrepareDocumentPeopleInputs(ctx context.Context, versionID strin
 				matches = nil
 			}
 			input.Bindings[actorKey] = matches
+		}
+		// Source evidence can match an explicitly bound identity but is never
+		// a reason to provision a person or mutate the review queue.
+		if input.SenderRevision != 0 {
+			senders, err := msgvaultSenderClaimsTx(ctx, tx, versionID)
+			if err != nil {
+				return err
+			}
+			for _, actor := range senders.actors {
+				if _, seen := input.Bindings[actor.ActorKey]; !seen {
+					matches, err := senders.bindings(ctx, tx, actor.ActorKey)
+					if err != nil {
+						return err
+					}
+					input.Bindings[actor.ActorKey] = matches
+				}
+			}
+			input.Actors = append(input.Actors, senders.actors...)
 		}
 		if err := s.loadDocumentPeopleCustodiansTx(ctx, tx, versionID, &input); err != nil {
 			return err
@@ -580,6 +604,13 @@ func checkPeoplePublicationFence(ctx context.Context, tx *sql.Tx, p DocumentPeop
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(h.generation_id,''),n.revision FROM content_versions cv JOIN nodes n ON n.id=cv.node_id LEFT JOIN document_event_heads h ON h.content_version_id=cv.version_id WHERE cv.version_id=$1 AND cv.node_id=$2`, p.People.ContentVersionID, p.NodeID).Scan(&eventGeneration, &nodeRevision); err != nil {
 		return err
 	}
+	senderRevision, err := msgvaultSenderRevisionTx(ctx, tx, p.People.ContentVersionID)
+	if err != nil {
+		return err
+	}
+	if senderRevision != p.SenderRevision {
+		return ErrPeopleInputsChanged
+	}
 	// Membership, trash, and current-version changes advance the node revision.
 	// Other node edits may conservatively rebuild this document, never the vault.
 	if epoch != p.BindingEpoch || eventGeneration != p.People.EventGenerationID || nodeRevision != p.NodeRevision {
@@ -644,7 +675,7 @@ func (s *Store) MarkDocumentPeopleFailed(ctx context.Context, input DocumentPeop
 		return errors.New("invalid document people failure reason")
 	}
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		p := DocumentPeoplePublication{People: document.DocumentPeopleV1{ContentVersionID: input.ContentVersionID, EventGenerationID: input.EventGenerationID}, NodeID: input.NodeID, NodeRevision: input.NodeRevision, BindingEpoch: input.BindingEpoch}
+		p := DocumentPeoplePublication{People: document.DocumentPeopleV1{ContentVersionID: input.ContentVersionID, EventGenerationID: input.EventGenerationID}, NodeID: input.NodeID, NodeRevision: input.NodeRevision, BindingEpoch: input.BindingEpoch, SenderRevision: input.SenderRevision}
 		if err := checkPeoplePublicationFence(ctx, tx, p); err != nil {
 			return err
 		}

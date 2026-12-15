@@ -94,6 +94,11 @@ func TestUpgradeReleasedV0150KeepsRebuildReceipts(t *testing.T) {
 			driveDocumentEventWorker(t, legacy)
 			_, err = legacy.RebuildDocumentPeople(ctx, peopleDone)
 			require.NoError(t, err)
+			// v0.15 had no mirrored senders. Let today's worker read an empty
+			// revision source only while seeding the legacy receipt. The view
+			// disappears on close, leaving the exact released schema on disk.
+			_, err = db.ExecContext(ctx, `CREATE TEMP VIEW msgvault_senders(content_version_id, revision) AS SELECT NULL, 0 WHERE 0`)
+			require.NoError(t, err)
 			driveDocumentPeopleWorker(t, legacy)
 			_, err = legacy.StartDocumentEventRebuild(ctx, eventRunning, DocumentEventRebuildRequestSHA256)
 			require.NoError(t, err)
@@ -116,12 +121,17 @@ func TestUpgradeReleasedV0150KeepsRebuildReceipts(t *testing.T) {
 			require.Equal(t, int64(2), people[peopleDone].Published)
 			require.Equal(t, "running", events[eventRunning].State)
 			require.Equal(t, "running", people[peopleRunning].State)
+			var senderCount int
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM main.sqlite_schema WHERE name='msgvault_senders'`).Scan(&senderCount))
+			require.Zero(t, senderCount)
 			sourceState := rebuildStateRows(t, legacy)
 			require.NoError(t, db.Close())
 
 			s, err := Open(t.Context(), path, driver.driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, s.Close()) }()
+			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM main.msgvault_senders`).Scan(&senderCount))
+			require.Zero(t, senderCount)
 			for id, released := range events {
 				upgraded, err := s.DocumentEventBuild(ctx, id)
 				require.NoError(t, err, "event receipt %s survives", id)

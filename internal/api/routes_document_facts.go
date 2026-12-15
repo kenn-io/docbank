@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -91,10 +92,17 @@ func versionPeopleAPI(f store.DocumentPeopleFacts, safe bool) VersionPeople {
 			name = e.RawLabel
 		}
 		edge := VersionPersonEdge{PersonID: e.PersonID, DisplayName: name, Role: e.Role, Basis: e.Basis, Confidence: e.Confidence, EvidenceKind: e.EvidenceKind, EvidenceID: e.EvidenceID, RawLabel: e.RawLabel, ClaimCount: e.ClaimCount, External: []FactExternal{}}
-		for _, x := range p.External {
-			edge.External = append(edge.External, FactExternal{System: x.System, ArchiveID: x.ArchiveID, UID: x.UID})
+		if !safe && e.EvidenceKind == "msgvault_sender" && e.FirstAxisKey != "" {
+			if sent, err := time.Parse("2006-01-02T15:04:05.000000000", e.FirstAxisKey); err == nil {
+				edge.SentAt = sent.UTC().Format(time.RFC3339Nano)
+			}
 		}
-		edge.LinkedContact = len(edge.External) > 0
+		if !safe || e.EvidenceKind != "msgvault_sender" {
+			for _, x := range p.External {
+				edge.External = append(edge.External, FactExternal{System: x.System, ArchiveID: x.ArchiveID, UID: x.UID})
+			}
+		}
+		edge.LinkedContact = len(p.External) > 0
 		out.Edges = append(out.Edges, edge)
 	}
 	for _, a := range f.Assertions {

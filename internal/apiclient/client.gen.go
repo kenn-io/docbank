@@ -9612,6 +9612,53 @@ func (c *Client) DecideFaceCandidate(ctx context.Context, options *DecideFaceCan
 	return responseParser(ctx, resp)
 }
 
+// SyncMsgvaultSender Read or replace one source sender on a mirrored upload
+func (c *Client) SyncMsgvaultSender(ctx context.Context, options *SyncMsgvaultSenderRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SyncMsgvaultSenderResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/people/msgvault-sender",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*SyncMsgvaultSenderResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(SyncMsgvaultSenderResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "SyncMsgvaultSenderResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[SyncMsgvaultSenderErrorResponse](resp, "SyncMsgvaultSenderErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/people/msgvault-sender")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // RebuildDocumentPeople Start or replay person attribution rebuild
 func (c *Client) RebuildDocumentPeople(ctx context.Context, options *RebuildDocumentPeopleRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RebuildDocumentPeopleResponse, error) {
 	var err error
@@ -24089,6 +24136,34 @@ func (o *DecideFaceCandidateRequestOptions) GetHeader() (map[string]string, erro
 	return headers, err
 }
 
+// SyncMsgvaultSenderRequestOptions is the options needed to make a request to SyncMsgvaultSender.
+type SyncMsgvaultSenderRequestOptions struct {
+	Body *SyncMsgvaultSenderBody
+}
+
+// GetPathParams returns the path params as a map.
+func (o *SyncMsgvaultSenderRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *SyncMsgvaultSenderRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *SyncMsgvaultSenderRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *SyncMsgvaultSenderRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // RebuildDocumentPeopleRequestOptions is the options needed to make a request to RebuildDocumentPeople.
 type RebuildDocumentPeopleRequestOptions struct {
 	Body *RebuildDocumentPeopleBody
@@ -30569,6 +30644,8 @@ type SplitPersonBody = SplitPersonRequest
 
 type DecideFaceCandidateBody = FaceCandidateDecisionRequest
 
+type SyncMsgvaultSenderBody = MsgvaultSenderRequest
+
 type RebuildDocumentPeopleBody = PeopleRebuildRequest
 
 type CreatePhotoAlbumBody = CreatePhotoAlbumRequest
@@ -32152,6 +32229,10 @@ type ListFaceCandidatesErrorResponse = Error
 type DecideFaceCandidateResponse = api.FaceCandidateDecisionResult
 
 type DecideFaceCandidateErrorResponse = Error
+
+type SyncMsgvaultSenderResponse = api.MsgvaultSenderReceipt
+
+type SyncMsgvaultSenderErrorResponse = Error
 
 type RebuildDocumentPeopleResponse = api.PeopleBuild
 
@@ -33766,6 +33847,12 @@ type MovePathRequest struct {
 }
 
 type MovePhotoRejectsRequest = api.MovePhotoRejectsRequest
+
+type MsgvaultSender = api.MsgvaultSender
+
+type MsgvaultSenderReceipt = api.MsgvaultSenderReceipt
+
+type MsgvaultSenderRequest = api.MsgvaultSenderRequest
 
 type NativeGlyph = pdfproduction.NativeGlyph
 

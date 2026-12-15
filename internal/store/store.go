@@ -80,7 +80,8 @@ type Store struct {
 // by this binary. It is intentionally independent of metadata JSONL's logical
 // format version: physical schema changes can rebuild through the same logical
 // format without changing that portable contract.
-const currentStorageSchemaVersion = 50
+const currentStorageSchemaVersion = 51
+const msgvaultSendersStorageSchemaVersion = 51
 const auditEventSequenceStorageSchemaVersion = 46
 const supersessionStorageSchemaVersion = 49
 const photoSuggestionsStorageSchemaVersion = 43

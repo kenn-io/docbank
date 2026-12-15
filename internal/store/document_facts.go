@@ -215,6 +215,16 @@ func (s *Store) unresolvedPeopleFactsTx(ctx context.Context, tx *sql.Tx, version
 	if err != nil {
 		return nil, err
 	}
+	senders, err := msgvaultSenderClaimsTx(ctx, tx, versionID)
+	if err != nil {
+		return nil, err
+	}
+	for _, sender := range senders.actors {
+		if !safe && sender.Address != "" {
+			sender.DisplayName = sender.Address
+		}
+		actors = append(actors, sender)
+	}
 	type occurrenceInfo struct {
 		label             string
 		sensitive, linked bool
@@ -277,7 +287,7 @@ func (s *Store) unresolvedPeopleFactsTx(ctx context.Context, tx *sql.Tx, version
 		if !strings.HasPrefix(key.actorKey, "name_alias:") && document.ValidPersonIdentityText(key.actorKey) {
 			bound, seen := boundActors[key.actorKey]
 			if !seen {
-				people, err := peopleBoundToActorKeyTx(ctx, tx, key.actorKey)
+				people, err := senders.bindings(ctx, tx, key.actorKey)
 				if err != nil {
 					return nil, err
 				}
