@@ -21,29 +21,30 @@ func checkVectorIndexPublicationRollbackPostgres(t *testing.T) {
 	first, found, err := s.ClaimVectorIndexBuild(t.Context(), source.VectorSpaceID, source.ManifestChecksum, "builder\\one\x00", now, time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
-	prior := vectorIndexGenerationFixture("prior", source, []byte("prior"), now)
-	require.NoError(t, s.StageVectorIndexGeneration(t.Context(), first, prior, now))
-	require.NoError(t, s.PublishVectorIndexGeneration(t.Context(), first, prior.ID, now))
+	staged := stageVectorIndexForTest(t, s, first, source, now, vectorIndexPublish{})
+	prior, err := s.PublishVectorIndexGeneration(t.Context(), first, staged.GenerationID, now)
+	require.NoError(t, err)
 	claim, found, err := s.ClaimVectorIndexBuild(t.Context(), source.VectorSpaceID, source.ManifestChecksum, "next", now.Add(time.Second), time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
-	candidate := vectorIndexGenerationFixture("candidate", source, []byte("candidate"), now)
-	require.NoError(t, s.StageVectorIndexGeneration(t.Context(), claim, candidate, now.Add(time.Second)))
+	candidate := stageVectorIndexForTest(t, s, claim, source, now.Add(time.Second), vectorIndexPublish{Rebuild: true})
 
 	var role string
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT current_user`).Scan(&role))
 	err = pgstoretest.RevokeColumnUpdates(t.Context(), setup, pgx.Identifier{role}.Sanitize(), "vector_index_build_jobs", "lease_expires_at")
 	require.NoError(t, err)
-	require.ErrorContains(t, s.PublishVectorIndexGeneration(t.Context(), claim, candidate.ID, now.Add(time.Second)), "permission denied")
+	_, err = s.PublishVectorIndexGeneration(t.Context(), claim, candidate.GenerationID, now.Add(time.Second))
+	require.ErrorContains(t, err, "permission denied")
 	active, err := s.ActiveVectorIndexGeneration(t.Context(), source.VectorSpaceID)
 	require.NoError(t, err)
 	require.Equal(t, prior, active)
 	_, err = setup.ExecContext(t.Context(), "GRANT UPDATE ON documents.vector_index_build_jobs TO "+pgx.Identifier{role}.Sanitize())
 	require.NoError(t, err)
-	require.NoError(t, s.PublishVectorIndexGeneration(t.Context(), claim, candidate.ID, now.Add(time.Second)))
+	published, err := s.PublishVectorIndexGeneration(t.Context(), claim, candidate.GenerationID, now.Add(time.Second))
+	require.NoError(t, err)
 	active, err = s.ActiveVectorIndexGeneration(t.Context(), source.VectorSpaceID)
 	require.NoError(t, err)
-	require.Equal(t, candidate, active)
+	require.Equal(t, published, active)
 }
 
 func checkVectorIndexGenerationSnapshotPostgres(t *testing.T) {
@@ -54,14 +55,14 @@ func checkVectorIndexGenerationSnapshotPostgres(t *testing.T) {
 	claim, found, err := s.ClaimVectorIndexBuild(t.Context(), source.VectorSpaceID, source.ManifestChecksum, "first", now, time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
-	prior := vectorIndexGenerationFixture("snapshot-prior", source, []byte("old index"), now)
-	require.NoError(t, s.StageVectorIndexGeneration(t.Context(), claim, prior, now))
-	require.NoError(t, s.PublishVectorIndexGeneration(t.Context(), claim, prior.ID, now))
+	staged := stageVectorIndexForTest(t, s, claim, source, now, vectorIndexPublish{})
+	prior, err := s.PublishVectorIndexGeneration(t.Context(), claim, staged.GenerationID, now)
+	require.NoError(t, err)
 	next, found, err := s.ClaimVectorIndexBuild(t.Context(), source.VectorSpaceID, source.ManifestChecksum, "second", now.Add(time.Second), time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
-	replacement := vectorIndexGenerationFixture("snapshot-next", source, []byte("new index"), now)
-	require.NoError(t, s.StageVectorIndexGeneration(t.Context(), next, replacement, now.Add(time.Second)))
+	candidate := stageVectorIndexForTest(t, s, next, source, now.Add(time.Second), vectorIndexPublish{Rebuild: true})
+	var replacement VectorIndexGenerationRecord
 	conn, err := s.db.Conn(t.Context())
 	require.NoError(t, err)
 	var config *pgx.ConnConfig
@@ -74,7 +75,9 @@ func checkVectorIndexGenerationSnapshotPostgres(t *testing.T) {
 	require.NoError(t, conn.Close())
 	replaced := false
 	config.Tracer = &afterFirstSelect{run: func() {
-		require.NoError(t, s.PublishVectorIndexGeneration(t.Context(), next, replacement.ID, now.Add(time.Second)))
+		var err error
+		replacement, err = s.PublishVectorIndexGeneration(t.Context(), next, candidate.GenerationID, now.Add(time.Second))
+		require.NoError(t, err)
 		removed, err := s.ReclaimVectorIndexGenerations(t.Context(), now.Add(2*time.Second))
 		require.NoError(t, err)
 		require.Equal(t, 1, removed)
@@ -128,16 +131,17 @@ func checkVectorReaderRejectsConcurrentHeadReplacementPostgres(t *testing.T) {
 	t.Parallel()
 	s, _, source := publishedVectorIndexFixture(t, newPostgresQueryStore(t))
 	now := time.Now().UTC()
-	prior := vectorIndexGenerationFixture("leased-old", source, []byte("old index"), now)
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, prior))
+	publishVectorIndexForTest(t, s, source.VectorSpaceID, now, vectorIndexPublish{})
 	next, found, err := s.ClaimVectorIndexBuild(t.Context(), source.VectorSpaceID, source.ManifestChecksum, "replacement", now, time.Minute)
 	require.NoError(t, err)
 	require.True(t, found)
-	replacement := vectorIndexGenerationFixture("leased-next", source, []byte("new index"), now)
-	require.NoError(t, s.StageVectorIndexGeneration(t.Context(), next, replacement, now))
+	candidate := stageVectorIndexForTest(t, s, next, source, now, vectorIndexPublish{Rebuild: true})
+	var replacement VectorIndexGenerationRecord
 	replaced := false
 	reader := postgresSnapshotReader(t, s, func() {
-		require.NoError(t, s.PublishVectorIndexGeneration(t.Context(), next, replacement.ID, now))
+		var err error
+		replacement, err = s.PublishVectorIndexGeneration(t.Context(), next, candidate.GenerationID, now)
+		require.NoError(t, err)
 		removed, err := s.ReclaimVectorIndexGenerations(t.Context(), now)
 		require.NoError(t, err)
 		require.Equal(t, 1, removed)

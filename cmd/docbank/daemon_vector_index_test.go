@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -44,5 +46,24 @@ func TestVectorIndexRetryPolicyClassifiesStoreFailures(t *testing.T) {
 		{"fenced", packstore.ErrStoreFenced, false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) { require.Equal(t, testCase.want, retryable(testCase.cause)) })
+	}
+}
+
+func TestVectorIndexTransientErrorClassifiesStoreFailures(t *testing.T) {
+	transient := vectorIndexTransientError(store.DefaultSQLiteDriver().IsBusy)
+	for _, testCase := range []struct {
+		name  string
+		cause error
+		want  bool
+	}{
+		{"temporarily unavailable", fmt.Errorf("reading vector payload: %w", packstore.ErrStoreUnavailable), true},
+		{"unclassified storage error", errors.New("synthetic vector table is missing"), false},
+		{"physically missing", packstore.ErrPhysicalMissing, false},
+		{"corrupt", packstore.ErrPhysicalCorrupt, false},
+		{"fenced", packstore.ErrStoreFenced, false},
+		{"unavailable and corrupt", errors.Join(packstore.ErrStoreUnavailable, packstore.ErrPhysicalCorrupt), false},
+		{"unavailable and fenced", errors.Join(packstore.ErrStoreUnavailable, packstore.ErrStoreFenced), false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) { require.Equal(t, testCase.want, transient(testCase.cause)) })
 	}
 }

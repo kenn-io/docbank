@@ -2,11 +2,17 @@ package mcp
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
@@ -224,5 +230,153 @@ func TestSearchDocumentsValidatesBeforeSemanticGuidance(t *testing.T) {
 			require.Equal(t, "lexical", output["actual_mode"])
 			require.Contains(t, output["skipped_reasons"], "Profile \"images\" has no available search by meaning. Run docbank processing local to add it.")
 		}
+	}
+}
+
+func TestSearchFailureGuidanceForMissingPgvector(t *testing.T) {
+	t.Parallel()
+	guidance := searchFailureGuidance("vector_backend_unavailable")
+	require.Contains(t, guidance, "pgvector")
+	require.Contains(t, guidance, "USAGE")
+	require.Contains(t, guidance, "extension schema")
+	require.NotContains(t, guidance, "--consent", "missing pgvector must not advise building indexes with --consent")
+
+	for _, tc := range []struct {
+		name string
+		tool string
+		err  error
+	}{
+		{"embedded search_documents", "search_documents", store.ErrVectorIndexBackendUnavailable},
+		{"daemon search_documents", "search_documents", &api.Error{Code: "vector_backend_unavailable", Detail: "missing pgvector"}},
+		{"embedded answer_question", "answer_question", store.ErrVectorIndexBackendUnavailable},
+		{"daemon answer_question", "answer_question", &api.Error{Code: "vector_backend_unavailable", Detail: "missing pgvector"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, rpcErr := readToolFailure(slog.Default(), tc.tool, tc.err)
+			require.NoError(t, rpcErr)
+			require.NotNil(t, result)
+			require.True(t, result.IsError)
+			output, ok := result.StructuredContent.(toolErrorOutput)
+			require.True(t, ok)
+			require.Equal(t, "vector_backend_unavailable", output.Code)
+			require.Contains(t, output.Message, "pgvector")
+			require.Contains(t, output.Message, "USAGE")
+			require.NotContains(t, output.Message, "internal Docbank MCP error")
+		})
+	}
+}
+
+func TestSearchDocumentsVectorBackendUnavailableFallback(t *testing.T) {
+	t.Parallel()
+	profiles := []api.ProcessingProfileSummary{
+		{Name: "a-primary", Fingerprint: strings.Repeat("a", 64), EmbeddingBindings: []string{"first", "second"}, QueryEmbeddingBindings: []string{"first", "second"}},
+		{Name: "z-backup", Fingerprint: strings.Repeat("b", 64), EmbeddingBindings: []string{"other"}, QueryEmbeddingBindings: []string{"other"}},
+	}
+	for _, tc := range []struct {
+		name         string
+		profile      string
+		mode         string
+		wantAttempts []string
+		wantErrCode  string
+	}{
+		{
+			name:         "automatic mode without profile falls back to lexical once",
+			mode:         "auto",
+			wantAttempts: []string{"a-primary:first:hybrid", "a-primary::lexical"},
+		},
+		{
+			name:         "explicit hybrid mode falls back to lexical with guidance",
+			profile:      "a-primary",
+			mode:         "hybrid",
+			wantAttempts: []string{"a-primary:first:hybrid", "a-primary::lexical"},
+		},
+		{
+			name:         "explicit semantic mode without profile fails",
+			mode:         "semantic",
+			wantAttempts: []string{"a-primary:first:semantic"},
+			wantErrCode:  "vector_backend_unavailable",
+		},
+		{
+			name:         "explicit semantic mode with profile fails",
+			profile:      "a-primary",
+			mode:         "semantic",
+			wantAttempts: []string{"a-primary:first:semantic"},
+			wantErrCode:  "vector_backend_unavailable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var attempts []string
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/processing/profiles":
+					writeDaemonJSON(t, w, profiles)
+				case "/api/v1/search":
+					var request api.DocumentSearchRequest
+					if !assert.NoError(t, json.UnmarshalRead(r.Body, &request)) {
+						return
+					}
+					attempts = append(attempts, request.Profile+":"+request.BindingID+":"+request.Mode)
+					if request.Mode != "lexical" {
+						w.Header().Set("Content-Type", "application/problem+json")
+						w.WriteHeader(http.StatusConflict)
+						_, _ = fmt.Fprint(w, `{"status":409,"code":"vector_backend_unavailable","detail":"missing pgvector"}`)
+						return
+					}
+					writeDaemonJSON(t, w, api.DocumentSearchReport{
+						RequestedMode: "lexical",
+						ActualMode:    "lexical",
+						Coverage:      api.DocumentSearchCoverage{State: "complete", ScopedDocuments: 1, CompleteDocuments: 1},
+						Degradations:  []string{},
+						Results: []api.DocumentSearchResult{{
+							VaultUID:         testVaultID,
+							Rank:             1,
+							LexicalRank:      1,
+							NodeID:           1,
+							Path:             "/refund.txt",
+							ContentVersionID: testVersionID,
+							Score:            1,
+							Evidence:         []api.DocumentEvidenceReference{{Kind: "node_name"}},
+						}},
+					})
+				case "/api/v1/documents/resolve":
+					writeDaemonJSON(t, w, api.DocumentSummaryResolveResponse{Items: []api.DocumentSummary{{
+						NodeID:           1,
+						ContentVersionID: testVersionID,
+						Path:             "/refund.txt",
+						Name:             "refund.txt",
+						MediaType:        "text/plain",
+						ModifiedAt:       "2025-01-01T00:00:00Z",
+						Size:             16,
+					}}})
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(daemon.Close)
+			server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, daemon.URL))
+			args := map[string]any{"query": "refund", "mode": tc.mode, "filters": map[string]any{}}
+			if tc.profile != "" {
+				args["profile"] = tc.profile
+			}
+			output := exportCall(t, server, "search_documents", args)
+			require.Equal(t, tc.wantAttempts, attempts)
+			if tc.wantErrCode != "" {
+				require.Equal(t, tc.wantErrCode, output["code"])
+				require.Contains(t, fmt.Sprint(output["message"]), "pgvector")
+				require.Contains(t, fmt.Sprint(output["message"]), "USAGE")
+				return
+			}
+			require.Equal(t, "lexical", output["actual_mode"])
+			require.Equal(t, tc.mode, output["requested_mode"])
+			require.Contains(t, output["skipped_reasons"], "vector_backend_unavailable")
+			require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "pgvector")
+			require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "USAGE")
+			results, ok := output["results"].([]any)
+			require.True(t, ok)
+			require.Len(t, results, 1)
+		})
 	}
 }

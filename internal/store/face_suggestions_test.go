@@ -2,14 +2,21 @@ package store
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/kit/packstore"
 )
 
 func TestFaceCandidateRejectionAfterSourceUnavailable(t *testing.T) {
@@ -597,4 +604,207 @@ func checkFaceCandidateCurrentScope(t *testing.T, newStore func(*testing.T) *Sto
 	require.NoError(t, err)
 	require.EqualValues(t, 2, total)
 	require.Len(t, page, 2)
+}
+
+type noopRenditionBlobReader struct{}
+
+func (noopRenditionBlobReader) OpenStreamContext(context.Context, string) (packstore.VerifiedReadCloser, int64, error) {
+	return nil, 0, os.ErrNotExist
+}
+
+type memoryRenditionBlobReader map[string][]byte
+
+func (m memoryRenditionBlobReader) OpenStreamContext(_ context.Context, hash string) (packstore.VerifiedReadCloser, int64, error) {
+	payload, ok := m[hash]
+	if !ok {
+		return nil, 0, os.ErrNotExist
+	}
+	return &visualPreviewVerifiedReader{Reader: bytes.NewReader(payload)}, int64(len(payload)), nil
+}
+
+func seedDecidePersonCandidateWithPublishedFaceIndex(t *testing.T, s *Store, reader RenditionBlobReader) (FaceCandidate, memoryRenditionBlobReader) {
+	t.Helper()
+	ctx := t.Context()
+	s, _, profile, _ := seedEmbeddingCatalog(t, s)
+	storedBlobs := memoryRenditionBlobReader{}
+
+	person, err := s.CreatePerson(ctx, "Ada", "operator")
+	require.NoError(t, err)
+	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
+	hiddenNode := browsePhotoNode(t, s, "hidden-ref.jpg", fakeHash("c9"), "image/jpeg")
+	hiddenAsset, err := s.PhotoAssetForNode(ctx, hiddenNode.ID)
+	require.NoError(t, err)
+	_, err = s.SetPhotoAssetHidden(ctx, hiddenAsset.ID, hiddenAsset.Revision, true)
+	require.NoError(t, err)
+
+	namedNode := browsePhotoNode(t, s, "named-ref.jpg", fakeHash("a1"), "image/jpeg")
+	namedFace, _, err := s.CreatePhotoFace(ctx, namedNode.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, person.PersonID)
+	require.NoError(t, err)
+	candNode := browsePhotoNode(t, s, "candidate.jpg", fakeHash("b2"), "image/jpeg")
+	candFace, _, err := s.CreatePhotoFace(ctx, candNode.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
+	require.NoError(t, err)
+
+	// Publish real face embeddings for both visible photos and build a face
+	// vector index so authorizedFaceCandidatesTx must open and read the face
+	// index to authorize the named candidate without falling back to blobs.
+	recipe, err := document.BuiltInVisualPreviewRecipe("grid")
+	require.NoError(t, err)
+	descriptor := embeddingCatalogDescriptor()
+	descriptor.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputFace}
+	descriptor, err = document.NewEmbeddingDescriptor(descriptor)
+	require.NoError(t, err)
+	var portable document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &portable))
+	const faceBindingID = "optional"
+	for i := range portable.Embeddings {
+		if portable.Embeddings[i].Name == faceBindingID {
+			portable.Embeddings[i].InputKind = document.EmbeddingInputFace
+			portable.Embeddings[i].Descriptor.Fingerprint = descriptor.Fingerprint
+		}
+	}
+	canonicalProfile, fingerprints, err := document.CanonicalProfile(portable)
+	require.NoError(t, err)
+	profile.CanonicalProfile, profile.Fingerprint = canonicalProfile, fingerprints.Profile
+	profile.RenditionRequestFingerprint = fingerprints.RenditionRequest
+	profile.EvidenceLexicalFingerprint = fingerprints.EvidenceLexical
+	profile.RetentionDisclosureFingerprint = fingerprints.RetentionDisclosure
+	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		return ensureProcessingProfileTx(ctx, tx, profile, s.postgresSchema != "")
+	}))
+
+	faceSpace := fingerprints.VectorSpace[faceBindingID]
+	faceVectors := map[string][][]float32{}
+	for i, item := range []struct {
+		node Node
+		face PhotoFace
+	}{{namedNode, namedFace}, {candNode, candFace}} {
+		preview, err := s.PublishVisualPreview(ctx, item.node.CurrentVersionID,
+			readyVisualPreviewWithRecipe(t, item.node.BlobHash, fakeHash(strconv.Itoa(10+i)), 9, recipe),
+			&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+		require.NoError(t, err)
+		gen := EmbeddingInputGenerationRecord{
+			SourceVersionID:              item.node.CurrentVersionID,
+			ProcessingProfileFingerprint: profile.Fingerprint,
+			EvidenceFingerprint:          preview.Checksum,
+			TokenizerFingerprint:         testSHA256([]byte("face-tok")),
+			ChunkPolicyFingerprint:       FaceEmbeddingPolicyFingerprint(),
+			FormatterFingerprint:         testSHA256([]byte("face-fmt")),
+			GenerationChecksum:           preview.Preview.Output.BlobSHA256,
+			Inputs: []EmbeddingInputReference{{
+				ID:               item.face.FaceID,
+				RenderedChecksum: FaceEmbeddingChecksum(preview.Preview.Output.BlobSHA256, item.face),
+			}},
+			CreatedAt: embeddingCatalogTime,
+		}
+		gen.ID = FaceEmbeddingGenerationID(gen, faceBindingID)
+		vecSet, err := document.NewVectorSetV1(document.VectorSetV1Input{
+			VectorSpaceFingerprint: faceSpace,
+			Metric:                 descriptor.Metric,
+			Normalization:          descriptor.Normalization,
+			Dimension:              8,
+			InputKeys:              []string{item.face.FaceID},
+			InputChecksums:         []string{gen.Inputs[0].RenderedChecksum},
+			Values:                 [][]float64{{1, 0, 0, 0, 0, 0, 0, 0}},
+		})
+		require.NoError(t, err)
+		payload, setID, err := document.EncodeVectorSetV1(vecSet)
+		require.NoError(t, err)
+		payloadHash := testSHA256(payload)
+		storedBlobs[payloadHash] = payload
+		require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			return s.EnsureBlobTx(ctx, tx, payloadHash, int64(len(payload)))
+		}))
+		record := EmbeddingSetRecord{
+			ID: testSHA256([]byte("face-embed-set-" + item.face.FaceID)), VaultID: s.VaultID(),
+			BindingID: faceBindingID, InputKind: document.EmbeddingInputFace,
+			ContentVersionID: item.node.CurrentVersionID, ProcessingProfileFingerprint: profile.Fingerprint,
+			EmbeddingInputFingerprint: fingerprints.EmbeddingInput[faceBindingID],
+			VectorSpace: EmbeddingVectorSpaceRecord{
+				ID: faceSpace, ContractVersion: EmbeddingVectorSpaceContractV1, Descriptor: descriptor,
+			},
+			InputGeneration: gen,
+			VectorSet: EmbeddingVectorSetRecord{
+				ID: setID, ContractVersion: EmbeddingVectorSetContractV1, VectorSpaceID: faceSpace,
+				PayloadBlobHash: payloadHash, PayloadChecksum: setID, Payload: payload,
+			},
+			CreatedAt: embeddingCatalogTime,
+		}
+		require.NoError(t, s.StageEmbeddingSet(ctx, record))
+		require.NoError(t, s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{
+			FencingToken: 1,
+			Key:          EmbeddingHeadKey{ContentVersionID: item.node.CurrentVersionID, BindingID: faceBindingID, InputKind: document.EmbeddingInputFace},
+			SetID:        record.ID, VectorSpaceID: faceSpace,
+			ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
+		}))
+		faceVectors[setID] = [][]float32{{1, 0, 0, 0, 0, 0, 0, 0}}
+	}
+	publishVectorIndexForTest(t, s, faceSpace, time.Now().UTC(), vectorIndexPublish{Vectors: faceVectors})
+
+	group, err := NewFaceCandidate([]FaceSuggestionFace{{PhotoFace: candFace}}, person.PersonID, person.DisplayName)
+	require.NoError(t, err)
+	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{group}))
+	if reader == nil {
+		reader = storedBlobs
+	}
+	page, total, err := s.FaceCandidates(ctx, reader, 24, 0)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, page, 1)
+	require.Equal(t, person.PersonID, page[0].SuggestedPersonID)
+	return page[0], storedBlobs
+}
+
+// TestDecidePersonCandidateColdSQLiteStoreDoesNotDeadlock verifies that
+// calling DecidePersonCandidate with a non-nil blob reader, locked hidden
+// photos, a named face candidate, and a published face index on a freshly
+// reopened SQLite store opens and reads the face index inside the write
+// transaction without deadlocking on s.writeDB.
+func TestDecidePersonCandidateColdSQLiteStoreDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "vault.db")
+	s, err := Open(ctx, dbPath, DefaultSQLiteDriver())
+	require.NoError(t, err)
+	candidate, _ := seedDecidePersonCandidateWithPublishedFaceIndex(t, s, noopRenditionBlobReader{})
+	require.NoError(t, s.Close())
+
+	// Reopen a cold Store and immediately decide the named candidate with a
+	// bounded context and a blob reader that returns ErrNotExist, proving
+	// authorizedFaceCandidatesTx opened and read the published face index
+	// inside the write transaction without deadlocking.
+	reopened, err := Open(ctx, dbPath, DefaultSQLiteDriver())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	const coldDecideTimeout = 10 * time.Second
+	decideCtx, cancel := context.WithTimeout(ctx, coldDecideTimeout)
+	defer cancel()
+	decided, err := reopened.DecidePersonCandidate(decideCtx, noopRenditionBlobReader{}, CandidateDecision{
+		CandidateID:      candidate.CandidateID,
+		ExpectedRevision: candidate.Revision,
+		Action:           "reject",
+		FaceOnly:         true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "rejected", decided.State)
+}
+
+// checkDecidePersonCandidatePublishedFaceIndexPostgres verifies that deciding
+// a named face candidate inside DecidePersonCandidate's PostgreSQL write
+// transaction with locked hidden photos and a published face index does not
+// self-deadlock on the advisory writer lock.
+func checkDecidePersonCandidatePublishedFaceIndexPostgres(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	s := newPostgresQueryStore(t)
+	candidate, blobs := seedDecidePersonCandidateWithPublishedFaceIndex(t, s, nil)
+	decideCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	decided, err := s.DecidePersonCandidate(decideCtx, blobs, CandidateDecision{
+		CandidateID:      candidate.CandidateID,
+		ExpectedRevision: candidate.Revision,
+		Action:           "reject",
+		FaceOnly:         true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "rejected", decided.State)
 }

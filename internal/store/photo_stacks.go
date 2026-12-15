@@ -440,7 +440,6 @@ func (s *Store) PhotoStackGroups(ctx context.Context, ids []string, hidden bool,
 		}
 		position[id] = i
 	}
-	ctx = s.snapshotVectorCache(ctx)
 	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
 		if hidden {
 			if _, err := s.hiddenSession(ctx, tx); err != nil {
@@ -521,7 +520,7 @@ func checkPhotoStackTargetTx(ctx context.Context, tx *sql.Tx, wanted PhotoAuthor
 // DecidePhotoStack applies one decision to an observed stack in one
 // transaction. The submitted members must still form one stack under the
 // stored folder and capture keys, and every file must keep its observed revision.
-func (s *Store) DecidePhotoStack(ctx context.Context, request PhotoStackDecision) (PhotoAuthoredReceipt, error) {
+func (s *Store) DecidePhotoStack(ctx context.Context, request PhotoStackDecision) (receipt PhotoAuthoredReceipt, err error) {
 	if !slices.Contains(request.AssetIDs, request.CurrentID) {
 		return PhotoAuthoredReceipt{}, fmt.Errorf("%w: current_id must belong to asset_ids", ErrInvalidPhotoAsset)
 	}
@@ -534,8 +533,7 @@ func (s *Store) DecidePhotoStack(ctx context.Context, request PhotoStackDecision
 		}
 	}
 	var vectors *photoStackVectorReader
-	ctx = s.snapshotVectorCache(ctx)
-	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		vectors, err = s.newPhotoStackVectorReader(ctx, tx)
 		return err
@@ -543,21 +541,24 @@ func (s *Store) DecidePhotoStack(ctx context.Context, request PhotoStackDecision
 	if err != nil {
 		return PhotoAuthoredReceipt{}, err
 	}
+	defer func() { err = errors.Join(err, vectors.Close(ctx)) }()
 	return s.decidePhotoStack(ctx, request, vectors)
 }
 
 func (s *Store) decidePhotoStack(ctx context.Context, request PhotoStackDecision, vectors *photoStackVectorReader) (PhotoAuthoredReceipt, error) {
 	var result PhotoAuthoredReceipt
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) (txErr error) {
 		heads, err := vectorHeads(ctx, tx, "image")
 		if err != nil {
 			return err
 		}
 		if !maps.Equal(heads, vectors.heads) {
-			vectors, err = s.newPhotoStackVectorReader(ctx, tx)
+			reopened, err := s.newPhotoStackVectorReader(ctx, tx)
 			if err != nil {
 				return err
 			}
+			defer func() { txErr = errors.Join(txErr, reopened.Close(ctx)) }()
+			vectors = reopened
 		}
 		if request.Hidden {
 			if _, err := s.hiddenSession(ctx, tx); err != nil {
@@ -1269,6 +1270,7 @@ func (s *Store) listPhotoStackPage(
 	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, vectors.Close(ctx)) }()
 	pager, err := newPhotoStackPager(ctx, q, scope, gap, descending, fingerprint, vectors)
 	if err != nil {
 		return err

@@ -6,7 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -17,9 +20,10 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/packstore"
 )
 
-func TestIndexWorkerRebuildPublishesValidatedSearchableGeneration(t *testing.T) {
+func TestIndexWorkerRebuildPublishesSourceMembership(t *testing.T) {
 	t.Parallel()
 	catalog, space := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
@@ -28,40 +32,35 @@ func TestIndexWorkerRebuildPublishesValidatedSearchableGeneration(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, space, record.VectorSpaceID)
 	assert.Equal(t, catalog.source.ManifestChecksum, record.SourceManifestChecksum)
-	assert.Equal(t, record.ID, catalog.active.ID)
-	assert.Equal(t, 1, catalog.stageCalls)
+	assert.Equal(t, record, catalog.active[space])
+	assert.Equal(t, 2, record.RowCount)
+	assert.Equal(t, []string{catalog.source.Members[0].VectorSetID}, catalog.saved)
 	assert.Equal(t, 1, catalog.publishCalls)
-
-	lease, err := worker.Acquire(t.Context(), space, "test-reader")
-	require.NoError(t, err)
-	neighbors, err := lease.Search([]float32{1, 0}, 1)
-	require.NoError(t, err)
-	require.Len(t, neighbors, 1)
-	assert.Equal(t, catalog.source.Members[0].VectorSetID, neighbors[0].SetID)
-	require.NoError(t, lease.Release(t.Context()))
 }
 
-func TestIndexWorkerCorruptCandidateAndDriftLeavePriorGenerationActive(t *testing.T) {
+func TestIndexWorkerFailedUpdateLeavesPriorGenerationActive(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
 		name    string
 		arrange func(*fakeIndexCatalog)
 		want    error
 	}{
-		{"corrupt candidate", func(c *fakeIndexCatalog) { c.corruptLoadedCandidate = true }, ErrVectorIndexCandidateInvalid},
+		{"non-canonical payload", func(c *fakeIndexCatalog) {
+			c.payloads[c.source.Members[0].PayloadBlobHash] = []byte("not a vector set")
+		}, ErrVectorIndexCandidateInvalid},
 		{"membership drift", func(c *fakeIndexCatalog) { c.publishErr = store.ErrVectorIndexSourceStale }, store.ErrVectorIndexSourceStale},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			catalog, space := newIndexCatalogFixture(t)
-			prior := store.VectorIndexGenerationRecord{ID: indexWorkerHash("prior"),
-				VectorSpaceID: space, SourceManifestChecksum: indexWorkerHash("prior-source"),
-				IndexManifestChecksum: indexWorkerHash("prior-index"), Bytes: []byte("prior"),
-				RowCount: 1, BuiltAt: indexWorkerTime(indexWorkerNow)}
-			catalog.active = prior
+			prior := store.VectorIndexGenerationRecord{ID: indexWorkerHash("prior"), VectorSpaceID: space,
+				SourceManifestChecksum: indexWorkerHash("prior-source"), RowCount: 1, CreatedAt: indexWorkerTime(indexWorkerNow)}
+			catalog.active[space] = prior
+			catalog.generations[prior.ID] = map[string]bool{}
 			testCase.arrange(catalog)
 			_, err := newIndexWorkerForTest(t, catalog).Rebuild(t.Context(), space)
 			require.ErrorIs(t, err, testCase.want)
-			assert.Equal(t, prior, catalog.active)
+			assert.Equal(t, prior, catalog.active[space])
+			assert.Equal(t, []bool{false}, catalog.prepared, "a source failure must not start a replacement generation")
 		})
 	}
 }
@@ -81,7 +80,6 @@ func TestIndexWorkerConcurrentRebuildSharesOneBuild(t *testing.T) {
 	require.NoError(t, <-results)
 	require.NoError(t, <-results)
 	assert.Equal(t, 1, catalog.readCalls)
-	assert.Equal(t, 1, catalog.stageCalls)
 	assert.Equal(t, 1, catalog.publishCalls)
 }
 
@@ -112,7 +110,8 @@ func TestIndexWorkerRestoreRebuildsIncludedAndReportsOmittedWithoutProvider(t *t
 		ExternalReembeddingRequired: true,
 	}}, report.Unavailable)
 	assert.Equal(t, report.Unavailable, included.recordedUnavailable)
-	assert.Equal(t, 0, included.providerCalls, "the catalog exposes no provider operation to restore")
+	_, published := included.active[omittedSpace]
+	assert.False(t, published, "a space with a missing payload must not publish a partial generation")
 }
 
 func TestIndexWorkerRestoreSkipsSpacesWithoutEligibleMembership(t *testing.T) {
@@ -128,54 +127,282 @@ func TestIndexWorkerRestoreSkipsSpacesWithoutEligibleMembership(t *testing.T) {
 	assert.Empty(t, report.Unavailable)
 }
 
+func TestIndexWorkerUpdatesPublishedGenerationInPlace(t *testing.T) {
+	t.Parallel()
+	catalog, space := newIndexCatalogFixture(t)
+	worker := newIndexWorkerForTest(t, catalog)
+	first, err := worker.Rebuild(t.Context(), space)
+	require.NoError(t, err)
+	firstSet := catalog.source.Members[0].VectorSetID
+
+	// A new document brings a new vector set, and a second profile reuses the
+	// first set under another embedding set.
+	added := catalog.addMember(t, space, "added", [][]float64{{1, 1}})
+	shared := catalog.source.Members[0]
+	shared.EmbeddingSetID = indexWorkerHash("second-profile-set")
+	catalog.setMembers(space, "with-added", append(slices.Clone(catalog.source.Members), added, shared))
+	reads := catalog.readCalls
+
+	second, err := worker.Rebuild(t.Context(), space)
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, second.ID, "new members update the published generation in place")
+	assert.Equal(t, catalog.source.ManifestChecksum, second.SourceManifestChecksum)
+	assert.Equal(t, 3, second.RowCount)
+	assert.Equal(t, 1, catalog.readCalls-reads, "only the new vector set is read")
+	assert.Equal(t, []string{firstSet, added.VectorSetID}, catalog.saved)
+
+	catalog.setMembers(space, "without-added", []store.VectorIndexMember{catalog.source.Members[0], shared})
+	reads = catalog.readCalls
+	third, err := worker.Rebuild(t.Context(), space)
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, third.ID)
+	assert.Equal(t, []string{added.VectorSetID}, catalog.removed)
+	assert.Equal(t, reads, catalog.readCalls, "removing a member reads no payload")
+	assert.Equal(t, 2, third.RowCount)
+	assert.Equal(t, []bool{false, false, false}, catalog.prepared)
+}
+
+func TestIndexWorkerRebuildsUnusableGenerationOnce(t *testing.T) {
+	t.Parallel()
+	unusable := errors.New("synthetic vector table is missing")
+	for _, testCase := range []struct {
+		name    string
+		saveErr error
+		missing bool
+		rebuild bool
+		want    error
+	}{
+		{name: "unusable generation", saveErr: unusable, rebuild: true},
+		{name: "fenced claim", saveErr: store.ErrVectorIndexBuildFenced, want: store.ErrVectorIndexBuildFenced},
+		{name: "stale source", saveErr: store.ErrVectorIndexSourceStale, want: store.ErrVectorIndexSourceStale},
+		{name: "missing payload", missing: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			catalog, space := newIndexCatalogFixture(t)
+			worker := newIndexWorkerForTest(t, catalog)
+			retryEverything(worker)
+			first, err := worker.Rebuild(t.Context(), space)
+			require.NoError(t, err)
+			added := catalog.addMember(t, space, "added", [][]float64{{1, 1}})
+			catalog.setMembers(space, "with-added", append(slices.Clone(catalog.source.Members), added))
+			catalog.failGeneration, catalog.saveErr = first.ID, testCase.saveErr
+			if testCase.missing {
+				catalog.unavailable[added.PayloadBlobHash] = true
+			}
+
+			record, err := worker.Rebuild(t.Context(), space)
+			if !testCase.rebuild {
+				if testCase.missing {
+					_, ok := errors.AsType[*unavailableVectorSourceError](err)
+					require.True(t, ok, "missing payload reports unavailable coverage: %v", err)
+				} else {
+					require.ErrorIs(t, err, testCase.want)
+				}
+				assert.Equal(t, []bool{false, false}, catalog.prepared, "no replacement generation")
+				assert.Equal(t, first, catalog.active[space])
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []bool{false, false, true}, catalog.prepared)
+			assert.NotEqual(t, first.ID, record.ID, "the replacement is a new generation")
+			assert.Equal(t, record, catalog.active[space])
+			assert.Equal(t, map[string]bool{catalog.source.Members[0].VectorSetID: true, added.VectorSetID: true},
+				catalog.generations[record.ID], "the replacement holds every member")
+		})
+	}
+}
+
+func TestIndexWorkerRenewsBuildClaimDuringLongUpdate(t *testing.T) {
+	t.Parallel()
+	catalog, space := newIndexCatalogFixture(t)
+	// Three sets of one full save batch each.
+	var members []store.VectorIndexMember
+	for set := range 3 {
+		rows := make([][]float64, vectorIndexSaveBatchRows)
+		for row := range rows {
+			rows[row] = []float64{float64(set*vectorIndexSaveBatchRows + row + 1)}
+		}
+		members = append(members, catalog.addMemberDimension(t, space, fmt.Sprintf("batch-%d", set), 1, rows))
+	}
+	catalog.setMembers(space, "long", members)
+	// Each clock reading advances five seconds, so a 30-second claim expires
+	// before the last batch unless the worker renews it.
+	at := indexWorkerNow
+	worker := newIndexWorkerForTest(t, catalog)
+	worker.buildLease = 30 * time.Second
+	worker.clock = func() time.Time { at = at.Add(5 * time.Second); return at }
+
+	record, err := worker.Rebuild(t.Context(), space)
+	require.NoError(t, err)
+	assert.Equal(t, 3*vectorIndexSaveBatchRows, record.RowCount)
+	assert.GreaterOrEqual(t, len(catalog.renewals), 2)
+	assert.Len(t, catalog.saveBatches, 3, "each full batch is saved on its own")
+}
+
+func TestIndexWorkerScanSkipsBrokenSpace(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name, reported string
+		arrange        func(*fakeIndexCatalog, store.VectorIndexMember)
+	}{
+		{"non-canonical payload", "candidate is invalid", func(c *fakeIndexCatalog, broken store.VectorIndexMember) {
+			c.payloads[broken.PayloadBlobHash] = []byte("not a vector set")
+		}},
+		{"cleanup failure", "synthetic abandonment failure", func(c *fakeIndexCatalog, broken store.VectorIndexMember) {
+			c.publishErrs = map[string]error{broken.VectorSetID: store.ErrVectorIndexSourceStale}
+			c.abandonErr = errors.New("synthetic abandonment failure")
+		}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				catalog, healthy, broken, brokenMember := newTwoSpaceCatalog(t)
+				testCase.arrange(catalog, brokenMember)
+				supervisor := jobs.New(t.Context(), nil)
+				worker := newIndexWorkerForTest(t, catalog)
+				retryEverything(worker)
+				require.NoError(t, supervisor.StartWorker("vector-index", worker.Run))
+				synctest.Wait()
+
+				snapshot := supervisor.Snapshot()
+				require.Len(t, snapshot, 1)
+				assert.Equal(t, jobs.StatusRunning, snapshot[0].Status, "one broken space must not stop the worker")
+				assert.Contains(t, snapshot[0].Error, broken)
+				assert.Contains(t, snapshot[0].Error, testCase.reported)
+				assert.Contains(t, catalog.active, healthy, "the other space still publishes")
+				assert.NotContains(t, catalog.active, broken)
+				require.NoError(t, supervisor.Shutdown(t.Context()))
+			})
+		})
+	}
+	t.Run("transient error aborts the scan", func(t *testing.T) {
+		catalog, healthy, broken, brokenMember := newTwoSpaceCatalog(t)
+		transient := errors.New("synthetic busy database")
+		catalog.readErrs = map[string]error{brokenMember.PayloadBlobHash: transient}
+		worker := newIndexWorkerForTest(t, catalog)
+		worker.transient = func(err error) bool { return errors.Is(err, transient) }
+		err := worker.scan(t.Context())
+		require.ErrorIs(t, err, transient)
+		assert.Contains(t, err.Error(), broken)
+		assert.NotContains(t, catalog.active, healthy, "the scan stops at the transient failure")
+	})
+}
+
+func TestIndexWorkerWithoutBackendDoesNothing(t *testing.T) {
+	t.Parallel()
+	catalog, _ := newIndexCatalogFixture(t)
+	catalog.noBackend = true
+	worker := newIndexWorkerForTest(t, catalog)
+	require.NoError(t, worker.scan(t.Context()))
+	report, err := worker.Restore(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, report.Rebuilt)
+	assert.Empty(t, report.Unavailable)
+	assert.Empty(t, catalog.listTimes, "spaces are not listed")
+	assert.Zero(t, catalog.readCalls)
+	assert.Nil(t, catalog.recordedUnavailable)
+}
+
 var indexWorkerNow = time.Date(2026, 8, 26, 14, 0, 0, 0, time.UTC)
 
+// fakeIndexCatalog records the worker's index calls. Each generation holds a
+// set of vector set IDs, and publication checks that it holds exactly the
+// claimed membership, as the store does.
 type fakeIndexCatalog struct {
-	activeLoads                                        int
-	listErr                                            error
-	listFailures                                       int
-	listTimes                                          []time.Time
-	abandonErr                                         error
-	reclaimErr                                         error
-	mu                                                 sync.Mutex
-	source                                             store.VectorIndexSource
-	sources                                            map[string]store.VectorIndexSource
-	spaces                                             []string
-	payloads                                           map[string][]byte
-	unavailable                                        map[string]bool
-	staged                                             map[string]store.VectorIndexGenerationRecord
-	active                                             store.VectorIndexGenerationRecord
-	claim                                              store.VectorIndexBuildClaim
-	lease                                              store.VectorIndexReaderLease
-	publishErr                                         error
-	corruptLoadedCandidate                             bool
-	readStarted, allowRead                             chan struct{}
-	readCalls, stageCalls, publishCalls, providerCalls int
-	recordedUnavailable                                []UnavailableVectorCoverage
+	activeLoads             int
+	listErr                 error
+	listFailures            int
+	listTimes               []time.Time
+	abandonErr              error
+	reclaimErr              error
+	mu                      sync.Mutex
+	noBackend               bool
+	source                  store.VectorIndexSource
+	sources                 map[string]store.VectorIndexSource
+	spaces                  []string
+	payloads                map[string][]byte
+	rows                    map[string]int
+	unavailable             map[string]bool
+	readErrs                map[string]error
+	generations             map[string]map[string]bool
+	generationCount         int
+	active                  map[string]store.VectorIndexGenerationRecord
+	claim                   store.VectorIndexBuildClaim
+	publishErr              error
+	publishErrs             map[string]error
+	prepareErrBySpace       map[string]error
+	failGeneration          string
+	saveErr                 error
+	prepared                []bool
+	saved, removed          []string
+	saveBatches             [][]string
+	renewals                []time.Time
+	readStarted, allowRead  chan struct{}
+	readCalls, publishCalls int
+	recordedUnavailable     []UnavailableVectorCoverage
+	recordedUnsupported     map[string]string
+	damaged                 map[string]bool
+	intactChecks            int
 }
 
 func newIndexCatalogFixture(t *testing.T) (*fakeIndexCatalog, string) {
 	t.Helper()
 	space := indexWorkerHash("space")
+	catalog := &fakeIndexCatalog{sources: map[string]store.VectorIndexSource{}, spaces: []string{space},
+		payloads: map[string][]byte{}, rows: map[string]int{}, unavailable: make(map[string]bool),
+		generations: map[string]map[string]bool{}, active: map[string]store.VectorIndexGenerationRecord{}}
+	member := catalog.addMember(t, space, "embedding-set", [][]float64{{1, 0}, {0, 1}})
+	catalog.setMembers(space, "source-manifest", []store.VectorIndexMember{member})
+	return catalog, space
+}
+
+// newTwoSpaceCatalog has a broken space listed before a healthy one.
+func newTwoSpaceCatalog(t *testing.T) (*fakeIndexCatalog, string, string, store.VectorIndexMember) {
+	t.Helper()
+	catalog, healthy := newIndexCatalogFixture(t)
+	broken := indexWorkerHash("broken-space")
+	member := catalog.addMember(t, broken, "broken-set", [][]float64{{0, 1}})
+	catalog.setMembers(broken, "broken-source", []store.VectorIndexMember{member})
+	catalog.spaces = []string{broken, healthy}
+	return catalog, healthy, broken, member
+}
+
+// addMember stores a canonical two-dimensional vector set in space and
+// returns a member naming it.
+func (c *fakeIndexCatalog) addMember(t *testing.T, space, label string, values [][]float64) store.VectorIndexMember {
+	t.Helper()
+	return c.addMemberDimension(t, space, label, 2, values)
+}
+
+func (c *fakeIndexCatalog) addMemberDimension(t *testing.T, space, label string, dimension int, values [][]float64) store.VectorIndexMember {
+	t.Helper()
+	keys := make([]string, len(values))
+	checksums := make([]string, len(values))
+	for row := range values {
+		keys[row] = fmt.Sprintf("%s-row-%d", label, row)
+		checksums[row] = indexWorkerHash(keys[row])
+	}
 	set, err := document.NewVectorSetV1(document.VectorSetV1Input{
 		VectorSpaceFingerprint: space, Metric: document.VectorMetricDotProduct,
-		Normalization: document.VectorNormalizationNone, Dimension: 2,
-		InputKeys:      []string{"row-a", "row-b"},
-		InputChecksums: []string{indexWorkerHash("row-a"), indexWorkerHash("row-b")},
-		Values:         [][]float64{{1, 0}, {0, 1}},
+		Normalization: document.VectorNormalizationNone, Dimension: dimension,
+		InputKeys: keys, InputChecksums: checksums, Values: values,
 	})
 	require.NoError(t, err)
 	payload, setID, err := document.EncodeVectorSetV1(set)
 	require.NoError(t, err)
 	payloadHash := indexWorkerHashBytes(payload)
-	source := store.VectorIndexSource{VectorSpaceID: space,
-		ManifestChecksum: indexWorkerHash("source-manifest"), Members: []store.VectorIndexMember{{
-			EmbeddingSetID: indexWorkerHash("embedding-set"), VectorSetID: setID,
-			PayloadBlobHash: payloadHash, PayloadSize: int64(len(payload)),
-		}}}
-	return &fakeIndexCatalog{source: source, sources: map[string]store.VectorIndexSource{space: source},
-		spaces: []string{space}, payloads: map[string][]byte{payloadHash: payload},
-		unavailable: make(map[string]bool), staged: make(map[string]store.VectorIndexGenerationRecord)}, space
+	c.payloads[payloadHash] = payload
+	c.rows[setID] = len(values)
+	return store.VectorIndexMember{EmbeddingSetID: indexWorkerHash(label), VectorSetID: setID,
+		PayloadBlobHash: payloadHash, PayloadSize: int64(len(payload))}
+}
+
+// setMembers makes members the space's current source membership.
+func (c *fakeIndexCatalog) setMembers(space, manifest string, members []store.VectorIndexMember) {
+	source := store.VectorIndexSource{VectorSpaceID: space, ManifestChecksum: indexWorkerHash(manifest), Members: members}
+	c.sources[space] = source
+	if c.source.VectorSpaceID == "" || c.source.VectorSpaceID == space {
+		c.source = source
+	}
 }
 
 func newIndexWorkerForTest(t *testing.T, catalog *fakeIndexCatalog) *IndexWorker {
@@ -187,6 +414,17 @@ func newIndexWorkerForTest(t *testing.T, catalog *fakeIndexCatalog) *IndexWorker
 	return worker
 }
 
+// retryEverything gives worker the daemon's retry policy, under which Run
+// retries every error. Generation replacement and per-space isolation must
+// still work, because they follow the narrower Transient classification.
+func retryEverything(worker *IndexWorker) {
+	worker.retryable = func(error) bool { return true }
+}
+
+func (c *fakeIndexCatalog) VectorIndexAvailable(context.Context) (bool, error) {
+	return !c.noBackend, nil
+}
+
 func (c *fakeIndexCatalog) CaptureVectorIndexSource(_ context.Context, space string) (store.VectorIndexSource, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -196,7 +434,10 @@ func (c *fakeIndexCatalog) CaptureVectorIndexSource(_ context.Context, space str
 	}
 	return source, nil
 }
+
 func (c *fakeIndexCatalog) ListVectorIndexSpaces(context.Context) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.listTimes = append(c.listTimes, time.Now())
 	if c.listFailures != 0 {
 		c.listFailures--
@@ -204,11 +445,13 @@ func (c *fakeIndexCatalog) ListVectorIndexSpaces(context.Context) ([]string, err
 	}
 	return append([]string(nil), c.spaces...), nil
 }
+
 func (c *fakeIndexCatalog) ReadVectorIndexVectorSet(_ context.Context, member store.VectorIndexMember) ([]byte, error) {
 	c.mu.Lock()
 	c.readCalls++
 	started, allow := c.readStarted, c.allowRead
 	unavailable := c.unavailable[member.PayloadBlobHash]
+	readErr := c.readErrs[member.PayloadBlobHash]
 	payload := bytes.Clone(c.payloads[member.PayloadBlobHash])
 	c.mu.Unlock()
 	if started != nil {
@@ -222,67 +465,216 @@ func (c *fakeIndexCatalog) ReadVectorIndexVectorSet(_ context.Context, member st
 	if unavailable {
 		return nil, store.ErrVectorSetUnavailable
 	}
-	return payload, nil
+	return payload, readErr
 }
+
 func (c *fakeIndexCatalog) ClaimVectorIndexBuild(_ context.Context, space, source, owner string, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.claim = store.VectorIndexBuildClaim{VectorSpaceID: space, SourceManifestChecksum: source, Owner: owner, FencingToken: 1, ExpiresAt: at.Add(lease)}
+	c.claim = store.VectorIndexBuildClaim{VectorSpaceID: space, SourceManifestChecksum: source, Owner: owner, FencingToken: c.claim.FencingToken + 1, ExpiresAt: at.Add(lease)}
 	return c.claim, true, nil
 }
-func (c *fakeIndexCatalog) StageVectorIndexGeneration(_ context.Context, _ store.VectorIndexBuildClaim, record store.VectorIndexGenerationRecord, _ time.Time) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.stageCalls++
-	c.staged[record.ID] = record
+
+// requireClaim fences a call the way the store does: the claim must be the
+// latest and unexpired.
+func (c *fakeIndexCatalog) requireClaim(claim store.VectorIndexBuildClaim, at time.Time) error {
+	if claim != c.claim || !at.Before(c.claim.ExpiresAt) {
+		return store.ErrVectorIndexBuildFenced
+	}
 	return nil
 }
-func (c *fakeIndexCatalog) LoadVectorIndexGeneration(_ context.Context, id string) (store.VectorIndexGenerationRecord, error) {
+
+func (c *fakeIndexCatalog) RenewVectorIndexBuild(_ context.Context, claim store.VectorIndexBuildClaim, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	record := c.staged[id]
-	record.Bytes = bytes.Clone(record.Bytes)
-	if c.corruptLoadedCandidate {
-		record.Bytes[len(record.Bytes)/2] ^= 1
+	if err := c.requireClaim(claim, at); err != nil {
+		return claim, err
 	}
-	return record, nil
+	c.renewals = append(c.renewals, at)
+	c.claim.ExpiresAt = at.Add(lease)
+	return c.claim, nil
 }
-func (c *fakeIndexCatalog) PublishVectorIndexGeneration(_ context.Context, _ store.VectorIndexBuildClaim, id string, _ time.Time) error {
+
+func (c *fakeIndexCatalog) PrepareVectorIndexUpdate(_ context.Context, claim store.VectorIndexBuildClaim, source store.VectorIndexSource, rebuild bool, at time.Time) (store.VectorIndexUpdate, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.requireClaim(claim, at); err != nil {
+		return store.VectorIndexUpdate{}, err
+	}
+	if err := c.prepareErrBySpace[source.VectorSpaceID]; err != nil {
+		return store.VectorIndexUpdate{}, err
+	}
+	c.prepared = append(c.prepared, rebuild)
+	update := store.VectorIndexUpdate{GenerationID: c.active[source.VectorSpaceID].ID}
+	if update.GenerationID == "" || rebuild {
+		c.generationCount++
+		update.GenerationID, update.Created = indexWorkerHash(fmt.Sprintf("generation-%d", c.generationCount)), true
+		c.generations[update.GenerationID] = map[string]bool{}
+	}
+	desired := map[string]bool{}
+	for _, member := range source.Members {
+		if !desired[member.VectorSetID] {
+			desired[member.VectorSetID] = true
+			if !c.generations[update.GenerationID][member.VectorSetID] {
+				update.Add = append(update.Add, member)
+			}
+		}
+	}
+	for setID := range c.generations[update.GenerationID] {
+		if !desired[setID] {
+			update.Remove = append(update.Remove, setID)
+		}
+	}
+	slices.Sort(update.Remove)
+	return update, nil
+}
+
+func (c *fakeIndexCatalog) RemoveVectorIndexSets(_ context.Context, claim store.VectorIndexBuildClaim, generationID string, setIDs []string, at time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.requireClaim(claim, at); err != nil {
+		return err
+	}
+	for _, setID := range setIDs {
+		c.removed = append(c.removed, setID)
+		delete(c.generations[generationID], setID)
+	}
+	return nil
+}
+
+func (c *fakeIndexCatalog) SaveVectorIndexSets(_ context.Context, claim store.VectorIndexBuildClaim, generationID string, sets []store.IndexedVectorSet, at time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.requireClaim(claim, at); err != nil {
+		return err
+	}
+	if generationID == c.failGeneration && c.saveErr != nil {
+		return c.saveErr
+	}
+	var batch []string
+	for _, item := range sets {
+		if item.Set.VectorSpaceFingerprint != claim.VectorSpaceID {
+			return errors.New("vector index set belongs to another vector space")
+		}
+		c.generations[generationID][item.VectorSetID] = true
+		c.saved = append(c.saved, item.VectorSetID)
+		batch = append(batch, item.VectorSetID)
+	}
+	c.saveBatches = append(c.saveBatches, batch)
+	return nil
+}
+
+func (c *fakeIndexCatalog) PublishVectorIndexGeneration(_ context.Context, claim store.VectorIndexBuildClaim, generationID string, at time.Time) (store.VectorIndexGenerationRecord, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.publishCalls++
 	if c.publishErr != nil {
-		return c.publishErr
+		return store.VectorIndexGenerationRecord{}, c.publishErr
 	}
-	c.active = c.staged[id]
-	return nil
+	if err := c.requireClaim(claim, at); err != nil {
+		return store.VectorIndexGenerationRecord{}, err
+	}
+	source := c.sources[claim.VectorSpaceID]
+	desired := map[string]bool{}
+	rows := 0
+	for _, member := range source.Members {
+		if err := c.publishErrs[member.VectorSetID]; err != nil {
+			return store.VectorIndexGenerationRecord{}, err
+		}
+		if !desired[member.VectorSetID] {
+			desired[member.VectorSetID] = true
+			rows += c.rows[member.VectorSetID]
+		}
+	}
+	if source.ManifestChecksum != claim.SourceManifestChecksum {
+		return store.VectorIndexGenerationRecord{}, store.ErrVectorIndexSourceStale
+	}
+	if !maps.Equal(desired, c.generations[generationID]) {
+		return store.VectorIndexGenerationRecord{}, store.ErrVectorIndexCandidateIncomplete
+	}
+	record := store.VectorIndexGenerationRecord{ID: generationID, VectorSpaceID: claim.VectorSpaceID,
+		SourceManifestChecksum: claim.SourceManifestChecksum, RowCount: rows, CreatedAt: indexWorkerTime(at)}
+	c.active[claim.VectorSpaceID] = record
+	return record, nil
 }
-func (c *fakeIndexCatalog) ActiveVectorIndexGeneration(context.Context, string) (store.VectorIndexGenerationRecord, error) {
+
+func (c *fakeIndexCatalog) ActiveVectorIndexGeneration(_ context.Context, space string) (store.VectorIndexGenerationRecord, error) {
 	c.mu.Lock()
 	c.activeLoads++
 	defer c.mu.Unlock()
-	if c.active.ID == "" {
+	record, ok := c.active[space]
+	if !ok {
 		return store.VectorIndexGenerationRecord{}, store.ErrNotFound
 	}
-	return c.active, nil
+	return record, nil
 }
-func (c *fakeIndexCatalog) AcquireVectorIndexGeneration(_ context.Context, _ string, _ string, at time.Time, duration time.Duration) (store.VectorIndexReaderLease, error) {
+
+func (c *fakeIndexCatalog) VectorIndexGenerationIntact(_ context.Context, generationID string) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.active.ID == "" {
+	c.intactChecks++
+	return !c.damaged[generationID], nil
+}
+
+func (c *fakeIndexCatalog) ActiveVectorIndexHead(_ context.Context, space string) (store.VectorIndexHead, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	record, ok := c.active[space]
+	if !ok {
+		return store.VectorIndexHead{}, store.ErrNotFound
+	}
+	return store.VectorIndexHead{GenerationID: record.ID, SourceManifestChecksum: record.SourceManifestChecksum, RowCount: record.RowCount}, nil
+}
+
+func (c *fakeIndexCatalog) AcquireVectorIndexGeneration(_ context.Context, space string, _ string, at time.Time, duration time.Duration) (store.VectorIndexReaderLease, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	record, ok := c.active[space]
+	if !ok {
 		return store.VectorIndexReaderLease{}, store.ErrNotFound
 	}
-	c.lease = store.VectorIndexReaderLease{ID: "lease", FencingToken: 1, ExpiresAt: at.Add(duration), Generation: c.active}
-	return c.lease, nil
+	return store.VectorIndexReaderLease{ID: "lease", FencingToken: 1, ExpiresAt: at.Add(duration), Generation: record}, nil
 }
+
+// OpenVectorIndexView fails: the fake keeps no vectors. Tests that search use
+// a real store.
+func (c *fakeIndexCatalog) OpenVectorIndexView(context.Context, store.VectorIndexGenerationRecord) (*store.VectorIndexView, error) {
+	return nil, errors.New("the fake index catalog stores no vectors")
+}
+
 func (c *fakeIndexCatalog) ReleaseVectorIndexGeneration(context.Context, string, int64, time.Time) error {
 	return nil
 }
+
 func (c *fakeIndexCatalog) ReclaimVectorIndexGenerations(context.Context, time.Time) (int, error) {
 	return 0, c.reclaimErr
 }
+
 func (c *fakeIndexCatalog) ReplaceVectorIndexUnavailableCoverage(_ context.Context, coverage []UnavailableVectorCoverage) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.recordedUnavailable = append([]UnavailableVectorCoverage(nil), coverage...)
+	return nil
+}
+
+func (c *fakeIndexCatalog) RecordVectorIndexUnsupportedSpace(_ context.Context, claim store.VectorIndexBuildClaim, _ string, at time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.requireClaim(claim, at); err != nil {
+		return err
+	}
+	if c.recordedUnsupported == nil {
+		c.recordedUnsupported = map[string]string{}
+	}
+	c.recordedUnsupported[claim.VectorSpaceID] = claim.SourceManifestChecksum
+	return nil
+}
+
+func (c *fakeIndexCatalog) AbandonVectorIndexBuild(context.Context, store.VectorIndexBuildClaim, time.Time) error {
+	return c.abandonErr
+}
+
+func (c *fakeIndexCatalog) RetireEmptyVectorIndexHead(context.Context, string, time.Time) error {
 	return nil
 }
 
@@ -293,30 +685,6 @@ func indexWorkerHashBytes(value []byte) string {
 }
 func indexWorkerTime(value time.Time) string {
 	return value.UTC().Format("2006-01-02T15:04:05.000000000Z")
-}
-
-func TestIndexWorkerSharedVectorsKeepDistinctMembershipGenerations(t *testing.T) {
-	t.Parallel()
-	catalog, space := newIndexCatalogFixture(t)
-	worker := newIndexWorkerForTest(t, catalog)
-	first, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
-	source := catalog.source
-	secondProfile := source.Members[0]
-	secondProfile.EmbeddingSetID = indexWorkerHash("second-profile-set")
-	source.Members = append(source.Members, secondProfile)
-	source.ManifestChecksum = indexWorkerHash("second-profile-membership")
-	catalog.sources[space] = source
-	catalog.source = source
-	second, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
-	require.Equal(t, first.Bytes, second.Bytes, "shared vectors are indexed once")
-	require.NotEqual(t, first.ID, second.ID, "distinct logical membership must not collide in the catalog")
-	require.Equal(t, source.ManifestChecksum, second.SourceManifestChecksum)
-}
-
-func (c *fakeIndexCatalog) AbandonVectorIndexBuild(context.Context, store.VectorIndexBuildClaim, time.Time) error {
-	return c.abandonErr
 }
 
 func TestIndexWorkerRunReturnsDiscoveryFailure(t *testing.T) {
@@ -342,10 +710,6 @@ func TestIndexWorkerRebuildReturnsReclaimFailure(t *testing.T) {
 	require.ErrorIs(t, err, catalog.reclaimErr)
 }
 
-func (c *fakeIndexCatalog) RetireEmptyVectorIndexHead(context.Context, string, time.Time) error {
-	return nil
-}
-
 func TestIndexWorkerRunRetriesTransientErrorsWithCappedBackoff(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -365,19 +729,25 @@ func TestIndexWorkerRunRetriesTransientErrorsWithCappedBackoff(t *testing.T) {
 		assert.Equal(t, jobs.StatusRunning, snapshot.Status)
 		assert.Contains(t, snapshot.Error, catalog.listErr.Error())
 		assert.Equal(t, "Last attempt failed; retrying automatically.", snapshot.ErrorSummary)
+		catalog.mu.Lock()
 		catalog.spaces = []string{space}
+		catalog.mu.Unlock()
 		time.Sleep(32767*time.Millisecond + 30*time.Second)
 		synctest.Wait()
-		require.GreaterOrEqual(t, len(catalog.listTimes), 17)
+		catalog.mu.Lock()
+		listTimes := append([]time.Time(nil), catalog.listTimes...)
+		_, hasSpace := catalog.active[space]
+		catalog.mu.Unlock()
+		require.GreaterOrEqual(t, len(listTimes), 17)
 		for i := range 16 {
-			require.Equal(t, time.Duration((1<<i)-1)*time.Millisecond, catalog.listTimes[i].Sub(started))
+			require.Equal(t, time.Duration((1<<i)-1)*time.Millisecond, listTimes[i].Sub(started))
 		}
-		require.Equal(t, 30*time.Second, catalog.listTimes[16].Sub(catalog.listTimes[15]))
+		require.Equal(t, 30*time.Second, listTimes[16].Sub(listTimes[15]))
 		snapshot = supervisor.Snapshot()[0]
 		assert.Equal(t, jobs.StatusRunning, snapshot.Status)
 		assert.Empty(t, snapshot.Error)
 		assert.Empty(t, snapshot.ErrorSummary)
-		assert.Equal(t, space, catalog.active.VectorSpaceID)
+		assert.True(t, hasSpace)
 	})
 }
 
@@ -390,30 +760,31 @@ func TestIndexWorkerScanDoesNotReloadUnchangedGeneration(t *testing.T) {
 	catalog.activeLoads = 0
 	require.NoError(t, worker.scan(t.Context()))
 	require.NoError(t, worker.scan(t.Context()))
-	require.Zero(t, catalog.activeLoads, "idle scans must not load and decode the active generation")
+	require.Zero(t, catalog.activeLoads, "idle scans compare the head without loading the generation")
 	require.Equal(t, 1, catalog.publishCalls)
 }
 
 func TestIndexWorkerScanRecoversWhenMissingPayloadReturns(t *testing.T) {
 	t.Parallel()
-	catalog, _ := newIndexCatalogFixture(t)
+	catalog, space := newIndexCatalogFixture(t)
 	member := catalog.source.Members[0]
 	catalog.unavailable[member.PayloadBlobHash] = true
 	worker := newIndexWorkerForTest(t, catalog)
 	require.NoError(t, worker.scan(t.Context()), "missing coverage must leave the worker running")
 	require.Len(t, catalog.recordedUnavailable, 1)
-	require.Empty(t, catalog.active.ID)
+	require.NotContains(t, catalog.active, space)
 	delete(catalog.unavailable, member.PayloadBlobHash)
 	require.NoError(t, worker.scan(t.Context()))
-	require.NotEmpty(t, catalog.active.ID)
+	require.Contains(t, catalog.active, space)
 	require.Empty(t, catalog.recordedUnavailable, "recovered coverage must clear the unavailable report")
 }
 
 func TestIndexWorkerUnavailablePayloadAllowsIdle(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		catalog, _ := newIndexCatalogFixture(t)
-		catalog.unavailable[catalog.source.Members[0].PayloadBlobHash] = true
+		catalog, space := newIndexCatalogFixture(t)
+		payloadHash := catalog.sources[space].Members[0].PayloadBlobHash
+		catalog.unavailable[payloadHash] = true
 		worker := newIndexWorkerForTest(t, catalog)
 		worker.idleDelay = time.Minute
 		supervisor := jobs.New(t.Context(), nil)
@@ -421,65 +792,25 @@ func TestIndexWorkerUnavailablePayloadAllowsIdle(t *testing.T) {
 		require.NoError(t, supervisor.StartWorker("process:vector-indexes", worker.Run))
 		time.Sleep(30 * time.Minute)
 		synctest.Wait()
-		require.Greater(t, catalog.readCalls, 1)
-		require.Len(t, catalog.recordedUnavailable, 1)
+		catalog.mu.Lock()
+		reads := catalog.readCalls
+		unavailableCount := len(catalog.recordedUnavailable)
+		catalog.mu.Unlock()
+		require.Greater(t, reads, 1)
+		require.Equal(t, 1, unavailableCount)
 		require.GreaterOrEqual(t, supervisor.WorkIdleFor(), 30*time.Minute, "unavailable payload polls must allow the idle timeout")
-		delete(catalog.unavailable, catalog.source.Members[0].PayloadBlobHash)
+		catalog.mu.Lock()
+		delete(catalog.unavailable, payloadHash)
+		catalog.mu.Unlock()
 		time.Sleep(time.Minute)
 		synctest.Wait()
-		require.NotEmpty(t, catalog.active.ID)
+		catalog.mu.Lock()
+		activeGen, hasActive := catalog.active[space]
+		catalog.mu.Unlock()
+		require.True(t, hasActive)
+		require.NotEmpty(t, activeGen.ID)
 		require.Zero(t, supervisor.WorkIdleFor(), "a successful rebuild resets the idle window")
 	})
-}
-
-func (c *fakeIndexCatalog) ActiveVectorIndexHead(_ context.Context, space string) (store.VectorIndexHead, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.active.ID == "" || c.active.VectorSpaceID != space {
-		return store.VectorIndexHead{}, store.ErrNotFound
-	}
-	return store.VectorIndexHead{GenerationID: c.active.ID, SourceManifestChecksum: c.active.SourceManifestChecksum}, nil
-}
-
-func TestIndexWorkerRestoresAndSearchesLargeDimensionVectors(t *testing.T) {
-	t.Parallel()
-	catalog, space := newIndexCatalogFixture(t)
-	// Exercise the canonical format's largest supported dimension. The catalog
-	// accepts this vector, so rebuilding its disposable projection must also work.
-	const dimension = 1_000_000
-	values := make([]float64, dimension)
-	values[dimension-1] = 1
-	set, err := document.NewVectorSetV1(document.VectorSetV1Input{
-		VectorSpaceFingerprint: space, Metric: document.VectorMetricDotProduct,
-		Normalization: document.VectorNormalizationNone, Dimension: dimension,
-		InputKeys: []string{"large-dimension-row"}, InputChecksums: []string{indexWorkerHash("large-dimension-input")},
-		Values: [][]float64{values},
-	})
-	require.NoError(t, err)
-	payload, setID, err := document.EncodeVectorSetV1(set)
-	require.NoError(t, err)
-	payloadHash := indexWorkerHashBytes(payload)
-	catalog.payloads = map[string][]byte{payloadHash: payload}
-	catalog.source.Members = []store.VectorIndexMember{{
-		EmbeddingSetID: indexWorkerHash("large-dimension-embedding"), VectorSetID: setID,
-		PayloadBlobHash: payloadHash, PayloadSize: int64(len(payload)),
-	}}
-	catalog.sources[space] = catalog.source
-	worker := newIndexWorkerForTest(t, catalog)
-	report, err := worker.Restore(t.Context())
-	require.NoError(t, err)
-	require.Len(t, report.Rebuilt, 1)
-	require.Empty(t, report.Unavailable)
-	lease, err := worker.Acquire(t.Context(), space, "reader")
-	require.NoError(t, err)
-	query := make([]float32, dimension)
-	query[dimension-1] = 1
-	neighbors, err := lease.Search(query, 1)
-	require.NoError(t, err)
-	require.Len(t, neighbors, 1)
-	require.Equal(t, setID, neighbors[0].SetID)
-	require.InDelta(t, float64(1), neighbors[0].Score, 1e-12)
-	require.NoError(t, lease.Release(t.Context()))
 }
 
 type retryAbandonIndexCatalog struct {
@@ -490,15 +821,22 @@ type retryAbandonIndexCatalog struct {
 }
 
 func (c *retryAbandonIndexCatalog) ClaimVectorIndexBuild(ctx context.Context, space, source, owner string, at time.Time, lease time.Duration) (store.VectorIndexBuildClaim, bool, error) {
+	c.mu.Lock()
 	if c.reserved {
+		c.mu.Unlock()
 		return store.VectorIndexBuildClaim{}, false, nil
 	}
+	c.mu.Unlock()
 	claim, claimed, err := c.fakeIndexCatalog.ClaimVectorIndexBuild(ctx, space, source, owner, at, lease)
+	c.mu.Lock()
 	c.reserved = claimed
+	c.mu.Unlock()
 	return claim, claimed, err
 }
 
 func (c *retryAbandonIndexCatalog) AbandonVectorIndexBuild(_ context.Context, claim store.VectorIndexBuildClaim, _ time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.abandonErr != nil {
 		return c.abandonErr
 	}
@@ -524,16 +862,177 @@ func TestIndexWorkerRetriesFailedBuildCleanup(t *testing.T) {
 		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
 		require.NoError(t, supervisor.StartWorker("process:vector-indexes", worker.Run))
 		synctest.Wait()
-		require.True(t, catalog.reserved)
+		catalog.mu.Lock()
+		reserved := catalog.reserved
+		catalog.mu.Unlock()
+		require.True(t, reserved)
 		assert.Contains(t, supervisor.Snapshot()[0].Error, outage.Error())
 		time.Sleep(time.Millisecond)
 		synctest.Wait()
 		assert.Contains(t, supervisor.Snapshot()[0].Error, outage.Error())
+		fixture.mu.Lock()
 		fixture.publishErr, fixture.abandonErr = nil, nil
+		fixture.mu.Unlock()
 		time.Sleep(2 * time.Millisecond)
 		synctest.Wait()
-		assert.Equal(t, 1, catalog.abandoned)
-		assert.Equal(t, space, catalog.active.VectorSpaceID)
+		catalog.mu.Lock()
+		abandoned := catalog.abandoned
+		_, hasSpace := catalog.active[space]
+		catalog.mu.Unlock()
+		assert.Equal(t, 1, abandoned)
+		assert.True(t, hasSpace)
 		assert.Empty(t, supervisor.Snapshot()[0].Error)
 	})
+}
+
+func TestIndexWorkerRestoreSkipsUnsupportedDimensionsAndFailsOnCorruption(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	catalog, okSpace, wideSpace, _ := newTwoSpaceCatalog(t)
+	catalog.prepareErrBySpace = map[string]error{
+		wideSpace: fmt.Errorf("%w: 16384 dimensions exceeds sqlite-vec limit of 8192", store.ErrVectorIndexSpaceUnsupported),
+	}
+	worker := newIndexWorkerForTest(t, catalog)
+
+	report, err := worker.Restore(ctx)
+	require.NoError(t, err, "unsupported index dimensions must not fail backup restore")
+	require.Len(t, report.Rebuilt, 1)
+	assert.Equal(t, okSpace, report.Rebuilt[0].VectorSpaceID)
+	require.Len(t, report.Unsupported, 1)
+	assert.Equal(t, wideSpace, report.Unsupported[0].VectorSpaceID)
+
+	// Genuine corruption in retained payloads must still fail restore fatally.
+	delete(catalog.active, okSpace)
+	catalog.payloads[catalog.sources[okSpace].Members[0].PayloadBlobHash] = []byte("corrupt-vector-set")
+	_, err = worker.Restore(ctx)
+	require.ErrorIs(t, err, ErrVectorIndexCandidateInvalid, "corrupt canonical vector payload must remain fatal during restore")
+}
+
+func TestIndexWorkerScanDoesNotChurnUnsupportedSpace(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	catalog, okSpace, wideSpace, _ := newTwoSpaceCatalog(t)
+	catalog.prepareErrBySpace = map[string]error{
+		wideSpace: fmt.Errorf("%w: 16384 dimensions exceeds sqlite-vec limit of 8192", store.ErrVectorIndexSpaceUnsupported),
+	}
+	worker := newIndexWorkerForTest(t, catalog)
+
+	require.NoError(t, worker.scan(ctx))
+	assert.Contains(t, catalog.active, okSpace)
+	assert.Equal(t, catalog.sources[wideSpace].ManifestChecksum, catalog.recordedUnsupported[wideSpace],
+		"unsupported space must record its source manifest checksum for pending-work checks")
+	assert.NotContains(t, catalog.recordedUnsupported, okSpace)
+	firstClaims := catalog.claim.FencingToken
+	assert.Equal(t, int64(2), firstClaims, "first scan should claim okSpace and wideSpace once each")
+
+	// A second scan with unchanged source membership must not claim/abandon again.
+	require.NoError(t, worker.scan(ctx))
+	assert.Equal(t, firstClaims, catalog.claim.FencingToken, "unchanged unsupported space must not churn build claims on every scan")
+}
+
+func TestIndexWorkerTransientUnavailableReadRetriesInPlaceWithoutReplacingGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	catalog, space := newIndexCatalogFixture(t)
+	firstMember := catalog.sources[space].Members[0]
+	worker := newIndexWorkerForTest(t, catalog)
+	worker.transient = VectorIndexTransientError(nil)
+	worker.retryable = func(err error) bool {
+		return !errors.Is(err, packstore.ErrPhysicalCorrupt) && !errors.Is(err, packstore.ErrStoreFenced)
+	}
+
+	// Publish the initial generation holding firstMember.
+	initial, err := worker.Rebuild(ctx, space)
+	require.NoError(t, err)
+	require.Equal(t, 1, catalog.readCalls)
+
+	// Add a second member whose payload read transiently fails once.
+	secondMember := catalog.addMember(t, space, "second-embedding-set", [][]float64{{0, 1}, {1, 0}})
+	catalog.setMembers(space, "source-manifest-v2", []store.VectorIndexMember{firstMember, secondMember})
+	catalog.readErrs = map[string]error{
+		secondMember.PayloadBlobHash: fmt.Errorf("temporary storage outage: %w", packstore.ErrStoreUnavailable),
+	}
+
+	err = worker.scan(ctx)
+	require.ErrorIs(t, err, packstore.ErrStoreUnavailable)
+	assert.Equal(t, []bool{false, false}, catalog.prepared,
+		"transient unavailable read must not trigger a replacement generation rebuild")
+	assert.Equal(t, initial.ID, catalog.active[space].ID,
+		"live generation must remain intact across a transient read failure")
+	assert.Equal(t, 2, catalog.readCalls,
+		"healthy first member must not be reread on transient failure")
+
+	// Once storage recovers, the next scan updates the existing generation in
+	// place without rereading firstMember.
+	delete(catalog.readErrs, secondMember.PayloadBlobHash)
+	require.NoError(t, worker.scan(ctx))
+	assert.Equal(t, []bool{false, false, false}, catalog.prepared,
+		"recovery after transient read failure must update in place")
+	assert.Equal(t, initial.ID, catalog.active[space].ID,
+		"recovered scan must keep the existing generation ID")
+	assert.Equal(t, 3, catalog.readCalls,
+		"recovery must read only the newly added member, never rereading healthy data")
+	assert.False(t, VectorIndexTransientError(nil)(packstore.ErrPhysicalCorrupt))
+	assert.False(t, VectorIndexTransientError(nil)(packstore.ErrStoreFenced))
+	assert.True(t, VectorIndexTransientError(nil)(fmt.Errorf("wrapped: %w", packstore.ErrStoreUnavailable)))
+}
+
+func TestIndexWorkerRebuildAndRestoreRecoverDamagedGenerationWithUnchangedMembership(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	catalog, space := newIndexCatalogFixture(t)
+	catalog.damaged = map[string]bool{}
+	worker := newIndexWorkerForTest(t, catalog)
+
+	// Publish the initial healthy generation.
+	initial, err := worker.Rebuild(ctx, space)
+	require.NoError(t, err)
+	require.Equal(t, 1, catalog.readCalls)
+	require.Zero(t, catalog.intactChecks)
+
+	// An idle scan with matching source manifest stays inexpensive and does
+	// not check stored vector coverage.
+	require.NoError(t, worker.scan(ctx))
+	assert.Zero(t, catalog.intactChecks, "idle scan must not run full vector integrity checks when head checksum matches")
+
+	// Routine refreshes and synchronous updates on single-document additions
+	// and removals must process only changed sets without scanning all indexed
+	// vectors via VectorIndexGenerationIntact.
+	firstMember := catalog.sources[space].Members[0]
+	secondMember := catalog.addMember(t, space, "incremental-member", [][]float64{{0, 1}})
+	catalog.setMembers(space, "source-manifest-add", []store.VectorIndexMember{firstMember, secondMember})
+	require.NoError(t, worker.scan(ctx))
+	assert.Zero(t, catalog.intactChecks, "routine refresh adding one document must not scan all indexed vectors")
+	assert.Equal(t, initial.ID, catalog.active[space].ID, "routine refresh must update in place")
+	assert.Equal(t, 2, catalog.readCalls, "routine refresh must read only the added vector set")
+
+	catalog.setMembers(space, "source-manifest-remove", []store.VectorIndexMember{firstMember})
+	synced, err := worker.sync(ctx, space)
+	require.NoError(t, err)
+	assert.Zero(t, catalog.intactChecks, "synchronous update removing one document must not scan all indexed vectors")
+	assert.Equal(t, initial.ID, synced.ID, "synchronous update must update in place")
+	assert.Equal(t, 2, catalog.readCalls, "removing one document must not reread healthy vector sets")
+
+	// Mark the published generation damaged while leaving membership unchanged.
+	catalog.damaged[initial.ID] = true
+	recovered, err := worker.Rebuild(ctx, space)
+	require.NoError(t, err)
+	assert.Equal(t, 1, catalog.intactChecks)
+	assert.NotEqual(t, initial.ID, recovered.ID, "explicit Rebuild must replace a damaged generation even when membership is unchanged")
+	assert.Equal(t, []bool{false, false, false, true}, catalog.prepared, "damaged generation recovery must request a fresh replacement generation")
+	assert.Equal(t, 3, catalog.readCalls, "recovery must reread retained canonical vectors")
+
+	// A healthy explicit Rebuild still short-circuits without rebuilding.
+	same, err := worker.Rebuild(ctx, space)
+	require.NoError(t, err)
+	assert.Equal(t, recovered.ID, same.ID)
+	assert.Equal(t, 3, catalog.readCalls, "healthy explicit Rebuild must not reread retained vectors")
+
+	// Restore also recovers a damaged generation with unchanged membership.
+	catalog.damaged[recovered.ID] = true
+	report, err := worker.Restore(ctx)
+	require.NoError(t, err)
+	require.Len(t, report.Rebuilt, 1)
+	assert.NotEqual(t, recovered.ID, report.Rebuilt[0].ID, "Restore must replace a damaged generation even when membership is unchanged")
+	assert.Equal(t, 4, catalog.readCalls)
 }

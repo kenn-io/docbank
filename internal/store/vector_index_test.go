@@ -154,24 +154,24 @@ func checkVectorIndexPublicationFencesMembershipDriftAndKeepsPriorHead(t *testin
 		source.ManifestChecksum, "test-worker", now, time.Minute)
 	require.NoError(t, err)
 	require.True(t, claimed)
-	prior := vectorIndexGenerationFixture("prior", source, []byte("prior-generation"), now)
-	require.NoError(t, s.StageVectorIndexGeneration(t.Context(), claim, prior, now))
-	require.NoError(t, s.PublishVectorIndexGeneration(t.Context(), claim, prior.ID, now))
+	prior := stageVectorIndexForTest(t, s, claim, source, now, vectorIndexPublish{})
+	_, err = s.PublishVectorIndexGeneration(t.Context(), claim, prior.GenerationID, now)
+	require.NoError(t, err)
 
 	staleClaim, claimed, err := s.ClaimVectorIndexBuild(t.Context(), first.VectorSpace.ID,
 		source.ManifestChecksum, "stale-worker", now.Add(2*time.Minute), time.Minute)
 	require.NoError(t, err)
 	require.True(t, claimed)
-	stale := vectorIndexGenerationFixture("stale", source, []byte("stale-generation"), now)
-	require.NoError(t, s.StageVectorIndexGeneration(t.Context(), staleClaim, stale, now.Add(2*time.Minute)))
+	stale := stageVectorIndexForTest(t, s, staleClaim, source, now.Add(2*time.Minute), vectorIndexPublish{Rebuild: true})
+	require.NotEqual(t, prior.GenerationID, stale.GenerationID)
 	_, _, trashErr := s.TrashPath(t.Context(), "/synthetic-source-a.pdf")
 	require.NoError(t, trashErr)
 
-	err = s.PublishVectorIndexGeneration(t.Context(), staleClaim, stale.ID, now.Add(2*time.Minute))
+	_, err = s.PublishVectorIndexGeneration(t.Context(), staleClaim, stale.GenerationID, now.Add(2*time.Minute))
 	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
 	active, err := s.ActiveVectorIndexGeneration(t.Context(), first.VectorSpace.ID)
 	require.NoError(t, err)
-	assert.Equal(t, prior.ID, active.ID)
+	assert.Equal(t, prior.GenerationID, active.ID)
 }
 
 func checkVectorIndexReaderLeasePinsPriorGenerationAndExpiresWithFence(t *testing.T, open func(*testing.T) *Store) {
@@ -180,16 +180,12 @@ func checkVectorIndexReaderLeasePinsPriorGenerationAndExpiresWithFence(t *testin
 	s, _, source := publishedVectorIndexFixture(t, open(t))
 	now := time.Date(2026, 8, 26, 13, 0, 0, 0, time.UTC)
 	space := source.VectorSpaceID
-	first := VectorIndexGenerationRecord{ID: hashVectorIndexTest("generation-a"),
-		VectorSpaceID: space, SourceManifestChecksum: source.ManifestChecksum,
-		IndexManifestChecksum: hashVectorIndexTest("manifest-a"), Bytes: []byte("generation-a"),
-		RowCount: 1, BuiltAt: metadataEmbeddingTimeForTest(now)}
-	second := first
-	second.ID, second.Bytes = hashVectorIndexTest("generation-b"), []byte("generation-b")
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, first))
+	first := publishVectorIndexForTest(t, s, space, now, vectorIndexPublish{})
 	lease, err := s.AcquireVectorIndexGeneration(t.Context(), space, "reader", now, time.Minute)
 	require.NoError(t, err)
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, second))
+	require.Equal(t, first.ID, lease.Generation.ID)
+	second := publishVectorIndexForTest(t, s, space, now, vectorIndexPublish{Rebuild: true})
+	require.NotEqual(t, first.ID, second.ID)
 
 	reclaimed, err := s.ReclaimVectorIndexGenerations(t.Context(), now.Add(30*time.Second))
 	require.NoError(t, err)
@@ -202,23 +198,32 @@ func checkVectorIndexReaderLeasePinsPriorGenerationAndExpiresWithFence(t *testin
 	require.NoError(t, err)
 	assert.Equal(t, 1, reclaimed)
 	assert.False(t, vectorIndexGenerationExistsForTest(t, s, first.ID))
+	assert.True(t, vectorIndexGenerationExistsForTest(t, s, second.ID))
 }
 
 func TestVectorIndexProjectionStateIsExcludedFromPortableMetadata(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	record := VectorIndexGenerationRecord{ID: hashVectorIndexTest("local-generation"),
-		VectorSpaceID:          hashVectorIndexTest("local-space"),
-		SourceManifestChecksum: hashVectorIndexTest("local-source"),
-		IndexManifestChecksum:  hashVectorIndexTest("local-index"), Bytes: []byte("local-generation"),
-		RowCount: 1, BuiltAt: "2026-08-26T13:00:00.000000000Z"}
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, record))
+	s, _, source := newPublishedVectorIndexFixture(t)
+	now := time.Date(2026, 8, 26, 13, 0, 0, 0, time.UTC)
+	record := publishVectorIndexForTest(t, s, source.VectorSpaceID, now, vectorIndexPublish{})
 	require.NoError(t, s.ReplaceVectorIndexUnavailableCoverage(t.Context(), []VectorIndexUnavailableCoverage{{
 		VectorSpaceID: record.VectorSpaceID, SourceManifestChecksum: record.SourceManifestChecksum,
 		Missing: []VectorIndexUnavailableSet{{EmbeddingSetID: hashVectorIndexTest("local-set"),
 			VectorSetID: hashVectorIndexTest("local-vector-set"), PayloadBlobHash: hashVectorIndexTest("local-blob")}},
 		ExternalReembeddingRequired: true,
 	}}))
+	claim, claimed, err := s.ClaimVectorIndexBuild(t.Context(), source.VectorSpaceID, source.ManifestChecksum, "unsupported-test", now.Add(time.Second), time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.NoError(t, s.RecordVectorIndexUnsupportedSpace(t.Context(), claim, "synthetic unsupported reason", now.Add(time.Second)))
+	tables := []string{"vector_index_generations", "vector_index_heads", "vector_index_sets",
+		"vector_index_build_jobs", "vector_index_unavailable_coverage", "vector_index_unsupported_spaces",
+		"vector_store_generations", "vector_store_chunks", "vector_store_stamps"}
+	for _, table := range tables {
+		var count int
+		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table).Scan(&count))
+		require.Positive(t, count, "the source vault must hold %s rows for the export to leave out", table)
+	}
 
 	var metadata bytes.Buffer
 	require.NoError(t, s.ExportMetadata(t.Context(), &metadata))
@@ -227,8 +232,7 @@ func TestVectorIndexProjectionStateIsExcludedFromPortableMetadata(t *testing.T) 
 
 	restored := newTestStore(t)
 	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes())))
-	for _, table := range []string{"vector_index_generations", "vector_index_heads",
-		"vector_index_build_jobs", "vector_index_reader_leases", "vector_index_unavailable_coverage"} {
+	for _, table := range append(tables, "vector_index_reader_leases") {
 		var count int
 		require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table).Scan(&count))
 		assert.Zero(t, count, table)
@@ -254,24 +258,25 @@ func checkVectorIndexCandidateCanBeRestagedAfterCrashedClaimExpires(t *testing.T
 		source.ManifestChecksum, "crashed\\worker\x00", now, time.Minute)
 	require.NoError(t, err)
 	require.True(t, claimed)
-	candidate := vectorIndexGenerationFixture("crash-retry", source, []byte("same-candidate"), now)
-	require.NoError(t, s.StageVectorIndexGeneration(t.Context(), firstClaim, candidate, now))
+	candidate := stageVectorIndexForTest(t, s, firstClaim, source, now, vectorIndexPublish{})
+	require.True(t, candidate.Created)
+	require.Len(t, candidate.Add, 1)
 	reclaimed, err := s.ReclaimVectorIndexGenerations(t.Context(), now.Add(30*time.Second))
 	require.NoError(t, err)
 	require.Zero(t, reclaimed, "a live builder owns its staged candidate")
-	_, err = s.LoadVectorIndexGeneration(t.Context(), candidate.ID)
-	require.NoError(t, err)
+	require.True(t, vectorIndexGenerationExistsForTest(t, s, candidate.GenerationID))
 
 	secondClaim, claimed, err := s.ClaimVectorIndexBuild(t.Context(), source.VectorSpaceID,
 		source.ManifestChecksum, "replacement-worker", now.Add(2*time.Minute), time.Minute)
 	require.NoError(t, err)
 	require.True(t, claimed)
-	retry := candidate
-	retry.BuiltAt = metadataEmbeddingTimeForTest(now.Add(2 * time.Minute))
-	require.NoError(t, s.StageVectorIndexGeneration(t.Context(), secondClaim, retry, now.Add(2*time.Minute)))
-	stored, err := s.LoadVectorIndexGeneration(t.Context(), candidate.ID)
+	retry, err := s.PrepareVectorIndexUpdate(t.Context(), secondClaim, source, false, now.Add(2*time.Minute))
 	require.NoError(t, err)
-	assert.Equal(t, candidate.BuiltAt, stored.BuiltAt, "the first complete candidate remains immutable")
+	assert.Equal(t, candidate.GenerationID, retry.GenerationID, "a retry resumes the unpublished generation")
+	assert.Empty(t, retry.Add, "sets the crashed builder saved are not saved again")
+	published, err := s.PublishVectorIndexGeneration(t.Context(), secondClaim, retry.GenerationID, now.Add(2*time.Minute))
+	require.NoError(t, err)
+	assert.Equal(t, candidate.GenerationID, published.ID)
 }
 
 func TestVectorIndexPayloadDistinguishesMissingFromCorruptAuthority(t *testing.T) {
@@ -314,46 +319,9 @@ func TestVectorIndexPayloadDistinguishesMissingFromCorruptAuthority(t *testing.T
 	assert.NotErrorIs(t, err, ErrVectorSetUnavailable)
 }
 
-func vectorIndexGenerationFixture(label string, source VectorIndexSource, data []byte, now time.Time) VectorIndexGenerationRecord {
-	return VectorIndexGenerationRecord{ID: hashVectorIndexTest(label), VectorSpaceID: source.VectorSpaceID,
-		SourceManifestChecksum: source.ManifestChecksum, IndexManifestChecksum: hashVectorIndexTest(label + "-manifest"),
-		Bytes: data, RowCount: 1, BuiltAt: metadataEmbeddingTimeForTest(now)}
-}
-
 func hashVectorIndexTest(value string) string {
 	digest := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(digest[:])
-}
-
-func metadataEmbeddingTimeForTest(value time.Time) string {
-	return value.UTC().Format("2006-01-02T15:04:05.000000000Z")
-}
-
-func putVectorIndexGenerationForTest(tb testing.TB, s *Store, record VectorIndexGenerationRecord) error {
-	tb.Helper()
-	return s.withStorageTx(tb.Context(), func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(tb.Context(), `INSERT INTO vector_index_generations(
-			generation_id,vector_space_id,source_manifest_checksum,index_manifest_checksum,
-			generation_bytes,byte_size,row_count,built_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, record.ID,
-			record.VectorSpaceID, record.SourceManifestChecksum, record.IndexManifestChecksum,
-			record.Bytes, len(record.Bytes), record.RowCount, record.BuiltAt); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(tb.Context(), `INSERT INTO vector_index_heads(
-			vector_space_id,generation_id,source_manifest_checksum) VALUES($1,$2,$3)
-			ON CONFLICT(vector_space_id) DO UPDATE SET generation_id=excluded.generation_id,
-			source_manifest_checksum=excluded.source_manifest_checksum`, record.VectorSpaceID,
-			record.ID, record.SourceManifestChecksum)
-		return err
-	})
-}
-
-func vectorIndexGenerationExistsForTest(t *testing.T, s *Store, generationID string) bool {
-	t.Helper()
-	var present bool
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT EXISTS(
-		SELECT 1 FROM vector_index_generations WHERE generation_id=$1)`, generationID).Scan(&present))
-	return present
 }
 
 func checkVectorIndexChangedMembershipSupersedesLiveBuildClaim(t *testing.T, open func(*testing.T) *Store) {
@@ -393,14 +361,15 @@ func checkVectorIndexChangedMembershipSupersedesLiveBuildClaim(t *testing.T, ope
 	require.True(t, claimed, "new membership must not wait for the old build lease")
 	require.Greater(t, next.FencingToken, old.FencingToken)
 	require.NoError(t, s.AbandonVectorIndexBuild(t.Context(), old, now.Add(2*time.Second)))
-	candidate := vectorIndexGenerationFixture("updated", updated, []byte("new"), now)
-	require.NoError(t, s.StageVectorIndexGeneration(t.Context(), next, candidate, now.Add(2*time.Second)))
-	require.NoError(t, s.PublishVectorIndexGeneration(t.Context(), next, candidate.ID, now.Add(2*time.Second)))
+	candidate := stageVectorIndexForTest(t, s, next, updated, now.Add(2*time.Second), vectorIndexPublish{})
+	_, err = s.PublishVectorIndexGeneration(t.Context(), next, candidate.GenerationID, now.Add(2*time.Second))
+	require.NoError(t, err)
 	afterPublish, claimed, err := s.ClaimVectorIndexBuild(t.Context(), updated.VectorSpaceID, updated.ManifestChecksum, "worker", now.Add(3*time.Second), time.Minute)
 	require.NoError(t, err)
 	require.True(t, claimed)
 	require.Greater(t, afterPublish.FencingToken, next.FencingToken, "publication must preserve fencing history")
-	require.ErrorIs(t, s.StageVectorIndexGeneration(t.Context(), old, vectorIndexGenerationFixture("obsolete", source, []byte("old"), now), now.Add(time.Second)), ErrVectorIndexBuildFenced)
+	_, err = s.PrepareVectorIndexUpdate(t.Context(), old, source, false, now.Add(time.Second))
+	require.ErrorIs(t, err, ErrVectorIndexBuildFenced)
 	_, _, err = s.ClaimVectorIndexBuild(t.Context(), source.VectorSpaceID, source.ManifestChecksum, "outdated-capture", now.Add(2*time.Second), time.Minute)
 	require.ErrorIs(t, err, ErrVectorIndexSourceStale)
 }
@@ -428,8 +397,7 @@ func TestVectorIndexAcquisitionRejectsTrashedMembership(t *testing.T) {
 	t.Parallel()
 	s, record, source := newPublishedVectorIndexFixture(t)
 	now := time.Now().UTC()
-	generation := vectorIndexGenerationFixture("active", source, []byte("index"), now)
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, generation))
+	publishVectorIndexForTest(t, s, source.VectorSpaceID, now, vectorIndexPublish{})
 	_, err := s.AcquireVectorIndexGeneration(t.Context(), source.VectorSpaceID, "before-trash", now, time.Minute)
 	require.NoError(t, err)
 	var nodeID int64
@@ -443,8 +411,7 @@ func TestVectorIndexAcquisitionRejectsTrashedMembership(t *testing.T) {
 func TestVectorIndexSweepIncludesSpacesAfterLastEmbeddingHeadIsRemoved(t *testing.T) {
 	t.Parallel()
 	s, _, source := newPublishedVectorIndexFixture(t)
-	generation := vectorIndexGenerationFixture("active", source, []byte("index"), time.Now().UTC())
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, generation))
+	publishVectorIndexForTest(t, s, source.VectorSpaceID, time.Now().UTC(), vectorIndexPublish{})
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `DELETE FROM embedding_heads`)
 		return err
@@ -459,8 +426,7 @@ func checkVectorIndexRetirementPreservesReadersUntilLeaseRelease(t *testing.T, o
 	t.Parallel()
 	s, record, source := publishedVectorIndexFixture(t, open(t))
 	now := time.Now().UTC()
-	generation := vectorIndexGenerationFixture("retiring", source, []byte("index"), now)
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, generation))
+	publishVectorIndexForTest(t, s, source.VectorSpaceID, now, vectorIndexPublish{})
 	lease, err := s.AcquireVectorIndexGeneration(t.Context(), source.VectorSpaceID, "reader", now, time.Minute)
 	require.NoError(t, err)
 	require.ErrorIs(t, s.RetireEmptyVectorIndexHead(t.Context(), source.VectorSpaceID, now), ErrVectorIndexSourceStale)
@@ -510,10 +476,8 @@ func TestVectorIndexAcquireRejectsHeadReplacedBeforeLease(t *testing.T) {
 	t.Parallel()
 	s, _, source := newPublishedVectorIndexFixture(t)
 	now := time.Now().UTC()
-	first := vectorIndexGenerationFixture("first", source, []byte("first"), now)
-	second := vectorIndexGenerationFixture("second", source, []byte("second"), now)
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, first))
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, second))
+	first := publishVectorIndexForTest(t, s, source.VectorSpaceID, now, vectorIndexPublish{})
+	publishVectorIndexForTest(t, s, source.VectorSpaceID, now, vectorIndexPublish{Rebuild: true})
 	reclaimed, err := s.ReclaimVectorIndexGenerations(t.Context(), now)
 	require.NoError(t, err)
 	require.Equal(t, 1, reclaimed)
@@ -771,7 +735,7 @@ func TestVectorIndexSourceMemoSurvivesUnrelatedWrites(t *testing.T) {
 	s := f.s
 	source, err := s.CaptureVectorIndexSource(t.Context(), image.VectorSpace.ID)
 	require.NoError(t, err)
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, vectorIndexGenerationFixture("memo", source, []byte("index"), time.Now().UTC())))
+	publishVectorIndexForTest(t, s, source.VectorSpaceID, time.Now().UTC(), vectorIndexPublish{})
 	captures := countVectorSourceCaptures(t, s)
 	require.Equal(t, source.ManifestChecksum, memoVectorSourceChecksum(t, s, source.VectorSpaceID))
 	require.EqualValues(t, 1, captures.Load())

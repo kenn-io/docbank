@@ -140,8 +140,14 @@ jobs:
         uses: $/.github/actions/go-cache-restore
         with:
           group: linux-cgo
+      - name: Install mise tools
+        uses: jdx/mise-action@v5.2.6
+        with:
+          cache: true
+          install: true
       - name: Exercise schema lifecycle and node queries
         env:
+          DOCBANK_REQUIRE_EVERYSTATE: "1"
           DOCBANK_TEST_POSTGRES_DSN: postgres://docbank_test:docbank_test@127.0.0.1:5432/docbank_test?sslmode=disable
         run: make test-pg PG_SUITE=postgres-${{ matrix.version }}
 
@@ -153,6 +159,49 @@ jobs:
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
+
+  postgres-no-pgvector:
+    needs: changes
+    if: *go-changed-outside-queue
+    name: PostgreSQL 18 without pgvector
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: docbank_test
+          POSTGRES_PASSWORD: docbank_test
+          POSTGRES_DB: docbank_test
+          PGDATA: /pgdata/data
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /pgdata
+          --health-cmd "pg_isready -h 127.0.0.1 -U docbank_test -d docbank_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches
+        uses: $/.github/actions/go-cache-restore
+        with:
+          group: linux-cgo
+      - name: Verify stock PostgreSQL setup, grants, and unavailable vector index
+        env:
+          DOCBANK_TEST_POSTGRES_DSN: postgres://docbank_test:docbank_test@127.0.0.1:5432/docbank_test?sslmode=disable
+        run: >-
+          go test -tags fts5 -count=1 ./internal/store/pgschema ./docbank -run 'TestSetup|TestRuntimeCannotChangeSchema|TestGrantRuntimePostgres' &&
+          go test -tags fts5 -count=1 ./internal/store -run '^TestBackendContractsPostgres$/^vector-index-publication$/^VectorIndexWithoutPgvector$'
 
   docs:
     needs: changes
@@ -495,7 +544,15 @@ jobs:
             echo "DOCBANK_S3_TEST_SECRET_KEY=$RUSTFS_SECRET_KEY"
           } >> "$GITHUB_ENV"
 
+      - name: Install mise tools
+        uses: jdx/mise-action@v5.2.6
+        with:
+          cache: true
+          install: true
+
       - name: Test
+        env:
+          DOCBANK_REQUIRE_EVERYSTATE: "1"
         run: bash scripts/test-go-ci.sh
 
       - name: Embedded modernc restore without FTS5 build tags
@@ -570,7 +627,15 @@ jobs:
       - name: Vet
         run: go vet -tags fts5 ./...
 
+      - name: Install mise tools
+        uses: jdx/mise-action@v5.2.6
+        with:
+          cache: true
+          install: true
+
       - name: Test
+        env:
+          DOCBANK_REQUIRE_EVERYSTATE: "1"
         run: bash scripts/test-go-ci.sh
 
       - name: Upload Go test results

@@ -83,17 +83,19 @@ func (s *Store) collectOrphanEmbeddingArtifactsTx(
 				(r.target_kind='embedding_vector_set' AND r.target_id=v.vector_set_id) OR
 				(r.target_kind='embedding_payload' AND r.target_id=v.payload_blob_hash)
 			)
-		) RETURNING payload_blob_hash`, vectorIDs == nil, string(vectors), asOf)
+		) RETURNING vector_set_id, payload_blob_hash`, vectorIDs == nil, string(vectors), asOf)
 	if err != nil {
 		return result, fmt.Errorf("collecting orphan embedding vector sets: %w", err)
 	}
 	defer func() { retErr = errors.Join(retErr, vectorRows.Close()) }()
+	var deletedVectorSetIDs []string
 	for vectorRows.Next() {
-		var payloadHash string
-		if err := vectorRows.Scan(&payloadHash); err != nil {
+		var vectorSetID, payloadHash string
+		if err := vectorRows.Scan(&vectorSetID, &payloadHash); err != nil {
 			return result, fmt.Errorf("scanning collected embedding vector set: %w", err)
 		}
 		result.vectorSets++
+		deletedVectorSetIDs = append(deletedVectorSetIDs, vectorSetID)
 		result.payloads = append(result.payloads, payloadHash)
 	}
 	if err := vectorRows.Err(); err != nil {
@@ -103,12 +105,44 @@ func (s *Store) collectOrphanEmbeddingArtifactsTx(
 		return result, fmt.Errorf("closing collected embedding vector sets: %w", err)
 	}
 
+	if len(deletedVectorSetIDs) > 0 {
+		// Deleting canonical vector sets cascades to embedding_vector_rows.
+		// Bump revision on any generation referencing those sets and clear any
+		// affected head checksum so active leased readers observe
+		// ErrVectorIndexSourceStale instead of missing catalog rows.
+		deletedSetsJSON, err := json.Marshal(deletedVectorSetIDs)
+		if err != nil {
+			return result, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vector_index_generations
+			SET revision = revision + 1
+			WHERE generation_id IN (
+				SELECT DISTINCT generation_id FROM vector_index_sets
+				WHERE vector_set_id IN (SELECT value FROM `+d.arrayValues("$1")+`)
+			)`, string(deletedSetsJSON)); err != nil {
+			return result, fmt.Errorf("fencing vector index generations for purged vector sets: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE vector_index_heads
+			SET source_manifest_checksum = ''
+			WHERE generation_id IN (
+				SELECT DISTINCT generation_id FROM vector_index_sets
+				WHERE vector_set_id IN (SELECT value FROM `+d.arrayValues("$1")+`)
+			)`, string(deletedSetsJSON)); err != nil {
+			return result, fmt.Errorf("invalidating vector index heads for purged vector sets: %w", err)
+		}
+	}
+
 	if generationIDs == nil {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_vector_spaces AS v
 		WHERE NOT EXISTS (SELECT 1 FROM embedding_jobs j WHERE j.vector_space_id=v.vector_space_id)
 		  AND NOT EXISTS (SELECT 1 FROM embedding_sets s WHERE s.vector_space_id=v.vector_space_id)
-		  AND NOT EXISTS (SELECT 1 FROM embedding_vector_sets s WHERE s.vector_space_id=v.vector_space_id)`); err != nil {
+		  AND NOT EXISTS (SELECT 1 FROM embedding_vector_sets s WHERE s.vector_space_id=v.vector_space_id)
+		  AND NOT EXISTS (SELECT 1 FROM vector_index_generations g WHERE g.vector_space_id=v.vector_space_id)`); err != nil {
 			return result, fmt.Errorf("collecting orphan embedding vector spaces: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vector_index_unsupported_spaces
+		WHERE NOT EXISTS (SELECT 1 FROM embedding_vector_spaces v WHERE v.vector_space_id=vector_index_unsupported_spaces.vector_space_id)`); err != nil {
+			return result, fmt.Errorf("collecting orphan unsupported vector spaces: %w", err)
 		}
 	}
 	payloads, err := json.Marshal(result.payloads)

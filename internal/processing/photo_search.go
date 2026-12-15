@@ -63,6 +63,13 @@ func (service *Service) searchPhotosWithAssetLookup(ctx context.Context, request
 func (service *Service) searchPhotoBinding(ctx context.Context, request store.PhotoBrowseRequest, semanticText string, scope query.Query, profile configuredProfile, binding document.EmbeddingBindingV1, provider document.EmbeddingProvider, lookup photoAssetLookup) (store.PhotoRanking, error) {
 	result := store.PhotoRanking{RequestedMode: request.Query.Mode, ActualMode: query.ModeLexical}
 	fallback := func(reason string) (store.PhotoRanking, error) { result.FallbackReason = reason; return result, nil }
+	available, err := service.catalog.VectorIndexAvailable(ctx)
+	if err != nil {
+		return result, err
+	}
+	if !available {
+		return fallback("index_unavailable")
+	}
 	_, fence, err := service.catalog.BeginProviderEgress(ctx, store.ProviderOperationAuthorizationRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}, RetainedArtifactClasses: []string{}})
 	if err != nil {
 		if isEmbeddingConsentFailure(err) {
@@ -87,7 +94,7 @@ func (service *Service) searchPhotoBinding(ctx context.Context, request store.Ph
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
 			return result, err
 		}
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrVectorIndexUnavailable) || errors.Is(err, store.ErrVectorIndexSourceStale) {
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrVectorIndexUnavailable) || errors.Is(err, store.ErrVectorIndexBackendUnavailable) || errors.Is(err, store.ErrVectorIndexSourceStale) {
 			return fallback("index_unavailable")
 		}
 		if _, ok := errors.AsType[*query.ExpressionError](err); ok {

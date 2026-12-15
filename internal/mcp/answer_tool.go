@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/store"
 )
 
 // answerContentExcerpt admits only an excerpt from the lexical content lane.
@@ -127,6 +129,7 @@ var answerErrorMessages = map[string]string{
 	"reranking_failed":               "Document reranking failed; check the daemon log before retrying.",
 	"stale_index":                    "The selected index needs rebuilding.",
 	"index_unavailable":              "The selected index needs building.",
+	"vector_backend_unavailable":     "Semantic search requires pgvector 0.8.0 or later in PostgreSQL; install pgvector, grant the application login USAGE on the pgvector extension schema if it is in a custom schema, and rerun owner setup and runtime grants.",
 }
 
 func selectAnswerSearch(profiles []api.ProcessingProfileSummary, input answerInput) (api.ProcessingProfileSummary, []daemonconn.SearchCandidate, error) {
@@ -225,8 +228,13 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 			return run(input.Question, profile, binding, "hybrid", input.Rerank)
 		})
 		if err != nil {
-			facts, _ := toolProblemFacts(err)
-			if input.Profile != "" || !daemonconn.BindingSearchFailure(facts.Code) {
+			code := searchFailureCode(err)
+			if input.Profile != "" {
+				return response{}, err
+			}
+			if code == "vector_backend_unavailable" {
+				attempt.failure = code
+			} else if !daemonconn.BindingSearchFailure(code) {
 				return response{}, err
 			}
 		}
@@ -337,6 +345,9 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 		if result.executed {
 			out.CoverageReasons = append(out.CoverageReasons, "semantic_unavailable")
 			out.SemanticFailure = result.failure
+			if result.failure == "vector_backend_unavailable" {
+				out.Receipt.Degradations = append(out.Receipt.Degradations, result.failure)
+			}
 		}
 	}
 	// An empty resolved scope was validated without searching. There are no
@@ -507,6 +518,17 @@ func (a profileSearchAttempt[T]) reportedProfile(count int, requested string, re
 		return api.ProcessingProfileSummary{}
 	}
 	return a.profile
+}
+
+func searchFailureCode(err error) string {
+	facts, _ := toolProblemFacts(err)
+	if facts.Code != "" {
+		return facts.Code
+	}
+	if errors.Is(err, store.ErrVectorIndexBackendUnavailable) {
+		return "vector_backend_unavailable"
+	}
+	return ""
 }
 
 // tryProfileSearch shares candidate order while callers decide retry and fallback policy.

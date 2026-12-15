@@ -329,7 +329,6 @@ func (s *Store) DecidePersonCandidate(ctx context.Context, reader RenditionBlobR
 		selected[id] = true
 	}
 	var decided PersonMatchCandidate
-	ctx = s.snapshotVectorCache(ctx)
 	err := s.withLogicalTx(ctx, func(tx *sql.Tx) error {
 		candidate, err := personCandidateByIDTx(ctx, tx, decision.CandidateID)
 		if err != nil {

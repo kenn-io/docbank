@@ -149,7 +149,6 @@ func (s *Store) ListPhotoAssets(
 	dimensions, coverage := request.Facets, request.Coverage
 	postgres := s.postgresSchema != ""
 	var page PhotoBrowsePage
-	ctx = s.snapshotVectorCache(ctx)
 	revision, idle := s.writeStamp()
 	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) error {
 		read := s.photoSearchRead(revision, idle)

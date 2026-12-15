@@ -207,7 +207,7 @@ type comparisonFixture struct {
 	store          *store.Store
 	nodeToDocument map[int64]string
 	documentToNode map[string]int64
-	generation     *vectorindex.Generation
+	vectors        document.VectorSetV1
 	vectorSpace    string
 	// The target scope has no query embedding owner, so output labels this fixture as wiring-only.
 	syntheticQueryVectors map[string][]float32
@@ -243,14 +243,23 @@ func newComparisonFixture(t *testing.T, corpus embeddingeval.Corpus) *comparison
 		fixture.documentToNode[doc.ID] = node.ID
 	}
 	set := makeVectorSet(t, corpus, fixture.vectorSpace)
-	encoded, setID, err := document.EncodeVectorSetV1(set)
+	encoded, _, err := document.EncodeVectorSetV1(set)
 	require.NoError(t, err)
 	require.NotEmpty(t, encoded)
-	manifest, err := vectorindex.NewManifest([]string{setID})
-	require.NoError(t, err)
-	fixture.generation, err = vectorindex.BuildGeneration(manifest, []document.VectorSetV1{set}, vectorindex.Options{})
-	require.NoError(t, err)
+	fixture.vectors = set
 	return fixture
+}
+
+// nearest ranks the fixture's rows by exact cosine similarity to query, best
+// first, breaking ties by input key.
+func (fixture *comparisonFixture) nearest(query []float32, limit int) []vectorindex.Neighbor {
+	neighbors := make([]vectorindex.Neighbor, len(fixture.vectors.InputKeys))
+	for index, key := range fixture.vectors.InputKeys {
+		neighbors[index] = vectorindex.Neighbor{InputKey: key, InputChecksum: fixture.vectors.InputChecksums[index],
+			Score: vectorindex.Cosine(query, fixture.vectors.Vectors[index])}
+	}
+	vectorindex.SortNeighbors(document.VectorMetricCosine, neighbors)
+	return neighbors[:min(limit, len(neighbors))]
 }
 
 func makeVectorSet(t *testing.T, corpus embeddingeval.Corpus, vectorSpace string) document.VectorSetV1 {
@@ -311,10 +320,7 @@ func (runner *comparisonRunner) Search(ctx context.Context, system embeddingeval
 		}
 	case "semantic":
 		runner.fixture.semanticCalls++
-		neighbors, err := runner.fixture.generation.Search(runner.fixture.syntheticQueryVectors[query.Text], 4)
-		if err != nil {
-			return embeddingeval.SearchResult{}, err
-		}
+		neighbors := runner.fixture.nearest(runner.fixture.syntheticQueryVectors[query.Text], 4)
 		for _, neighbor := range neighbors {
 			ranking = append(ranking, neighbor.InputKey)
 		}
@@ -324,10 +330,7 @@ func (runner *comparisonRunner) Search(ctx context.Context, system embeddingeval
 		if err != nil {
 			return embeddingeval.SearchResult{}, err
 		}
-		neighbors, err := runner.fixture.generation.Search(runner.fixture.syntheticQueryVectors[query.Text], 4)
-		if err != nil {
-			return embeddingeval.SearchResult{}, err
-		}
+		neighbors := runner.fixture.nearest(runner.fixture.syntheticQueryVectors[query.Text], 4)
 		semantic := embedding.ScopedCandidates{Candidates: make([]embedding.RankedCandidate, len(neighbors))}
 		for index, neighbor := range neighbors {
 			semantic.Candidates[index] = embedding.RankedCandidate{Key: neighbor.InputKey, Rank: index + 1, Score: neighbor.Score}
