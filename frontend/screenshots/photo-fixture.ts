@@ -1,3 +1,4 @@
+import { expect, type Locator } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { rm } from "node:fs/promises";
 import path from "node:path";
@@ -52,6 +53,17 @@ export function photoFixture(workspace: string, binaryOverride?: string) {
     }
   };
   return { run, seed, dispose };
+}
+
+// A grid thumbnail can appear before the larger fit preview is ready.
+export async function waitForPreviews(images: Locator) {
+  await expect
+    .poll(() =>
+      images.evaluateAll((elements) =>
+        elements.every((image) => (image as HTMLImageElement).naturalWidth > 512),
+      ),
+    )
+    .toBe(true);
 }
 
 export async function withPhotoAPI<T>(url: URL, run: () => Promise<T>): Promise<T> {

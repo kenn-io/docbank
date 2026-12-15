@@ -1,21 +1,11 @@
 import { captureThemes } from "./capture-themes.js";
-import { fixedTempDir, expect, test, type Locator } from "./fixed-inputs";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { photoFixture, repository } from "./photo-fixture.js";
+import { photoFixture, repository, waitForPreviews } from "./photo-fixture.js";
 
 const output = process.env.DOCBANK_CULL_SCREENSHOT_DIR;
 test.skip(!output, "DOCBANK_CULL_SCREENSHOT_DIR enables synthetic cull and compare proof");
-
-async function waitForPreviews(images: Locator) {
-  await expect
-    .poll(() =>
-      images.evaluateAll((elements) =>
-        elements.every((image) => (image as HTMLImageElement).naturalWidth > 512),
-      ),
-    )
-    .toBe(true);
-}
 
 test("culls, resumes saved membership and compares manual closeups", async ({ page }) => {
   test.setTimeout(300_000);
