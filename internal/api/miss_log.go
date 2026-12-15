@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/kit/atomicfile"
 )
 
@@ -258,7 +259,7 @@ func NewMissLogService(ctx context.Context, root string, cfg config.MissLogConfi
 		newID:     rand.Text,
 	}
 	if s.load(ctx) {
-		if err := s.pruneLocked(ctx, time.Now().UTC()); err != nil {
+		if err := s.pruneLocked(ctx, recordtime.Now().UTC()); err != nil {
 			logger.Warn("miss_log_prune_failed")
 		}
 	}
@@ -306,7 +307,7 @@ func (s *MissLogService) Record(ctx context.Context, request MissLogRequest) {
 	receipt := MissLogReceipt{
 		MissLogRequest: request,
 		ID:             s.newID(),
-		CreatedAt:      time.Now().UTC(),
+		CreatedAt:      recordtime.Now().UTC(),
 	}
 	encoded, err := json.Marshal(receipt)
 	if err != nil {
@@ -398,7 +399,7 @@ func (s *MissLogService) List(ctx context.Context, limit int, before string) ([]
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.pruneExpiredLocked(ctx, time.Now().UTC()); err != nil {
+	if err := s.pruneExpiredLocked(ctx, recordtime.Now().UTC()); err != nil {
 		return nil, "", err
 	}
 	last := ""
@@ -446,7 +447,7 @@ func (s *MissLogService) SetLabel(ctx context.Context, id string, label MissLogL
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.pruneExpiredLocked(ctx, time.Now().UTC()); err != nil {
+	if err := s.pruneExpiredLocked(ctx, recordtime.Now().UTC()); err != nil {
 		return MissLogReceipt{}, err
 	}
 	index := s.indexLocked(id)
@@ -549,7 +550,7 @@ func (s *MissLogService) PruneExpired(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pruneExpiredLocked(ctx, time.Now().UTC())
+	return s.pruneExpiredLocked(ctx, recordtime.Now().UTC())
 }
 
 // StartPruner periodically deletes expired receipts on a running daemon, even

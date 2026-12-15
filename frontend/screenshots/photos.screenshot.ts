@@ -1,5 +1,13 @@
 import { revokeWebSession } from "../src/generated/docbank.js";
-import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  fixedTempDir,
+  prepareContext,
+  captureNow,
+  expect,
+  test,
+  type Page,
+  type Route,
+} from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -7,7 +15,6 @@ import { promisify } from "node:util";
 import { listPhotoAssets } from "../src/generated/docbank.js";
 import { output, withPhotoFixture } from "./photo-workspace-fixture.js";
 import { photoFixture, repository, withPhotoAPI } from "./photo-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const binary =
@@ -313,11 +320,11 @@ test("Hidden photos lock, unlock, unhide, expire, and discard previews", async (
     await page.getByLabel("Passcode", { exact: true }).fill("synthetic-passcode");
     await page.getByRole("button", { name: "Unlock", exact: true }).click();
     await expect(page.locator(`[data-asset="${id}"] img`)).toBeVisible();
-    await page.clock.install();
+    if (!process.env.DOCBANK_FIXED_EPOCH) await page.clock.install();
     await page.clock.fastForward(301_000);
     await expect(page.getByRole("button", { name: "Unlock", exact: true })).toBeVisible();
     await expect(page.locator("[data-asset]")).toHaveCount(0);
-    await page.clock.setSystemTime(Date.now());
+    await page.clock.setSystemTime(captureNow());
     await page.getByLabel("Passcode", { exact: true }).fill("synthetic-passcode");
     await page.getByRole("button", { name: "Unlock", exact: true }).click();
     await expect(page.locator(`[data-asset="${id}"] img`)).toBeVisible();
@@ -1959,6 +1966,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       deviceScaleFactor: Number(process.env.DOCBANK_SCREENSHOT_SCALE ?? 1),
       colorScheme: "dark",
     });
+    await prepareContext(touchContext);
     let touch = await touchContext.newPage();
     touch.setDefaultTimeout(15_000);
     await silencePhotoEvents(touch);

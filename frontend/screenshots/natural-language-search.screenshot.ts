@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -9,7 +9,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import * as generated from "../src/generated/docbank.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -57,7 +56,9 @@ test("natural-language search renders processing controls and live rows", async 
   try {
     await mkdir(vault, { recursive: true, mode: 0o700 });
     await mkdir(output!, { recursive: true, mode: 0o700 });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) =>
+      server.listen(process.env.DOCBANK_FIXED_EPOCH ? 18765 : 0, "127.0.0.1", resolve),
+    );
     const embeddingOrigin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
     const identities = JSON.parse(
       (
@@ -266,10 +267,13 @@ trust_boundary = "local_process"
         for (const name of ["Recoverable trash", "System", "Searches"]) {
           await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
         }
-        await page.getByRole("button", { name: "Close navigation" }).click();
+        // The open panel covers the center of the full-screen backdrop.
+        const close = page.getByRole("button", { name: "Close navigation" });
+        await close.press("Enter");
+        await expect(close).toBeHidden();
       }
       await resultPath.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: path.join(output!, "web-natural-" + width + ".png") });
+      await screenshot(page, { path: path.join(output!, "web-natural-" + width + ".png") });
     }
     console.log(
       "natural search screenshot: syntax=Plain words,Query syntax rows=live excerpt=true evidence=true widths=1440,1280,768,400",
@@ -327,7 +331,7 @@ trust_boundary = "local_process"
       await page.locator("pre").evaluate((element, text) => {
         element.textContent = text;
       }, terminal);
-      await page.screenshot({ path: path.join(output!, "tui-natural-search.png") });
+      await screenshot(page, { path: path.join(output!, "tui-natural-search.png") });
       console.log("natural TUI screenshot: mode=Auto excerpt=true evidence=true status=rendered");
     } catch (error) {
       console.log("manual-owner-proof blocker: TUI capture: " + String(error));

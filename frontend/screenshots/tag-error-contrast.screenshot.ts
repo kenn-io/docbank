@@ -1,9 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
 import { expectReadableTones } from "./tone-contrast.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 test("tag trigger border matches the field edge token", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });

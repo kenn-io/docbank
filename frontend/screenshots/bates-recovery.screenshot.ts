@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -11,7 +11,6 @@ import type {
   NumberedReservation,
   RedactionPreparation,
 } from "../src/generated/docbank.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");

@@ -1,4 +1,5 @@
-package store
+// Package recordtime supplies the clock shared by the vault and its providers.
+package recordtime
 
 import (
 	"fmt"
@@ -21,7 +22,7 @@ var recordedStart atomic.Pointer[recordedClock]
 
 // Now returns the time the vault records: node, audit, lease, and expiry
 // timestamps, and the comparisons against them. It is the real time unless
-// StartRecordingAt set a fixed start. Deadlines and timers that never meet a
+// Start set a fixed start. Deadlines and timers that never meet a
 // stored time keep using the time package.
 func Now() time.Time {
 	if c := recordedStart.Load(); c != nil {
@@ -30,9 +31,13 @@ func Now() time.Time {
 	return time.Now()
 }
 
-// StartRecordingAt makes Now read epoch at this moment and advance in real
+// Start makes Now read epoch at this moment and advance in real
 // time from there, so leases and expiries still elapse normally.
-func StartRecordingAt(epoch time.Time) {
+func Start(epoch time.Time) {
+	if epoch.IsZero() {
+		recordedStart.Store(nil)
+		return
+	}
 	recordedStart.Store(&recordedClock{epoch: epoch.Round(0), started: time.Now()})
 }
 
@@ -49,6 +54,22 @@ func StartFixedEpochFromEnv() (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("%s must be an RFC 3339 time: %w", FixedEpochEnv, err)
 	}
-	StartRecordingAt(epoch)
+	if start := os.Getenv("DOCBANK_SCREENSHOT_START"); start != "" {
+		origin, err := time.Parse(time.RFC3339Nano, start)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("invalid DOCBANK_SCREENSHOT_START: %w", err)
+		}
+		epoch = epoch.Add(time.Since(origin))
+	}
+	Start(epoch)
 	return epoch, nil
+}
+
+// RuntimeDeadline maps a recorded expiry back to the runtime clock. Only the
+// elapsed interval belongs on the monotonic clock used by context deadlines.
+func RuntimeDeadline(expiry time.Time) time.Time {
+	if c := recordedStart.Load(); c != nil {
+		return c.started.Add(expiry.Sub(c.epoch))
+	}
+	return expiry
 }

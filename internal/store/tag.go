@@ -73,7 +73,7 @@ func (s *Store) CreateTag(ctx context.Context, name string) (Tag, error) {
 	if err != nil {
 		return Tag{}, err
 	}
-	id, err := newUUIDv4()
+	id, err := newDisplayUUID("tag")
 	if err != nil {
 		return Tag{}, fmt.Errorf("allocating tag ID: %w", err)
 	}
@@ -238,7 +238,7 @@ func (s *Store) RenameTag(ctx context.Context, id string, ifRev int64, name stri
 			renamed, err = s.renameAuditedTagTx(ctx, tx, current, name)
 			return err
 		}
-		renamed, err = s.renameTagTx(ctx, tx, current, name, nowRFC3339())
+		renamed, err = s.renameTagTx(ctx, tx, current, name, catalogTimestamp())
 		return err
 	})
 	if err != nil {
@@ -296,7 +296,7 @@ func (s *Store) DeleteTag(ctx context.Context, id string, ifRev int64) (Tag, err
 			deleted, err = s.deleteAuditedTagTx(ctx, tx, current)
 			return err
 		}
-		deleted, err = s.deleteTagTx(ctx, tx, current, nowRFC3339())
+		deleted, err = s.deleteTagTx(ctx, tx, current, catalogTimestamp())
 		return err
 	})
 	if err != nil {
@@ -387,7 +387,7 @@ func (s *Store) changeTagAssignment(
 			return err
 		}
 		result, err = s.changeTagAssignmentTx(
-			ctx, tx, tagID, node, ifRev, assign, nowRFC3339(),
+			ctx, tx, tagID, node, ifRev, assign, catalogTimestamp(),
 		)
 		return err
 	})
@@ -417,7 +417,7 @@ func (s *Store) changeTagAssignmentPath(
 			return err
 		}
 		result, err = s.changeTagAssignmentTx(
-			ctx, tx, tagID, node, UnconditionalRev, assign, nowRFC3339(),
+			ctx, tx, tagID, node, UnconditionalRev, assign, catalogTimestamp(),
 		)
 		return err
 	})

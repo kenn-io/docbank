@@ -1,11 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { fixedTempDir } from "./fixed-inputs";
 
 import { ensureEmailMetadata } from "../src/generated/docbank.js";
 
@@ -34,6 +33,7 @@ function envFor(vault: string): NodeJS.ProcessEnv {
     "USERPROFILE",
     "LOCALAPPDATA",
     "DOCBANK_FIXED_EPOCH",
+    "DOCBANK_SCREENSHOT_START",
   ]) {
     if (process.env[name]) env[name] = process.env[name];
   }
@@ -159,7 +159,7 @@ for (const basePath of ["", "/archive", "/assets"]) {
       const captures = process.env.DOCBANK_SIGNIN_SCREENSHOT_DIR;
       if (captures) {
         await mkdir(captures, { recursive: true, mode: 0o700 });
-        await page.screenshot({
+        await screenshot(page, {
           path: path.join(captures, basePath ? "web-signin-subpath.png" : "web-signin.png"),
         });
       }
@@ -248,7 +248,7 @@ for (const basePath of ["", "/archive", "/assets"]) {
       ).toBeFocused();
       if (captures && basePath) {
         await page.evaluate(() => document.fonts.ready);
-        await page.screenshot({ path: path.join(captures, "web-subpath-library.png") });
+        await screenshot(page, { path: path.join(captures, "web-subpath-library.png") });
       }
 
       await cli(vault, "tag", "assign", "tax", "/web-signin-session-expiry.txt");

@@ -1,9 +1,8 @@
 import { captureThemes } from "./capture-themes.js";
-import { expect, test, type Locator } from "@playwright/test";
+import { fixedTempDir, expect, test, type Locator } from "./fixed-inputs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const output = process.env.DOCBANK_CULL_SCREENSHOT_DIR;
 test.skip(!output, "DOCBANK_CULL_SCREENSHOT_DIR enables synthetic cull and compare proof");

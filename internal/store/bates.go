@@ -195,11 +195,11 @@ func (s *Store) EnsureBatesNamespace(ctx context.Context, prefix, suffix string,
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		id, err := newUUIDv4()
+		id, err := newDisplayUUID("bates")
 		if err != nil {
 			return err
 		}
-		result = BatesNamespace{id, prefix, suffix, nowRFC3339(), padding}
+		result = BatesNamespace{id, prefix, suffix, catalogTimestamp(), padding}
 		_, err = tx.ExecContext(ctx, `INSERT INTO bates_namespaces(namespace_id,prefix,suffix,padding,created_at) VALUES($1,$2,$3,$4,$5)`,
 			result.NamespaceID, result.Prefix, result.Suffix, result.Padding, result.CreatedAt)
 		if err != nil {
@@ -475,12 +475,12 @@ func (s *Store) reserveBatesRangeTx(ctx context.Context, tx *sql.Tx, r BatesPlan
 		if err := s.batesLabelCollision(ctx, tx, namespace, start, end); err != nil {
 			return err
 		}
-		id, err := newUUIDv4()
+		id, err := newDisplayUUID("bates")
 		if err != nil {
 			return err
 		}
 		allocation = BatesAllocation{AllocationID: id, NamespaceID: r.NamespaceID, SnapshotID: r.SnapshotID,
-			RequestSHA256: digest, RecipeSHA256: r.RecipeSHA256, State: batesAllocationStateReserved, CreatedAt: nowRFC3339(),
+			RequestSHA256: digest, RecipeSHA256: r.RecipeSHA256, State: batesAllocationStateReserved, CreatedAt: catalogTimestamp(),
 			StartSequence: start, EndSequence: end}
 		_, err = tx.ExecContext(ctx, `INSERT INTO bates_allocations(allocation_id,operation_id,namespace_id,snapshot_id,request_sha256,
 			recipe_sha256,start_sequence,end_sequence,state,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, id, r.OperationID, r.NamespaceID,

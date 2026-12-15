@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 var (
@@ -216,7 +218,7 @@ func (s *Supervisor) start(name string, run func(context.Context) error, transie
 		return fmt.Errorf("job %q: %w", name, ErrDuplicate)
 	}
 	job := &state{
-		Name: name, Status: StatusRunning, Busy: true, StartedAt: time.Now().UTC(),
+		Name: name, Status: StatusRunning, Busy: true, StartedAt: recordtime.Now().UTC(),
 		transient: transient, worker: worker}
 	s.jobs[name] = job
 	s.active++
@@ -395,7 +397,7 @@ func (s *Supervisor) Settle(ctx context.Context) error {
 }
 
 func (s *Supervisor) finish(job *state, runErr error) {
-	now := time.Now().UTC()
+	now := recordtime.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	job.FinishedAt = &now

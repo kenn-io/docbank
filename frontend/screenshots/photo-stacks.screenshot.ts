@@ -1,9 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { captureThemes } from "./capture-themes.js";
 import { photoFixture, repository } from "./photo-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const output = process.env.DOCBANK_STACKS_SCREENSHOT_DIR;
 test.skip(!output, "DOCBANK_STACKS_SCREENSHOT_DIR enables synthetic burst proof");

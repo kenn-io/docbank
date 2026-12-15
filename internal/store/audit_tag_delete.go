@@ -28,7 +28,7 @@ func (s *Store) deleteAuditedTagTx(
 	if err != nil {
 		return Tag{}, fmt.Errorf("allocating audited tag-delete operation: %w", err)
 	}
-	recordedAt := nowRFC3339()
+	recordedAt := catalogTimestamp()
 	if err := s.touchAuditedTagDefinitionNodesTx(
 		ctx, tx, current.ID, priorNodes, recordedAt,
 	); err != nil {

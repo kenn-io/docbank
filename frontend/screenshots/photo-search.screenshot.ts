@@ -1,11 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, prepareContext, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import type { PhotoBrowsePage } from "../src/generated/docbank.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -35,6 +34,7 @@ test("photo search, whole-library facets and bounded relevance use the real vaul
     viewport: { width: 1440, height: 960 },
     deviceScaleFactor: Number(process.env.DOCBANK_SCREENSHOT_SCALE ?? 1),
   });
+  await prepareContext(context);
   const page = await context.newPage();
   page.setDefaultTimeout(15_000);
   try {

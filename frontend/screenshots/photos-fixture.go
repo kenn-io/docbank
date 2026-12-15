@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -74,7 +75,7 @@ func main() {
 	layout := home.Layout{Root: args[0]}
 	check(layout.Ensure())
 	// Record the same fixed start as the daemon, so fixture timestamps repeat.
-	_, epochErr := store.StartFixedEpochFromEnv()
+	_, epochErr := recordtime.StartFixedEpochFromEnv()
 	check(epochErr)
 	s, err := store.Open(ctx, layout.DBPath())
 	check(err)

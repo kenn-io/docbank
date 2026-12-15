@@ -9,11 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"time"
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -84,7 +84,7 @@ func (plaintext *Provider) Render(
 	if err := ctx.Err(); err != nil {
 		return document.RenditionResult{}, provider.Canceled(err)
 	}
-	startedAt := time.Now().UTC()
+	startedAt := recordtime.Now().UTC()
 	data, err := providerutil.ReadAuthorizedUpload(ctx, upload, metadata, string(provider))
 	if err != nil {
 		return document.RenditionResult{}, err
@@ -96,7 +96,7 @@ func (plaintext *Provider) Render(
 	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{
 		Descriptor: plaintext.descriptor, Authorization: authorization, SourceSHA256: metadata.SHA256,
 		OperationID: "plaintext-" + authorization.RenditionRequestFingerprint,
-		StartedAt:   startedAt, CompletedAt: time.Now().UTC(), Warnings: []string{"degraded_provenance"},
+		StartedAt:   startedAt, CompletedAt: recordtime.Now().UTC(), Warnings: []string{"degraded_provenance"},
 		Usage: document.RenditionUsage{
 			Requests: 1, InputBytes: int64(len(data)), OutputBytes: int64(len(data)), Units: 1,
 		},

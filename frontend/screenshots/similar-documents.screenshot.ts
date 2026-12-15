@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -9,7 +9,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import * as generated from "../src/generated/docbank.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -57,7 +56,9 @@ test("stored embeddings find similar documents without provider egress", async (
   try {
     await mkdir(vault, { recursive: true, mode: 0o700 });
     await mkdir(output!, { recursive: true, mode: 0o700 });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) =>
+      server.listen(process.env.DOCBANK_FIXED_EPOCH ? 18765 : 0, "127.0.0.1", resolve),
+    );
     const embeddingOrigin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
     const identities = JSON.parse(
       (
@@ -266,7 +267,7 @@ trust_boundary = "local_process"
     });
     expect(resultOffsets.length).toBeGreaterThanOrEqual(7);
     for (const offset of resultOffsets) expect(Math.abs(offset)).toBeLessThanOrEqual(2);
-    await page.screenshot({ path: path.join(output!, "web-search-row-alignment.png") });
+    await screenshot(page, { path: path.join(output!, "web-search-row-alignment.png") });
     await search.fill("");
     await search.press("Enter");
     calls = 0;
@@ -275,8 +276,11 @@ trust_boundary = "local_process"
       await page.setViewportSize({ width, height: 960 });
       await action.scrollIntoViewIfNeeded();
       await expect(action).toBeInViewport();
-      await action.hover();
-      await page.screenshot({ path: path.join(output!, "web-similar-action-" + width + ".png") });
+      await screenshot(
+        page,
+        { path: path.join(output!, "web-similar-action-" + width + ".png") },
+        action,
+      );
     }
     await page.getByRole("button", { name: "Find documents similar to source.txt" }).click();
     const section = page.getByRole("region", { name: "Similar documents" });
@@ -286,7 +290,7 @@ trust_boundary = "local_process"
     for (const width of [1440, 1280, 768, 400]) {
       await page.setViewportSize({ width, height: 960 });
       await section.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: path.join(output!, "web-similar-" + width + ".png") });
+      await screenshot(page, { path: path.join(output!, "web-similar-" + width + ".png") });
     }
     await page.getByRole("button", { name: "Close similar documents" }).click();
     await page.getByRole("button", { name: "Find documents similar to z-unembedded.txt" }).click();
@@ -294,7 +298,7 @@ trust_boundary = "local_process"
     for (const width of [1440, 1280, 768, 400]) {
       await page.setViewportSize({ width, height: 960 });
       await section.scrollIntoViewIfNeeded();
-      await page.screenshot({
+      await screenshot(page, {
         path: path.join(output!, "web-similar-unavailable-" + width + ".png"),
       });
     }
@@ -378,7 +382,7 @@ trust_boundary = "local_process"
       await page.locator("pre").evaluate((element, text) => {
         element.textContent = text;
       }, terminal);
-      await page.screenshot({ path: path.join(output!, "tui-similar.png") });
+      await screenshot(page, { path: path.join(output!, "tui-similar.png") });
       console.log("similar TUI screenshot: uppercase S rendered stored results");
     } catch (error) {
       console.log("manual-owner-proof blocker: TUI capture: " + String(error));

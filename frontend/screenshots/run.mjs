@@ -15,7 +15,7 @@ const staging = path.join(workspaceRoot, ".screenshots.next");
 const captures = path.join(workspaceRoot, ".screenshots.capture");
 const manifestPath = path.join(repositoryRoot, "scripts", "docs-assets.txt");
 
-const build = spawnSync("make", ["build"], {
+const build = spawnSync("make", ["build", "BUILD_TAGS=fts5 screenshots"], {
   cwd: repositoryRoot,
   stdio: "inherit",
 });
@@ -32,8 +32,7 @@ await mkdir(captures, { recursive: true, mode: 0o700 });
 // screenshots are the same on every run, which also means two captures on one
 // machine must not run at the same time.
 const scratch = path.join(process.platform === "win32" ? tmpdir() : "/tmp", "docbank-screenshots");
-await rm(scratch, { recursive: true, force: true });
-await mkdir(scratch, { recursive: true, mode: 0o700 });
+await mkdir(scratch, { mode: 0o700 });
 // Screens show when demo files were added and changed. The daemons these runs
 // start record those times from this fixed start, so they repeat between runs.
 const fixedEpoch = "2026-01-15T10:00:00Z";
@@ -60,6 +59,8 @@ const playwright = (args, env) =>
         TMP: scratch,
         TEMP: scratch,
         DOCBANK_FIXED_EPOCH: fixedEpoch,
+        DOCBANK_SCREENSHOT_SEED: "daemon",
+        TZ: "UTC",
         ...env,
       },
     },
@@ -94,10 +95,14 @@ const mapBinary = path.join(
   process.platform === "win32" ? "docbank-map.exe" : "docbank-map",
 );
 await check(
-  spawnSync("go", ["build", "-tags", "fts5 screenshot_tiles", "-o", mapBinary, "./cmd/docbank"], {
-    cwd: repositoryRoot,
-    stdio: "inherit",
-  }),
+  spawnSync(
+    "go",
+    ["build", "-tags", "fts5 screenshot_tiles screenshots", "-o", mapBinary, "./cmd/docbank"],
+    {
+      cwd: repositoryRoot,
+      stdio: "inherit",
+    },
+  ),
 );
 await check(
   playwright(["photo-map.screenshot.ts"], {

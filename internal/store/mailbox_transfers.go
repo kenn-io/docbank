@@ -205,7 +205,7 @@ func (s *Store) publishMailboxTransferTx(ctx context.Context, tx *sql.Tx, p Mail
 			return MailboxTransferReceipt{}, ErrMailboxConflict
 		}
 	}
-	id, err := newUUIDv4()
+	id, err := newDisplayUUID("message")
 	if err != nil {
 		return MailboxTransferReceipt{}, err
 	}
@@ -244,7 +244,7 @@ func (s *Store) publishMailboxTransferTx(ctx context.Context, tx *sql.Tx, p Mail
 			if active {
 				change, err = s.changeAuditedTagAssignmentTx(ctx, tx, id, content.Node, content.Node.Revision, true)
 			} else {
-				change, err = s.changeTagAssignmentTx(ctx, tx, id, content.Node, content.Node.Revision, true, nowRFC3339())
+				change, err = s.changeTagAssignmentTx(ctx, tx, id, content.Node, content.Node.Revision, true, catalogTimestamp())
 			}
 			if err != nil {
 				return MailboxTransferReceipt{}, err
@@ -268,7 +268,7 @@ func (s *Store) publishMailboxTransferTx(ctx context.Context, tx *sql.Tx, p Mail
 	if err != nil {
 		return MailboxTransferReceipt{}, err
 	}
-	receipt := MailboxTransferReceipt{ID: id, Request: p.Request, RequestDigest: digest, Target: documentIdentity(content.Version), TargetRevision: content.Node.Revision, EmailAttachmentID: view.Attachment.ID, DocumentPublicationID: children.OperationID, CreatedAt: nowRFC3339(), Outcome: "imported", Location: p.Location}
+	receipt := MailboxTransferReceipt{ID: id, Request: p.Request, RequestDigest: digest, Target: documentIdentity(content.Version), TargetRevision: content.Node.Revision, EmailAttachmentID: view.Attachment.ID, DocumentPublicationID: children.OperationID, CreatedAt: catalogTimestamp(), Outcome: "imported", Location: p.Location}
 	if err = insertMailboxTransferReceipt(ctx, tx, receipt, s.postgresSchema != ""); err != nil {
 		return MailboxTransferReceipt{}, err
 	}

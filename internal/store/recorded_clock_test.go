@@ -6,26 +6,27 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 // Not parallel: the recorded clock is process-wide, and Go starts parallel
 // tests only after this one has restored it.
 func TestStartFixedEpochFromEnv(t *testing.T) {
-	t.Cleanup(func() { recordedStart.Store(nil) })
+	t.Cleanup(func() { recordtime.Start(time.Time{}) })
 
-	t.Setenv(FixedEpochEnv, "")
-	epoch, err := StartFixedEpochFromEnv()
+	t.Setenv(recordtime.FixedEpochEnv, "")
+	epoch, err := recordtime.StartFixedEpochFromEnv()
 	require.NoError(t, err)
 	assert.True(t, epoch.IsZero())
 	assert.Less(t, time.Since(Now()).Abs(), time.Minute)
 
-	t.Setenv(FixedEpochEnv, "next tuesday")
-	_, err = StartFixedEpochFromEnv()
-	require.ErrorContains(t, err, FixedEpochEnv)
+	t.Setenv(recordtime.FixedEpochEnv, "next tuesday")
+	_, err = recordtime.StartFixedEpochFromEnv()
+	require.ErrorContains(t, err, recordtime.FixedEpochEnv)
 	assert.Less(t, time.Since(Now()).Abs(), time.Minute)
 
-	t.Setenv(FixedEpochEnv, "2026-01-15T10:00:00Z")
-	epoch, err = StartFixedEpochFromEnv()
+	t.Setenv(recordtime.FixedEpochEnv, "2026-01-15T10:00:00Z")
+	epoch, err = recordtime.StartFixedEpochFromEnv()
 	require.NoError(t, err)
 	assert.True(t, epoch.Equal(time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)))
 	assert.Less(t, Now().Sub(epoch), time.Minute)
@@ -34,8 +35,8 @@ func TestStartFixedEpochFromEnv(t *testing.T) {
 // Not parallel, for the same reason.
 func TestFixedEpochStampsStoredTimesAndKeepsLifetimes(t *testing.T) {
 	epoch := time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)
-	StartRecordingAt(epoch)
-	t.Cleanup(func() { recordedStart.Store(nil) })
+	recordtime.Start(epoch)
+	t.Cleanup(func() { recordtime.Start(time.Time{}) })
 	s := newTestStore(t)
 	ctx := t.Context()
 

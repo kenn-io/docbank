@@ -201,7 +201,7 @@ func (s *Store) createExportSource(ctx context.Context, owner string, r bundle.S
 		if r.Kind == "upload" {
 			state = "uploading"
 		}
-		source = bundle.Source{ID: r.OperationID, RequestSHA256: digest, Kind: r.Kind, State: state, Total: r.Total, MemberHash: r.MemberHash, CreatedAt: nowRFC3339(), ExpiresAt: exportDeadline(10 * time.Minute)}
+		source = bundle.Source{ID: r.OperationID, RequestSHA256: digest, Kind: r.Kind, State: state, Total: r.Total, MemberHash: r.MemberHash, CreatedAt: exportTime(catalogTime()), ExpiresAt: exportTime(catalogTime().Add(10 * time.Minute))}
 		source.SavedQueryID = r.SavedQueryID
 		source.CollectionID = r.CollectionID
 		source.SavedQueryRevision = r.SavedQueryRevision
@@ -355,7 +355,7 @@ func sealExportMembers(ctx context.Context, tx *sql.Tx, owner string, source *bu
 	source.Total = len(members)
 	source.MemberHash = hash
 	source.SourceBytes = total
-	source.ExpiresAt = exportDeadline(10 * time.Minute)
+	source.ExpiresAt = exportTime(catalogTime().Add(10 * time.Minute))
 	raw, err := canonical.Marshal(source)
 	if err != nil {
 		return err

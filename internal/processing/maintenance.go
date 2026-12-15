@@ -427,7 +427,7 @@ func retireDerivativePurgePacks(
 		}
 		stats, err := blobs.RepackWithCatalog(ctx,
 			&scopedCatalog{Catalog: baseCatalog, usages: forced},
-			packstore.RepackOptions{Now: time.Now().UTC(), Selection: packstore.RepackSelection{
+			packstore.RepackOptions{Now: store.Now().UTC(), Selection: packstore.RepackSelection{
 				MinAge: time.Nanosecond, MinDeadStored: 1,
 			}})
 		addRepackStats(&report, stats)
@@ -865,7 +865,7 @@ func Repack(
 	}
 	now := opts.Now.UTC()
 	if opts.Now.IsZero() {
-		now = time.Now().UTC()
+		now = store.Now().UTC()
 	}
 	report := RepackReport{}
 	remaining := budget.MaxObjects

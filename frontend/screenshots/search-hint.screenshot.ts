@@ -1,11 +1,10 @@
-import { expect, test as base } from "@playwright/test";
+import { fixedTempDir, expect, test as base } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { repository } from "./photo-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 

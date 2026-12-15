@@ -1,8 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 for (const prior of [false, true]) {
   test(`rejected folder plan preserves saved progress, prior selection: ${prior}`, async ({

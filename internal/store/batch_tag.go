@@ -113,7 +113,7 @@ func (s *Store) BatchTags(ctx context.Context, request BatchTagRequest) (BatchTa
 		if err != nil {
 			return err
 		}
-		results, err := s.applyBatchTagsTx(ctx, tx, request, tag, states, nowRFC3339())
+		results, err := s.applyBatchTagsTx(ctx, tx, request, tag, states, catalogTimestamp())
 		if err != nil {
 			return err
 		}
@@ -125,7 +125,7 @@ func (s *Store) BatchTags(ctx context.Context, request BatchTagRequest) (BatchTa
 			Version: batchTagReceiptV1Version, OperationID: request.OperationID,
 			RequestDigest: digest, TagID: request.TagID, Assign: request.Assign,
 			TagRevision: finalTag.Revision, AssignmentCount: finalTag.AssignmentCount,
-			CompletedAt: nowRFC3339(), Nodes: results,
+			CompletedAt: catalogTimestamp(), Nodes: results,
 		}
 		receiptJSON, err := canonicalBatchTagReceiptV1JSON(receipt)
 		if err != nil {

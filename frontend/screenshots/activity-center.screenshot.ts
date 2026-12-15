@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, prepareContext, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,7 +8,6 @@ import { fileURLToPath } from "node:url";
 import { createSyntheticCameraFiles } from "./camera-fixture";
 import { emulateColorScheme } from "./color-scheme";
 import { expectReadableTone } from "./tone-contrast";
-import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -22,6 +21,7 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
   const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-activity-"));
   const env = {
     ...process.env,
+    DOCBANK_SCREENSHOT_IMPORT_CHECKPOINT: process.env.DOCBANK_FIXED_EPOCH ? "2" : undefined,
     DOCBANK_HOME: path.join(workspace, "vault"),
     DOCBANK_LOCK_DIR: path.join(workspace, "locks"),
   };
@@ -32,14 +32,15 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     deviceScaleFactor: Number(process.env.DOCBANK_SCREENSHOT_SCALE ?? 1),
     colorScheme: "dark",
   });
+  await prepareContext(context);
   const page = await context.newPage();
   try {
     await mkdir(output, { recursive: true });
     const source = path.join(workspace, "camera");
     await createSyntheticCameraFiles(source, 1);
-    // A larger second import keeps running long enough to report a known total.
+    // The screenshot build stops at the second group until paused or cancelled.
     const bulk = path.join(workspace, "camera-bulk");
-    await createSyntheticCameraFiles(bulk, 1500, 2);
+    await createSyntheticCameraFiles(bulk, process.env.DOCBANK_FIXED_EPOCH ? 8 : 1500, 2);
     const url = await run("web", "--no-browser");
     await run("jobs", "pause", "photo_import");
     await run("jobs", "pause", "place");
@@ -91,13 +92,14 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     await expect(page.getByRole("button", { name: "Resume Importing photos" })).toBeVisible();
     await expect.poll(async () => (await bulkImport())?.status, { timeout: 30_000 }).toBe("queued");
     await expect(pausedImport).toBeVisible();
+    await expect(page.getByText("Nothing running", { exact: true })).toBeVisible();
     await pausedImport.evaluate((element) =>
       element.scrollIntoView({ block: "start", behavior: "instant" }),
     );
     for (const theme of ["dark", "light"] as const) {
       await emulateColorScheme(page, theme);
       await expectReadableTone(pausedImport.getByText("Paused", { exact: true }), theme, "warning");
-      await drawer.screenshot({
+      await screenshot(drawer, {
         path: path.join(output, `activity-after-${theme}.png`),
         animations: "disabled",
       });
@@ -108,7 +110,7 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     );
     for (const theme of ["dark", "light"] as const) {
       await emulateColorScheme(page, theme);
-      await page.screenshot({
+      await screenshot(page, {
         path: path.join(output, `activity-after-narrow-${theme}.png`),
         animations: "disabled",
       });
@@ -119,7 +121,7 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     await expect(previewWorkers.first()).toBeInViewport();
     for (const theme of ["dark", "light"] as const) {
       await emulateColorScheme(page, theme);
-      await page.screenshot({
+      await screenshot(page, {
         path: path.join(output, `activity-after-narrow-previews-${theme}.png`),
         animations: "disabled",
       });
@@ -144,7 +146,7 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
       await writeFile(controlsPath, "{");
       await page.getByRole("button", { name: "Refresh background jobs" }).click();
       await expect(page.getByRole("alert")).toBeVisible();
-      await page.screenshot({
+      await screenshot(page, {
         path: path.join(output, "activity-controls-unavailable.png"),
         animations: "disabled",
       });

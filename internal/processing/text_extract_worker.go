@@ -141,7 +141,7 @@ func (w *TextExtractWorker) ScanOnce(ctx context.Context) (int, error) {
 				return extractErr
 			}
 			return w.catalog.DeferTextExtraction(
-				ctx, item.BlobHash, time.Now().UTC().Add(w.retry),
+				ctx, item.BlobHash, store.Now().UTC().Add(w.retry),
 			)
 		})
 		switch {

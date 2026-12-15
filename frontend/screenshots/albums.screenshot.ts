@@ -1,9 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { photoFixture, repository } from "./photo-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const output = process.env.DOCBANK_ALBUMS_SCREENSHOT_DIR;
 test.skip(!output, "DOCBANK_ALBUMS_SCREENSHOT_DIR enables synthetic album proof");

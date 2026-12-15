@@ -1,8 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const output = process.env.DOCBANK_SMART_SETS_SCREENSHOT_DIR;
 test.skip(!output, "DOCBANK_SMART_SETS_SCREENSHOT_DIR enables synthetic smart set proof");
@@ -36,7 +35,7 @@ test("save, reopen, freeze and preserve a photo smart set as an album", async ({
         for (const name of ["Rating facet", "Flag facet", "Color label facet"])
           await expect(page.getByRole("group", { name })).toBeInViewport({ ratio: 0.99 });
       }
-      await page.screenshot({
+      await screenshot(page, {
         path: path.join(output!, `${name}-dark.png`),
         animations: "disabled",
         clip: { x: 0, y: 0, width: 1440, height: 720 },

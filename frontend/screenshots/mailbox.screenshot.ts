@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { seedOperationIDs, fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile, stat } from "node:fs/promises";
@@ -7,7 +7,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
-import { fixedTempDir } from "./fixed-inputs";
 
 const run = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -111,6 +110,7 @@ test.describe("mailbox import screenshot", () => {
   });
 
   test("verified Takeout with distinct repeated occurrences", async ({ page }) => {
+    await seedOperationIDs(page);
     await page.goto(webURL, { waitUntil: "domcontentloaded" });
     await page
       .locator(".browser-toolbar")
@@ -154,7 +154,7 @@ test.describe("mailbox import screenshot", () => {
       expect(occurrence.location.eml_sha256).toBe(occurrence.target.sha256);
       expect(occurrence.location.labels).toEqual(["Inbox", "Project"]);
     }
-    await page.screenshot({ path: path.join(output, "web-mailbox-import.png"), fullPage: true });
+    await screenshot(page, { path: path.join(output, "web-mailbox-import.png"), fullPage: true });
     await page.getByRole("button", { name: "Close mailbox import" }).click();
     await page.getByRole("button", { name: "Refresh current view", exact: true }).click();
     const messageRow = page.locator(`tr[data-live-node="${occurrences[0]!.target.node_id}"]`);
@@ -169,7 +169,7 @@ test.describe("mailbox import screenshot", () => {
     // The reader scrolls inside the preview's fixed-height tab area, so the
     // shots capture that area as a reader sees it.
     const preview = page.locator(`[data-source-version="${occurrences[0]!.target.version_id}"]`);
-    await preview.screenshot({
+    await screenshot(preview, {
       path: path.join(output, "web-email-reader.png"),
       animations: "disabled",
     });
@@ -177,14 +177,14 @@ test.describe("mailbox import screenshot", () => {
     const rawHeaders = reader.getByLabel("Raw email headers");
     await expect(rawHeaders).toContainText("review@example.test");
     await rawHeaders.scrollIntoViewIfNeeded();
-    await preview.screenshot({
+    await screenshot(preview, {
       path: path.join(output, "web-email-headers.png"),
       animations: "disabled",
     });
     await page.getByRole("tab", { name: "Attachments", exact: true }).click();
     const attachments = page.getByRole("region", { name: "Attachments" });
     await expect(attachments.getByRole("button", { name: "project.csv" })).toBeVisible();
-    await preview.screenshot({
+    await screenshot(preview, {
       path: path.join(output, "web-email-attachments.png"),
       animations: "disabled",
     });

@@ -1,10 +1,9 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { expect, test, type Locator } from "@playwright/test";
+import { fixedTempDir, prepareContext, expect, test, type Locator } from "./fixed-inputs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 const output =
   process.env.DOCBANK_BEST_SHOTS_PROOF_DIR ??
   path.join(repository, ".superpowers/artifacts/best-shots");
@@ -28,6 +27,7 @@ test("best shots stay separate from authored flags and settle across refresh", a
       ? {}
       : { recordVideo: { dir: path.join(output, "video"), size: { width: 1280, height: 800 } } }),
   });
+  await prepareContext(context);
   if (!before)
     await context.addInitScript(() => {
       document.addEventListener("DOMContentLoaded", () => {

@@ -5,8 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "@playwright/test";
-import { fixedTempDir } from "./fixed-inputs";
+import { screenshot, seedOperationIDs, fixedTempDir, expect, test } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -90,6 +89,7 @@ test("downloads the exact 1001-member frozen source through the real export work
     page.on("pageerror", (error) => console.error(`Browser error: ${error.message}`));
     await page.setViewportSize({ width: 1440, height: 1200 });
     await page.addInitScript(() => localStorage.setItem("docbank-theme", "dark"));
+    await seedOperationIDs(page);
     await page.goto(url.toString());
     const acceptedPromise = page.waitForResponse(
       (r) =>
@@ -164,9 +164,10 @@ test("downloads the exact 1001-member frozen source through the real export work
       timeout: 180_000,
     });
     await mkdir(output!, { recursive: true, mode: 0o700 });
-    await drawer
-      .getByRole("region", { name: "Export job" })
-      .screenshot({ path: path.join(output!, "web-export-ready.png"), animations: "disabled" });
+    await screenshot(drawer.getByRole("region", { name: "Export job" }), {
+      path: path.join(output!, "web-export-ready.png"),
+      animations: "disabled",
+    });
     const shownHash = await drawer
       .getByRole("button", { name: /^Copy archive hash:/ })
       .getByText(/^[a-f0-9]{64}$/, { exact: true })

@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { fixedTempDir, test, expect } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
@@ -10,7 +10,6 @@ import type {
   NumberedReservation,
   BatesExport,
 } from "../src/generated/docbank.js";
-import { fixedTempDir } from "./fixed-inputs";
 const exec = promisify(execFile),
   repository = process.cwd(),
   captures = process.env.DOCBANK_REDACTION_REVIEW_SCREENSHOT_DIR;

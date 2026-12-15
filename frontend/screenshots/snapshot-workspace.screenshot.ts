@@ -6,10 +6,9 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { expect, test, type Page } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test, type Page } from "./fixed-inputs";
 import type { SnapshotPage as QuerySnapshotPage } from "../src/snapshots.js";
 import { expectReadableTones } from "./tone-contrast.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const execFileAsync = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -508,6 +507,24 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     const rawURL = await run("web", "--no-browser");
     const originalURL = queryURL(rawURL, untaggedQuery);
     const api = sessionAPI(originalURL);
+    // Facets freeze with the query. Wait for the last extraction batch.
+    await expect
+      .poll(
+        async () => {
+          const snapshot = await api.json<QuerySnapshotPage>("/api/v1/workspace/queries", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              query: untaggedQuery,
+              page_size: 50,
+              facets: ["text_coverage"],
+            }),
+          });
+          return snapshot.facets[0]?.values.find((value) => value.key === "complete")?.count;
+        },
+        { timeout: 120_000 },
+      )
+      .toBe(1001);
     const tags = await api.json<{ items: Tag[] }>("/api/v1/tags?limit=1000&offset=0");
     const reviewTag = tags.items.find((tag) => tag.name === "Review checkpoint");
     const fenceTag = tags.items.find((tag) => tag.name === "Fence marker");
@@ -572,7 +589,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     await page.getByRole("button", { name: "Previous page", exact: true }).click();
     await expect(rangeText("1–100 of 1,001")).toBeVisible();
     await page.getByRole("region", { name: "Frozen query results" }).scrollIntoViewIfNeeded();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots!, "web-snapshot-workspace.png"),
       animations: "disabled",
     });
@@ -638,7 +655,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     await expect(recovery.getByText("Adds “Review checkpoint” to 1,001 documents.")).toBeVisible();
     await recovery.getByRole("button", { name: "Apply", exact: true }).click();
     await expect(recovery.getByText(/The last request's result is unknown/)).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots!, "web-snapshot-action-recovery.png"),
       animations: "disabled",
     });
@@ -730,7 +747,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     await expect(staleRecovery.getByRole("button", { name: /^(Apply|Retry|Resume)$/ })).toHaveCount(
       0,
     );
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots!, "web-snapshot-action-stale.png"),
       animations: "disabled",
     });
@@ -751,7 +768,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     await expect(
       staleRecovery.getByRole("table", { name: "Documents in this run" }).getByRole("row"),
     ).toHaveCount(2);
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots!, "web-snapshot-exact-targets.png"),
       animations: "disabled",
     });

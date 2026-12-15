@@ -117,7 +117,7 @@ func (s *Store) planBatchMove(
 	preState := map[string]Node{"/": root}
 	plan := batchMovePlan{
 		priorPaths: make(map[int64]string, len(requests)),
-		finalPaths: make(map[int64]string, len(requests)), recordedAt: nowRFC3339(),
+		finalPaths: make(map[int64]string, len(requests)), recordedAt: catalogTimestamp(),
 	}
 	sources := make(map[int64]Node, len(requests))
 	destinations := make(map[string]Node, len(requests))

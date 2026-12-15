@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test, type Locator, type Page } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -9,7 +9,6 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import { parseCSV } from "../test-support/csv.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const execFileAsync = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -158,7 +157,7 @@ test.describe("Docbank web screenshots", () => {
     });
     await new Promise<void>((resolve, reject) => {
       embeddingServer!.once("error", reject);
-      embeddingServer!.listen(0, "127.0.0.1", resolve);
+      embeddingServer!.listen(process.env.DOCBANK_FIXED_EPOCH ? 18765 : 0, "127.0.0.1", resolve);
     });
     const embeddingAddress = embeddingServer.address() as AddressInfo;
     const embeddingOrigin = `http://127.0.0.1:${embeddingAddress.port}`;
@@ -342,13 +341,19 @@ trust_boundary = "local_process"
       "--json",
     ]);
     await runDocbank(["backup", "init"]);
-    await runDocbank(["backup", "create", "--tag", "before-review", "--jobs", "1"]);
+    await execFileAsync(
+      "go",
+      ["run", "-tags", "fts5", path.join(here, "backup-fixture.go"), backup],
+      {
+        cwd: repositoryRoot,
+        timeout: 90_000,
+      },
+    );
     const revisedReport = path.join(workspace, "synthetic", "revised-quarterly-tax-report.txt");
     await writeFile(revisedReport, "Synthetic quarterly tax report with reviewed totals.\n", {
       mode: 0o600,
     });
     await runDocbank(["put", revisedReport, "/Reports/quarterly-tax-report.txt"]);
-    await runDocbank(["backup", "create", "--tag", "reviewed", "--jobs", "1"]);
     // Wait for the replacement version as well as the two unchanged text files.
     let extractionReady = false;
     for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -517,7 +522,7 @@ trust_boundary = "local_process"
         md5: item.md5,
       })),
     );
-    await page.screenshot({
+    await screenshot(page, {
       path: visiblePageCSVScreenshotPath,
       fullPage: false,
       animations: "disabled",
@@ -606,7 +611,7 @@ trust_boundary = "local_process"
 
     await page.keyboard.press("Shift+/");
     await expect(help.getByRole("combobox", { name: "Tag shortcut 1: tax" })).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: screenshotPathFor("web-keyboard-shortcuts.png"),
       animations: "disabled",
     });
@@ -649,7 +654,7 @@ trust_boundary = "local_process"
     });
     await expect(selectionDock).toContainText("2 selected on this page");
     await expectDockInViewport(page, selectionDock);
-    await page.screenshot({
+    await screenshot(page, {
       path: pageSelectionScreenshotPath,
       fullPage: false,
       animations: "disabled",
@@ -659,7 +664,7 @@ trust_boundary = "local_process"
     await batchTags.getByRole("combobox", { name: "Tag", exact: true }).fill("tax");
     await page.getByRole("option", { name: /^tax \(\d+\)$/ }).click();
     await expect(batchTags.getByText(/^Adds “tax” to 2 documents/)).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: screenshotPathFor("web-batch-tags.png"),
       animations: "disabled",
     });
@@ -673,7 +678,7 @@ trust_boundary = "local_process"
         .locator(".tag-label__name", { hasText: "tax" }),
     ).toBeVisible();
     await expect(page.getByText("Protected", { exact: true })).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: vaultBrowserScreenshotPath,
       fullPage: true,
       animations: "disabled",
@@ -686,7 +691,7 @@ trust_boundary = "local_process"
     await expect(versions).toContainText("2 versions");
     await versions.getByRole("button", { name: /^Details for Created/ }).click();
     await expect(versions.getByLabel("Version details").getByText("Version ID")).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: retainedVersionScreenshotPath,
       fullPage: true,
       animations: "disabled",
@@ -698,7 +703,7 @@ trust_boundary = "local_process"
     await search.press("Enter");
     await expect(page.getByRole("cell", { name: "content", exact: true }).first()).toBeVisible();
     await expect(page.getByRole("table", { name: "Documents" }).getByRole("row")).toHaveCount(4);
-    await page.screenshot({
+    await screenshot(page, {
       path: searchResultsScreenshotPath,
       fullPage: true,
       animations: "disabled",
@@ -715,7 +720,7 @@ trust_boundary = "local_process"
     await expect(locations.getByRole("row")).toHaveCount(3);
     await expect(locations).toContainText("archive");
     await expect(locations).toContainText("Only copy");
-    await page.screenshot({
+    await screenshot(page, {
       path: storageScreenshotPath,
       fullPage: true,
       animations: "disabled",
@@ -735,7 +740,7 @@ trust_boundary = "local_process"
     await auditEvidence.getByRole("button", { name: "Protected folders", exact: true }).click();
     await expect(auditEvidence).toContainText("Protected history and content agree");
     await expect(auditEvidence).toContainText("Verified 5 of 5 files");
-    await page.screenshot({
+    await screenshot(page, {
       path: auditEvidenceScreenshotPath,
       fullPage: true,
       animations: "disabled",
@@ -758,7 +763,7 @@ trust_boundary = "local_process"
     await catalog.getByRole("textbox", { name: "New tag name" }).fill("archived");
     await catalog.getByRole("button", { name: "Create" }).click();
     await expect(catalog).toContainText("Created archived.");
-    await page.screenshot({
+    await screenshot(page, {
       path: tagCatalogScreenshotPath,
       fullPage: true,
       animations: "disabled",
@@ -796,7 +801,7 @@ trust_boundary = "local_process"
     const processing = page.getByRole("dialog", { name: "Extract text" });
     await expect(processing).toContainText("on your network");
     await expect(processing).toContainText("in the vault and its backups");
-    await page.screenshot({
+    await screenshot(page, {
       path: processingPlanScreenshotPath,
       fullPage: true,
       animations: "disabled",
@@ -806,7 +811,7 @@ trust_boundary = "local_process"
     await expect(processing.getByRole("button", { name: "Read text" })).toBeVisible({
       timeout: 30_000,
     });
-    await page.screenshot({
+    await screenshot(page, {
       path: processingResultScreenshotPath,
       fullPage: true,
       animations: "disabled",
@@ -815,7 +820,7 @@ trust_boundary = "local_process"
     const rendition = page.getByRole("dialog", { name: "Sanitized Markdown rendition" });
     await expect(rendition).toContainText("Synthetic quarterly tax report with reviewed totals");
     await expect(rendition).toContainText("degraded_provenance");
-    await page.screenshot({
+    await screenshot(page, {
       path: renditionScreenshotPath,
       fullPage: true,
       animations: "disabled",
@@ -914,7 +919,7 @@ trust_boundary = "local_process"
     await page.getByRole("button", { name: "Open navigation", exact: true }).click();
     await expect(page.getByRole("navigation", { name: "Docbank navigation" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Searches", exact: true })).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: screenshotPathFor("web-navigation-mobile.png"),
       animations: "disabled",
     });
@@ -983,7 +988,7 @@ trust_boundary = "local_process"
       await page.locator(".terminal").evaluate((element, text) => {
         element.textContent = String(text);
       }, terminal);
-      await page.screenshot({
+      await screenshot(page, {
         path: tuiStorageScreenshotPath,
         fullPage: true,
         animations: "disabled",

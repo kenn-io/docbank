@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:https";
@@ -6,7 +6,6 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { fixedTempDir } from "./fixed-inputs";
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const binary =
@@ -90,21 +89,27 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
           .end(Buffer.from(tilePNG, "base64"));
       },
     );
-    await new Promise<void>((resolve) => provider!.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) =>
+      provider!.listen(process.env.DOCBANK_FIXED_EPOCH ? 18765 : 0, "127.0.0.1", resolve),
+    );
     const providerHost = `127.0.0.1:${(provider.address() as AddressInfo).port}`;
     await exec(
       "go",
       [
         "run",
         "-tags",
-        "fts5",
+        "fts5 screenshots",
         "./frontend/screenshots/photos-fixture.go",
         "-map",
         "-current-metadata",
         vault,
         "15",
       ],
-      { cwd: repository, env, timeout: 180_000 },
+      {
+        cwd: repository,
+        env: { ...env, DOCBANK_SCREENSHOT_SEED: process.env.DOCBANK_SCREENSHOT_SEED && "photos" },
+        timeout: 180_000,
+      },
     );
     const disabledURL = new URL(await run("web", "--no-browser"));
     disabledURL.pathname = "/photos/map";
@@ -112,7 +117,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
     await page.getByText("Maps are disabled", { exact: true }).waitFor();
     expect(tileRequests).toBe(0);
     expect(mapChunks).toBe(0);
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-disabled-1440-dark.png"),
       animations: "disabled",
     });
@@ -161,7 +166,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
       ),
     ).toBe(false);
     await expect(page.getByTestId("photo-scroll").locator("img")).toHaveCount(9);
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-enabled-1440-dark.png"),
       animations: "disabled",
     });
@@ -195,7 +200,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
     ).toBeAttached();
     await expect(page.locator(".leaflet-tile-loaded")).toHaveCount(1);
     await expect(page.locator(".leaflet-tile-loaded")).toHaveCSS("opacity", "1");
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-world-1440-dark.png"),
       animations: "disabled",
     });
@@ -309,14 +314,14 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
     );
     await page.locator(".photo-map-cluster").filter({ hasText: /^2$/ }).press("Space");
     await expandedOverlap();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-overlap-1440-dark.png"),
       animations: "disabled",
     });
 
     await page.getByRole("button", { name: "Move to trash", exact: true }).click();
     await page.getByRole("dialog", { name: "Move selected photos to trash" }).waitFor();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-selection-1440-dark.png"),
       animations: "disabled",
     });
@@ -332,7 +337,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
     await marker.press("Enter");
     await expect(page.locator(".photo-loupe")).toBeVisible();
     await expect(page.locator(".photo-viewport img")).toBeVisible({ timeout: 60_000 });
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-viewer-1440-dark.png"),
       animations: "disabled",
     });
@@ -363,20 +368,20 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
       page.getByRole("dialog", { name: "Photo viewer, Synthetic-photo-00009.jpg" }),
     ).toBeVisible();
     await expect(page.locator(".photo-viewport img")).toBeVisible({ timeout: 60_000 });
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-viewer-400-dark.png"),
       animations: "disabled",
     });
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Map", exact: true }).last().click();
     await expect(page.locator(".photo-map")).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-enabled-400-dark.png"),
       animations: "disabled",
     });
     await page.locator(".map-tabs").getByRole("button", { name: "Photos", exact: true }).click();
     await expect(page.getByTestId("photo-scroll").locator("img").first()).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-grid-400-dark.png"),
       animations: "disabled",
     });
@@ -410,7 +415,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
       ).toBeAttached();
     await expect(page.locator(".leaflet-tile-loaded")).toHaveCount(1);
     await expect(page.locator(".leaflet-tile-loaded")).toHaveCSS("opacity", "1");
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-album-1440-dark.png"),
       animations: "disabled",
     });
@@ -443,7 +448,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
       .getByRole("button", { name: "Map", exact: true })
       .click();
     await expect(page.getByText("Loading located photos: 0 of 0", { exact: true })).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-loading-1440-dark.png"),
       animations: "disabled",
     });
@@ -451,7 +456,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
     await page.locator(".map-tabs").getByRole("button", { name: "Map", exact: true }).click();
     releasePage();
     await page.getByText("Page unavailable", { exact: true }).waitFor();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-retry-400-dark.png"),
       animations: "disabled",
     });
@@ -521,7 +526,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
       "opacity",
       "1",
     );
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-overlap-trash-400-dark.png"),
       animations: "disabled",
     });
@@ -552,7 +557,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
     });
     const accessError = page.locator(".photo-access-error");
     await expect(accessError.getByRole("alert")).toHaveText("Map unavailable");
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-access-retry-400-dark.png"),
       animations: "disabled",
     });
@@ -590,13 +595,13 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
     await expect(page.getByRole("alert")).toHaveText(
       `Map tiles from ${providerHost} couldn't load. Check tile_url in config.toml, then restart Docbank.`,
     );
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-tile-error-1440-dark.png"),
       animations: "disabled",
     });
     await page.setViewportSize({ width: 400, height: 860 });
     await page.locator(".map-tabs").getByRole("button", { name: "Map", exact: true }).click();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-tile-error-400-dark.png"),
       animations: "disabled",
     });
@@ -610,7 +615,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
     await expect(
       page.getByRole("button", { name: "Select visible photos", exact: true }),
     ).toHaveCount(0);
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "photo-map-chunk-error-1440-dark.png"),
       animations: "disabled",
     });

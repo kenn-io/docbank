@@ -1,4 +1,4 @@
-import { test, expect, type Locator } from "@playwright/test";
+import { fixedTempDir, test, expect, type Locator } from "./fixed-inputs";
 import type { RedactionMask, RedactionPreparation } from "../src/generated/docbank.js";
 import type {
   PluginRegistry,
@@ -17,7 +17,6 @@ import {
   standardTextFonts,
   variedTextCases,
 } from "./redaction-text-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 const exec = promisify(execFile),
   repository = process.cwd();
 const captures = process.env.DOCBANK_REDACTION_REVIEW_SCREENSHOT_DIR;

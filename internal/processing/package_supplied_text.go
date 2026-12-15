@@ -169,7 +169,7 @@ func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 		ProviderMetadataChecksum: renditionBytesSHA256([]byte("package-supplied-text-metadata/v1\x00" + binding)),
 		InputKind:                document.RenditionInputOriginalFile, InputBinding: binding,
 	}
-	at := time.Now().UTC()
+	at := store.Now().UTC()
 	descriptor := provider.Descriptor()
 	authorization := document.RenditionAuthorization{
 		ProviderID: descriptor.ID, DescriptorFingerprint: descriptor.Fingerprint,

@@ -159,7 +159,7 @@ func (s *Store) createExportPlan(ctx context.Context, owner string, r bundle.Pla
 				return e
 			}
 		}
-		plan = bundle.Plan{PhotoRender: r.PhotoRender, Format: bundle.Format, ID: r.OperationID, VaultID: s.vaultID, Toolchain: runtime.Version(), Source: source, Roles: slices.Clone(r.Roles), Total: source.Total, CreatedAt: nowRFC3339(), ExpiresAt: exportDeadline(10 * time.Minute)}
+		plan = bundle.Plan{PhotoRender: r.PhotoRender, Format: bundle.Format, ID: r.OperationID, VaultID: s.vaultID, Toolchain: runtime.Version(), Source: source, Roles: slices.Clone(r.Roles), Total: source.Total, CreatedAt: exportTime(catalogTime()), ExpiresAt: exportTime(catalogTime().Add(10 * time.Minute))}
 		if r.VolumeLimits != nil {
 			plan.VolumeLimits = new(*r.VolumeLimits)
 		}

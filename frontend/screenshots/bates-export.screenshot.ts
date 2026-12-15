@@ -1,11 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { mkdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { fixedTempDir } from "./fixed-inputs";
 
 const run = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -34,12 +33,20 @@ test("publishes selected pages from a sealed synthetic package through the real 
     ).stdout.trim();
   try {
     await mkdir(output!, { recursive: true, mode: 0o700 });
-    await run("go", ["run", "-tags", "fts5", "./frontend/screenshots/bates-fixture.go", vault], {
-      cwd: repository,
-      env: { ...process.env, GOTOOLCHAIN: "go1.27.5" },
-      timeout: 90_000,
-      maxBuffer: 4 * 1024 * 1024,
-    });
+    await run(
+      "go",
+      ["run", "-tags", "fts5 screenshots", "./frontend/screenshots/bates-fixture.go", vault],
+      {
+        cwd: repository,
+        env: {
+          ...process.env,
+          GOTOOLCHAIN: "go1.27.5",
+          DOCBANK_SCREENSHOT_SEED: process.env.DOCBANK_SCREENSHOT_SEED && "bates",
+        },
+        timeout: 90_000,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    );
 
     const webURL = await docbank("web", "--no-browser");
     await page.setViewportSize({ width: 1440, height: 1400 });
@@ -64,7 +71,7 @@ test("publishes selected pages from a sealed synthetic package through the real 
     });
     await expect(drawer.getByRole("button", { name: "Download PDF", exact: true })).toBeVisible();
     await expect(drawer.getByRole("button", { name: /Open Bates export/ })).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "web-bates-export.png"),
       fullPage: true,
       animations: "disabled",
@@ -80,14 +87,17 @@ test("publishes selected pages from a sealed synthetic package through the real 
     await expect(rows.locator("summary")).toContainText("Exported");
     await expect(productions.locator("details[open]")).toHaveCount(0);
     await expect(productions.getByRole("button", { name: "Download PDF" })).toBeHidden();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(output!, "productions-collapsed.png"),
       fullPage: true,
       animations: "disabled",
     });
     await rows.locator("summary").click();
     await expect(productions.getByRole("button", { name: "Download PDF" })).toBeVisible();
-    await page.screenshot({ path: path.join(output!, "productions-exported.png"), fullPage: true });
+    await screenshot(page, {
+      path: path.join(output!, "productions-exported.png"),
+      fullPage: true,
+    });
   } finally {
     try {
       await docbank("daemon", "stop");

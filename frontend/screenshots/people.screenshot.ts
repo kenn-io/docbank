@@ -1,11 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import * as api from "../src/generated/docbank.js";
 import { captureTheme } from "./capture-themes.js";
 import { photoFixture, withPhotoAPI } from "./photo-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const output = process.env.DOCBANK_PEOPLE_SCREENSHOT_DIR;
 test.skip(!output, "DOCBANK_PEOPLE_SCREENSHOT_DIR enables synthetic People proof");

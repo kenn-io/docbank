@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,7 +6,6 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { fixedTempDir } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -103,7 +102,7 @@ test("reports selected versions and preserves historical downloads", async ({ pa
     ).toBeVisible();
     await expect(drawer.getByText("1 import").first()).toBeVisible();
     await drawer.getByText("Recent reports", { exact: true }).scrollIntoViewIfNeeded();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots!, "web-recent-exports.png"),
       animations: "disabled",
     });
@@ -117,14 +116,14 @@ test("reports selected versions and preserves historical downloads", async ({ pa
     await drawer.getByRole("textbox", { name: "Expression for term 1" }).fill("alpha");
     await drawer.getByRole("combobox", { name: /^Missing information/ }).click();
     await page.getByRole("option", { name: "Count available text", exact: true }).click();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots!, "selected-report-draft.png"),
       animations: "disabled",
     });
     // Check the small viewport in the same capture pass, using the real drawer.
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(drawer.getByText("Selected documents (1)", { exact: true })).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots!, "selected-report-mobile.png"),
       animations: "disabled",
     });
@@ -154,7 +153,7 @@ test("reports selected versions and preserves historical downloads", async ({ pa
       "internally consistent: true",
     );
     await drawer.getByRole("button", { name: "Download evidence ZIP" }).scrollIntoViewIfNeeded();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots!, "selected-report-result.png"),
       animations: "disabled",
     });

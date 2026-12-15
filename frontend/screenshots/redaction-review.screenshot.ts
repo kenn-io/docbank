@@ -1,6 +1,6 @@
 import geometry from "../../internal/redactiontest/testdata/page-geometry.json" with { type: "json" };
 import { croppedReviewPDF } from "./redaction-review-fixture.js";
-import { expect, test, type Route, type Locator } from "@playwright/test";
+import { fixedTempDir, captureNow, expect, test, type Route, type Locator } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -15,7 +15,6 @@ import type {
   ScrollPlugin,
   DocumentManagerPlugin,
 } from "@embedpdf/svelte-pdf-viewer";
-import { fixedTempDir } from "./fixed-inputs";
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const captures = process.env.DOCBANK_REDACTION_REVIEW_SCREENSHOT_DIR;
@@ -701,7 +700,7 @@ test("reviews masks and downloads the exact verified PDF in the browser", async 
       }
     };
     // The daemon owns expiry; a fast browser clock must not forget a live preview.
-    await page.clock.setFixedTime(new Date(Date.now() + 60 * 60 * 1000));
+    await page.clock.setFixedTime(new Date(captureNow() + 60 * 60 * 1000));
     let preview = await createPreview();
     await drawer.getByRole("combobox", { name: /^Page:/ }).click();
     await drawer.getByRole("option", { name: "1 of 2", exact: true }).click();

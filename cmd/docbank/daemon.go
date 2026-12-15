@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/docbank/internal/recordtime"
 	kitdaemon "go.kenn.io/kit/daemon"
 	kitlogging "go.kenn.io/kit/logging"
 	"go.kenn.io/kit/packstore"
@@ -157,7 +158,7 @@ type serveReady struct {
 // A non-nil ready runs once the runtime record, listeners, and supervised jobs
 // are in place, just before the HTTP servers start.
 func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
-	fixedEpoch, err := store.StartFixedEpochFromEnv()
+	fixedEpoch, err := recordtime.StartFixedEpochFromEnv()
 	if err != nil {
 		return err
 	}
@@ -924,7 +925,7 @@ func startRetentionMaintenance(
 			var removed int64
 			if err := gate.MutateContext(ctx, func() error {
 				preflights, preflightErr := s.ExpirePackagePreflights(ctx, "")
-				storage, storageErr := s.PruneExpiredStorageOperations(ctx, time.Now())
+				storage, storageErr := s.PruneExpiredStorageOperations(ctx, store.Now())
 				removed = preflights + storage
 				return errors.Join(preflightErr, storageErr)
 			}); err != nil && !errors.Is(err, context.Canceled) {

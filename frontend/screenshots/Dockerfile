@@ -16,3 +16,6 @@ RUN case "$(dpkg --print-architecture)" in arm64) ARCH=arm64 ;; *) ARCH=x64 ;; e
     npm install -g npm@12.2.1
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN npx -y playwright@1.64.1 install --with-deps chromium && chmod -R a+rX /ms-playwright
+
+# Stable object ordering and content-derived identifiers for the Bates fixture.
+RUN apt-get update && apt-get install -y --no-install-recommends qpdf && rm -rf /var/lib/apt/lists/*

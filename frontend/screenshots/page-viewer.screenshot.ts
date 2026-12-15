@@ -5,8 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "@playwright/test";
-import { fixedTempDir } from "./fixed-inputs";
+import { fixedTempDir, prepareContext, expect, test } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -108,6 +107,7 @@ test("DB19 real pages retain physical alignment across zoom and DPR", async ({ b
         deviceScaleFactor: dpr,
         colorScheme: "dark",
       });
+      await prepareContext(context);
       try {
         const page = await context.newPage();
         page.setDefaultTimeout(30000);

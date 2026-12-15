@@ -452,7 +452,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		return nil, errors.New("processing service spool directory must be absolute")
 	}
 	if config.Clock == nil {
-		config.Clock = func() time.Time { return time.Now().UTC() }
+		config.Clock = func() time.Time { return store.Now().UTC() }
 	}
 	if config.Lifecycle == nil {
 		config.Lifecycle = context.Background()

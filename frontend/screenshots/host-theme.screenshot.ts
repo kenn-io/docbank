@@ -1,8 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 test("uses the host theme and preserves standalone colors", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });

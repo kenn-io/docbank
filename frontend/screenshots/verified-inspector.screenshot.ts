@@ -5,8 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { expect, test } from "@playwright/test";
-import { fixedTempDir } from "./fixed-inputs";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 
 const execFileAsync = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");

@@ -117,7 +117,7 @@ func (s *Store) QueueExportJob(ctx context.Context, owner string, r bundle.JobRe
 		if total >= 8 || owned >= 2 {
 			return bundle.ErrLimit
 		}
-		job = bundle.Job{ID: r.OperationID, PlanID: r.PlanID, Fingerprint: r.Fingerprint, State: "queued", Sequence: 1, CreatedAt: nowRFC3339(), Deadline: exportDeadline(2 * time.Hour)}
+		job = bundle.Job{ID: r.OperationID, PlanID: r.PlanID, Fingerprint: r.Fingerprint, State: "queued", Sequence: 1, CreatedAt: catalogTimestamp(), Deadline: exportDeadline(2 * time.Hour)}
 		job.ExpiresAt = job.Deadline
 		raw, e := canonical.Marshal(job)
 		if e != nil {

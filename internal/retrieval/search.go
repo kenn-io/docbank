@@ -86,7 +86,7 @@ func NewSearcher(config SearcherConfig) (*Searcher, error) {
 		return nil, err
 	}
 	if config.Clock == nil {
-		config.Clock = time.Now
+		config.Clock = store.Now
 	}
 	return &Searcher{backend: config.Backend, encoders: config.Encoders, owner: config.Owner,
 		leaseDuration: config.LeaseDuration, clock: config.Clock, expansion: config.Expansion,

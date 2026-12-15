@@ -625,7 +625,7 @@ func NewEmbeddingWorker(config EmbeddingWorkerConfig) (*EmbeddingWorker, error) 
 		return nil, errors.New("embedding worker requires executable descriptor fingerprints")
 	}
 	if config.Clock == nil {
-		config.Clock = func() time.Time { return time.Now().UTC() }
+		config.Clock = func() time.Time { return store.Now().UTC() }
 	}
 	injectedWait := config.Wait != nil
 	if !injectedWait {

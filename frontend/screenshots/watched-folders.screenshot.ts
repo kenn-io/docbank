@@ -1,9 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { photoFixture } from "./photo-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 test.skip(
   process.platform !== "linux" || process.env.DOCBANK_WATCHED_FOLDERS_TEST !== "1",

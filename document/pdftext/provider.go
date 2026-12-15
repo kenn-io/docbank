@@ -6,13 +6,13 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/formatdetect"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/pdfproduction"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 // AdapterContract selects this provider in a daemon rendition profile.
@@ -78,7 +78,7 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 	}
 	defer operation.Cancel()
 	ctx = operation.Context()
-	started := time.Now().UTC()
+	started := recordtime.Now().UTC()
 	data, err := operation.ReadUpload(upload)
 	if err != nil {
 		return document.RenditionResult{}, err
@@ -143,7 +143,7 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 		resultBudget -= size
 	}
 	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: metadata.SHA256, UploadSHA256: uploadSHA256,
-		OperationID: "pdftext-" + authorization.RenditionRequestFingerprint, StartedAt: started, CompletedAt: time.Now().UTC(),
+		OperationID: "pdftext-" + authorization.RenditionRequestFingerprint, StartedAt: started, CompletedAt: recordtime.Now().UTC(),
 		Usage: document.RenditionUsage{Requests: 1, InputBytes: int64(len(data)), OutputBytes: int64(authorization.MaxTotalResultBytes - remaining), Units: pages},
 	})
 	if err != nil {

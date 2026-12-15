@@ -1,10 +1,9 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { fixedTempDir, expect, test, type Locator, type Page } from "./fixed-inputs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import * as api from "../src/generated/docbank.js";
 import { captureThemes } from "./capture-themes.js";
 import { photoFixture, repository, withPhotoAPI } from "./photo-fixture.js";
-import { fixedTempDir } from "./fixed-inputs";
 
 const output = process.env.DOCBANK_FACES_SCREENSHOT_DIR;
 test.use({ actionTimeout: 15_000 });
