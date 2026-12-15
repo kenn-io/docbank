@@ -3337,6 +3337,51 @@ func (c *Client) GetEmailPDFJob(ctx context.Context, options *GetEmailPDFJobRequ
 	return responseParser(ctx, resp)
 }
 
+// EmailPDFRuntime Report whether email PDF rendering is configured
+func (c *Client) EmailPDFRuntime(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*EmailPDFRuntimeResponseJSON, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/email-pdf/runtime",
+		Method:     "GET",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*EmailPDFRuntimeResponseJSON, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(EmailPDFRuntimeResponseJSON)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "EmailPDFRuntimeResponseJSON", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[EmailPDFRuntimeErrorResponse](resp, "EmailPDFRuntimeErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/email-pdf/runtime")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // RenderEmailPDF Render one exact email version as a retained verified PDF
 func (c *Client) RenderEmailPDF(ctx context.Context, options *RenderEmailPDFRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RenderEmailPDFResponse, error) {
 	var err error
@@ -31490,6 +31535,10 @@ type ListEmailDocumentRelationsErrorResponse = Error
 
 type GetEmailPDFJobResponse = EmailPDFJobState
 
+type EmailPDFRuntimeResponseJSON = api.EmailPDFRuntimeResponse
+
+type EmailPDFRuntimeErrorResponse = Error
+
 type RenderEmailPDFResponse = document.EmailPDFJob
 
 type ListEmailPDFsResponse []EmailPDFReceiptV1
@@ -33442,6 +33491,8 @@ type EmailPDFRecipeV1 = document.EmailPDFRecipeV1
 type EmailPDFRecipes = bundle.EmailPDFRecipes
 
 type EmailPDFRequest = document.EmailPDFRequest
+
+type EmailPDFRuntimeResponse = api.EmailPDFRuntimeResponse
 
 type EmailPartV1 = document.EmailPartV1
 

@@ -3252,6 +3252,12 @@ export interface EmailPDFRequest {
   version_id: string;
 }
 
+export interface EmailPDFRuntimeResponse {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  configured: boolean;
+}
+
 export interface EmailPending {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -13680,6 +13686,30 @@ export const getGetEmailPDFJobUrl = (jobId: string,) => {
 export const getEmailPDFJob = async (jobId: string, options?: Parameters<typeof sessionJSON>[1]): Promise<EmailPDFJobState> => {
 
   return sessionJSON<EmailPDFJobState>(getGetEmailPDFJobUrl(jobId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getEmailPDFRuntimeUrl = () => {
+
+
+
+
+  return `/api/v1/email-pdf/runtime`
+}
+
+/**
+ * @summary Report whether email PDF rendering is configured
+ */
+export const emailPDFRuntime = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<EmailPDFRuntimeResponse> => {
+
+  return sessionJSON<EmailPDFRuntimeResponse>(getEmailPDFRuntimeUrl(),
   {
     ...options,
     method: 'GET'
