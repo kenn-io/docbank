@@ -190,6 +190,9 @@ func TestPhotoJumpMatchesWalk(t *testing.T) {
 	for i, stamp := range []string{"2025-02-05T00:00:00Z", "2025-01-02T03:00:00Z", "2025-01-02T00:00:01Z", "2025-01-01T23:59:59Z", "2024-12-31T23:59:59Z", "2024-12-31T23:00:00-12:00", "2024-12-01T00:00:00Z", ""} {
 		ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("/jump/%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond))
 	}
+	for i, stamp := range []string{"2025-01-02T00:00:01Z", "2025-01-02T00:00:00Z", "2025-01-01T23:59:59Z"} {
+		ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("/interleaved/%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond))
+	}
 	for _, stacks := range []bool{false, true} {
 		for _, filtered := range []bool{false, true} {
 			request := captureRequest(t, "desc")

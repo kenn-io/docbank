@@ -237,3 +237,15 @@ func TestPhotoJumpCountSnapshotRace(t *testing.T) {
 		})
 	}
 }
+
+func TestPhotoJumpAtLastMonthStartsAtTop(t *testing.T) {
+	s := captureSeekVault(t)
+	request := captureRequest(t, "desc")
+	request.PageSize = 50
+	walk, err := s.ListPhotoAssets(t.Context(), request, nil)
+	require.NoError(t, err)
+	request.JumpMonth = "9999-12"
+	jump, err := s.ListPhotoAssets(t.Context(), request, nil)
+	require.NoError(t, err)
+	require.Equal(t, walk, jump)
+}
