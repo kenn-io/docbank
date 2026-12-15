@@ -502,7 +502,7 @@ func (s *Store) PrepareVectorIndexUpdate(ctx context.Context, claim VectorIndexB
 // unpublishedVectorIndexGenerationTx resumes a generation an interrupted
 // rebuild created for this space, so a retry keeps the sets it already saved.
 // Generations reserved for reclamation (reclaiming != 0) or whose Kit physical
-// table was lost after registration are never resumed.
+// table or saved chunk coverage was lost after registration are never resumed.
 func (s *Store) unpublishedVectorIndexGenerationTx(ctx context.Context, tx *sql.Tx, space, head string) (string, error) {
 	var candidates []string
 	if err := queryRows(ctx, tx, `SELECT g.generation_id FROM vector_index_generations g
@@ -520,11 +520,11 @@ func (s *Store) unpublishedVectorIndexGenerationTx(ctx context.Context, tx *sql.
 		return "", err
 	}
 	for _, candidate := range candidates {
-		registered, tablePresent, err := s.vectorGenerationStorageStateTx(ctx, tx, candidate)
+		intact, err := s.vectorGenerationCoverageIntactTx(ctx, tx, candidate, false)
 		if err != nil {
 			return "", err
 		}
-		if !registered || tablePresent {
+		if intact {
 			return candidate, nil
 		}
 	}
@@ -1320,113 +1320,56 @@ func (s *Store) VectorIndexGenerationIntact(ctx context.Context, generationID st
 		if err != nil {
 			return err
 		}
-		expected := make(map[int64]int)
-		expectedTotal := 0
-		if err := queryRows(ctx, tx, `SELECT d.set_key, vs.row_count
-			FROM vector_index_sets d
-			JOIN embedding_vector_sets vs ON vs.vector_set_id=d.vector_set_id
-			WHERE d.generation_id=$1`, []any{generationID}, func(rows *sql.Rows) error {
-			var setKey int64
-			var rowCount int
-			if err := rows.Scan(&setKey, &rowCount); err != nil {
-				return err
-			}
-			expected[setKey] = rowCount
-			expectedTotal += rowCount
-			return nil
-		}); err != nil {
-			return err
-		}
-		if len(expected) == 0 {
-			return nil
-		}
-		if s.postgresSchema != "" {
-			var kitGenID int64
-			var state string
-			err := tx.QueryRowContext(ctx, `SELECT id, state FROM vector_store_generations WHERE gen_key=$1`,
-				generationID).Scan(&kitGenID, &state)
-			if errors.Is(err, sql.ErrNoRows) || (err == nil && state != string(vector.StateActive)) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			var stamped int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT d.set_key)
-				FROM vector_index_sets d
-				JOIN vector_store_stamps st ON st.generation_id=$1 AND st.doc_key=d.set_key
-				WHERE d.generation_id=$2`, kitGenID, generationID).Scan(&stamped); err != nil {
-				return err
-			}
-			if stamped != len(expected) {
-				return nil
-			}
-			chunksTable := pgx.Identifier{pgschema.VectorSchema(s.postgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitGenID)}.Sanitize()
-			var exists bool
-			if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunksTable).Scan(&exists); err != nil {
-				return err
-			}
-			if !exists {
-				return nil
-			}
-			matched := 0
-			mismatch := false
-			if err := queryRows(ctx, tx, `SELECT doc_key, COUNT(*), COALESCE(MIN(chunk_index), -1), COALESCE(MAX(chunk_index), -1)
-				FROM `+chunksTable+` GROUP BY doc_key`, nil, func(rows *sql.Rows) error {
-				var docKey int64
-				var count, minChunk, maxChunk int
-				if err := rows.Scan(&docKey, &count, &minChunk, &maxChunk); err != nil {
-					return err
-				}
-				want, ok := expected[docKey]
-				if !ok || count != want || minChunk != 0 || maxChunk != want-1 {
-					mismatch = true
-					return nil
-				}
-				matched++
-				return nil
-			}); err != nil {
-				return err
-			}
-			intact = !mismatch && matched == len(expected)
-			return nil
-		}
-		var ordinal int64
+		intact, err = s.vectorGenerationCoverageIntactTx(ctx, tx, generationID, true)
+		return err
+	})
+	return intact, err
+}
+
+// vectorGenerationCoverageIntactTx reports whether generationID's Kit physical
+// storage matches its catalog and stamp rows. When requireAllSetsStamped is
+// true (published heads), generationID must be registered in StateActive with
+// every vector_index_sets row stamped and backed by complete physical chunks.
+// When requireAllSetsStamped is false (resumable building generations), an
+// unregistered generation has no stamps yet and is intact; a registered one
+// must be in StateBuilding with its physical table present and exact chunk
+// coverage for every stamped set (with no orphaned stamps or stray chunk/vec
+// rows).
+func (s *Store) vectorGenerationCoverageIntactTx(ctx context.Context, tx *sql.Tx, generationID string, requireAllSetsStamped bool) (bool, error) {
+	expectedState := string(vector.StateBuilding)
+	if requireAllSetsStamped {
+		expectedState = string(vector.StateActive)
+	}
+	if s.postgresSchema != "" {
+		var kitGenID int64
 		var state string
-		err = tx.QueryRowContext(ctx, `SELECT ordinal, state FROM vector_store_generations WHERE gen_key=$1`,
-			generationID).Scan(&ordinal, &state)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && state != string(vector.StateActive)) {
-			return nil
+		err := tx.QueryRowContext(ctx, `SELECT id, state FROM vector_store_generations WHERE gen_key=$1`,
+			generationID).Scan(&kitGenID, &state)
+		if errors.Is(err, sql.ErrNoRows) {
+			return !requireAllSetsStamped, nil
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
-		var stamped int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT d.set_key)
-			FROM vector_index_sets d
-			JOIN vector_store_stamps st ON st.ordinal=$1 AND st.doc_key=d.set_key
-			WHERE d.generation_id=$2`, ordinal, generationID).Scan(&stamped); err != nil {
-			return err
+		if state != expectedState {
+			return false, nil
 		}
-		if stamped != len(expected) {
-			return nil
-		}
-		vecTable := fmt.Sprintf("vector_store_v%d", ordinal)
+		chunksTable := pgx.Identifier{pgschema.VectorSchema(s.postgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitGenID)}.Sanitize()
 		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=$1)`,
-			vecTable).Scan(&exists); err != nil {
-			return err
+		if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunksTable).Scan(&exists); err != nil {
+			return false, err
 		}
 		if !exists {
-			return nil
+			return false, nil
+		}
+		expected, _, ok, err := vectorGenerationExpectedRowCountsTx(ctx, tx, generationID, "generation_id", kitGenID, requireAllSetsStamped)
+		if err != nil || !ok {
+			return false, err
 		}
 		matched := 0
 		mismatch := false
-		if err := queryRows(ctx, tx, `SELECT c.doc_key, COUNT(*), COALESCE(MIN(c.chunk_index), -1), COALESCE(MAX(c.chunk_index), -1)
-			FROM vector_store_chunks c
-			JOIN `+vecTable+` v ON v.rowid=c.vec_rowid
-			WHERE c.ordinal=$1
-			GROUP BY c.doc_key`, []any{ordinal}, func(rows *sql.Rows) error {
+		if err := queryRows(ctx, tx, `SELECT doc_key, COUNT(*), COALESCE(MIN(chunk_index), -1), COALESCE(MAX(chunk_index), -1)
+			FROM `+chunksTable+` GROUP BY doc_key`, nil, func(rows *sql.Rows) error {
 			var docKey int64
 			var count, minChunk, maxChunk int
 			if err := rows.Scan(&docKey, &count, &minChunk, &maxChunk); err != nil {
@@ -1440,17 +1383,127 @@ func (s *Store) VectorIndexGenerationIntact(ctx context.Context, generationID st
 			matched++
 			return nil
 		}); err != nil {
+			return false, err
+		}
+		return !mismatch && matched == len(expected), nil
+	}
+	var ordinal int64
+	var state string
+	err := tx.QueryRowContext(ctx, `SELECT ordinal, state FROM vector_store_generations WHERE gen_key=$1`,
+		generationID).Scan(&ordinal, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return !requireAllSetsStamped, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if state != expectedState {
+		return false, nil
+	}
+	vecTable := fmt.Sprintf("vector_store_v%d", ordinal)
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=$1)`,
+		vecTable).Scan(&exists); err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, nil
+	}
+	expected, expectedTotal, ok, err := vectorGenerationExpectedRowCountsTx(ctx, tx, generationID, "ordinal", ordinal, requireAllSetsStamped)
+	if err != nil || !ok {
+		return false, err
+	}
+	matched := 0
+	mismatch := false
+	if err := queryRows(ctx, tx, `SELECT c.doc_key, COUNT(*), COALESCE(MIN(c.chunk_index), -1), COALESCE(MAX(c.chunk_index), -1)
+		FROM vector_store_chunks c
+		JOIN `+vecTable+` v ON v.rowid=c.vec_rowid
+		WHERE c.ordinal=$1
+		GROUP BY c.doc_key`, []any{ordinal}, func(rows *sql.Rows) error {
+		var docKey int64
+		var count, minChunk, maxChunk int
+		if err := rows.Scan(&docKey, &count, &minChunk, &maxChunk); err != nil {
 			return err
 		}
-		if mismatch || matched != len(expected) {
+		want, ok := expected[docKey]
+		if !ok || count != want || minChunk != 0 || maxChunk != want-1 {
+			mismatch = true
 			return nil
 		}
-		var vecRows int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+vecTable).Scan(&vecRows); err != nil {
+		matched++
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	if mismatch || matched != len(expected) {
+		return false, nil
+	}
+	var chunkRows int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_store_chunks WHERE ordinal=$1`, ordinal).Scan(&chunkRows); err != nil {
+		return false, err
+	}
+	if chunkRows != expectedTotal {
+		return false, nil
+	}
+	var vecRows int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+vecTable).Scan(&vecRows); err != nil {
+		return false, err
+	}
+	return vecRows == expectedTotal, nil
+}
+
+func vectorGenerationExpectedRowCountsTx(ctx context.Context, tx *sql.Tx, generationID, stampCol string, stampKey int64, requireAllSetsStamped bool) (map[int64]int, int, bool, error) {
+	expected := make(map[int64]int)
+	expectedTotal := 0
+	var query string
+	var args []any
+	if requireAllSetsStamped {
+		query = `SELECT d.set_key, vs.row_count
+			FROM vector_index_sets d
+			JOIN embedding_vector_sets vs ON vs.vector_set_id=d.vector_set_id
+			WHERE d.generation_id=$1`
+		args = []any{generationID}
+	} else {
+		query = `SELECT d.set_key, vs.row_count
+			FROM vector_index_sets d
+			JOIN embedding_vector_sets vs ON vs.vector_set_id=d.vector_set_id
+			JOIN vector_store_stamps st ON st.` + stampCol + `=$1 AND st.doc_key=d.set_key
+			WHERE d.generation_id=$2`
+		args = []any{stampKey, generationID}
+	}
+	if err := queryRows(ctx, tx, query, args, func(rows *sql.Rows) error {
+		var setKey int64
+		var rowCount int
+		if err := rows.Scan(&setKey, &rowCount); err != nil {
 			return err
 		}
-		intact = vecRows == expectedTotal
+		expected[setKey] = rowCount
+		expectedTotal += rowCount
 		return nil
-	})
-	return intact, err
+	}); err != nil {
+		return nil, 0, false, err
+	}
+	if requireAllSetsStamped && len(expected) == 0 {
+		return nil, 0, false, nil
+	}
+	if requireAllSetsStamped {
+		var stamped int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT d.set_key)
+			FROM vector_index_sets d
+			JOIN vector_store_stamps st ON st.`+stampCol+`=$1 AND st.doc_key=d.set_key
+			WHERE d.generation_id=$2`, stampKey, generationID).Scan(&stamped); err != nil {
+			return nil, 0, false, err
+		}
+		if stamped != len(expected) {
+			return nil, 0, false, nil
+		}
+	}
+	var totalStamps int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_store_stamps WHERE `+stampCol+`=$1`, stampKey).Scan(&totalStamps); err != nil {
+		return nil, 0, false, err
+	}
+	if totalStamps != len(expected) {
+		return nil, 0, false, nil
+	}
+	return expected, expectedTotal, true, nil
 }

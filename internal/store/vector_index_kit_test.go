@@ -1510,3 +1510,97 @@ func checkVectorIndexIncrementalUpdateReplacesMissingStorage(t *testing.T, newSt
 	assert.Equal(t, d.rows[1], hitsA[1].RowIdentity, "document B must keep its own vector after recovery")
 	assert.InDelta(t, 0.0, hitsA[1].Score, 1e-2)
 }
+
+// checkVectorIndexResumeRejectsPartialStorageLoss verifies that an interrupted
+// building generation whose physical chunk rows or SQLite chunk mappings were
+// lost while its table and vector_store_stamps survived is never resumed (even
+// by an explicit rebuild) and is instead replaced and reclaimed.
+func checkVectorIndexResumeRejectsPartialStorageLoss(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	d := newVectorIndexDocuments(t, newStore, 2)
+
+	source, err := d.s.CaptureVectorIndexSource(ctx, d.space)
+	require.NoError(t, err)
+	require.Len(t, source.Members, 2)
+
+	vecA := vectorIndexQuery(1, 0)
+	vecB := vectorIndexQuery(0, 1)
+	bySet := map[string][][]float32{
+		d.rows[0].SetID: {vecA},
+		d.rows[1].SetID: {vecB},
+	}
+
+	// Start a build for {A, B}, save only A, and leave the generation unpublished.
+	firstClaim, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, source.ManifestChecksum, "interrupted-builder", now, time.Minute)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	partial, err := d.s.PrepareVectorIndexUpdate(ctx, firstClaim, source, true, now)
+	require.NoError(t, err)
+	require.True(t, partial.Created)
+	require.Len(t, partial.Add, 2)
+	require.NoError(t, d.s.SaveVectorIndexSets(ctx, firstClaim, partial.GenerationID, []IndexedVectorSet{{
+		VectorSetID: d.rows[0].SetID,
+		Set:         document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: bySet[d.rows[0].SetID]},
+	}}, now.Add(time.Second)))
+
+	// Remove A's physical chunk storage while keeping the physical table and A's
+	// vector_store_stamps row intact.
+	if d.s.postgresSchema != "" {
+		var kitGenID int64
+		require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, partial.GenerationID).Scan(&kitGenID))
+		chunksTable := pgx.Identifier{pgschema.VectorSchema(d.s.postgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitGenID)}.Sanitize()
+		_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM `+chunksTable)
+		require.NoError(t, err)
+	} else {
+		var ordinal int64
+		require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, partial.GenerationID).Scan(&ordinal))
+		_, err = d.s.writeDB.ExecContext(ctx, `DELETE FROM vector_store_chunks WHERE ordinal=$1`, ordinal)
+		require.NoError(t, err)
+	}
+
+	// Once the interrupted build lease expires, a retry/explicit rebuild must
+	// reject the damaged building generation and re-add both A and B into a new one.
+	retryAt := now.Add(2 * time.Minute)
+	secondClaim, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, source.ManifestChecksum, "recovery-builder", retryAt, time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	retry, err := d.s.PrepareVectorIndexUpdate(ctx, secondClaim, source, true, retryAt)
+	require.NoError(t, err)
+	require.NotEqual(t, partial.GenerationID, retry.GenerationID, "must not resume a building generation whose chunk coverage was lost")
+	require.True(t, retry.Created)
+	require.Len(t, retry.Add, 2, "fresh replacement generation must re-add both A and B")
+
+	sets := make([]IndexedVectorSet, 0, len(retry.Add))
+	for _, member := range retry.Add {
+		sets = append(sets, IndexedVectorSet{
+			VectorSetID: member.VectorSetID,
+			Set:         document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: bySet[member.VectorSetID]},
+		})
+	}
+	require.NoError(t, d.s.SaveVectorIndexSets(ctx, secondClaim, retry.GenerationID, sets, retryAt.Add(time.Second)))
+	published, err := d.s.PublishVectorIndexGeneration(ctx, secondClaim, retry.GenerationID, retryAt.Add(time.Second))
+	require.NoError(t, err)
+	require.Equal(t, retry.GenerationID, published.ID)
+
+	intact, err := d.s.VectorIndexGenerationIntact(ctx, published.ID)
+	require.NoError(t, err)
+	assert.True(t, intact)
+
+	view, err := d.s.OpenVectorIndexView(ctx, published)
+	require.NoError(t, err)
+	hitsA, err := view.Search(ctx, vecA, 2)
+	require.NoError(t, err)
+	require.Len(t, hitsA, 2)
+	assert.Equal(t, d.rows[0], hitsA[0].RowIdentity)
+	assert.InDelta(t, 1.0, hitsA[0].Score, 1e-2)
+	assert.Equal(t, d.rows[1], hitsA[1].RowIdentity)
+	assert.InDelta(t, 0.0, hitsA[1].Score, 1e-2)
+
+	reclaimed, err := d.s.ReclaimVectorIndexGenerations(ctx, retryAt.Add(2*time.Second))
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, reclaimed, 1, "damaged unpublished generation must be reclaimed")
+	assert.False(t, vectorIndexGenerationExistsForTest(t, d.s, partial.GenerationID))
+}
