@@ -73,6 +73,7 @@ test("photo library, viewer, timeline, search, albums, cull and trash", async ({
 
     await page.locator("[data-albums-nav]").click();
     await expect(page.getByRole("region", { name: "Smart sets" })).toBeVisible();
+    await page.locator(".album-cover img").evaluate((image: HTMLImageElement) => image.decode());
     await screenshot(page, { path: path.join(output, "web-photo-albums.png") });
 
     await openLibrary(page, fixture.run);

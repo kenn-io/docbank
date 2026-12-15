@@ -131,12 +131,13 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     await page.setViewportSize({ width: 1440, height: 960 });
     await page.getByRole("button", { name: "Resume Moving stored files" }).click();
     await expect(page.getByRole("button", { name: "Pause Moving stored files" })).toBeVisible();
-    await page.getByRole("button", { name: "Resume Importing photos" }).click();
-    await expect(page.getByRole("button", { name: "Pause Importing photos" })).toBeVisible();
+    // Cancel while the lane is paused so the remaining groups cannot finish first.
     await page.getByRole("button", { name: `Cancel Importing photos ${bulkID}` }).click();
     await expect
       .poll(async () => (await bulkImport())?.status, { timeout: 30_000 })
       .toBe("cancelled");
+    await page.getByRole("button", { name: "Resume Importing photos" }).click();
+    await expect(page.getByRole("button", { name: "Pause Importing photos" })).toBeVisible();
     await expect
       .poll(async () => (await completedImport())?.status, { timeout: 60_000 })
       .toBe("completed");
@@ -148,6 +149,8 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
       await writeFile(controlsPath, "{");
       await page.getByRole("button", { name: "Refresh background jobs" }).click();
       await expect(page.getByRole("alert")).toBeVisible();
+      await page.mouse.move(0, 0);
+      await expect(drawer.locator('.kit-scrollbar[data-visible="true"]')).toHaveCount(0);
       await screenshot(page, {
         path: path.join(output, "activity-controls-unavailable.png"),
         animations: "disabled",
