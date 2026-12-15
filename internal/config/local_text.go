@@ -15,9 +15,6 @@ import (
 
 const LocalTextProfile = "local-text"
 
-// PlaintextRenditionAdapter renders text files only, so a profile that uses it never reads PDFs.
-const PlaintextRenditionAdapter = "docbank-plaintext-rendition/v1"
-
 // LocalTextConfig selects vault-wide, ongoing text indexing after approval.
 type LocalTextConfig struct {
 	Version int    `json:"version"`
@@ -63,7 +60,7 @@ func (c Config) WithLocalText(model string) (Config, error) {
 	descriptor := provider.Descriptor()
 	h := localTextFingerprint
 	c.RenditionProfiles[LocalTextProfile] = RenditionProfileConfig{ //nolint:gosec // Stable anonymous binding identities contain no credentials.
-		AdapterContract: PlaintextRenditionAdapter, AuthorizationFingerprint: h("render-authorization"),
+		AdapterContract: "docbank-plaintext-rendition/v1", AuthorizationFingerprint: h("render-authorization"),
 		CredentialBinding: "credential:local-text", DeploymentFingerprint: h("render-deployment"),
 		DescriptorID: descriptor.ID, DescriptorFingerprint: descriptor.Fingerprint,
 		DisclosureFingerprint: h("render-disclosure"), MaxDocumentBytes: plaintext.MaxDocumentBytes,

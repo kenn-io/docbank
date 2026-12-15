@@ -22,7 +22,7 @@ function setup(
   failFirstProfile = false,
   profile = "private",
   mimeType = "text/plain",
-  textOnly = false,
+  skipping: string[] = [],
 ) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
@@ -32,7 +32,7 @@ function setup(
           name,
           fingerprint: "a".repeat(64),
           rendition: true,
-          text_files_only: textOnly,
+          pdf_skipping_bindings: skipping,
           embedding_bindings: bindings,
           query_embedding_bindings: [],
         })),
@@ -124,19 +124,17 @@ describe("similar documents drawer", () => {
     expect(action).not.toHaveBeenCalled();
   });
 
-  it("says PDFs aren't covered by the built-in search by meaning", async () => {
-    const similar = vi.spyOn(processingAPI, "documentSimilar").mockResolvedValue(report);
-    setup([versionID], ["semantic"], false, "local-text", "application/pdf", true);
-    expect(await screen.findByText("PDFs aren't covered by search by meaning yet.")).toBeTruthy();
-    expect(similar).not.toHaveBeenCalled();
-    expect(fetch).toHaveBeenCalledOnce();
-  });
-
-  it("finds similar PDFs under a configured profile named local-text", async () => {
-    const similar = vi.spyOn(processingAPI, "documentSimilar").mockResolvedValue(report);
-    setup([versionID], ["semantic"], false, "local-text", "application/pdf");
-    await vi.waitFor(() => expect(similar).toHaveBeenCalled());
-    expect(screen.queryByText("PDFs aren't covered by search by meaning yet.")).toBeNull();
+  it.each([
+    [["semantic"], "PDFs aren't covered by search by meaning yet."],
+    [[], "This file has no search vectors yet. Process it first."],
+  ])("explains an unavailable PDF when %j skips PDFs", async (skipping, message) => {
+    vi.spyOn(processingAPI, "documentSimilar").mockResolvedValue({
+      ...report,
+      state: "unavailable",
+      results: [],
+    });
+    setup([versionID], ["semantic"], false, "private", "application/pdf", skipping);
+    expect(await screen.findByText(message)).toBeTruthy();
   });
 
   it("reports a failed similar search once", async () => {

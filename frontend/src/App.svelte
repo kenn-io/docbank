@@ -234,11 +234,12 @@
   import { UploadReconnect, type UploadConnectionState } from "./uploadReconnect.js";
   import {
     evidenceKindLabels,
-    isLocalText,
+    meaningSkipsPDFs,
     meaningSkipsPDFsNote,
     naturalSearchFallbackNote,
     naturalSearchPlaceholder,
     naturalSearchRequest,
+    pdfTextProfile,
     naturalSearchRerank,
     rerankingNote,
     selectNaturalSearchProfile,
@@ -1754,7 +1755,16 @@
   );
   const activeTag = $derived(tagCatalog.find((tag) => tag.id === activeTagID));
   const naturalProfile = $derived(selectNaturalSearchProfile(naturalProfiles));
-  const meaningSkipsPDFs = $derived(isLocalText(naturalProfile));
+  const naturalSkipsPDFs = $derived(meaningSkipsPDFs(naturalProfile));
+  const pdfTextFingerprint = $derived(
+    naturalProfiles.find((profile) => profile.name === pdfTextProfile)?.fingerprint,
+  );
+  function textSkipsPDFs(profileName: string | undefined): boolean {
+    const profile = profileName
+      ? naturalProfiles.find((item) => item.name === profileName)
+      : naturalProfile;
+    return !!profile?.text_skips_pdfs;
+  }
   const similarAvailable = $derived(
     naturalProfiles.some((profile) => profile.embedding_bindings.length > 0),
   );
@@ -3131,9 +3141,11 @@
         handleLoadFailure(cause, retry);
         if (submitted) reportFailure(session, "search", cause);
       } else {
-        // The built-in setup has no index the user can build.
+        // Where search by meaning skips PDFs, asking to build an index doesn't help.
         const unbuilt =
-          isLocalText(profile) && cause instanceof APIError && cause.code === "index_unavailable";
+          meaningSkipsPDFs(profile) &&
+          cause instanceof APIError &&
+          cause.code === "index_unavailable";
         const note = naturalSearchFallbackNote(
           unbuilt ? "" : cause instanceof Error ? cause.message : String(cause),
         );
@@ -5929,7 +5941,7 @@
                     Reranking results… Base results are shown.
                   </div>
                 {/if}
-                {#if meaningSkipsPDFs && activeQuery && !snapshotActive}
+                {#if naturalSkipsPDFs && activeQuery && !snapshotActive}
                   <div class="banner search-note" role="status" aria-live="polite">
                     {meaningSkipsPDFsNote}
                   </div>
@@ -6236,7 +6248,9 @@
                         authorizationRevision={currentInspectorNode!.revision}
                         profileName={snapshot.state.options?.profile ?? ""}
                         observed={selectedRenditionObservation}
-                        {meaningSkipsPDFs}
+                        textSkipsPDFs={textSkipsPDFs(snapshot.state.options?.profile)}
+                        meaningSkipsPDFs={naturalSkipsPDFs}
+                        {pdfTextFingerprint}
                         searchContext={!!snapshot.state.firstPage?.query.text.trim()}
                         queryKey={snapshot.state.firstPage?.query_fingerprint ?? ""}
                         {queryTerms}
@@ -6351,7 +6365,11 @@
                         queryHighlightError={liveSearchContext ? queryHighlightError : ""}
                         queryHighlightsPending={liveSearchContext && queryHighlightsPending}
                         highlightSets={inspectorHighlightSets}
-                        {meaningSkipsPDFs}
+                        textSkipsPDFs={textSkipsPDFs(
+                          liveSearchContext ? activeSearchProfileName : "",
+                        )}
+                        meaningSkipsPDFs={naturalSkipsPDFs}
+                        {pdfTextFingerprint}
                         session={webSession}
                         source={selectedSource!}
                         authorizationRevision={currentInspectorNode!.revision}

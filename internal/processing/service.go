@@ -36,7 +36,6 @@ import (
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/upload"
 	"go.kenn.io/docbank/internal/blob"
-	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
@@ -261,7 +260,8 @@ type ProfileSummary struct {
 	Name                   string
 	Fingerprint            string
 	Rendition              bool
-	TextFilesOnly          bool
+	TextSkipsPDFs          bool
+	PDFSkippingBindings    []string
 	EmbeddingBindings      []string
 	QueryEmbeddingBindings []string
 	MediaFallbackBindings  map[string]string
@@ -783,19 +783,28 @@ func (service *Service) Profiles() []ProfileSummary {
 		if profile.hasFaces() {
 			continue
 		}
+		textSkipsPDFs := profile.portable.Rendition != nil && !profile.provider.Descriptor().Supports(
+			document.RenditionFormatCapability{MediaFamily: "pdf", MediaType: "application/pdf",
+				InputKind: document.RenditionInputOriginalFile})
+		var pdfSkippingBindings []string
 		bindings := make([]string, 0, len(profile.portable.Embeddings))
 		queryBindings := make([]string, 0, len(profile.portable.Embeddings))
 		for _, binding := range profile.portable.Embeddings {
 			bindings = append(bindings, binding.Name)
+			// An original-file binding is sent the file, not the reader's text.
+			if textSkipsPDFs && binding.InputKind == document.EmbeddingInputRenditionChunk {
+				pdfSkippingBindings = append(pdfSkippingBindings, binding.Name)
+			}
 			if provider, ok := profile.embedders[binding.Name]; ok && binding.InputKind != document.EmbeddingInputImage && provider.Descriptor().SupportsTextQuery {
 				queryBindings = append(queryBindings, binding.Name)
 			}
 		}
 		sort.Strings(bindings)
 		sort.Strings(queryBindings)
+		sort.Strings(pdfSkippingBindings)
 		result = append(result, ProfileSummary{Name: name, Fingerprint: profile.record.Fingerprint,
 			Rendition: profile.portable.Rendition != nil, EmbeddingBindings: bindings,
-			TextFilesOnly:          profile.portable.Rendition != nil && profile.portable.Rendition.AdapterContract == config.PlaintextRenditionAdapter,
+			TextSkipsPDFs: textSkipsPDFs, PDFSkippingBindings: pdfSkippingBindings,
 			QueryEmbeddingBindings: queryBindings, MediaFallbackBindings: maps.Clone(profile.mediaFallbackBindings),
 			RerankingAvailable: profile.rerankingProvider != nil})
 	}

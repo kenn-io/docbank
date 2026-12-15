@@ -2627,21 +2627,20 @@ const unbuiltIndex = {
 };
 
 it.each([
-  ["local-text", true, undefined],
-  ["local-text", true, unbuiltIndex],
-  ["local-text", false, undefined],
-  ["local-text", false, unbuiltIndex],
-  ["private", false, undefined],
-  ["private", false, unbuiltIndex],
-])("says which PDFs search by meaning skips under %s (%j, %j)", async (name, textOnly, problem) => {
+  [true, undefined],
+  [true, unbuiltIndex],
+  [false, undefined],
+  [false, unbuiltIndex],
+])("says when the matcher search queries skips PDFs (%j, %j)", async (skips, problem) => {
   const file = node(2, "report.txt", baseVersion);
   const harness = installHarness({
     profiles: [
       {
-        name,
+        name: "private",
         fingerprint: "a".repeat(64),
         rendition: true,
-        text_files_only: textOnly,
+        text_skips_pdfs: true,
+        pdf_skipping_bindings: skips ? ["e"] : [],
         embedding_bindings: ["e"],
       },
     ],
@@ -2649,7 +2648,6 @@ it.each([
     baseReport: report("hybrid", [result(file, 1, "needle excerpt")]),
     baseSearchProblem: problem,
   });
-  const skips = textOnly;
   const unbuilt = skips
     ? "Natural-language search unavailable. Showing names and text."
     : "Natural-language search unavailable: The search index needs building.. Showing names and text.";

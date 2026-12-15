@@ -16,7 +16,7 @@
   import { APIError } from "./api-transport.js";
   import { isMarkdown } from "./documentReader.js";
   import { previewEligibility, readVerifiedPreview } from "./download.js";
-  import { localTextProfile, meaningSkipsPDFsNote, pdfTextProfile } from "./naturalSearch.js";
+  import { meaningSkipsPDFsNote, pdfTextProfile } from "./naturalSearch.js";
   import { parseMediaType, type HighlightTerm } from "./query.js";
   import {
     resolveRenditionText,
@@ -36,7 +36,9 @@
     processingRevision = 0,
     profileName = "",
     observed,
+    textSkipsPDFs = false,
     meaningSkipsPDFs = false,
+    pdfTextFingerprint,
     searchContext = false,
     queryKey = "",
     fallback,
@@ -55,7 +57,9 @@
     processingRevision?: number;
     profileName?: string;
     observed?: RenditionObservation;
+    textSkipsPDFs?: boolean;
     meaningSkipsPDFs?: boolean;
+    pdfTextFingerprint?: string;
     searchContext?: boolean;
     queryKey?: string;
     fallback?: Snippet;
@@ -80,18 +84,22 @@
   let textBox: HTMLElement | undefined = $state();
   let textFrame = $state<HTMLDivElement>();
   let searchToolbar = $state<HTMLDivElement>();
-  const uncoveredPDF = $derived(
-    meaningSkipsPDFs && parseMediaType(source.mimeType) === "application/pdf",
+  const isPDF = $derived(parseMediaType(source.mimeType) === "application/pdf");
+  // A saved result that names no profile but holds the PDF reader's record is read
+  // back from that reader, even after a setup takes over the unnamed requests.
+  const recordedByPDFReader = $derived(
+    !profileName &&
+      !!observed?.profileFingerprint &&
+      observed.profileFingerprint === pdfTextFingerprint,
   );
-  // A saved result keeps its observation when that records PDF text.
-  const readsPDFText = $derived(
-    uncoveredPDF &&
-      (profileName === "" || profileName === localTextProfile) &&
-      !observed?.attachmentID &&
-      !observed?.buildID,
+  // A reader that can't read PDFs recorded no text for one, so read the PDF reader's.
+  const replacesReader = $derived(
+    !recordedByPDFReader && isPDF && textSkipsPDFs && !observed?.attachmentID && !observed?.buildID,
   );
-  const requestProfile = $derived(readsPDFText ? pdfTextProfile : profileName);
-  const requestObserved = $derived(readsPDFText ? undefined : observed);
+  const requestProfile = $derived(
+    recordedByPDFReader || replacesReader ? pdfTextProfile : profileName,
+  );
+  const requestObserved = $derived(replacesReader ? undefined : observed);
   const loadKey = $derived(
     [
       session,
@@ -439,7 +447,7 @@
       >
     </div>
   {/if}
-  {#if uncoveredPDF && !searchContext}<p class="setup">{meaningSkipsPDFsNote}</p>{/if}
+  {#if meaningSkipsPDFs && isPDF && !searchContext}<p class="setup">{meaningSkipsPDFsNote}</p>{/if}
   {#if queryHighlightError}<p class="notice" class:search-note={searchContext} role="status">
       Query highlights unavailable: {queryHighlightError}
     </p>{/if}

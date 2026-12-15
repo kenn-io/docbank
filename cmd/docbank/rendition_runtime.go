@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	plaintextRenditionAdapter = config.PlaintextRenditionAdapter
+	plaintextRenditionAdapter = "docbank-plaintext-rendition/v1"
 	epubRenditionAdapter      = "docbank-epub-rendition/v1"
 )
 

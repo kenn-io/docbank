@@ -366,7 +366,6 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 				service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: profiles, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
 				require.NoError(t, err)
 				defer service.Stop()
-				require.True(t, service.Profiles()[0].TextFilesOnly)
 				written, err := blobs.WriteDetailedContext(t.Context(), strings.NewReader("synthetic local text"))
 				require.NoError(t, err)
 				encoding, err := written.EncodingName()
