@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from "svelte";
   import { Button, SelectDropdown } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
-  import type { Node, ContentVersion } from "./generated/docbank.js";
+  import { emailPDFRuntime, type Node, type ContentVersion } from "./generated/docbank.js";
   import { retainedEmailPDFs, renderEmailPDF, type EmailPDFReceipt } from "./email-pdf.js";
   import { offerPreparedDownload, prepareEmailPDFDownload } from "./download.js";
 
@@ -21,13 +21,22 @@
   let busy = $state(false);
   let message = $state("");
   let receipts = $state<EmailPDFReceipt[]>([]);
+  let renderable = $state(false);
   const controller = new AbortController();
-  const selected = $derived(receipts.filter((r) => r.binding.recipe.paper === paper));
+  // Without a renderer there's no paper to choose, so every saved PDF is listed.
+  const selected = $derived(
+    renderable ? receipts.filter((r) => r.binding.recipe.paper === paper) : receipts,
+  );
   onDestroy(() => controller.abort());
   onMount(() => {
     void retainedEmailPDFs(session, version.id, controller.signal)
       .then((found) => {
         receipts = found;
+      })
+      .catch(report);
+    void emailPDFRuntime({ session, signal: controller.signal })
+      .then((runtime) => {
+        renderable = runtime.runtime_available;
       })
       .catch(report);
   });
@@ -72,37 +81,41 @@
   }
 </script>
 
-<section aria-label="Exact email PDF" class="email-pdf">
-  <strong>Email PDF</strong>
-  <p>
-    Complete body and quoted text, verified inline images, and attachment inventory. Original EML
-    stays unchanged.
-  </p>
-  <SelectDropdown
-    title="PDF paper"
-    value={paper}
-    options={[
-      { value: "A4", label: "A4 portrait" },
-      { value: "Letter", label: "US Letter portrait" },
-    ]}
-    disabled={busy}
-    onchange={(value) => {
-      paper = value;
-    }}
-  />
-  {#each selected as receipt (receipt.attachment_id)}
-    <Button size="sm" disabled={busy} onclick={() => void download(receipt)}
-      >Download retained PDF · {receipt.output.pages} pages · {receipt.profile_fingerprint.slice(
-        0,
-        8,
-      )}</Button
-    >
-  {/each}
-  <Button size="sm" disabled={busy} onclick={() => void render()}
-    >Render PDF with configured recipe</Button
-  >
-  <p role="status">{message}</p>
-</section>
+{#if renderable || receipts.length || message}
+  <section aria-label="Exact email PDF" class="email-pdf">
+    <strong>Email PDF</strong>
+    <p>
+      Complete body and quoted text, verified inline images, and attachment inventory. Original EML
+      stays unchanged.
+    </p>
+    {#if renderable}
+      <SelectDropdown
+        title="PDF paper"
+        value={paper}
+        options={[
+          { value: "A4", label: "A4 portrait" },
+          { value: "Letter", label: "US Letter portrait" },
+        ]}
+        disabled={busy}
+        onchange={(value) => {
+          paper = value;
+        }}
+      />
+    {/if}
+    {#each selected as receipt (receipt.attachment_id)}
+      <Button size="sm" disabled={busy} onclick={() => void download(receipt)}
+        >Download retained PDF{renderable ? "" : ` · ${receipt.binding.recipe.paper}`} · {receipt
+          .output.pages} pages · {receipt.profile_fingerprint.slice(0, 8)}</Button
+      >
+    {/each}
+    {#if renderable}
+      <Button size="sm" disabled={busy} onclick={() => void render()}
+        >Render PDF with configured recipe</Button
+      >
+    {/if}
+    <p role="status">{message}</p>
+  </section>
+{/if}
 
 <style>
   .email-pdf {

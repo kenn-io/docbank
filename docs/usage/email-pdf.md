@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-31
+last_edited: 2026-12-14
 title: Email PDFs
 description: Render one email version as a verified PDF kept alongside its original EML.
 ---
@@ -28,9 +28,12 @@ To render or download an email PDF in the web app:
 3. Choose the version to render.
 
 **Email PDF** lists retained PDFs for the selected paper size and lets you
-render with the configured recipe. Retained downloads work after restore even
-when the renderer is not installed. PDFs from different recipes stay separate,
-and requesting the same source and recipe reuses its retained receipt.
+render with the configured recipe. Without a working renderer, the web app
+offers no rendering and shows **Email PDF** only for a version with a retained
+PDF, listing every paper size. Retained downloads work after restore. PDFs from
+different recipes stay separate, and requesting the same source and recipe
+reuses its retained receipt. Reopen the version if the daemon was still checking
+its renderer.
 
 To export multiple messages, use [verified export bundles](export-bundles.md).
 The export drawer can include retained body PDFs, original attachments, and
