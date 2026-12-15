@@ -234,6 +234,8 @@
   import { UploadReconnect, type UploadConnectionState } from "./uploadReconnect.js";
   import {
     evidenceKindLabels,
+    localTextProfile,
+    meaningSkipsPDFsNote,
     naturalSearchFallbackNote,
     naturalSearchPlaceholder,
     naturalSearchRequest,
@@ -1752,6 +1754,7 @@
   );
   const activeTag = $derived(tagCatalog.find((tag) => tag.id === activeTagID));
   const naturalProfile = $derived(selectNaturalSearchProfile(naturalProfiles));
+  const meaningSkipsPDFs = $derived(naturalProfile?.name === localTextProfile);
   const similarAvailable = $derived(
     naturalProfiles.some((profile) => profile.embedding_bindings.length > 0),
   );
@@ -3128,9 +3131,13 @@
         handleLoadFailure(cause, retry);
         if (submitted) reportFailure(session, "search", cause);
       } else {
-        const note = naturalSearchFallbackNote(
-          cause instanceof Error ? cause.message : String(cause),
-        );
+        // The built-in setup has no index the user can build.
+        const note =
+          profile.name === localTextProfile &&
+          cause instanceof APIError &&
+          cause.code === "index_unavailable"
+            ? ""
+            : naturalSearchFallbackNote(cause instanceof Error ? cause.message : String(cause));
         naturalSearchMode = "names";
         naturalRerank = false;
         naturalRerankPending = false;
@@ -5923,6 +5930,11 @@
                     Reranking results… Base results are shown.
                   </div>
                 {/if}
+                {#if meaningSkipsPDFs && activeQuery && !snapshotActive}
+                  <div class="banner search-note" role="status" aria-live="polite">
+                    {meaningSkipsPDFsNote}
+                  </div>
+                {/if}
                 {#if shortcutError}
                   <div
                     class="banner error"
@@ -6225,6 +6237,7 @@
                         authorizationRevision={currentInspectorNode!.revision}
                         profileName={snapshot.state.options?.profile ?? ""}
                         observed={selectedRenditionObservation}
+                        {meaningSkipsPDFs}
                         searchContext={!!snapshot.state.firstPage?.query.text.trim()}
                         queryKey={snapshot.state.firstPage?.query_fingerprint ?? ""}
                         {queryTerms}
@@ -6339,6 +6352,7 @@
                         queryHighlightError={liveSearchContext ? queryHighlightError : ""}
                         queryHighlightsPending={liveSearchContext && queryHighlightsPending}
                         highlightSets={inspectorHighlightSets}
+                        {meaningSkipsPDFs}
                         session={webSession}
                         source={selectedSource!}
                         authorizationRevision={currentInspectorNode!.revision}

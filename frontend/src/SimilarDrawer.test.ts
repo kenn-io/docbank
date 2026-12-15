@@ -16,12 +16,18 @@ afterEach(() => {
 
 const report = contract.similar_report as DocumentSimilarReport;
 
-function setup(scope: string[] = [versionID], bindings = ["semantic"], failFirstProfile = false) {
+function setup(
+  scope: string[] = [versionID],
+  bindings = ["semantic"],
+  failFirstProfile = false,
+  profile = "private",
+  mimeType = "text/plain",
+) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === "/api/v1/processing/profiles")
       return Response.json(
-        (failFirstProfile ? ["private", "working"] : ["private"]).map((name) => ({
+        (failFirstProfile ? [profile, "working"] : [profile]).map((name) => ({
           name,
           fingerprint: "a".repeat(64),
           rendition: true,
@@ -44,6 +50,7 @@ function setup(scope: string[] = [versionID], bindings = ["semantic"], failFirst
       name: "report.txt",
       kind: "file" as const,
       current_version_id: versionID,
+      mime_type: mimeType,
       size: 64,
       revision: 1,
       created_at: "",
@@ -113,6 +120,14 @@ describe("similar documents drawer", () => {
       await screen.findByText("This file has no search vectors yet. Process it first."),
     ).toBeTruthy();
     expect(action).not.toHaveBeenCalled();
+  });
+
+  it("says PDFs aren't covered by the built-in search by meaning", async () => {
+    const similar = vi.spyOn(processingAPI, "documentSimilar").mockResolvedValue(report);
+    setup([versionID], ["semantic"], false, "local-text", "application/pdf");
+    expect(await screen.findByText("PDFs aren't covered by search by meaning yet.")).toBeTruthy();
+    expect(similar).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it("reports a failed similar search once", async () => {

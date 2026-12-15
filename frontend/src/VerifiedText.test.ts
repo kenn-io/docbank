@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import VerifiedText from "./VerifiedText.svelte";
+import * as rendition from "./renditionText.js";
 import type { SelectedSource } from "./selectedSource.js";
 
 const source: SelectedSource = {
@@ -168,4 +170,120 @@ it("finds text, wraps navigation, and clears the find query", async () => {
   await fireEvent.input(input, { target: { value: "" } });
   expect(document.querySelectorAll("mark")).toHaveLength(0);
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+});
+
+const pdf: SelectedSource = {
+  ...source,
+  name: "receipt.pdf",
+  path: "/receipt.pdf",
+  mimeType: "application/pdf",
+};
+const sentence = "PDFs aren't covered by search by meaning yet.";
+const body = "Total due 42.";
+const bodyHash = createHash("sha256").update(body).digest("hex");
+
+// The daemon as it answers a PDF: only its own PDF reader has text.
+function stubPDFDaemon(current: SelectedSource) {
+  vi.spyOn(rendition, "readVerifiedRenditionText").mockResolvedValue(body);
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+    const request = JSON.parse(String(init?.body)) as { profile?: string };
+    const ready = request.profile === "docbank-pdf-text";
+    return Response.json({
+      state: ready
+        ? "ready"
+        : current.mimeType === "application/pdf"
+          ? "unprocessed"
+          : "verified_empty",
+      source: {
+        node_id: 7,
+        revision: 3,
+        version_id: current.versionID,
+        blob_hash: current.blobHash,
+        size: current.size,
+        media_type: current.mimeType,
+      },
+      profile: {
+        name: request.profile || "local-text",
+        configuration: "configured",
+        fingerprint: "b".repeat(64),
+      },
+      generation_id: "",
+      attachment_id: ready ? "d".repeat(64) : "",
+      build_id: ready ? "e".repeat(64) : "",
+      ...(ready
+        ? {
+            artifact: {
+              id: "f".repeat(64),
+              sha256: bodyHash,
+              size: body.length,
+              media_type: "text/markdown; charset=utf-8",
+            },
+          }
+        : {}),
+    });
+  });
+}
+
+const props = {
+  session: "session",
+  authorizationRevision: 3,
+  meaningSkipsPDFs: true,
+  onauthfailure: vi.fn(),
+};
+
+it.each(["", "local-text"])(
+  "shows PDF text under the built-in search by meaning with profile %j",
+  async (profileName) => {
+    stubPDFDaemon(pdf);
+    render(VerifiedText, { ...props, source: pdf, profileName, onprocess: vi.fn() });
+    expect(await screen.findByText(body)).toBeTruthy();
+    expect(screen.getAllByText(sentence)).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Process…" })).toBeNull();
+  },
+);
+
+it.each([false, true])(
+  "keeps a frozen query's recorded absence of PDF text (search context: %s)",
+  async (searchContext) => {
+    const fetchMock = stubPDFDaemon(pdf);
+    render(VerifiedText, {
+      ...props,
+      source: pdf,
+      profileName: "local-text",
+      observed: { configuration: "configured", profileFingerprint: "b".repeat(64) },
+      searchContext,
+      onprocess: vi.fn(),
+    });
+    await vi.waitFor(() => expect(screen.queryByText("Loading text…")).toBeNull());
+    expect(screen.getAllByText(sentence)).toHaveLength(1);
+    expect(screen.queryByText(body)).toBeNull();
+    expect(screen.queryByText("This version hasn't been processed.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Process…" })).toBeNull();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const request = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+      profile: string;
+      observed: { profile_fingerprint: string };
+    };
+    expect(request.profile).toBe("local-text");
+    expect(request.observed.profile_fingerprint).toBe("b".repeat(64));
+  },
+);
+
+it("leaves a text file on the built-in search by meaning's profile", async () => {
+  const file = { ...source, name: "notes.txt", path: "/notes.txt", mimeType: "text/plain" };
+  const fetchMock = stubPDFDaemon(file);
+  render(VerifiedText, {
+    ...props,
+    source: file,
+    profileName: "local-text",
+    observed: { configuration: "configured", profileFingerprint: "b".repeat(64) },
+  });
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  const request = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+    profile: string;
+    observed: { profile_fingerprint: string };
+  };
+  expect(request.profile).toBe("local-text");
+  expect(request.observed.profile_fingerprint).toBe("b".repeat(64));
+  expect(screen.queryByText(sentence)).toBeNull();
 });

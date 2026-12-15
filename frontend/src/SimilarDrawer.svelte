@@ -6,6 +6,8 @@
   import DrawerShell from "./DrawerShell.svelte";
   import "./toolForm.css";
   import { APIError } from "./api-transport.js";
+  import { localTextProfile, meaningSkipsPDFsNote } from "./naturalSearch.js";
+  import { parseMediaType } from "./query.js";
   import { documentSimilar } from "./receipts.js";
   import type {
     DocumentSimilarReport,
@@ -42,6 +44,9 @@
   let busy = $state(false);
   let error = $state("");
   let generation = 0;
+  const uncoveredPDF = $derived(
+    profileName === localTextProfile && parseMediaType(node.mime_type ?? "") === "application/pdf",
+  );
 
   onMount(() => {
     void load();
@@ -86,7 +91,7 @@
     const request = existing ?? ++generation;
     report = null;
     error = "";
-    if (!profileName || !node.current_version_id) return;
+    if (!profileName || !node.current_version_id || uncoveredPDF) return;
     if (scopeVersionIDs.length === 0 || scopeVersionIDs.length > maxScope) return;
     busy = true;
     try {
@@ -150,7 +155,9 @@
           onchange={chooseProfile}
         />
       {/if}
-      {#if error}
+      {#if uncoveredPDF}
+        <p>{meaningSkipsPDFsNote}</p>
+      {:else if error}
         <div class="tool-heading">
           <p class="error" role="alert">{error}</p>
           <Button size="sm" onclick={() => void findSimilar()}>Try again</Button>

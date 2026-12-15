@@ -16,7 +16,8 @@
   import { APIError } from "./api-transport.js";
   import { isMarkdown } from "./documentReader.js";
   import { previewEligibility, readVerifiedPreview } from "./download.js";
-  import type { HighlightTerm } from "./query.js";
+  import { localTextProfile, meaningSkipsPDFsNote, pdfTextProfile } from "./naturalSearch.js";
+  import { parseMediaType, type HighlightTerm } from "./query.js";
   import {
     resolveRenditionText,
     readVerifiedRenditionText,
@@ -35,6 +36,7 @@
     processingRevision = 0,
     profileName = "",
     observed,
+    meaningSkipsPDFs = false,
     searchContext = false,
     queryKey = "",
     fallback,
@@ -53,6 +55,7 @@
     processingRevision?: number;
     profileName?: string;
     observed?: RenditionObservation;
+    meaningSkipsPDFs?: boolean;
     searchContext?: boolean;
     queryKey?: string;
     fallback?: Snippet;
@@ -77,12 +80,24 @@
   let textBox: HTMLElement | undefined = $state();
   let textFrame = $state<HTMLDivElement>();
   let searchToolbar = $state<HTMLDivElement>();
+  const uncoveredPDF = $derived(
+    meaningSkipsPDFs && parseMediaType(source.mimeType) === "application/pdf",
+  );
+  // A frozen query keeps its recorded profile.
+  const requestProfile = $derived(
+    uncoveredPDF && !observed && (profileName === "" || profileName === localTextProfile)
+      ? pdfTextProfile
+      : profileName,
+  );
+  const frozenWithoutPDFText = $derived(
+    uncoveredPDF && !!observed && resolution?.profile.name === localTextProfile,
+  );
   const loadKey = $derived(
     [
       session,
       source.key,
       authorizationRevision,
-      profileName,
+      requestProfile,
       observed?.configuration ?? "",
       observed?.profileFingerprint ?? "",
       observed?.generationID ?? "",
@@ -111,7 +126,7 @@
       session,
       source,
       authorizationRevision,
-      profileName,
+      requestProfile,
       observed,
     }));
     if (!inputs.active) return;
@@ -129,7 +144,7 @@
       inputs.session,
       inputs.source,
       inputs.authorizationRevision,
-      inputs.profileName,
+      inputs.requestProfile,
       inputs.observed,
       controller.signal,
     )
@@ -424,6 +439,7 @@
       >
     </div>
   {/if}
+  {#if uncoveredPDF && !searchContext}<p class="setup">{meaningSkipsPDFsNote}</p>{/if}
   {#if queryHighlightError}<p class="notice" class:search-note={searchContext} role="status">
       Query highlights unavailable: {queryHighlightError}
     </p>{/if}
@@ -459,6 +475,8 @@
     {#if marked.truncated}<p class="notice" role="status">
         Showing the first 5,000 non-overlapping matches.
       </p>{/if}
+  {:else if frozenWithoutPDFText}
+    {#if searchContext}<p class="setup">{meaningSkipsPDFsNote}</p>{/if}
   {:else if resolution?.state === "unconfigured"}
     <p class="setup">
       <span>Text extraction isn't set up.</span>

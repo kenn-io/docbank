@@ -7,6 +7,12 @@ export interface NaturalSearchRequestMode {
   binding_id?: string;
 }
 
+// The built-in search by meaning reads text files, never PDFs, whose text comes
+// from the daemon's own PDF reader.
+export const localTextProfile = "local-text";
+export const pdfTextProfile = "docbank-pdf-text";
+export const meaningSkipsPDFsNote = "PDFs aren't covered by search by meaning yet.";
+
 function naturalQueryBindings(profile: ProcessingProfileSummary): string[] {
   return profile.query_embedding_bindings ?? profile.embedding_bindings;
 }
