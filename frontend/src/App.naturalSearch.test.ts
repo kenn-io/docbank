@@ -2648,7 +2648,7 @@ it.each([
     baseSearchProblem: problem,
   });
   const unbuilt = skips
-    ? "Natural-language search unavailable: The meaning search index is unavailable. Showing names and text."
+    ? "Natural-language search unavailable: No active meaning search index. Showing names and text."
     : "Natural-language search unavailable: The search index needs building.. Showing names and text.";
   const notes = () => {
     expect(screen.queryAllByText(uncoveredPDFs)).toHaveLength(skips ? 1 : 0);
