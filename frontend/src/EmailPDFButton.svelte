@@ -120,8 +120,13 @@
     {/if}
     {#each selected as receipt (receipt.attachment_id)}
       <Button class="retained" size="sm" disabled={busy} onclick={() => void download(receipt)}
-        >Download retained PDF{renderable ? "" : ` · ${receipt.binding.recipe.paper}`} · {receipt
-          .output.pages}&nbsp;pages&nbsp;·&nbsp;{receipt.profile_fingerprint.slice(0, 8)}</Button
+        ><span
+          >Download retained PDF <span class="separator">·</span>
+          <span class="facts"
+            >{renderable ? "" : `${receipt.binding.recipe.paper} · `}{receipt.output
+              .pages}&nbsp;pages&nbsp;·&nbsp;{receipt.profile_fingerprint.slice(0, 8)}</span
+          ></span
+        ></Button
       >
     {/each}
     {#if renderable}
@@ -154,6 +159,13 @@
     /* The label takes two lines here. Outranks the app's small button padding. */
     .email-pdf :global(.kit-button.retained) {
       padding-block: 9px;
+    }
+    /* Break between the action and the PDF's details, not after a separator. */
+    .separator {
+      display: none;
+    }
+    .facts {
+      display: block;
     }
   }
   /* An empty status stays announced to screen readers without taking a gap. */
