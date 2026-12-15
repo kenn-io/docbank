@@ -29,6 +29,10 @@ function page({ canonical, body = "", extraHead = "" }) {
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Docbank — Agent-native document system of record">
+<meta property="og:image" content="https://docbank.ai/og-square.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="1200">
+<meta property="og:image:alt" content="Docbank — Agent-native document system of record">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Fixture page">
 <meta name="twitter:description" content="Fixture description.">
@@ -81,6 +85,7 @@ async function fixture(t) {
   await write(docs, "setup.md", markdown["docs/setup.md"]);
   await write(site, "assets/generated/capture.png", "png fixture");
   await write(site, "og.png", "og png fixture");
+  await write(site, "og-square.png", "square png fixture");
   await write(
     site,
     "llms.txt",
@@ -281,4 +286,22 @@ test("rejects relative or missing social preview image URLs", async (t) => {
     () => verifySite(missing),
     /index\.html: broken og:image URL https:\/\/docbank\.ai\/og\.png/,
   );
+});
+
+
+test("checks the square preview file and keeps Twitter on the wide image", async (t) => {
+  const input = await fixture(t);
+  const html = page({ canonical: "https://docbank.ai/" });
+  await write(input.site, "index.html", html.replace(
+    'name="twitter:image" content="https://docbank.ai/og.png"',
+    'name="twitter:image" content="https://docbank.ai/og-square.png"',
+  ));
+  await assert.rejects(() => verifySite(input), /Twitter must use the wide Open Graph image/);
+
+  await write(input.site, "index.html", html.replace('content="630"', 'content="1200"'));
+  await assert.rejects(() => verifySite(input), /expected 1200×630 and 1200×1200/);
+
+  await write(input.site, "index.html", html);
+  await rm(path.join(input.site, "og-square.png"));
+  await assert.rejects(() => verifySite(input), /broken og:image URL https:\/\/docbank\.ai\/og-square\.png/);
 });

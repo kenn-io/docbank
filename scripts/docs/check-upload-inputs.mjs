@@ -36,6 +36,7 @@ const allowedUploads = new Set([
   "docs/zensical-docs.sh",
   "website/favicon.svg",
   "website/og.png",
+  "website/og-square.png",
   "website/fonts/Inter-Medium.woff2",
   "website/fonts/Inter-Regular.woff2",
   "website/fonts/Inter-SemiBold.woff2",
