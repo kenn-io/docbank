@@ -7988,9 +7988,13 @@ export interface ProcessingProfileSummary {
   fingerprint: string;
   media_fallback_bindings?: ProcessingProfileSummaryMediaFallbackBindings;
   name: string;
+  /** Embedding bindings that never see a PDF */
+  pdf_skipping_bindings?: string[];
   query_embedding_bindings: string[];
   rendition: boolean;
   reranking_available?: boolean;
+  /** The profile has no text reader that can read PDFs */
+  text_skips_pdfs?: boolean;
 }
 
 export interface Profile {

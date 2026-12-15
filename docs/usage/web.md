@@ -979,7 +979,9 @@ when prompted. A new window opens while Docbank restarts and signs you in. In a 
 app that embeds Docbank, no window opens, and the host brings its Docbank view back. Indexing starts
 after the restart and covers existing documents and new imports. Matches by
 meaning appear as documents are indexed, so early searches may match only names
-and text. When search by meaning is off, the hint above search results shows the
+and text. The built-in setup doesn't cover PDFs: search results, a PDF's Text
+tab, and **Similar documents** say so, and the Text tab keeps showing the PDF's
+page text. When search by meaning is off, the hint above search results shows the
 download size (or "Already on this computer"), **Turn on**, and **Restart Docbank**,
 so you can turn it on without leaving your results. A successful
 built-in Turn on records the choice for other tools on this computer that share

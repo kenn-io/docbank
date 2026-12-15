@@ -7,8 +7,17 @@ export interface NaturalSearchRequestMode {
   binding_id?: string;
 }
 
+export const pdfTextProfile = "docbank-pdf-text";
+export const meaningSkipsPDFsNote = "PDFs aren't covered by search by meaning yet.";
+export const meaningIndexDown = "No active meaning search index";
+
 function naturalQueryBindings(profile: ProcessingProfileSummary): string[] {
   return profile.query_embedding_bindings ?? profile.embedding_bindings;
+}
+
+// Whether the binding search queries never sees a PDF.
+export function meaningSkipsPDFs(profile: ProcessingProfileSummary | undefined): boolean {
+  return !!profile?.pdf_skipping_bindings?.includes(naturalQueryBindings(profile)[0] ?? "");
 }
 
 export function selectNaturalSearchProfile(

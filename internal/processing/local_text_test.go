@@ -124,6 +124,43 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	require.Equal(t, "local-text", saved)
 }
 
+func TestProfilesReportWhatSkipsPDFs(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	plain, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+	require.NoError(t, err)
+	var portable, embeddings document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(workerProcessingProfile(t, plain.Descriptor()).CanonicalProfile, &portable))
+	portable.Rendition.TrustBoundary = string(plain.Descriptor().TrustBoundary)
+	embedder := &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
+	require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, embedder.descriptor).CanonicalProfile, &embeddings))
+	portable.Embeddings = embeddings.Embeddings // "chunk" reads the reader's text; "direct" is sent the file
+	pdfName, pdfProfile, err := NewPDFTextProfile()
+	require.NoError(t, err)
+	unread := portable // no text reader at all
+	unread.Rendition = nil
+	unread.RetentionDisclosure.RetainSanitizedMarkdown = false
+	unread.RetentionDisclosure.RetainProviderMarkdown = false
+	unread.Embeddings = slices.DeleteFunc(slices.Clone(portable.Embeddings), isChunkEmbedding)
+	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{
+			pdfName:  pdfProfile,
+			"unread": {Profile: unread, EmbeddingProviders: map[string]document.EmbeddingProvider{"direct": embedder}},
+			"text": {Profile: portable, RenditionProvider: plain,
+				EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": embedder, "direct": embedder},
+				Tokenizers:         map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}}},
+		}})
+	require.NoError(t, err)
+	t.Cleanup(service.Stop)
+	profiles := service.Profiles()
+	require.Len(t, profiles, 3)
+	require.False(t, profiles[0].TextSkipsPDFs)
+	require.True(t, profiles[1].TextSkipsPDFs)
+	require.Equal(t, []string{"chunk"}, profiles[1].PDFSkippingBindings)
+	require.True(t, profiles[2].TextSkipsPDFs)
+	require.Empty(t, profiles[2].PDFSkippingBindings)
+}
+
 func TestLocalTextSelection(t *testing.T) {
 	t.Parallel()
 	provider := &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}

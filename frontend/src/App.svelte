@@ -234,6 +234,9 @@
   import { UploadReconnect, type UploadConnectionState } from "./uploadReconnect.js";
   import {
     evidenceKindLabels,
+    meaningSkipsPDFs,
+    meaningSkipsPDFsNote,
+    meaningIndexDown,
     naturalSearchFallbackNote,
     naturalSearchPlaceholder,
     naturalSearchRequest,
@@ -1752,6 +1755,14 @@
   );
   const activeTag = $derived(tagCatalog.find((tag) => tag.id === activeTagID));
   const naturalProfile = $derived(selectNaturalSearchProfile(naturalProfiles));
+  const naturalSkipsPDFs = $derived(meaningSkipsPDFs(naturalProfile));
+  const pdfCoverageShown = $derived(naturalSkipsPDFs && !!activeQuery && !snapshotActive);
+  function textSkipsPDFs(profileName: string | undefined): boolean {
+    const profile = profileName
+      ? naturalProfiles.find((item) => item.name === profileName)
+      : naturalProfile;
+    return !!profile?.text_skips_pdfs;
+  }
   const similarAvailable = $derived(
     naturalProfiles.some((profile) => profile.embedding_bindings.length > 0),
   );
@@ -3128,8 +3139,13 @@
         handleLoadFailure(cause, retry);
         if (submitted) reportFailure(session, "search", cause);
       } else {
+        // Where search by meaning skips PDFs, asking to build an index doesn't help.
+        const unbuilt =
+          meaningSkipsPDFs(profile) &&
+          cause instanceof APIError &&
+          cause.code === "index_unavailable";
         const note = naturalSearchFallbackNote(
-          cause instanceof Error ? cause.message : String(cause),
+          unbuilt ? meaningIndexDown : cause instanceof Error ? cause.message : String(cause),
         );
         naturalSearchMode = "names";
         naturalRerank = false;
@@ -5865,7 +5881,7 @@
                     />
                   </div>
                 {/if}
-                {#if naturalSearchNote === searchByMeaningOff}
+                {#if naturalSearchNote === searchByMeaningOff && !pdfCoverageShown}
                   <!-- Discovery can finish after the search, so the hint waits for it to confirm. -->
                   {#if naturalProfilesLoaded && !naturalProfile}
                     {@const status = localText.status}
@@ -5905,9 +5921,12 @@
                         >{/if}
                     </div>
                   {/if}
-                {:else if naturalSearchNote}
+                {:else if naturalSearchNote || pdfCoverageShown}
                   <div class="banner search-note" role="status" aria-live="polite">
-                    {naturalSearchNote}
+                    {#if naturalSearchNote && naturalSearchNote !== searchByMeaningOff}
+                      <span>{naturalSearchNote}</span>
+                    {/if}
+                    {#if pdfCoverageShown}<span>{meaningSkipsPDFsNote}</span>{/if}
                   </div>
                 {/if}
                 {#if naturalProfilesError}
@@ -6225,6 +6244,8 @@
                         authorizationRevision={currentInspectorNode!.revision}
                         profileName={snapshot.state.options?.profile ?? ""}
                         observed={selectedRenditionObservation}
+                        textSkipsPDFs={textSkipsPDFs(snapshot.state.options?.profile)}
+                        meaningSkipsPDFs={naturalSkipsPDFs}
                         searchContext={!!snapshot.state.firstPage?.query.text.trim()}
                         queryKey={snapshot.state.firstPage?.query_fingerprint ?? ""}
                         {queryTerms}
@@ -6339,6 +6360,10 @@
                         queryHighlightError={liveSearchContext ? queryHighlightError : ""}
                         queryHighlightsPending={liveSearchContext && queryHighlightsPending}
                         highlightSets={inspectorHighlightSets}
+                        textSkipsPDFs={textSkipsPDFs(
+                          liveSearchContext ? activeSearchProfileName : "",
+                        )}
+                        meaningSkipsPDFs={naturalSkipsPDFs}
                         session={webSession}
                         source={selectedSource!}
                         authorizationRevision={currentInspectorNode!.revision}

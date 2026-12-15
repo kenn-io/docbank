@@ -117,9 +117,10 @@ docbank vault verify
 ```
 
 PDF text is indexed locally on import, with no setup. With no configured
-profile, the Text tab shows retained PDF page text. Configured profiles keep
-their own text and processing state. Office text and OCR use [configured
-processing profiles](docs/usage/document-processing.md).
+profile, or a search-by-meaning profile that cannot read PDFs, such as the
+built-in setup, the Text tab shows retained PDF page text. Other configured
+profiles keep their own text and processing state. Office text and OCR use
+[configured processing profiles](docs/usage/document-processing.md).
 
 Create a backup, verify it, and restore it into a separate directory to check:
 

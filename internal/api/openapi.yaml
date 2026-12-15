@@ -17780,6 +17780,11 @@ components:
           type: object
         name:
           type: string
+        pdf_skipping_bindings:
+          description: Embedding bindings that never see a PDF
+          items:
+            type: string
+          type: array
         query_embedding_bindings:
           items:
             type: string
@@ -17787,6 +17792,9 @@ components:
         rendition:
           type: boolean
         reranking_available:
+          type: boolean
+        text_skips_pdfs:
+          description: The profile has no text reader that can read PDFs
           type: boolean
       required:
         - name
