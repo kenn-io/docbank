@@ -514,7 +514,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     const rawURL = await run("web", "--no-browser");
     const originalURL = queryURL(rawURL, untaggedQuery);
     const api = sessionAPI(originalURL);
-    // Facets freeze with the query. Wait for the last extraction batch.
+    // Facets freeze with the query. People evidence can finish after text extraction.
     await expect
       .poll(
         async () => {
@@ -524,14 +524,19 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
             body: JSON.stringify({
               query: untaggedQuery,
               page_size: 50,
-              facets: ["text_coverage"],
+              facets: ["text_coverage", "person_role"],
             }),
           });
-          return snapshot.facets[0]?.values.find((value) => value.key === "complete")?.count;
+          const text = snapshot.facets.find((facet) => facet.dimension === "text_coverage");
+          const people = snapshot.facets.find((facet) => facet.dimension === "person_role");
+          return {
+            indexed: text?.values.find((value) => value.key === "complete")?.count,
+            people: people?.available,
+          };
         },
         { timeout: 120_000 },
       )
-      .toBe(1001);
+      .toEqual({ indexed: 1001, people: true });
     const tags = await api.json<{ items: Tag[] }>("/api/v1/tags?limit=1000&offset=0");
     const reviewTag = tags.items.find((tag) => tag.name === "Review checkpoint");
     const fenceTag = tags.items.find((tag) => tag.name === "Fence marker");
