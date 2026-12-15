@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -77,17 +78,18 @@ func TestSearchModesRequireExplicitBindingWhenProfileIsAmbiguous(t *testing.T) {
 func TestSearchRerankFlagEntersProcessingSearch(t *testing.T) {
 	flag := searchCmd.Flags().Lookup("rerank")
 	require.NotNil(t, flag)
-	searchRerank = false
+	previousValue, previousChanged := flag.Value.String(), flag.Changed
+	t.Cleanup(func() {
+		assert.NoError(t, flag.Value.Set(previousValue))
+		flag.Changed = previousChanged
+	})
 	require.NoError(t, flag.Value.Set("false"))
 	flag.Changed = false
-	t.Cleanup(func() {
-		searchRerank = false
-		_ = flag.Value.Set("false")
-		flag.Changed = false
-	})
-	require.False(t, documentSearchFlagsChanged(searchCmd))
-	require.NoError(t, searchCmd.Flags().Set("rerank", "true"))
-	assert.True(t, documentSearchFlagsChanged(searchCmd))
+	command := &cobra.Command{}
+	command.Flags().AddFlag(flag)
+	require.False(t, documentSearchFlagsChanged(command))
+	require.NoError(t, command.Flags().Set("rerank", "true"))
+	assert.True(t, documentSearchFlagsChanged(command))
 }
 
 func TestSearchModesRequireSourceFence(t *testing.T) {
