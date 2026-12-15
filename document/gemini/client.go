@@ -22,7 +22,6 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/providerhttp"
-	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -703,9 +702,9 @@ func (client *Client) finalizeFileUpload(ctx context.Context, uploadURL *url.URL
 	if !beginReceiptRequest(receipt) {
 		return validatedProviderFile{}, "", &ProviderError{Kind: ErrPermanentResponse}
 	}
-	startedAt := recordtime.Now().UTC()
+	startedAt := time.Now().UTC()
 	response, err := client.http.Do(request)
-	completedAt := recordtime.Now().UTC()
+	completedAt := time.Now().UTC()
 	if err != nil {
 		return validatedProviderFile{}, "", requestFailure(ctx, "file upload", err)
 	}
@@ -749,9 +748,9 @@ func (client *Client) waitForActiveFile(ctx context.Context, current validatedPr
 		if !beginReceiptRequest(receipt) {
 			return validatedProviderFile{}, &ProviderError{Kind: ErrPermanentResponse}
 		}
-		startedAt := recordtime.Now().UTC()
+		startedAt := time.Now().UTC()
 		response, err := client.http.Do(request)
-		completedAt := recordtime.Now().UTC()
+		completedAt := time.Now().UTC()
 		if err != nil {
 			return validatedProviderFile{}, requestFailure(ctx, "file poll", err)
 		}
