@@ -1,4 +1,5 @@
 import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
+import type { Page } from "@playwright/test";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:https";
@@ -15,6 +16,20 @@ const output = process.env.DOCBANK_MAP_PROOF_DIR;
 const tilePNG =
   "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAIAAADTED8xAAAEEElEQVR42u3YwQmFMBBF0fTfkS2Ie5eCNQRxqSBIOggzc2Aa8F0O/Py2n0fQu+7+X9BPWLb1PftPvAYAAAAIAAAAAgAAgAAAACAAAAAIAAAAAgAAgAAAACAAAAAIAAAAAgAAgAAAACAAAAAIAAAAAgAAgAAAACAAAAAIAAAAAgAAgAAAACAAAAAIAAAAAgAAgAAAACAAAAAAAAAAANgfAADsDwAA9gcAAPsDAID9AQDA/gAAYH8AALA/AADYHwAA7A8AAPYHAAD7AwCA/QEAwP4AAGB/AACwPwAA2B8AAOwPAAD2BwAA+wMAgP0BAMD+AABgfwAAsD8AAAAAAAAAAAAAAAIAAIAAAAAgAAAACAAAAAIAAIAAAAAgAAAACABAQgDjZzhX7QBwADgHgHMVAXgEewT7F0gAAAAQAAAABAAAAAEAAEAAAAAQAAAABAAAAAEAAEAAAAAQAAAABAAAAAEAAEAAAAAQAAAABAAAAAEAAEAAAAAQAAAABAAAAAEAAEAAAAAQAAAABAAAAAEAAAAAAAAAwP4AAGB/AACwPwAA2B8AAOwPAAD2BwAA+wMAgP0BAMD+AABgfwAAsD8AANgfAADsDwAA9gcAAPsDAID9AQDA/gAAYH8AALA/AADYHwAA7A8AAPYHAAD7AwCA/QEAAAAAAAAAAAAAEAAAAAQAAAABAABAAAAAEAAAAAQAAAABAABAAAASAvgaRLwxQNyvsP/cA8DVBuAnkJ9A3gACAACAAAAAIAAAAAgAAAACAACAAAAAIAAAAAgAAAACAACAAAAAIAAAAAgAAAACAACAAAAAIAAAAAgAAAACAACAAAAAIAAAAAgAAAACAACAAAAAIAAAAAgAAAAAAAAAAPYHAAD7AwCA/QEAwP4AAGB/AACwPwAA2B8AAOwPAAD2BwAA+wMAgP0BAMD+AABgfwAAsD8AANgfAADsDwAA9gcAAPsDAID9AQDA/gAAYH8AALA/AADYHwAA7A8AAAAAAAAAAAAAgAAAACAAAAAIAAAAAgAAgAAAACAAAAAIAAAAAgCQEMD4Gc5VOwAcAM4B4FxFAB7BHsH+BRIAAAAEAAAAAQAAQAAAABAAAAAEAAAAAQAAQAAAABAAAAAEAAAAAQAAQAAAABAAAAAEAAAAAQAAQAAAABAAAAAEAAAAAQAAQAAAABAAAAAEAAAAAQAAQAAAAAAAAAAAsD8AANgfAADsDwAA9gcAAPsDAID9AQDA/gAAYH8AALA/AADYHwAA7A8AAPYHAAD7AwCA/QEAwP4AAGB/AACwPwAA2B8AAOwPAAD2BwAA+wMAgP0BAMD+AABgfwAAAAAAAAAAAAAABAAAAAEAAEAAAAAQAAAABAAAAAEAAEAAAAAQAAAABAAgFYAHCWia2leX7zIAAAAASUVORK5CYII=";
 test.skip(!output, "DOCBANK_MAP_PROOF_DIR enables synthetic map proof");
+
+// Leaflet fades each basemap tile in, so a capture taken too early shows the
+// tiles part-way through the fade and differs from run to run.
+const waitForMapTiles = (page: Page) =>
+  page.waitForFunction(() => {
+    const tiles = Array.from(document.querySelectorAll(".leaflet-tile"));
+    return (
+      tiles.length > 0 &&
+      tiles.every(
+        (tile) =>
+          tile.classList.contains("leaflet-tile-loaded") && getComputedStyle(tile).opacity === "1",
+      )
+    );
+  });
 test("photo map privacy, clusters, marker return and mobile grid", async ({ page }) => {
   test.setTimeout(300_000);
   await mkdir(output!, { recursive: true });
@@ -166,6 +181,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
       ),
     ).toBe(false);
     await expect(page.getByTestId("photo-scroll").locator("img")).toHaveCount(9);
+    await waitForMapTiles(page);
     await screenshot(page, {
       path: path.join(output!, "photo-map-enabled-1440-dark.png"),
       animations: "disabled",
@@ -449,19 +465,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
       .click();
     await expect(page.getByText("Loading located photos: 0 of 0", { exact: true })).toBeVisible();
     // The query is deliberately pending, but Leaflet fades in the basemap independently.
-    const waitForTiles = () =>
-      page.waitForFunction(() => {
-        const tiles = Array.from(document.querySelectorAll(".leaflet-tile"));
-        return (
-          tiles.length > 0 &&
-          tiles.every(
-            (tile) =>
-              tile.classList.contains("leaflet-tile-loaded") &&
-              getComputedStyle(tile).opacity === "1",
-          )
-        );
-      });
-    await waitForTiles();
+    await waitForMapTiles(page);
     await screenshot(page, {
       path: path.join(output!, "photo-map-loading-1440-dark.png"),
       animations: "disabled",
@@ -470,7 +474,7 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
     await page.locator(".map-tabs").getByRole("button", { name: "Map", exact: true }).click();
     releasePage();
     await page.getByText("Page unavailable", { exact: true }).waitFor();
-    await waitForTiles();
+    await waitForMapTiles(page);
     await screenshot(page, {
       path: path.join(output!, "photo-map-retry-400-dark.png"),
       animations: "disabled",
