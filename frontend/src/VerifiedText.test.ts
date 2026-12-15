@@ -240,17 +240,27 @@ function sent(fetchMock: ReturnType<typeof stubPDFDaemon>) {
   };
 }
 
-it.each([
-  ["live", "", undefined],
-  ["from a saved result that recorded no text", "local-text", elsewhere],
-])("shows an uncovered PDF's text and says so, %s", async (_, profileName, observed) => {
+it("shows an uncovered PDF's text and says so", async () => {
   const fetchMock = stubPDFDaemon(pdf);
-  render(VerifiedText, { ...uncovered, source: pdf, profileName, observed, onprocess: vi.fn() });
+  render(VerifiedText, { ...uncovered, source: pdf, onprocess: vi.fn() });
   expect(await screen.findByText(body)).toBeTruthy();
   expect(screen.getAllByText(sentence)).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Process…" })).toBeNull();
   expect(sent(fetchMock).profile).toBe("docbank-pdf-text");
-  expect(sent(fetchMock).observed).toBeUndefined();
+});
+
+it("leaves a saved result that recorded no text without it", async () => {
+  const fetchMock = stubPDFDaemon(pdf);
+  render(VerifiedText, {
+    ...uncovered,
+    source: pdf,
+    profileName: "local-text",
+    observed: elsewhere,
+  });
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  expect(sent(fetchMock).profile).toBe("local-text");
+  expect(sent(fetchMock).observed?.profile_fingerprint).toBe("c".repeat(64));
+  expect(screen.queryByText(body)).toBeNull();
 });
 
 it("reads a nameless record from the PDF reader back from it", async () => {

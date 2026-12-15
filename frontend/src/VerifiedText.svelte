@@ -92,26 +92,24 @@
       !!observed?.profileFingerprint &&
       observed.profileFingerprint === pdfTextFingerprint,
   );
-  // A reader that can't read PDFs recorded no text for one, so read the PDF reader's.
-  const replacesReader = $derived(
-    !recordedByPDFReader && isPDF && textSkipsPDFs && !observed?.attachmentID && !observed?.buildID,
-  );
+  // A live PDF under a reader that can't read it gets the PDF reader's text.
+  // A saved result keeps what it recorded, including no text.
+  const replacesReader = $derived(isPDF && textSkipsPDFs && !observed);
   const requestProfile = $derived(
     recordedByPDFReader || replacesReader ? pdfTextProfile : profileName,
   );
-  const requestObserved = $derived(replacesReader ? undefined : observed);
   const loadKey = $derived(
     [
       session,
       source.key,
       authorizationRevision,
       requestProfile,
-      requestObserved?.configuration ?? "",
-      requestObserved?.profileFingerprint ?? "",
-      requestObserved?.generationID ?? "",
-      requestObserved?.coverageState ?? "",
-      requestObserved?.attachmentID ?? "",
-      requestObserved?.buildID ?? "",
+      observed?.configuration ?? "",
+      observed?.profileFingerprint ?? "",
+      observed?.generationID ?? "",
+      observed?.coverageState ?? "",
+      observed?.attachmentID ?? "",
+      observed?.buildID ?? "",
     ].join(":"),
   );
   const highlightTerms = $derived(
@@ -135,7 +133,7 @@
       source,
       authorizationRevision,
       requestProfile,
-      requestObserved,
+      observed,
     }));
     if (!inputs.active) return;
     const controller = new AbortController();
@@ -153,7 +151,7 @@
       inputs.source,
       inputs.authorizationRevision,
       inputs.requestProfile,
-      inputs.requestObserved,
+      inputs.observed,
       controller.signal,
     )
       .then(async (next) => {
