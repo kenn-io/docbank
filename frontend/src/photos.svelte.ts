@@ -487,6 +487,7 @@ export class Photos {
   jumpTo(month: string, hasMonth: boolean) {
     const shownFrom = this.pendingJump?.from ?? this.from;
     if (hasMonth && (!shownFrom || month < shownFrom)) {
+      this.cancelJump();
       this.seek = month;
       return;
     }
@@ -499,6 +500,11 @@ export class Photos {
     this.from = month === newest ? "" : month;
     this.seek = month;
     return this.restart();
+  }
+
+  setGrouping(value: "months" | "sessions") {
+    this.grouping = value;
+    if (this.from) return this.jumpTo(this.from, false);
   }
 
   private holdView() {
