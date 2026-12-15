@@ -20,7 +20,7 @@ Rely on linters and hooks (`prek`, `make lint`, `make docs-build`) for mechanica
 | SQLite schema changes, v0.9.0+ compatibility & fixtures | [Change schema](docs/internal/development.md#change-schema), [Storage design](docs/internal/storage-design.md) |
 | PostgreSQL support, migrations, UTF-8/NUL `BYTEA`, opaque JSON projections, backend parity | [Backend checks](docs/internal/development.md#backend-support-and-drift-checks), [PostgreSQL lifecycle](docs/internal/development.md#postgresql-schema-lifecycle) |
 | Daemon ownership, HTTP API, auth, protocol revisions | [Daemon and API design](docs/internal/daemon-api-design.md) |
-| Public/internal docs, writing rules, screenshots, Vercel deploy, post-tag changelogs | [docs/README.md](docs/README.md), [docs/internal/README.md](docs/internal/README.md) |
+| Public/internal docs, writing rules, screenshots, docs deploys, post-tag changelogs | [docs/README.md](docs/README.md), [docs/internal/README.md](docs/internal/README.md) |
 | Timing rules (`testing/synctest`) | [Timing checks](docs/internal/development.md#timing-checks) |
 
 ## Build and Test

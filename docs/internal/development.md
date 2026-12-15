@@ -2646,9 +2646,10 @@ directory.
 
 Release creation and publication belong to the central distribution pipeline;
 follow its operator instructions and review release notes before approving
-publication. Ordinary CI, local builds, installers, and documentation
-deployment stay in this repository. Post-tag changelog entries land in a
-documentation-only pull request as described in
+publication. Production documentation deploys also run there. Ordinary CI,
+local builds, installers, and the documentation build stay in this repository.
+Post-tag changelog entries land in a documentation-only pull request as
+described in
 [How do I deploy documentation?](../README.md#how-do-i-deploy-documentation).
 
 ## Design and documentation updates

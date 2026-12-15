@@ -59,7 +59,7 @@ override GOFLAGS += -trimpath
 endif
 export GOFLAGS
 
-.PHONY: build homebrew install clean test test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test theme-contrast-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci check-timing-suppressions tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve docs-link docs-deploy help
+.PHONY: build homebrew install clean test test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test theme-contrast-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci check-timing-suppressions tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve help
 
 build: frontend
 	CGO_ENABLED=1 go build -tags "$(BUILD_TAGS)" -ldflags="$(LDFLAGS)" -o bin/ ./cmd/docbank
@@ -246,24 +246,8 @@ docs-build: bridge-contract docs-subpath-test
 docs-serve:
 	node scripts/docs/serve.mjs
 
-# Deploys use the operator's installed Vercel CLI; install it with
-# `npm install -g vercel` or from https://vercel.com/docs/cli.
-docs-link:
-	@if ! command -v vercel >/dev/null 2>&1; then \
-		echo "vercel CLI not found. Install: https://vercel.com/docs/cli" >&2; \
-		exit 1; \
-	fi
-	vercel link
-	@test -f .vercel/project.json || { \
-		echo "Vercel did not create .vercel/project.json at the repository root." >&2; \
-		exit 1; \
-	}
-
-docs-deploy:
-	./scripts/deploy-docs.sh
-
 help:
-	@echo "Targets: build homebrew install clean test test-pg backend-coverage test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test redaction-review-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve docs-link docs-deploy"
+	@echo "Targets: build homebrew install clean test test-pg backend-coverage test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test redaction-review-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve"
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:

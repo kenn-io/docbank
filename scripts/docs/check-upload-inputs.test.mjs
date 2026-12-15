@@ -4,8 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { collectUploadInputs } from "./check-upload-inputs.mjs";
-import { assertUploadBoundary } from "./assert-vercel-dry-run.mjs";
+import { assertUploadBoundary, collectUploadInputs } from "./check-upload-inputs.mjs";
 
 test("checks included local files and their sizes, including untracked inputs", async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "docbank-upload-inputs-"));
