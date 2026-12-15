@@ -74,6 +74,12 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     await page.getByRole("button", { name: "System", exact: true }).click();
     await page.getByRole("tab", { name: "Running now", exact: true }).click();
     const drawer = page.getByRole("dialog", { name: "System" });
+    // In the wide layout the pointer leaves the drawer and its scrollbar fades.
+    // The narrow drawer fills the viewport and stays hovered at (0, 0).
+    const waitForWideScroll = async () => {
+      await page.mouse.move(0, 0);
+      await expect(drawer.locator('.kit-scrollbar[data-visible="true"]')).toHaveCount(0);
+    };
     const importing = page.getByRole("region", { name: "Importing photos" });
     const pausedImport = page.getByRole("table", { name: "All workers" }).getByRole("row", {
       name: /^Importing photos Paused/,
@@ -98,6 +104,7 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     await pausedImport.evaluate((element) =>
       element.scrollIntoView({ block: "start", behavior: "instant" }),
     );
+    await waitForWideScroll();
     for (const theme of ["dark", "light"] as const) {
       await emulateColorScheme(page, theme);
       await expectReadableTone(pausedImport.getByText("Paused", { exact: true }), theme, "warning");
@@ -149,8 +156,7 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
       await writeFile(controlsPath, "{");
       await page.getByRole("button", { name: "Refresh background jobs" }).click();
       await expect(page.getByRole("alert")).toBeVisible();
-      await page.mouse.move(0, 0);
-      await expect(drawer.locator('.kit-scrollbar[data-visible="true"]')).toHaveCount(0);
+      await waitForWideScroll();
       await screenshot(page, {
         path: path.join(output, "activity-controls-unavailable.png"),
         animations: "disabled",
