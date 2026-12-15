@@ -93,7 +93,9 @@ test("photo library, viewer, timeline, search, albums, cull and trash", async ({
 
     await openLibrary(page, fixture.run);
     await page.getByRole("button", { name: "More photo actions" }).click();
-    await page.getByRole("menuitem", { name: "Trash rejected photos", exact: true }).click();
+    // A mouse click can leave the timeline year underneath hovered when the dialog opens.
+    await page.mouse.move(0, 0);
+    await page.getByRole("menuitem", { name: "Trash rejected photos", exact: true }).press("Enter");
     const rejects = page.getByRole("dialog", { name: "Trash rejected photos" });
     await expect(rejects.getByRole("button", { name: /^Move [1-9]\d* to trash$/ })).toBeVisible();
     await screenshot(page, { path: path.join(output, "web-photo-rejects.png") });
