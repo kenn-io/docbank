@@ -1061,3 +1061,21 @@ func TestPhotoRankedCursorRequiresSnapshotOrUsesHiddenFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestPhotoJumpRejectsIncompatibleRequests(t *testing.T) {
+	ts, _ := newTestServer(t, nil)
+	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{"sort":{"field":"capture_time","direction":"desc"}}`), JumpMonth: "2024-12"})
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	for name, request := range map[string]api.PhotoBrowseRequest{
+		"cursor":    {Query: api.QueryPayload(`{}`), JumpMonth: "2024-12", Cursor: "cursor"},
+		"snapshot":  {Query: api.QueryPayload(`{}`), JumpMonth: "2024-12", SnapshotID: "snapshot"},
+		"map":       {Query: api.QueryPayload(`{}`), JumpMonth: "2024-12", Projection: "map"},
+		"ascending": {Query: api.QueryPayload(`{"sort":{"field":"capture_time","direction":"asc"}}`), JumpMonth: "2024-12"},
+		"semantic":  {Query: api.QueryPayload(`{"mode":"semantic","text":"photo"}`), JumpMonth: "2024-12"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, request)
+			require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
+		})
+	}
+}

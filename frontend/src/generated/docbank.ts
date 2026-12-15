@@ -7026,6 +7026,11 @@ export interface PhotoBrowseRequest {
   facets?: PhotoBrowseRequestFacetsItem[];
   hidden?: boolean;
   /**
+     * Start a Captured, newest first list at this month.
+     * @pattern ^[0-9]{4}-(0[1-9]|1[0-2])$
+     */
+  jump_month?: string;
+  /**
      * Maximum 1000 only with projection: "map"; 250 otherwise.
      * @minimum 1
      * @maximum 1000

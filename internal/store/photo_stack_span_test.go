@@ -181,3 +181,59 @@ func assertPhotoStackSpanPages(t *testing.T, s *Store, ids []string, want [][]st
 		}
 	}
 }
+
+func TestPhotoJumpMatchesWalk(t *testing.T) {
+	s := newTestStore(t)
+	run, err := s.BeginIngest(t.Context(), "cli", "synthetic timeline jump")
+	require.NoError(t, err)
+	var ids []string
+	for i, stamp := range []string{"2025-02-05T00:00:00Z", "2025-01-02T03:00:00Z", "2025-01-02T00:00:01Z", "2025-01-01T23:59:59Z", "2024-12-31T23:59:59Z", "2024-12-31T23:00:00-12:00", "2024-12-01T00:00:00Z", ""} {
+		ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("/jump/%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond))
+	}
+	for _, stacks := range []bool{false, true} {
+		for _, filtered := range []bool{false, true} {
+			request := captureRequest(t, "desc")
+			request.Stacks = stacks
+			request.PageSize = 50
+			if filtered {
+				request.Query.Filters.AssetIDs = ids[1:]
+			}
+			walk, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			request.JumpMonth = "2024-12"
+			jump, err := s.ListPhotoAssets(t.Context(), request, nil)
+			require.NoError(t, err)
+			require.NotEmpty(t, jump.Items)
+			require.Equal(t, ids[1], jump.Items[0].AssetID)
+			index := slices.IndexFunc(walk.Items, func(row PhotoBrowseRow) bool { return row.AssetID == jump.Items[0].AssetID })
+			require.GreaterOrEqual(t, index, 0)
+			require.Equal(t, walk.Items[index:], jump.Items)
+		}
+	}
+}
+
+func TestPhotoJumpCursorContinues(t *testing.T) {
+	s := newTestStore(t)
+	run, err := s.BeginIngest(t.Context(), "cli", "synthetic jump pagination")
+	require.NoError(t, err)
+	for i, stamp := range []string{"2025-04-01T00:00:00Z", "2024-12-20T00:00:00Z", "2024-12-10T00:00:00Z", "2024-11-01T00:00:00Z"} {
+		stackPhoto(t, s, run, fmt.Sprintf("/jump-page/%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond)
+	}
+	for _, stacks := range []bool{false, true} {
+		request := captureRequest(t, "desc")
+		request.Stacks, request.PageSize = stacks, 2
+		walk, _ := stackPages(t, s, request)
+		request.JumpMonth = "2024-12"
+		page, err := s.ListPhotoAssets(t.Context(), request, nil)
+		require.NoError(t, err)
+		require.NotNil(t, page.Next)
+		request.JumpMonth = ""
+		next, err := s.ListPhotoAssets(t.Context(), request, page.Next)
+		require.NoError(t, err)
+		all := append(rowIDs(page.Items), rowIDs(next.Items)...)
+		full := slices.Concat(walk...)
+		index := slices.Index(full, all[0])
+		require.GreaterOrEqual(t, index, 0)
+		require.Equal(t, full[index:], all)
+	}
+}

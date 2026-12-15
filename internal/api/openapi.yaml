@@ -14806,6 +14806,10 @@ components:
           uniqueItems: true
         hidden:
           type: boolean
+        jump_month:
+          description: Start a Captured, newest first list at this month.
+          pattern: ^[0-9]{4}-(0[1-9]|1[0-2])$
+          type: string
         page_size:
           default: 50
           description: "Maximum 1000 only with projection: \"map\"; 250 otherwise."

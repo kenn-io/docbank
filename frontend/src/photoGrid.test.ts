@@ -711,3 +711,28 @@ it("resumes timeline seeks without rescanning and stops at the first loaded mont
     }
   }
 });
+
+it.each(["months", "sessions"] as const)(
+  "lands on the same row after a jump with %s grouping",
+  (grouping) => {
+    const stack = { asset_ids: ["photo-2", "photo-3"], representative_id: "photo-2" };
+    const walk = [
+      photo(1, "2025-03-01T12:00:00Z"),
+      { ...photo(2, "2025-01-01T00:00:00Z"), stack },
+      { ...photo(3, "2024-12-31T23:59:59Z"), stack },
+      photo(4, "2024-12-31T22:00:00Z"),
+      photo(5, "2024-11-01T12:00:00Z"),
+    ];
+    const jumped = walk.slice(1);
+    const visible = (items: typeof walk) => items.filter((item) => item.asset_id !== "photo-3");
+    const walkedChunks = chunks(groupPhotos(visible(walk), grouping));
+    const jumpedChunks = chunks(groupPhotos(visible(jumped), grouping));
+    const walkedOffset = seekOffset(walkedChunks, "2024-12", true, walk)!;
+    const jumpedOffset = seekOffset(jumpedChunks, "2024-12", true, jumped)!;
+    const at = (sections: typeof walkedChunks, offset: number) =>
+      sections
+        .findLast((section) => section.offset <= offset)!
+        .group.items.map((item) => item.asset_id);
+    expect(at(jumpedChunks, jumpedOffset)).toEqual(at(walkedChunks, walkedOffset));
+  },
+);

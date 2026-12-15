@@ -85,6 +85,9 @@ func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryServic
 		var boundary *store.PhotoBrowsePosition
 		frozen := value.Mode != query.ModeLexical || in.Body.SnapshotID != ""
 		var ranking store.PhotoRanking
+		if in.Body.JumpMonth != "" && (in.Body.Cursor != "" || in.Body.SnapshotID != "" || in.Body.Projection != "") {
+			return nil, FromStoreError(store.ErrInvalidPhotoQuery)
+		}
 		if in.Body.Cursor != "" && in.Body.SnapshotID == "" {
 			if value.Mode != query.ModeLexical && !request.Hidden {
 				return nil, FromStoreError(store.ErrInvalidPhotoCursor)
@@ -104,6 +107,10 @@ func registerPhotoQueryRoutes(api huma.API, d Deps, service *documentQueryServic
 			request.Query.Sort = metadataSort
 			frozen = false
 		}
+		if in.Body.JumpMonth != "" && frozen {
+			return nil, FromStoreError(store.ErrInvalidPhotoQuery)
+		}
+		request.JumpMonth = in.Body.JumpMonth
 		if in.Body.Projection == "map" {
 			request.Recipes = map[string]string{"grid": recipes["grid"]}
 		}

@@ -6,6 +6,7 @@
     chunkAt,
     layoutRow,
     monthAt,
+    photoMonth,
     type PhotoGridRow,
     rowTop,
     createPhotoSeek,
@@ -29,6 +30,7 @@
     timelineHint = "",
     onretrytimeline,
     onjump,
+    oncanceljump,
     more = false,
     seek = $bindable(""),
     targetRowHeight,
@@ -59,7 +61,8 @@
     timelineHint?: string;
     onretrytimeline?: () => void;
     // Without onjump the grid shows no timeline.
-    onjump?: (month: string) => void;
+    onjump?: (month: string, hasMonth: boolean) => unknown;
+    oncanceljump?: () => void;
     more?: boolean;
     // The month a timeline choice is scrolling to. It stays set while pages load, and any
     // scroll the grid did not make clears it.
@@ -109,8 +112,17 @@
   // The chosen year stays open until a scroll the grid did not make.
   let chosenYear = $state(untrack(() => seek.slice(0, 4)));
   const current = $derived(monthAt(chunks, scrollTop));
+  export function currentMonth() {
+    return current;
+  }
   function choose(month: string) {
-    onjump?.(month);
+    if (
+      onjump?.(
+        month,
+        loadedItems.some((item) => photoMonth(item) === month),
+      ) === false
+    )
+      return;
     chosenYear = month.slice(0, 4);
   }
   // Every scroll the grid makes goes through here and records where the browser actually put it,
@@ -262,9 +274,17 @@
     class:with-years={showTimeline && !narrow}
     bind:this={container}
     {@attach overlayScrollbars({ axis: "both", host: frame })}
+    onwheel={() => {
+      if (loading && seek) {
+        oncanceljump?.();
+        seek = "";
+        chosenYear = "";
+      }
+    }}
     onscroll={() => {
       if (initialized && container && container.scrollTop !== scrollTop) {
         scrollTop = container.scrollTop;
+        if (seek) oncanceljump?.();
         seek = "";
         chosenYear = "";
       }

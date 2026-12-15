@@ -539,7 +539,7 @@
   let map = $state<PhotoMap>();
   let visible = $state.raw<PhotoMapRow[]>([]);
   let mobileTab = $state("map");
-  const shown = $derived(mapMode ? visible : photos.items);
+  const shown = $derived(mapMode ? visible : photos.displayItems);
   const shownIDs = $derived(new Set(shown.map((item) => item.asset_id)));
   let trashOpen = $state(false);
   let direct = $state<PhotoBrowseRow>();
@@ -813,6 +813,7 @@
     } else photos.select(id, event, orderedIDs);
   }
   let grid = $state<{
+    currentMonth: () => string;
     preservePosition: () => () => Promise<void>;
     resize: () => Promise<void>;
   }>();
@@ -1539,13 +1540,18 @@
                           onclick={() => void respondBestShots("dismissed")}>Dismiss all</Button
                         >
                       </div>{/if}
+                    {#if photos.from && !photos.jumping && !mapMode}<Notice
+                        message="Newer photos are skipped."
+                        actionLabel="Show newer photos"
+                        onaction={() => photos.showNewer(grid?.currentMonth() || photos.from)}
+                      />{/if}
                     <PhotoGrid
                       bind:this={grid}
                       bind:scrollTop={photos.scrollTop}
                       {groups}
                       changedFrom={grouped.changedFrom}
                       appendedFrom={photos.appendedFrom}
-                      loadedItems={shown}
+                      loadedItems={mapMode ? shown : photos.items}
                       narrow={narrow.current}
                       timeline={mapMode ? undefined : photos.timeline}
                       timelineError={mapMode ? "" : photos.timelineError}
@@ -1555,7 +1561,10 @@
                         ? ""
                         : `Sort by ${searchable ? "Capture date" : "Captured"}, newest first.`}
                       onretrytimeline={() => void photos.loadTimeline()}
-                      onjump={mapMode ? undefined : (month) => photos.jumpTo(month)}
+                      oncanceljump={() => photos.cancelJump()}
+                      onjump={mapMode
+                        ? undefined
+                        : (month, hasMonth) => photos.jumpTo(month, hasMonth)}
                       more={!mapMode && (!photos.started || !!photos.cursor)}
                       bind:seek={photos.seek}
                       expandedStacks={photos.expandedStacks}

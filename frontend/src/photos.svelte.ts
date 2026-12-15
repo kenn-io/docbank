@@ -319,6 +319,21 @@ export class Photos {
   query = $state.raw<Query>(photoQuery);
   // The active jump's month stays pending while pages load. Clearing it cancels the jump.
   seek = $state("");
+  from = $state("");
+  private pendingJump = $state.raw<{
+    items: PhotoRow[];
+    total: number;
+    cursor?: string;
+    started: boolean;
+    from: string;
+    scrollTop: number;
+  }>();
+  get displayItems() {
+    return this.pendingJump?.items ?? this.items;
+  }
+  get jumping() {
+    return !!this.pendingJump;
+  }
   personFilter = $state<{ id: string; name: string }>();
   // queryResets counts accepted resetQuery calls; the search box remounts on it.
   queryResets = $state(0);
@@ -463,27 +478,78 @@ export class Photos {
     );
   }
 
-  // Dates line up in Captured, newest first order. The grid pages to the month in place.
   get canJump() {
     return !this.refusesChange(false) && capturedNewest(this.query.sort);
   }
 
-  jumpTo(month: string) {
+  jumpTo(month: string, hasMonth: boolean) {
+    if (hasMonth && (!this.from || month < this.from)) {
+      this.seek = month;
+      return;
+    }
+    if (this.refusesChange()) return false;
+    this.pendingJump ??= {
+      items: this.items,
+      total: this.total,
+      cursor: this.cursor,
+      started: this.started,
+      from: this.from,
+      scrollTop: this.scrollTop,
+    };
+    const newest = this.timeline?.values.reduce(
+      (latest, day) => (day.key.slice(0, 7) > latest ? day.key.slice(0, 7) : latest),
+      "",
+    );
+    this.from = month === newest ? "" : month;
     this.seek = month;
+    return this.restart();
+  }
+
+  cancelJump() {
+    const previous = this.pendingJump;
+    if (!previous) return;
+    this.pendingJump = undefined;
+    this.controller.abort();
+    this.controller = new AbortController();
+    this.loading = false;
+    this.backgroundRefresh = false;
+    this.replacement = undefined;
+    this.staged = undefined;
+    this.items = previous.items;
+    this.total = previous.total;
+    this.cursor = previous.cursor;
+    this.started = previous.started;
+    this.from = previous.from;
+    this.scrollTop = previous.scrollTop;
+    this.seek = "";
+    this.error = "";
+  }
+
+  showNewer(month: string) {
+    if (this.refusesChange()) return;
+    this.pendingJump = undefined;
+    this.seek = month || this.from;
+    this.from = "";
+    return this.restart();
   }
 
   setSort(sort: QuerySort) {
     if (sort.field === "relevance" && !this.relevanceAvailable) return;
     if (this.refusesChange()) return;
     this.seek = "";
-    // Timeline counts ignore sort, so only photo paging restarts.
     if (rankedOrder({ ...this.query, sort }).sort !== sort) return;
+    this.query = { ...this.query, sort };
+    this.pendingJump = undefined;
+    this.from = "";
+    return this.restart();
+  }
+
+  private restart() {
     this.controller.abort();
     this.controller = new AbortController();
     this.loading = false;
     this.backgroundRefresh = false;
     this.staged = undefined;
-    this.query = { ...this.query, sort };
     this.items = [];
     this.total = 0;
     this.cursor = undefined;
@@ -654,6 +720,7 @@ export class Photos {
     cursor?: string,
     snapshotID = cursor ? this.snapshotID : "",
     fallbackReason = this.fallbackReason,
+    jumpMonth = "",
   ) {
     if (fallbackReason && !snapshotID) query = { ...query, mode: "lexical" };
     const page = await listPhotoAssets(
@@ -665,6 +732,7 @@ export class Photos {
         facets: [],
         page_size: this.projection ? 1000 : 250,
         ...(cursor ? { cursor } : {}),
+        ...(!cursor && jumpMonth ? { jump_month: jumpMonth } : {}),
         ...(snapshotID ? { snapshot_id: snapshotID } : {}),
       },
       { session: this.session, signal },
@@ -763,6 +831,8 @@ export class Photos {
       return;
     }
     this.query = next;
+    this.pendingJump = undefined;
+    this.from = "";
     this.seek = "";
     this.snapshotID = "";
     this.fallbackReason = "";
@@ -829,7 +899,14 @@ export class Photos {
         signal = this.projection
           ? AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)])
           : controller.signal;
-        const page = await this.page(this.query, signal, this.cursor);
+        const page = await this.page(
+          this.query,
+          signal,
+          this.cursor,
+          undefined,
+          undefined,
+          this.from,
+        );
         if (signal.aborted) throw signal.reason;
         this.snapshotID = page.snapshot_id ?? "";
         if (page.snapshot_id) {
@@ -860,6 +937,7 @@ export class Photos {
         const restore = preserve?.();
         const previous = this.rows;
         this.rows = previous.concat(added);
+        this.pendingJump = undefined;
         this.appendedFrom = previous;
         if (this.allResults) {
           // Photos owns this reactive set. Selection edits replace it.
@@ -1386,6 +1464,7 @@ export class Photos {
           cursor,
           staged.snapshotID,
           cursor ? staged.fallbackReason : "",
+          this.from,
         );
         staged.snapshotID = page.snapshot_id ?? "";
         staged.fallbackReason = page.fallback_reason ?? "";
@@ -1430,6 +1509,7 @@ export class Photos {
       this.authored.revalidate(eligible);
       this.editScopeRevision++;
       this.items = [...candidate.values()];
+      this.pendingJump = undefined;
       this.total = total;
       this.countStale = false;
       this.relevanceAvailable = staged.relevanceAvailable;

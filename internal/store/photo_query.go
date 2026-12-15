@@ -57,6 +57,7 @@ func (s *Store) LookupPhotoFlags(ctx context.Context, assetIDs []string) ([]Phot
 
 // PhotoBrowseRequest supplies query meaning and exact preview recipe identities.
 type PhotoBrowseRequest struct {
+	JumpMonth                 string
 	SourceMetadataFingerprint string
 	Stacks                    bool
 	Hidden                    bool
@@ -442,8 +443,73 @@ func (s *Store) ListPhotoAssets(
 			}
 			return result, nil
 		}
+		jump := request.JumpMonth != "" && boundary == nil
+		if jump {
+			month, _ := time.Parse("2006-01", request.JumpMonth)
+			if month.Year() < 9999 || month.Month() < 12 {
+				_, upper := captureKeyBounds("", month.AddDate(0, 1, 0).Format(time.DateOnly))
+				if upper != "" {
+					boundary = &PhotoBrowsePosition{Key: upper + "T00:00:00.000000000", QueryIdentity: identity, Total: page.Total}
+				}
+			}
+		}
+		// Keep the session that crosses the start whole; reaching the newest row
+		// means the list must start at the top.
+		sessionEdge := func(boundary *PhotoBrowsePosition) (*PhotoBrowsePosition, error) {
+			if boundary == nil {
+				return nil, nil
+			}
+			older, err := readRaw(boundary, 1)
+			if err != nil || len(older) == 0 || older[0].position.Missing {
+				return nil, err
+			}
+			last := older[0].position.Key
+			key, id := boundary.Key, ""
+			for {
+				statement, args, err := scope.bind(`SELECT `+sortKey+`,a.asset_id FROM `+from+` WHERE `+scope.where()+` AND `+sortKey+`>=? AND (`+sortKey+`>? OR (`+sortKey+`=? AND a.asset_id>?)) ORDER BY `+sortKey+` ASC,a.asset_id ASC LIMIT 256`, key, key, key, id)
+				if err != nil {
+					return nil, err
+				}
+				rows, err := q.QueryContext(ctx, statement, args...)
+				if err != nil {
+					return nil, err
+				}
+				count := 0
+				for rows.Next() {
+					var next, asset string
+					if err := rows.Scan(&next, &asset); err != nil {
+						return nil, errors.Join(err, rows.Close())
+					}
+					reach, ok := photoStackReach(last, 4*3600, true)
+					if !ok || next > reach {
+						if err := rows.Close(); err != nil {
+							return nil, err
+						}
+						result := *boundary
+						if last > result.Key {
+							result.Key = last
+						}
+						return &result, nil
+					}
+					last, key, id = next, next, asset
+					count++
+				}
+				if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+					return nil, err
+				}
+				if count < 256 {
+					return nil, nil
+				}
+			}
+		}
+		if jump && boundary != nil && !stackSort {
+			boundary, err = sessionEdge(boundary)
+			if err != nil {
+				return err
+			}
+		}
 		if stackSort {
-			err = s.listPhotoStackPage(ctx, q, scope, settings.BurstGapSeconds, primary == "DESC", request.PageSize, boundary, identity, readRaw, &page, request.SourceMetadataFingerprint)
+			err = s.listPhotoStackPage(ctx, q, scope, settings.BurstGapSeconds, primary == "DESC", request.PageSize, boundary, identity, readRaw, &page, request.SourceMetadataFingerprint, jump, sessionEdge)
 		} else {
 			page.Items, err = readRaw(boundary, request.PageSize+1)
 			if len(page.Items) > request.PageSize {
@@ -1187,6 +1253,11 @@ func (s *Store) hydratePhotoPreviews(ctx context.Context, q metadataQuerier, req
 }
 
 func normalizePhotoBrowseRequest(request PhotoBrowseRequest) (PhotoBrowseRequest, error) {
+	if request.JumpMonth != "" {
+		if _, err := time.Parse("2006-01", request.JumpMonth); err != nil || request.Query.Sort.Field != "capture_time" || request.Query.Sort.Direction != "desc" {
+			return request, ErrInvalidPhotoQuery
+		}
+	}
 	if request.PageSize == 0 {
 		request.PageSize = DefaultDocumentCatalogPageSize
 	}

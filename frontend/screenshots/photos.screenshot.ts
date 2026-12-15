@@ -399,7 +399,7 @@ test("timeline scrolls to an unloaded year without filtering", async ({ page }) 
     let gated = false;
     await page.route("**/api/v1/photos/assets/query", async (route) => {
       const request = route.request().postDataJSON();
-      if (!gated && request.cursor && !request.facets?.length) {
+      if (!gated && request.jump_month && !request.facets?.length) {
         gated = true;
         holding();
         await gate;
@@ -546,6 +546,8 @@ test("a jump to the oldest year of 50,000 photos pages there and is timed", asyn
     });
     const seconds = (Date.now() - started) / 1000;
     console.log(`jump to ${year} of 50,000 photos: ${seconds.toFixed(1)}s, ${requests} pages`);
+    expect(requests).toBe(1);
+    await expect(page.getByText("Newer photos are skipped.")).toBeVisible();
     await expect(page.locator(".toolbar-actions > span[title]")).toHaveText("50,000 photos");
   });
 });
