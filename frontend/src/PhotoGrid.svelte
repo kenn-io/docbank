@@ -274,13 +274,6 @@
     class:with-years={showTimeline && !narrow}
     bind:this={container}
     {@attach overlayScrollbars({ axis: "both", host: frame })}
-    onwheel={() => {
-      if (loading && seek) {
-        oncanceljump?.();
-        seek = "";
-        chosenYear = "";
-      }
-    }}
     onscroll={() => {
       if (initialized && container && container.scrollTop !== scrollTop) {
         scrollTop = container.scrollTop;
