@@ -3927,18 +3927,20 @@ it("passes loaded stack members to the grid for a date jump without paging", asy
 });
 
 it("keeps a jump pending through a paging failure and finishes it on Retry", async () => {
-  const { photos, cache, pages } = railLibrary();
-  const page = pages.p2!;
-  pages.p2 = async () => Response.json({ detail: "Page unavailable" }, { status: 503 });
+  const { photos, cache, pages, bodies } = railLibrary();
+  const page = pages.jump!;
+  pages.jump = async () => Response.json({ detail: "Page unavailable" }, { status: 503 });
   render(PhotosWorkspace, { photos, cache });
   const rail = await screen.findByRole("navigation", { name: "Timeline" });
   await fireEvent.click(within(rail).getByRole("button", { name: "2023, 60 photos" }));
   await screen.findByText("Page unavailable");
   expect(photos.seek).toBe("2023-06");
-  pages.p2 = page;
+  pages.jump = page;
   await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(photos.seek).toBe(""));
-  expect(screen.getByTestId("photo-scroll").scrollTop).toBe(5164);
+  expect(bodies.map((body) => body.jump_month)).toEqual(["2023-06", "2023-06"]);
+  expect(photos.items[0]?.asset_id).toBe("photo-121");
+  expect(screen.getByTestId("photo-scroll").scrollTop).toBe(0);
   photos.dispose();
   await cache.dispose();
 });
