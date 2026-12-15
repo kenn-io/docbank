@@ -112,8 +112,6 @@ await check(
     DOCBANK_MAP_PROOF_DIR: captures,
   }),
 );
-await rm(scratch, { recursive: true, force: true });
-
 const names = (await readFile(manifestPath, "utf8")).split("\n").filter((line) => line !== "");
 // Proof runs also write receipts and alternate viewport captures. Only the
 // complete public image manifest enters the atomically published set.
@@ -122,3 +120,6 @@ for (const name of names) {
 }
 await publishScreenshots({ output, staging, names });
 await rm(captures, { recursive: true, force: true });
+// Release the workspace claim last, so another run cannot clear the shared
+// directories while this one is still copying or publishing.
+await rm(scratch, { recursive: true, force: true });
