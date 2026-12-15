@@ -490,6 +490,17 @@ export class Photos {
       return;
     }
     if (this.refusesChange()) return false;
+    this.holdView();
+    const newest = this.timeline?.values.reduce(
+      (latest, day) => (day.key.slice(0, 7) > latest ? day.key.slice(0, 7) : latest),
+      "",
+    );
+    this.from = month === newest ? "" : month;
+    this.seek = month;
+    return this.restart();
+  }
+
+  private holdView() {
     this.pendingJump ??= {
       items: this.items,
       total: this.total,
@@ -500,13 +511,6 @@ export class Photos {
       selection: this.selection,
       allResults: this.allResults,
     };
-    const newest = this.timeline?.values.reduce(
-      (latest, day) => (day.key.slice(0, 7) > latest ? day.key.slice(0, 7) : latest),
-      "",
-    );
-    this.from = month === newest ? "" : month;
-    this.seek = month;
-    return this.restart();
   }
 
   cancelJump() {
@@ -533,7 +537,7 @@ export class Photos {
 
   showNewer(month: string) {
     if (this.refusesChange()) return;
-    this.pendingJump = undefined;
+    this.holdView();
     this.seek = month || this.from;
     this.from = "";
     return this.restart();

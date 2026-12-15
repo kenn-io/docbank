@@ -3094,6 +3094,27 @@ it("restores the previous photos when a pending timeline jump is cancelled", asy
   photos.dispose();
 });
 
+it("keeps the jumped photos when showing newer photos fails, and cancel restores them", async () => {
+  const fetcher = vi.fn(async (_url: string, init: RequestInit) =>
+    JSON.parse(init.body as string).jump_month
+      ? response([photo(2)])
+      : Response.json({ code: "down" }, { status: 500 }),
+  );
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.jumpTo("2024-02", false);
+  photos.check("photo-2", true, false, ["photo-2"]);
+  await photos.showNewer("2024-02");
+  expect(photos.error).not.toBe("");
+  expect(photos.displayItems.map((item) => item.asset_id)).toEqual(["photo-2"]);
+  photos.cancelJump();
+  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-2"]);
+  expect([...photos.selectedIDs]).toEqual(["photo-2"]);
+  expect(photos.from).toBe("2024-02");
+  expect(photos.error).toBe("");
+  photos.dispose();
+});
+
 it("keeps the jumped list when it is refreshed", async () => {
   const fetcher = vi.fn(async (_url: string, _init: RequestInit) => response([photo(2)]));
   stubPhotoFetch(fetcher);
