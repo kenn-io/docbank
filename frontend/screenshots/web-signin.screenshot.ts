@@ -34,6 +34,7 @@ function envFor(vault: string): NodeJS.ProcessEnv {
     "LOCALAPPDATA",
     "DOCBANK_FIXED_EPOCH",
     "DOCBANK_SCREENSHOT_START",
+    "DOCBANK_SCREENSHOT_SEED",
   ]) {
     if (process.env[name]) env[name] = process.env[name];
   }
