@@ -24,7 +24,7 @@ separate owners. Restarting an MCP process grants no independent allowance.
 
 ## Exact selection and preview
 
-MCP previews create an explicit source, then an originals-only plan. CLI previews also accept a photo rendering profile and a Photos scope.
+MCP previews create an explicit source, then an originals-only plan. CLI previews also accept a photo rendering profile and a Photos scope, or one `okf_markdown` role with an exact rendition selector.
 They accept up to 1,000 node/version pairs without expanding folders,
 attachments, or families. Multiple retained versions of one node are valid;
 duplicate pairs are not. Historical versions need not be current, but the node
@@ -223,6 +223,12 @@ authenticity. Fixtures use isolated synthetic vaults and close setup stores
 before daemon ownership. These tests do not qualify recursive attachment
 export or family maintenance and restore. Local execution provides no evidence
 of an untested operating system.
+
+## OKF Markdown
+
+An OKF plan selects one exact retained rendition. Before a new plan is sealed, preparation verifies the original and retained Markdown streams under the blob mutation lease. This excludes coordinated maintenance through the seal, not later loss. A replay returns the existing plan without reopening either input.
+
+Sealing rechecks the captured source, tags, rendition and producer proof. The `generated` event uses `process:<provider id>` only when the retained receipt, execution authorization and selected profile agree; otherwise it is omitted. Preparation refuses more than 256 tags or 16 KiB of tag IDs and names. The ZIP manifest and metadata CSV disclose the original identity, name, path and SHA-256 even when the header omits the source hash.
 
 ## Rendered photos
 

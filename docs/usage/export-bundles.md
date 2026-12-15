@@ -8,8 +8,8 @@ description: Download document versions, verified email PDFs, and attachment set
 
 You can use the web app or the authenticated HTTP API to export document
 versions, retained email PDFs, rendered photos, attachment originals, Markdown
-text, and page images. From the CLI, use `docbank export` for originals or
-rendered photos, and use the
+text, and page images. From the CLI, use `docbank export` for originals,
+rendered photos, or one retained rendition as OKF Markdown. Use the
 [native MCP export tools](mcp.md#native-export-jobs) to select original files
 by exact document-version identity.
 
@@ -25,6 +25,72 @@ and download the verified ZIP when it finishes. Closing the drawer does not
 cancel an admitted job; reopen it in the same browser session to reconnect.
 Original files keep their exact original bytes, and the bundle does not redact
 or sanitize them.
+
+## Export a rendition as OKF Markdown
+
+Set `[web] public_origin` to the stable address readers use and set
+`[web] base_path` when a proxy mounts Docbank beneath a subpath. Restart the
+daemon after changing either setting. The exported header's source link names
+the exact original version, even if a newer version is added later.
+
+That source link is an authenticated HTTP API route. Readers must send an API
+key in an `X-Api-Key` or `Authorization: Bearer` header to open it. Browser
+sign-in alone cannot open the link, because browser sessions are refused on
+this route. For example, with a synthetic source link:
+
+```bash
+curl --fail \
+  -H "X-Api-Key: $DOCBANK_API_KEY" \
+  "https://docbank.example/api/v1/versions/11111111-1111-4111-8111-111111111111/content" \
+  --output original.bin
+```
+
+Verify the response as described in
+[Download and verify content](../agents/integration.md#download-and-verify-content).
+To view that version in the web app instead, use an
+[exact version link](../agents/integration.md#open-an-exact-version-in-the-browser).
+
+Use the original export request below with exactly one member and include its
+positive `revision`. Add the observed rendition selector:
+
+```json
+"okf": {
+  "profile_fingerprint": "<64 lowercase hexadecimal characters>",
+  "attachment_id": "<64 lowercase hexadecimal characters>",
+  "build_id": "<64 lowercase hexadecimal characters>",
+  "include_source_sha256": false
+}
+```
+
+Call the authenticated `POST /api/v1/renditions/text` endpoint with the selected
+node ID, revision, version ID, blob hash, size and processing profile. From its
+receipt, use `profile.fingerprint` as `profile_fingerprint`, together with
+`attachment_id` and `build_id`. Preview, start,
+download and release use the same commands as an original export. Preview
+freezes one `reference.md` concept and copies the retained Markdown body without
+changes. The header contains a title, an excerpt when available, committed
+tags, and a source link. The description uses the first 64 KiB of retained
+Markdown and is omitted when that portion has no usable prose. The title uses
+the retained rendition title when
+present, otherwise the document name. Exports refuse more than 256 tags or
+16 KiB of tag IDs and names; the header separately limits tag names to 16 KiB.
+When the retained execution snapshot, selected profile and processing receipt substantiate the producer, `generated` contains `process:<provider id>` and its completion time. Otherwise it is omitted; no package version is inferred.
+The header does not claim review, status, freshness, authorship, modification
+time, embedded metadata, or format-specific fidelity. Set
+`include_source_sha256` to disclose the original digest in the header. The
+ZIP's manifest and metadata CSV always disclose the original identity, name,
+path and SHA-256 regardless of that setting.
+
+Run `docbank export preview --help` for the request fields. A new preview
+requires both the original and the retained Markdown to be readable. A retry
+with the same operation IDs returns the frozen plan while it is retained.
+Exporting does not guarantee that the original will remain available later.
+Changes to the selected source or rendition before sealing cause a conflict.
+Very large originals on slow storage can exceed the five-minute preparation
+deadline. Failed preparation
+removes its newly created unreferenced output; if the process crashes between
+writing and sealing, ordinary garbage collection reclaims the interrupted write.
+Legacy renditions without the supported native envelope must be reprocessed.
 
 ## Export original files from the CLI
 

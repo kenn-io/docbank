@@ -175,3 +175,50 @@ func TestExportInspectionQueryPlans(t *testing.T) {
 		})
 	}
 }
+
+func TestOKFExportPlanSchema(t *testing.T) {
+	option := map[string]any{"profile_fingerprint": strings.Repeat("a", 64), "attachment_id": strings.Repeat("b", 64), "build_id": strings.Repeat("c", 64)}
+	properties, ok := retainedExportPlanSchema()["properties"].(schema)
+	require.True(t, ok)
+	assertSchemaAccepts(t, properties["okf"], option)
+	option["extra"] = true
+	assertSchemaRejects(t, properties["okf"], option)
+	delete(option, "extra")
+	delete(option, "build_id")
+	assertSchemaRejects(t, properties["okf"], option)
+	assertSchemaAccepts(t, exportRoleSchema(), "okf_markdown")
+}
+
+func TestOKFExportPlanInspectionFromAPI(t *testing.T) {
+	f := newNativeExportFixture(t)
+	member := f.addFile(t, "synthetic.txt", "synthetic original")
+	source, err := f.connection.API().CreateExportSource(t.Context(), &apiclient.CreateExportSourceRequestOptions{Body: &bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{member}}})
+	require.NoError(t, err)
+	original, err := f.connection.API().CreateExportPlan(t.Context(), &apiclient.CreateExportPlanRequestOptions{Body: &bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}}})
+	require.NoError(t, err)
+	plan := *original
+	plan.OKF = &bundle.OKFExport{ProfileFingerprint: strings.Repeat("a", 64), AttachmentID: strings.Repeat("b", 64), BuildID: strings.Repeat("c", 64), IncludeSourceSHA256: true}
+	plan.Roles = []bundle.RolePolicy{{Role: "okf_markdown"}}
+	data, err := json.Marshal(plan)
+	require.NoError(t, err)
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/exports/plans/"+plan.ID {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.Error(w, "unexpected path", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write(data); err != nil {
+			t.Errorf("write plan: %v", err)
+		}
+	}))
+	t.Cleanup(daemon.Close)
+	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, daemon.URL))
+	output := exportCall(t, server, "get_export_plan", map[string]any{"plan_id": plan.ID})
+	raw, err := json.Marshal(output["plan"])
+	require.NoError(t, err)
+	var got bundle.Plan
+	require.NoError(t, json.Unmarshal(raw, &got))
+	require.Equal(t, plan, got)
+	require.Equal(t, "private", output["cacheScope"])
+}
