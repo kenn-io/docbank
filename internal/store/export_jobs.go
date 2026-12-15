@@ -12,6 +12,9 @@ import (
 	"uuid"
 )
 
+// ErrExportJobCapacity means no retained export job slot is available.
+var ErrExportJobCapacity = errors.New("no retained export job slot is available")
+
 type ExportClaim struct {
 	Job   bundle.Job
 	Owner string
@@ -119,7 +122,7 @@ func (s *Store) QueueExportJob(ctx context.Context, owner string, r bundle.JobRe
 			return e
 		}
 		if total >= 8 || owned >= 2 {
-			return bundle.ErrLimit
+			return ErrExportJobCapacity
 		}
 		job = bundle.Job{ID: r.OperationID, PlanID: r.PlanID, Fingerprint: r.Fingerprint, State: "queued", Sequence: 1, CreatedAt: catalogTimestamp(), Deadline: exportDeadline(2 * time.Hour)}
 		job.ExpiresAt = job.Deadline

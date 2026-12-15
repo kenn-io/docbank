@@ -335,8 +335,9 @@ func checkExportWorkerFailureAndCapacity(t *testing.T, open func(*testing.T) *St
 		require.NoError(t, err)
 	}
 	third := bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint}
-	_, err := s.QueueExportJob(ctx, "owner", third)
-	require.ErrorIs(t, err, bundle.ErrLimit)
+	_, ownerCapacity := s.QueueExportJob(ctx, "owner", third)
+	require.ErrorIs(t, ownerCapacity, ErrExportJobCapacity)
+	require.NotErrorIs(t, ownerCapacity, bundle.ErrLimit)
 	claim, err := s.ClaimExportJob(ctx)
 	require.NoError(t, err)
 	require.NoError(t, s.FinishExportJob(ctx, claim, nil, "", "synthetic renderer failure"))
@@ -348,6 +349,25 @@ func checkExportWorkerFailureAndCapacity(t *testing.T, open func(*testing.T) *St
 	require.NoError(t, s.ReleaseExportJob(ctx, "owner", claim.Job.ID, func() error { return nil }))
 	_, err = s.QueueExportJob(ctx, "owner", third)
 	require.NoError(t, err, "removing the terminal record releases its quota")
+
+	for _, other := range []string{"other-a", "other-b", "other-c"} {
+		p := exportPlanFixture(t, s, other)
+		for range 2 {
+			_, err = s.QueueExportJob(ctx, other, bundle.JobRequest{OperationID: uuid.New().String(), PlanID: p.ID, Fingerprint: p.Fingerprint})
+			require.NoError(t, err)
+		}
+	}
+	waiting := exportPlanFixture(t, s, "waiting-owner")
+	global := bundle.JobRequest{OperationID: uuid.New().String(), PlanID: waiting.ID, Fingerprint: waiting.Fingerprint}
+	_, err = s.QueueExportJob(ctx, "waiting-owner", global)
+	require.ErrorIs(t, err, ErrExportJobCapacity)
+	require.Equal(t, ownerCapacity.Error(), err.Error())
+	claim, err = s.ClaimExportJob(ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.FinishExportJob(ctx, claim, nil, "", "synthetic renderer failure"))
+	require.NoError(t, s.ReleaseExportJob(ctx, claim.Owner, claim.Job.ID, func() error { return nil }))
+	_, err = s.QueueExportJob(ctx, "waiting-owner", global)
+	require.NoError(t, err, "releasing a terminal record frees a global slot too")
 	checkRetentionMetadata(t, s)
 }
 
