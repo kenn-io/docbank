@@ -801,7 +801,6 @@ func (service *Service) Profiles() []ProfileSummary {
 		}
 		sort.Strings(bindings)
 		sort.Strings(queryBindings)
-		sort.Strings(pdfSkippingBindings)
 		result = append(result, ProfileSummary{Name: name, Fingerprint: profile.record.Fingerprint,
 			Rendition: profile.portable.Rendition != nil, EmbeddingBindings: bindings,
 			TextSkipsPDFs: textSkipsPDFs, PDFSkippingBindings: pdfSkippingBindings,

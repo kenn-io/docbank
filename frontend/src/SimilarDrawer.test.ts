@@ -20,7 +20,6 @@ function setup(
   scope: string[] = [versionID],
   bindings = ["semantic"],
   failFirstProfile = false,
-  profile = "private",
   mimeType = "text/plain",
   skipping: string[] = [],
 ) {
@@ -28,7 +27,7 @@ function setup(
     const path = String(input);
     if (path === "/api/v1/processing/profiles")
       return Response.json(
-        (failFirstProfile ? [profile, "working"] : [profile]).map((name) => ({
+        (failFirstProfile ? ["private", "working"] : ["private"]).map((name) => ({
           name,
           fingerprint: "a".repeat(64),
           rendition: true,
@@ -133,7 +132,7 @@ describe("similar documents drawer", () => {
       state: "unavailable",
       results: [],
     });
-    setup([versionID], ["semantic"], false, "private", "application/pdf", skipping);
+    setup([versionID], ["semantic"], false, "application/pdf", skipping);
     expect(await screen.findByText(message)).toBeTruthy();
   });
 

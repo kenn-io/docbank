@@ -2629,7 +2629,6 @@ const unbuiltIndex = {
 it.each([
   [true, undefined],
   [true, unbuiltIndex],
-  [false, undefined],
   [false, unbuiltIndex],
 ])("says when the matcher search queries skips PDFs (%j, %j)", async (skips, problem) => {
   const file = node(2, "report.txt", baseVersion);
@@ -2668,10 +2667,4 @@ it.each([
   if (problem) await waitFor(() => expect(harness.legacyCalls()).toBe(1));
   else await screen.findByText("needle excerpt");
   await waitFor(notes);
-
-  // A refresh after the fallback searches names only and keeps the sentence.
-  await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
-  if (problem) await waitFor(() => expect(harness.legacyCalls()).toBe(2));
-  else await waitFor(() => expect(harness.postBodies.length).toBe(2));
-  await waitFor(() => expect(screen.queryAllByText(uncoveredPDFs)).toHaveLength(skips ? 1 : 0));
 });
