@@ -81,7 +81,7 @@ func (r PlacementRunner) Start(
 func (r PlacementRunner) Resume(
 	ctx context.Context, supervisor *jobs.Supervisor,
 ) error {
-	if _, err := r.Metadata.PruneExpiredStorageOperations(ctx, time.Now()); err != nil {
+	if _, err := r.Metadata.PruneExpiredStorageOperations(ctx, store.Now()); err != nil {
 		return fmt.Errorf("pruning expired storage operations: %w", err)
 	}
 	operations, err := r.Metadata.ResumableStorageOperations(ctx)
@@ -292,7 +292,7 @@ func (r PlacementRunner) Run(ctx context.Context, operationID string) (resultErr
 	}
 	return retryStorageOperation(ctx, r.Metadata.FinishStorageOperation(
 		ctx, operationID, store.StorageOperationCompleted, string(encoded), "",
-		time.Now().Add(storageOperationRetention),
+		store.Now().Add(storageOperationRetention),
 	))
 }
 
@@ -473,7 +473,7 @@ func (r PlacementRunner) runRecovery(
 	if err := r.commit(ctx, func() error {
 		return r.Metadata.CommitStorageRecovery(
 			context.WithoutCancel(ctx), operation.ID, plan, location,
-			string(encoded), time.Now().Add(storageOperationRetention),
+			string(encoded), store.Now().Add(storageOperationRetention),
 		)
 	}); err != nil {
 		if errors.Is(err, store.ErrStorageOperationCancelled) {
@@ -854,7 +854,7 @@ func (r PlacementRunner) currentLocation(
 func (r PlacementRunner) fail(ctx context.Context, id string, failure error) error {
 	finishErr := r.Metadata.FinishStorageOperation(
 		context.WithoutCancel(ctx), id, store.StorageOperationFailed, "",
-		failure.Error(), time.Now().Add(storageOperationRetention),
+		failure.Error(), store.Now().Add(storageOperationRetention),
 	)
 	if finishErr != nil {
 		return errors.Join(failure, retryStorageOperation(ctx, finishErr))
@@ -871,7 +871,7 @@ func (r PlacementRunner) cancel(
 	}
 	return retryStorageOperation(ctx, r.Metadata.FinishStorageOperation(
 		context.WithoutCancel(ctx), id, store.StorageOperationCancelled,
-		string(encoded), "", time.Now().Add(storageOperationRetention),
+		string(encoded), "", store.Now().Add(storageOperationRetention),
 	))
 }
 
@@ -892,6 +892,6 @@ func (r PlacementRunner) cancelRecovery(
 	}
 	return retryStorageOperation(ctx, r.Metadata.FinishStorageOperation(
 		context.WithoutCancel(ctx), operation.ID, store.StorageOperationCancelled,
-		string(encoded), "", time.Now().Add(storageOperationRetention),
+		string(encoded), "", store.Now().Add(storageOperationRetention),
 	))
 }

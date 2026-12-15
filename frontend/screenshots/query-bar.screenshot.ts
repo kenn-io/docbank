@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -14,7 +14,7 @@ test.skip(
   "DOCBANK_QUERY_BAR_SCREENSHOT_DIR is required for PR-only query-bar captures",
 );
 test("complete query validation uses the real compiler without executing", async ({ page }) => {
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-query-bar-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-query-bar-"));
   const run = async (...args: string[]) =>
     (
       await exec(
@@ -66,12 +66,15 @@ test("complete query validation uses the real compiler without executing", async
     await editor.getByLabel("Query syntax", { exact: true }).fill("name:manual OR archive");
     await expect(editor.getByRole("status", { name: "Query valid" })).toBeVisible();
     await mkdir(screenshots!, { recursive: true, mode: 0o700 });
-    await page.screenshot({ path: path.join(screenshots!, "web-query-bar.png"), fullPage: true });
+    await screenshot(page, { path: path.join(screenshots!, "web-query-bar.png"), fullPage: true });
     await editor.getByLabel("Query syntax", { exact: true }).fill("NOT tag:missing-tag");
     await expect(editor.getByRole("alert")).toBeVisible();
     await editor.getByRole("button", { name: "Focus query error" }).click();
     await expect(editor.getByLabel("Query syntax", { exact: true })).toBeFocused();
-    await page.screenshot({ path: path.join(screenshots!, "web-query-error.png"), fullPage: true });
+    await screenshot(page, {
+      path: path.join(screenshots!, "web-query-error.png"),
+      fullPage: true,
+    });
     await editor.getByRole("button", { name: "Save…" }).click();
     const saved = page.getByRole("dialog", { name: "Searches" });
     await saved.getByLabel("Definition name", { exact: true }).fill("Synthetic review");

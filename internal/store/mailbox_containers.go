@@ -151,10 +151,10 @@ func loadMailboxContainerWithLimit(ctx context.Context, q metadataQuerier, owner
 }
 func mailboxSessionActive(c MailboxContainer) bool {
 	t, e := time.Parse(time.RFC3339Nano, c.CreatedAt)
-	return e == nil && c.State == "uploading" && time.Now().UTC().Before(t.Add(24*time.Hour))
+	return e == nil && c.State == "uploading" && Now().UTC().Before(t.Add(24*time.Hour))
 }
 func cleanupMailboxContainersTx(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM mailbox_containers WHERE id IN (SELECT id FROM mailbox_containers WHERE state='uploading' AND created_at<=$1 LIMIT 8)`, time.Now().UTC().Add(-24*time.Hour).Format(time.RFC3339Nano))
+	_, err := tx.ExecContext(ctx, `DELETE FROM mailbox_containers WHERE id IN (SELECT id FROM mailbox_containers WHERE state='uploading' AND created_at<=$1 LIMIT 8)`, Now().UTC().Add(-24*time.Hour).Format(time.RFC3339Nano))
 	return err
 }
 func (s *Store) CleanupMailboxContainers(ctx context.Context) error {

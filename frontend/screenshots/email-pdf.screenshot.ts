@@ -1,7 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -40,7 +40,7 @@ test.describe("retained email PDF screenshot", () => {
       "docbank-email-pdf-synthetic/v1"
     )
       throw new Error("fixture lacks explicit synthetic-only witness");
-    workspace = await mkdtemp(path.join(tmpdir(), "docbank-email-pdf-screenshot-"));
+    workspace = await fixedTempDir(path.join(tmpdir(), "docbank-email-pdf-screenshot-"));
     control = path.join(workspace, "control");
     vault = path.join(workspace, "restored");
     await mkdir(output, { recursive: true, mode: 0o700 });

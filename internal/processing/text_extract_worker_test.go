@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -275,8 +276,13 @@ func TestWorkerRecordsDeterministicFailuresWithoutOpeningOversizeBlob(t *testing
 }
 
 func TestWorkerRetriesTransientOpenFailure(t *testing.T) {
-	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
+		// Retry eligibility and the worker must agree even off the runtime clock.
+		t.Setenv(recordtime.FixedEpochEnv, time.Now().Add(-90*24*time.Hour).Format(time.RFC3339))
+		t.Setenv("DOCBANK_SCREENSHOT_START", "")
+		_, err := recordtime.StartFixedEpochFromEnv()
+		require.NoError(t, err)
+		defer recordtime.Start(time.Time{})
 		dir := t.TempDir()
 		s, err := store.Open(t.Context(), filepath.Join(dir, "docbank.db"))
 		require.NoError(t, err)

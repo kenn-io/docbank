@@ -17,6 +17,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 
+	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store/pgschema"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -361,7 +362,7 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessing
 			if hasNodes {
 				return errors.New("opening database: vault has data but no vault_metadata identity row; restore it from a backup")
 			}
-			vaultID, idErr := newUUIDv4()
+			vaultID, idErr := newDisplayUUID("vault")
 			if idErr != nil {
 				return fmt.Errorf("creating vault identity: %w", idErr)
 			}
@@ -762,6 +763,16 @@ func requireLogicalMutationSupported(ctx context.Context, q metadataQuerier) err
 
 const timestampLayout = pgschema.TimestampLayout
 
+// Now returns the clock used by the vault for recorded times and expiries.
+func Now() time.Time { return recordtime.Now() }
+
+// Synthetic documents, their history and the export manifest all belong to
+// the same fixture instant, even when bulk ingestion takes several minutes.
+// Keep leases, retry eligibility and expiry checks on the advancing clock.
+var catalogTime = Now
+
+func catalogTimestamp() string { return catalogTime().UTC().Format(timestampLayout) }
+
 func nowRFC3339() string {
-	return time.Now().UTC().Format(timestampLayout)
+	return Now().UTC().Format(timestampLayout)
 }

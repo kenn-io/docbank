@@ -177,7 +177,7 @@ func (s *Store) CreatePackage(ctx context.Context, request PackageRequest) (Pack
 				return err
 			}
 		}
-		result = Package{PackageRequest: request, CreatedAt: nowRFC3339()}
+		result = Package{PackageRequest: request, CreatedAt: catalogTimestamp()}
 		_, err = tx.ExecContext(ctx, `INSERT INTO packages(
 			package_id,snapshot_id,direction,package_name,party_label,profile_sha256,profile_json,
 			mapping_sha256,mapping_json,manifest_sha256,manifest_blob_sha256,

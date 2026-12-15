@@ -180,7 +180,7 @@ func NewQuerySnapshotService(store *Store) *QuerySnapshotService {
 
 func newQuerySnapshotService(store *Store, options querySnapshotServiceOptions) *QuerySnapshotService {
 	if options.Now == nil {
-		options.Now = time.Now
+		options.Now = Now
 	}
 	if options.Rand == nil {
 		options.Rand = rand.Reader

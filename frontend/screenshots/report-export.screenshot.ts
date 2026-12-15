@@ -1,7 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { inspect, promisify } from "node:util";
@@ -21,7 +21,7 @@ test("qualifies selected reports and original exports under a mount", async ({ p
     throw new Error("DOCBANK_SCREENSHOT_BINARY must name an absolute branch binary");
   }
   await access(binary);
-  const scratch = await mkdtemp(path.join(tmpdir(), "docbank-report-export-"));
+  const scratch = await fixedTempDir(path.join(tmpdir(), "docbank-report-export-"));
   const vault = path.join(scratch, "vault");
   const basePath = "/archive";
   const run = async (...args: string[]) =>
@@ -280,7 +280,7 @@ test("qualifies selected reports and original exports under a mount", async ({ p
       await exportDrawer
         .getByRole("button", { name: "Download ZIP", exact: true })
         .scrollIntoViewIfNeeded();
-      await page.screenshot({
+      await screenshot(page, {
         path: path.join(captures!, "export-ready.png"),
         animations: "disabled",
       });
@@ -363,7 +363,7 @@ test("qualifies selected reports and original exports under a mount", async ({ p
         reason: "Use the first stated document date.",
       };
       await review.scrollIntoViewIfNeeded();
-      await page.screenshot({
+      await screenshot(page, {
         path: path.join(captures!, "date-review.png"),
         animations: "disabled",
       });
@@ -430,7 +430,7 @@ test("qualifies selected reports and original exports under a mount", async ({ p
         "3 in date ranges · 2 searchable · 1 missing text · 0 with incomplete relationships · 1 dated from vault records · expires",
       );
       await table.scrollIntoViewIfNeeded();
-      await page.screenshot({
+      await screenshot(page, {
         path: path.join(captures!, "report-counts.png"),
         animations: "disabled",
       });
@@ -608,10 +608,10 @@ print('Verified report evidence, CSV and all three original byte streams')
       ).toContainText(
         "The report didn't run. Some selected documents have a different version or are no longer available.",
       );
-      await page.screenshot({ path: path.join(captures!, "selection-before.png") });
+      await screenshot(page, { path: path.join(captures!, "selection-before.png") });
       await drawer.getByRole("button", { name: "Refresh selection" }).click();
       await expect(drawer.getByText(/^Selected:/)).toBeVisible();
-      await page.screenshot({ path: path.join(captures!, "selection-after.png") });
+      await screenshot(page, { path: path.join(captures!, "selection-after.png") });
       const include = drawer.getByRole("checkbox", { name: "Include current version" });
       await expect(include).not.toBeChecked();
       await include.check();
@@ -619,7 +619,7 @@ print('Verified report evidence, CSV and all three original byte streams')
       await expect(
         drawer.getByRole("status").filter({ hasText: "Selection updated" }),
       ).toBeVisible();
-      await page.screenshot({ path: path.join(captures!, "selection-updated.png") });
+      await screenshot(page, { path: path.join(captures!, "selection-updated.png") });
       await expect(drawer.getByRole("table", { name: "Search report counts" })).toHaveCount(0);
       expect(await history()).toEqual(before);
     });

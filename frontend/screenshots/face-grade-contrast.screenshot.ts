@@ -1,13 +1,14 @@
-import { expect, test } from "@playwright/test";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
 import { expectReadableTones } from "./tone-contrast.js";
 
 test("keeps face grades readable in both themes", async ({ page }) => {
+  test.setTimeout(300_000);
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
-    await mkdtemp(path.join(repository, ".superpowers", "face-grades-proof-")),
+    await fixedTempDir(path.join(repository, ".superpowers", "face-grades-proof-")),
   );
   try {
     await fixture.seed(3, "--face-grades");

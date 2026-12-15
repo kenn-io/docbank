@@ -3,7 +3,8 @@ package document
 import (
 	"errors"
 	"fmt"
-	"time"
+
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 // ValidityState describes whether a document is in force on a calendar date.
@@ -38,7 +39,7 @@ func ValidateDate(date string) error {
 // ResolveValidityDate defaults an omitted date to today and validates it.
 func ResolveValidityDate(asOf string) (string, error) {
 	if asOf == "" {
-		asOf = time.Now().Format("2006-01-02")
+		asOf = recordtime.Now().Format("2006-01-02")
 	}
 	if err := ValidateDate(asOf); err != nil {
 		return "", err

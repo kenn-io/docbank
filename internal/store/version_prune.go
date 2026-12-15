@@ -445,7 +445,7 @@ func selectVersionPruneCandidates(
 			candidates[versions[index].ID] = true
 		}
 	case selector.OlderThan > 0:
-		cutoff = time.Now().UTC().Add(-selector.OlderThan).Format(timestampLayout)
+		cutoff = Now().UTC().Add(-selector.OlderThan).Format(timestampLayout)
 		for _, version := range versions[1:] {
 			if version.RecordedAt <= cutoff {
 				candidates[version.ID] = true

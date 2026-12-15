@@ -94,12 +94,12 @@ func (s *Store) beginIngest(
 	if err := ctx.Err(); err != nil {
 		return IngestRun{}, err
 	}
-	id, err := newUUIDv4()
+	id, err := newDisplayUUID("import")
 	if err != nil {
 		return IngestRun{}, fmt.Errorf("allocating ingest id: %w", err)
 	}
 	record := metadataIngest{
-		Type: metadataIngestType, ID: id, StartedAt: nowRFC3339(),
+		Type: metadataIngestType, ID: id, StartedAt: catalogTimestamp(),
 		SourceKind: sourceKind, SourceDesc: sourceDesc,
 	}
 	if err := validateIngestRecord(record); err != nil {
@@ -705,7 +705,7 @@ func (s *Store) ingestFileTx(
 			continue
 		}
 		seenTags[tag.Name] = true
-		recordedAt := nowRFC3339()
+		recordedAt := catalogTimestamp()
 		results, err := s.applyBatchTagsTx(ctx, tx, BatchTagRequest{TagID: tag.ID, Assign: true}, tag,
 			[]batchTagTargetState{{node: receipt.Node}}, recordedAt)
 		if err != nil {

@@ -149,7 +149,7 @@ func NewIndexWorker(config IndexWorkerConfig) (*IndexWorker, error) {
 		return nil, errors.New("vector index worker durations must be positive")
 	}
 	if config.Clock == nil {
-		config.Clock = time.Now
+		config.Clock = store.Now
 	}
 	if config.Transient == nil {
 		var isBusy func(error) bool

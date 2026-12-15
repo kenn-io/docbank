@@ -107,7 +107,7 @@ func (s *Store) hiddenNow() time.Time {
 	if s.photoHiddenNow != nil {
 		return s.photoHiddenNow().UTC()
 	}
-	return time.Now().UTC()
+	return Now().UTC()
 }
 
 func (s *Store) hiddenSession(ctx context.Context, q metadataQuerier) (time.Time, error) {

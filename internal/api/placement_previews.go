@@ -27,10 +27,10 @@ func (r *placementPreviewRegistry) issueRecovery(
 		return "", time.Time{}, fmt.Errorf("generate recovery preview secret: %w", err)
 	}
 	key := sha256.Sum256(secret[:])
-	expiresAt := time.Now().Add(storagePreviewTTL)
+	expiresAt := store.Now().Add(storagePreviewTTL)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.removeExpiredLocked(time.Now())
+	r.removeExpiredLocked(store.Now())
 	if len(r.entries) >= 64 {
 		var oldest [sha256.Size]byte
 		var oldestTime time.Time
@@ -62,7 +62,7 @@ func (r *placementPreviewRegistry) takeRecovery(
 	key := sha256.Sum256(secret)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.removeExpiredLocked(time.Now())
+	r.removeExpiredLocked(store.Now())
 	entry, ok := r.entries[key]
 	if !ok {
 		return store.StorageRecoveryPlan{}, errStoragePreviewUnavailable
@@ -94,10 +94,10 @@ func (r *placementPreviewRegistry) issue(
 		return "", time.Time{}, fmt.Errorf("generate placement preview secret: %w", err)
 	}
 	key := sha256.Sum256(secret[:])
-	expiresAt := time.Now().Add(storagePreviewTTL)
+	expiresAt := store.Now().Add(storagePreviewTTL)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.removeExpiredLocked(time.Now())
+	r.removeExpiredLocked(store.Now())
 	if len(r.entries) >= 64 {
 		var oldest [sha256.Size]byte
 		var oldestTime time.Time
@@ -124,7 +124,7 @@ func (r *placementPreviewRegistry) take(
 	key := sha256.Sum256(secret)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.removeExpiredLocked(time.Now())
+	r.removeExpiredLocked(store.Now())
 	entry, ok := r.entries[key]
 	if !ok {
 		return store.PlacementPlan{}, errStoragePreviewUnavailable

@@ -1246,7 +1246,8 @@ func (w *Watcher) reconcileSourcePresence(ctx context.Context, inventory *watchI
 	w.reportWork(ctx)
 	defer jobs.ReportBusy(ctx, false)
 	return w.mutate(ctx, func() error {
-		return w.ing.Store.ReconcileWatchSourcePresence(ctx, w.config.Name, presence, w.now())
+		// Files settle against real mtimes, but absence is a vault timestamp.
+		return w.ing.Store.ReconcileWatchSourcePresence(ctx, w.config.Name, presence, store.Now())
 	})
 }
 

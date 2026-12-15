@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixed-inputs";
 import path from "node:path";
 import { withPhotoFixture, output } from "./photo-workspace-fixture.js";
 

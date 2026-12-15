@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 
 const execFileAsync = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -79,7 +79,7 @@ function sessionAPI(rawURL: string) {
 
 test("verified inspector pins replaced content and cancels a changed source", async ({ page }) => {
   test.setTimeout(300_000);
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-verified-inspector-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-verified-inspector-"));
   const vault = path.join(workspace, "vault");
   const source = path.join(workspace, "Verified inspector");
   const firstPath = path.join(source, "01-selected.txt");

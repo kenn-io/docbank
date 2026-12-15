@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -32,6 +32,9 @@ function envFor(vault: string): NodeJS.ProcessEnv {
     "SystemRoot",
     "USERPROFILE",
     "LOCALAPPDATA",
+    "DOCBANK_FIXED_EPOCH",
+    "DOCBANK_SCREENSHOT_START",
+    "DOCBANK_SCREENSHOT_SEED",
   ]) {
     if (process.env[name]) env[name] = process.env[name];
   }
@@ -78,7 +81,7 @@ for (const basePath of ["", "/archive", "/assets"]) {
     page,
   }) => {
     page.setDefaultTimeout(15_000);
-    const workspace = await mkdtemp(path.join(tmpdir(), "docbank-web-signin-"));
+    const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-web-signin-"));
     const vault = path.join(workspace, "vault");
     const otherVault = path.join(workspace, "other-vault");
     const apiKey = "synthetic-api-key-0123456789abcdef";
@@ -157,7 +160,7 @@ for (const basePath of ["", "/archive", "/assets"]) {
       const captures = process.env.DOCBANK_SIGNIN_SCREENSHOT_DIR;
       if (captures) {
         await mkdir(captures, { recursive: true, mode: 0o700 });
-        await page.screenshot({
+        await screenshot(page, {
           path: path.join(captures, basePath ? "web-signin-subpath.png" : "web-signin.png"),
         });
       }
@@ -246,7 +249,7 @@ for (const basePath of ["", "/archive", "/assets"]) {
       ).toBeFocused();
       if (captures && basePath) {
         await page.evaluate(() => document.fonts.ready);
-        await page.screenshot({ path: path.join(captures, "web-subpath-library.png") });
+        await screenshot(page, { path: path.join(captures, "web-subpath-library.png") });
       }
 
       await cli(vault, "tag", "assign", "tax", "/web-signin-session-expiry.txt");

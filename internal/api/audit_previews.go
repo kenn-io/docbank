@@ -37,7 +37,7 @@ type auditPreviewRegistry struct {
 func newAuditPreviewRegistry() *auditPreviewRegistry {
 	return &auditPreviewRegistry{
 		entries: make(map[[sha256.Size]byte]auditPreviewEntry),
-		now:     time.Now,
+		now:     store.Now,
 		ttl:     auditPreviewTTL,
 	}
 }

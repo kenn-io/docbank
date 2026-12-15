@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
@@ -343,7 +342,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		RenditionChecksum:                 rendition.Checksum,
 		MarkdownChecksum:                  rendition.MarkdownChecksum,
 		Completeness:                      rendition.Completeness,
-		CompletedAt:                       time.Now().UTC().Format(emailObservationTimeLayout),
+		CompletedAt:                       store.Now().UTC().Format(emailObservationTimeLayout),
 		DeclaredArtifactCount:             2}
 	var payloads []StagedArtifact
 	for _, a := range []struct {
@@ -397,7 +396,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		ContentVersionID: view.Version.ID,
 		BuildID:          buildID,
 		Profile:          record,
-		AttachedAt:       time.Now().UTC().Format(emailObservationTimeLayout)}
+		AttachedAt:       store.Now().UTC().Format(emailObservationTimeLayout)}
 	return StagedRendition{Rendition: rendition,
 			RenditionPolicy: rp,
 			Build:           build,

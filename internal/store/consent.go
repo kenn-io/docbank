@@ -213,7 +213,7 @@ func (s *Store) grantConsentSet(ctx context.Context, requests []ProcessingConsen
 		authority  normalizedConsentAuthority
 		expiresRaw any
 	}
-	issuedAt := time.Now().UTC()
+	issuedAt := Now().UTC()
 	issuedRaw := issuedAt.Format(timestampLayout)
 	prepared := make([]preparedGrant, len(requests))
 	grants := make([]ProcessingConsentGrant, len(requests))
@@ -407,7 +407,7 @@ func (s *Store) RevokeConsent(
 	if err != nil {
 		return ProcessingConsentRevocation{}, fmt.Errorf("revoking processing consent: %w", err)
 	}
-	revokedAt := time.Now().UTC()
+	revokedAt := Now().UTC()
 	result := ProcessingConsentRevocation{
 		ID: id, VaultID: s.vaultID, Principal: principal, Scope: scope, RevokedAt: revokedAt,
 	}
@@ -473,7 +473,7 @@ func (s *Store) AuthorizeProviderOperation(
 		return ProviderOperationAuthorization{}, fmt.Errorf("authorizing provider operation: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	authorization, err := s.authorizeProviderOperationTx(ctx, tx, request, time.Now().UTC())
+	authorization, err := s.authorizeProviderOperationTx(ctx, tx, request, Now().UTC())
 	if err != nil {
 		return ProviderOperationAuthorization{}, err
 	}
@@ -504,7 +504,7 @@ func (s *Store) AuthorizeProviderOperationFromConsentSet(ctx context.Context,
 	}
 	defer func() { _ = tx.Rollback() }()
 	authorization, err := authorizeProviderOperationInConsentSetTx(
-		ctx, tx, s.vaultID, request, time.Now().UTC(), admittedGrantID, s.postgresSchema != "")
+		ctx, tx, s.vaultID, request, Now().UTC(), admittedGrantID, s.postgresSchema != "")
 	if err != nil {
 		return ProviderOperationAuthorization{}, err
 	}

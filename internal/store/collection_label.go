@@ -139,7 +139,7 @@ func optionalString(value *string) string {
 }
 
 func monotonicCollectionLabelTime(prior string) string {
-	now := nowRFC3339()
+	now := catalogTimestamp()
 	if now < prior {
 		return prior
 	}

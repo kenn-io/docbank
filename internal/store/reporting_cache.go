@@ -30,6 +30,9 @@ type sharedFrame struct {
 	value report.Frame
 	scope report.Budget
 	refs  int
+	// issued is when the frame was built. A report's lifetime counts from it;
+	// screenshot builds show a fixed ObservedAt that may lie far in the past.
+	issued time.Time
 }
 
 type cacheEntry struct {
@@ -66,7 +69,7 @@ type ReportCache struct {
 
 func NewReportCache(now func() time.Time, budget report.Budget) *ReportCache {
 	if now == nil {
-		now = time.Now
+		now = Now
 	}
 	cache := &ReportCache{now: now, budget: budget, entries: make(map[string]*cacheEntry),
 		builders: make(map[*activeBuild]struct{}), ownerHandles: make(map[string]int),
@@ -125,12 +128,13 @@ func (c *ReportCache) Create(ctx context.Context, owner string, service *ReportS
 	frameScope := c.budget.Child()
 	serviceCopy := *service
 	serviceCopy.Budget = frameScope
+	issued := c.now()
 	frame, err := serviceCopy.Prepare(ctx, request)
 	if err != nil {
 		_ = frameScope.Close()
 		return report.Summary{}, err
 	}
-	shared := &sharedFrame{value: frame, scope: frameScope, refs: 1}
+	shared := &sharedFrame{value: frame, scope: frameScope, refs: 1, issued: issued}
 	entry, err := c.makeEntry(ctx, owner, "", shared, service)
 	if err != nil {
 		_ = frameScope.Close()
@@ -218,7 +222,7 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 	if err != nil {
 		return nil, err
 	}
-	expires := shared.value.ObservedAt.Add(30 * time.Minute)
+	expires := shared.issued.Add(30 * time.Minute)
 	if shared.value.ObservedAt.IsZero() || !c.now().Before(expires) {
 		return nil, ErrReportUnavailable
 	}

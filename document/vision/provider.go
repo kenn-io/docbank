@@ -24,6 +24,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const AdapterContract = document.VisionAdapterContract
@@ -309,7 +310,7 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 	if p.descriptor.ID == UnderstandingProviderID {
 		return p.renderUnderstanding(ctx, upload, authorization)
 	}
-	started := time.Now().UTC()
+	started := recordtime.Now().UTC()
 	meta := upload.Metadata()
 	if meta.InputKind != document.RenditionInputDerivedUpload || meta.ByteLength > 4<<20 {
 		return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "vision requires a bounded preview upload", nil)
@@ -336,7 +337,7 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 		return document.RenditionResult{}, err
 	}
 	checksum := providerutil.SHA256Hex(payload)
-	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: authorization.SourceSHA256, UploadSHA256: meta.SHA256, OperationID: "describe-" + authorization.RenditionRequestFingerprint, StartedAt: started, CompletedAt: time.Now().UTC(), Usage: document.RenditionUsage{Requests: 1, InputBytes: meta.ByteLength, OutputBytes: int64(len(raw)), Units: 1}})
+	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: authorization.SourceSHA256, UploadSHA256: meta.SHA256, OperationID: "describe-" + authorization.RenditionRequestFingerprint, StartedAt: started, CompletedAt: recordtime.Now().UTC(), Usage: document.RenditionUsage{Requests: 1, InputBytes: meta.ByteLength, OutputBytes: int64(len(raw)), Units: 1}})
 	if err != nil {
 		return document.RenditionResult{}, err
 	}

@@ -78,7 +78,7 @@ func (s *Store) FinishPhotoCheckoutOperation(ctx context.Context, c PhotoCheckou
 		if _, err := tx.ExecContext(ctx, `UPDATE storage_operations SET completed_objects=CASE WHEN $1 THEN total_objects ELSE $2 END WHERE operation_id=$3`, state == StorageOperationCompleted, progress.Files, c.LastOperationID); err != nil {
 			return err
 		}
-		if err := finishStorageOperationTx(ctx, tx, c.LastOperationID, state, receipt, failure, time.Now().Add(30*24*time.Hour)); err != nil {
+		if err := finishStorageOperationTx(ctx, tx, c.LastOperationID, state, receipt, failure, Now().Add(30*24*time.Hour)); err != nil {
 			return err
 		}
 		return retireRequestedCheckoutTx(ctx, tx, c.ID)

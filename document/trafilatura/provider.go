@@ -23,6 +23,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -240,7 +241,7 @@ func (provider *Provider) Render(
 		return document.RenditionResult{}, providerError(document.RenditionErrorUnsupportedInput,
 			"Trafilatura requires a supplied HTML filename", nil)
 	}
-	startedAt := time.Now().UTC()
+	startedAt := recordtime.Now().UTC()
 	operation, err := providerutil.NewOperation(ctx, providerName, authorization.ExpiresAt, provider.timeout)
 	if err != nil {
 		return document.RenditionResult{}, err
@@ -328,7 +329,7 @@ func (provider *Provider) Render(
 	if err := operation.Check(); err != nil {
 		return document.RenditionResult{}, err
 	}
-	completedAt := time.Now().UTC()
+	completedAt := recordtime.Now().UTC()
 	warnings := []string(nil)
 	if !*wire.ProvenanceComplete {
 		warnings = []string{"degraded_provenance"}

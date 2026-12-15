@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "@playwright/test";
+import { screenshot, seedOperationIDs, fixedTempDir, expect, test } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -30,7 +30,7 @@ test("downloads the exact 1001-member frozen source through the real export work
   page,
 }) => {
   test.setTimeout(900_000);
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-export-proof-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-export-proof-"));
   const vault = path.join(workspace, "vault"),
     sources = path.join(workspace, "Export proof");
   const run = async (...args: string[]) =>
@@ -89,6 +89,7 @@ test("downloads the exact 1001-member frozen source through the real export work
     page.on("pageerror", (error) => console.error(`Browser error: ${error.message}`));
     await page.setViewportSize({ width: 1440, height: 1200 });
     await page.addInitScript(() => localStorage.setItem("docbank-theme", "dark"));
+    await seedOperationIDs(page);
     await page.goto(url.toString());
     const acceptedPromise = page.waitForResponse(
       (r) =>
@@ -162,10 +163,15 @@ test("downloads the exact 1001-member frozen source through the real export work
     await expect(drawer.getByText("Archive ready", { exact: true })).toBeVisible({
       timeout: 180_000,
     });
+    // The first download starts automatically once its ticket is ready.
+    await expect(
+      drawer.getByText("Download started in your browser.", { exact: true }),
+    ).toBeVisible();
     await mkdir(output!, { recursive: true, mode: 0o700 });
-    await drawer
-      .getByRole("region", { name: "Export job" })
-      .screenshot({ path: path.join(output!, "web-export-ready.png"), animations: "disabled" });
+    await screenshot(drawer.getByRole("region", { name: "Export job" }), {
+      path: path.join(output!, "web-export-ready.png"),
+      animations: "disabled",
+    });
     const shownHash = await drawer
       .getByRole("button", { name: /^Copy archive hash:/ })
       .getByText(/^[a-f0-9]{64}$/, { exact: true })

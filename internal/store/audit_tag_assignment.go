@@ -16,7 +16,7 @@ func (s *Store) changeAuditedTagAssignmentTx(
 	if err != nil {
 		return TagAssignmentChange{}, fmt.Errorf("allocating audited tag operation: %w", err)
 	}
-	recordedAt := nowRFC3339()
+	recordedAt := catalogTimestamp()
 	result, err := s.changeTagAssignmentTx(
 		ctx, tx, tagID, prior, ifRev, assign, recordedAt,
 	)
