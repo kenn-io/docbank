@@ -163,6 +163,10 @@ test("downloads the exact 1001-member frozen source through the real export work
     await expect(drawer.getByText("Archive ready", { exact: true })).toBeVisible({
       timeout: 180_000,
     });
+    // The first download starts automatically once its ticket is ready.
+    await expect(
+      drawer.getByText("Download started in your browser.", { exact: true }),
+    ).toBeVisible();
     await mkdir(output!, { recursive: true, mode: 0o700 });
     await screenshot(drawer.getByRole("region", { name: "Export job" }), {
       path: path.join(output!, "web-export-ready.png"),
