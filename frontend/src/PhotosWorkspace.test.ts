@@ -3811,9 +3811,7 @@ it("keeps newer Library values across an older live read", async () => {
   photos.dispose();
 });
 
-// A Library of three months, 60 photos each; only the newest is loaded, and each later page
-// holds the next older month. Each month has 15 rows of four 3:2 photos, 14 four-pixel gaps,
-// and a 56px header, totaling 2582px. The third month starts at 5164px.
+// A Library of three months, 60 photos each; only the newest is loaded.
 function railLibrary(
   sort: QuerySort = { field: "capture_time", direction: "desc" },
   filters: Query["filters"] = {},
@@ -3829,12 +3827,13 @@ function railLibrary(
     p2: async () =>
       Response.json({ items: month(60, "2024-06-01"), total: 180, next_cursor: "p3" }),
     p3: async () => Response.json({ items: month(120, "2023-06-01"), total: 180 }),
+    jump: async () => Response.json({ items: month(120, "2023-06-01"), total: 180 }),
   };
-  const bodies: { cursor?: string; query: unknown }[] = [];
+  const bodies: { cursor?: string; jump_month?: string; query: unknown }[] = [];
   stubPhotoFetch(async (_url, init) => {
     const body = JSON.parse(String(init.body));
     bodies.push(body);
-    return pages[body.cursor ?? "first"]!();
+    return pages[body.jump_month ? "jump" : (body.cursor ?? "first")]!();
   });
   const photos = new Photos(
     "scoped",
@@ -3856,7 +3855,7 @@ function railLibrary(
   return { photos, cache, pages, bodies };
 }
 
-it("pages a chosen year in until it arrives, with the query, count, and selection unchanged", async () => {
+it("loads a chosen year with the query and count unchanged", async () => {
   const { photos, cache, bodies } = railLibrary();
   render(PhotosWorkspace, { photos, cache });
   await fireEvent.click(await screen.findByRole("button", { name: "Select Photo 1.jpg" }));
@@ -3865,11 +3864,12 @@ it("pages a chosen year in until it arrives, with the query, count, and selectio
   await fireEvent.click(within(rail).getByRole("button", { name: "2023, 60 photos" }));
   const scroll = screen.getByTestId("photo-scroll");
   await waitFor(() => expect(photos.seek).toBe(""));
-  expect(scroll.scrollTop).toBe(5164);
-  expect(bodies.map((body) => body.cursor)).toEqual(["p2", "p3"]);
+  expect(scroll.scrollTop).toBe(0);
+  expect(bodies.map((body) => body.jump_month)).toEqual(["2023-06"]);
   expect(bodies.every((body) => JSON.stringify(body.query) === query)).toBe(true);
+  expect(photos.items[0]?.asset_id).toBe("photo-121");
   expect(screen.getByText("180 photos")).toBeTruthy();
-  expect([...photos.selectedIDs]).toEqual(["photo-1"]);
+  expect([...photos.selectedIDs]).toEqual([]);
   photos.dispose();
   await cache.dispose();
 });
@@ -3943,31 +3943,31 @@ it("keeps a jump pending through a paging failure and finishes it on Retry", asy
   await cache.dispose();
 });
 
-it("resumes a date jump after cancelling Hidden setup when its page finished during setup", async () => {
+it("finishes a date jump during Hidden setup and keeps it after cancellation", async () => {
   const access = new HiddenAccess("scoped", vi.fn());
   access.configured = false;
   const { photos, cache, pages, bodies } = railLibrary(undefined, undefined, access);
   let finish!: (reply: Response) => void;
-  const held = pages.p2!;
-  pages.p2 = () => new Promise<Response>((resolve) => (finish = resolve));
+  const held = pages.jump!;
+  pages.jump = () => new Promise<Response>((resolve) => (finish = resolve));
   render(PhotosWorkspace, { photos, cache });
   const rail = await screen.findByRole("navigation", { name: "Timeline" });
   await fireEvent.click(within(rail).getByRole("button", { name: "2023, 60 photos" }));
-  expect(bodies.map((body) => body.cursor)).toEqual(["p2"]);
+  expect(bodies.map((body) => body.jump_month)).toEqual(["2023-06"]);
   const hide = photos.setHidden("photo-1");
   await waitFor(() => expect(access.setupPrompt).toBeDefined());
   const modal = render(HiddenSetupModal, { access });
   finish(await held());
   await waitFor(() => expect(photos.loading).toBe(false));
-  expect(photos.items).toHaveLength(120);
-  expect(photos.seek).toBe("2023-06");
-  expect(bodies.map((body) => body.cursor)).toEqual(["p2"]);
+  expect(photos.items).toHaveLength(60);
+  expect(bodies.map((body) => body.jump_month)).toEqual(["2023-06"]);
   await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await hide;
   modal.unmount();
   await waitFor(() => expect(photos.seek).toBe(""));
-  expect(bodies.map((body) => body.cursor)).toEqual(["p2", "p3"]);
-  expect(screen.getByTestId("photo-scroll").scrollTop).toBe(5164);
+  expect(bodies.map((body) => body.jump_month)).toEqual(["2023-06"]);
+  expect(photos.items[0]?.asset_id).toBe("photo-121");
+  expect(screen.getByTestId("photo-scroll").scrollTop).toBe(0);
   photos.dispose();
   await cache.dispose();
 });
@@ -3977,8 +3977,8 @@ it.each(["scrolling", "opening a photo", "unmounting"] as const)(
   async (action) => {
     const { photos, cache, pages, bodies } = railLibrary();
     let finish!: (reply: Response) => void;
-    const held = pages.p2!;
-    pages.p2 = () => new Promise<Response>((resolve) => (finish = resolve));
+    const held = pages.jump!;
+    pages.jump = () => new Promise<Response>((resolve) => (finish = resolve));
     const onphotochange = vi.fn();
     const { unmount } = render(PhotosWorkspace, { photos, cache, onphotochange });
     const rail = await screen.findByRole("navigation", { name: "Timeline" });
@@ -4000,12 +4000,12 @@ it.each(["scrolling", "opening a photo", "unmounting"] as const)(
     finish(await held());
     await waitFor(() => expect(photos.loading).toBe(false));
     expect(photos.seek).toBe("");
+    expect(photos.items.map((item) => item.asset_id)).toEqual(
+      action === "unmounting" ? [] : Array.from({ length: 60 }, (_, index) => `photo-${index + 1}`),
+    );
     if (action === "scrolling") {
       expect(screen.getByTestId("photo-scroll").scrollTop).toBe(100);
-      expect(photos.items.map((item) => item.asset_id)).toEqual(
-        Array.from({ length: 120 }, (_, index) => `photo-${index + 1}`),
-      );
-      expect(bodies.map((body) => body.cursor)).toEqual(["p2"]);
+      expect(bodies.map((body) => body.jump_month)).toEqual(["2023-06"]);
     }
     photos.dispose();
     await cache.dispose();
