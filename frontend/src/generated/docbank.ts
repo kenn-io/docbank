@@ -7993,7 +7993,7 @@ export interface ProcessingProfileSummary {
   query_embedding_bindings: string[];
   rendition: boolean;
   reranking_available?: boolean;
-  /** The profile's text reader can't read PDFs */
+  /** The profile has no text reader that can read PDFs */
   text_skips_pdfs?: boolean;
 }
 

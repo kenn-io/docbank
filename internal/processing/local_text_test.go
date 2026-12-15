@@ -137,9 +137,15 @@ func TestProfilesReportWhatSkipsPDFs(t *testing.T) {
 	portable.Embeddings = embeddings.Embeddings // "chunk" reads the reader's text; "direct" is sent the file
 	pdfName, pdfProfile, err := NewPDFTextProfile()
 	require.NoError(t, err)
+	unread := portable // no text reader at all
+	unread.Rendition = nil
+	unread.RetentionDisclosure.RetainSanitizedMarkdown = false
+	unread.RetentionDisclosure.RetainProviderMarkdown = false
+	unread.Embeddings = slices.DeleteFunc(slices.Clone(portable.Embeddings), isChunkEmbedding)
 	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{
-			pdfName: pdfProfile,
+			pdfName:  pdfProfile,
+			"unread": {Profile: unread, EmbeddingProviders: map[string]document.EmbeddingProvider{"direct": embedder}},
 			"text": {Profile: portable, RenditionProvider: plain,
 				EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": embedder, "direct": embedder},
 				Tokenizers:         map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}}},
@@ -147,10 +153,12 @@ func TestProfilesReportWhatSkipsPDFs(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(service.Stop)
 	profiles := service.Profiles()
-	require.Len(t, profiles, 2)
+	require.Len(t, profiles, 3)
 	require.False(t, profiles[0].TextSkipsPDFs)
 	require.True(t, profiles[1].TextSkipsPDFs)
 	require.Equal(t, []string{"chunk"}, profiles[1].PDFSkippingBindings)
+	require.True(t, profiles[2].TextSkipsPDFs)
+	require.Empty(t, profiles[2].PDFSkippingBindings)
 }
 
 func TestLocalTextSelection(t *testing.T) {

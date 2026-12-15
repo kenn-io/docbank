@@ -783,7 +783,7 @@ func (service *Service) Profiles() []ProfileSummary {
 		if profile.hasFaces() {
 			continue
 		}
-		textSkipsPDFs := profile.portable.Rendition != nil && !profile.provider.Descriptor().Supports(
+		textSkipsPDFs := profile.portable.Rendition == nil || !profile.provider.Descriptor().Supports(
 			document.RenditionFormatCapability{MediaFamily: "pdf", MediaType: "application/pdf",
 				InputKind: document.RenditionInputOriginalFile})
 		var pdfSkippingBindings []string

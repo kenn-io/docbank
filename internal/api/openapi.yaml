@@ -17794,7 +17794,7 @@ components:
         reranking_available:
           type: boolean
         text_skips_pdfs:
-          description: The profile's text reader can't read PDFs
+          description: The profile has no text reader that can read PDFs
           type: boolean
       required:
         - name

@@ -51,7 +51,7 @@ type ProcessingProfileSummary struct {
 	Name                   string   `json:"name"`
 	Fingerprint            string   `json:"fingerprint" pattern:"^[0-9a-f]{64}$"`
 	Rendition              bool     `json:"rendition"`
-	TextSkipsPDFs          bool     `json:"text_skips_pdfs,omitzero" doc:"The profile's text reader can't read PDFs"`
+	TextSkipsPDFs          bool     `json:"text_skips_pdfs,omitzero" doc:"The profile has no text reader that can read PDFs"`
 	PDFSkippingBindings    []string `json:"pdf_skipping_bindings,omitzero" doc:"Embedding bindings that never see a PDF"`
 	EmbeddingBindings      []string `json:"embedding_bindings"`
 	QueryEmbeddingBindings []string `json:"query_embedding_bindings"`
