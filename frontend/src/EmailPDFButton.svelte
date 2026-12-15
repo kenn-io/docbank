@@ -124,8 +124,14 @@
     gap: 0.65rem;
     margin-top: 1rem;
   }
+  /* A phone is too narrow for the saved PDF's label on one line. */
   .email-pdf :global(.kit-button) {
-    height: auto;
+    --kit-button-py: 5px;
+  }
+  .email-pdf :global(.kit-button__children) {
+    block-size: auto;
+  }
+  .email-pdf :global(.kit-button__children-text) {
     white-space: normal;
   }
   /* An empty status stays announced to screen readers without taking a gap. */
