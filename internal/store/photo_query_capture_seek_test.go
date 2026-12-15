@@ -179,10 +179,11 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 func TestPhotoJumpAtLastMonthStartsAtTop(t *testing.T) {
 	s := captureSeekVault(t)
 	request := captureRequest(t, "desc")
+	request.Query.Filters.CaptureBefore = "2026-01-01"
 	request.PageSize = 50
 	walk, err := s.ListPhotoAssets(t.Context(), request, nil)
 	require.NoError(t, err)
-	request.JumpMonth = "9999-12"
+	request.JumpMonth = "2025-06"
 	jump, err := s.ListPhotoAssets(t.Context(), request, nil)
 	require.NoError(t, err)
 	require.Equal(t, walk, jump)

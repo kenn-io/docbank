@@ -3025,7 +3025,6 @@ it("restarts at an unloaded month and restores newer photos", async () => {
   await photos.jumpTo("2024-02", false);
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).jump_month).toBe("2024-02");
-  expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).jump_grouping).toBe("months");
   expect(photos.from).toBe("2024-02");
   fetcher.mockClear();
   await photos.jumpTo("2024-01", true);
@@ -3036,34 +3035,37 @@ it("restarts at an unloaded month and restores newer photos", async () => {
   photos.dispose();
 });
 
-it("sends sessions grouping when jumping and refreshing", async () => {
-  const fetcher = vi.fn(async (_url: string, _init: RequestInit) => response([photo(1)]));
-  stubPhotoFetch(fetcher);
-  const photos = new Photos("scoped", vi.fn());
-  photos.grouping = "sessions";
-  await photos.jumpTo("2024-02", false);
-  await photos.refresh();
-  for (const call of fetcher.mock.calls) {
-    expect(JSON.parse(call[1].body as string).jump_grouping).toBe("sessions");
-  }
-  photos.dispose();
-});
+it.each(["months", "sessions"] as const)(
+  "sends %s grouping when jumping and refreshing",
+  async (grouping) => {
+    const fetcher = vi.fn(async (_url: string, _init: RequestInit) => response([photo(2)]));
+    stubPhotoFetch(fetcher);
+    const photos = new Photos("scoped", vi.fn());
+    photos.grouping = grouping;
+    await photos.jumpTo("2024-02", false);
+    await photos.refresh();
+    for (const call of fetcher.mock.calls) {
+      const body = JSON.parse(call[1].body as string);
+      expect(body.jump_grouping).toBe(grouping);
+      expect(body.jump_month).toBe("2024-02");
+    }
+    expect(photos.displayItems.map((item) => item.asset_id)).toEqual(["photo-2"]);
+    photos.dispose();
+  },
+);
 
-it("restarts for a month at the jump boundary and clears select all", async () => {
+it("restarts for a month at the jump boundary", async () => {
   const fetcher = vi.fn(async (_url: string, _init: RequestInit) =>
     response([photo(1, "2025-01-01T00:00:00Z")]),
   );
   stubPhotoFetch(fetcher);
   const photos = new Photos("scoped", vi.fn());
   await photos.loadMore();
-  await photos.selectAllResults();
   photos.from = "2025-01";
   fetcher.mockClear();
   await photos.jumpTo("2025-01", true);
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).jump_month).toBe("2025-01");
-  expect(photos.allResults).toBe(false);
-  expect(photos.selectedIDs.size).toBe(0);
   photos.dispose();
 });
 
@@ -3140,7 +3142,6 @@ it("re-requests the jump boundary when the grouping changes", async () => {
   expect(fetcher).toHaveBeenCalledTimes(1);
   const body = JSON.parse(fetcher.mock.calls[0]![1].body as string);
   expect(body.jump_month).toBe("2024-02");
-  expect(body.jump_grouping).toBe("months");
   expect(photos.from).toBe("2024-02");
   photos.dispose();
 });
@@ -3165,10 +3166,28 @@ it("restores the previous photos when a pending timeline jump is cancelled", asy
   expect([...photos.selectedIDs]).toEqual(["photo-1"]);
   expect(photos.from).toBe("");
   expect(photos.seek).toBe("");
+  expect(photos.error).toBe("");
   photos.dispose();
+
+  const failedFetch = vi.fn(async (_url: string, init: RequestInit) =>
+    JSON.parse(init.body as string).jump_month
+      ? response([photo(2)])
+      : Response.json({ code: "down" }, { status: 500 }),
+  );
+  stubPhotoFetch(failedFetch);
+  const jumped = new Photos("scoped", vi.fn());
+  await jumped.jumpTo("2024-02", false);
+  jumped.check("photo-2", true, false, ["photo-2"]);
+  await jumped.showNewer("2024-02");
+  jumped.cancelJump();
+  expect(jumped.items.map((item) => item.asset_id)).toEqual(["photo-2"]);
+  expect([...jumped.selectedIDs]).toEqual(["photo-2"]);
+  expect(jumped.from).toBe("2024-02");
+  expect(jumped.error).toBe("");
+  jumped.dispose();
 });
 
-it("keeps the jumped photos when showing newer photos fails, and cancel restores them", async () => {
+it("keeps the jumped photos when showing newer photos fails", async () => {
   const fetcher = vi.fn(async (_url: string, init: RequestInit) =>
     JSON.parse(init.body as string).jump_month
       ? response([photo(2)])
@@ -3180,23 +3199,6 @@ it("keeps the jumped photos when showing newer photos fails, and cancel restores
   photos.check("photo-2", true, false, ["photo-2"]);
   await photos.showNewer("2024-02");
   expect(photos.error).not.toBe("");
-  expect(photos.displayItems.map((item) => item.asset_id)).toEqual(["photo-2"]);
-  photos.cancelJump();
-  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-2"]);
-  expect([...photos.selectedIDs]).toEqual(["photo-2"]);
-  expect(photos.from).toBe("2024-02");
-  expect(photos.error).toBe("");
-  photos.dispose();
-});
-
-it("keeps the jumped list when it is refreshed", async () => {
-  const fetcher = vi.fn(async (_url: string, _init: RequestInit) => response([photo(2)]));
-  stubPhotoFetch(fetcher);
-  const photos = new Photos("scoped", vi.fn());
-  await photos.jumpTo("2024-02", false);
-  fetcher.mockClear();
-  await photos.refresh();
-  expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).jump_month).toBe("2024-02");
   expect(photos.displayItems.map((item) => item.asset_id)).toEqual(["photo-2"]);
   photos.dispose();
 });

@@ -447,11 +447,9 @@ func (s *Store) ListPhotoAssets(
 		jump := request.JumpMonth != "" && boundary == nil
 		if jump {
 			month, _ := time.Parse("2006-01", request.JumpMonth)
-			if month.Year() < 9999 || month.Month() < 12 {
-				_, upper := captureKeyBounds("", month.AddDate(0, 1, 0).Format(time.DateOnly))
-				if upper != "" {
-					boundary = &PhotoBrowsePosition{Key: upper + "T00:00:00.000000000", QueryIdentity: identity, Total: page.Total}
-				}
+			_, upper := captureKeyBounds("", month.AddDate(0, 1, 0).Format(time.DateOnly))
+			if upper != "" {
+				boundary = &PhotoBrowsePosition{Key: upper + "T00:00:00.000000000", QueryIdentity: identity, Total: page.Total}
 			}
 		}
 		// Keep the session that crosses the start whole; reaching the newest row
@@ -1263,9 +1261,6 @@ func (s *Store) hydratePhotoPreviews(ctx context.Context, q metadataQuerier, req
 }
 
 func normalizePhotoBrowseRequest(request PhotoBrowseRequest) (PhotoBrowseRequest, error) {
-	if request.JumpGrouping != "" && request.JumpGrouping != "months" && request.JumpGrouping != "sessions" {
-		return request, ErrInvalidPhotoQuery
-	}
 	if request.JumpMonth != "" {
 		if _, err := time.Parse("2006-01", request.JumpMonth); err != nil || request.Query.Sort.Field != "capture_time" || request.Query.Sort.Direction != "desc" {
 			return request, ErrInvalidPhotoQuery

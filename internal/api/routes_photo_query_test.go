@@ -1063,16 +1063,32 @@ func TestPhotoRankedCursorRequiresSnapshotOrUsesHiddenFallback(t *testing.T) {
 }
 
 func TestPhotoJumpRejectsIncompatibleRequests(t *testing.T) {
-	ts, _ := newTestServer(t, nil)
-	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{"sort":{"field":"capture_time","direction":"desc"}}`), JumpMonth: "2024-12"})
+	ts, catalog := newTestServer(t, nil)
+	for i := range 2 {
+		name := fmt.Sprintf("jump-guard-%d.jpg", i)
+		_, err := catalog.CreateFile(t.Context(), catalog.RootID(), name, testHash(name), 10, "image/jpeg")
+		require.NoError(t, err)
+	}
+	query := api.QueryPayload(`{"sort":{"field":"capture_time","direction":"desc"}}`)
+	semantic := api.QueryPayload(`{"mode":"semantic","text":"photo","sort":{"field":"capture_time","direction":"desc"}}`)
+	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: query, PageSize: 1})
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	var page api.PhotoBrowsePage
+	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	require.NotEmpty(t, page.NextCursor)
+	cursor := page.NextCursor
+	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: semantic, PageSize: 1})
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	require.NotEmpty(t, page.SnapshotID)
+	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: query, JumpMonth: "2024-12"})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	for name, request := range map[string]api.PhotoBrowseRequest{
-		"cursor":    {Query: api.QueryPayload(`{}`), JumpMonth: "2024-12", Cursor: "cursor"},
-		"snapshot":  {Query: api.QueryPayload(`{}`), JumpMonth: "2024-12", SnapshotID: "snapshot"},
-		"map":       {Query: api.QueryPayload(`{}`), JumpMonth: "2024-12", Projection: "map"},
+		"cursor":    {Query: query, JumpMonth: "2024-12", Cursor: cursor},
+		"snapshot":  {Query: semantic, JumpMonth: "2024-12", SnapshotID: page.SnapshotID, PageSize: 1},
+		"map":       {Query: query, JumpMonth: "2024-12", Projection: "map"},
 		"ascending": {Query: api.QueryPayload(`{"sort":{"field":"capture_time","direction":"asc"}}`), JumpMonth: "2024-12"},
-		"semantic":  {Query: api.QueryPayload(`{"mode":"semantic","text":"photo"}`), JumpMonth: "2024-12"},
-		"grouping":  {Query: api.QueryPayload(`{"sort":{"field":"capture_time","direction":"desc"}}`), JumpMonth: "2024-12", JumpGrouping: "years"},
+		"semantic":  {Query: semantic, JumpMonth: "2024-12"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, request)
