@@ -1541,11 +1541,16 @@
                           onclick={() => void respondBestShots("dismissed")}>Dismiss all</Button
                         >
                       </div>{/if}
-                    {#if photos.from && !photos.jumping && !mapMode}<Notice
-                        message="Newer photos are skipped."
-                        actionLabel="Show newer photos"
-                        onaction={() => photos.showNewer(grid?.currentMonth() || photos.from)}
-                      />{/if}
+                    {#if photos.from && !photos.jumping && !mapMode}<div class="photo-skipped">
+                        <Notice
+                          variant="inline"
+                          message="Newer photos are skipped."
+                          actionLabel="Show newer photos"
+                          onaction={() => photos.showNewer(grid?.currentMonth() || photos.from)}
+                        >
+                          {#snippet icon()}<InfoIcon />{/snippet}
+                        </Notice>
+                      </div>{/if}
                     <PhotoGrid
                       bind:this={grid}
                       bind:scrollTop={photos.scrollTop}
@@ -2142,6 +2147,20 @@
     transform: translateX(-50%);
     border-radius: 999px;
     z-index: 4;
+  }
+  /* The notice floats over the grid so it never changes the grid's height or a screen's scroll. It sits
+     above the loading pill. */
+  .photo-skipped {
+    position: absolute;
+    left: 50%;
+    bottom: calc(var(--space-5) + 48px);
+    transform: translateX(-50%);
+    z-index: 4;
+    width: max-content;
+    max-width: calc(100% - 2 * var(--space-5));
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    box-shadow: 0 4px 16px rgb(0 0 0 / 0.3);
   }
   .photo-bar {
     padding-left: var(--space-5);

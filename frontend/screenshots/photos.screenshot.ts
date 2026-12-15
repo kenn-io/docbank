@@ -406,6 +406,8 @@ test("timeline scrolls to an unloaded year without filtering", async ({ page }) 
       }
       await route.continue();
     });
+    const scroller = page.getByTestId("photo-scroll");
+    const gridHeight = async () => (await scroller.boundingBox())!.height;
     const chosen = rail.locator(".rail-group.open .rail-year", { hasText: "2018" });
     await rail.getByRole("button", { name: /^2018, / }).click();
     await held;
@@ -423,6 +425,18 @@ test("timeline scrolls to an unloaded year without filtering", async ({ page }) 
     await expect(chosen).toHaveCount(1);
     await expect(rail.locator(".rail-month.active")).toBeVisible();
     await expect(page.locator(".toolbar-actions > span[title]")).toHaveText("10,000 photos");
+    // The skipped-photos notice floats over the grid, so the grid keeps its height and a screen of
+    // scrolling still covers a screen of photos.
+    const notice = page.getByText("Newer photos are skipped.");
+    await expect(notice).toBeVisible();
+    const withNotice = await gridHeight();
+    await page.locator(".photo-skipped").evaluate((element) => (element.hidden = true));
+    expect(await gridHeight()).toBe(withNotice);
+    await page.locator(".photo-skipped").evaluate((element) => (element.hidden = false));
+    const results = (await page.locator(".photo-results").boundingBox())!;
+    const floating = (await notice.boundingBox())!;
+    expect(floating.y).toBeGreaterThanOrEqual(results.y);
+    expect(floating.y + floating.height).toBeLessThanOrEqual(results.y + results.height);
     for (const theme of ["light", "dark"]) {
       await page.evaluate(
         (value) => document.documentElement.classList.toggle("dark", value === "dark"),
