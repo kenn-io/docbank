@@ -239,7 +239,6 @@
     naturalSearchFallbackNote,
     naturalSearchPlaceholder,
     naturalSearchRequest,
-    pdfTextProfile,
     naturalSearchRerank,
     rerankingNote,
     selectNaturalSearchProfile,
@@ -1757,9 +1756,6 @@
   const naturalProfile = $derived(selectNaturalSearchProfile(naturalProfiles));
   const naturalSkipsPDFs = $derived(meaningSkipsPDFs(naturalProfile));
   const pdfCoverageShown = $derived(naturalSkipsPDFs && !!activeQuery && !snapshotActive);
-  const pdfTextFingerprint = $derived(
-    naturalProfiles.find((profile) => profile.name === pdfTextProfile)?.fingerprint,
-  );
   function textSkipsPDFs(profileName: string | undefined): boolean {
     const profile = profileName
       ? naturalProfiles.find((item) => item.name === profileName)
@@ -6249,7 +6245,6 @@
                         observed={selectedRenditionObservation}
                         textSkipsPDFs={textSkipsPDFs(snapshot.state.options?.profile)}
                         meaningSkipsPDFs={naturalSkipsPDFs}
-                        {pdfTextFingerprint}
                         searchContext={!!snapshot.state.firstPage?.query.text.trim()}
                         queryKey={snapshot.state.firstPage?.query_fingerprint ?? ""}
                         {queryTerms}
@@ -6368,7 +6363,6 @@
                           liveSearchContext ? activeSearchProfileName : "",
                         )}
                         meaningSkipsPDFs={naturalSkipsPDFs}
-                        {pdfTextFingerprint}
                         session={webSession}
                         source={selectedSource!}
                         authorizationRevision={currentInspectorNode!.revision}

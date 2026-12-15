@@ -230,7 +230,6 @@ function stubPDFDaemon(current: SelectedSource) {
 const props = {
   session: "session",
   authorizationRevision: 3,
-  pdfTextFingerprint: "b".repeat(64),
   onauthfailure: vi.fn(),
 };
 const uncovered = { ...props, textSkipsPDFs: true, meaningSkipsPDFs: true };
@@ -253,19 +252,17 @@ it.each([
   expect(sent(fetchMock).profile).toBe("docbank-pdf-text");
 });
 
-it.each([
-  ["a result that recorded no text", "local-text", "c".repeat(64), "local-text"],
-  ["a nameless record from the PDF reader", "", "b".repeat(64), "docbank-pdf-text"],
-])("reads %s back as saved", async (_, profileName, profileFingerprint, requested) => {
+it("reads a result that recorded no text back as saved", async () => {
   const fetchMock = stubPDFDaemon(pdf);
+  const profileFingerprint = "c".repeat(64);
   render(VerifiedText, {
     ...uncovered,
     source: pdf,
-    profileName,
+    profileName: "local-text",
     observed: { configuration: "configured", profileFingerprint },
   });
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
-  expect(sent(fetchMock).profile).toBe(requested);
+  expect(sent(fetchMock).profile).toBe("local-text");
   expect(sent(fetchMock).observed?.profile_fingerprint).toBe(profileFingerprint);
 });
 

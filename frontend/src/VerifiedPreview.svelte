@@ -34,7 +34,6 @@
     observed,
     textSkipsPDFs = false,
     meaningSkipsPDFs = false,
-    pdfTextFingerprint,
     activeTab = $bindable("preview"),
     searchContext = false,
     queryKey = "",
@@ -64,7 +63,6 @@
     observed?: RenditionObservation;
     textSkipsPDFs?: boolean;
     meaningSkipsPDFs?: boolean;
-    pdfTextFingerprint?: string;
     searchContext?: boolean;
     queryKey?: string;
     queryTerms?: string[];
@@ -367,7 +365,6 @@
                       observed={displayedObservation}
                       {textSkipsPDFs}
                       {meaningSkipsPDFs}
-                      {pdfTextFingerprint}
                       {queryKey}
                       {queryTerms}
                       {queryHighlightError}
@@ -427,7 +424,6 @@
                       observed={displayedObservation}
                       {textSkipsPDFs}
                       {meaningSkipsPDFs}
-                      {pdfTextFingerprint}
                       {queryKey}
                       {queryTerms}
                       {queryHighlightError}

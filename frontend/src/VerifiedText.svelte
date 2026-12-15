@@ -38,7 +38,6 @@
     observed,
     textSkipsPDFs = false,
     meaningSkipsPDFs = false,
-    pdfTextFingerprint,
     searchContext = false,
     queryKey = "",
     fallback,
@@ -59,7 +58,6 @@
     observed?: RenditionObservation;
     textSkipsPDFs?: boolean;
     meaningSkipsPDFs?: boolean;
-    pdfTextFingerprint?: string;
     searchContext?: boolean;
     queryKey?: string;
     fallback?: Snippet;
@@ -85,18 +83,10 @@
   let textFrame = $state<HTMLDivElement>();
   let searchToolbar = $state<HTMLDivElement>();
   const isPDF = $derived(parseMediaType(source.mimeType) === "application/pdf");
-  // A saved result that names no profile but holds the PDF reader's record is read
-  // back from that reader, even after a setup takes over the unnamed requests.
-  const recordedByPDFReader = $derived(
-    !profileName &&
-      !!observed?.profileFingerprint &&
-      observed.profileFingerprint === pdfTextFingerprint,
-  );
   // A live PDF under a reader that can't read it gets the PDF reader's text.
   // A saved result keeps what it recorded, including no text.
-  const replacesReader = $derived(isPDF && textSkipsPDFs && !observed);
   const requestProfile = $derived(
-    recordedByPDFReader || replacesReader ? pdfTextProfile : profileName,
+    isPDF && textSkipsPDFs && !observed ? pdfTextProfile : profileName,
   );
   const loadKey = $derived(
     [
