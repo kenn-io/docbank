@@ -572,6 +572,13 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkVectorIndexPhotoReaderSurvivesReclaim(t, newPostgresQueryStore)
 		}},
+		{"VectorIndexIncrementalUpdateReplacesMissingStorage", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexIncrementalUpdateReplacesMissingStorage(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexIncrementalUpdateReplacesMissingStorage(t, newPostgresQueryStore)
+		}},
 		{"DecidePersonCandidatePublishedFaceIndexPostgres", nil, checkDecidePersonCandidatePublishedFaceIndexPostgres},
 		{"VectorIndexOrphanKitReclaimPostgres", nil, checkVectorIndexOrphanKitReclaimPostgres},
 		{"VectorIndexWithoutPgvector", nil, checkVectorIndexWithoutPgvectorPostgres},

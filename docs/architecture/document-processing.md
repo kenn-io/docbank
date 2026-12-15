@@ -320,12 +320,13 @@ On PostgreSQL, setup checks for an installed `vector` extension (and installs
 it in `public` when the server allows it), creates a companion vector-chunk
 schema (`<schema>_vectors`, or a deterministic hashed name for 56–63-byte
 schema names), and creates Kit's bookkeeping tables in the vault schema. Each
-generation then gets its own chunk table and HNSW index in the companion
-schema, keeping the metadata schema free of runtime `CREATE` privileges. An
-unscoped semantic search reads the nearest rows from that HNSW index instead of
-scanning every vector, so its results are approximate; scoped searches
-(`SearchRows` and `SearchSimilarRows`) read selected chunks by key and score
-them exactly. This needs pgvector 0.8.0 or later for iterative index scans.
+generation then gets its own chunk table in the companion schema (with an HNSW
+index through 4,000 dimensions and exact search from 4,001 to 16,000
+dimensions), keeping the metadata schema free of runtime `CREATE` privileges. An
+unscoped semantic search up to 4,000 dimensions reads the nearest rows from that
+HNSW index instead of scanning every vector, so its results are approximate;
+wider spaces and scoped searches (`SearchRows` and `SearchSimilarRows`) score
+their vectors exactly. This needs pgvector 0.8.0 or later for iterative index scans.
 SQLite searches exactly. Without pgvector 0.8.0+ (or without runtime grants on
 the companion schema, `vector_index_sets`, or the schema holding `vector`),
 semantic and similar-document search report `vector_backend_unavailable` and

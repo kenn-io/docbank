@@ -1423,3 +1423,90 @@ func checkVectorIndexPhotoReaderSurvivesReclaim(t *testing.T, newStore func(*tes
 		assert.Equal(t, 1, removed, "closing the photo vector reader must release its lease so cleanup reclaims the retired generation")
 	}
 }
+
+// checkVectorIndexIncrementalUpdateReplacesMissingStorage verifies that when an
+// active generation's physical vector storage table disappears (while stamps
+// and chunk mappings survive), a routine incremental addition (rebuild=false)
+// allocates a fresh replacement generation instead of letting EnsureGeneration
+// recreate an empty table underneath stale stamps/rowid mappings.
+func checkVectorIndexIncrementalUpdateReplacesMissingStorage(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	d := newVectorIndexDocuments(t, newStore, 2)
+
+	// Start with only document 0 live by trashing document 1 first, then
+	// publish generation G1 with vector A = (1, 0, ...).
+	var node1 int64
+	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
+		JOIN content_versions cv ON cv.version_id=es.content_version_id
+		WHERE es.vector_set_id=$1`, d.rows[1].SetID).Scan(&node1))
+	_, _, err := d.s.Trash(ctx, node1, UnconditionalRev)
+	require.NoError(t, err)
+
+	vecA := vectorIndexQuery(1, 0)
+	vecB := vectorIndexQuery(0, 1)
+	g1 := publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{
+		Vectors: map[string][][]float32{d.rows[0].SetID: {vecA}},
+	})
+
+	// Drop the active generation's physical vector table while leaving
+	// vector_store_generations, vector_store_stamps, and SQLite
+	// vector_store_chunks intact.
+	if d.s.postgresSchema != "" {
+		var kitGenID int64
+		require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, g1.ID).Scan(&kitGenID))
+		chunksTable := pgx.Identifier{pgschema.VectorSchema(d.s.postgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitGenID)}.Sanitize()
+		_, err = d.s.writeDB.ExecContext(ctx, `DROP TABLE `+chunksTable)
+		require.NoError(t, err)
+	} else {
+		var ordinal int64
+		require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, g1.ID).Scan(&ordinal))
+		_, err = d.s.writeDB.ExecContext(ctx, fmt.Sprintf(`DROP TABLE vector_store_v%d`, ordinal))
+		require.NoError(t, err)
+	}
+
+	// Restore document 1 so membership grows from {A} to {A, B}, then run a
+	// routine incremental update (rebuild=false).
+	_, _, err = d.s.Restore(ctx, node1, UnconditionalRev)
+	require.NoError(t, err)
+	source, err := d.s.CaptureVectorIndexSource(ctx, d.space)
+	require.NoError(t, err)
+	require.Len(t, source.Members, 2)
+
+	claim, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, source.ManifestChecksum, "incremental-recovery", now.Add(time.Second), time.Hour)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	plan, err := d.s.PrepareVectorIndexUpdate(ctx, claim, source, false, now.Add(time.Second))
+	require.NoError(t, err)
+	require.NotEqual(t, g1.ID, plan.GenerationID, "routine update must replace a generation whose physical table is missing")
+	require.True(t, plan.Created)
+	require.Len(t, plan.Add, 2, "replacement generation must re-add both A and B instead of trusting stale stamps")
+
+	bySet := map[string][][]float32{
+		d.rows[0].SetID: {vecA},
+		d.rows[1].SetID: {vecB},
+	}
+	sets := make([]IndexedVectorSet, 0, len(plan.Add))
+	for _, member := range plan.Add {
+		sets = append(sets, IndexedVectorSet{
+			VectorSetID: member.VectorSetID,
+			Set:         document.VectorSetV1{VectorSpaceFingerprint: d.space, Vectors: bySet[member.VectorSetID]},
+		})
+	}
+	require.NoError(t, d.s.SaveVectorIndexSets(ctx, claim, plan.GenerationID, sets, now.Add(2*time.Second)))
+	g2, err := d.s.PublishVectorIndexGeneration(ctx, claim, plan.GenerationID, now.Add(2*time.Second))
+	require.NoError(t, err)
+	require.Equal(t, plan.GenerationID, g2.ID)
+
+	view, err := d.s.OpenVectorIndexView(ctx, g2)
+	require.NoError(t, err)
+	hitsA, err := view.Search(ctx, vecA, 2)
+	require.NoError(t, err)
+	require.Len(t, hitsA, 2)
+	assert.Equal(t, d.rows[0], hitsA[0].RowIdentity, "document A must keep its own vector after recovery")
+	assert.InDelta(t, 1.0, hitsA[0].Score, 1e-2)
+	assert.Equal(t, d.rows[1], hitsA[1].RowIdentity, "document B must keep its own vector after recovery")
+	assert.InDelta(t, 0.0, hitsA[1].Score, 1e-2)
+}

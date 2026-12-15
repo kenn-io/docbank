@@ -427,7 +427,15 @@ func (s *Store) PrepareVectorIndexUpdate(ctx context.Context, claim VectorIndexB
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		canReuseHead := false
 		if headGeneration != "" && !rebuild && headReclaiming == 0 {
+			registered, tablePresent, err := s.vectorGenerationStorageStateTx(ctx, tx, headGeneration)
+			if err != nil {
+				return err
+			}
+			canReuseHead = registered && tablePresent
+		}
+		if canReuseHead {
 			update.GenerationID = headGeneration
 		} else if update.GenerationID, err = s.unpublishedVectorIndexGenerationTx(ctx, tx, claim.VectorSpaceID, headGeneration); err != nil {
 			return err
@@ -493,18 +501,70 @@ func (s *Store) PrepareVectorIndexUpdate(ctx context.Context, claim VectorIndexB
 
 // unpublishedVectorIndexGenerationTx resumes a generation an interrupted
 // rebuild created for this space, so a retry keeps the sets it already saved.
-// Generations reserved for reclamation (reclaiming != 0) are never resumed.
+// Generations reserved for reclamation (reclaiming != 0) or whose Kit physical
+// table was lost after registration are never resumed.
 func (s *Store) unpublishedVectorIndexGenerationTx(ctx context.Context, tx *sql.Tx, space, head string) (string, error) {
-	var generation string
-	err := tx.QueryRowContext(ctx, `SELECT g.generation_id FROM vector_index_generations g
+	var candidates []string
+	if err := queryRows(ctx, tx, `SELECT g.generation_id FROM vector_index_generations g
 		LEFT JOIN vector_store_generations k ON k.gen_key=g.generation_id
 		WHERE g.vector_space_id=$1 AND g.generation_id<>$2 AND g.reclaiming=0 AND COALESCE(k.state,$3)=$3
 		  AND NOT EXISTS(SELECT 1 FROM vector_index_reader_leases l WHERE l.generation_id=g.generation_id)
-		ORDER BY g.created_at DESC, g.generation_id LIMIT 1`, space, head, string(vector.StateBuilding)).Scan(&generation)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		ORDER BY g.created_at DESC, g.generation_id`, []any{space, head, string(vector.StateBuilding)}, func(rows *sql.Rows) error {
+		var generation string
+		if err := rows.Scan(&generation); err != nil {
+			return err
+		}
+		candidates = append(candidates, generation)
+		return nil
+	}); err != nil {
+		return "", err
 	}
-	return generation, err
+	for _, candidate := range candidates {
+		registered, tablePresent, err := s.vectorGenerationStorageStateTx(ctx, tx, candidate)
+		if err != nil {
+			return "", err
+		}
+		if !registered || tablePresent {
+			return candidate, nil
+		}
+	}
+	return "", nil
+}
+
+// vectorGenerationStorageStateTx reports whether generationID is registered in
+// Kit's generation catalog and whether its physical vector storage table exists.
+// It uses a single O(1) catalog lookup so routine incremental refreshes can
+// force a replacement generation before Kit's EnsureGeneration recreates a
+// missing table underneath surviving stamps or rowid mappings.
+func (s *Store) vectorGenerationStorageStateTx(ctx context.Context, tx *sql.Tx, generationID string) (registered, tablePresent bool, err error) {
+	if s.postgresSchema != "" {
+		var kitGenID int64
+		err = tx.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, generationID).Scan(&kitGenID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, false, nil
+		}
+		if err != nil {
+			return false, false, err
+		}
+		chunksTable := pgx.Identifier{pgschema.VectorSchema(s.postgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitGenID)}.Sanitize()
+		if err = tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, chunksTable).Scan(&tablePresent); err != nil {
+			return true, false, err
+		}
+		return true, tablePresent, nil
+	}
+	var ordinal int64
+	err = tx.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, generationID).Scan(&ordinal)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	vecTable := fmt.Sprintf("vector_store_v%d", ordinal)
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=$1)`, vecTable).Scan(&tablePresent); err != nil {
+		return true, false, err
+	}
+	return true, tablePresent, nil
 }
 
 func requireLiveVectorIndexGenerationTx(ctx context.Context, tx *sql.Tx, generationID, vectorSpaceID string) (string, int64, error) {
