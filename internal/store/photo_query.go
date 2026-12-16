@@ -490,7 +490,7 @@ func (s *Store) ListPhotoAssets(
 			var last string
 			if err := q.QueryRowContext(ctx, statement, args...).Scan(&last); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					return nil, nil //nolint:nilnil // No older row means the list starts at the top.
+					return new(*boundary), nil
 				}
 				return nil, err
 			}

@@ -259,6 +259,35 @@ func TestPhotoJumpGrouping(t *testing.T) {
 	}
 }
 
+func TestPhotoJumpBeforeOldestDatedPhoto(t *testing.T) {
+	t.Parallel()
+	for _, stacks := range []bool{false, true} {
+		for _, undated := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stacks=%t/undated=%t", stacks, undated), func(t *testing.T) {
+				t.Parallel()
+				s := newTestStore(t)
+				run, err := s.BeginIngest(t.Context(), "cli", "synthetic old jump")
+				require.NoError(t, err)
+				stackPhoto(t, s, run, "/photos/dated.jpg", "2025-01-01T00:00:00Z", document.SourceMetadataPrecisionSecond)
+				want := []string{}
+				if undated {
+					node, err := s.IngestFileExact(t.Context(), run, s.RootID(), "undated.jpg", browseHash("undated"), 20, "image/jpeg", "/photos/undated.jpg", "")
+					require.NoError(t, err)
+					asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
+					require.NoError(t, err)
+					want = append(want, asset.ID)
+				}
+				request := captureRequest(t, "desc")
+				request.Stacks, request.PageSize, request.JumpMonth = stacks, 1, "2020-01"
+				page, err := s.ListPhotoAssets(t.Context(), request, nil)
+				require.NoError(t, err)
+				require.Equal(t, want, rowIDs(page.Items))
+				require.Nil(t, page.Next)
+			})
+		}
+	}
+}
+
 func TestPhotoJumpSessionScanIsBounded(t *testing.T) {
 	t.Parallel()
 	// A chain of photos 3 hours apart follows one anchor photo before the
