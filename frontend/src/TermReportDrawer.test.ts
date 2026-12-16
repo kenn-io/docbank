@@ -457,6 +457,35 @@ it.each([false, true])(
   },
 );
 
+it("distinguishes recent reports with the same expression by their date ranges", async () => {
+  const earlier = { ...original.terms[0], dates: { start: "2023-01-01", end: "2023-12-31" } };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+    String(url).startsWith("/api/v1/collections?")
+      ? json({ items: [], total: 0 })
+      : json({
+          items: [
+            { request: original, summary: oldSummary },
+            {
+              request: { ...original, terms: [earlier] },
+              summary: { ...oldSummary, id: "b".repeat(48), terms: [earlier] },
+            },
+          ],
+          total: 2,
+        }),
+  );
+  render(TermReportDrawer, {
+    session: "session",
+    initialExpression: "",
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  const history = screen.getByRole("region", { name: "Recent reports" });
+  const rows = await within(history).findAllByRole("listitem");
+  expect(rows).toHaveLength(2);
+  expect(rows[0].textContent).toContain("2024-01-01 to 2026-12-31");
+  expect(rows[1].textContent).toContain("2023-01-01 to 2023-12-31");
+});
+
 it("loads a prior request, changes its source, and sends a fresh run without old review choices", async () => {
   vi.stubGlobal(
     "ResizeObserver",
