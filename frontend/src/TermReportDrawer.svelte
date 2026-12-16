@@ -60,6 +60,13 @@
     const today = new Date().toISOString().slice(0, 10);
     return { number, expression, syntax: "simple", dates: { start: "2000-01-01", end: today } };
   }
+  const uniqueRanges = (terms: Term[]) => [
+    ...new Map(terms.map(({ dates }) => [`${dates.start} to ${dates.end}`, dates])).values(),
+  ];
+  const rangeText = (terms: Term[]) =>
+    uniqueRanges(terms)
+      .map(({ start, end }) => `${start} to ${end}`)
+      .join(", ");
   function newDraft(): Request {
     return {
       version: 1,
@@ -555,7 +562,7 @@
   async function revise(): Promise<void> {
     if (!active || busy) return;
     const id = active.id;
-    const observed = `${active.terms.map(({ dates }) => `${dates.start} to ${dates.end}`).join(", ")} report run ${formatDate(active.observed_at)}`;
+    const observed = `${rangeText(active.terms)} report run ${formatDate(active.observed_at)}`;
     const epoch = generation;
     const selected = Object.values(choices);
     if (!selected.length || selected.some((choice) => !choice.reason.trim())) {
@@ -1042,13 +1049,13 @@
               <div class="tool-row-main">
                 <strong>{item.request.terms.map((term) => term.expression).join(" · ")}</strong>
                 <span class="tool-row-wrap"
-                  >{#each item.request.terms as term}<span class="tool-row-date"
-                      >{term.dates.start}</span
+                  >{#each uniqueRanges(item.request.terms) as dates}<span class="tool-row-date"
+                      >{dates.start}</span
                     >
                     to
-                    <span class="tool-row-date">{term.dates.end}</span
-                    >&nbsp;·&nbsp;{/each}{formatDate(item.summary.observed_at)}&nbsp;·&nbsp;{item
-                    .summary.state === "complete"
+                    <span class="tool-row-date">{dates.end}</span>&nbsp;·&nbsp;{/each}{formatDate(
+                    item.summary.observed_at,
+                  )}&nbsp;·&nbsp;{item.summary.state === "complete"
                     ? "Counts ready"
                     : "Dates need review"}&nbsp;·&nbsp;{item.request.selected_documents
                     ? `Selected documents (${item.request.selected_documents.documents?.length ?? 0})`
