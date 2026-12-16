@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -23,32 +24,22 @@ const emailBodyUnitBytes = 1 << 20
 
 // emailHeaderText omits fields with no stored text, including invalid UTF-8 and over-limit headers.
 func emailHeaderText(fields document.EmailFieldsV1) string {
-	var groups []string
-	for _, group := range [][]document.EmailDecodedFieldV1{fields.From, fields.Subject} {
-		var b strings.Builder
-		for _, field := range group {
-			if field.Text == nil {
-				continue
-			}
-			value := strings.TrimSpace(strings.Map(func(r rune) rune {
-				if unicode.IsControl(r) {
-					return ' '
-				}
-				return r
-			}, *field.Text))
-			if value == "" {
-				continue
-			}
-			if b.Len() > 0 {
-				b.WriteByte(' ')
-			}
-			b.WriteString(value)
+	var values []string
+	for _, field := range slices.Concat(fields.From, fields.Subject) {
+		if field.Text == nil {
+			continue
 		}
-		if value := strings.TrimSpace(b.String()); value != "" {
-			groups = append(groups, value)
+		value := strings.TrimSpace(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, *field.Text))
+		if value != "" {
+			values = append(values, value)
 		}
 	}
-	return strings.Join(groups, "\n")
+	return strings.Join(values, "\n")
 }
 
 // headerFirst joins short messages while preserving longer body segment boundaries.
@@ -303,7 +294,6 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 		if header == "" {
 			return catalog.RecordEmailBodyUnavailable(ctx, view.Attachment.ID, recipe, partPath, string(unavailable))
 		}
-		reason = string(unavailable)
 		staged, err = stageEmailBody(ctx, catalog, view, header, "")
 	}
 	if err != nil {

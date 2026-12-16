@@ -110,10 +110,9 @@ func validateEmailBodyShape(v EmailMetadataView, r metadataEmailBodyResult) erro
 	switch r.State {
 	case "available":
 		path, _, _ := EmailBodyAuthority(v.Evidence)
-		if v.Evidence.Inventory == nil || r.PartPath == nil || *r.PartPath != path || r.RenditionAttachmentID == nil {
+		if v.Evidence.Inventory == nil || r.PartPath == nil || *r.PartPath != path || r.RenditionAttachmentID == nil || r.Reason != nil {
 			return fmt.Errorf("%w: available body selection", ErrEmailCorrupt)
 		}
-
 	case "unavailable":
 		if r.RenditionAttachmentID != nil || r.Reason == nil {
 			return fmt.Errorf("%w: unavailable body shape", ErrEmailCorrupt)

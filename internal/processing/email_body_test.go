@@ -56,7 +56,6 @@ func TestEmailHeaderPreservesBodySegments(t *testing.T) {
 		require.Equal(t, segment.CharStart, got.CharStart)
 		require.Equal(t, segment.CharEnd, got.CharEnd)
 	}
-
 }
 
 func TestEmailHeaderFields(t *testing.T) {
