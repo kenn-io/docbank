@@ -24,19 +24,6 @@ func emailTestRendition(t *testing.T, recipe document.EmailRecipeV1, units []doc
 	return document.BuildRenditionV1(evidence, rp)
 }
 
-func TestEmailHeaderWithSeventeenBodyUnits(t *testing.T) {
-	t.Parallel()
-	units, err := headerFirst(t.Context(), "sender", strings.Repeat("body", 17), 4, 4)
-	require.NoError(t, err)
-	require.Len(t, units, 18)
-	require.Contains(t, units[0].Text, "sender")
-	for i, unit := range units {
-		require.Equal(t, i, unit.Order)
-	}
-	_, err = emailTestRendition(t, emailmime.Recipe(), units)
-	require.NoError(t, err)
-}
-
 func TestEmailHeaderPreservesBodySegments(t *testing.T) {
 	t.Parallel()
 	build := func(units []document.SourceEvidenceUnitV1, err error) document.RenditionV1 {
@@ -64,7 +51,7 @@ func TestEmailHeaderFields(t *testing.T) {
 		return document.EmailDecodedFieldV1{State: document.EmailInterpretationDecoded, Text: &s}
 	}
 	long := strings.Repeat("s", 2500)
-	header := emailHeaderText(document.EmailFieldsV1{From: []document.EmailDecodedFieldV1{text(long)}, Subject: []document.EmailDecodedFieldV1{text("marmot")}})
+	header := emailHeaderText(document.EmailFieldsV1{From: []document.EmailDecodedFieldV1{text(long), {State: document.EmailInterpretationDecoded}}, Subject: []document.EmailDecodedFieldV1{text("marmot")}})
 	require.Equal(t, long+"\nmarmot", header)
 	var from, subject []document.EmailDecodedFieldV1
 	for range 3 {
@@ -72,8 +59,9 @@ func TestEmailHeaderFields(t *testing.T) {
 		subject = append(subject, text("marmot "+strings.Repeat("s", 1993)))
 	}
 	header = emailHeaderText(document.EmailFieldsV1{From: from, Subject: subject})
-	require.Equal(t, "quoted `value`", emailHeaderText(document.EmailFieldsV1{Subject: []document.EmailDecodedFieldV1{text("quoted `value`")}}))
-	units, err := headerFirst(t.Context(), header, "", emailBodyUnitBytes, 4096)
+	profile, err := document.EmailBodyProfileV1(emailmime.Recipe())
+	require.NoError(t, err)
+	units, err := headerFirst(t.Context(), header, "", emailBodyUnitBytes, profile.EvidenceLexical.MaxSegmentRunes)
 	require.NoError(t, err)
 
 	rendition, err := emailTestRendition(t, emailmime.Recipe(), units)

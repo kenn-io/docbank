@@ -92,9 +92,6 @@ func TestEmailBodyProfileIsCanonicalAndRecipeBound(t *testing.T) {
 	_, otherFingerprints, err = CanonicalProfile(other)
 	require.NoError(t, err)
 	assert.NotEqual(t, fingerprints.Profile, otherFingerprints.Profile)
-}
-
-func TestEmailBodyProfileUnitBudgetByRevision(t *testing.T) {
 	recipe := testEmailRecipe()
 	for revision := 1; revision <= 4; revision++ {
 		recipe.ImplementationRevision = revision
@@ -102,11 +99,9 @@ func TestEmailBodyProfileUnitBudgetByRevision(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 17, profile.Rendition.MaxUnits)
 	}
-	recipe.ImplementationRevision = 4
 	old, err := EmailBodyProfileV1(recipe)
 	require.NoError(t, err)
-	require.Equal(t, 17, old.Rendition.MaxUnits)
-	_, fingerprints, err := CanonicalProfile(old)
+	_, fingerprints, err = CanonicalProfile(old)
 	require.NoError(t, err)
 	require.Equal(t, "b63648193bc070aeeee60b641eb396208f9a99095ebd5a92a3b739ef17cb9534", fingerprints.Profile)
 	recipe.ImplementationRevision = 5

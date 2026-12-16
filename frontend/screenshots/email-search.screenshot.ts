@@ -1,12 +1,8 @@
-import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
-import { writeFile, mkdir } from "node:fs/promises";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
+import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { photoFixture } from "./photo-fixture.js";
-
-if (process.env.DOCBANK_EMAIL_SEARCH_PHONE) {
-  test.use({ viewport: { width: 400, height: 900 }, hasTouch: true });
-}
 
 test("finds email by body, sender, and subject", async ({ page }) => {
   test.setTimeout(150_000);
@@ -39,16 +35,12 @@ test("finds email by body, sender, and subject", async ({ page }) => {
       await search.press("Enter");
       await expect(row).toHaveCount(0);
       await search.fill(term);
+      const response = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/v1/search" && url.searchParams.get("q") === term && response.ok();
+      });
       await search.press("Enter");
-      if (term === "Zelda" && process.env.DOCBANK_EMAIL_SEARCH_CAPTURE) {
-        await page.waitForTimeout(1000);
-        await mkdir(process.env.DOCBANK_EMAIL_SEARCH_CAPTURE, { recursive: true });
-        await search.blur();
-        await screenshot(page, {
-          path: path.join(process.env.DOCBANK_EMAIL_SEARCH_CAPTURE, "sender.png"),
-          clip: { x: 0, y: 0, width: Math.min(980, page.viewportSize()!.width), height: 400 },
-        });
-      }
+      await response;
       await expect(row).toHaveCount(1);
     }
   } finally {
