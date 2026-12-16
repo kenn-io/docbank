@@ -977,9 +977,9 @@
       ? shown.map((item) => item.asset_id)
       : groups.flatMap((group) => group.items.map((item) => item.asset_id)),
   );
-  const count = $derived(mapMode ? shown.length : photos.total);
+  const count = $derived(mapMode ? shown.length : (photos.displayTotal ?? 0));
   const photoCount = $derived(
-    !photos.started
+    photos.displayTotal === undefined
       ? photos.loading
         ? "Loading…"
         : ""

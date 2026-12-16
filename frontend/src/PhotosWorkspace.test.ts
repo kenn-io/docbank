@@ -3926,6 +3926,21 @@ it("passes loaded stack members to the grid for a date jump without paging", asy
   }
 });
 
+it("keeps the photo count while a timeline jump loads and fails", async () => {
+  const { photos, cache, pages } = railLibrary();
+  let finish!: (reply: Response) => void;
+  pages.jump = () => new Promise<Response>((resolve) => (finish = resolve));
+  render(PhotosWorkspace, { photos, cache });
+  const rail = await screen.findByRole("navigation", { name: "Timeline" });
+  await fireEvent.click(within(rail).getByRole("button", { name: "2023, 60 photos" }));
+  expect(screen.getByText("180 photos")).toBeTruthy();
+  finish(Response.json({ detail: "Page unavailable" }, { status: 503 }));
+  await screen.findByText("Page unavailable");
+  expect(screen.getByText("180 photos")).toBeTruthy();
+  photos.dispose();
+  await cache.dispose();
+});
+
 it("keeps a jump pending through a paging failure and finishes it on Retry", async () => {
   const { photos, cache, pages, bodies } = railLibrary();
   const page = pages.jump!;

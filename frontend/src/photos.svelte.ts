@@ -340,6 +340,13 @@ export class Photos {
   get displayItems() {
     return this.pendingJump?.items ?? this.items;
   }
+  get displayTotal() {
+    return this.pendingJump?.started
+      ? this.pendingJump.total
+      : this.started
+        ? this.total
+        : undefined;
+  }
   get jumping() {
     return !!this.pendingJump;
   }
