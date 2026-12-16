@@ -171,7 +171,7 @@ it.each([false, true])("explains revision coverage (open=%s)", async (formOpen) 
   );
   expect(await screen.findByRole("alert")).toHaveProperty(
     "textContent",
-    `This report can't be revised because some documents have no searchable text or incomplete relationships. In Recent reports, choose Use as draft on the ${formatDate(oldSummary.observed_at)} report, open Options, choose Count available text, and create a new report. You'll review the dates again.`,
+    `This report can't be revised because some documents have no searchable text or incomplete relationships. In Recent reports, choose Use as draft on the 2024-01-01 to 2026-12-31 report run ${formatDate(oldSummary.observed_at)}, open Options, choose Count available text, and create a new report. You'll review the dates again.`,
   );
   expect(screen.getByRole("radio", { name: /2026-01-15/ })).toHaveProperty("checked", true);
   expect(screen.getByRole("textbox", { name: "Reason" })).toHaveProperty(
