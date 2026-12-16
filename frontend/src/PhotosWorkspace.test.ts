@@ -3926,6 +3926,36 @@ it("passes loaded stack members to the grid for a date jump without paging", asy
   }
 });
 
+it.each(["scrolling", "opening a photo"] as const)(
+  "cancels a pending timeline jump when %s",
+  async (action) => {
+    const { photos, cache, pages } = railLibrary();
+    let finish!: (reply: Response) => void;
+    pages.jump = () => new Promise<Response>((resolve) => (finish = resolve));
+    const onphotochange = vi.fn().mockReturnValue(false);
+    render(PhotosWorkspace, { photos, cache, onphotochange });
+    const rail = await screen.findByRole("navigation", { name: "Timeline" });
+    const cell = await screen.findByRole("button", { name: "Select Photo 1.jpg" });
+    await fireEvent.click(within(rail).getByRole("button", { name: "2023, 60 photos" }));
+    if (action === "scrolling") {
+      const scroll = screen.getByTestId("photo-scroll");
+      scroll.scrollTop = 100;
+      await fireEvent.scroll(scroll);
+    } else {
+      await fireEvent.doubleClick(cell);
+      expect(onphotochange).toHaveBeenCalledWith("photo-1", "open");
+    }
+    expect(photos.loading).toBe(false);
+    expect(photos.seek).toBe("");
+    finish(Response.json({ items: [photo(121)], total: 180 }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(photos.items[0]?.asset_id).toBe("photo-1");
+    expect(photos.from).toBe("");
+    photos.dispose();
+    await cache.dispose();
+  },
+);
+
 it("keeps the grid and count when a timeline jump fails", async () => {
   const { photos, cache, pages } = railLibrary();
   let finish!: (reply: Response) => void;

@@ -3120,6 +3120,26 @@ it.each([
   photos.dispose();
 });
 
+it("continues paging the old view after cancelling a timeline jump", async () => {
+  let finish!: (response: Response) => void;
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(response([photo(1)], "old-cursor"))
+    .mockImplementationOnce(() => new Promise<Response>((resolve) => (finish = resolve)))
+    .mockResolvedValueOnce(response([photo(2)]));
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  const jumping = photos.jumpTo("2024-02", false);
+  photos.cancelJump();
+  finish(response([photo(3)]));
+  await jumping;
+  await photos.loadMore();
+  expect(JSON.parse(fetcher.mock.calls[2]![1].body as string).cursor).toBe("old-cursor");
+  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-1", "photo-2"]);
+  photos.dispose();
+});
+
 it("seeks a loaded month after a failed timeline jump", async () => {
   const fetcher = vi
     .fn()

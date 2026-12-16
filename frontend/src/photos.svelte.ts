@@ -488,6 +488,16 @@ export class Photos {
     return this.restart(month === newest ? "" : month);
   }
 
+  cancelJump() {
+    this.seek = "";
+    if (this.pendingFrom === undefined) return;
+    this.controller.abort();
+    this.controller = new AbortController();
+    this.pendingFrom = undefined;
+    this.loading = false;
+    this.error = "";
+  }
+
   showNewer(month: string) {
     if (this.refusesChange()) return;
     this.resolveTargets(this.selectedIDs);
