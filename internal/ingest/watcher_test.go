@@ -1702,7 +1702,7 @@ func TestWatcherReportsCheckingDuringLaterScan(t *testing.T) {
 func TestWatchSourceDeniedPreservesCause(t *testing.T) {
 	w := &Watcher{}
 	err := w.sourceDenied(fmt.Errorf("opening folder: %w", fs.ErrPermission))
-	assert.ErrorIs(t, err, fs.ErrPermission)
+	require.ErrorIs(t, err, fs.ErrPermission)
 	assert.Contains(t, err.Error(), watchAccessHint)
 	assert.True(t, w.scanDenied)
 	var summary *jobs.SummaryError

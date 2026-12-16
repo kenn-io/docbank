@@ -106,12 +106,12 @@ func TestWatchDigestReopenRetryableDenial(t *testing.T) {
 }
 
 type chmodAtEOF struct {
-	io.Reader
-	path string
+	reader io.Reader
+	path   string
 }
 
 func (r chmodAtEOF) Read(p []byte) (int, error) {
-	n, err := r.Reader.Read(p)
+	n, err := r.reader.Read(p)
 	if err == io.EOF {
 		if chmodErr := os.Chmod(r.path, 0); chmodErr != nil {
 			return n, chmodErr
@@ -129,7 +129,7 @@ func TestWatchVaultWriteDeniedAfterSourceRead(t *testing.T) {
 		source := writeTree(t, map[string]string{"new.md": "new content"})
 		watcher, err := NewWatcher(fixture.Ingester, t.TempDir(), config.WatchConfig{Name: "access", Source: source, Destination: "/archive", CaptureOnChange: true}, runTestMutation, slog.New(slog.DiscardHandler))
 		require.NoError(t, err)
-		sourceReaderHook = func(r io.Reader) io.Reader { return chmodAtEOF{Reader: r, path: fixture.staging} }
+		sourceReaderHook = func(r io.Reader) io.Reader { return chmodAtEOF{reader: r, path: fixture.staging} }
 		t.Cleanup(func() { sourceReaderHook = nil; require.NoError(t, os.Chmod(fixture.staging, 0o700)) })
 		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		require.NoError(t, s.Start("watch:access", watcher.Run))
@@ -238,9 +238,10 @@ func TestWatcherFolderAccessRefusal(t *testing.T) {
 				}, runTestMutation, slog.New(slog.DiscardHandler))
 				require.NoError(t, err)
 				blocked := source
-				if scenario == "vault" {
+				switch scenario {
+				case "vault":
 					blocked = vault
-				} else if scenario == "subfolder after startup" {
+				case "subfolder after startup":
 					blocked = filepath.Join(source, "private")
 					require.NoError(t, os.Mkdir(blocked, 0o700))
 				}

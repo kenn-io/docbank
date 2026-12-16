@@ -309,7 +309,7 @@ func TestFolderScanPreservesReadFailureAfterOpen(t *testing.T) {
 			require.NoError(t, err)
 			err = scanner.ScanOnce(t.Context(), 1)
 			require.ErrorIs(t, rejected, os.ErrPermission)
-			assert.EqualError(t, rejected, "hashing source: "+os.ErrPermission.Error())
+			require.EqualError(t, rejected, "hashing source: "+os.ErrPermission.Error())
 			if stopOnReject {
 				require.ErrorIs(t, err, os.ErrPermission)
 				assert.EqualError(t, err, "scanning folder: ingesting \"notes.txt\": hashing source: "+os.ErrPermission.Error())

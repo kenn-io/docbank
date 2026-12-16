@@ -207,6 +207,7 @@ func TestBrowserJobListWatchTags(t *testing.T) {
 }
 
 func TestJobCheckingDisplayStatus(t *testing.T) {
+	t.Parallel()
 	job := api.Job{Status: "running", Checking: true}
 	assert.Equal(t, "checking", job.DisplayStatus())
 	job.Error = "waiting"

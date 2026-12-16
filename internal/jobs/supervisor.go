@@ -440,8 +440,7 @@ func (s *Supervisor) finish(job *state, runErr error) {
 		job.Status = StatusFailed
 		job.Error = boundedError(runErr)
 		job.ErrorSummary = ""
-		var summary *SummaryError
-		if errors.As(runErr, &summary) {
+		if summary, ok := errors.AsType[*SummaryError](runErr); ok {
 			job.ErrorSummary = summary.Summary
 		}
 		s.logger.Error("background job failed", "job", job.Name, "error", runErr)

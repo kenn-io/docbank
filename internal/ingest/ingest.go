@@ -1091,12 +1091,12 @@ func observeLocalFileFingerprint(path string) (localFileFingerprint, error) {
 }
 
 type sourceReader struct {
-	io.Reader
-	err error
+	reader io.Reader
+	err    error
 }
 
 func (r *sourceReader) Read(p []byte) (int, error) {
-	n, err := r.Reader.Read(p)
+	n, err := r.reader.Read(p)
 	if err != nil && !errors.Is(err, io.EOF) && r.err == nil {
 		r.err = err
 	}
@@ -1199,9 +1199,9 @@ func (ing *Ingester) prepareLocalFileWith(
 	// Blob first: the node row must never commit before its bytes are durable.
 	// Failures preserve authority-free bytes for exclusively serialized GC;
 	// packed duplicates may be removed once catalog authority is known.
-	source := &sourceReader{Reader: f}
+	source := &sourceReader{reader: f}
 	if sourceReaderHook != nil {
-		source.Reader = sourceReaderHook(f)
+		source.reader = sourceReaderHook(f)
 	}
 	var content io.Reader = source
 	if progress != nil {
