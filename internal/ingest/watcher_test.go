@@ -1602,6 +1602,44 @@ func TestWatcherVaultPermissionDoesNotReportSourceAccess(t *testing.T) {
 	assert.NotContains(t, err.Error(), watchAccessHint)
 }
 
+func TestWatcherMutationPermissionDoesNotReportSourceAccess(t *testing.T) {
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"a.txt": "first", "b.txt": "second"})
+	var mutations int
+	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+		Name: "inbox", Source: source, Destination: "/archive", CaptureOnChange: true,
+	}, func(_ context.Context, fn func() error) error {
+		mutations++
+		if mutations == 2 {
+			return fmt.Errorf("vault mutation: %w", fs.ErrPermission)
+		}
+		return fn()
+	}, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, watcher)
+	err = watcher.scan(t.Context(), root)
+	require.ErrorIs(t, err, fs.ErrPermission)
+	assert.NotContains(t, err.Error(), watchAccessHint)
+	_, err = ing.Store.NodeByPath(t.Context(), "/archive/a.txt")
+	require.NoError(t, err)
+}
+
+type deniedSourceReader struct{}
+
+func (deniedSourceReader) Read([]byte) (int, error) {
+	return 0, &SourceAccessError{Err: fs.ErrPermission}
+}
+
+func TestWatcherSourceReadPermissionDuringVaultWrite(t *testing.T) {
+	ing := newTestIngester(t)
+	reader := io.MultiReader(strings.NewReader("initial source bytes"), deniedSourceReader{})
+	_, err := ing.Blobs.WriteDetailedContext(t.Context(), reader)
+	require.ErrorIs(t, err, fs.ErrPermission)
+	watcher := &Watcher{}
+	err = watcher.ingestDenied(fmt.Errorf("storing content: %w", vaultWriteError{err}))
+	assert.Contains(t, err.Error(), watchAccessHint)
+}
+
 func TestWatcherCheckoutTraversalReportsSourceAccess(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("directory permissions cannot be restricted with chmod")
