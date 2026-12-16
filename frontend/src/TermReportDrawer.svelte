@@ -1041,7 +1041,10 @@
               <div class="tool-row-main">
                 <strong>{item.request.terms.map((term) => term.expression).join(" · ")}</strong>
                 <span
-                  >{formatDate(item.summary.observed_at)} · {item.summary.state === "complete"
+                  >{item.request.terms
+                    .map((term) => `${term.dates.start} to ${term.dates.end}`)
+                    .join(" · ")} · {formatDate(item.summary.observed_at)} · {item.summary.state ===
+                  "complete"
                     ? "Counts ready"
                     : "Dates need review"} · {item.request.selected_documents
                     ? `Selected documents (${item.request.selected_documents.documents?.length ?? 0})`
