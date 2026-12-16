@@ -642,6 +642,31 @@ type deniedWatchReader struct{}
 
 func (deniedWatchReader) Read([]byte) (int, error) { return 0, fs.ErrPermission }
 
+func TestPrepareLocalFileReportsSourceAccessError(t *testing.T) {
+	ing := newTestIngester(t)
+	path := filepath.Join(t.TempDir(), "source.md")
+	require.NoError(t, os.WriteFile(path, []byte("source content"), 0o600))
+	tests := []struct {
+		name string
+		open localFileOpener
+	}{
+		{"open", func() (*os.File, error) { return nil, fs.ErrPermission }},
+		{"read", func() (*os.File, error) { return os.Open(path) }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "read" {
+				sourceReaderHook = func(io.Reader) io.Reader { return deniedWatchReader{} }
+				t.Cleanup(func() { sourceReaderHook = nil })
+			}
+			_, err := ing.prepareLocalFileWith(t.Context(), tc.open, path, nil, nil)
+			require.ErrorIs(t, err, fs.ErrPermission)
+			_, ok := errors.AsType[*SourceAccessError](err)
+			require.True(t, ok, "expected a source access error: %v", err)
+		})
+	}
+}
+
 func TestWatchImportReadDenialReportsGuidance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		watcher, root, _, source, _ := watcherFinalPair(t)

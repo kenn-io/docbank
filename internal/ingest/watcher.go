@@ -1724,8 +1724,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 					result, writeErr = w.ing.ingestWatchedFile(
 						ctx, w.config.Name, w.config.Destination, rel, fingerprint, source.open, w.config.Tags,
 					)
-					var sourceErr *sourceReadError
-					if errors.As(writeErr, &sourceErr) {
+					if _, ok := errors.AsType[*SourceAccessError](writeErr); ok {
 						writeErr = w.sourceDenied(writeErr)
 					}
 					return writeErr

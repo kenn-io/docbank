@@ -1090,11 +1090,6 @@ func observeLocalFileFingerprint(path string) (localFileFingerprint, error) {
 	}, false)
 }
 
-type sourceReadError struct{ err error }
-
-func (e *sourceReadError) Error() string { return e.err.Error() }
-func (e *sourceReadError) Unwrap() error { return e.err }
-
 type sourceReader struct {
 	io.Reader
 	err error
@@ -1169,14 +1164,14 @@ func (ing *Ingester) prepareLocalFileWith(
 	f, err := open()
 	if err != nil {
 		if hint := placeholderReadHint(err); hint != "" {
-			return result, &sourceReadError{fmt.Errorf("opening %s: %w (%s)", sourcePath, err, hint)}
+			return result, &SourceAccessError{Err: fmt.Errorf("opening %s: %w (%s)", sourcePath, err, hint)}
 		}
-		return result, &sourceReadError{fmt.Errorf("opening %s: %w", sourcePath, err)}
+		return result, &SourceAccessError{Err: fmt.Errorf("opening %s: %w", sourcePath, err)}
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return result, &sourceReadError{fmt.Errorf("checking %s: %w", sourcePath, err)}
+		return result, &SourceAccessError{Err: fmt.Errorf("checking %s: %w", sourcePath, err)}
 	}
 	if !info.Mode().IsRegular() {
 		return result, fmt.Errorf("%s: not a regular file", sourcePath)
@@ -1192,13 +1187,13 @@ func (ing *Ingester) prepareLocalFileWith(
 	n, err := io.ReadFull(f, head)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		if hint := placeholderReadHint(err); hint != "" {
-			return result, &sourceReadError{fmt.Errorf("reading %s: %w (%s)", sourcePath, err, hint)}
+			return result, &SourceAccessError{Err: fmt.Errorf("reading %s: %w (%s)", sourcePath, err, hint)}
 		}
-		return result, &sourceReadError{fmt.Errorf("reading %s: %w", sourcePath, err)}
+		return result, &SourceAccessError{Err: fmt.Errorf("reading %s: %w", sourcePath, err)}
 	}
 	head = head[:n]
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return result, &sourceReadError{fmt.Errorf("rewinding %s: %w", sourcePath, err)}
+		return result, &SourceAccessError{Err: fmt.Errorf("rewinding %s: %w", sourcePath, err)}
 	}
 
 	// Blob first: the node row must never commit before its bytes are durable.
@@ -1217,7 +1212,7 @@ func (ing *Ingester) prepareLocalFileWith(
 		reader := progressReader{Reader: source, ctx: ctx, tracker: progress}
 		size, hashErr := io.Copy(digest, reader)
 		if hashErr != nil {
-			return result, &sourceReadError{fmt.Errorf("reading %s: %w", sourcePath, hashErr)}
+			return result, &SourceAccessError{Err: fmt.Errorf("reading %s: %w", sourcePath, hashErr)}
 		}
 		hash := digest.SHA256()
 		physical, heldErr := ing.Store.HeldPhysical(ctx, hash)
@@ -1232,7 +1227,7 @@ func (ing *Ingester) prepareLocalFileWith(
 		}
 		if result.hash == "" {
 			if _, err := f.Seek(0, io.SeekStart); err != nil {
-				return result, &sourceReadError{fmt.Errorf("rewinding %s: %w", sourcePath, err)}
+				return result, &SourceAccessError{Err: fmt.Errorf("rewinding %s: %w", sourcePath, err)}
 			}
 			content = source // The hash pass already counted progress.
 		}
@@ -1241,7 +1236,7 @@ func (ing *Ingester) prepareLocalFileWith(
 		written, writeErr := ing.Blobs.WriteDetailedContext(ctx, content)
 		if writeErr != nil {
 			if source.err != nil && errors.Is(writeErr, source.err) {
-				return result, &sourceReadError{fmt.Errorf("storing content of %s: %w", sourcePath, writeErr)}
+				return result, &SourceAccessError{Err: fmt.Errorf("storing content of %s: %w", sourcePath, writeErr)}
 			}
 			return result, fmt.Errorf("storing content of %s: %w", sourcePath, writeErr)
 		}
@@ -1253,7 +1248,7 @@ func (ing *Ingester) prepareLocalFileWith(
 	}
 	after, err := f.Stat()
 	if err != nil {
-		return result, &sourceReadError{fmt.Errorf("rechecking %s: %w", sourcePath, err)}
+		return result, &SourceAccessError{Err: fmt.Errorf("rechecking %s: %w", sourcePath, err)}
 	}
 	if result.size != info.Size() || !fingerprintOpenFile(f, after, withChange).matches(initialFingerprint) {
 		return result, fmt.Errorf("%s: %w", sourcePath, ErrSourceChanged)
@@ -1261,7 +1256,7 @@ func (ing *Ingester) prepareLocalFileWith(
 	if expected != nil {
 		currentFingerprint, pathErr := observeLocalFileFingerprintWith(open, withChange)
 		if pathErr != nil {
-			return result, &sourceReadError{fmt.Errorf("%s: rechecking watched path: %w",
+			return result, &SourceAccessError{Err: fmt.Errorf("%s: rechecking watched path: %w",
 				sourcePath, errors.Join(ErrSourceChanged, pathErr))}
 		}
 		if !currentFingerprint.matches(initialFingerprint) ||
