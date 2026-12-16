@@ -21,12 +21,13 @@ const emailObservationTimeLayout = "2006-01-02T15:04:05.000000000Z"
 // emailBodyUnitBytes is the evidence unit size; a 16 MiB body takes at most 17.
 const emailBodyUnitBytes = 1 << 20
 
+// emailHeaderText omits fields with no stored text, including invalid UTF-8 and over-limit headers.
 func emailHeaderText(fields document.EmailFieldsV1) string {
 	var groups []string
 	for _, group := range [][]document.EmailDecodedFieldV1{fields.From, fields.Subject} {
 		var b strings.Builder
 		for _, field := range group {
-			if field.State != document.EmailInterpretationDecoded || field.Text == nil {
+			if field.Text == nil {
 				continue
 			}
 			value := strings.TrimSpace(strings.Map(func(r rune) rune {

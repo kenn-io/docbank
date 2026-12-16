@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json/jsontext"
 	"errors"
@@ -11,6 +12,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 )
+
+const emailRootPath = "1"
 
 // StageEmailBodyBuild preserves the first completion time of a shared body build.
 func (s *Store) StageEmailBodyBuild(ctx context.Context, record RenditionBuildRecord) error {
@@ -49,7 +52,7 @@ func emailSelectedBody(v document.EmailV1) (*string, *document.EmailArtifactRefV
 		return nil, nil
 	}
 	for _, m := range v.Inventory.Messages {
-		if m.Path != "1" || m.SelectedBodyPath == nil {
+		if m.Path != emailRootPath || m.SelectedBodyPath == nil {
 			continue
 		}
 		for _, p := range v.Inventory.Parts {
@@ -68,7 +71,7 @@ func EmailBodyAuthority(v document.EmailV1) (string, string, int64) {
 	if path, body := emailSelectedBody(v); path != nil && body != nil {
 		return *path, body.SHA256, body.Size
 	}
-	return "1", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 0
+	return emailRootPath, fmt.Sprintf("%x", sha256.Sum256(nil)), 0
 }
 func loadEmailBodyResult(ctx context.Context, q metadataQuerier, id string) (metadataEmailBodyResult, error) {
 	var r metadataEmailBodyResult

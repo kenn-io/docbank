@@ -662,11 +662,12 @@ complete read passes verification.
 
 A separate `extract:email` job handles files imported as `message/rfc822`. It
 preserves the raw message and canonical MIME inventory, then indexes the
-decoded sender and subject next to the selected outer body. In an email short
-enough for one 4096-character search segment, a query can mix sender, subject,
-and body words. In a longer one, sender and subject words match together and
-body words match together, but not across. The first 2000 characters of each of
-sender and subject are indexed. Other headers, alternate bodies, nested
+outer `From` and `Subject` fields next to the selected outer body. Fields with
+no stored text, such as invalid UTF-8 or over-limit headers, aren't indexed.
+In an email short enough for one 4096-character search segment, a query can mix
+sender, subject, and body words. In a longer one, all query words must fall in
+the same segment, so words in different parts of long headers or bodies may not
+match together. Other headers, including `Sender`, alternate bodies, nested
 messages, and attachments stay out of ordinary search. Docbank converts HTML to
 bounded visible text before publication. A message whose body can't be indexed,
 such as one with only a PDF body, an empty body, or an encrypted body, is still
