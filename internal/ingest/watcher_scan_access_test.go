@@ -29,7 +29,7 @@ func TestWatcherReportsCheckingDuringOpenAndScan(t *testing.T) {
 		calls := 0
 		watcher.beforeDescend = func(string) {
 			calls++
-			if calls <= 2 {
+			if calls <= 3 {
 				entered <- struct{}{}
 				<-release
 			}
@@ -45,6 +45,10 @@ func TestWatcherReportsCheckingDuringOpenAndScan(t *testing.T) {
 		}
 		synctest.Wait()
 		assert.False(t, s.Snapshot()[0].Checking)
+		time.Sleep(time.Second)
+		<-entered
+		assert.False(t, s.Snapshot()[0].Checking, "later scans should not report checking")
+		release <- struct{}{}
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }
