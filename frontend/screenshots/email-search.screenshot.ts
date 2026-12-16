@@ -20,9 +20,15 @@ test("finds email by body, sender, and subject", async ({ page }) => {
     );
     await fixture.run("add", source, "--dest", "/");
     await expect
-      .poll(async () => JSON.parse(await fixture.run("search", "bill", "--json")).hits?.length, {
-        timeout: 90_000,
-      })
+      .poll(
+        async () => {
+          const result = JSON.parse(await fixture.run("search", "bill", "--json")) as {
+            hits?: unknown[];
+          };
+          return result.hits?.length;
+        },
+        { timeout: 90_000 },
+      )
       .toBe(1);
     await page.goto(await fixture.run("web", "--no-browser"));
     const search = page.getByRole("searchbox", { name: "Search documents" });
