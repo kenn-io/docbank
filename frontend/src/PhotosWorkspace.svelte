@@ -2160,7 +2160,7 @@
     max-width: calc(100% - 2 * var(--space-5));
     border-radius: var(--radius-md);
     overflow: hidden;
-    box-shadow: 0 4px 16px rgb(0 0 0 / 0.3);
+    box-shadow: var(--shadow-lg);
   }
   .photo-bar {
     padding-left: var(--space-5);
