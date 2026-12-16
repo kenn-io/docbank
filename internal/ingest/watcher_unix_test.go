@@ -180,6 +180,34 @@ func TestWatcherUnreadableFileAccessSummary(t *testing.T) {
 	})
 }
 
+func TestWatcherFileAccessLostAfterObservation(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 files")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		source := writeTree(t, map[string]string{"first.txt": "first", "second.txt": "second"})
+		blocked := filepath.Join(source, "second.txt")
+		t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o600)) })
+		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{
+			Name: "access", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		watcher.AfterImport = func(_ context.Context, node store.Node) error {
+			return os.Chmod(blocked, 0)
+		}
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.Start("watch:access", watcher.Run))
+		synctest.Wait()
+		require.Len(t, watcher.observations, 2)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		job := s.Snapshot()[0]
+		require.Equal(t, jobs.StatusFailed, job.Status)
+		require.Equal(t, watchAccessHint, job.ErrorSummary)
+		require.NoError(t, s.Shutdown(context.WithoutCancel(t.Context())))
+	})
+}
+
 func TestWatcherHeldFolderRefusalFailsAfterAdmissionDrains(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can read mode-000 directories")

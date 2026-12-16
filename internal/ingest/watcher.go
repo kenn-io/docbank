@@ -1743,7 +1743,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("ingesting %q: %w", rel, err)
+		return fmt.Errorf("ingesting %q: %w", rel, w.sourceDenied(err))
 	}
 	if w.process == nil && result.Outcome != WatchSkipped && w.AfterImport != nil {
 		if err := w.AfterImport(ctx, result.Node); err != nil {
