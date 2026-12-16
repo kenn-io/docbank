@@ -1316,7 +1316,7 @@
                   value={photos.grouping}
                   options={groupingOptions}
                   onchange={(value) =>
-                    relayout(() => void photos.setGrouping(value as "months" | "sessions"))}
+                    void photos.setGrouping(value as "months" | "sessions", preserve)}
                 />{/if}
               {#if !narrow.current}<SelectDropdown
                   title="Grid density"
@@ -1377,7 +1377,7 @@
                         ariaLabel="Group photos"
                         value={photos.grouping}
                         onchange={(value) =>
-                          relayout(() => void photos.setGrouping(value as "months" | "sessions"))}
+                          void photos.setGrouping(value as "months" | "sessions", preserve)}
                         >{#each groupingOptions as option (option.value)}<MenuRadioItem
                             value={option.value}
                             disabled={photos.query.sort?.field !== "capture_time"}

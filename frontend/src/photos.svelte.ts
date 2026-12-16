@@ -154,6 +154,14 @@ export function loadDensity(): Density {
 const canStack = (query: Query) =>
   query.filters.asset_ids?.length !== 1 && ["capture_time", "relevance"].includes(query.sort.field);
 
+// A failed refresh must leave survivors visible even if their representative was removed.
+const withoutRow = (items: PhotoRow[], id: string) =>
+  items
+    .filter((item) => item.asset_id !== id)
+    .map((item) =>
+      "stack" in item && item.stack?.asset_ids.includes(id) ? { ...item, stack: undefined } : item,
+    );
+
 let density = $state<Density>(loadDensity());
 
 export interface MapView {
@@ -329,6 +337,7 @@ export class Photos {
     scrollTop: number;
     selection: SelectionState<string>;
     allResults: boolean;
+    grouping: "months" | "sessions";
   }>();
   get displayItems() {
     return this.pendingJump?.items ?? this.items;
@@ -410,6 +419,8 @@ export class Photos {
   // Map remounts after every access check, so its position lives with the list, like scrollTop.
   mapView: MapView | undefined;
   grouping = $state<"months" | "sessions">("months");
+  // The grouping a refresh is fetching; it replaces grouping when the rows arrive.
+  private regrouping: "months" | "sessions" | undefined;
   get density() {
     return density;
   }
@@ -502,9 +513,23 @@ export class Photos {
     return this.restart();
   }
 
-  setGrouping(value: "months" | "sessions") {
+  // Regrouping a jumped view re-reads the loaded rows from the same month; a refusal or failure keeps the old grouping.
+  async setGrouping(
+    value: "months" | "sessions",
+    preserve?: () => (() => Promise<void>) | undefined,
+  ) {
+    if (value === this.grouping || (this.from && this.refusesChange())) return;
+    if (this.from && !this.pendingJump) {
+      this.regrouping = value;
+      await this.refresh(preserve);
+      // A refresh that interrupted this one carries the grouping on.
+      if (!this.loading) this.regrouping = undefined;
+      return;
+    }
+    const restore = this.from ? undefined : preserve?.();
     this.grouping = value;
-    if (this.from) return this.jumpTo(this.from, false);
+    if (this.from) await this.jumpTo(this.from, false);
+    else await restore?.();
   }
 
   private holdView() {
@@ -518,6 +543,7 @@ export class Photos {
       scrollTop: this.scrollTop,
       selection: this.selection,
       allResults: this.allResults,
+      grouping: this.grouping,
     };
   }
 
@@ -539,6 +565,7 @@ export class Photos {
     this.scrollTop = previous.scrollTop;
     this.selection = previous.selection;
     this.allResults = previous.allResults;
+    this.grouping = previous.grouping;
     this.seek = "";
     this.error = "";
   }
@@ -750,7 +777,9 @@ export class Photos {
         facets: [],
         page_size: this.projection ? 1000 : 250,
         ...(cursor ? { cursor } : {}),
-        ...(!cursor && jumpMonth ? { jump_month: jumpMonth, jump_grouping: this.grouping } : {}),
+        ...(!cursor && jumpMonth
+          ? { jump_month: jumpMonth, jump_grouping: this.regrouping ?? this.grouping }
+          : {}),
         ...(snapshotID ? { snapshot_id: snapshotID } : {}),
       },
       { session: this.session, signal },
@@ -1260,6 +1289,21 @@ export class Photos {
     return { ...(member ? photoQuery : query), filters: { ...filters, asset_ids } };
   }
 
+  private async isListed(id: string, query: Query, signal: AbortSignal) {
+    const rows = await lookupPhotoRows<PhotoRow>(
+      this.session,
+      [id],
+      signal,
+      this.hidden,
+      (asset_ids, signal) =>
+        this.page(
+          this.membershipQuery(query, asset_ids),
+          AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+        ),
+    );
+    return rows.length > 0;
+  }
+
   private async eligibleSelection(ids: Iterable<string>, query: Query, signal: AbortSignal) {
     query = this.projection ? query : photoQuery;
     const member = !!this.snapshotID || this.authored.targets.length > 0;
@@ -1453,7 +1497,7 @@ export class Photos {
     if (!live || this.error !== this.refusedQueryError) this.error = "";
     const count = this.items.length;
     // A live refresh counts rows instead: a tail that moved to the front says nothing about the prefix.
-    const tail = live ? undefined : this.items.at(-1)?.asset_id;
+    const tail = live && !this.regrouping ? undefined : this.items.at(-1)?.asset_id;
     const staged = (this.staged =
       resume && this.staged
         ? this.staged
@@ -1473,6 +1517,7 @@ export class Photos {
     let cursor = staged.cursor;
     let total = staged.total;
     let reachedPrefix = !count;
+    let tailListed: boolean | undefined;
     try {
       while (!staged.complete) {
         signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
@@ -1504,7 +1549,11 @@ export class Photos {
           }
           candidate.set(item.asset_id, item);
         }
-        reachedPrefix ||= (!!tail && candidate.has(tail)) || candidate.size >= count;
+        // Regrouping shifts rows: only the old tail shows the loaded prefix is covered, unless it left the query.
+        const found = !!tail && candidate.has(tail);
+        if (!found && !reachedPrefix && candidate.size >= count && this.regrouping && tail)
+          tailListed ??= await this.isListed(tail, query, controller.signal);
+        reachedPrefix ||= found || (candidate.size >= count && !tailListed);
         total = page.total;
         cursor = capped ? cursor : page.next_cursor;
         staged.cursor = cursor;
@@ -1527,6 +1576,8 @@ export class Photos {
       this.authored.revalidate(eligible);
       this.editScopeRevision++;
       this.items = [...candidate.values()];
+      this.grouping = this.regrouping ?? this.grouping;
+      this.regrouping = undefined;
       this.pendingJump = undefined;
       this.total = total;
       this.countStale = false;
@@ -1765,13 +1816,13 @@ export class Photos {
   }
 
   stackMembers(id: string) {
-    const row = this.items.find((item) => item.asset_id === id);
+    const row = this.displayItems.find((item) => item.asset_id === id);
     return row && "stack" in row && row.stack && !this.expandedStacks.has(row.stack.asset_ids[0]!)
       ? row.stack.asset_ids
       : [id];
   }
   toggleStack(id: string) {
-    const row = this.items.find((item) => item.asset_id === id);
+    const row = this.displayItems.find((item) => item.asset_id === id);
     if (!row || !("stack" in row) || !row.stack) return;
     const key = row.stack.asset_ids[0]!;
     const expanded = new Set(this.expandedStacks);
@@ -1790,7 +1841,7 @@ export class Photos {
         : [id],
     );
     const handled = new Set<string>();
-    for (const row of this.items) {
+    for (const row of this.displayItems) {
       if (
         !affected.has(row.asset_id) ||
         !("stack" in row) ||
@@ -1865,7 +1916,7 @@ export class Photos {
   private resolveTargets(ids: Iterable<string>): PhotoTarget[] | undefined {
     this.pruneTrashTargets();
     const rows = new Map(
-      [...this.trashTargets, ...this.items].map((item) => [item.asset_id, item]),
+      [...this.trashTargets, ...this.displayItems].map((item) => [item.asset_id, item]),
     );
     if (!this.authored.inspectedID)
       for (const target of this.authored.targets)
@@ -1891,14 +1942,7 @@ export class Photos {
     const ids = new Set(this.selectedIDs);
     const listed = this.items.some((item) => item.asset_id === id);
     this.authored.targets = this.authored.targets.filter((target) => target.asset_id !== id);
-    // A failed refresh must leave survivors visible even if their representative was removed.
-    this.items = this.items
-      .filter((item) => item.asset_id !== id)
-      .map((item) =>
-        "stack" in item && item.stack?.asset_ids.includes(id)
-          ? { ...item, stack: undefined }
-          : item,
-      );
+    this.items = withoutRow(this.items, id);
     // Map checks prepared targets only against its bounds, so an unlisted one may be beyond the loaded rows or outside the result.
     if (listed || !this.projection) this.total = Math.max(0, this.total - 1);
     else this.countStale = true;
@@ -1906,6 +1950,14 @@ export class Photos {
     ids.delete(id);
     if (!ids.size && !this.authored.targets.length) this.allResults = false;
     this.selection = { selectedIDs: ids, anchorID: undefined };
+    if (this.pendingJump)
+      this.pendingJump = {
+        ...this.pendingJump,
+        items: withoutRow(this.pendingJump.items, id),
+        total: Math.max(0, this.pendingJump.total - 1),
+        selection: this.selection,
+        allResults: this.allResults,
+      };
   }
 
   private async recount(preserve?: () => (() => Promise<void>) | undefined) {

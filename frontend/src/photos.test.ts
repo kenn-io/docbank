@@ -3182,6 +3182,190 @@ it("re-requests the jump boundary when the grouping changes", async () => {
   photos.dispose();
 });
 
+it("keeps the loaded position and selection when regrouping a jumped view", async () => {
+  const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(init.body as string);
+    return body.cursor ? response([photo(2)]) : response([photo(1)], "next");
+  });
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.jumpTo("2024-02", false);
+  await photos.loadMore();
+  photos.check("photo-2", true, false, ["photo-1", "photo-2"]);
+  const restore = vi.fn(async () => {});
+  const preserve = vi.fn(() => restore);
+  fetcher.mockClear();
+  await photos.setGrouping("sessions", preserve);
+  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-1", "photo-2"]);
+  expect([...photos.selectedIDs]).toEqual(["photo-2"]);
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).jump_grouping).toBe("sessions");
+  expect(restore).toHaveBeenCalled();
+  photos.dispose();
+});
+
+it("keeps the old grouping when regrouping is refused or fails", async () => {
+  let fail = false;
+  const fetcher = vi.fn(async () =>
+    fail ? Response.json({ detail: "Offline" }, { status: 500 }) : response([photo(1)]),
+  );
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.jumpTo("2024-02", false);
+  photos.select("photo-1", new MouseEvent("click"), ["photo-1"]);
+  photos.authored.stage({ caption: "Unapplied" });
+  await photos.setGrouping("sessions");
+  expect(photos.grouping).toBe("months");
+  photos.authored.reset();
+  fail = true;
+  await photos.setGrouping("sessions");
+  expect(photos.grouping).toBe("months");
+  expect(photos.displayItems.map((item) => item.asset_id)).toEqual(["photo-1"]);
+  photos.dispose();
+});
+
+it("preserves position when grouping an unjumped view", async () => {
+  const photos = new Photos("scoped", vi.fn());
+  const restore = vi.fn(async () => {});
+  await photos.setGrouping("sessions", () => restore);
+  expect(photos.grouping).toBe("sessions");
+  expect(restore).toHaveBeenCalled();
+  photos.dispose();
+});
+
+it("keeps the old grouping until the regrouped rows arrive", async () => {
+  let finish!: (response: Response) => void;
+  let hold = false;
+  stubPhotoFetch((_url, init) => {
+    if (hold && JSON.parse(init.body as string).jump_month)
+      return new Promise<Response>((resolve) => (finish = resolve));
+    return Promise.resolve(response([photo(1)]));
+  });
+  const photos = new Photos("scoped", vi.fn());
+  await photos.jumpTo("2024-02", false);
+  hold = true;
+  const pending = photos.setGrouping("sessions");
+  expect(photos.grouping).toBe("months");
+  finish(response([photo(1)]));
+  await pending;
+  expect(photos.grouping).toBe("sessions");
+  photos.dispose();
+});
+
+it("keeps a grouping change when a live refresh interrupts it", async () => {
+  const finishes: Array<(response: Response) => void> = [];
+  let hold = false;
+  stubPhotoFetch((_url, init) => {
+    if (hold && JSON.parse(init.body as string).jump_month)
+      return new Promise<Response>((resolve) => finishes.push(resolve));
+    return Promise.resolve(response([photo(1)]));
+  });
+  const photos = new Photos("scoped", vi.fn());
+  await photos.jumpTo("2024-02", false);
+  hold = true;
+  const regroup = photos.setGrouping("sessions");
+  const live = photos.refresh(undefined, true);
+  finishes[0]!(response([photo(1)]));
+  await regroup;
+  finishes[1]!(response([photo(1)]));
+  await live;
+  expect(photos.grouping).toBe("sessions");
+  photos.dispose();
+});
+
+it("retains the loaded tail when a session boundary adds newer rows", async () => {
+  stubPhotoFetch(async (_url, init) => {
+    const body = JSON.parse(init.body as string);
+    if (body.query.filters.asset_ids || body.cursor) return response([photo(2)]);
+    return response(body.jump_grouping === "sessions" ? [photo(3), photo(1)] : [photo(1)], "next");
+  });
+  const photos = new Photos("scoped", vi.fn());
+  await photos.jumpTo("2024-02", false);
+  await photos.loadMore();
+  await photos.setGrouping("sessions");
+  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-3", "photo-1", "photo-2"]);
+  photos.dispose();
+});
+
+it("continues regrouping to a matching tail beyond one extra page", async () => {
+  const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(init.body as string);
+    if (body.query.filters.asset_ids) return response([photo(2)]);
+    if (body.cursor === "extra") return response([photo(2)]);
+    if (body.cursor)
+      return response(
+        Array.from({ length: 250 }, (_, i) => photo(i + 10)),
+        "extra",
+      );
+    return response(body.jump_grouping === "sessions" ? [photo(1), photo(4)] : [photo(1)], "next");
+  });
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.jumpTo("2024-02", false);
+  photos.items = [photo(1), photo(2)];
+  photos.cursor = "next";
+  await photos.setGrouping("sessions");
+  expect(photos.items.at(-1)?.asset_id).toBe("photo-2");
+  photos.dispose();
+});
+
+it("does not scan beyond the loaded count when the old tail left the query", async () => {
+  const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(init.body as string);
+    if (body.query.filters.asset_ids) return response([]);
+    if (body.cursor) return response([photo(3)]);
+    return response([photo(1)], "next");
+  });
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.jumpTo("2024-02", false);
+  photos.items = [photo(2)];
+  fetcher.mockClear();
+  await photos.setGrouping("sessions");
+  expect(fetcher.mock.calls.some(([, init]) => JSON.parse(init.body as string).cursor)).toBe(false);
+  photos.dispose();
+});
+
+it("stops a live regroup once it has the previously loaded tail", async () => {
+  let finish!: (response: Response) => void;
+  let hold = false;
+  const fetcher = vi.fn((_url: string, init: RequestInit) => {
+    const body = JSON.parse(init.body as string);
+    if (hold && !finish && body.jump_month)
+      return new Promise<Response>((resolve) => (finish = resolve));
+    return Promise.resolve(body.cursor ? response([photo(2)]) : response([photo(1)], "next"));
+  });
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.jumpTo("2024-02", false);
+  hold = true;
+  fetcher.mockClear();
+  const regroup = photos.setGrouping("sessions");
+  const live = photos.refresh(undefined, true);
+  finish(response([photo(1)], "next"));
+  await Promise.all([regroup, live]);
+  expect(
+    fetcher.mock.calls.filter(([, init]) => JSON.parse(init.body as string).cursor),
+  ).toHaveLength(0);
+  photos.dispose();
+});
+
+it("restores grouping when a pending jump is regrouped and cancelled", async () => {
+  let finish!: (response: Response) => void;
+  stubPhotoFetch((_url, init) =>
+    JSON.parse(init.body as string).jump_month
+      ? new Promise<Response>((resolve) => (finish = resolve))
+      : Promise.resolve(response([photo(1)])),
+  );
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  void photos.jumpTo("2024-02", false);
+  void photos.setGrouping("sessions");
+  photos.cancelJump();
+  finish(response([photo(2)]));
+  expect(photos.grouping).toBe("months");
+  photos.dispose();
+});
+
 it("restores the previous photos when a pending timeline jump is cancelled", async () => {
   let finish!: (response: Response) => void;
   const fetcher = vi.fn((_url: string, init: RequestInit) => {
@@ -3221,6 +3405,54 @@ it("restores the previous photos when a pending timeline jump is cancelled", asy
   expect(jumped.from).toBe("2024-02");
   expect(jumped.error).toBe("");
   jumped.dispose();
+});
+
+it("uses displayed rows for stack actions and hiding after a jump fails", async () => {
+  const stack = { asset_ids: ["photo-1", "photo-2"], representative_id: "photo-1" };
+  const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("/hide")) return Response.json({ detail: "Refused" }, { status: 412 });
+    if (JSON.parse(init.body as string).jump_month)
+      return Response.json({ detail: "Offline" }, { status: 500 });
+    return response([{ ...photo(1), stack }, { ...photo(2), stack }, photo(3)]);
+  });
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  photos.items = [{ ...photo(1), stack }, { ...photo(2), stack }, photo(3)];
+  photos.started = true;
+  await photos.jumpTo("2024-02", false);
+  expect(photos.stackMembers("photo-1")).toEqual(["photo-1", "photo-2"]);
+  photos.toggleStack("photo-1");
+  expect(photos.expandedStacks.has("photo-1")).toBe(true);
+  photos.toggleStack("photo-1");
+  photos.check("photo-1", true, false, ["photo-1", "photo-2", "photo-3"]);
+  expect([...photos.selectedIDs]).toEqual(["photo-1", "photo-2"]);
+  await photos.setHidden("photo-3");
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith("/photo-3/hide"))).toBe(true);
+  expect(photos.actionError).toContain("Refused");
+  await photos.retry();
+  expect(JSON.parse(fetcher.mock.calls.at(-1)![1].body as string).jump_month).toBe("2024-02");
+  photos.dispose();
+});
+
+it("removes a hidden photo from the displayed rows when the refresh fails", async () => {
+  const fetcher = vi.fn(async (url: string) =>
+    url.endsWith("/hide")
+      ? Response.json({ id: "photo-1", revision: 2 })
+      : Response.json({ detail: "Offline" }, { status: 500 }),
+  );
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  photos.items = [photo(1), photo(2)];
+  photos.total = 2;
+  photos.started = true;
+  photos.check("photo-1", true, false, ["photo-1", "photo-2"]);
+  await photos.jumpTo("2024-02", false);
+  await photos.setHidden("photo-1");
+  expect(photos.displayItems.map((item) => item.asset_id)).toEqual(["photo-2"]);
+  photos.cancelJump();
+  expect(photos.total).toBe(1);
+  expect([...photos.selectedIDs]).toEqual([]);
+  photos.dispose();
 });
 
 it("keeps the jumped photos when showing newer photos fails", async () => {

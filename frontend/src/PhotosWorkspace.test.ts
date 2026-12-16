@@ -3869,7 +3869,7 @@ it("loads a chosen year with the query and count unchanged", async () => {
   expect(bodies.every((body) => JSON.stringify(body.query) === query)).toBe(true);
   expect(photos.items[0]?.asset_id).toBe("photo-121");
   expect(screen.getByText("180 photos")).toBeTruthy();
-  expect([...photos.selectedIDs]).toEqual([]);
+  expect([...photos.selectedIDs]).toEqual(["photo-1"]);
   photos.dispose();
   await cache.dispose();
 });
