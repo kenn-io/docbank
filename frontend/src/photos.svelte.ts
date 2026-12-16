@@ -335,8 +335,6 @@ export class Photos {
     started: boolean;
     from: string;
     scrollTop: number;
-    selection: SelectionState<string>;
-    allResults: boolean;
     grouping: "months" | "sessions";
   }>();
   get displayItems() {
@@ -541,8 +539,6 @@ export class Photos {
       started: this.started,
       from: this.from,
       scrollTop: this.scrollTop,
-      selection: this.selection,
-      allResults: this.allResults,
       grouping: this.grouping,
     };
   }
@@ -563,8 +559,6 @@ export class Photos {
     this.started = previous.started;
     this.from = previous.from;
     this.scrollTop = previous.scrollTop;
-    this.selection = previous.selection;
-    this.allResults = previous.allResults;
     this.grouping = previous.grouping;
     this.seek = "";
     this.error = "";
@@ -604,6 +598,9 @@ export class Photos {
     this.expired = false;
     this.replacement = undefined;
     this.error = "";
+    // An interrupted regroup keeps the grouping it was fetching, so the restart fetches it too.
+    this.grouping = this.regrouping ?? this.grouping;
+    this.regrouping = undefined;
     return this.loadMore();
   }
 
@@ -1177,8 +1174,18 @@ export class Photos {
     );
     const stacksUnresolved =
       !this.projection &&
-      photoStacksChanged(this.items as PhotoBrowseRow[], receipt, this.authored, this.cullEditor);
+      photoStacksChanged(
+        this.displayItems as PhotoBrowseRow[],
+        receipt,
+        this.authored,
+        this.cullEditor,
+      );
     this.items = patchPhotoRows(this.items, receipt);
+    if (this.pendingJump)
+      this.pendingJump = {
+        ...this.pendingJump,
+        items: patchPhotoRows(this.pendingJump.items, receipt),
+      };
     if (
       !this.snapshotID &&
       !this.dependsOnAuthored &&
@@ -1955,8 +1962,6 @@ export class Photos {
         ...this.pendingJump,
         items: withoutRow(this.pendingJump.items, id),
         total: Math.max(0, this.pendingJump.total - 1),
-        selection: this.selection,
-        allResults: this.allResults,
       };
   }
 
@@ -1997,7 +2002,7 @@ export class Photos {
     this.selection = clearSelection<string>();
     this.trashTargets = [];
   }
-  selectLoaded(ids = this.items.map((item) => item.asset_id)) {
+  selectLoaded(ids = this.displayItems.map((item) => item.asset_id)) {
     if (!this.changeEditScope()) return;
     this.allResults = false;
     this.selection = { selectedIDs: new Set(ids), anchorID: undefined };

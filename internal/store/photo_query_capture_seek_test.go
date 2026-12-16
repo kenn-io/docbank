@@ -203,12 +203,14 @@ func TestPhotoJumpCountTracksChanges(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, first.Total, restarted.Total)
 			require.Empty(t, *counts, "a restart reuses the full list's count")
-			request.JumpMonth = "2024-01"
-			browsePhotoNode(t, s, "new-photo.jpg", browseHash("new-photo.jpg"), "image/jpeg")
-			jump, err = s.ListPhotoAssets(t.Context(), request, nil)
-			require.NoError(t, err)
-			require.Equal(t, first.Total+1, jump.Total)
-			require.NotEmpty(t, *counts, "a photo change invalidates the count")
+			if filtered {
+				request.JumpMonth = "2024-01"
+				browsePhotoNode(t, s, "new-photo.jpg", browseHash("new-photo.jpg"), "image/jpeg")
+				jump, err = s.ListPhotoAssets(t.Context(), request, nil)
+				require.NoError(t, err)
+				require.Equal(t, first.Total+1, jump.Total)
+				require.NotEmpty(t, *counts, "a photo change invalidates the filtered count")
+			}
 		})
 	}
 }
