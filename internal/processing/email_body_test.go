@@ -11,30 +11,81 @@ import (
 	"go.kenn.io/docbank/internal/emailmime"
 )
 
-func TestEmailBodyPreservesFullSupportedText(t *testing.T) {
-	t.Parallel()
-	text := strings.Repeat("x", (16<<20)-12) + "final-marker"
-	profile, err := document.EmailBodyProfileV1(emailmime.Recipe())
+func emailTestRendition(t *testing.T, recipe document.EmailRecipeV1, units []document.SourceEvidenceUnitV1) (document.RenditionV1, error) {
+	t.Helper()
+	profile, err := document.EmailBodyProfileV1(recipe)
 	require.NoError(t, err)
 	ep, rp, err := document.RenditionExecutionPoliciesForProfileV1(profile)
 	require.NoError(t, err)
-	units, err := bodyUnits(t.Context(), text)
-	require.NoError(t, err)
-	require.LessOrEqual(t, len(units), 17)
-	source := document.SourceEvidenceV1{
-		ContractVersion: document.SourceEvidenceContractV1,
-		Completeness:    document.EvidenceDegradedProvenance, Family: "text", UnitKind: document.EvidenceUnitGeneric,
-		Omissions: []document.SourceEvidenceOmissionV1{{Kind: document.EvidenceOmissionField, Field: "natural_provenance", Reason: "Selected body converted to derived generic text blocks; exact MIME authority retained separately."}},
-		Units:     units,
+	evidence, err := document.NormalizeEvidenceV1(document.SourceEvidenceV1{ContractVersion: document.SourceEvidenceContractV1, Completeness: document.EvidenceDegradedProvenance, Family: "text", UnitKind: document.EvidenceUnitGeneric, Omissions: []document.SourceEvidenceOmissionV1{{Kind: document.EvidenceOmissionField, Field: "natural_provenance", Reason: "Derived text."}}, Units: units}, ep)
+	if err != nil {
+		return document.RenditionV1{}, err
 	}
-	evidence, err := document.NormalizeEvidenceV1(source, ep)
+	return document.BuildRenditionV1(evidence, rp)
+}
+
+func TestEmailHeaderPreservesBodySegments(t *testing.T) {
+	t.Parallel()
+	build := func(units []document.SourceEvidenceUnitV1, err error) document.RenditionV1 {
+		t.Helper()
+		require.NoError(t, err)
+		rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
+		require.NoError(t, err)
+		return rendition
+	}
+	body := strings.Repeat("body word ", 500)
+	before := build(bodyUnits(t.Context(), body))
+	after := build(headerFirst(t.Context(), "Zelda\nmarmot", body, 4096))
+	require.Len(t, after.LexicalSegments, len(before.LexicalSegments)+1)
+	for i, segment := range before.LexicalSegments {
+		got := after.LexicalSegments[i+1]
+		require.Equal(t, segment.Text, got.Text)
+		require.Equal(t, segment.CharStart, got.CharStart)
+		require.Equal(t, segment.CharEnd, got.CharEnd)
+	}
+}
+
+func TestEmailHeaderFields(t *testing.T) {
+	t.Parallel()
+	text := func(s string) document.EmailDecodedFieldV1 {
+		return document.EmailDecodedFieldV1{State: document.EmailInterpretationDecoded, Text: &s}
+	}
+	long := strings.Repeat("s", 2500)
+	header := emailHeaderText(document.EmailFieldsV1{From: []document.EmailDecodedFieldV1{text(long), {State: document.EmailInterpretationDecoded}}, Subject: []document.EmailDecodedFieldV1{text("marmot")}})
+	require.Equal(t, long+"\nmarmot", header)
+	var from, subject []document.EmailDecodedFieldV1
+	for range 3 {
+		from = append(from, text("zelda "+strings.Repeat("f", 1994)))
+		subject = append(subject, text("marmot "+strings.Repeat("s", 1993)))
+	}
+	header = emailHeaderText(document.EmailFieldsV1{From: from, Subject: subject})
+	profile, err := document.EmailBodyProfileV1(emailmime.Recipe())
 	require.NoError(t, err)
-	rendition, err := document.BuildRenditionV1(evidence, rp)
+	units, err := headerFirst(t.Context(), header, "", profile.EvidenceLexical.MaxSegmentRunes)
+	require.NoError(t, err)
+
+	rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
+	require.NoError(t, err)
+	require.Greater(t, len(rendition.LexicalSegments), 1)
+	require.Contains(t, rendition.LexicalSegments[0].Text, "zelda")
+	require.Contains(t, rendition.LexicalSegments[len(rendition.LexicalSegments)-1].Text, "marmot")
+}
+
+func TestEmailBodyPreservesFullSupportedText(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("x", emailBodyUnitBytes-1) + "🌍" + strings.Repeat("x", emailBodyMaxBytes-emailBodyUnitBytes-3-12) + "final-marker"
+	units, err := headerFirst(t.Context(), "sender\nsubject", text, 4096)
+	require.NoError(t, err)
+	require.Len(t, units, 18)
+	rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
 	require.NoError(t, err)
 	for _, warning := range rendition.Warnings {
 		require.NotEqual(t, "truncated", warning.Code)
 	}
-	require.Contains(t, rendition.Units[len(rendition.Units)-1].Text, "final-marker")
+	require.Contains(t, rendition.Units[0].Text, "sender")
+	require.Contains(t, rendition.Units[0].Text, "subject")
+	require.Contains(t, rendition.Units[len(rendition.Units)-2].Text, "final-marke")
+	require.Contains(t, rendition.Units[len(rendition.Units)-1].Text, "r")
 }
 
 func TestEmailBodyLiteralUnicodeAndLimits(t *testing.T) {

@@ -20,7 +20,7 @@ import (
 	"go.kenn.io/kit/packstore"
 )
 
-const emailPipelineSource = "Subject: headeronlymarker\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n" +
+const emailPipelineSource = "To: headeronlymarker\r\nSubject: Synthetic message\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n" +
 	"--m\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n" +
 	"--a\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nalternateplainmarker\r\n" +
 	"--a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>outerhtmlmarker &amp; chosen</p><script>scriptonlymarker</script>\r\n--a--\r\n" +
@@ -68,6 +68,68 @@ func (f emailPipelineFixture) emptySpool(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, entries)
 }
+func TestEmailSearchSenderSubjectAndBody(t *testing.T) {
+	t.Parallel()
+	checkEmailSearchSenderSubjectAndBody(t, newEmailPipelineFixture(t))
+}
+
+func checkEmailSearchSenderSubjectAndBody(t *testing.T, f emailPipelineFixture) {
+	t.Helper()
+	search := func(term string, want int) {
+		t.Helper()
+		hits, _, err := f.catalog.SearchPage(t.Context(), term, 10)
+		require.NoError(t, err)
+		require.Len(t, hits, want, term)
+	}
+	target := f.add(t, "message.eml", "From: Zelda Quux <zelda@example.test>\r\nSubject: Quarterly marmot invoice\r\nX-Note: xheadermarker\r\nContent-Type: text/plain\r\n\r\nPlease pay the attached bill.", "message/rfc822")
+	_, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
+	require.NoError(t, err)
+	for _, term := range []string{"bill", "Zelda", "zelda@example.test", "marmot", "Zelda bill"} {
+		search(term, 1)
+	}
+	for _, term := range []string{"from", "subject", "xheadermarker"} {
+		search(term, 0)
+	}
+}
+
+func TestEmailSearchDecodedHeadersAndEmptyBodies(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, source  string
+		terms         []string
+		state, reason string
+	}{
+		{"unknown header charset", "From: =?x-unknown?Q?wombat?= <sender@example.test>\r\nSubject: =?x-unknown?Q?marmot?=\r\n\r\nbody", []string{"wombat", "marmot"}, "available", ""},
+		{"decoded headers", "From: =?UTF-8?Q?Zelda_Quux?= <z@example.test>\r\nSubject: =?UTF-8?Q?marmot_invoice?=\r\n\r\nbill", []string{"marmot", "Zelda"}, "available", ""},
+		{"nul subject", "From: Zelda <z@example.test>\r\nSubject: =?UTF-8?Q?marmot=00invoice?=\r\n\r\nbill", []string{"Zelda", "marmot", "invoice", "bill"}, "available", ""},
+		{"nul body", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\nbill\x00", []string{"Zelda", "marmot"}, "available", ""},
+		{"html with no text", "Subject: marmot\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:image\">", []string{"marmot"}, "available", ""},
+		{"empty text body", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\n", []string{"Zelda", "marmot"}, "available", ""},
+		{"pdf only", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: application/pdf\r\n\r\nPDF\r\n--m--\r\n", []string{"Zelda", "marmot"}, "available", ""},
+		{"no searchable header or body", "Content-Type: application/pdf\r\n\r\nPDF", nil, "unavailable", "no_supported_body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newEmailPipelineFixture(t)
+			target := f.add(t, "message.eml", tc.source, "message/rfc822")
+			view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
+			require.NoError(t, err)
+			require.Equal(t, tc.state, view.BodySearch.State)
+			if tc.reason == "" {
+				require.Nil(t, view.BodySearch.Reason)
+			} else {
+				require.Equal(t, &tc.reason, view.BodySearch.Reason)
+			}
+			for _, term := range tc.terms {
+				hits, _, err := f.catalog.SearchPage(t.Context(), term, 10)
+				require.NoError(t, err)
+				require.Len(t, hits, 1, term)
+			}
+			require.NoError(t, f.catalog.ValidateMetadata(t.Context()))
+		})
+	}
+}
+
 func TestEmailPipelineChosenBodySearchAndQMD(t *testing.T) {
 	t.Parallel()
 	f := newEmailPipelineFixture(t)
@@ -116,6 +178,7 @@ func TestEmailPipelineChosenBodySearchAndQMD(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, stream.Close())
 	require.Contains(t, string(markdown), "outerhtmlmarker & chosen")
+	require.Contains(t, string(markdown), "Synthetic message")
 	for _, term := range []string{"headeronlymarker", "alternateplainmarker", "attachmentonlymarker", "nestedonlymarker", "scriptonlymarker"} {
 		require.NotContains(t, string(markdown), term)
 	}
@@ -625,6 +688,57 @@ func TestEmailPipelineSuppressionRaces(t *testing.T) {
 		})
 	}
 }
+
+func publishOldEmailGeneration(t *testing.T, f emailPipelineFixture) (store.EmailTarget, store.EmailMetadataView) {
+	t.Helper()
+	target := f.add(t, "message.eml", "From: Zelda <z@example.test>\r\nSubject: marmot\r\n\r\nbill", "message/rfc822")
+	current, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
+	require.NoError(t, err)
+	evidence := current.Evidence
+	evidence.Recipe.ImplementationRevision = 4
+	canonical, _, err := document.MarshalEmailV1(evidence)
+	require.NoError(t, err)
+	old, err := f.catalog.PublishEmailGeneration(t.Context(), store.EmailPublication{ContentVersionID: target.Version.ID, CanonicalJSON: canonical, Artifacts: current.Generation.Artifacts})
+	require.NoError(t, err)
+	old.Evidence.Inventory.Messages[0].Fields.From = nil
+	old.Evidence.Inventory.Messages[0].Fields.Subject = nil
+	require.NoError(t, publishEmailBody(t.Context(), f.catalog, f.blobs, old))
+	old, err = f.catalog.EmailMetadata(t.Context(), target.Version.ID)
+	require.NoError(t, err)
+	return target, old
+}
+
+func TestEmailBackfillAddsHeadersToOldGeneration(t *testing.T) {
+	t.Parallel()
+	f := newEmailPipelineFixture(t)
+	target, old := publishOldEmailGeneration(t, f)
+	hits, _, err := f.catalog.SearchPage(t.Context(), "Zelda", 10)
+	require.NoError(t, err)
+	require.Empty(t, hits)
+	fingerprint, err := EmailDecoderFingerprint()
+	require.NoError(t, err)
+	profile, err := EmailBodyProfileFingerprint()
+	require.NoError(t, err)
+	missing, err := f.catalog.MissingEmailTargetsAfter(t.Context(), fingerprint, profile, "", 100)
+	require.NoError(t, err)
+	require.Len(t, missing, 1)
+	count, err := BackfillEmailTargets(t.Context(), f.catalog, f.blobs, f.spool, missing)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	oldProfile, err := document.EmailBodyProfileV1(old.Evidence.Recipe)
+	require.NoError(t, err)
+	_, fingerprints, err := document.CanonicalProfile(oldProfile)
+	require.NoError(t, err)
+	_, err = f.catalog.ActiveRendition(t.Context(), target.Version.ID, fingerprints.Profile)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	for _, term := range []string{"Zelda", "marmot"} {
+		hits, _, err = f.catalog.SearchPage(t.Context(), term, 10)
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+	}
+	require.NoError(t, f.catalog.ValidateMetadata(t.Context()))
+}
+
 func TestEmailPipelineStaleProjectionRebuilds(t *testing.T) {
 	t.Parallel()
 	f := newEmailPipelineFixture(t)
