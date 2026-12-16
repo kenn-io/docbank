@@ -430,9 +430,9 @@ test("timeline scrolls to an unloaded year without filtering", async ({ page }) 
     const notice = page.getByText("Newer photos are skipped.");
     await expect(notice).toBeVisible();
     const withNotice = await gridHeight();
-    await page.locator(".photo-skipped").evaluate((element) => (element.hidden = true));
+    await page.locator(".photo-skipped").evaluate((element) => element.setAttribute("hidden", ""));
     expect(await gridHeight()).toBe(withNotice);
-    await page.locator(".photo-skipped").evaluate((element) => (element.hidden = false));
+    await page.locator(".photo-skipped").evaluate((element) => element.removeAttribute("hidden"));
     const results = (await page.locator(".photo-results").boundingBox())!;
     const floating = (await notice.boundingBox())!;
     expect(floating.y).toBeGreaterThanOrEqual(results.y);
