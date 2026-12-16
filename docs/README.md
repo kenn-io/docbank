@@ -219,17 +219,14 @@ vault or publish a partial set.
 
 ## How do I deploy documentation?
 
-Production deploys run only through the shared `Deploy docs` workflow in the
-central distribution repository. A maintainer runs it for `kenn-io/docbank` at a
-full 40-character commit SHA, usually the `main` tip. It has no automatic
-trigger, and this repository holds no deploy credentials.
+Documentation builds produce the complete static site in `site/` via
+`make docs-install`, `make docs-subpath-test`, and `node scripts/docs/build.mjs`,
+paired with the runtime serving configuration in `vercel.json`. This repository
+holds no deploy credentials and has no automatic deploy trigger.
 
-The workflow checks out that commit, runs `make docs-install`,
-`make docs-subpath-test`, `node scripts/docs/build.mjs`, and
-`node scripts/docs/check-upload-inputs.mjs`, then uploads the files
-`.vercelignore` selects. Vercel builds the site with `vercel.json`. Both builds
-fetch the current `docs-assets` tip, so the site shows the last accepted
-screenshot set. Accepting a new set needs a deploy but no source change.
+Every build fetches the current `docs-assets` tip, so the site shows the last
+accepted screenshot set. Accepting a new set needs a new deployment without a
+source change.
 
 Documentation patches can be deployed independently of software releases. Keep
 published claims accurate for the version they describe.
@@ -240,10 +237,6 @@ published notes and date (wording-only fixes may ship with it), and the site is
 then deployed from `main`. That post-tag commit need not be inside the software
 tag and does not require a patch release as long as it does not advertise
 behavior absent from the released binary.
-
-`check-upload-inputs.mjs` checks the files `.vercelignore` selects against the
-public file allowlist and a 10 MiB limit. CI runs it on pull requests and
-`main`, and the deploy workflow runs it again before upload.
 
 Vercel's project settings redirect `docbank.ai` to `www.docbank.ai`. Keep domain
 redirects there; a reverse redirect in `vercel.json` makes asset requests loop
