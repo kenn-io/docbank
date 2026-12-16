@@ -457,8 +457,6 @@ A locked Hidden photo returns HTTP 404; these commands do not unlock Hidden.
 
 ## docbank cards check
 
-Not in the latest release yet.
-
 ```text
 docbank cards check [--root /answer-cards] [--deep] [--run] [--json]
 ```
@@ -539,8 +537,6 @@ like ordinary documents and is not independent evidence for its own answer.
 
 ## docbank cards approve
 
-Not in the latest release yet.
-
 ```text
 docbank cards approve <path-or-id> [--root /answer-cards] [--rebind] [--yes]
 ```
@@ -568,8 +564,6 @@ are shown for approval and saved together only after the ordinary source and
 card revision checks pass. A refusal leaves the card unchanged.
 
 ## docbank cards match
-
-Not in the latest release yet.
 
 ```text
 docbank cards match <question...> [--root /answer-cards] [--limit 3] [--json]
@@ -2485,8 +2479,6 @@ background-spawned daemons, and `docbank mcp` diagnostics.
 Enable recording with `[miss_log] enabled = true` in `config.toml` and run
 `docbank daemon restart`. Submitted empty searches from the CLI, web app, TUI,
 and daemon-backed MCP are stored as private receipts under `miss-log/`.
-
-Not in the latest release yet.
 
 ```sh
 docbank miss-log list --limit 20
