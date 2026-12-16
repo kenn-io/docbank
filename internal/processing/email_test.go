@@ -670,13 +670,14 @@ func TestEmailPipelineSuppressionRaces(t *testing.T) {
 			case premature := <-done:
 				t.Fatalf("email pipeline returned before the selected fence: %v", premature.err)
 			}
-			if phase == "inventory" || phase == "body inventory purge" {
+			switch phase {
+			case "inventory", "body inventory purge":
 				_, err := f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{target.Version.ID}})
 				require.NoError(t, err)
-			} else if phase == "old body final fence" {
+			case "old body final fence":
 				_, err := f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{AttachmentIDs: []string{*old.BodySearch.RenditionAttachmentID}})
 				require.NoError(t, err)
-			} else {
+			default:
 				// A competing writer completes, then the user purges that actual body
 				// before the paused producer reaches either staging or the final fence.
 				view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
