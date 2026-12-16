@@ -348,8 +348,6 @@
                 lane.members.find((item) => item.processing_routes?.length)?.processing_routes ??
                 []}
               {@const watch = lane.members.find((item) => item.tags?.length)}
-              {@const hasControls =
-                !lane.visible && (lane.control || lane.members.some((member) => member.can_cancel))}
               <tr>
                 <th scope="row"
                   >{lane.title}
@@ -368,7 +366,7 @@
                     </p>
                   {/if}
                 </th>
-                <td colspan={hasControls ? 1 : 2}
+                <td
                   >{@render laneStateText(laneState(lane))}
                   {#if !lane.visible}
                     {#each lane.members.filter((member) => member.error) as member (member.name)}
@@ -376,16 +374,14 @@
                     {/each}
                   {/if}
                 </td>
-                {#if hasControls}
-                  <td class="actions">
-                    <div class="controls">
+                <td
+                  >{#if !lane.visible}<div class="controls">
                       {@render laneControls(lane)}
                       {#each lane.members.filter((member) => member.can_cancel) as member (member.name)}
                         {@render cancellation(member, lane.title)}
                       {/each}
-                    </div>
-                  </td>
-                {/if}
+                    </div>{/if}</td
+                >
               </tr>
             {/each}
           </tbody>
@@ -506,7 +502,7 @@
   }
   th,
   td {
-    padding: var(--space-2) var(--space-3) var(--space-2) 0;
+    padding: var(--space-2) 0;
     border-bottom: 1px solid var(--border-muted);
     text-align: left;
   }
@@ -524,11 +520,10 @@
     height: 2.25rem;
   }
   tbody th,
-  tbody td:not(.actions) {
+  tbody td:not(:last-child) {
     vertical-align: top;
   }
-  td.actions {
-    padding-right: 0;
+  td:last-child {
     text-align: right;
   }
   td .controls {
@@ -548,7 +543,7 @@
       gap: var(--space-2);
     }
     .jobs {
-      padding-inline: var(--space-3) var(--space-5);
+      padding-inline: var(--space-3);
     }
     .busy-count {
       white-space: nowrap;
