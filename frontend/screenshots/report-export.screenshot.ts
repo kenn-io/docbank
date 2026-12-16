@@ -110,6 +110,23 @@ test("qualifies selected reports and original exports under a mount", async ({ p
           searches.getByRole("combobox", { name: /^Missing information:/ }),
         ).toHaveAccessibleName("Missing information: Stop report");
         expect(JSON.parse(await coverageRun("search-export", "history", "--json"))).toEqual(before);
+        await searches.getByRole("combobox", { name: /^Missing information:/ }).click();
+        await page.getByRole("option", { name: "Count available text", exact: true }).click();
+        const retrying = page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === "/api/v1/search-exports" &&
+            response.request().method() === "POST",
+        );
+        await searches.getByRole("button", { name: "Create report", exact: true }).click();
+        const retry = await retrying;
+        expect(retry.status()).toBe(200);
+        expect(await retry.json()).toMatchObject({
+          state: "complete",
+          coverage: { scoped: 1, searchable: 0, missing_text: 1, incomplete_families: 0 },
+        });
+        await expect(
+          searches.locator("p.tool-muted").filter({ hasText: "1 missing text" }),
+        ).toContainText("0 with incomplete relationships");
       } finally {
         await coverageRun("daemon", "stop");
       }

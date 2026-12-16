@@ -186,9 +186,9 @@
       return;
     }
     if (cause instanceof APIError && cause.code === "incomplete_coverage") {
-      error =
-        "The report didn't run because some documents have no searchable text or incomplete relationships. Open Options and choose Count available text to run it with those gaps shown in the coverage counts.";
-      if (revising) error += " You'll review the dates again.";
+      error = revising
+        ? "This report can't be revised because some documents have no searchable text or incomplete relationships. Run a new report with Count available text instead. You'll review the dates again."
+        : "The report didn't run because some documents have no searchable text or incomplete relationships. Open Options and choose Count available text to run it with those gaps shown in the coverage counts.";
       return;
     }
     error = cause instanceof Error ? cause.message : String(cause);

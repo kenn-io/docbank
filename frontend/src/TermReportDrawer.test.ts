@@ -154,14 +154,19 @@ it("explains that dates must be reviewed again after incomplete coverage on revi
     return json({ ...oldSummary, state: "needs_review", unresolved_dates: 1 });
   });
   render(TermReportDrawer, {
-    session: "session",
-    initialExpression: "billing",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
+    props: {
+      session: "session",
+      initialExpression: "billing",
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    },
+    context: new Map([[drawerPage, true]]),
   });
+  await fireEvent.click(screen.getByRole("button", { name: "Run report" }));
   await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
   const review = await screen.findByRole("button", { name: "Review dates" });
   await waitFor(() => expect(review.hasAttribute("disabled")).toBe(false));
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await fireEvent.click(review);
   await fireEvent.click(await screen.findByRole("radio", { name: /2026-01-15/ }));
   await fireEvent.input(screen.getByRole("textbox", { name: "Reason" }), {
@@ -172,7 +177,7 @@ it("explains that dates must be reviewed again after incomplete coverage on revi
   );
   expect(await screen.findByRole("alert")).toHaveProperty(
     "textContent",
-    `${coverageMessage} You'll review the dates again.`,
+    "This report can't be revised because some documents have no searchable text or incomplete relationships. Run a new report with Count available text instead. You'll review the dates again.",
   );
   expect(screen.getByRole("radio", { name: /2026-01-15/ })).toHaveProperty("checked", true);
   expect(screen.getByRole("textbox", { name: "Reason" })).toHaveProperty(
