@@ -508,6 +508,7 @@ export class Photos {
   }
 
   private holdView() {
+    this.resolveTargets(this.selectedIDs);
     this.pendingJump ??= {
       items: this.items,
       total: this.total,
@@ -558,6 +559,7 @@ export class Photos {
     this.query = { ...this.query, sort };
     this.pendingJump = undefined;
     this.from = "";
+    this.clearSelection();
     return this.restart();
   }
 
@@ -575,7 +577,6 @@ export class Photos {
     this.expired = false;
     this.replacement = undefined;
     this.error = "";
-    this.clearSelection();
     return this.loadMore();
   }
 

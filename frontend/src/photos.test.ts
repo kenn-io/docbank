@@ -3016,6 +3016,42 @@ it.each([
   },
 );
 
+it("preserves selected photos when jumping and showing newer photos", async () => {
+  const fetcher = vi.fn(async (_url: string, init: RequestInit) =>
+    response(JSON.parse(init.body as string).jump_month ? [photo(2)] : [photo(1)]),
+  );
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  photos.check("photo-1", true, false, ["photo-1"]);
+  await photos.jumpTo("2024-02", false);
+  expect([...photos.selectedIDs]).toEqual(["photo-1"]);
+  expect(photos.trashTargets.map((item) => item.asset_id)).toEqual(["photo-1"]);
+  photos.check("photo-2", true, false, ["photo-2"]);
+  await photos.showNewer("2024-02");
+  expect([...photos.selectedIDs]).toEqual(["photo-1", "photo-2"]);
+  photos.dispose();
+});
+
+it("keeps select all results on a jump and clears it on a sort change", async () => {
+  const fetcher = vi.fn(async (_url: string, init: RequestInit) =>
+    response(JSON.parse(init.body as string).jump_month ? [photo(2)] : [photo(1)]),
+  );
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  await photos.selectAllResults();
+  await photos.jumpTo("2024-02", false);
+  expect(photos.selectsAll).toBe(true);
+  expect([...photos.selectedIDs]).toEqual(["photo-1", "photo-2"]);
+  await photos.showNewer("2024-02");
+  expect(photos.selectsAll).toBe(true);
+  await photos.setSort({ field: "capture_time", direction: "asc" });
+  expect(photos.selectsAll).toBe(false);
+  expect([...photos.selectedIDs]).toEqual([]);
+  photos.dispose();
+});
+
 it("restarts at an unloaded month and restores newer photos", async () => {
   const fetcher = vi.fn(async (_url: string, _init: RequestInit) => response([photo(1)]));
   stubPhotoFetch(fetcher);
