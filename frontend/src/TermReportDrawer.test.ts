@@ -484,7 +484,7 @@ it("distinguishes recent reports with the same expression by their date ranges",
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("2024-01-01 to 2026-12-31");
     expect(rows[1].textContent).toContain("2023-01-01 to 2023-12-31");
-    const details = within(rows[0]).getByText(/2024-01-01 to 2026-12-31/);
+    const details = rows[0].querySelector(".tool-row-wrap")!;
     expect(getComputedStyle(details).whiteSpace).not.toBe("nowrap");
   } finally {
     style.remove();

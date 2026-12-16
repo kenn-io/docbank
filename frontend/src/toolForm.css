@@ -168,6 +168,10 @@
   white-space: normal;
 }
 
+.tool-row-date {
+  white-space: nowrap;
+}
+
 .tool-row-actions {
   display: flex;
   flex-shrink: 0;

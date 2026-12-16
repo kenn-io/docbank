@@ -1042,12 +1042,15 @@
               <div class="tool-row-main">
                 <strong>{item.request.terms.map((term) => term.expression).join(" · ")}</strong>
                 <span class="tool-row-wrap"
-                  >{item.request.terms
-                    .map((term) => `${term.dates.start} to ${term.dates.end}`)
-                    .join(" · ")} · {formatDate(item.summary.observed_at)} · {item.summary.state ===
-                  "complete"
+                  >{#each item.request.terms as term}<span class="tool-row-date"
+                      >{term.dates.start}</span
+                    >
+                    to
+                    <span class="tool-row-date">{term.dates.end}</span
+                    >&nbsp;·&nbsp;{/each}{formatDate(item.summary.observed_at)}&nbsp;·&nbsp;{item
+                    .summary.state === "complete"
                     ? "Counts ready"
-                    : "Dates need review"} · {item.request.selected_documents
+                    : "Dates need review"}&nbsp;·&nbsp;{item.request.selected_documents
                     ? `Selected documents (${item.request.selected_documents.documents?.length ?? 0})`
                     : item.request.all_documents
                       ? "All documents"
