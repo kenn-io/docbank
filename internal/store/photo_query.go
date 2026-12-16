@@ -204,6 +204,9 @@ func (s *Store) ListPhotoAssets(
 		if err != nil {
 			return err
 		}
+		if boundary == nil {
+			defer raisePhotoScanPageCache(ctx, q, postgres)()
+		}
 		useSearch := read != nil && photoSearchEligible(compiled) && len(request.assetIDs) == 0
 		var searchKey [32]byte
 		var searchMatch *compiledQueryFragment
@@ -281,9 +284,6 @@ func (s *Store) ListPhotoAssets(
 				boundary.Missing && boundary.Key != "" {
 				return ErrInvalidPhotoCursor
 			}
-		}
-		if boundary == nil {
-			defer raisePhotoScanPageCache(ctx, q, postgres)()
 		}
 		if boundary == nil && len(dimensions) > 0 {
 			options := defaultSnapshotMaterializeOptions()

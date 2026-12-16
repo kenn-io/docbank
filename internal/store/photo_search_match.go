@@ -5,8 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
+	"errors"
 	"reflect"
+	"strconv"
 	"sync"
+
+	"golang.org/x/sync/singleflight"
 
 	"go.kenn.io/docbank/internal/query"
 )
@@ -29,7 +33,13 @@ type photoSearchMemo struct {
 	lru      list.List
 	bytes    int
 	revision uint64
+	// flight shares one run of a match among the requests that need it at once.
+	flight singleflight.Group
 }
+
+// errPhotoSearchRunCancelled tells the requests waiting on a run that the
+// request which started it gave up, so one of them should start it again.
+var errPhotoSearchRunCancelled = errors.New("photo search run cancelled")
 
 type photoSearchTestHooks struct {
 	budget                                                       *int
@@ -155,12 +165,39 @@ func (read *photoSearchRead) list(ctx context.Context, q metadataQuerier, statem
 	if value, ok := read.lookup(key); ok {
 		return value, nil
 	}
-	var value string
-	if err := q.QueryRowContext(ctx, statement, args...).Scan(&value); err != nil {
-		return "", err
+	return read.share(ctx, q, statement, args, key)
+}
+
+// share runs a match once for every request that asks for it during one
+// revision. The request that starts it uses its own connection and context.
+func (read *photoSearchRead) share(ctx context.Context, q metadataQuerier, statement string, args []any, key [32]byte) (string, error) {
+	flightKey := strconv.FormatUint(read.revision, 10) + string(key[:])
+	for {
+		done := read.store.photoSearchMemo.flight.DoChan(flightKey, func() (any, error) {
+			var value string
+			if err := q.QueryRowContext(ctx, statement, args...).Scan(&value); err != nil {
+				if ctx.Err() != nil {
+					return "", errPhotoSearchRunCancelled
+				}
+				return "", err
+			}
+			read.remember(key, value)
+			return value, nil
+		})
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case result := <-done:
+			if errors.Is(result.Err, errPhotoSearchRunCancelled) {
+				if err := ctx.Err(); err != nil {
+					return "", err
+				}
+				continue
+			}
+			value, _ := result.Val.(string)
+			return value, result.Err
+		}
 	}
-	read.remember(key, value)
-	return value, nil
 }
 
 func photoSearchUnpicked(value query.Query) query.Query {
