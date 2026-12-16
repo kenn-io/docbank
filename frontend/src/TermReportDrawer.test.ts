@@ -134,6 +134,7 @@ it.each([false, true])("explains revision coverage (open=%s)", async (formOpen) 
     locator: { evidence_sha256: "b".repeat(64), start_byte: 0, end_byte: 10 },
   };
   const requests: Record<string, unknown>[] = [];
+  const terms = [original.terms[0], { ...original.terms[0], number: 2, expression: "beta" }];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     const path = String(url);
     if (path.startsWith("/api/v1/collections?"))
@@ -145,7 +146,7 @@ it.each([false, true])("explains revision coverage (open=%s)", async (formOpen) 
       });
     if (path.endsWith("/revisions")) return problem(422, "Server detail", "incomplete_coverage");
     requests.push(JSON.parse(String(init?.body)));
-    return json({ ...oldSummary, state: "needs_review", unresolved_dates: 1 });
+    return json({ ...oldSummary, terms, state: "needs_review", unresolved_dates: 1 });
   });
   render(TermReportDrawer, {
     props: {
@@ -459,12 +460,17 @@ it("distinguishes recent reports with the same expression by their date ranges",
   document.head.append(style);
   try {
     const earlier = { ...original.terms[0], dates: { start: "2023-01-01", end: "2023-12-31" } };
+    const terms = [
+      original.terms[0],
+      { ...original.terms[0], number: 2, expression: "beta" },
+      { ...earlier, number: 3, expression: "gamma" },
+    ];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
       String(url).startsWith("/api/v1/collections?")
         ? json({ items: [], total: 0 })
         : json({
             items: [
-              { request: original, summary: oldSummary },
+              { request: { ...original, terms }, summary: { ...oldSummary, terms } },
               {
                 request: { ...original, terms: [earlier] },
                 summary: { ...oldSummary, id: "b".repeat(48), terms: [earlier] },
@@ -483,6 +489,8 @@ it("distinguishes recent reports with the same expression by their date ranges",
     const rows = await within(history).findAllByRole("listitem");
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("2024-01-01 to 2026-12-31");
+    expect(rows[0].textContent).toContain("2023-01-01 to 2023-12-31");
+    expect(rows[0].textContent!.match(/2024-01-01 to 2026-12-31/g)).toHaveLength(1);
     expect(rows[1].textContent).toContain("2023-01-01 to 2023-12-31");
     const details = rows[0].querySelector(".tool-row-wrap")!;
     expect(getComputedStyle(details).whiteSpace).not.toBe("nowrap");
