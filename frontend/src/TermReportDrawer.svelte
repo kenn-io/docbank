@@ -187,7 +187,9 @@
     }
     if (cause instanceof APIError && cause.code === "incomplete_coverage") {
       error = revising
-        ? "This report can't be revised because some documents have no searchable text or incomplete relationships. Run a new report with Count available text instead. You'll review the dates again."
+        ? editing
+          ? "This report can't be revised because some documents have no searchable text or incomplete relationships. In Options, choose Count available text, then create a new report. You'll review the dates again."
+          : "This report can't be revised because some documents have no searchable text or incomplete relationships. Choose Run report, open Options, choose Count available text, and create a new report. You'll review the dates again."
         : "The report didn't run because some documents have no searchable text or incomplete relationships. Open Options and choose Count available text to run it with those gaps shown in the coverage counts.";
       return;
     }

@@ -24,16 +24,16 @@ test("qualifies selected reports and original exports under a mount", async ({ p
   const scratch = await fixedTempDir(path.join(tmpdir(), "docbank-report-export-"));
   const vault = path.join(scratch, "vault");
   const basePath = "/archive";
-  const run = async (...args: string[]) =>
+  const run = async (args: string[], vaultPath = vault) =>
     (
       await exec(binary, args, {
         cwd: repository,
-        env: { ...process.env, DOCBANK_HOME: vault },
+        env: { ...process.env, DOCBANK_HOME: vaultPath },
         timeout: 90_000,
       })
     ).stdout.trim();
   const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-  const history = async () => JSON.parse(await run("search-export", "history", "--json"));
+  const history = async () => JSON.parse(await run(["search-export", "history", "--json"]));
   const post = (route: string) =>
     page.waitForResponse(
       (response) =>
@@ -46,10 +46,10 @@ test("qualifies selected reports and original exports under a mount", async ({ p
     if (!started) return;
     let pid: number | undefined;
     try {
-      const before = JSON.parse(await run("daemon", "status", "--json"));
+      const before = JSON.parse(await run(["daemon", "status", "--json"]));
       pid = before.pid;
-      if (before.running) await run("daemon", "stop");
-      const after = JSON.parse(await run("daemon", "status", "--json"));
+      if (before.running) await run(["daemon", "stop"]);
+      const after = JSON.parse(await run(["daemon", "status", "--json"]));
       if (after.running !== false) throw new Error("Daemon is still running");
     } catch (cause) {
       throw new Error(`Synthetic daemon ${pid ?? "unknown"} did not stop; retained ${scratch}`, {
@@ -64,30 +64,22 @@ test("qualifies selected reports and original exports under a mount", async ({ p
       mode: 0o600,
     });
     started = true; // Startup may leave the daemon running even if the command fails.
-    await run("daemon", "start");
+    await run(["daemon", "start"]);
     // Let legacy text maintenance see an empty vault so the fixture uses native text.
     await expect
       .poll(async () => {
-        const jobs: JobList = JSON.parse(await run("jobs", "--json"));
+        const jobs: JobList = JSON.parse(await run(["jobs", "--json"]));
         return jobs.items.find((job) => job.name === "maintenance:legacy-plain-text")?.status;
       })
       .toBe("completed");
     await test.step("explain incomplete coverage in a report from Searches", async () => {
       const testVault = path.join(scratch, "coverage-vault");
-      const coverageRun = async (...args: string[]) =>
-        (
-          await exec(binary, args, {
-            cwd: repository,
-            env: { ...process.env, DOCBANK_HOME: testVault },
-            timeout: 90_000,
-          })
-        ).stdout.trim();
       try {
         const source = path.join(scratch, "coverage.bin");
         await writeFile(source, Buffer.from([0x00, 0xff, 0x00, 0xff]), { mode: 0o600 });
-        await coverageRun("add", source, "--dest", "/");
-        const before = JSON.parse(await coverageRun("search-export", "history", "--json"));
-        await page.goto(await coverageRun("web", "--no-browser"));
+        await run(["add", source, "--dest", "/"], testVault);
+        const before = JSON.parse(await run(["search-export", "history", "--json"], testVault));
+        await page.goto(await run(["web", "--no-browser"], testVault));
         await page.getByRole("button", { name: "Searches", exact: true }).click();
         const searches = page.getByRole("main", { name: "Searches" });
         await searches.getByRole("button", { name: "Run report" }).click();
@@ -109,7 +101,9 @@ test("qualifies selected reports and original exports under a mount", async ({ p
         await expect(
           searches.getByRole("combobox", { name: /^Missing information:/ }),
         ).toHaveAccessibleName("Missing information: Stop report");
-        expect(JSON.parse(await coverageRun("search-export", "history", "--json"))).toEqual(before);
+        expect(JSON.parse(await run(["search-export", "history", "--json"], testVault))).toEqual(
+          before,
+        );
         await searches.getByRole("combobox", { name: /^Missing information:/ }).click();
         await page.getByRole("option", { name: "Count available text", exact: true }).click();
         const retrying = page.waitForResponse(
@@ -128,7 +122,7 @@ test("qualifies selected reports and original exports under a mount", async ({ p
           searches.locator("p.tool-muted").filter({ hasText: "1 missing text" }),
         ).toContainText("0 with incomplete relationships");
       } finally {
-        await coverageRun("daemon", "stop");
+        await run(["daemon", "stop"], testVault);
       }
     });
     const sources = new Map([
@@ -141,8 +135,8 @@ test("qualifies selected reports and original exports under a mount", async ({ p
     for (const [name, bytes] of sources) {
       const source = path.join(scratch, name);
       await writeFile(source, bytes, { mode: 0o600 });
-      await run("add", source, "--dest", "/");
-      const node: Node = JSON.parse(await run("stat", `/${name}`, "--json"));
+      await run(["add", source, "--dest", "/"]);
+      const node: Node = JSON.parse(await run(["stat", `/${name}`, "--json"]));
       expect(node.blob_hash).toBe(sha256(bytes));
       expect(node.size).toBe(bytes.length);
       nodes.push(node);
@@ -156,7 +150,7 @@ test("qualifies selected reports and original exports under a mount", async ({ p
       await expect
         .poll(
           async () => {
-            const result = JSON.parse(await run("search", term, "--json"));
+            const result = JSON.parse(await run(["search", term, "--json"]));
             return result.hits
               .map((row: { node: Node }) => row.node.id)
               .sort((a: number, b: number) => a - b);
@@ -171,7 +165,7 @@ test("qualifies selected reports and original exports under a mount", async ({ p
       sha256: node.blob_hash!,
     }));
     const members = identities.map((id, i) => ({ ...id, size: nodes[i]!.size }));
-    const issued = new URL(await run("web", "--no-browser"));
+    const issued = new URL(await run(["web", "--no-browser"]));
     const session = new URLSearchParams(issued.hash.slice(1)).get("web_session");
     if (!session) throw new Error("Synthetic web session missing");
     try {
@@ -508,9 +502,9 @@ test("qualifies selected reports and original exports under a mount", async ({ p
       await download.saveAs(destination!);
       expect(await download.failure()).toBeNull();
     }
-    expect(await run("search-export", "verify", packet)).toContain("internally consistent: true");
+    expect(await run(["search-export", "verify", packet])).toContain("internally consistent: true");
     const extractedCSV = path.join(scratch, "extracted.csv");
-    await run("search-export", "csv", packet, "--output", extractedCSV);
+    await run(["search-export", "csv", packet, "--output", extractedCSV]);
 
     // Independent readers use fixture bytes and literal outcomes, never the report calculator.
     const evidence = path.join(scratch, "expected.json");
@@ -636,8 +630,8 @@ print('Verified report evidence, CSV and all three original byte streams')
         "Replacement content. Document dated 2024-05-06.\n",
         { mode: 0o600 },
       );
-      await run("add", path.join(scratch, "one.txt"), "--dest", "/", "--replace");
-      const replaced: Node = JSON.parse(await run("stat", "/one.txt", "--json"));
+      await run(["add", path.join(scratch, "one.txt"), "--dest", "/", "--replace"]);
+      const replaced: Node = JSON.parse(await run(["stat", "/one.txt", "--json"]));
       expect(replaced.current_version_id).not.toBe(one.current_version_id);
       expect(replaced.blob_hash).not.toBe(one.blob_hash);
       const downloading = page.waitForEvent("download");
@@ -684,9 +678,9 @@ print('Verified report evidence, CSV and all three original byte streams')
     });
 
     await stop();
-    expect(await run("search-export", "verify", packet)).toContain("internally consistent: true");
+    expect(await run(["search-export", "verify", packet])).toContain("internally consistent: true");
     await verifyArtifacts();
-    expect(JSON.parse(await run("daemon", "status", "--json")).running).toBe(false);
+    expect(JSON.parse(await run(["daemon", "status", "--json"])).running).toBe(false);
     await exec(
       "python3",
       [
