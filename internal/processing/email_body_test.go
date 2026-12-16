@@ -32,6 +32,19 @@ func TestEmailHeaderFirstUnitLimit(t *testing.T) {
 	}
 }
 
+func TestEmailHeaderDisplayBudgetIncludesSeparators(t *testing.T) {
+	first := strings.Repeat("a", (1<<20)-1)
+	second := "b"
+	header := emailHeaderText(document.EmailFieldsV1{
+		From:    []document.EmailDecodedFieldV1{{State: document.EmailInterpretationDecoded, Text: &first}},
+		Subject: []document.EmailDecodedFieldV1{{State: document.EmailInterpretationDecoded, Text: &second}},
+	})
+	require.Equal(t, first+"\n"+second, header)
+	units, err := headerFirst(t.Context(), nil, header)
+	require.NoError(t, err)
+	require.Len(t, units, 2)
+}
+
 func TestEmailHeaderPreservesBodySegments(t *testing.T) {
 	profile, err := document.EmailBodyProfileV1(emailmime.Recipe())
 	require.NoError(t, err)

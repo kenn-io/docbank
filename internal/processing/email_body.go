@@ -36,11 +36,7 @@ func emailHeaderText(fields document.EmailFieldsV1) string {
 			}
 		}
 	}
-	header := strings.Join(values, "\n")
-	if len(header) > 1<<20 {
-		return ""
-	}
-	return header
+	return strings.Join(values, "\n")
 }
 
 func headerFirst(ctx context.Context, body []document.SourceEvidenceUnitV1, header string) ([]document.SourceEvidenceUnitV1, error) {
@@ -50,6 +46,9 @@ func headerFirst(ctx context.Context, body []document.SourceEvidenceUnitV1, head
 	units, err := bodyUnits(ctx, header)
 	if err != nil {
 		return nil, err
+	}
+	if len(units)+len(body) > 17 {
+		return body, nil
 	}
 	units = append(units, body...)
 	for i := range units {
@@ -280,7 +279,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 		return errors.New("selected email body bytes differ from canonical reference")
 	}
 	text, err := emailBodyText(ctx, selected.Kind, body)
-	if err == nil && strings.TrimSpace(text) == "" && (len(body) == 0 || emailViewHeader(view) == "") {
+	if err == nil && strings.TrimSpace(text) == "" && emailViewHeader(view) == "" {
 		err = emailBodyUnavailableError("empty_body")
 	}
 	var staged StagedRendition

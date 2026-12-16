@@ -93,7 +93,8 @@ func TestEmailSearchDecodedHeadersAndEmptyBodies(t *testing.T) {
 		{"encoded", "From: =?UTF-8?Q?Zelda_Quux?= <z@example.test>\r\nSubject: =?UTF-8?Q?marmot_invoice?=\r\n\r\nbill", "marmot", "available"},
 		{"nul", "From: Zelda <z@example.test>\r\nSubject: =?UTF-8?Q?marmot=00invoice?=\r\n\r\nbill", "Zelda", "available"},
 		{"image", "Subject: marmot\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:image\">", "marmot", "available"},
-		{"empty", "Subject: marmot\r\nContent-Type: text/plain\r\n\r\n", "marmot", "unavailable"},
+		{"empty", "Subject: marmot\r\nContent-Type: text/plain\r\n\r\n", "marmot", "available"},
+		{"unsupported", "Subject: marmot\r\nContent-Type: application/pdf\r\n\r\nPDF", "marmot", "unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newEmailPipelineFixture(t)
@@ -107,7 +108,7 @@ func TestEmailSearchDecodedHeadersAndEmptyBodies(t *testing.T) {
 				require.Len(t, hits, 1)
 			} else {
 				require.Empty(t, hits)
-				require.Equal(t, "empty_body", *view.BodySearch.Reason)
+				require.Equal(t, "no_supported_body", *view.BodySearch.Reason)
 			}
 		})
 	}
@@ -726,9 +727,27 @@ func TestEmailBackfillAddsHeadersToOldGeneration(t *testing.T) {
 	missing, err := f.catalog.MissingEmailTargetsAfter(t.Context(), fingerprint, profile, "", 100)
 	require.NoError(t, err)
 	require.Len(t, missing, 1)
+	failure := errors.New("temporary body publication failure")
+	catalog := emailFaultCatalog{Store: f.catalog, body: func(context.Context, store.EmailBodyPublication) (store.LexicalGeneration, error) {
+		return store.LexicalGeneration{}, failure
+	}}
+	_, err = ensureEmailTarget(t.Context(), catalog, f.blobs, f.spool, target)
+	require.ErrorIs(t, err, failure)
+	pending, err := f.catalog.EmailMetadata(t.Context(), target.Version.ID)
+	require.NoError(t, err)
+	require.Equal(t, "pending", pending.BodySearch.State)
+	hits, _, err = f.catalog.SearchPage(t.Context(), "bill", 10)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
 	count, err := BackfillEmailTargets(t.Context(), f.catalog, f.blobs, f.spool, missing)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
+	oldProfile, err := document.EmailBodyProfileV1(old.Evidence.Recipe)
+	require.NoError(t, err)
+	_, fingerprints, err := document.CanonicalProfile(oldProfile)
+	require.NoError(t, err)
+	_, err = f.catalog.ActiveRendition(t.Context(), target.Version.ID, fingerprints.Profile)
+	require.ErrorIs(t, err, store.ErrNotFound)
 	for _, term := range []string{"Zelda", "marmot", "bill"} {
 		hits, _, err = f.catalog.SearchPage(t.Context(), term, 10)
 		require.NoError(t, err)

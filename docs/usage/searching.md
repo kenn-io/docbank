@@ -666,10 +666,11 @@ selected outer body and the decoded sender and subject as separate text. A
 query matches the header or the body, not both together. Other headers,
 alternate bodies, nested messages, and attachments stay out of ordinary search.
 Docbank converts HTML to bounded visible text before publication. A message
-with no usable body, an encrypted message, or a zero-byte body has no search
-text, including its headers. When one alternative exceeds the limit, a usable
-alternative can still be selected. A body requiring more than 16 text units is
-indexed without its headers. Meaning-only search does not cover email.
+with no selectable body, such as a message with only a PDF body, or an encrypted
+message has no search text, including its headers. A selected empty body can
+still make its sender and subject searchable. When the body and headers exceed
+17 text units together, only the body is indexed. Meaning-only search does not
+cover email.
 Previously imported email is reindexed in the background.
 
 At new import, Docbank declares `.eml`, `.EML`, and mixed-case variants as

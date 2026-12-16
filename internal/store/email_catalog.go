@@ -303,12 +303,6 @@ func (s *Store) publishEmailGenerationTx(ctx context.Context, tx *sql.Tx, p Emai
 		if err != nil {
 			return err
 		}
-		// Re-selecting the same inventory leaves its valid body and timestamps alone.
-		if _, err = deleteRenditionHeadsTx(ctx, tx, s.postgresSchema != "", `attachment_id IN (
-   SELECT b.rendition_attachment_id FROM email_body_results b JOIN email_attachments a ON a.attachment_id=b.email_attachment_id
-   WHERE a.content_version_id=$1 AND a.attachment_id<>$2) AND NOT EXISTS (SELECT 1 FROM email_heads WHERE content_version_id=$3 AND attachment_id=$4)`, version.ID, attachment.ID, version.ID, attachment.ID); err != nil {
-			return err
-		}
 		headResult, err := tx.ExecContext(ctx, `INSERT INTO email_heads(content_version_id,attachment_id,published_at) VALUES($1,$2,$3) ON CONFLICT(content_version_id) DO UPDATE SET attachment_id=excluded.attachment_id,published_at=excluded.published_at WHERE email_heads.attachment_id<>excluded.attachment_id`, version.ID, attachment.ID, attachment.AttachedAt)
 		if err != nil {
 			return err

@@ -286,8 +286,18 @@ func (s *Store) RecordEmailBodyUnavailable(ctx context.Context, emailAttachmentI
 		if err := validateEmailBodyShape(v, r); err != nil {
 			return err
 		}
+		if err := s.deleteSupersededEmailBodyHeads(ctx, tx, v.Version.ID, emailAttachmentID); err != nil {
+			return err
+		}
 		return insertEmailBodyResult(ctx, tx, v.Version.ID, r)
 	})
+}
+
+func (s *Store) deleteSupersededEmailBodyHeads(ctx context.Context, tx *sql.Tx, versionID, emailAttachmentID string) error {
+	_, err := deleteRenditionHeadsTx(ctx, tx, s.postgresSchema != "", `attachment_id IN (
+ SELECT b.rendition_attachment_id FROM email_body_results b JOIN email_attachments a ON a.attachment_id=b.email_attachment_id
+ WHERE a.content_version_id=$1 AND a.attachment_id<>$2)`, versionID, emailAttachmentID)
+	return err
 }
 
 // validateEmailBodyBuild binds the local receipt to independently loaded MIME
@@ -375,6 +385,9 @@ func (s *Store) PublishEmailBody(ctx context.Context, p EmailBodyPublication) (L
 			return fmt.Errorf("%w: conflicting permanent body result", ErrEmailCorrupt)
 		}
 		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if err := s.deleteSupersededEmailBodyHeads(ctx, tx, v.Version.ID, p.EmailAttachmentID); err != nil {
 			return err
 		}
 		generation, err = extendLexicalHeadTx(ctx, tx, []string{a.BuildID}, s.postgresSchema != "")
