@@ -305,6 +305,7 @@ type Watcher struct {
 	beforeFile       func(context.Context, string) error
 	rejected         map[string]struct{}
 	immediate        bool
+	accessSettled    bool
 	ing              *Ingester
 	vaultRoot        string
 	vaultDirs        []fs.FileInfo
@@ -1178,6 +1179,18 @@ func (w *Watcher) nextAdmissionRetry() (time.Time, bool) {
 	return next, !next.IsZero()
 }
 
+// scanChecking scans the tree, reporting checking until one scan has read the
+// folder without error. Later scans are routine and stay quiet.
+func (w *Watcher) scanChecking(ctx context.Context, root *watchRoot, seen map[string]struct{}, hints watchScanHints, inventory *watchInventory) error {
+	if !w.accessSettled {
+		jobs.ReportChecking(ctx, true)
+		defer jobs.ReportChecking(ctx, false)
+	}
+	err := w.scanDirectory(ctx, root, root.root, "", seen, hints, inventory)
+	w.accessSettled = w.accessSettled || err == nil
+	return err
+}
+
 func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watchScanHints) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -1206,10 +1219,7 @@ func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watc
 			}
 		}
 	}
-	jobs.ReportChecking(ctx, true)
-	err := w.scanDirectory(ctx, root, root.root, "", seen, hints, inventory)
-	jobs.ReportChecking(ctx, false)
-	if err != nil {
+	if err := w.scanChecking(ctx, root, seen, hints, inventory); err != nil {
 		return false, fmt.Errorf("scanning watch %q: %w", w.config.Name, err)
 	}
 	retained := make(map[string]struct{})
