@@ -82,17 +82,6 @@ func headerFirst(ctx context.Context, header, body string, unitBytes, maxSegment
 	return units, nil
 }
 
-func emailViewHeader(view store.EmailMetadataView) string {
-	if view.Evidence.Inventory != nil {
-		for _, message := range view.Evidence.Inventory.Messages {
-			if message.Path == "1" {
-				return emailHeaderText(message.Fields)
-			}
-		}
-	}
-	return ""
-}
-
 type emailBodyUnavailableError string
 
 func (e emailBodyUnavailableError) Error() string { return string(e) }
@@ -110,12 +99,6 @@ func literalBlock(s string) string {
 	fence := strings.Repeat("`", max(3, longest+1))
 	return fence + "\n" + s + "\n" + fence
 }
-func emailUnit(text string) document.SourceEvidenceUnitV1 {
-	return document.SourceEvidenceUnitV1{Text: text,
-		Locator: document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorGeneric,
-			IndexOrigin: document.EvidenceIndexOriginNone}}
-}
-
 func bodyUnits(ctx context.Context, s string, unitBytes int) ([]document.SourceEvidenceUnitV1, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -145,9 +128,11 @@ func bodyUnits(ctx context.Context, s string, unitBytes int) ([]document.SourceE
 		if len(block) > 4_000_000 {
 			return nil, errors.New("email body source unit bound invariant failed")
 		}
-		unit := emailUnit(block)
-		unit.Order = len(units)
-		units = append(units, unit)
+		units = append(units,
+			document.SourceEvidenceUnitV1{Order: len(units),
+				Text: block,
+				Locator: document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorGeneric,
+					IndexOrigin: document.EvidenceIndexOriginNone}})
 		s = s[end:]
 	}
 	return units, nil
@@ -270,9 +255,15 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 		return err
 	}
 	var selected *document.EmailAlternativeV1
+	var header string
 	if view.Evidence.Inventory != nil {
 		for _, message := range view.Evidence.Inventory.Messages {
-			if message.Path != "1" || message.SelectedBodyPath == nil {
+			if message.Path != "1" {
+				continue
+			}
+			// Mail whose body can't be indexed is still found by its sender and subject.
+			header = emailHeaderText(message.Fields)
+			if message.SelectedBodyPath == nil {
 				continue
 			}
 			for _, alternative := range message.Alternatives {
@@ -283,8 +274,6 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 			}
 		}
 	}
-	// Mail whose body can't be indexed is still found by its sender and subject.
-	header := emailViewHeader(view)
 	var text, reason string
 	var partPath *string
 	switch {
