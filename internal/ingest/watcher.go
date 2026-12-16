@@ -346,8 +346,8 @@ func (w *Watcher) reportAdmission(ctx context.Context, scanErr error) {
 		summary := admissionSummary
 		if scanErr != nil {
 			summary = "Watch scan has errors; processing couldn't be queued and will retry automatically."
-			if safe, ok := errors.AsType[*jobs.SummaryError](scanErr); ok && safe.Summary != "" {
-				summary = safe.Summary + " " + admissionSummary
+			if safe := scanSummary(scanErr); safe != "" {
+				summary = safe + " " + admissionSummary
 			}
 		}
 		errs := []error{scanErr}
@@ -357,7 +357,15 @@ func (w *Watcher) reportAdmission(ctx context.Context, scanErr error) {
 		jobs.ReportErrorSummary(ctx, errors.Join(errs...), summary)
 		return
 	}
-	jobs.ReportError(ctx, scanErr)
+	jobs.ReportErrorSummary(ctx, scanErr, scanSummary(scanErr))
+}
+
+// scanSummary returns the browser-safe summary a scan error carries, if any.
+func scanSummary(scanErr error) string {
+	if safe, ok := errors.AsType[*jobs.SummaryError](scanErr); ok {
+		return safe.Summary
+	}
+	return ""
 }
 
 // reportWork marks the job busy and records that this scan did work.
