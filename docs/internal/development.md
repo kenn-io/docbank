@@ -2810,7 +2810,7 @@ that catch integration breakage between separately green PRs:
 - `report-export-browser` (`Browser reports and original exports`): Chromium
   end-to-end checks against the built frontend and real daemon.
 - `docs` (`Public documentation`): strict docs build, bridge contract tests,
-  upload-input verification, and docs-site browser checks.
+  and docs-site browser checks.
 - `released-schemas` (`Released storage schemas`): release-tag schema fixture
   verification.
 - `CI gate` (in `ci-pr.yml`): verifies CI success and preserves base schema

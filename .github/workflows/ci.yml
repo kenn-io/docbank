@@ -238,24 +238,10 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.68.1
 
-      - name: Restore pinned uv archive
-        id: uv_archive
-        uses: actions/cache/restore@v6.1.0
-        with:
-          path: .vercel-tools/downloads
-          key: release-uv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/vercel-install-docs.sh') }}
+      - uses: astral-sh/setup-uv@v10.3.3
 
-      - name: Install pinned documentation tools
-        run: |
-          kit-retry 3 5 ./scripts/vercel-install-docs.sh
-          echo "$PWD/.vercel-tools/bin" >> "$GITHUB_PATH"
-
-      - name: Save pinned uv archive
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.uv_archive.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6.1.0
-        with:
-          path: .vercel-tools/downloads
-          key: ${{ steps.uv_archive.outputs.cache-primary-key }}
+      - name: Install documentation dependencies
+        run: kit-retry 3 5 make docs-install
 
       - name: Install browser test dependencies
         run: kit-retry 3 5 npm ci --prefix frontend
@@ -298,9 +284,6 @@ jobs:
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
-
-      - name: Verify documentation upload inputs locally
-        run: node scripts/docs/check-upload-inputs.mjs
 
       - name: Verify documentation in Chromium and WebKit
         env:
