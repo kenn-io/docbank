@@ -533,6 +533,12 @@ export class Photos {
     this.expired = false;
     this.replacement = undefined;
     this.error = "";
+    return this.loadAfterRestart(jump);
+  }
+
+  // An aborted refresh can't reveal the editor it concealed.
+  private loadAfterRestart(jump?: string) {
+    if (jump !== undefined && this.authored.concealed) void this.revalidateAuthored(() => true);
     return this.loadMore();
   }
 
@@ -1166,11 +1172,22 @@ export class Photos {
     return this.snapshotID ? this.refresh(undefined, true).catch(() => {}) : this.refresh();
   }
 
+  // An explicit refresh finishes a jump that failed instead of reloading the old window.
+  private async replaceView(
+    preserve: (() => (() => Promise<void>) | undefined) | undefined,
+    live: boolean,
+  ) {
+    if (live || this.pendingFrom === undefined)
+      return this.replace("refresh", preserve, live && this.resumeStaged, live);
+    this.error = "";
+    return !!(await this.loadMore(preserve))?.accepted;
+  }
+
   async refresh(preserve?: () => (() => Promise<void>) | undefined, live = false) {
     this.timelineController.abort();
     this.timelineLoading = false;
     const timeline = this.loadTimeline();
-    const done = await this.replace("refresh", preserve, live && this.resumeStaged, live);
+    const done = await this.replaceView(preserve, live);
     if (!live) return done;
     // Live refreshes report failure, of the list or the reads that follow it, so the watcher tries again.
     await Promise.all([timeline, this.facetsRead]);

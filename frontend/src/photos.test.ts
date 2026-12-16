@@ -3140,6 +3140,57 @@ it("continues paging the old view after cancelling a timeline jump", async () =>
   photos.dispose();
 });
 
+it("refreshes to the newest photos after Show newer fails", async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(response([photo(1)]))
+    .mockResolvedValueOnce(Response.json({ detail: "Unavailable" }, { status: 503 }))
+    .mockResolvedValueOnce(response([photo(2)]));
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  photos.from = "2025-01";
+  await photos.showNewer("2025-01");
+  await photos.refresh();
+  expect(JSON.parse(fetcher.mock.calls[2]![1].body as string).jump_month).toBeUndefined();
+  expect(photos.from).toBe("");
+  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-2"]);
+  photos.dispose();
+});
+
+it.each(["jump", "show newer"] as const)(
+  "restores the metadata editor when %s interrupts a refresh",
+  async (action) => {
+    let finish!: (reply: Response) => void;
+    let initial = true;
+    const fetcher = vi.fn((_url: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string);
+      if (body.query.filters.asset_ids) return Promise.resolve(response([photo(1)]));
+      if (initial) {
+        initial = false;
+        return Promise.resolve(response([photo(1)]));
+      }
+      if (!finish) return new Promise<Response>((resolve) => (finish = resolve));
+      return Promise.resolve(response([photo(2)]));
+    });
+    stubPhotoFetch(fetcher);
+    const photos = new Photos("scoped", vi.fn());
+    await photos.loadMore();
+    photos.check("photo-1", true, false, ["photo-1"]);
+    photos.authored.targets = [preparedPhoto(1)];
+    const refresh = photos.refresh();
+    expect(photos.authored.concealed).toBe(true);
+    if (action === "jump") await photos.jumpTo("2024-02", false);
+    else await photos.showNewer("2025-01");
+    finish(response([photo(1)]));
+    await refresh;
+    await waitFor(() => expect(photos.authored.concealed).toBe(false));
+    expect(photos.authored.validating).toBe(false);
+    expect([...photos.selectedIDs]).toEqual(["photo-1"]);
+    photos.dispose();
+  },
+);
+
 it("seeks a loaded month after a failed timeline jump", async () => {
   const fetcher = vi
     .fn()
