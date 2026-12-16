@@ -506,7 +506,7 @@
   }
   th,
   td {
-    padding: var(--space-2) 0;
+    padding: var(--space-2) var(--space-3) var(--space-2) 0;
     border-bottom: 1px solid var(--border-muted);
     text-align: left;
   }
@@ -528,6 +528,7 @@
     vertical-align: top;
   }
   td.actions {
+    padding-right: 0;
     text-align: right;
   }
   td .controls {
@@ -547,7 +548,7 @@
       gap: var(--space-2);
     }
     .jobs {
-      padding-inline: var(--space-3);
+      padding-inline: var(--space-3) var(--space-5);
     }
     .busy-count {
       white-space: nowrap;
