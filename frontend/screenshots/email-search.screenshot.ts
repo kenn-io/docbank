@@ -37,7 +37,9 @@ test("finds email by body, sender, and subject", async ({ page }) => {
       await search.fill(term);
       const response = page.waitForResponse((response) => {
         const url = new URL(response.url());
-        return url.pathname === "/api/v1/search" && url.searchParams.get("q") === term && response.ok();
+        return (
+          url.pathname === "/api/v1/search" && url.searchParams.get("q") === term && response.ok()
+        );
       });
       await search.press("Enter");
       await response;
