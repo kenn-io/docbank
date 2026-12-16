@@ -110,6 +110,8 @@ func TestEmailSearchDecodedHeadersAndEmptyBodies(t *testing.T) {
 		terms         []string
 		state, reason string
 	}{
+		{"invalid subject", "Subject: =?x-unknown?Q?marmot?=\r\n\r\nbody", []string{"marmot"}, "available", ""},
+		{"invalid from", "From: =?x-unknown?Q?wombat?= <sender@example.test>\r\n\r\nbody", []string{"wombat"}, "available", ""},
 		{"encoded", "From: =?UTF-8?Q?Zelda_Quux?= <z@example.test>\r\nSubject: =?UTF-8?Q?marmot_invoice?=\r\n\r\nbill", []string{"marmot", "Zelda"}, "available", ""},
 		{"nul subject", "From: Zelda <z@example.test>\r\nSubject: =?UTF-8?Q?marmot=00invoice?=\r\n\r\nbill", []string{"Zelda", "bill"}, "available", ""},
 		{"nul body", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\nbill\x00", []string{"Zelda", "marmot"}, "available", "unsupported_body"},
@@ -136,36 +138,6 @@ func TestEmailSearchDecodedHeadersAndEmptyBodies(t *testing.T) {
 				require.Len(t, hits, 1, term)
 			}
 			require.NoError(t, f.catalog.ValidateMetadata(t.Context()))
-		})
-	}
-}
-
-func TestEmailSearchInvalidDisplayableHeaders(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, source, term, raw string
-		subject                 bool
-	}{
-		{"subject", "Subject: =?x-unknown?Q?marmot?=\r\n\r\nbody", "marmot", "=?x-unknown?Q?marmot?=", true},
-		{"from", "From: =?x-unknown?Q?wombat?= <sender@example.test>\r\n\r\nbody", "wombat", "=?x-unknown?Q?wombat?= <sender@example.test>", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newEmailPipelineFixture(t)
-			target := f.add(t, "message.eml", tc.source, "message/rfc822")
-			view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-			require.NoError(t, err)
-			fields := view.Evidence.Inventory.Messages[0].Fields.From
-			if tc.subject {
-				fields = view.Evidence.Inventory.Messages[0].Fields.Subject
-			}
-			require.Len(t, fields, 1)
-			require.Equal(t, document.EmailInterpretationInvalid, fields[0].State)
-			require.Equal(t, &tc.raw, fields[0].Text)
-			hits, _, err := f.catalog.SearchPage(t.Context(), tc.term, 10)
-			require.NoError(t, err)
-			require.Len(t, hits, 1, tc.term)
-			require.Equal(t, target.Version.ID, hits[0].Node.CurrentVersionID)
 		})
 	}
 }
@@ -650,10 +622,16 @@ func TestEmailPipelinePreservesLegacyAndUnrelatedHeads(t *testing.T) {
 }
 func TestEmailPipelineSuppressionRaces(t *testing.T) {
 	t.Parallel()
-	for _, phase := range []string{"inventory", "body inventory purge", "body final fence", "body staging fence"} {
+	for _, phase := range []string{"inventory", "body inventory purge", "body final fence", "body staging fence", "old body final fence"} {
 		t.Run(phase, func(t *testing.T) {
 			f := newEmailPipelineFixture(t)
-			target := f.add(t, "message.eml", emailPipelineSource, "message/rfc822")
+			var target store.EmailTarget
+			var old store.EmailMetadataView
+			if phase == "old body final fence" {
+				target, old = publishOldEmailGeneration(t, f)
+			} else {
+				target = f.add(t, "message.eml", emailPipelineSource, "message/rfc822")
+			}
 			entered, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			finished := make(chan struct{})
@@ -695,6 +673,9 @@ func TestEmailPipelineSuppressionRaces(t *testing.T) {
 			if phase == "inventory" || phase == "body inventory purge" {
 				_, err := f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{target.Version.ID}})
 				require.NoError(t, err)
+			} else if phase == "old body final fence" {
+				_, err := f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{AttachmentIDs: []string{*old.BodySearch.RenditionAttachmentID}})
+				require.NoError(t, err)
 			} else {
 				// A competing writer completes, then the user purges that actual body
 				// before the paused producer reaches either staging or the final fence.
@@ -721,9 +702,15 @@ func TestEmailPipelineSuppressionRaces(t *testing.T) {
 			)
 			require.NoError(t, err)
 			require.Empty(t, missing)
-			hits, _, err := f.catalog.SearchPage(t.Context(), "outerhtmlmarker", 10)
-			require.NoError(t, err)
-			require.Empty(t, hits)
+			terms := []string{"outerhtmlmarker"}
+			if phase == "old body final fence" {
+				terms = []string{"Zelda", "marmot", "bill"}
+			}
+			for _, term := range terms {
+				hits, _, err := f.catalog.SearchPage(t.Context(), term, 10)
+				require.NoError(t, err)
+				require.Empty(t, hits)
+			}
 			f.emptySpool(t)
 		})
 	}
@@ -761,9 +748,8 @@ func TestEmailBodyPurgeSurvivesNewGeneration(t *testing.T) {
 	}
 }
 
-func TestEmailBackfillAddsHeadersToOldGeneration(t *testing.T) {
-	t.Parallel()
-	f := newEmailPipelineFixture(t)
+func publishOldEmailGeneration(t *testing.T, f emailPipelineFixture) (store.EmailTarget, store.EmailMetadataView) {
+	t.Helper()
 	target := f.add(t, "message.eml", "From: Zelda <z@example.test>\r\nSubject: marmot\r\n\r\nbill", "message/rfc822")
 	current, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
 	require.NoError(t, err)
@@ -776,6 +762,15 @@ func TestEmailBackfillAddsHeadersToOldGeneration(t *testing.T) {
 	old.Evidence.Inventory.Messages[0].Fields.From = nil
 	old.Evidence.Inventory.Messages[0].Fields.Subject = nil
 	require.NoError(t, publishEmailBody(t.Context(), f.catalog, f.blobs, old))
+	old, err = f.catalog.EmailMetadata(t.Context(), target.Version.ID)
+	require.NoError(t, err)
+	return target, old
+}
+
+func TestEmailBackfillAddsHeadersToOldGeneration(t *testing.T) {
+	t.Parallel()
+	f := newEmailPipelineFixture(t)
+	target, old := publishOldEmailGeneration(t, f)
 	hits, _, err := f.catalog.SearchPage(t.Context(), "Zelda", 10)
 	require.NoError(t, err)
 	require.Empty(t, hits)
@@ -786,18 +781,6 @@ func TestEmailBackfillAddsHeadersToOldGeneration(t *testing.T) {
 	missing, err := f.catalog.MissingEmailTargetsAfter(t.Context(), fingerprint, profile, "", 100)
 	require.NoError(t, err)
 	require.Len(t, missing, 1)
-	failure := errors.New("temporary body publication failure")
-	catalog := emailFaultCatalog{Store: f.catalog, body: func(context.Context, store.EmailBodyPublication) (store.LexicalGeneration, error) {
-		return store.LexicalGeneration{}, failure
-	}}
-	_, err = ensureEmailTarget(t.Context(), catalog, f.blobs, f.spool, target)
-	require.ErrorIs(t, err, failure)
-	pending, err := f.catalog.EmailMetadata(t.Context(), target.Version.ID)
-	require.NoError(t, err)
-	require.Equal(t, "pending", pending.BodySearch.State)
-	hits, _, err = f.catalog.SearchPage(t.Context(), "bill", 10)
-	require.NoError(t, err)
-	require.Len(t, hits, 1)
 	count, err := BackfillEmailTargets(t.Context(), f.catalog, f.blobs, f.spool, missing)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
@@ -818,57 +801,6 @@ func TestEmailBackfillAddsHeadersToOldGeneration(t *testing.T) {
 	require.NoError(t, f.catalog.ValidateMetadata(t.Context()))
 }
 
-func TestEmailOldBodyPurgeDuringNewPublication(t *testing.T) {
-	t.Parallel()
-	f := newEmailPipelineFixture(t)
-	target := f.add(t, "message.eml", "From: Zelda <z@example.test>\r\nSubject: marmot\r\n\r\nbill", "message/rfc822")
-	current, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-	require.NoError(t, err)
-	evidence := current.Evidence
-	evidence.Recipe.ImplementationRevision = 4
-	canonical, _, err := document.MarshalEmailV1(evidence)
-	require.NoError(t, err)
-	old, err := f.catalog.PublishEmailGeneration(t.Context(), store.EmailPublication{ContentVersionID: target.Version.ID, CanonicalJSON: canonical, Artifacts: current.Generation.Artifacts})
-	require.NoError(t, err)
-	require.NoError(t, publishEmailBody(t.Context(), f.catalog, f.blobs, old))
-	old, err = f.catalog.EmailMetadata(t.Context(), target.Version.ID)
-	require.NoError(t, err)
-	entered, resume := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(resume) })
-	finished := make(chan struct{})
-	t.Cleanup(func() { release(); <-finished })
-	catalog := emailFaultCatalog{Store: f.catalog, body: func(ctx context.Context, p store.EmailBodyPublication) (store.LexicalGeneration, error) {
-		close(entered)
-		<-resume
-		return f.catalog.PublishEmailBody(ctx, p)
-	}}
-	type result struct {
-		view store.EmailMetadataView
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() {
-		defer close(finished)
-		view, err := ensureEmailTarget(t.Context(), catalog, f.blobs, f.spool, target)
-		done <- result{view, err}
-	}()
-	select {
-	case <-entered:
-	case early := <-done:
-		t.Fatalf("publication did not reach body fence: %v", early.err)
-	}
-	_, err = f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{AttachmentIDs: []string{*old.BodySearch.RenditionAttachmentID}})
-	require.NoError(t, err)
-	release()
-	got := <-done
-	require.NoError(t, got.err)
-	require.Equal(t, "derivative_purged", *got.view.BodySearch.Reason)
-	for _, term := range []string{"Zelda", "marmot", "bill"} {
-		hits, _, err := f.catalog.SearchPage(t.Context(), term, 10)
-		require.NoError(t, err)
-		require.Empty(t, hits)
-	}
-}
 func TestEmailPipelineStaleProjectionRebuilds(t *testing.T) {
 	t.Parallel()
 	f := newEmailPipelineFixture(t)

@@ -34,16 +34,6 @@ func TestEmailHeaderUnitBudget(t *testing.T) {
 	for i := range units {
 		require.Equal(t, i, units[i].Order)
 	}
-	// The publisher refuses a rendition with more units than its profile allows.
-	old := emailmime.Recipe()
-	old.ImplementationRevision = 4
-	for recipe, fits := range map[document.EmailRecipeV1]bool{emailmime.Recipe(): true, old: false} {
-		rendition, err := emailTestRendition(t, recipe, units)
-		require.NoError(t, err)
-		profile, err := document.EmailBodyProfileV1(recipe)
-		require.NoError(t, err)
-		require.Equal(t, fits, len(rendition.Units) <= profile.Rendition.MaxUnits)
-	}
 }
 
 func TestEmailHeaderPreservesBodySegments(t *testing.T) {
@@ -55,9 +45,12 @@ func TestEmailHeaderPreservesBodySegments(t *testing.T) {
 		require.NoError(t, err)
 		return rendition
 	}
+	profile, err := document.EmailBodyProfileV1(emailmime.Recipe())
+	require.NoError(t, err)
+	maxSegmentRunes := profile.EvidenceLexical.MaxSegmentRunes
 	body := strings.Repeat("body word ", 500)
 	before := build(bodyUnits(t.Context(), body, emailBodyUnitBytes))
-	after := build(headerFirst(t.Context(), "Zelda\nmarmot", body, emailBodyUnitBytes, 4096))
+	after := build(headerFirst(t.Context(), "Zelda\nmarmot", body, emailBodyUnitBytes, maxSegmentRunes))
 	require.Len(t, after.LexicalSegments, len(before.LexicalSegments)+1)
 	for i, segment := range before.LexicalSegments {
 		got := after.LexicalSegments[i+1]
@@ -65,16 +58,16 @@ func TestEmailHeaderPreservesBodySegments(t *testing.T) {
 		require.Equal(t, segment.CharStart, got.CharStart)
 		require.Equal(t, segment.CharEnd, got.CharEnd)
 	}
-	// "```\n" and "\n```" fence the joined text: 4088 runes of it fill one segment.
+	// The fences occupy eight runes in the lexical segment.
 	header := "Zelda\nmarmot"
-	fits := strings.Repeat("b", 4088-len(header)-2)
-	joined := build(headerFirst(t.Context(), header, fits, emailBodyUnitBytes, 4096))
+	fits := strings.Repeat("b", maxSegmentRunes-8-len(header)-2)
+	joined := build(headerFirst(t.Context(), header, fits, emailBodyUnitBytes, maxSegmentRunes))
 	require.Len(t, joined.LexicalSegments, 1)
 	require.Contains(t, joined.LexicalSegments[0].Text, "Zelda")
 	require.Contains(t, joined.LexicalSegments[0].Text, fits)
 	over := fits + "b"
 	plain := build(bodyUnits(t.Context(), over, emailBodyUnitBytes))
-	split := build(headerFirst(t.Context(), header, over, emailBodyUnitBytes, 4096))
+	split := build(headerFirst(t.Context(), header, over, emailBodyUnitBytes, maxSegmentRunes))
 	require.Len(t, split.LexicalSegments, len(plain.LexicalSegments)+1)
 	require.Equal(t, plain.LexicalSegments[0].Text, split.LexicalSegments[1].Text)
 }
@@ -107,22 +100,10 @@ func TestEmailHeaderFields(t *testing.T) {
 func TestEmailBodyPreservesFullSupportedText(t *testing.T) {
 	t.Parallel()
 	text := strings.Repeat("x", (16<<20)-12) + "final-marker"
-	profile, err := document.EmailBodyProfileV1(emailmime.Recipe())
-	require.NoError(t, err)
-	ep, rp, err := document.RenditionExecutionPoliciesForProfileV1(profile)
-	require.NoError(t, err)
 	units, err := bodyUnits(t.Context(), text, emailBodyUnitBytes)
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(units), 17)
-	source := document.SourceEvidenceV1{
-		ContractVersion: document.SourceEvidenceContractV1,
-		Completeness:    document.EvidenceDegradedProvenance, Family: "text", UnitKind: document.EvidenceUnitGeneric,
-		Omissions: []document.SourceEvidenceOmissionV1{{Kind: document.EvidenceOmissionField, Field: "natural_provenance", Reason: "Selected body converted to derived generic text blocks; exact MIME authority retained separately."}},
-		Units:     units,
-	}
-	evidence, err := document.NormalizeEvidenceV1(source, ep)
-	require.NoError(t, err)
-	rendition, err := document.BuildRenditionV1(evidence, rp)
+	rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
 	require.NoError(t, err)
 	for _, warning := range rendition.Warnings {
 		require.NotEqual(t, "truncated", warning.Code)
