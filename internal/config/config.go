@@ -260,6 +260,7 @@ type StoreBindingConfig struct {
 // source path form the stable, portable source identity; Source itself is a
 // machine-local location and is intentionally not archive metadata.
 type WatchConfig struct {
+	Memory          string        `toml:"memory"` // "preview" inventories Markdown without running a watch.
 	Profiles        WatchProfiles `toml:"profiles"`
 	Profile         string        `toml:"profile"`
 	Tags            []string      `toml:"tags"`
@@ -1869,6 +1870,17 @@ func validateStoreBindings(bindings map[string]StoreBindingConfig) error {
 }
 
 func validateWatch(watch WatchConfig) error {
+	if watch.Memory != "" {
+		if watch.Name == "." || watch.Name == ".." {
+			return fmt.Errorf("[[watch]] %q is not a valid preview name", watch.Name)
+		}
+		if watch.Memory != "preview" {
+			return fmt.Errorf("[[watch]] %q memory must be preview", watch.Name)
+		}
+		if watch.DefaultExcludes != nil && !*watch.DefaultExcludes {
+			return fmt.Errorf("[[watch]] %q Markdown preview requires default exclusions", watch.Name)
+		}
+	}
 	if watch.Name == "" || len(watch.Name) > 64 {
 		return errors.New("[[watch]] name must contain 1-64 characters")
 	}

@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/sqlite"
@@ -192,4 +195,53 @@ func TestWatchProcessingRoutes(t *testing.T) {
 	require.Len(t, jobs.Items, 1)
 	assert.Nil(t, jobs.Items[0].Processing)
 	assert.Equal(t, routes, jobs.Items[0].ProcessingRoutes)
+}
+
+func TestMemoryWatchPreview(t *testing.T) {
+	t.Parallel()
+	const endpoint = "/api/v1/memory/watches/notes/preview"
+	src, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	for _, name := range []string{"draft.md", "private.md"} {
+		require.NoError(t, os.WriteFile(filepath.Join(src, name), []byte("unpublished"), 0600))
+	}
+	server, key := newTestAPIServer(t, func(d *api.Deps) {
+		cfg := config.WatchConfig{Name: "notes", Memory: "preview", Source: src, Destination: "/notes", Exclude: []string{"private.md"}}
+		d.Gate = api.NewOperationGate()
+		w, err := ingest.NewWatcher(&ingest.Ingester{Store: d.Store, Blobs: d.Blobs}, d.VaultRoot, cfg, d.Gate.MutateContext, nil)
+		require.NoError(t, err)
+		d.Cfg.Watches = []config.WatchConfig{cfg, {Name: "regular"}}
+		d.MemoryWatches = map[string]*ingest.Watcher{cfg.Name: w}
+	})
+	handler := server.Server.Handler()
+	ctx := t.Context()
+	auth := map[string]string{"X-Api-Key": key}
+	unauthorized := serveLoopback(ctx, handler, http.MethodGet, endpoint, nil, nil)
+	require.Equal(t, http.StatusUnauthorized, unauthorized.Code)
+	remote := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1"+endpoint, nil)
+	remote.RemoteAddr = "192.0.2.45:12345"
+	remote.Header.Set("X-Api-Key", key)
+	remote.Header.Set("X-Forwarded-For", "127.0.0.1")
+	denied := httptest.NewRecorder()
+	handler.ServeHTTP(denied, remote)
+	require.Equal(t, http.StatusForbidden, denied.Code)
+	require.NotContains(t, denied.Body.String(), "draft.md")
+	ordinary := serveLoopback(ctx, handler, http.MethodGet, "/api/v1/memory/watches/regular/preview", auth, nil)
+	require.Equal(t, http.StatusNotFound, ordinary.Code)
+	resp := serveLoopback(ctx, handler, http.MethodGet, endpoint, auth, nil)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.Equal(t, "no-store", resp.Header().Get("Cache-Control"))
+	require.NotContains(t, resp.Body.String(), "unpublished")
+	var preview api.MemoryWatchPreview
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &preview))
+	require.Equal(t, []string{"draft.md"}, preview.Included)
+	require.Equal(t, []string{"private.md"}, preview.Excluded)
+	require.Equal(t, "/notes", preview.Destination)
+	status := serveLoopback(ctx, handler, http.MethodGet, "/api/v1/watches", auth, nil)
+	var list api.WatchedInboxList
+	require.NoError(t, json.Unmarshal(status.Body.Bytes(), &list))
+	require.Len(t, list.Items, 2)
+	require.Equal(t, "preview", list.Items[0].CaptureMode)
+	require.Nil(t, list.Items[0].Job)
+	require.Empty(t, list.Items[1].CaptureMode)
 }

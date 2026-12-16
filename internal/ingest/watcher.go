@@ -307,6 +307,7 @@ type Watcher struct {
 	immediate        bool
 	ing              *Ingester
 	vaultRoot        string
+	memoryProtected  []string
 	vaultDirs        []fs.FileInfo
 	config           config.WatchConfig
 	excludes         exclusions
@@ -405,6 +406,9 @@ func validateWatchSettings(cfg config.WatchConfig) (exclusions, error) {
 
 // Run scans immediately, then at the configured interval until cancellation.
 func (w *Watcher) Run(ctx context.Context) error {
+	if w.config.Memory != "" {
+		return errors.New("cannot run a Memory preview")
+	}
 	jobs.ReportBusy(ctx, false)
 	root, err := w.openRoot(ctx)
 	if err != nil {
@@ -641,12 +645,14 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 		return nil, fmt.Errorf("watch %q source %q overlaps the vault root %q",
 			w.config.Name, root, vaultRoot)
 	}
-	checkouts, err := w.waitForCheckoutSeparation(ctx, root)
-	if err != nil {
-		return nil, err
-	}
-	if err := ReleaseClearedCheckoutDestinations(ctx, w.ing.Store, checkouts, root); err != nil {
-		return nil, err
+	if w.config.Memory == "" {
+		checkouts, err := w.waitForCheckoutSeparation(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		if err := ReleaseClearedCheckoutDestinations(ctx, w.ing.Store, checkouts, root); err != nil {
+			return nil, err
+		}
 	}
 	vaultInfo, err := os.Stat(vaultRoot)
 	if err != nil {
@@ -691,15 +697,19 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("identifying watch %q source mount: %w", w.config.Name, err)
 	}
-	containsVault, err := watchTreeContainsAnyDirectory(
-		ctx, descriptor, w.sourceMount, vaultDirs, w.excludes, "", w.beforeDescend,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("checking watch %q backing hierarchy: %w", w.config.Name, err)
-	}
-	if containsVault {
-		return nil, fmt.Errorf("watch %q source %q contains vault storage through a filesystem alias",
-			w.config.Name, root)
+	// Preview checks directory identities during its own confined walk. A
+	// generic traversal here would enter hidden and excluded subtrees.
+	if w.config.Memory == "" {
+		containsVault, err := watchTreeContainsAnyDirectory(
+			ctx, descriptor, w.sourceMount, vaultDirs, w.excludes, "", w.beforeDescend,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("checking watch %q backing hierarchy: %w", w.config.Name, err)
+		}
+		if containsVault {
+			return nil, fmt.Errorf("watch %q source %q contains vault storage through a filesystem alias",
+				w.config.Name, root)
+		}
 	}
 	w.vaultDirs = vaultDirs
 	success = true
@@ -959,7 +969,8 @@ func WatchBindingOverlap(ctx context.Context, watches []config.WatchConfig, bind
 		if err != nil && !CheckoutPathMissing(err) {
 			return watch.Name, false, err
 		}
-		if !overlap {
+		// Preview inventories check aliases during the exclusion-aware walk.
+		if !overlap && watch.Memory == "" {
 			overlap, err = existingPathPrefixMatchesWatch(ctx, binding.Path, watch)
 			if err != nil {
 				var pathErr *os.PathError

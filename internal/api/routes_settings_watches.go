@@ -30,7 +30,9 @@ type savedWatchesOutput struct {
 func watchSettingsResult(cfg, running config.Config) savedWatches {
 	out := savedWatches{Items: make([]config.WatchSettings, 0, len(cfg.Watches))}
 	for _, w := range cfg.Watches {
-		out.Items = append(out.Items, config.EditableWatch(w))
+		if w.Memory == "" {
+			out.Items = append(out.Items, config.EditableWatch(w))
+		}
 	}
 	encoded, _ := json.Marshal(out.Items)
 	out.Revision = fmt.Sprintf("%x", sha256.Sum256(encoded))

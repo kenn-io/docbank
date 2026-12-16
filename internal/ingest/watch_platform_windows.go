@@ -3,10 +3,12 @@
 package ingest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -64,4 +66,14 @@ func fileChangeTime(file *os.File, _ fs.FileInfo) int64 {
 		return 0
 	}
 	return basic.changeTime
+}
+
+// The pinned parent is already on the watch volume. Exclude reparse
+// points, which can redirect even a regular-looking entry.
+func memoryLeafOnMount(_ context.Context, _ *os.File, _ string, info fs.FileInfo, _ watchMount) (bool, error) {
+	data, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	if !ok {
+		return false, errors.New("missing Windows file attributes")
+	}
+	return data.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0, nil
 }
