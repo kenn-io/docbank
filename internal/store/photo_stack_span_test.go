@@ -183,6 +183,7 @@ func assertPhotoStackSpanPages(t *testing.T, s *Store, ids []string, want [][]st
 }
 
 func TestPhotoJumpMatchesWalk(t *testing.T) {
+	t.Parallel()
 	s := newTestStore(t)
 	run, err := s.BeginIngest(t.Context(), "cli", "synthetic timeline jump")
 	require.NoError(t, err)
@@ -216,6 +217,7 @@ func TestPhotoJumpMatchesWalk(t *testing.T) {
 }
 
 func TestPhotoJumpGrouping(t *testing.T) {
+	t.Parallel()
 	s := newTestStore(t)
 	run, err := s.BeginIngest(t.Context(), "cli", "synthetic jump grouping")
 	require.NoError(t, err)
@@ -229,6 +231,7 @@ func TestPhotoJumpGrouping(t *testing.T) {
 		for _, filtered := range []bool{false, true} {
 			for _, grouping := range []string{"months", "sessions", ""} {
 				t.Run(fmt.Sprintf("stacks=%t/filtered=%t/grouping=%s", stacks, filtered, grouping), func(t *testing.T) {
+					t.Parallel()
 					request := captureRequest(t, "desc")
 					request.Stacks, request.PageSize = stacks, 1
 					if filtered {
@@ -262,6 +265,7 @@ func TestPhotoJumpGrouping(t *testing.T) {
 }
 
 func TestPhotoJumpMonthsKeepsCrossingStack(t *testing.T) {
+	t.Parallel()
 	s := newTestStore(t)
 	run, err := s.BeginIngest(t.Context(), "cli", "synthetic crossing stack")
 	require.NoError(t, err)
@@ -277,6 +281,7 @@ func TestPhotoJumpMonthsKeepsCrossingStack(t *testing.T) {
 }
 
 func TestPhotoJumpCursorContinues(t *testing.T) {
+	t.Parallel()
 	s := newTestStore(t)
 	run, err := s.BeginIngest(t.Context(), "cli", "synthetic jump pagination")
 	require.NoError(t, err)

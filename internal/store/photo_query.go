@@ -476,7 +476,7 @@ func (s *Store) ListPhotoAssets(
 		// means the list must start at the top.
 		sessionEdge := func(boundary *PhotoBrowsePosition) (*PhotoBrowsePosition, error) {
 			if boundary == nil {
-				return nil, nil
+				return nil, nil //nolint:nilnil // A nil boundary starts the list at the top.
 			}
 			statement, args, err := scope.bind(`SELECT `+sortKey+` FROM `+from+` WHERE `+scope.where()+` AND `+sortKey+`>'' AND `+sortKey+`<=? ORDER BY `+sortKey+` DESC LIMIT 1`, boundary.Key)
 			if err != nil {
@@ -485,7 +485,7 @@ func (s *Store) ListPhotoAssets(
 			var last string
 			if err := q.QueryRowContext(ctx, statement, args...).Scan(&last); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					return nil, nil
+					return nil, nil //nolint:nilnil // No older row means the list starts at the top.
 				}
 				return nil, err
 			}
@@ -503,7 +503,7 @@ func (s *Store) ListPhotoAssets(
 				for rows.Next() {
 					var next, asset string
 					if err := rows.Scan(&next, &asset); err != nil {
-						return nil, errors.Join(err, rows.Close())
+						return nil, errors.Join(err, rows.Close()) //nolint:sqlclosecheck // Close before returning the scan error.
 					}
 					reach, ok := photoStackReach(last, 4*3600, true)
 					if !ok || next > reach {
@@ -523,7 +523,7 @@ func (s *Store) ListPhotoAssets(
 					return nil, err
 				}
 				if count < 256 {
-					return nil, nil
+					return nil, nil //nolint:nilnil // Reaching the newest row starts the list at the top.
 				}
 			}
 		}

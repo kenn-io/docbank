@@ -1063,6 +1063,7 @@ func TestPhotoRankedCursorRequiresSnapshotOrUsesHiddenFallback(t *testing.T) {
 }
 
 func TestPhotoJumpRejectsIncompatibleRequests(t *testing.T) {
+	t.Parallel()
 	ts, catalog := newTestServer(t, nil)
 	for i := range 2 {
 		name := fmt.Sprintf("jump-guard-%d.jpg", i)
@@ -1094,6 +1095,7 @@ func TestPhotoJumpRejectsIncompatibleRequests(t *testing.T) {
 		"semantic":  {api.PhotoBrowseRequest{Query: semantic, JumpMonth: "2024-12"}, "jump_month needs a lexical query"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, tc.request)
 			require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
 			require.Contains(t, body, tc.reason)

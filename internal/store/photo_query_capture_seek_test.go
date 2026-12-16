@@ -178,8 +178,10 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 }
 
 func TestPhotoJumpCountTracksChanges(t *testing.T) {
+	t.Parallel()
 	for _, filtered := range []bool{false, true} {
 		t.Run(fmt.Sprintf("filtered=%t", filtered), func(t *testing.T) {
+			t.Parallel()
 			s := captureSeekVault(t)
 			counts := recordPhotoCounts(t, s)
 			request := captureRequest(t, "desc")
@@ -212,8 +214,10 @@ func TestPhotoJumpCountTracksChanges(t *testing.T) {
 }
 
 func TestPhotoJumpCountSnapshotRace(t *testing.T) {
+	t.Parallel()
 	for _, order := range []string{"before pin", "after pin"} {
 		t.Run(order, func(t *testing.T) {
+			t.Parallel()
 			s := captureSeekVault(t)
 			s.photoSearchTest = &photoSearchTestHooks{}
 			request := captureRequest(t, "desc")
@@ -245,6 +249,7 @@ func TestPhotoJumpCountSnapshotRace(t *testing.T) {
 }
 
 func TestPhotoJumpAtLastMonthStartsAtTop(t *testing.T) {
+	t.Parallel()
 	s := captureSeekVault(t)
 	request := captureRequest(t, "desc")
 	request.Query.Filters.CaptureBefore = "2026-01-01"
