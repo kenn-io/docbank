@@ -4,7 +4,7 @@ package ingest
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -220,7 +220,7 @@ func TestWatcherHeldFolderRefusalFailsAfterAdmissionDrains(t *testing.T) {
 		fail := true
 		watcher.AfterImport = func(context.Context, store.Node) error {
 			if fail {
-				return fmt.Errorf("queue unavailable")
+				return errors.New("queue unavailable")
 			}
 			return nil
 		}
