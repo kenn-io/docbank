@@ -18,10 +18,6 @@ import (
 const emailBodyMaxBytes = 16 << 20
 const emailObservationTimeLayout = "2006-01-02T15:04:05.000000000Z"
 
-// emailHeaderFieldRunes bounds each of sender and subject so both fit, with
-// the body's fence, in one 4096-rune search segment.
-const emailHeaderFieldRunes = 2000
-
 // emailBodyUnitBytes is the evidence unit size; a 16 MiB body takes at most 17.
 const emailBodyUnitBytes = 1 << 20
 
@@ -29,11 +25,7 @@ func emailHeaderText(fields document.EmailFieldsV1) string {
 	var groups []string
 	for _, group := range [][]document.EmailDecodedFieldV1{fields.From, fields.Subject} {
 		var b strings.Builder
-		n := 0
 		for _, field := range group {
-			if n >= emailHeaderFieldRunes {
-				break
-			}
 			if field.State != document.EmailInterpretationDecoded || field.Text == nil {
 				continue
 			}
@@ -46,17 +38,10 @@ func emailHeaderText(fields document.EmailFieldsV1) string {
 			if value == "" {
 				continue
 			}
-			if n > 0 {
+			if b.Len() > 0 {
 				b.WriteByte(' ')
-				n++
 			}
-			for _, r := range value {
-				if n == emailHeaderFieldRunes {
-					break
-				}
-				b.WriteRune(r)
-				n++
-			}
+			b.WriteString(value)
 		}
 		if value := strings.TrimSpace(b.String()); value != "" {
 			groups = append(groups, value)
@@ -79,11 +64,17 @@ func headerFirst(ctx context.Context, header, body string, unitBytes, maxSegment
 	if utf8.RuneCountInString(literalBlock(joined)) <= maxSegmentRunes {
 		return bodyUnits(ctx, joined, len(joined))
 	}
-	units, err := bodyUnits(ctx, body, unitBytes)
+	// Decoded headers are bounded to 1 MiB; separators can add a few bytes.
+	// Keep them in one unit so a maximum-size body still fits the profile.
+	units, err := bodyUnits(ctx, header, max(unitBytes, len(header)))
 	if err != nil {
 		return nil, err
 	}
-	units = append([]document.SourceEvidenceUnitV1{emailUnit(literalBlock(header))}, units...)
+	bodyBlocks, err := bodyUnits(ctx, body, unitBytes)
+	if err != nil {
+		return nil, err
+	}
+	units = append(units, bodyBlocks...)
 	for i := range units {
 		units[i].Order = i
 	}
@@ -256,7 +247,7 @@ func emailBodyBlock(tag string) bool {
 type emailRenditionCatalog struct {
 	emailCatalog
 
-	attachmentID, partPath, recipe string
+	attachmentID, partPath, recipe, reason string
 }
 
 func (c emailRenditionCatalog) StageRenditionBuild(ctx context.Context, record store.RenditionBuildRecord) error {
@@ -268,6 +259,7 @@ func (c emailRenditionCatalog) PublishRendition(ctx context.Context, attachment 
 		store.EmailBodyPublication{EmailAttachmentID: c.attachmentID,
 			PartPath:              c.partPath,
 			BodyRecipeFingerprint: c.recipe,
+			Reason:                c.reason,
 			RenditionAttachment:   attachment,
 			RenditionHead:         head})
 }
@@ -323,6 +315,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 		if header == "" {
 			return catalog.RecordEmailBodyUnavailable(ctx, view.Attachment.ID, recipe, partPath, string(unavailable))
 		}
+		reason = string(unavailable)
 		staged, err = stageEmailBody(ctx, catalog, view, header, "")
 	}
 	if err != nil {
@@ -332,7 +325,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 		return err
 	}
 	path, _, _ := store.EmailBodyAuthority(view.Evidence)
-	adapter := emailRenditionCatalog{emailCatalog: catalog, attachmentID: view.Attachment.ID, partPath: path, recipe: recipe}
+	adapter := emailRenditionCatalog{emailCatalog: catalog, attachmentID: view.Attachment.ID, partPath: path, recipe: recipe, reason: reason}
 	publisher, err := NewArtifactPublisher(adapter, blobs)
 	if err != nil {
 		return err

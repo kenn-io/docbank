@@ -97,22 +97,26 @@ func checkEmailSearchSenderSubjectAndBody(t *testing.T, f emailPipelineFixture) 
 	for term, want := range map[string]int{"Yorick": 1, "ledger": 1, "Yorick wombat": 1, "Yorick ledger": 0} {
 		search(term, want)
 	}
+	longHeader := f.add(t, "long-header.eml", "Subject: "+strings.Repeat(strings.Repeat("filler ", 9)+"\r\n ", 80)+"marmotafterheader\r\n\r\nbody", "message/rfc822")
+	_, err = EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, longHeader)
+	require.NoError(t, err)
+	search("marmotafterheader", 1)
 }
 
 func TestEmailSearchDecodedHeadersAndEmptyBodies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, source string
-		terms        []string
-		state        string
+		name, source  string
+		terms         []string
+		state, reason string
 	}{
-		{"encoded", "From: =?UTF-8?Q?Zelda_Quux?= <z@example.test>\r\nSubject: =?UTF-8?Q?marmot_invoice?=\r\n\r\nbill", []string{"marmot", "Zelda"}, "available"},
-		{"nul subject", "From: Zelda <z@example.test>\r\nSubject: =?UTF-8?Q?marmot=00invoice?=\r\n\r\nbill", []string{"Zelda", "bill"}, "available"},
-		{"nul body", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\nbill\x00", []string{"Zelda", "marmot"}, "available"},
-		{"image", "Subject: marmot\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:image\">", []string{"marmot"}, "available"},
-		{"empty", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\n", []string{"Zelda", "marmot"}, "available"},
-		{"pdf only", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: application/pdf\r\n\r\nPDF\r\n--m--\r\n", []string{"Zelda", "marmot"}, "available"},
-		{"no header", "Content-Type: application/pdf\r\n\r\nPDF", nil, "unavailable"},
+		{"encoded", "From: =?UTF-8?Q?Zelda_Quux?= <z@example.test>\r\nSubject: =?UTF-8?Q?marmot_invoice?=\r\n\r\nbill", []string{"marmot", "Zelda"}, "available", ""},
+		{"nul subject", "From: Zelda <z@example.test>\r\nSubject: =?UTF-8?Q?marmot=00invoice?=\r\n\r\nbill", []string{"Zelda", "bill"}, "available", ""},
+		{"nul body", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\nbill\x00", []string{"Zelda", "marmot"}, "available", "unsupported_body"},
+		{"image", "Subject: marmot\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:image\">", []string{"marmot"}, "available", "empty_body"},
+		{"empty", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\n", []string{"Zelda", "marmot"}, "available", "empty_body"},
+		{"pdf only", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: application/pdf\r\n\r\nPDF\r\n--m--\r\n", []string{"Zelda", "marmot"}, "available", "no_supported_body"},
+		{"no header", "Content-Type: application/pdf\r\n\r\nPDF", nil, "unavailable", "no_supported_body"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -121,8 +125,10 @@ func TestEmailSearchDecodedHeadersAndEmptyBodies(t *testing.T) {
 			view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
 			require.NoError(t, err)
 			require.Equal(t, tc.state, view.BodySearch.State)
-			if tc.state == "unavailable" {
-				require.Equal(t, "no_supported_body", *view.BodySearch.Reason)
+			if tc.reason == "" {
+				require.Nil(t, view.BodySearch.Reason)
+			} else {
+				require.Equal(t, &tc.reason, view.BodySearch.Reason)
 			}
 			for _, term := range tc.terms {
 				hits, _, err := f.catalog.SearchPage(t.Context(), term, 10)

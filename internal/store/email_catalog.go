@@ -78,6 +78,7 @@ type EmailBodyPublication struct {
 	EmailAttachmentID     string
 	PartPath              string
 	BodyRecipeFingerprint string
+	Reason                string
 	RenditionAttachment   RenditionAttachmentRecord
 	RenditionHead         RenditionHeadRecord
 }

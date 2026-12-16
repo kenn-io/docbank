@@ -3,11 +3,15 @@ package document
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 )
 
 const emailLocalCredentialBinding = "credential:" + "email-local"
 
 func EmailBodyProfileV1(recipe EmailRecipeV1) (ProcessingProfileV1, error) {
+	if recipe.ImplementationRevision > 5 {
+		return ProcessingProfileV1{}, fmt.Errorf("unsupported email implementation revision %d", recipe.ImplementationRevision)
+	}
 	fingerprint, err := EmailBodyRecipeFingerprint(recipe)
 	if err != nil {
 		return ProcessingProfileV1{}, err
@@ -15,7 +19,7 @@ func EmailBodyProfileV1(recipe EmailRecipeV1) (ProcessingProfileV1, error) {
 	// Revision 5 adds a sender and subject unit to a body of up to 17 units;
 	// earlier recipes keep their profile so their results and fences still match.
 	maxUnits := 17
-	if recipe.ImplementationRevision >= 5 {
+	if recipe.ImplementationRevision == 5 {
 		maxUnits = 18
 	}
 	return emailBodyProfile(fingerprint, maxUnits), nil

@@ -125,8 +125,22 @@ func validateEmailBodyShape(v EmailMetadataView, r metadataEmailBodyResult) erro
 	switch r.State {
 	case "available":
 		path, _, _ := EmailBodyAuthority(v.Evidence)
-		if v.Evidence.Inventory == nil || r.PartPath == nil || *r.PartPath != path || r.RenditionAttachmentID == nil || r.Reason != nil {
+		if v.Evidence.Inventory == nil || r.PartPath == nil || *r.PartPath != path || r.RenditionAttachmentID == nil {
 			return fmt.Errorf("%w: available body selection", ErrEmailCorrupt)
+		}
+		if r.Reason != nil {
+			switch *r.Reason {
+			case "no_supported_body":
+				if selected != nil {
+					return fmt.Errorf("%w: absent body implication", ErrEmailCorrupt)
+				}
+			case "empty_body", "body_text_limit", "body_render_limit", "unsupported_body":
+				if selected == nil || body == nil {
+					return fmt.Errorf("%w: unavailable selected body", ErrEmailCorrupt)
+				}
+			default:
+				return fmt.Errorf("%w: unknown body reason", ErrEmailCorrupt)
+			}
 		}
 	case "unavailable":
 		if r.RenditionAttachmentID != nil || r.Reason == nil {
@@ -230,7 +244,7 @@ func emailBodySearch(ctx context.Context, q metadataQuerier, v EmailMetadataView
 	if !serving {
 		return pending()
 	}
-	return EmailBodySearch{State: "available", RenditionBuildID: new(buildID), RenditionAttachmentID: r.RenditionAttachmentID}, nil
+	return EmailBodySearch{State: "available", RenditionBuildID: new(buildID), RenditionAttachmentID: r.RenditionAttachmentID, Reason: r.Reason}, nil
 }
 func selectedEmailAttachment(ctx context.Context, q metadataQuerier, id string) (EmailMetadataView, error) {
 	a, err := loadEmailAttachment(ctx, q, id)
@@ -369,6 +383,9 @@ func (s *Store) PublishEmailBody(ctx context.Context, p EmailBodyPublication) (L
 			return fmt.Errorf("%w: body rendition attachment source/profile", ErrEmailCorrupt)
 		}
 		r := metadataEmailBodyResult{Type: "email_body_result", EmailAttachmentID: p.EmailAttachmentID, BodyRecipeFingerprint: p.BodyRecipeFingerprint, State: "available", PartPath: new(p.PartPath), RenditionAttachmentID: new(a.ID)}
+		if p.Reason != "" {
+			r.Reason = new(p.Reason)
+		}
 		if err := validateEmailBodyShape(v, r); err != nil {
 			return err
 		}

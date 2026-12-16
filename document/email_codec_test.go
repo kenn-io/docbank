@@ -75,6 +75,10 @@ func TestEmailBodyProfileUnitBudgetByRevision(t *testing.T) {
 	profile, err = EmailBodyProfileV1(current)
 	require.NoError(t, err)
 	require.Equal(t, 18, profile.Rendition.MaxUnits)
+	future := current
+	future.ImplementationRevision = 6
+	_, err = EmailBodyProfileV1(future)
+	require.Error(t, err)
 	b := EmailPDFBindingV1{GenerationID: strings.Repeat("a", 64), GenerationChecksum: strings.Repeat("b", 64), Recipe: EmailPDFRecipeV1{Contract: "email-pdf-v1", RendererVersion: "151.0.7922.34", RendererSHA256: strings.Repeat("c", 64), FontsSHA256: strings.Repeat("d", 64), Paper: "A4", WorkerSHA256: strings.Repeat("a", 64), BubblewrapSHA256: strings.Repeat("b", 64)}}
 	profile, err = EmailPDFProfile(b)
 	require.NoError(t, err)

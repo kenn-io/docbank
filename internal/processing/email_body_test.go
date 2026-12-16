@@ -26,8 +26,8 @@ func emailTestRendition(t *testing.T, recipe document.EmailRecipeV1, units []doc
 
 func TestEmailHeaderUnitBudget(t *testing.T) {
 	t.Parallel()
-	header := strings.Repeat("z", 4090)
-	units, err := headerFirst(t.Context(), header, strings.Repeat("abcd", 17), 4, 4096)
+	header := "zelda123"
+	units, err := headerFirst(t.Context(), header, strings.Repeat("abcd", 17), 4, 4)
 	require.NoError(t, err)
 	require.Len(t, units, 18)
 	require.Contains(t, units[0].Text, header)
@@ -79,30 +79,29 @@ func TestEmailHeaderPreservesBodySegments(t *testing.T) {
 	require.Equal(t, plain.LexicalSegments[0].Text, split.LexicalSegments[1].Text)
 }
 
-func TestEmailHeaderFieldCaps(t *testing.T) {
+func TestEmailHeaderFields(t *testing.T) {
 	t.Parallel()
 	text := func(s string) document.EmailDecodedFieldV1 {
 		return document.EmailDecodedFieldV1{State: document.EmailInterpretationDecoded, Text: &s}
 	}
 	long := strings.Repeat("s", 2500)
 	header := emailHeaderText(document.EmailFieldsV1{From: []document.EmailDecodedFieldV1{text(long)}, Subject: []document.EmailDecodedFieldV1{text("marmot")}})
-	require.Equal(t, long[:2000]+"\nmarmot", header)
+	require.Equal(t, long+"\nmarmot", header)
 	var from, subject []document.EmailDecodedFieldV1
 	for range 3 {
 		from = append(from, text("zelda "+strings.Repeat("f", 1994)))
 		subject = append(subject, text("marmot "+strings.Repeat("`", 1993)))
 	}
 	header = emailHeaderText(document.EmailFieldsV1{From: from, Subject: subject})
-	require.LessOrEqual(t, utf8.RuneCountInString(header), 4001)
 	require.NotContains(t, header, "`")
 	units, err := headerFirst(t.Context(), header, "", emailBodyUnitBytes, 4096)
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(units[0].Text, "```\n"))
 	rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
 	require.NoError(t, err)
-	require.Len(t, rendition.LexicalSegments, 1)
+	require.Greater(t, len(rendition.LexicalSegments), 1)
 	require.Contains(t, rendition.LexicalSegments[0].Text, "zelda")
-	require.Contains(t, rendition.LexicalSegments[0].Text, "marmot")
+	require.Contains(t, rendition.LexicalSegments[len(rendition.LexicalSegments)-1].Text, "marmot")
 }
 
 func TestEmailBodyPreservesFullSupportedText(t *testing.T) {
