@@ -591,7 +591,7 @@ it("resumes timeline seeks without rescanning and stops at the first loaded mont
     const source =
       scenario === "first match"
         ? [photo(0, "2025-07-01")]
-        : Array.from({ length: 20_000 }, (_, id) =>
+        : Array.from({ length: 8 }, (_, id) =>
             photo(
               id,
               mode === "months"
@@ -606,26 +606,17 @@ it("resumes timeline seeks without rescanning and stops at the first loaded mont
     const target = scenario === "first match" ? "2025-06" : "2000-01";
     const first = build(grouper.sync(source, mode, expanded).groups, 1000, 200).chunks;
     expect(seek(first, target, false, source)).toBeUndefined();
-    let reads = 0;
-    if (scenario !== "first match") {
-      for (const row of source) {
-        const capture = row.capture_time;
-        Object.defineProperty(row, "capture_time", { get: () => (reads++, capture) });
-      }
-    }
     const appended = [
       ...source,
-      ...Array.from(
-        { length: scenario === "first match" ? 250 : mode === "months" ? 250 : 1 },
-        (_, i) =>
-          photo(
-            source.length + i,
-            scenario === "first match"
-              ? "2025-06-01"
-              : mode === "months"
-                ? "2025-06-01T12:00:00Z"
-                : "2000-01-01T00:00:00Z",
-          ),
+      ...Array.from({ length: scenario === "first match" || mode === "months" ? 4 : 1 }, (_, i) =>
+        photo(
+          source.length + i,
+          scenario === "first match"
+            ? "2025-06-01"
+            : mode === "months"
+              ? "2025-06-01T12:00:00Z"
+              : "2000-01-01T00:00:00Z",
+        ),
       ),
     ];
     const grouped = grouper.sync(appended, mode, expanded, source);
@@ -635,27 +626,37 @@ it("resumes timeline seeks without rescanning and stops at the first loaded mont
         ? next.chunks[1].offset
         : mode === "months"
           ? undefined
-          : next.chunks[20_000].offset;
-    if (scenario === "first match") {
-      for (const item of appended) {
-        const capture = item.capture_time,
-          id = item.asset_id;
-        Object.defineProperty(item, "capture_time", { get: () => (reads++, capture) });
-        Object.defineProperty(item, "asset_id", { get: () => (reads++, id) });
-      }
-      reads = 0;
-      expect(seekOffset(next.chunks, target, false, appended)).toBe(expected);
-      expect(reads).toBeLessThan(20);
-    } else {
-      for (let i = 0; i < next.chunks.length; i++) {
-        const chunk = next.chunks[i];
-        Object.defineProperty(next.chunks, i, { get: () => (reads++, chunk) });
-      }
-      expect(seekOffset(next.chunks, target, false, appended)).toBe(expected);
+          : next.chunks[source.length].offset;
+    let retainedReads = 0,
+      laterReads = 0,
+      retainedChunkReads = 0;
+    for (const row of source) {
+      const capture = row.capture_time,
+        id = row.asset_id;
+      Object.defineProperty(row, "capture_time", { get: () => (retainedReads++, capture) });
+      Object.defineProperty(row, "asset_id", { get: () => (retainedReads++, id) });
     }
-    reads = 0;
+    if (scenario === "first match") {
+      for (const row of appended.slice(source.length + 1)) {
+        const capture = row.capture_time,
+          id = row.asset_id;
+        Object.defineProperty(row, "capture_time", { get: () => (laterReads++, capture) });
+        Object.defineProperty(row, "asset_id", { get: () => (laterReads++, id) });
+      }
+    }
+    expect(seekOffset(next.chunks, target, false, appended)).toBe(expected);
+    expect(laterReads).toBe(0);
+    if (scenario !== "months") {
+      for (let i = 0; i < next.changedFrom; i++) {
+        const chunk = next.chunks[i];
+        Object.defineProperty(next.chunks, i, { get: () => (retainedChunkReads++, chunk) });
+      }
+    }
+    retainedReads = laterReads = retainedChunkReads = 0;
     expect(seek(next.chunks, target, false, appended, source, next.changedFrom)).toBe(expected);
-    expect(reads).toBeLessThan(scenario === "first match" ? 20 : 100);
+    expect(retainedReads).toBe(0);
+    expect(laterReads).toBe(0);
+    expect(retainedChunkReads).toBe(0);
   }
 
   for (const mode of ["months", "sessions", "reordered sessions", "stack collapse"] as const) {

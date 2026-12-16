@@ -154,14 +154,6 @@ export function loadDensity(): Density {
 const canStack = (query: Query) =>
   query.filters.asset_ids?.length !== 1 && ["capture_time", "relevance"].includes(query.sort.field);
 
-// A failed refresh must leave survivors visible even if their representative was removed.
-const withoutRow = (items: PhotoRow[], id: string) =>
-  items
-    .filter((item) => item.asset_id !== id)
-    .map((item) =>
-      "stack" in item && item.stack?.asset_ids.includes(id) ? { ...item, stack: undefined } : item,
-    );
-
 let density = $state<Density>(loadDensity());
 
 export interface MapView {
@@ -328,28 +320,6 @@ export class Photos {
   // The active jump's month stays pending while pages load. Clearing it cancels the jump.
   seek = $state("");
   from = $state("");
-  private pendingJump = $state.raw<{
-    items: PhotoRow[];
-    total: number;
-    cursor?: string;
-    started: boolean;
-    from: string;
-    scrollTop: number;
-    grouping: "months" | "sessions";
-  }>();
-  get displayItems() {
-    return this.pendingJump?.items ?? this.items;
-  }
-  get displayTotal() {
-    return this.pendingJump?.started
-      ? this.pendingJump.total
-      : this.started
-        ? this.total
-        : undefined;
-  }
-  get jumping() {
-    return !!this.pendingJump;
-  }
   personFilter = $state<{ id: string; name: string }>();
   // queryResets counts accepted resetQuery calls; the search box remounts on it.
   queryResets = $state(0);
@@ -424,8 +394,6 @@ export class Photos {
   // Map remounts after every access check, so its position lives with the list, like scrollTop.
   mapView: MapView | undefined;
   grouping = $state<"months" | "sessions">("months");
-  // The grouping a refresh is fetching; it replaces grouping when the rows arrive.
-  private regrouping: "months" | "sessions" | undefined;
   get density() {
     return density;
   }
@@ -501,14 +469,12 @@ export class Photos {
   }
 
   jumpTo(month: string, hasMonth: boolean) {
-    const shownFrom = this.pendingJump?.from ?? this.from;
-    if (hasMonth && (!shownFrom || month < shownFrom)) {
-      this.cancelJump();
+    if (hasMonth && (!this.from || month < this.from)) {
       this.seek = month;
       return;
     }
     if (this.refusesChange()) return false;
-    this.holdView();
+    this.resolveTargets(this.selectedIDs);
     const newest = this.timeline?.values.reduce(
       (latest, day) => (day.key.slice(0, 7) > latest ? day.key.slice(0, 7) : latest),
       "",
@@ -518,62 +484,9 @@ export class Photos {
     return this.restart();
   }
 
-  // Regrouping a jumped view re-reads the loaded rows from the same month; a refusal or failure keeps the old grouping.
-  async setGrouping(
-    value: "months" | "sessions",
-    preserve?: () => (() => Promise<void>) | undefined,
-  ) {
-    if (value === this.grouping || (this.from && this.refusesChange())) return;
-    if (this.from && !this.pendingJump) {
-      this.regrouping = value;
-      await this.refresh(preserve);
-      // A refresh that interrupted this one carries the grouping on.
-      if (!this.loading) this.regrouping = undefined;
-      return;
-    }
-    const restore = this.from ? undefined : preserve?.();
-    this.grouping = value;
-    if (this.from) await this.jumpTo(this.from, false);
-    else await restore?.();
-  }
-
-  private holdView() {
-    this.resolveTargets(this.selectedIDs);
-    this.pendingJump ??= {
-      items: this.items,
-      total: this.total,
-      cursor: this.cursor,
-      started: this.started,
-      from: this.from,
-      scrollTop: this.scrollTop,
-      grouping: this.grouping,
-    };
-  }
-
-  cancelJump() {
-    const previous = this.pendingJump;
-    if (!previous) return;
-    this.pendingJump = undefined;
-    this.controller.abort();
-    this.controller = new AbortController();
-    this.loading = false;
-    this.backgroundRefresh = false;
-    this.replacement = undefined;
-    this.staged = undefined;
-    this.items = previous.items;
-    this.total = previous.total;
-    this.cursor = previous.cursor;
-    this.started = previous.started;
-    this.from = previous.from;
-    this.scrollTop = previous.scrollTop;
-    this.grouping = previous.grouping;
-    this.seek = "";
-    this.error = "";
-  }
-
   showNewer(month: string) {
     if (this.refusesChange()) return;
-    this.holdView();
+    this.resolveTargets(this.selectedIDs);
     this.seek = month || this.from;
     this.from = "";
     return this.restart();
@@ -585,7 +498,6 @@ export class Photos {
     this.seek = "";
     if (rankedOrder({ ...this.query, sort }).sort !== sort) return;
     this.query = { ...this.query, sort };
-    this.pendingJump = undefined;
     this.from = "";
     this.clearSelection();
     return this.restart();
@@ -605,9 +517,6 @@ export class Photos {
     this.expired = false;
     this.replacement = undefined;
     this.error = "";
-    // An interrupted regroup keeps the grouping it was fetching, so the restart fetches it too.
-    this.grouping = this.regrouping ?? this.grouping;
-    this.regrouping = undefined;
     return this.loadMore();
   }
 
@@ -781,9 +690,7 @@ export class Photos {
         facets: [],
         page_size: this.projection ? 1000 : 250,
         ...(cursor ? { cursor } : {}),
-        ...(!cursor && jumpMonth
-          ? { jump_month: jumpMonth, jump_grouping: this.regrouping ?? this.grouping }
-          : {}),
+        ...(!cursor && jumpMonth ? { jump_month: jumpMonth } : {}),
         ...(snapshotID ? { snapshot_id: snapshotID } : {}),
       },
       { session: this.session, signal },
@@ -867,8 +774,7 @@ export class Photos {
     }
   }
 
-  // setQuery replaces the search, filter, or album scope. It clears the pending jump
-  // and the timeline counts, which describe the previous scope.
+  // setQuery replaces the search, filter, or album scope and its timeline counts.
   setQuery(query: Query, onrejected?: (cause: unknown) => void) {
     if (this.refusesChange()) return;
     this.cancelPending();
@@ -882,7 +788,6 @@ export class Photos {
       return;
     }
     this.query = next;
-    this.pendingJump = undefined;
     this.from = "";
     this.seek = "";
     this.snapshotID = "";
@@ -988,7 +893,6 @@ export class Photos {
         const restore = preserve?.();
         const previous = this.rows;
         this.rows = previous.concat(added);
-        this.pendingJump = undefined;
         this.appendedFrom = previous;
         if (this.allResults) {
           // Photos owns this reactive set. Selection edits replace it.
@@ -1181,18 +1085,8 @@ export class Photos {
     );
     const stacksUnresolved =
       !this.projection &&
-      photoStacksChanged(
-        this.displayItems as PhotoBrowseRow[],
-        receipt,
-        this.authored,
-        this.cullEditor,
-      );
+      photoStacksChanged(this.items as PhotoBrowseRow[], receipt, this.authored, this.cullEditor);
     this.items = patchPhotoRows(this.items, receipt);
-    if (this.pendingJump)
-      this.pendingJump = {
-        ...this.pendingJump,
-        items: patchPhotoRows(this.pendingJump.items, receipt),
-      };
     if (
       !this.snapshotID &&
       !this.dependsOnAuthored &&
@@ -1301,21 +1195,6 @@ export class Photos {
   private membershipQuery(query: Query, asset_ids: string[], member = !!this.snapshotID): Query {
     const filters = member ? { gps_bounds: query.filters?.gps_bounds } : query.filters;
     return { ...(member ? photoQuery : query), filters: { ...filters, asset_ids } };
-  }
-
-  private async isListed(id: string, query: Query, signal: AbortSignal) {
-    const rows = await lookupPhotoRows<PhotoRow>(
-      this.session,
-      [id],
-      signal,
-      this.hidden,
-      (asset_ids, signal) =>
-        this.page(
-          this.membershipQuery(query, asset_ids),
-          AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
-        ),
-    );
-    return rows.length > 0;
   }
 
   private async eligibleSelection(ids: Iterable<string>, query: Query, signal: AbortSignal) {
@@ -1511,7 +1390,7 @@ export class Photos {
     if (!live || this.error !== this.refusedQueryError) this.error = "";
     const count = this.items.length;
     // A live refresh counts rows instead: a tail that moved to the front says nothing about the prefix.
-    const tail = live && !this.regrouping ? undefined : this.items.at(-1)?.asset_id;
+    const tail = live ? undefined : this.items.at(-1)?.asset_id;
     const staged = (this.staged =
       resume && this.staged
         ? this.staged
@@ -1531,7 +1410,6 @@ export class Photos {
     let cursor = staged.cursor;
     let total = staged.total;
     let reachedPrefix = !count;
-    let tailListed: boolean | undefined;
     try {
       while (!staged.complete) {
         signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
@@ -1563,11 +1441,7 @@ export class Photos {
           }
           candidate.set(item.asset_id, item);
         }
-        // Regrouping shifts rows: only the old tail shows the loaded prefix is covered, unless it left the query.
-        const found = !!tail && candidate.has(tail);
-        if (!found && !reachedPrefix && candidate.size >= count && this.regrouping && tail)
-          tailListed ??= await this.isListed(tail, query, controller.signal);
-        reachedPrefix ||= found || (candidate.size >= count && !tailListed);
+        reachedPrefix ||= (!!tail && candidate.has(tail)) || candidate.size >= count;
         total = page.total;
         cursor = capped ? cursor : page.next_cursor;
         staged.cursor = cursor;
@@ -1590,9 +1464,6 @@ export class Photos {
       this.authored.revalidate(eligible);
       this.editScopeRevision++;
       this.items = [...candidate.values()];
-      this.grouping = this.regrouping ?? this.grouping;
-      this.regrouping = undefined;
-      this.pendingJump = undefined;
       this.total = total;
       this.countStale = false;
       this.relevanceAvailable = staged.relevanceAvailable;
@@ -1830,13 +1701,13 @@ export class Photos {
   }
 
   stackMembers(id: string) {
-    const row = this.displayItems.find((item) => item.asset_id === id);
+    const row = this.items.find((item) => item.asset_id === id);
     return row && "stack" in row && row.stack && !this.expandedStacks.has(row.stack.asset_ids[0]!)
       ? row.stack.asset_ids
       : [id];
   }
   toggleStack(id: string) {
-    const row = this.displayItems.find((item) => item.asset_id === id);
+    const row = this.items.find((item) => item.asset_id === id);
     if (!row || !("stack" in row) || !row.stack) return;
     const key = row.stack.asset_ids[0]!;
     const expanded = new Set(this.expandedStacks);
@@ -1855,7 +1726,7 @@ export class Photos {
         : [id],
     );
     const handled = new Set<string>();
-    for (const row of this.displayItems) {
+    for (const row of this.items) {
       if (
         !affected.has(row.asset_id) ||
         !("stack" in row) ||
@@ -1930,7 +1801,7 @@ export class Photos {
   private resolveTargets(ids: Iterable<string>): PhotoTarget[] | undefined {
     this.pruneTrashTargets();
     const rows = new Map(
-      [...this.trashTargets, ...this.displayItems].map((item) => [item.asset_id, item]),
+      [...this.trashTargets, ...this.items].map((item) => [item.asset_id, item]),
     );
     if (!this.authored.inspectedID)
       for (const target of this.authored.targets)
@@ -1956,7 +1827,14 @@ export class Photos {
     const ids = new Set(this.selectedIDs);
     const listed = this.items.some((item) => item.asset_id === id);
     this.authored.targets = this.authored.targets.filter((target) => target.asset_id !== id);
-    this.items = withoutRow(this.items, id);
+    // A failed refresh must leave survivors visible even if their representative was removed.
+    this.items = this.items
+      .filter((item) => item.asset_id !== id)
+      .map((item) =>
+        "stack" in item && item.stack?.asset_ids.includes(id)
+          ? { ...item, stack: undefined }
+          : item,
+      );
     // Map checks prepared targets only against its bounds, so an unlisted one may be beyond the loaded rows or outside the result.
     if (listed || !this.projection) this.total = Math.max(0, this.total - 1);
     else this.countStale = true;
@@ -1964,12 +1842,6 @@ export class Photos {
     ids.delete(id);
     if (!ids.size && !this.authored.targets.length) this.allResults = false;
     this.selection = { selectedIDs: ids, anchorID: undefined };
-    if (this.pendingJump)
-      this.pendingJump = {
-        ...this.pendingJump,
-        items: withoutRow(this.pendingJump.items, id),
-        total: Math.max(0, this.pendingJump.total - 1),
-      };
   }
 
   private async recount(preserve?: () => (() => Promise<void>) | undefined) {
@@ -2009,7 +1881,7 @@ export class Photos {
     this.selection = clearSelection<string>();
     this.trashTargets = [];
   }
-  selectLoaded(ids = this.displayItems.map((item) => item.asset_id)) {
+  selectLoaded(ids = this.items.map((item) => item.asset_id)) {
     if (!this.changeEditScope()) return;
     this.allResults = false;
     this.selection = { selectedIDs: new Set(ids), anchorID: undefined };

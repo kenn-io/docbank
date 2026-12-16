@@ -391,35 +391,9 @@ test("timeline scrolls to an unloaded year without filtering", async ({ page }) 
     await expect(rail.getByRole("button", { name: /^2018, / })).toBeVisible();
     expect(await page.locator('[data-month^="2018"]').count()).toBe(0);
     await page.getByTestId("photo-scroll").evaluate((element) => (element.scrollTop = 2000));
-    // Hold the jump's first page so the wheel arrives while the jump is pending.
-    let holding!: () => void;
-    const held = new Promise<void>((resolve) => (holding = resolve));
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    let gated = false;
-    await page.route("**/api/v1/photos/assets/query", async (route) => {
-      const request = route.request().postDataJSON();
-      if (!gated && request.jump_month && !request.facets?.length) {
-        gated = true;
-        holding();
-        await gate;
-      }
-      await route.continue();
-    });
     const scroller = page.getByTestId("photo-scroll");
     const gridHeight = async () => (await scroller.boundingBox())!.height;
     const chosen = rail.locator(".rail-group.open .rail-year", { hasText: "2018" });
-    await rail.getByRole("button", { name: /^2018, / }).click();
-    await held;
-    // The chosen year opens at once, while the top photo's month stays marked.
-    await expect(chosen).toHaveCount(1);
-    await expect(rail.locator("[aria-current]")).toHaveCount(1);
-    // Wheeling the grid takes the scroll over, which ends the pending jump.
-    await page.getByTestId("photo-scroll").hover({ position: { x: 300, y: 300 } });
-    await page.mouse.wheel(0, 400);
-    await expect(chosen).toHaveCount(0);
-    release();
-    expect(await page.locator('[data-month^="2018"]').count()).toBe(0);
     await rail.getByRole("button", { name: /^2018, / }).click();
     await expect(page.locator('[data-month^="2018"]').first()).toBeInViewport({ timeout: 90_000 });
     await expect(chosen).toHaveCount(1);

@@ -30,7 +30,6 @@
     timelineHint = "",
     onretrytimeline,
     onjump,
-    oncanceljump,
     more = false,
     seek = $bindable(""),
     targetRowHeight,
@@ -62,7 +61,6 @@
     onretrytimeline?: () => void;
     // Without onjump the grid shows no timeline.
     onjump?: (month: string, hasMonth: boolean) => unknown;
-    oncanceljump?: () => void;
     more?: boolean;
     // The month a timeline choice is scrolling to. It stays set while pages load, and any
     // scroll the grid did not make clears it.
@@ -276,7 +274,6 @@
     {@attach overlayScrollbars({ axis: "both", host: frame })}
     onscroll={() => {
       if (initialized && container && container.scrollTop !== scrollTop) {
-        if (seek) oncanceljump?.();
         scrollTop = container.scrollTop;
         seek = "";
         chosenYear = "";

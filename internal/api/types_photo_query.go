@@ -12,17 +12,16 @@ import (
 
 // PhotoBrowseRequest carries strict QueryV1 JSON and live-page options.
 type PhotoBrowseRequest struct {
-	JumpMonth    string                 `json:"jump_month,omitempty" pattern:"^[0-9]{4}-(0[1-9]|1[0-2])$" doc:"Start a Captured, newest first list at this month."`
-	JumpGrouping string                 `json:"jump_grouping,omitempty" enum:"months,sessions" doc:"Preserve the start of a session when jumping in sessions grouping; omitted uses sessions."`
-	SnapshotID   string                 `json:"snapshot_id,omitempty"`
-	Stacks       bool                   `json:"stacks,omitempty" doc:"Group capture-time pages into whole bursts, extending page_size by up to 499 frames. Relevance groups only returned matches, placing each burst at its best-ranked member. Other sorts keep individual rows."`
-	Projection   string                 `json:"projection,omitempty" enum:"map"`
-	Hidden       bool                   `json:"hidden,omitempty"`
-	Query        QueryPayload           `json:"query"`
-	Coverage     WorkspaceQueryCoverage `json:"coverage,omitzero"`
-	PageSize     int                    `json:"page_size,omitempty,omitzero" minimum:"1" default:"50" doc:"Maximum 1000 only with projection: \"map\"; 250 otherwise."`
-	Facets       []string               `json:"facets,omitempty" maxItems:"8" uniqueItems:"true" enum:"camera,lens,year,location,set,rating,flag,label"`
-	Cursor       string                 `json:"cursor,omitempty" maxLength:"32768"`
+	JumpMonth  string                 `json:"jump_month,omitempty" pattern:"^[0-9]{4}-(0[1-9]|1[0-2])$" doc:"Start a Captured, newest first list at this month."`
+	SnapshotID string                 `json:"snapshot_id,omitempty"`
+	Stacks     bool                   `json:"stacks,omitempty" doc:"Group capture-time pages into whole bursts, extending page_size by up to 499 frames. Relevance groups only returned matches, placing each burst at its best-ranked member. Other sorts keep individual rows."`
+	Projection string                 `json:"projection,omitempty" enum:"map"`
+	Hidden     bool                   `json:"hidden,omitempty"`
+	Query      QueryPayload           `json:"query"`
+	Coverage   WorkspaceQueryCoverage `json:"coverage,omitzero"`
+	PageSize   int                    `json:"page_size,omitempty,omitzero" minimum:"1" default:"50" doc:"Maximum 1000 only with projection: \"map\"; 250 otherwise."`
+	Facets     []string               `json:"facets,omitempty" maxItems:"8" uniqueItems:"true" enum:"camera,lens,year,location,set,rating,flag,label"`
+	Cursor     string                 `json:"cursor,omitempty" maxLength:"32768"`
 }
 
 func (PhotoBrowseRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {

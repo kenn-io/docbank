@@ -3926,17 +3926,17 @@ it("passes loaded stack members to the grid for a date jump without paging", asy
   }
 });
 
-it("keeps the photo count while a timeline jump loads and fails", async () => {
+it("shows loading and retry when a timeline jump fails", async () => {
   const { photos, cache, pages } = railLibrary();
   let finish!: (reply: Response) => void;
   pages.jump = () => new Promise<Response>((resolve) => (finish = resolve));
   render(PhotosWorkspace, { photos, cache });
   const rail = await screen.findByRole("navigation", { name: "Timeline" });
   await fireEvent.click(within(rail).getByRole("button", { name: "2023, 60 photos" }));
-  expect(screen.getByText("180 photos")).toBeTruthy();
+  expect(screen.getByText("Loading…")).toBeTruthy();
   finish(Response.json({ detail: "Page unavailable" }, { status: 503 }));
   await screen.findByText("Page unavailable");
-  expect(screen.getByText("180 photos")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   photos.dispose();
   await cache.dispose();
 });
@@ -3989,47 +3989,6 @@ it("finishes a date jump during Hidden setup and keeps it after cancellation", a
   photos.dispose();
   await cache.dispose();
 });
-
-it.each(["scrolling", "opening a photo", "unmounting"] as const)(
-  "clears a pending jump when %s",
-  async (action) => {
-    const { photos, cache, pages, bodies } = railLibrary();
-    let finish!: (reply: Response) => void;
-    const held = pages.jump!;
-    pages.jump = () => new Promise<Response>((resolve) => (finish = resolve));
-    const onphotochange = vi.fn();
-    const { unmount } = render(PhotosWorkspace, { photos, cache, onphotochange });
-    const rail = await screen.findByRole("navigation", { name: "Timeline" });
-    await fireEvent.click(within(rail).getByRole("button", { name: "2023, 60 photos" }));
-    expect(photos.seek).toBe("2023-06");
-    if (action === "scrolling") {
-      expect(within(rail).getByRole("button", { name: "Jun 2023, 60 photos" })).toBeTruthy();
-      const scroll = screen.getByTestId("photo-scroll");
-      scroll.scrollTop = 100;
-      await fireEvent.scroll(scroll);
-      expect(within(rail).queryByRole("button", { name: /^Jun 2023/ })).toBeNull();
-    } else if (action === "opening a photo") {
-      await fireEvent.keyDown(screen.getByRole("button", { name: "Select Photo 1.jpg" }), {
-        key: "Enter",
-      });
-      expect(onphotochange).toHaveBeenCalledWith("photo-1", "open");
-    } else unmount();
-    expect(photos.seek).toBe("");
-    finish(await held());
-    await waitFor(() => expect(photos.loading).toBe(false));
-    expect(photos.seek).toBe("");
-    if (action !== "unmounting")
-      expect(photos.items.map((item) => item.asset_id)).toEqual(
-        Array.from({ length: 60 }, (_, index) => `photo-${index + 1}`),
-      );
-    if (action === "scrolling") {
-      expect(screen.getByTestId("photo-scroll").scrollTop).toBe(100);
-      expect(bodies.map((body) => body.jump_month)).toEqual(["2023-06"]);
-    }
-    photos.dispose();
-    await cache.dispose();
-  },
-);
 
 it("shows the person filter chip and clears its query filter", async () => {
   vi.stubGlobal(

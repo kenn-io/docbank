@@ -539,7 +539,7 @@
   let map = $state<PhotoMap>();
   let visible = $state.raw<PhotoMapRow[]>([]);
   let mobileTab = $state("map");
-  const shown = $derived(mapMode ? visible : photos.displayItems);
+  const shown = $derived(mapMode ? visible : photos.items);
   const shownIDs = $derived(new Set(shown.map((item) => item.asset_id)));
   let trashOpen = $state(false);
   let direct = $state<PhotoBrowseRow>();
@@ -752,7 +752,6 @@
     localReturn = undefined;
   }
   export function captureReturn(element: HTMLElement = document.activeElement as HTMLElement) {
-    photos.cancelJump();
     photos.seek = "";
     openingElement = element;
     openingID =
@@ -977,9 +976,9 @@
       ? shown.map((item) => item.asset_id)
       : groups.flatMap((group) => group.items.map((item) => item.asset_id)),
   );
-  const count = $derived(mapMode ? shown.length : (photos.displayTotal ?? 0));
+  const count = $derived(mapMode ? shown.length : photos.total);
   const photoCount = $derived(
-    photos.displayTotal === undefined
+    !photos.started
       ? photos.loading
         ? "Loading…"
         : ""
@@ -1316,7 +1315,7 @@
                   value={photos.grouping}
                   options={groupingOptions}
                   onchange={(value) =>
-                    void photos.setGrouping(value as "months" | "sessions", preserve)}
+                    relayout(() => (photos.grouping = value as "months" | "sessions"))}
                 />{/if}
               {#if !narrow.current}<SelectDropdown
                   title="Grid density"
@@ -1377,7 +1376,7 @@
                         ariaLabel="Group photos"
                         value={photos.grouping}
                         onchange={(value) =>
-                          void photos.setGrouping(value as "months" | "sessions", preserve)}
+                          relayout(() => (photos.grouping = value as "months" | "sessions"))}
                         >{#each groupingOptions as option (option.value)}<MenuRadioItem
                             value={option.value}
                             disabled={photos.query.sort?.field !== "capture_time"}
@@ -1541,7 +1540,7 @@
                           onclick={() => void respondBestShots("dismissed")}>Dismiss all</Button
                         >
                       </div>{/if}
-                    {#if photos.from && !photos.jumping && !mapMode}<div class="photo-skipped">
+                    {#if photos.from && !mapMode}<div class="photo-skipped">
                         <Notice
                           variant="inline"
                           message="Newer photos are skipped."
@@ -1567,7 +1566,6 @@
                         ? ""
                         : `Sort by ${searchable ? "Capture date" : "Captured"}, newest first.`}
                       onretrytimeline={() => void photos.loadTimeline()}
-                      oncanceljump={() => photos.cancelJump()}
                       onjump={mapMode
                         ? undefined
                         : (month, hasMonth) => photos.jumpTo(month, hasMonth)}
