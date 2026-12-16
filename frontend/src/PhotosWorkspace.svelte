@@ -1006,7 +1006,7 @@
       void photos.resume(preserve);
     }
     return () => {
-      photos.seek = "";
+      photos.cancelJump();
       photos.cancelPending();
       openingElement = undefined;
       restorePosition = undefined;

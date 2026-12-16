@@ -3956,6 +3956,29 @@ it.each(["scrolling", "opening a photo"] as const)(
   },
 );
 
+it("continues the current view after leaving during a timeline jump", async () => {
+  const { photos, cache, pages, bodies } = railLibrary();
+  let finish!: (reply: Response) => void;
+  pages.jump = () => new Promise<Response>((resolve) => (finish = resolve));
+  const view = render(PhotosWorkspace, { photos, cache });
+  const rail = await screen.findByRole("navigation", { name: "Timeline" });
+  await fireEvent.click(within(rail).getByRole("button", { name: "2023, 60 photos" }));
+  view.unmount();
+  finish(Response.json({ items: [photo(121)], total: 180 }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  pages.jump = async () => Response.json({ items: [photo(121)], total: 180 });
+  render(PhotosWorkspace, { photos, cache });
+  await photos.loadMore();
+  expect(bodies.map(({ cursor, jump_month }) => ({ cursor, jump_month }))).toEqual([
+    { cursor: undefined, jump_month: "2023-06" },
+    { cursor: "p2", jump_month: undefined },
+  ]);
+  expect(photos.items[0]?.asset_id).toBe("photo-1");
+  expect(photos.items.some((item) => item.asset_id === "photo-61")).toBe(true);
+  photos.dispose();
+  await cache.dispose();
+});
+
 it("keeps the grid and count when a timeline jump fails", async () => {
   const { photos, cache, pages } = railLibrary();
   let finish!: (reply: Response) => void;

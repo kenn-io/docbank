@@ -315,6 +315,23 @@ func TestPhotoJumpSessionBudgetSpansCrossingStack(t *testing.T) {
 	require.Equal(t, []string{newer, middle, older}, rowIDs(page.Items))
 }
 
+func TestPhotoJumpKeepsStackAtInclusiveBoundary(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	run, err := s.BeginIngest(t.Context(), "cli", "synthetic boundary stack")
+	require.NoError(t, err)
+	older := stackPhoto(t, s, run, "/crossing/old.jpg", "2024-02-02T00:00:00Z", document.SourceMetadataPrecisionSecond)
+	newer := stackPhoto(t, s, run, "/crossing/new.jpg", "2024-02-02T00:00:01Z", document.SourceMetadataPrecisionSecond)
+	stackPhoto(t, s, run, "/chain/a.jpg", "2024-02-02T03:00:01Z", document.SourceMetadataPrecisionSecond)
+	stackPhoto(t, s, run, "/chain/b.jpg", "2024-02-02T06:00:01Z", document.SourceMetadataPrecisionSecond)
+	request := captureRequest(t, "desc")
+	request.Stacks, request.PageSize, request.JumpMonth, request.sessionRows = true, 1, "2024-01", 1
+	page, err := s.ListPhotoAssets(t.Context(), request, nil)
+	require.NoError(t, err)
+	require.Equal(t, []string{newer, older}, rowIDs(page.Items))
+	require.Len(t, page.Stacks, 1)
+}
+
 func TestPhotoJumpMonthsKeepsCrossingStack(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

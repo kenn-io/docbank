@@ -1306,7 +1306,7 @@ func (s *Store) listPhotoStackPage(
 			for _, component := range components {
 				first := slices.MinFunc(component, pager.compare)
 				last := slices.MaxFunc(component, pager.compare)
-				if first.SortKey > boundary.Key && last.SortKey < boundary.Key {
+				if first.SortKey > boundary.Key && last.SortKey <= boundary.Key {
 					boundary.Key = first.SortKey
 				}
 			}
