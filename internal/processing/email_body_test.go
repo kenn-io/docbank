@@ -35,7 +35,7 @@ func TestEmailHeaderPreservesBodySegments(t *testing.T) {
 	}
 	body := strings.Repeat("body word ", 500)
 	before := build(bodyUnits(t.Context(), body))
-	after := build(headerFirst(t.Context(), "Zelda\nmarmot", body, emailBodyUnitBytes, 4096))
+	after := build(headerFirst(t.Context(), "Zelda\nmarmot", body, 4096))
 	require.Len(t, after.LexicalSegments, len(before.LexicalSegments)+1)
 	for i, segment := range before.LexicalSegments {
 		got := after.LexicalSegments[i+1]
@@ -61,7 +61,7 @@ func TestEmailHeaderFields(t *testing.T) {
 	header = emailHeaderText(document.EmailFieldsV1{From: from, Subject: subject})
 	profile, err := document.EmailBodyProfileV1(emailmime.Recipe())
 	require.NoError(t, err)
-	units, err := headerFirst(t.Context(), header, "", emailBodyUnitBytes, profile.EvidenceLexical.MaxSegmentRunes)
+	units, err := headerFirst(t.Context(), header, "", profile.EvidenceLexical.MaxSegmentRunes)
 	require.NoError(t, err)
 
 	rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
@@ -74,7 +74,7 @@ func TestEmailHeaderFields(t *testing.T) {
 func TestEmailBodyPreservesFullSupportedText(t *testing.T) {
 	t.Parallel()
 	text := strings.Repeat("x", emailBodyUnitBytes-1) + "🌍" + strings.Repeat("x", emailBodyMaxBytes-emailBodyUnitBytes-3-12) + "final-marker"
-	units, err := headerFirst(t.Context(), "sender\nsubject", text, emailBodyUnitBytes, 4096)
+	units, err := headerFirst(t.Context(), "sender\nsubject", text, 4096)
 	require.NoError(t, err)
 	require.Len(t, units, 18)
 	rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
