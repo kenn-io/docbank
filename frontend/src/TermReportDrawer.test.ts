@@ -123,86 +123,81 @@ it("preserves the detail of other report errors", async () => {
   expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Other detail");
 });
 
-it.each([false, true])(
-  "explains incomplete coverage on revision (form open=%s)",
-  async (formOpen) => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    const document = { node_id: 1, version_id: "v1", sha256: "a".repeat(64) };
-    const candidate = {
-      id: "date-1",
-      document,
-      role: "document_date",
-      raw: "2026-01-15",
-      source_class: "content",
-      locator: { evidence_sha256: "b".repeat(64), start_byte: 0, end_byte: 10 },
-    };
-    const requests: Record<string, unknown>[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-      const path = String(url);
-      if (path.startsWith("/api/v1/collections?"))
-        return json({ items: [], total: 0, offset: 0, limit: 100 });
-      if (init?.method === "GET") return json({ items: [], total: 0 });
-      if (path.endsWith("/dates"))
-        return json({
-          members: [
-            { document, selection: {}, candidates_complete: true, candidates: [candidate] },
-          ],
-        });
-      if (path.endsWith("/revisions")) return problem("incomplete_coverage", "Server detail");
-      requests.push(JSON.parse(String(init?.body)));
-      return json({ ...oldSummary, state: "needs_review", unresolved_dates: 1 });
-    });
-    render(TermReportDrawer, {
-      props: {
-        session: "session",
-        initialExpression: "billing",
-        onclose: vi.fn(),
-        onauthfailure: vi.fn(),
-      },
-      context: new Map([[drawerPage, true]]),
-    });
-    await fireEvent.click(screen.getByRole("button", { name: "Run report" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
-    const review = await screen.findByRole("button", { name: "Review dates" });
-    await waitFor(() => expect(review.hasAttribute("disabled")).toBe(false));
-    if (!formOpen) await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await fireEvent.click(review);
-    await fireEvent.click(await screen.findByRole("radio", { name: /2026-01-15/ }));
-    await fireEvent.input(screen.getByRole("textbox", { name: "Reason" }), {
-      target: { value: "Checked the source" },
-    });
-    await fireEvent.click(
-      screen.getByRole("button", { name: "Create report with these date choices" }),
-    );
-    expect(await screen.findByRole("alert")).toHaveProperty(
-      "textContent",
-      formOpen
-        ? "This report can't be revised because some documents have no searchable text or incomplete relationships. In Options, choose Count available text, then create a new report. You'll review the dates again."
-        : "This report can't be revised because some documents have no searchable text or incomplete relationships. Choose Run report, open Options, choose Count available text, and create a new report. You'll review the dates again.",
-    );
-    expect(screen.getByRole("radio", { name: /2026-01-15/ })).toHaveProperty("checked", true);
-    expect(screen.getByRole("textbox", { name: "Reason" })).toHaveProperty(
-      "value",
-      "Checked the source",
-    );
-    if (formOpen) {
-      await fireEvent.click(screen.getByText("Options", { exact: true }));
-      await fireEvent.click(screen.getByRole("combobox", { name: /^Missing information:/ }));
-      await fireEvent.click(screen.getByRole("option", { name: "Count available text" }));
-      await fireEvent.click(screen.getByRole("button", { name: "Create report", exact: true }));
-      await waitFor(() => expect(requests).toHaveLength(2));
-      expect(requests[1]).toMatchObject({ coverage_mode: "available_only" });
-      expect(requests[1]).not.toHaveProperty("choices");
-    }
-  },
-);
+it.each([false, true])("explains revision coverage (open=%s)", async (formOpen) => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const document = { node_id: 1, version_id: "v1", sha256: "a".repeat(64) };
+  const candidate = {
+    id: "date-1",
+    document,
+    role: "document_date",
+    raw: "2026-01-15",
+    source_class: "content",
+    locator: { evidence_sha256: "b".repeat(64), start_byte: 0, end_byte: 10 },
+  };
+  const requests: Record<string, unknown>[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path.startsWith("/api/v1/collections?"))
+      return json({ items: [], total: 0, offset: 0, limit: 100 });
+    if (init?.method === "GET") return json({ items: [], total: 0 });
+    if (path.endsWith("/dates"))
+      return json({
+        members: [{ document, selection: {}, candidates_complete: true, candidates: [candidate] }],
+      });
+    if (path.endsWith("/revisions")) return problem("incomplete_coverage", "Server detail");
+    requests.push(JSON.parse(String(init?.body)));
+    return json({ ...oldSummary, state: "needs_review", unresolved_dates: 1 });
+  });
+  render(TermReportDrawer, {
+    props: {
+      session: "session",
+      initialExpression: "billing",
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    },
+    context: new Map([[drawerPage, true]]),
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Run report" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  const review = await screen.findByRole("button", { name: "Review dates" });
+  await waitFor(() => expect(review.hasAttribute("disabled")).toBe(false));
+  if (!formOpen) await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(review);
+  await fireEvent.click(await screen.findByRole("radio", { name: /2026-01-15/ }));
+  await fireEvent.input(screen.getByRole("textbox", { name: "Reason" }), {
+    target: { value: "Checked the source" },
+  });
+  await fireEvent.click(
+    screen.getByRole("button", { name: "Create report with these date choices" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveProperty(
+    "textContent",
+    formOpen
+      ? "This report can't be revised because some documents have no searchable text or incomplete relationships. In Options, choose Count available text, then create a new report. You'll review the dates again."
+      : "This report can't be revised because some documents have no searchable text or incomplete relationships. Choose Run report, open Options, choose Count available text, and create a new report. You'll review the dates again.",
+  );
+  expect(screen.getByRole("radio", { name: /2026-01-15/ })).toHaveProperty("checked", true);
+  expect(screen.getByRole("textbox", { name: "Reason" })).toHaveProperty(
+    "value",
+    "Checked the source",
+  );
+  if (formOpen) {
+    await fireEvent.click(screen.getByText("Options", { exact: true }));
+    await fireEvent.click(screen.getByRole("combobox", { name: /^Missing information:/ }));
+    await fireEvent.click(screen.getByRole("option", { name: "Count available text" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Create report", exact: true }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]).toMatchObject({ coverage_mode: "available_only" });
+    expect(requests[1]).not.toHaveProperty("choices");
+  }
+});
 
 it.each(["", "/archive"])("downloads report CSV and bundles under mount %s", async (basePath) => {
   const meta = document.createElement("meta");
