@@ -681,7 +681,7 @@ func TestWatchImportReadDenialReportsGuidance(t *testing.T) {
 		job := s.Snapshot()[0]
 		require.Equal(t, jobs.StatusFailed, job.Status)
 		require.Contains(t, job.Error, watchAccessHint)
-		require.Equal(t, watchAccessHint, job.ErrorSummary)
+		require.Equal(t, `File "new.md" within the watched folder needs access. `+watchAccessHint, job.ErrorSummary)
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }
