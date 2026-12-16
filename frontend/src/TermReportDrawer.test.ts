@@ -188,7 +188,7 @@ it.each([false, true])("explains revision coverage (open=%s)", async (formOpen) 
     await fireEvent.click(screen.getByText("Options", { exact: true }));
     await fireEvent.click(screen.getByRole("combobox", { name: /^Missing information:/ }));
     await fireEvent.click(screen.getByRole("option", { name: "Count available text" }));
-    await fireEvent.click(screen.getByRole("button", { name: "Create report", exact: true }));
+    await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
     await waitFor(() => expect(requests).toHaveLength(2));
     expect(requests[1]).toMatchObject({ coverage_mode: "available_only" });
     expect(requests[1]).not.toHaveProperty("choices");
