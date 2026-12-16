@@ -162,18 +162,6 @@ const withoutRow = (items: PhotoRow[], id: string) =>
       "stack" in item && item.stack?.asset_ids.includes(id) ? { ...item, stack: undefined } : item,
     );
 
-type Captured = { capture_time?: string | null; capture_time_timezone?: string | null };
-const zoned = (row: Captured) => ["utc", "offset"].includes(row.capture_time_timezone ?? "");
-// Zoned times compare as instants and zoneless ones as civil times; mixed or missing times are unknown.
-const capturedAfter = (row: Captured, other?: Captured) =>
-  !!row.capture_time &&
-  !!other?.capture_time &&
-  (zoned(row) && zoned(other)
-    ? Date.parse(row.capture_time) > Date.parse(other.capture_time)
-    : !zoned(row) &&
-      !zoned(other) &&
-      Date.parse(`${row.capture_time}Z`) > Date.parse(`${other.capture_time}Z`));
-
 let density = $state<Density>(loadDensity());
 
 export interface MapView {
@@ -1301,13 +1289,7 @@ export class Photos {
     return { ...(member ? photoQuery : query), filters: { ...filters, asset_ids } };
   }
 
-  // A photo can still follow the newest row if it is listed and not captured after it.
-  private async mayFollow(
-    id: string,
-    newest: PhotoRow | undefined,
-    query: Query,
-    signal: AbortSignal,
-  ) {
+  private async isListed(id: string, query: Query, signal: AbortSignal) {
     const rows = await lookupPhotoRows<PhotoRow>(
       this.session,
       [id],
@@ -1319,7 +1301,7 @@ export class Photos {
           AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
         ),
     );
-    return rows.length > 0 && !capturedAfter(rows[0]!, newest);
+    return rows.length > 0;
   }
 
   private async eligibleSelection(ids: Iterable<string>, query: Query, signal: AbortSignal) {
@@ -1570,12 +1552,7 @@ export class Photos {
         // Regrouping shifts rows: only the old tail shows the loaded prefix is covered, unless it left the query.
         const found = !!tail && candidate.has(tail);
         if (!found && !reachedPrefix && candidate.size >= count && this.regrouping && tail)
-          tailListed ??= await this.mayFollow(
-            tail,
-            candidate.values().next().value,
-            query,
-            controller.signal,
-          );
+          tailListed ??= await this.isListed(tail, query, controller.signal);
         reachedPrefix ||= found || (candidate.size >= count && !tailListed);
         total = page.total;
         cursor = capped ? cursor : page.next_cursor;

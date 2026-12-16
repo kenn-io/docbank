@@ -3325,69 +3325,6 @@ it("does not scan beyond the loaded count when the old tail left the query", asy
   photos.dispose();
 });
 
-it("does not scan older pages when the old tail moved newer than the jump", async () => {
-  const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
-    const body = JSON.parse(init.body as string);
-    if (body.query.filters.asset_ids) return response([photo(2, "2026-06-01T12:00:00")]);
-    if (body.cursor) return response([photo(3, "2023-01-01T12:00:00")]);
-    return response([photo(1, "2024-02-01T12:00:00")], "next");
-  });
-  stubPhotoFetch(fetcher);
-  const photos = new Photos("scoped", vi.fn());
-  await photos.jumpTo("2024-02", false);
-  photos.items = [photo(2, "2023-01-01T12:00:00")];
-  fetcher.mockClear();
-  await photos.setGrouping("sessions");
-  expect(fetcher.mock.calls.some(([, init]) => JSON.parse(init.body as string).cursor)).toBe(false);
-  photos.dispose();
-});
-
-it("keeps a tail that sorts after the first row across capture time offsets", async () => {
-  const first = {
-    ...photo(1, "2024-02-01T10:00:00-05:00"),
-    capture_time_timezone: "offset" as const,
-    capture_time_offset: "-05:00",
-  };
-  const tail = {
-    ...photo(2, "2024-02-01T11:00:00+02:00"),
-    capture_time_timezone: "offset" as const,
-    capture_time_offset: "+02:00",
-  };
-  stubPhotoFetch(async (_url, init) => {
-    const body = JSON.parse(init.body as string);
-    if (body.query.filters.asset_ids || body.cursor) return response([tail]);
-    return response([first], "next");
-  });
-  const photos = new Photos("scoped", vi.fn());
-  await photos.jumpTo("2024-02", false);
-  photos.items = [tail];
-  await photos.setGrouping("sessions");
-  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-1", "photo-2"]);
-  photos.dispose();
-});
-
-it("keeps a tail with an equal zoneless timestamp at a different fractional precision", async () => {
-  const first = {
-    ...photo(1, "2024-02-01T10:00:00.1"),
-    capture_time_precision: "fraction" as const,
-  };
-  const tail = {
-    ...photo(2, "2024-02-01T10:00:00.10"),
-    capture_time_precision: "fraction" as const,
-  };
-  stubPhotoFetch(async (_url, init) => {
-    const body = JSON.parse(init.body as string);
-    if (body.query.filters.asset_ids || body.cursor) return response([tail]);
-    return response([first], "next");
-  });
-  const photos = new Photos("scoped", vi.fn());
-  await photos.jumpTo("2024-02", false);
-  photos.items = [tail];
-  await photos.setGrouping("sessions");
-  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-1", "photo-2"]);
-  photos.dispose();
-});
-
 it("stops a live regroup once it has the previously loaded tail", async () => {
   let finish!: (response: Response) => void;
   let hold = false;
