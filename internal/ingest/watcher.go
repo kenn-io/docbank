@@ -1587,6 +1587,7 @@ func (w *Watcher) scanDirectory(
 		}
 		state, err := observe(w.process == nil || !w.immediate)
 		if err != nil {
+			err = w.sourceDenied(err)
 			if inventory != nil {
 				if retryableWatchCollectionError(err) {
 					w.interruptSettling(rel)
