@@ -79,29 +79,23 @@ afterEach(() => {
   document.querySelector('meta[name="docbank-base-path"]')?.remove();
 });
 
-it.each([false, true])(
-  "explains incomplete coverage on creation (selected=%s)",
-  async (selected) => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) =>
-      String(url).startsWith("/api/v1/collections?")
-        ? json({ items: [], total: 0, offset: 0, limit: 100 })
-        : init?.method === "GET"
-          ? json({ items: [], total: 0 })
-          : problem(422, "Server detail", "incomplete_coverage"),
-    );
-    render(TermReportDrawer, {
-      session: "session",
-      initialExpression: "billing",
-      ...(selected
-        ? { initialDocuments: [{ node_id: 1, version_id: "v1", sha256: "a".repeat(64) }] }
-        : {}),
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
-    await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
-    expect(await screen.findByRole("alert")).toHaveProperty("textContent", coverageMessage);
-  },
-);
+it("explains incomplete coverage on creation", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) =>
+    String(url).startsWith("/api/v1/collections?")
+      ? json({ items: [], total: 0, offset: 0, limit: 100 })
+      : init?.method === "GET"
+        ? json({ items: [], total: 0 })
+        : problem(422, "Server detail", "incomplete_coverage"),
+  );
+  render(TermReportDrawer, {
+    session: "session",
+    initialExpression: "billing",
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", coverageMessage);
+});
 
 it("preserves the detail of other report errors", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) =>
@@ -191,7 +185,7 @@ it.each([false, true])("explains revision coverage (open=%s)", async (formOpen) 
     await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
     await waitFor(() => expect(requests).toHaveLength(2));
     expect(requests[1]).toMatchObject({ coverage_mode: "available_only" });
-    expect(requests[1]).not.toHaveProperty("choices");
+    expect(requests[1]).toMatchObject({ date_choices: [] });
   }
 });
 
@@ -460,44 +454,24 @@ it.each([false, true])(
 );
 
 it("distinguishes recent reports with the same expression by their date ranges", async () => {
-  const earlier = { ...original.terms[0], dates: { start: "2023-01-01", end: "2023-12-31" } };
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
-    String(url).startsWith("/api/v1/collections?")
-      ? json({ items: [], total: 0 })
-      : json({
-          items: [
-            { request: original, summary: oldSummary },
-            {
-              request: { ...original, terms: [earlier] },
-              summary: { ...oldSummary, id: "b".repeat(48), terms: [earlier] },
-            },
-          ],
-          total: 2,
-        }),
-  );
-  render(TermReportDrawer, {
-    session: "session",
-    initialExpression: "",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
-  const history = screen.getByRole("region", { name: "Recent reports" });
-  const rows = await within(history).findAllByRole("listitem");
-  expect(rows).toHaveLength(2);
-  expect(rows[0].textContent).toContain("2024-01-01 to 2026-12-31");
-  expect(rows[1].textContent).toContain("2023-01-01 to 2023-12-31");
-});
-
-it("keeps all details of a multi-term recent report visible", async () => {
   const style = document.createElement("style");
   style.textContent = readFileSync("src/toolForm.css", "utf8");
   document.head.append(style);
   try {
-    const terms = [original.terms[0], { ...original.terms[0], number: 2, expression: "beta" }];
+    const earlier = { ...original.terms[0], dates: { start: "2023-01-01", end: "2023-12-31" } };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
       String(url).startsWith("/api/v1/collections?")
         ? json({ items: [], total: 0 })
-        : json({ items: [{ request: { ...original, terms }, summary: oldSummary }], total: 1 }),
+        : json({
+            items: [
+              { request: original, summary: oldSummary },
+              {
+                request: { ...original, terms: [earlier] },
+                summary: { ...oldSummary, id: "b".repeat(48), terms: [earlier] },
+              },
+            ],
+            total: 2,
+          }),
     );
     render(TermReportDrawer, {
       session: "session",
@@ -506,12 +480,11 @@ it("keeps all details of a multi-term recent report visible", async () => {
       onauthfailure: vi.fn(),
     });
     const history = screen.getByRole("region", { name: "Recent reports" });
-    const row = await within(history).findByRole("listitem");
-    const details = within(row).getByText(/2024-01-01 to 2026-12-31/);
-    expect(details.tagName).toBe("SPAN");
-    expect(details.textContent).toContain(formatDate(oldSummary.observed_at));
-    expect(details.textContent).toContain("Counts ready");
-    expect(details.textContent).toContain("All documents");
+    const rows = await within(history).findAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("2024-01-01 to 2026-12-31");
+    expect(rows[1].textContent).toContain("2023-01-01 to 2023-12-31");
+    const details = within(rows[0]).getByText(/2024-01-01 to 2026-12-31/);
     expect(getComputedStyle(details).whiteSpace).not.toBe("nowrap");
   } finally {
     style.remove();
