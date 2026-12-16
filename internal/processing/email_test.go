@@ -139,6 +139,37 @@ func TestEmailSearchDecodedHeadersAndEmptyBodies(t *testing.T) {
 		})
 	}
 }
+
+func TestEmailSearchInvalidDisplayableHeaders(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, source, term, raw string
+		subject                 bool
+	}{
+		{"subject", "Subject: =?x-unknown?Q?marmot?=\r\n\r\nbody", "marmot", "=?x-unknown?Q?marmot?=", true},
+		{"from", "From: =?x-unknown?Q?wombat?= <sender@example.test>\r\n\r\nbody", "wombat", "=?x-unknown?Q?wombat?= <sender@example.test>", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newEmailPipelineFixture(t)
+			target := f.add(t, "message.eml", tc.source, "message/rfc822")
+			view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
+			require.NoError(t, err)
+			fields := view.Evidence.Inventory.Messages[0].Fields.From
+			if tc.subject {
+				fields = view.Evidence.Inventory.Messages[0].Fields.Subject
+			}
+			require.Len(t, fields, 1)
+			require.Equal(t, document.EmailInterpretationInvalid, fields[0].State)
+			require.Equal(t, &tc.raw, fields[0].Text)
+			hits, _, err := f.catalog.SearchPage(t.Context(), tc.term, 10)
+			require.NoError(t, err)
+			require.Len(t, hits, 1, tc.term)
+			require.Equal(t, target.Version.ID, hits[0].Node.CurrentVersionID)
+		})
+	}
+}
+
 func TestEmailPipelineChosenBodySearchAndQMD(t *testing.T) {
 	t.Parallel()
 	f := newEmailPipelineFixture(t)
