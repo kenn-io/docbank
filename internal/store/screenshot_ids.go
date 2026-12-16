@@ -24,6 +24,7 @@ func configureScreenshotIDs() {
 	screenshotID = nil
 	catalogTime = Now
 	reportObservationTime = Now
+	reportExpiryTime = func(expires time.Time) time.Time { return expires }
 	archivePlan = func(p bundle.Plan) bundle.Plan { return p }
 	if seed := os.Getenv("DOCBANK_SCREENSHOT_SEED"); seed != "" {
 		screenshotID = fixtureIDs(seed, fixtureIDState(seed))
@@ -35,7 +36,12 @@ func configureScreenshotIDs() {
 			reportObservationTime = func() time.Time {
 				return epoch.Add(time.Duration(reports.Add(1)) * time.Millisecond)
 			}
+			// Keep the report summary expiry fixed to the fixture epoch so slow
+			// captures do not roll the displayed minute while cache TTL still
+			// counts from the advancing build clock.
+			reportExpiryTime = func(time.Time) time.Time { return epoch.Add(30 * time.Minute) }
 			archivePlan = func(p bundle.Plan) bundle.Plan {
+				p.Toolchain = "synthetic"
 				p.CreatedAt, p.ExpiresAt = exportTime(epoch), exportTime(epoch.Add(10*time.Minute))
 				p.Source.CreatedAt, p.Source.ExpiresAt = p.CreatedAt, p.ExpiresAt
 				return p

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/blob"
@@ -236,7 +235,11 @@ func stagePackageSuppliedText(catalog *store.Store, profile store.ProcessingProf
 	if err != nil {
 		return StagedRendition{}, err
 	}
-	buildID := renditionBytesSHA256([]byte(uuid.NewString()))
+	buildSeed, err := store.NewDisplayUUID("package_supplied_text")
+	if err != nil {
+		return StagedRendition{}, err
+	}
+	buildID := renditionBytesSHA256([]byte(buildSeed))
 	build := store.RenditionBuildRecord{
 		ID: buildID, VaultID: catalog.VaultID(), SourceSHA256: source.BlobHash,
 		RenditionRequestFingerprint:       profile.RenditionRequestFingerprint,

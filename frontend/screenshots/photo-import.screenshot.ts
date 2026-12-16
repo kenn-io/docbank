@@ -1,6 +1,6 @@
-import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
+import { fixedTempDir, fixedWriteFile, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { rm, writeFile } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -39,7 +39,7 @@ test("photo import progress and cancellation are visible", async ({ page }) => {
       path.join(source, "trip"),
       process.env.DOCBANK_FIXED_EPOCH ? 8 : 2000,
     );
-    await writeFile(path.join(source, "trip", "IMG_0001.ARW"), Buffer.from("synthetic-raw"), {
+    await fixedWriteFile(path.join(source, "trip", "IMG_0001.ARW"), Buffer.from("synthetic-raw"), {
       mode: 0o600,
     });
     const webURL = await run("web", "--no-browser");

@@ -323,21 +323,21 @@ func (s *Store) auditStatusSnapshot(
 func newInitialAuditEnrollmentInput(
 	targetNodeID int64, origin string, agentLabel *string,
 ) (initialAuditEnrollmentInput, error) {
-	scopeID, err := newUUIDv4()
+	scopeID, err := newDisplayUUID("audit_scope")
 	if err != nil {
 		return initialAuditEnrollmentInput{}, err
 	}
-	operationID, err := newUUIDv4()
+	operationID, err := newDisplayUUID("operation")
 	if err != nil {
 		return initialAuditEnrollmentInput{}, err
 	}
-	lineageID, err := newUUIDv4()
+	lineageID, err := newDisplayUUID("audit_lineage")
 	if err != nil {
 		return initialAuditEnrollmentInput{}, err
 	}
 	return initialAuditEnrollmentInput{
 		targetNodeID: targetNodeID, scopeID: scopeID, operationID: operationID,
-		lineageID: lineageID, recordedAt: nowRFC3339(), origin: origin,
+		lineageID: lineageID, recordedAt: catalogTimestamp(), origin: origin,
 		agentLabel: agentLabel,
 	}, nil
 }

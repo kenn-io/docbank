@@ -39,7 +39,7 @@ func ensurePrimaryBlobStoreTx(ctx context.Context, tx *sql.Tx) (BlobStore, error
 	if !errors.Is(err, sql.ErrNoRows) {
 		return BlobStore{}, err
 	}
-	id, err := newUUIDv4()
+	id, err := newDisplayUUID("blob_store")
 	if err != nil {
 		return BlobStore{}, fmt.Errorf("creating primary blob-store identity: %w", err)
 	}
@@ -47,7 +47,7 @@ func ensurePrimaryBlobStoreTx(ctx context.Context, tx *sql.Tx) (BlobStore, error
 	if err != nil {
 		return BlobStore{}, fmt.Errorf("creating primary ownership epoch: %w", err)
 	}
-	createdAt := nowRFC3339()
+	createdAt := catalogTimestamp()
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO blob_stores(
 			store_id, name, kind, role, lifecycle, binding, ownership_epoch, created_at

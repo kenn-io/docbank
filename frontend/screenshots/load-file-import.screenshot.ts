@@ -1,6 +1,13 @@
-import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
+import {
+  fixedTempDir,
+  fixedWriteFile,
+  screenshot,
+  seedOperationIDs,
+  expect,
+  test,
+} from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -88,7 +95,7 @@ test.describe("load-file import screenshot", () => {
       { name: "VOL001/TEXT/DOC-A.txt", bytes: Buffer.from("quenchwood synthetic review text\n") },
       { name: "VOL001/IMAGES/DOC-A.tif", bytes: Buffer.from("synthetic-image") },
     ]);
-    await writeFile(zipPath, archive, { mode: 0o600 });
+    await fixedWriteFile(zipPath, archive, { mode: 0o600 });
     webURL = await docbank(["web", "--no-browser"]);
   });
   test.afterAll(async () => {
@@ -103,6 +110,7 @@ test.describe("load-file import screenshot", () => {
     }
   });
   test("reviewed ZIP imports with supplied text", async ({ page }) => {
+    await seedOperationIDs(page);
     await page.goto(webURL, { waitUntil: "domcontentloaded" });
     await page
       .locator(".browser-toolbar")

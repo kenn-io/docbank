@@ -1,4 +1,4 @@
-import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
+import { fixedTempDir, fixedWriteFile, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -97,7 +97,7 @@ for (const basePath of ["", "/archive", "/assets"]) {
       await cli(otherVault, "daemon", "start");
       await cli(vault, "tag", "create", "tax");
       const email = path.join(workspace, "archived-note.eml");
-      await writeFile(
+      await fixedWriteFile(
         email,
         [
           "From: author@example.test",

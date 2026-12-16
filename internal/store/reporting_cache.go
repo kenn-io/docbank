@@ -24,6 +24,10 @@ var (
 	ErrReportCapacity        = errors.New("report capacity exhausted")
 	ErrReportRetained        = errors.New("report retained by an active download")
 	ErrReportInvalidRevision = errors.New("invalid report revision")
+
+	// reportExpiryTime maps an entry's internal cache deadline to the displayed
+	// expiry returned in summaries. Only the screenshot build overrides it.
+	reportExpiryTime = func(expires time.Time) time.Time { return expires }
 )
 
 type sharedFrame struct {
@@ -36,16 +40,17 @@ type sharedFrame struct {
 }
 
 type cacheEntry struct {
-	owner    string
-	frame    *sharedFrame
-	artifact *report.Artifact
-	summary  report.Summary
-	choices  []report.DateChoice
-	selected []report.DateSelection
-	scope    report.Budget
-	pins     int
-	readers  map[*pinnedReader]struct{}
-	removed  bool
+	owner     string
+	frame     *sharedFrame
+	artifact  *report.Artifact
+	summary   report.Summary
+	expiresAt time.Time
+	choices   []report.DateChoice
+	selected  []report.DateSelection
+	scope     report.Budget
+	pins      int
+	readers   map[*pinnedReader]struct{}
+	removed   bool
 }
 
 type activeBuild struct {
@@ -160,7 +165,7 @@ func (c *ReportCache) Revise(ctx context.Context, owner, id string, service *Rep
 	}
 	parent.frame.refs++
 	shared := parent.frame
-	expires := parent.summary.ExpiresAt
+	expires := parent.expiresAt
 	mergedChoices := slices.Clone(parent.choices)
 	c.mu.Unlock()
 	ctx, build, err := c.startBuild(ctx, owner)
@@ -226,6 +231,7 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 	if shared.value.ObservedAt.IsZero() || !c.now().Before(expires) {
 		return nil, ErrReportUnavailable
 	}
+	displayExpires := reportExpiryTime(expires)
 	artifactScope := c.budget.Child()
 	calculationScope := c.budget.Child()
 	defer func() { _ = calculationScope.Close() }()
@@ -233,8 +239,9 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 	serviceCopy.Budget = calculationScope
 	result, err := serviceCopy.Finalize(ctx, frame, nil)
 	entry := &cacheEntry{owner: owner, frame: shared, scope: artifactScope,
-		readers: make(map[*pinnedReader]struct{}), summary: report.Summary{
-			ID: id, ParentID: parent, ObservedAt: shared.value.ObservedAt, ExpiresAt: expires,
+		expiresAt: expires,
+		readers:   make(map[*pinnedReader]struct{}), summary: report.Summary{
+			ID: id, ParentID: parent, ObservedAt: shared.value.ObservedAt, ExpiresAt: displayExpires,
 			Terms: slices.Clone(frame.Request.Terms),
 		}}
 	entry.choices = slices.Clone(frame.Request.DateChoices)
@@ -278,7 +285,7 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 		_ = artifactScope.Close()
 		return nil, err
 	}
-	entry.artifact = &report.Artifact{ID: id, CSV: csv.Bytes(), Bundle: bundle, ExpiresAt: expires}
+	entry.artifact = &report.Artifact{ID: id, CSV: csv.Bytes(), Bundle: bundle, ExpiresAt: displayExpires}
 	const reportStateComplete = "complete"
 	entry.summary.State = reportStateComplete
 	for i, member := range result.Frame.Members {
@@ -325,7 +332,7 @@ func randomReportID() (string, error) {
 func (c *ReportCache) publish(build *activeBuild, entry *cacheEntry) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || build.invalidated || !c.now().Before(entry.summary.ExpiresAt) {
+	if c.closed || build.invalidated || !c.now().Before(entry.expiresAt) {
 		return ErrReportUnavailable
 	}
 	if entry.summary.ParentID != "" {
@@ -408,7 +415,7 @@ func cloneSummary(summary report.Summary) report.Summary {
 func (c *ReportCache) lookupLocked(owner, id string) (*cacheEntry, error) {
 	entry := c.entries[id]
 	if owner == "" || entry == nil || entry.owner != owner || entry.removed ||
-		!c.now().Before(entry.summary.ExpiresAt) {
+		!c.now().Before(entry.expiresAt) {
 		return nil, ErrReportUnavailable
 	}
 	return entry, nil
@@ -695,7 +702,7 @@ func (c *ReportCache) Shutdown(ctx context.Context) error {
 
 func (c *ReportCache) sweepExpiredLocked() {
 	for id, entry := range c.entries {
-		if !c.now().Before(entry.summary.ExpiresAt) {
+		if !c.now().Before(entry.expiresAt) {
 			c.removeEntryLocked(id, entry)
 		}
 	}

@@ -876,7 +876,11 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	if err != nil {
 		return store.PackageImportReceipt{}, err
 	}
-	receipt := store.PackageImportReceipt{ReceiptID: uuid.NewString(), PackageID: pkg.PackageID,
+	receiptID, err := store.NewDisplayUUID("package_import_receipt")
+	if err != nil {
+		return store.PackageImportReceipt{}, err
+	}
+	receipt := store.PackageImportReceipt{ReceiptID: receiptID, PackageID: pkg.PackageID,
 		RecordKey: key, OccurrenceID: occurrence, ContentVersionID: contentVersionID,
 		State: state, ReceiptJSON: receiptJSON}
 	if state == "rejected" {

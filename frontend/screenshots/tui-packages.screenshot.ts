@@ -1,7 +1,13 @@
-import { screenshot as capturePage, fixedTempDir, expect, test } from "./fixed-inputs";
+import {
+  screenshot as capturePage,
+  fixedTempDir,
+  fixedUUID,
+  fixedWriteFile,
+  expect,
+  test,
+} from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -48,17 +54,21 @@ test.describe("TUI packages screenshot", () => {
       records.push(
         `þ${document}þ\x14þNATIVES/${document}.txtþ\x14þ${label}þ\x14þEXT999999þ\x14þset-${suffix}þ`,
       );
-      await writeFile(
+      await fixedWriteFile(
         path.join(volume, "NATIVES", `${document}.txt`),
         `Synthetic package document ${ordinal}\n`,
         { mode: 0o600 },
       );
     }
-    await writeFile(path.join(volume, "DATA", "production.dat"), records.join("\r\n") + "\r\n", {
-      mode: 0o600,
-    });
+    await fixedWriteFile(
+      path.join(volume, "DATA", "production.dat"),
+      records.join("\r\n") + "\r\n",
+      {
+        mode: 0o600,
+      },
+    );
     const mappingPath = path.join(workspace, "mapping.json");
-    await writeFile(
+    await fixedWriteFile(
       mappingPath,
       JSON.stringify({
         contract: "loadfile-mapping/v1",
@@ -87,7 +97,7 @@ test.describe("TUI packages screenshot", () => {
         "--json",
       ]),
     );
-    const operationID = randomUUID();
+    const operationID = fixedUUID("tui-packages-import");
     await docbank([
       "package",
       "import",

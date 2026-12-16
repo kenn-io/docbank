@@ -49,7 +49,7 @@ func (s *Store) Trash(ctx context.Context, id, ifRev int64) (Node, string, error
 		if origPath, err = pathOf(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := s.trashNodeTx(ctx, tx, n, nowRFC3339()); err != nil {
+		if err := s.trashNodeTx(ctx, tx, n, catalogTimestamp()); err != nil {
 			return err
 		}
 		trashed, err = nodeByIDTx(ctx, tx, id)
@@ -102,7 +102,7 @@ func (s *Store) TrashPathRevision(
 		if origPath, err = pathOf(ctx, tx, n.ID); err != nil {
 			return err
 		}
-		if err := s.trashNodeTx(ctx, tx, n, nowRFC3339()); err != nil {
+		if err := s.trashNodeTx(ctx, tx, n, catalogTimestamp()); err != nil {
 			return err
 		}
 		trashed, err = nodeByIDTx(ctx, tx, n.ID)

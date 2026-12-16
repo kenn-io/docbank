@@ -197,7 +197,7 @@ func (s *Store) BeginMailboxContainer(ctx context.Context, r MailboxContainerReq
 		if all >= 8 || owned >= 2 {
 			return ErrMailboxLimit
 		}
-		c = MailboxContainer{MailboxContainerRequest: r, State: "uploading", CreatedAt: nowRFC3339(), Chunks: []MailboxChunk{}}
+		c = MailboxContainer{MailboxContainerRequest: r, State: "uploading", CreatedAt: catalogTimestamp(), Chunks: []MailboxChunk{}}
 		_, err = tx.ExecContext(ctx, `INSERT INTO mailbox_containers(id,owner,sha256,size,format,state,created_at) VALUES($1,$2,$3,$4,$5,'uploading',$6)`, storedString(s.postgresSchema != "", r.ID), storedString(s.postgresSchema != "", r.Owner), r.SHA256, r.Size, r.Format, c.CreatedAt)
 		return err
 	})

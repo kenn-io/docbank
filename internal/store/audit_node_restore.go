@@ -184,13 +184,13 @@ func (s *Store) prepareAuditedRestore(
 		}
 		priorNodes[nodeID], priorTopology[nodeID] = prior, topology
 	}
-	operationID, err := newUUIDv4()
+	operationID, err := newDisplayUUID("operation")
 	if err != nil {
 		return snapshot, err
 	}
 	return auditedRestoreSnapshot{
 		authority: authority, scope: scope, nodeSequence: nodeSequence,
-		operationID: operationID, recordedAt: nowRFC3339(), target: target,
+		operationID: operationID, recordedAt: catalogTimestamp(), target: target,
 		priorNodes: priorNodes, priorSubtree: priorSubtree, priorTopology: priorTopology,
 		priorPaths: priorPaths, subtreeIDs: subtreeIDs,
 	}, nil
