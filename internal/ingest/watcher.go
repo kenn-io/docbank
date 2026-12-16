@@ -415,6 +415,15 @@ func (w *Watcher) sourceDenied(err error) error {
 	return err
 }
 
+// ingestDenied adds the watched-folder guidance unless the vault refused the
+// write, which a watched-folder permission change can't fix.
+func (w *Watcher) ingestDenied(err error) error {
+	if _, ok := errors.AsType[vaultWriteError](err); ok {
+		return err
+	}
+	return w.sourceDenied(err)
+}
+
 // Run scans immediately, then at the configured interval until cancellation.
 func (w *Watcher) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
@@ -1743,7 +1752,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("ingesting %q: %w", rel, w.sourceDenied(err))
+		return fmt.Errorf("ingesting %q: %w", rel, w.ingestDenied(err))
 	}
 	if w.process == nil && result.Outcome != WatchSkipped && w.AfterImport != nil {
 		if err := w.AfterImport(ctx, result.Node); err != nil {
