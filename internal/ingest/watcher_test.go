@@ -188,9 +188,8 @@ func TestWatcherAdmissionRetryCapAndHeldScanFailure(t *testing.T) {
 		time.Sleep(35 * time.Second)
 		synctest.Wait()
 		require.Equal(t, atCap+2, attempts)
-		require.Contains(t, supervisor.Snapshot()[0].Error, "synthetic scan failure\npermission denied")
-		require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, "report.txt")
-		require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, watchAccessHint)
+		require.Equal(t, "scanning watch \"inbox\": observing entry \"report.txt\": synthetic scan failure\npermission denied", supervisor.Snapshot()[0].Error)
+		require.Empty(t, supervisor.Snapshot()[0].ErrorSummary)
 		require.Empty(t, supervisor.PendingRetries())
 	})
 }
@@ -1627,86 +1626,8 @@ func TestWatcherCheckoutTraversalReportsSourceAccess(t *testing.T) {
 		snapshot := s.Snapshot()[0]
 		assert.Equal(t, jobs.StatusFailed, snapshot.Status)
 		assert.False(t, snapshot.Checking)
-		assert.Contains(t, snapshot.ErrorSummary, "restricted")
 		assert.Contains(t, snapshot.ErrorSummary, watchAccessHint)
 		assert.NotContains(t, snapshot.Error, "clear or move")
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
-}
-
-func TestWatcherHierarchyReportsUnreadableSubfolder(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("directory permissions cannot be restricted with chmod")
-	}
-	synctest.Test(t, func(t *testing.T) {
-		source := t.TempDir()
-		folder := filepath.Join(source, "restricted")
-		require.NoError(t, os.Mkdir(folder, 0o700))
-		require.NoError(t, os.Chmod(folder, 0))
-		t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
-		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{Name: "access", Source: source, Destination: "/archive"}, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
-		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
-		require.NoError(t, s.Start("watch:access", watcher.Run))
-		synctest.Wait()
-		snapshot := s.Snapshot()[0]
-		assert.Equal(t, jobs.StatusFailed, snapshot.Status)
-		assert.Contains(t, snapshot.ErrorSummary, "restricted")
-		assert.Contains(t, snapshot.ErrorSummary, watchAccessHint)
-		require.NoError(t, s.Shutdown(t.Context()))
-	})
-}
-
-func TestWatcherCheckoutAccessErrorKeepsSeparationGuidance(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{Name: "access", Source: t.TempDir(), Destination: "/archive"}, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
-		watcher.checkoutOverlap = func(context.Context, []store.PhotoCheckout, string) (string, bool, error) {
-			return "checkout-a", false, fmt.Errorf("checkout checkout-a: checking checkout destination: %w", fs.ErrPermission)
-		}
-		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
-		require.NoError(t, s.Start("watch:access", watcher.Run))
-		synctest.Wait()
-		snapshot := s.Snapshot()[0]
-		assert.Equal(t, jobs.StatusRunning, snapshot.Status)
-		assert.False(t, snapshot.Checking)
-		assert.Contains(t, snapshot.Error, "clear or move")
-		assert.NotContains(t, snapshot.Error, watchAccessHint)
-		require.NoError(t, s.Shutdown(t.Context()))
-	})
-}
-
-func TestWatcherReportsCheckingDuringLaterScan(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		source := t.TempDir()
-		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{
-			Name: "access", Source: source, Destination: "/archive", ScanInterval: config.Duration(time.Second),
-		}, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
-		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
-		require.NoError(t, s.Start("watch:access", watcher.Run))
-		synctest.Wait()
-		assert.False(t, s.Snapshot()[0].Checking)
-		require.NoError(t, os.Mkdir(filepath.Join(source, "new"), 0o700))
-		entered, release := make(chan struct{}), make(chan struct{})
-		watcher.beforeDescend = func(string) { close(entered); <-release; watcher.beforeDescend = nil }
-		time.Sleep(time.Second)
-		<-entered
-		assert.True(t, s.Snapshot()[0].Checking)
-		close(release)
-		synctest.Wait()
-		assert.False(t, s.Snapshot()[0].Checking)
-		require.NoError(t, s.Shutdown(t.Context()))
-	})
-}
-
-func TestWatchSourceDeniedPreservesCause(t *testing.T) {
-	w := &Watcher{}
-	err := w.sourceDenied(fmt.Errorf("opening folder: %w", fs.ErrPermission))
-	require.ErrorIs(t, err, fs.ErrPermission)
-	assert.Contains(t, err.Error(), watchAccessHint)
-	assert.True(t, w.scanDenied)
-	var summary *jobs.SummaryError
-	require.ErrorAs(t, err, &summary)
-	assert.Equal(t, watchAccessHint, summary.Summary)
 }

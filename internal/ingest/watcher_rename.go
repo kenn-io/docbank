@@ -200,9 +200,6 @@ func (w *Watcher) rebindCandidates(ctx context.Context, root *watchRoot, invento
 			w.beforeRebind(candidate.newRef)
 		}
 		state, err := source.observe(false)
-		if err != nil {
-			err = w.sourceDeniedFile(err, source.ref)
-		}
 		if err != nil || state.identity != entry.state.identity ||
 			!os.SameFile(state.info, entry.state.info) ||
 			!watchOldRefAbsent(root, candidate.oldRef) {
@@ -215,7 +212,6 @@ func (w *Watcher) rebindCandidates(ctx context.Context, root *watchRoot, invento
 		err = w.mutate(ctx, func() error {
 			current, observeErr := source.observe(false)
 			if observeErr != nil {
-				observeErr = w.sourceDeniedFile(observeErr, source.ref)
 				stale = true
 				return observeErr
 			}

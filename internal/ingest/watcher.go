@@ -323,10 +323,8 @@ type Watcher struct {
 	newNotifications func(string, exclusions) (watchNotificationSource, error)
 	notifications    watchNotificationSource
 	notificationErr  error
-	checkoutOverlap  func(context.Context, []store.PhotoCheckout, string) (string, bool, error)
 	// scanFailure is the fatal scan cause held while admissions remain pending.
 	scanFailure error
-	scanDenied  bool
 	// worked records that a scan changed the vault since the worker last
 	// parked between scans.
 	worked bool
@@ -342,14 +340,10 @@ type pendingAdmission struct {
 const admissionSummary = "Processing couldn't be queued; retrying automatically."
 
 func (w *Watcher) reportAdmission(ctx context.Context, scanErr error) {
-	var summaryErr *jobs.SummaryError
-	errors.As(scanErr, &summaryErr)
 	jobs.ReportRetryPending(ctx, len(w.admissions) > 0)
 	if len(w.admissions) > 0 {
 		summary := admissionSummary
-		if summaryErr != nil {
-			summary = summaryErr.Summary + " " + admissionSummary
-		} else if scanErr != nil {
+		if scanErr != nil {
 			summary = "Watch scan has errors; processing couldn't be queued and will retry automatically."
 		}
 		errs := []error{scanErr}
@@ -359,11 +353,7 @@ func (w *Watcher) reportAdmission(ctx context.Context, scanErr error) {
 		jobs.ReportErrorSummary(ctx, errors.Join(errs...), summary)
 		return
 	}
-	if summaryErr != nil {
-		jobs.ReportErrorSummary(ctx, scanErr, summaryErr.Summary)
-	} else {
-		jobs.ReportError(ctx, scanErr)
-	}
+	jobs.ReportError(ctx, scanErr)
 }
 
 // reportWork marks the job busy and records that this scan did work.
@@ -413,25 +403,11 @@ func validateWatchSettings(cfg config.WatchConfig) (exclusions, error) {
 	return excludes, nil
 }
 
-var errWatchDenied = errors.New("watch source access denied")
-
-const watchAccessHint = "Docbank can't read this watched folder. Allow access to it (on macOS: System Settings > Privacy & Security > Files & Folders), then restart Docbank to resume the watch."
+const watchAccessHint = "Docbank can't read part of this watched folder. Allow access to it (on macOS: System Settings > Privacy & Security > Files & Folders), then restart Docbank to resume the watch."
 
 func (w *Watcher) sourceDenied(err error) error {
-	return w.sourceDeniedFile(err, "")
-}
-
-func (w *Watcher) sourceDeniedFile(err error, file string) error {
 	if w.process == nil && errors.Is(err, fs.ErrPermission) {
-		w.scanDenied = true
-		hint := watchAccessHint
-		var folderErr *watchDirectoryError
-		if errors.As(err, &folderErr) && folderErr.path != "" {
-			hint = fmt.Sprintf("Folder %q within the watched folder needs access. %s", folderErr.path, watchAccessHint)
-		} else if file != "" {
-			hint = fmt.Sprintf("File %q within the watched folder needs access. %s", file, watchAccessHint)
-		}
-		return jobs.WithSummary(fmt.Errorf("%w. %s", err, hint), hint)
+		return jobs.WithSummary(fmt.Errorf("%w. %s", err, watchAccessHint), watchAccessHint)
 	}
 	return err
 }
@@ -455,10 +431,8 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 	var source watchNotificationSource
 	degraded := false
 	blocked := false
-	var notificationFailure, inventoryFailure, denialFailure error
-	report := func() {
-		w.reportAdmission(ctx, errors.Join(notificationFailure, inventoryFailure, denialFailure, w.scanFailure))
-	}
+	var notificationFailure, inventoryFailure error
+	report := func() { w.reportAdmission(ctx, errors.Join(notificationFailure, inventoryFailure, w.scanFailure)) }
 	retryEnrollment := w.config.CaptureOnChange
 	reportFailure := func(err error) {
 		if !degraded {
@@ -498,16 +472,7 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 		if beforeScan != nil {
 			beforeScan()
 		}
-		w.scanDenied = false
 		complete, err := w.scanWithHints(ctx, root, hints)
-		denialFailure = nil
-		if w.scanDenied {
-			hint := watchAccessHint
-			if summaryErr, ok := errors.AsType[*jobs.SummaryError](err); ok {
-				hint = summaryErr.Summary
-			}
-			denialFailure = jobs.WithSummary(errWatchDenied, hint)
-		}
 		failure := w.notificationErr
 		w.notificationErr = nil
 		if failure != nil {
@@ -639,11 +604,7 @@ func (w *Watcher) waitForCheckoutSeparation(ctx context.Context, root string) ([
 		if err != nil {
 			return backoff.Permanent(err)
 		}
-		checkOverlap := w.checkoutOverlap
-		if checkOverlap == nil {
-			checkOverlap = CheckoutPathOverlap
-		}
-		id, overlaps, err := checkOverlap(ctx, checkouts, root)
+		id, overlaps, err := CheckoutPathOverlap(ctx, checkouts, root)
 		var sourceErr *SourceAccessError
 		if w.process == nil && errors.As(err, &sourceErr) && errors.Is(sourceErr, fs.ErrPermission) {
 			return backoff.Permanent(w.sourceDenied(err))
@@ -733,11 +694,11 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	}()
 	opened, err := descriptor.Stat(".")
 	if err != nil {
-		return nil, fmt.Errorf("checking pinned watch %q source: %w", w.config.Name, w.sourceDenied(err))
+		return nil, fmt.Errorf("checking pinned watch %q source: %w", w.config.Name, err)
 	}
 	current, err := os.Lstat(root)
 	if err != nil {
-		return nil, fmt.Errorf("rechecking watch %q source: %w", w.config.Name, w.sourceDenied(err))
+		return nil, fmt.Errorf("rechecking watch %q source: %w", w.config.Name, err)
 	}
 	if current.Mode()&fs.ModeSymlink != 0 || !current.IsDir() ||
 		!os.SameFile(info, opened) || !os.SameFile(current, opened) {
@@ -745,7 +706,7 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	}
 	w.sourceMount, err = watchMountForRoot(descriptor)
 	if err != nil {
-		return nil, fmt.Errorf("identifying watch %q source mount: %w", w.config.Name, w.sourceDenied(err))
+		return nil, fmt.Errorf("identifying watch %q source mount: %w", w.config.Name, err)
 	}
 	containsVault, err := watchTreeContainsAnyDirectory(
 		ctx, descriptor, w.sourceMount, vaultDirs, w.excludes, "", w.beforeDescend,
@@ -764,16 +725,6 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	}, nil
 }
 
-type watchDirectoryError struct {
-	path string
-	err  error
-}
-
-func (e *watchDirectoryError) Error() string {
-	return fmt.Sprintf("reading folder %q: %v", e.path, e.err)
-}
-func (e *watchDirectoryError) Unwrap() error { return e.err }
-
 // watchTreeContainsAnyDirectory resolves directory identity through pinned
 // handles rather than pathname ancestry. Bind mounts can present any part of
 // the vault under an unrelated lexical path, so this check runs before the
@@ -782,13 +733,7 @@ func (e *watchDirectoryError) Unwrap() error { return e.err }
 func watchTreeContainsAnyDirectory(
 	ctx context.Context, dir *os.Root, sourceMount watchMount, targets []fs.FileInfo,
 	excludes exclusions, relDir string, beforeDescend func(string),
-) (found bool, resultErr error) {
-	defer func() {
-		var folderErr *watchDirectoryError
-		if resultErr != nil && !errors.As(resultErr, &folderErr) {
-			resultErr = &watchDirectoryError{path: relDir, err: resultErr}
-		}
-	}()
+) (bool, error) {
 	info, err := dir.Stat(".")
 	if err != nil {
 		return false, err
@@ -824,7 +769,7 @@ func watchTreeContainsAnyDirectory(
 			if transientWatchTraversalError(err) {
 				continue
 			}
-			return false, &watchDirectoryError{path: rel, err: err}
+			return false, err
 		}
 		if entryInfo.Mode()&fs.ModeSymlink != 0 || !entryInfo.IsDir() {
 			continue
@@ -834,7 +779,7 @@ func watchTreeContainsAnyDirectory(
 			if transientWatchTraversalError(err) {
 				continue
 			}
-			return false, &watchDirectoryError{path: rel, err: err}
+			return false, err
 		}
 		childInfo, err := child.Stat(".")
 		if err != nil {
@@ -842,7 +787,7 @@ func watchTreeContainsAnyDirectory(
 			if transientWatchTraversalError(err) {
 				continue
 			}
-			return false, &watchDirectoryError{path: rel, err: err}
+			return false, err
 		}
 		if matchesWatchDirectory(childInfo, targets) {
 			_ = child.Close()
@@ -854,7 +799,7 @@ func watchTreeContainsAnyDirectory(
 			if transientWatchTraversalError(err) {
 				continue
 			}
-			return false, &watchDirectoryError{path: rel, err: err}
+			return false, err
 		}
 		if sourceMount.same(childMount) {
 			contains, childErr := watchTreeContainsAnyDirectory(
@@ -1232,14 +1177,7 @@ func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watc
 			}
 		}
 	}
-	if w.process == nil {
-		jobs.ReportChecking(ctx, true)
-	}
-	err := w.scanDirectory(ctx, root, root.root, "", seen, hints, inventory)
-	if w.process == nil {
-		jobs.ReportChecking(ctx, false)
-	}
-	if err != nil {
+	if err := w.scanDirectory(ctx, root, root.root, "", seen, hints, inventory); err != nil {
 		return false, fmt.Errorf("scanning watch %q: %w", w.config.Name, err)
 	}
 	retained := make(map[string]struct{})
@@ -1420,7 +1358,7 @@ func (w *Watcher) scanDirectory(
 	seen map[string]struct{}, hints watchScanHints, inventory *watchInventory,
 ) error {
 	if err := root.verify(); err != nil {
-		return w.sourceDenied(err)
+		return err
 	}
 	f, err := dir.Open(".")
 	if err != nil {
@@ -1473,7 +1411,6 @@ func (w *Watcher) scanDirectory(
 			continue
 		}
 		info, err := dir.Lstat(entry.Name())
-		err = w.sourceDenied(err)
 		if err != nil {
 			if inventory != nil {
 				if retryableWatchCollectionError(err) {
@@ -1536,7 +1473,6 @@ func (w *Watcher) scanDirectory(
 				return fmt.Errorf("opening directory %q: %w", rel, err)
 			}
 			childInfo, infoErr := child.Stat(".")
-			infoErr = w.sourceDenied(infoErr)
 			if infoErr != nil {
 				_ = child.Close()
 				if inventory != nil && retryableWatchCollectionError(infoErr) {
@@ -1551,7 +1487,6 @@ func (w *Watcher) scanDirectory(
 				return fmt.Errorf("directory %q is vault storage through a filesystem alias", rel)
 			}
 			childMount, mountErr := watchMountForRoot(child)
-			mountErr = w.sourceDenied(mountErr)
 			if mountErr != nil {
 				_ = child.Close()
 				if inventory != nil && retryableWatchCollectionError(mountErr) {
@@ -1651,7 +1586,6 @@ func (w *Watcher) scanDirectory(
 			observe = func(withChange bool) (watchFileState, error) { return w.observeFile(source, withChange) }
 		}
 		state, err := observe(w.process == nil || !w.immediate)
-		err = w.sourceDeniedFile(err, rel)
 		if err != nil {
 			if inventory != nil {
 				if retryableWatchCollectionError(err) {
@@ -1735,7 +1669,6 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 	if observation.digest != "" && (hints.matches(rel) || fingerprintChanged || (hints.Reconcile && fingerprint.change == 0)) {
 		var digest string
 		digest, err = source.digest(ctx, fingerprint)
-		err = w.sourceDeniedFile(err, rel)
 		if err == nil && digest != observation.digest {
 			observation = watchObservation{
 				fingerprint: fingerprint, stableSince: observedAt, digest: digest, accepted: observation.accepted,
@@ -1764,9 +1697,6 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 					result, writeErr = w.ing.ingestWatchedFile(
 						ctx, w.config.Name, w.config.Destination, rel, fingerprint, source.open, w.config.Tags,
 					)
-					if _, ok := errors.AsType[*SourceAccessError](writeErr); ok {
-						writeErr = w.sourceDeniedFile(writeErr, rel)
-					}
 					return writeErr
 				})
 			})

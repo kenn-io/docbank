@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -94,33 +93,6 @@ func TestWatchRenameRecheckFailureDefersDestination(t *testing.T) {
 		if cursor.NodeID == id {
 			assert.Equal(t, "notes/final.md", cursor.Ref)
 		}
-	}
-}
-
-func TestWatchRenameRecheckReportsDeniedAccess(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("directory permissions cannot be restricted with chmod")
-	}
-	for _, stage := range []string{"before rebind", "during mutation"} {
-		t.Run(stage, func(t *testing.T) {
-			watcher, root, ing, source, id := promptRenameFixture(t, runTestMutation)
-			folder := filepath.Join(source, "notes")
-			deny := func() {
-				require.NoError(t, os.Chmod(folder, 0))
-				t.Cleanup(func() { _ = os.Chmod(folder, 0o755) })
-			}
-			if stage == "before rebind" {
-				watcher.beforeRebind = func(string) { deny() }
-			} else {
-				watcher.mutate = func(_ context.Context, fn func() error) error { deny(); return fn() }
-			}
-			watcher.scanDenied = false
-			require.NoError(t, watcher.scan(t.Context(), root))
-			assert.True(t, watcher.scanDenied)
-			assert.Equal(t, id, watcher.observations["draft.md"].accepted.nodeID)
-			_, err := ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
-			require.ErrorIs(t, err, store.ErrNotFound)
-		})
 	}
 }
 
