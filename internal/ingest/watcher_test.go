@@ -996,6 +996,7 @@ func TestWatcherCheckoutAdmission(t *testing.T) {
 					}
 					snapshot := supervisor.Snapshot()[0]
 					require.Equal(t, jobs.StatusRunning, snapshot.Status)
+					require.False(t, snapshot.Checking)
 					require.Contains(t, snapshot.Error, destination)
 					require.Contains(t, snapshot.Error, checkout.ID)
 					require.Contains(t, snapshot.Error, "clear or move")
