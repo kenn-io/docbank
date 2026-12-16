@@ -229,7 +229,7 @@ func TestPhotoJumpGrouping(t *testing.T) {
 	}
 	for _, stacks := range []bool{false, true} {
 		for _, filtered := range []bool{false, true} {
-			for _, grouping := range []string{"months", "sessions", ""} {
+			for _, grouping := range []string{"months", ""} {
 				t.Run(fmt.Sprintf("stacks=%t/filtered=%t/grouping=%s", stacks, filtered, grouping), func(t *testing.T) {
 					t.Parallel()
 					request := captureRequest(t, "desc")

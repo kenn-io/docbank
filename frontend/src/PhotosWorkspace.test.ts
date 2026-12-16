@@ -3963,6 +3963,7 @@ it("finishes a date jump during Hidden setup and keeps it after cancellation", a
   await waitFor(() => expect(photos.loading).toBe(false));
   expect(photos.items).toHaveLength(60);
   expect(bodies.map((body) => body.jump_month)).toEqual(["2023-06"]);
+  expect(photos.seek).toBe("2023-06");
   await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await hide;
   modal.unmount();

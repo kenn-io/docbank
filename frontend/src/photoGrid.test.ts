@@ -710,11 +710,7 @@ it("resumes timeline seeks without rescanning and stops at the first loaded mont
       previous = current;
     }
   }
-});
-
-it.each(["months", "sessions"] as const)(
-  "lands on the same row after a jump with %s grouping",
-  (grouping) => {
+  for (const grouping of ["months", "sessions"] as const) {
     const stack = { asset_ids: ["photo-2", "photo-3"], representative_id: "photo-2" };
     const walk = [
       photo(1, "2025-03-01T12:00:00Z"),
@@ -734,5 +730,5 @@ it.each(["months", "sessions"] as const)(
         .findLast((section) => section.offset <= offset)!
         .group.items.map((item) => item.asset_id);
     expect(at(jumpedChunks, jumpedOffset)).toEqual(at(walkedChunks, walkedOffset));
-  },
-);
+  }
+});
