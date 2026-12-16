@@ -617,6 +617,9 @@
 </script>
 
 {#snippet reportBody()}
+  {#snippet errorText()}{#each error.split(/(\d{4}-\d{2}-\d{2})/) as part, index}{#if index % 2}<span
+          class="tool-row-date">{part}</span
+        >{:else}{part}{/if}{/each}{/snippet}
   {#snippet reportForm()}
     <section class="tool-section" aria-label="Report terms">
       <div class="terms" role="table" aria-label="Terms">
@@ -786,7 +789,7 @@
           title="Selected documents changed"
           message="The report didn't run. Some selected documents have a different version or are no longer available."
         />
-        {#if error}<p class="tool-error" role="alert">{error}</p>{/if}
+        {#if error}<p class="tool-error" role="alert">{@render errorText()}</p>{/if}
         {#if selectionResult}
           <div class="selection-list-frame" bind:this={selectionListFrame}>
             <ul
@@ -840,7 +843,7 @@
           </div>
         {/if}
       </section>
-    {:else if error}<p class="tool-error" role="alert">{error}</p>{/if}
+    {:else if error}<p class="tool-error" role="alert">{@render errorText()}</p>{/if}
     {#if notice?.title}<Notice tone="success" title={notice.title} message={notice.message} />
     {:else if notice}<p role="status">{notice.message}</p>{/if}
 
