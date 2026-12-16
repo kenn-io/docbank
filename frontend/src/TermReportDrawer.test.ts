@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import TermReportDrawer from "./TermReportDrawer.svelte";
 import { drawerPage } from "./drawerNavigation.js";
+import { problem } from "./test-response.js";
 
 beforeEach(() => {
   localStorage.clear();
@@ -67,11 +68,6 @@ const json = (value: unknown) =>
 
 const coverageMessage =
   "The report didn't run because some documents have no searchable text or incomplete relationships. Open Options and choose Count available text to run it with those gaps shown in the coverage counts.";
-const problem = (code: string, detail: string) =>
-  new Response(JSON.stringify({ code, detail }), {
-    status: 422,
-    headers: { "Content-Type": "application/problem+json" },
-  });
 
 afterEach(() => {
   cleanup();
@@ -89,7 +85,7 @@ it.each([false, true])(
         ? json({ items: [], total: 0, offset: 0, limit: 100 })
         : init?.method === "GET"
           ? json({ items: [], total: 0 })
-          : problem("incomplete_coverage", "Server detail"),
+          : problem(422, "Server detail", "incomplete_coverage"),
     );
     render(TermReportDrawer, {
       session: "session",
@@ -111,7 +107,7 @@ it("preserves the detail of other report errors", async () => {
       ? json({ items: [], total: 0, offset: 0, limit: 100 })
       : init?.method === "GET"
         ? json({ items: [], total: 0 })
-        : problem("other_error", "Other detail"),
+        : problem(422, "Other detail", "other_error"),
   );
   render(TermReportDrawer, {
     session: "session",
@@ -151,7 +147,7 @@ it.each([false, true])("explains revision coverage (open=%s)", async (formOpen) 
       return json({
         members: [{ document, selection: {}, candidates_complete: true, candidates: [candidate] }],
       });
-    if (path.endsWith("/revisions")) return problem("incomplete_coverage", "Server detail");
+    if (path.endsWith("/revisions")) return problem(422, "Server detail", "incomplete_coverage");
     requests.push(JSON.parse(String(init?.body)));
     return json({ ...oldSummary, state: "needs_review", unresolved_dates: 1 });
   });
@@ -179,9 +175,7 @@ it.each([false, true])("explains revision coverage (open=%s)", async (formOpen) 
   );
   expect(await screen.findByRole("alert")).toHaveProperty(
     "textContent",
-    formOpen
-      ? "This report can't be revised because some documents have no searchable text or incomplete relationships. In Options, choose Count available text, then create a new report. You'll review the dates again."
-      : "This report can't be revised because some documents have no searchable text or incomplete relationships. Choose Run report, open Options, choose Count available text, and create a new report. You'll review the dates again.",
+    "This report can't be revised because some documents have no searchable text or incomplete relationships. In Recent reports, choose Use as draft on this report, open Options, choose Count available text, and create a new report. You'll review the dates again.",
   );
   expect(screen.getByRole("radio", { name: /2026-01-15/ })).toHaveProperty("checked", true);
   expect(screen.getByRole("textbox", { name: "Reason" })).toHaveProperty(
