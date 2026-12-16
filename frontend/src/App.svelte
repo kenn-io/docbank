@@ -5626,7 +5626,7 @@
                           {#snippet icon()}<SearchIcon size="22" />{/snippet}
                         </EmptyState>
                       {:else}
-                        <Table class="snapshot-table" ariaLabel="Snapshot documents" zebra={false}>
+                        <Table class="snapshot-table" aria-label="Snapshot documents" zebra={false}>
                           {#snippet header()}
                             <th class="selection-column" scope="col">
                               <Checkbox
@@ -6003,7 +6003,7 @@
                     </EmptyState>
                   {/if}
                 {:else}
-                  <Table ariaLabel="Documents" zebra={false} unsorted>
+                  <Table aria-label="Documents" zebra={false} unsorted>
                     {#snippet header()}
                       <th class="selection-column" scope="col">
                         {#if visibleDocumentCount > 0}<Checkbox

@@ -259,7 +259,7 @@
       <div class="target-list" {@attach overlayScrollbars({ axis: "both" })}>
         <Table
           unsorted
-          ariaLabel="Documents in this run"
+          aria-label="Documents in this run"
           class="target-table"
           zebra={false}
           scroll="page"
