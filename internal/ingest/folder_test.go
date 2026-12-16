@@ -3,6 +3,8 @@ package ingest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -278,6 +280,44 @@ func TestFolderWatchPreservesProcessorErrorWhenSourceIsUnchanged(t *testing.T) {
 	now = now.Add(time.Second)
 	err = scanner.watcher.scan(t.Context(), root)
 	require.ErrorIs(t, err, remoteErr)
+}
+
+func TestFolderScanPreservesReadFailureAfterOpen(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("stable"), 0o600))
+	for _, stopOnReject := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stop-on-reject=%t", stopOnReject), func(t *testing.T) {
+			var rejected error
+			scanner, err := NewFolderScanner(config.WatchConfig{
+				Name: "folder", Source: dir, Destination: "/archive",
+				SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+			}, func(_ context.Context, file FolderFile) error {
+				_, err := io.ReadFull(file.File, make([]byte, 1))
+				if err != nil {
+					return err
+				}
+				return &SourceAccessError{Err: fmt.Errorf("hashing source: %w", os.ErrPermission)}
+			}, func(_ context.Context, ref string, err error) error {
+				assert.Equal(t, "notes.txt", ref)
+				rejected = err
+				if stopOnReject {
+					return err
+				}
+				return nil
+			})
+			require.NoError(t, err)
+			err = scanner.ScanOnce(t.Context(), 1)
+			require.ErrorIs(t, rejected, os.ErrPermission)
+			assert.EqualError(t, rejected, "hashing source: "+os.ErrPermission.Error())
+			if stopOnReject {
+				require.ErrorIs(t, err, os.ErrPermission)
+				assert.EqualError(t, err, "scanning folder: ingesting \"notes.txt\": hashing source: "+os.ErrPermission.Error())
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 func TestFolderWatchReportsPersistentReadFailuresOnceUntilRecovery(t *testing.T) {
