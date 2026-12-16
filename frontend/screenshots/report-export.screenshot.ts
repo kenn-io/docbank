@@ -72,6 +72,48 @@ test("qualifies selected reports and original exports under a mount", async ({ p
         return jobs.items.find((job) => job.name === "maintenance:legacy-plain-text")?.status;
       })
       .toBe("completed");
+    await test.step("explain incomplete coverage in a report from Searches", async () => {
+      const testVault = path.join(scratch, "coverage-vault");
+      const coverageRun = async (...args: string[]) =>
+        (
+          await exec(binary, args, {
+            cwd: repository,
+            env: { ...process.env, DOCBANK_HOME: testVault },
+            timeout: 90_000,
+          })
+        ).stdout.trim();
+      try {
+        const source = path.join(scratch, "coverage.bin");
+        await writeFile(source, Buffer.from([0x00, 0xff, 0x00, 0xff]), { mode: 0o600 });
+        await coverageRun("add", source, "--dest", "/");
+        const before = JSON.parse(await coverageRun("search-export", "history", "--json"));
+        await page.goto(await coverageRun("web", "--no-browser"));
+        await page.getByRole("button", { name: "Searches", exact: true }).click();
+        const searches = page.getByRole("main", { name: "Searches" });
+        await searches.getByRole("button", { name: "Run report" }).click();
+        await searches.getByRole("textbox", { name: "Expression for term 1" }).fill("billing");
+        const creating = page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === "/api/v1/search-exports" &&
+            response.request().method() === "POST",
+        );
+        await searches.getByRole("button", { name: "Create report", exact: true }).click();
+        const response = await creating;
+        expect(response.status()).toBe(422);
+        expect(await response.json()).toMatchObject({ code: "incomplete_coverage" });
+        const alert = searches.getByRole("alert");
+        await expect(alert).toBeVisible();
+        await screenshot(page, { path: path.join(captures!, "coverage-refusal.png") });
+        await expect(alert).toContainText("Open Options and choose Count available text");
+        await searches.getByText("Options", { exact: true }).click();
+        await expect(
+          searches.getByRole("combobox", { name: /^Missing information:/ }),
+        ).toHaveAccessibleName("Missing information: Stop report");
+        expect(JSON.parse(await coverageRun("search-export", "history", "--json"))).toEqual(before);
+      } finally {
+        await coverageRun("daemon", "stop");
+      }
+    });
     const sources = new Map([
       ["one.txt", Buffer.from("alpha. Document dated 2024-05-06.\n")],
       ["two.txt", Buffer.from("beta. Document dated 2024-05-06. Document dated 2024-06-07.\n")],

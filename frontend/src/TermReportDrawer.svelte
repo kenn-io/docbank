@@ -169,7 +169,7 @@
     untrack(() => void loadCollections(currentSession, true));
   });
 
-  function fail(cause: unknown): void {
+  function fail(cause: unknown, revising = false): void {
     if (cause instanceof APIError && cause.status === 401) {
       onauthfailure(cause);
       onclose();
@@ -183,6 +183,12 @@
       selectionConflict = true;
       selectionResult = null;
       error = "";
+      return;
+    }
+    if (cause instanceof APIError && cause.code === "incomplete_coverage") {
+      error =
+        "The report didn't run because some documents have no searchable text or incomplete relationships. Open Options and choose Count available text to run it with those gaps shown in the coverage counts.";
+      if (revising) error += " You'll review the dates again.";
       return;
     }
     error = cause instanceof Error ? cause.message : String(cause);
@@ -577,7 +583,7 @@
       notice = null;
       await loadHistory(session, true);
     } catch (cause) {
-      fail(cause);
+      fail(cause, true);
     } finally {
       busy = false;
     }

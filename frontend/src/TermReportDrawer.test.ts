@@ -65,12 +65,120 @@ const collection = {
 const json = (value: unknown) =>
   new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
 
+const coverageMessage =
+  "The report didn't run because some documents have no searchable text or incomplete relationships. Open Options and choose Count available text to run it with those gaps shown in the coverage counts.";
+const problem = (code: string, detail: string) =>
+  new Response(JSON.stringify({ code, detail }), {
+    status: 422,
+    headers: { "Content-Type": "application/problem+json" },
+  });
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   document.querySelector('meta[name="docbank-base-path"]')?.remove();
+});
+
+it.each([false, true])(
+  "explains incomplete coverage on creation (selected=%s)",
+  async (selected) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) =>
+      String(url).startsWith("/api/v1/collections?")
+        ? json({ items: [], total: 0, offset: 0, limit: 100 })
+        : init?.method === "GET"
+          ? json({ items: [], total: 0 })
+          : problem("incomplete_coverage", "Server detail"),
+    );
+    render(TermReportDrawer, {
+      session: "session",
+      initialExpression: "billing",
+      ...(selected
+        ? { initialDocuments: [{ node_id: 1, version_id: "v1", sha256: "a".repeat(64) }] }
+        : {}),
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", coverageMessage);
+  },
+);
+
+it("preserves the detail of other report errors", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) =>
+    String(url).startsWith("/api/v1/collections?")
+      ? json({ items: [], total: 0, offset: 0, limit: 100 })
+      : init?.method === "GET"
+        ? json({ items: [], total: 0 })
+        : problem("other_error", "Other detail"),
+  );
+  render(TermReportDrawer, {
+    session: "session",
+    initialExpression: "billing",
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Other detail");
+});
+
+it("explains that dates must be reviewed again after incomplete coverage on revision", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const document = { node_id: 1, version_id: "v1", sha256: "a".repeat(64) };
+  const candidate = {
+    id: "date-1",
+    document,
+    role: "document_date",
+    raw: "2026-01-15",
+    source_class: "content",
+    locator: { evidence_sha256: "b".repeat(64), start_byte: 0, end_byte: 10 },
+  };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path.startsWith("/api/v1/collections?"))
+      return json({ items: [], total: 0, offset: 0, limit: 100 });
+    if (init?.method === "GET") return json({ items: [], total: 0 });
+    if (path.endsWith("/dates"))
+      return json({
+        members: [{ document, selection: {}, candidates_complete: true, candidates: [candidate] }],
+      });
+    if (path.endsWith("/revisions")) return problem("incomplete_coverage", "Server detail");
+    return json({ ...oldSummary, state: "needs_review", unresolved_dates: 1 });
+  });
+  render(TermReportDrawer, {
+    session: "session",
+    initialExpression: "billing",
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  const review = await screen.findByRole("button", { name: "Review dates" });
+  await waitFor(() => expect(review.hasAttribute("disabled")).toBe(false));
+  await fireEvent.click(review);
+  await fireEvent.click(await screen.findByRole("radio", { name: /2026-01-15/ }));
+  await fireEvent.input(screen.getByRole("textbox", { name: "Reason" }), {
+    target: { value: "Checked the source" },
+  });
+  await fireEvent.click(
+    screen.getByRole("button", { name: "Create report with these date choices" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveProperty(
+    "textContent",
+    `${coverageMessage} You'll review the dates again.`,
+  );
+  expect(screen.getByRole("radio", { name: /2026-01-15/ })).toHaveProperty("checked", true);
+  expect(screen.getByRole("textbox", { name: "Reason" })).toHaveProperty(
+    "value",
+    "Checked the source",
+  );
 });
 
 it.each(["", "/archive"])("downloads report CSV and bundles under mount %s", async (basePath) => {
