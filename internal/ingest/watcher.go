@@ -416,12 +416,29 @@ func (w *Watcher) sourceDenied(err error) error {
 }
 
 // ingestDenied adds the watched-folder guidance unless the vault refused the
-// write, which a watched-folder permission change can't fix.
+// write, which a watched-folder permission change can't fix. A source read
+// that failed while feeding a vault write still gets the guidance.
 func (w *Watcher) ingestDenied(err error) error {
-	if _, ok := errors.AsType[vaultWriteError](err); ok {
+	_, vault := errors.AsType[vaultWriteError](err)
+	_, source := errors.AsType[*SourceAccessError](err)
+	if vault && !source {
 		return err
 	}
 	return w.sourceDenied(err)
+}
+
+// mutateVault runs fn through the mutation gate and marks a gate failure, which
+// fn did not return, as a vault error.
+func (w *Watcher) mutateVault(ctx context.Context, fn func() error) error {
+	var inner error
+	err := w.mutate(ctx, func() error {
+		inner = fn()
+		return inner
+	})
+	if err != nil && (inner == nil || !errors.Is(err, inner)) {
+		return vaultWriteError{err}
+	}
+	return err
 }
 
 // Run scans immediately, then at the configured interval until cancellation.
@@ -1707,7 +1724,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 		if w.process != nil {
 			err = w.process(ctx, rel, &observation, source.open)
 		} else {
-			err = w.mutate(ctx, func() error {
+			err = w.mutateVault(ctx, func() error {
 				return w.ing.Blobs.WithMutation(ctx, func() error {
 					var writeErr error
 					result, writeErr = w.ing.ingestWatchedFile(
