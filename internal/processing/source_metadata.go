@@ -61,12 +61,12 @@ var (
 	// SourceMetadataImplementationID identifies the parsers qualified by fixtures,
 	// independent of the Go toolchain used to execute those fixtures.
 	SourceMetadataImplementationID = sourceMetadataImplementationID(
-		sourceMetadataExtractorDescriptor, emailmime.Recipe())
+		sourceMetadataExtractorDescriptor, sourceMetadataEmailRecipe())
 
 	// SourceMetadataExtractorFingerprint is the stable identity of the local
 	// parser bundle, including the shared email decoder recipe and Go version.
 	SourceMetadataExtractorFingerprint = fingerprintSourceMetadataExtractor(
-		sourceMetadataExtractorDescriptor, emailmime.Recipe())
+		sourceMetadataExtractorDescriptor, sourceMetadataEmailRecipe())
 
 	// errSourceMetadataBMFFMalformed marks deterministic box structure defects
 	// in verified bytes, which become durable warnings rather than retryable
@@ -79,6 +79,15 @@ var (
 		0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b, 0x6a, 0x48,
 	}
 )
+
+// Revision 5 changes email search only; the metadata decoder remains at revision 4.
+func sourceMetadataEmailRecipe() document.EmailRecipeV1 {
+	recipe := emailmime.Recipe()
+	if recipe.ImplementationRevision == 5 {
+		recipe.ImplementationRevision = 4
+	}
+	return recipe
+}
 
 // IsSourceContentUnavailable reports whether source metadata processing could
 // not open or verify the catalog-authorized source bytes.
