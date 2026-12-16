@@ -503,8 +503,7 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 		denialFailure = nil
 		if w.scanDenied {
 			hint := watchAccessHint
-			var summaryErr *jobs.SummaryError
-			if errors.As(err, &summaryErr) {
+			if summaryErr, ok := errors.AsType[*jobs.SummaryError](err); ok {
 				hint = summaryErr.Summary
 			}
 			denialFailure = jobs.WithSummary(errWatchDenied, hint)
