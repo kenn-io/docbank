@@ -117,10 +117,10 @@ test("keeps report history and recovery dates readable on a phone", async ({ pag
       }
     }
 
-    const document = { node_id: 1, version_id: "v1", sha256: "a".repeat(64) };
+    const reportDocument = { node_id: 1, version_id: "v1", sha256: "a".repeat(64) };
     const candidate = {
       id: "date-1",
-      document,
+      document: reportDocument,
       role: "document_date",
       raw: "2026-01-15",
       source_class: "content",
@@ -148,7 +148,12 @@ test("keeps report history and recovery dates readable on a phone", async ({ pag
       route.fulfill({
         json: {
           members: [
-            { document, selection: {}, candidates_complete: true, candidates: [candidate] },
+            {
+              document: reportDocument,
+              selection: {},
+              candidates_complete: true,
+              candidates: [candidate],
+            },
           ],
         },
       }),
