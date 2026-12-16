@@ -169,7 +169,7 @@
     untrack(() => void loadCollections(currentSession, true));
   });
 
-  function fail(cause: unknown, revising = false): void {
+  function fail(cause: unknown, revisedReport = ""): void {
     if (cause instanceof APIError && cause.status === 401) {
       onauthfailure(cause);
       onclose();
@@ -186,8 +186,8 @@
       return;
     }
     if (cause instanceof APIError && cause.code === "incomplete_coverage") {
-      error = revising
-        ? "This report can't be revised because some documents have no searchable text or incomplete relationships. In Recent reports, choose Use as draft on this report, open Options, choose Count available text, and create a new report. You'll review the dates again."
+      error = revisedReport
+        ? `This report can't be revised because some documents have no searchable text or incomplete relationships. In Recent reports, choose Use as draft on the ${revisedReport} report, open Options, choose Count available text, and create a new report. You'll review the dates again.`
         : "The report didn't run because some documents have no searchable text or incomplete relationships. Open Options and choose Count available text to run it with those gaps shown in the coverage counts.";
       return;
     }
@@ -555,6 +555,7 @@
   async function revise(): Promise<void> {
     if (!active || busy) return;
     const id = active.id;
+    const observed = formatDate(active.observed_at);
     const epoch = generation;
     const selected = Object.values(choices);
     if (!selected.length || selected.some((choice) => !choice.reason.trim())) {
@@ -583,7 +584,7 @@
       notice = null;
       await loadHistory(session, true);
     } catch (cause) {
-      fail(cause, true);
+      fail(cause, observed);
     } finally {
       busy = false;
     }
@@ -1040,7 +1041,7 @@
             <li>
               <div class="tool-row-main">
                 <strong>{item.request.terms.map((term) => term.expression).join(" · ")}</strong>
-                <span
+                <span class="tool-row-wrap"
                   >{item.request.terms
                     .map((term) => `${term.dates.start} to ${term.dates.end}`)
                     .join(" · ")} · {formatDate(item.summary.observed_at)} · {item.summary.state ===

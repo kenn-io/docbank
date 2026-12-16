@@ -162,6 +162,12 @@
   color: var(--text-muted);
 }
 
+.tool-row-main > .tool-row-wrap {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+
 .tool-row-actions {
   display: flex;
   flex-shrink: 0;
