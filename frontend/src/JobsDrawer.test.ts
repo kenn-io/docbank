@@ -500,6 +500,50 @@ describe("background jobs drawer", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it("shows a watch reading its folder as checking, even beside a warning", async () => {
+    const hint =
+      "Docbank can't read this watched folder. Allow access to it, then restart Docbank to resume the watch.";
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      jobsResponse([
+        {
+          name: "watch:inbox",
+          lane: "watch:inbox",
+          status: "running",
+          busy: false,
+          checking: true,
+          started_at: "2026-07-23T12:00:00Z",
+        },
+        {
+          name: "watch:scans",
+          lane: "watch:scans",
+          status: "running",
+          busy: false,
+          checking: true,
+          error: "earlier scan was slow",
+          started_at: "2026-07-23T12:00:00Z",
+        },
+        {
+          name: "watch:documents",
+          lane: "watch:documents",
+          status: "failed",
+          busy: false,
+          error: hint,
+          started_at: "2026-07-23T12:00:00Z",
+        },
+      ]),
+    );
+    render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
+
+    const checking = within(await screen.findByRole("row", { name: /Watching inbox/ }));
+    expect(checking.getByText("Checking")).toBeTruthy();
+    const warned = within(screen.getByRole("row", { name: /Watching scans/ }));
+    expect(warned.getByText("Checking")).toBeTruthy();
+    expect(warned.getByText("earlier scan was slow")).toBeTruthy();
+    const refused = within(screen.getByRole("row", { name: /Watching documents/ }));
+    expect(refused.getByText("Failed")).toBeTruthy();
+    expect(refused.getByText(hint)).toBeTruthy();
+  });
+
   it("shows durable job progress and cancels through the shared Jobs route", async () => {
     const id = "f6730699-23b5-458a-b6d9-11b140ac1f92";
     const placeId = "0b9d8f43-6f0e-4b4a-9d55-2f1c5b2b7c11";
