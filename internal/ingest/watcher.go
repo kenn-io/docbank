@@ -418,12 +418,18 @@ var errWatchDenied = errors.New("watch source access denied")
 const watchAccessHint = "Docbank can't read this watched folder. Allow access to it (on macOS: System Settings > Privacy & Security > Files & Folders), then restart Docbank to resume the watch."
 
 func (w *Watcher) sourceDenied(err error) error {
+	return w.sourceDeniedFile(err, "")
+}
+
+func (w *Watcher) sourceDeniedFile(err error, file string) error {
 	if w.process == nil && errors.Is(err, fs.ErrPermission) {
 		w.scanDenied = true
 		hint := watchAccessHint
 		var folderErr *watchDirectoryError
 		if errors.As(err, &folderErr) && folderErr.path != "" {
 			hint = fmt.Sprintf("Folder %q within the watched folder needs access. %s", folderErr.path, watchAccessHint)
+		} else if file != "" {
+			hint = fmt.Sprintf("File %q within the watched folder needs access. %s", file, watchAccessHint)
 		}
 		return jobs.WithSummary(fmt.Errorf("%w. %s", err, hint), hint)
 	}
@@ -496,7 +502,12 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 		complete, err := w.scanWithHints(ctx, root, hints)
 		denialFailure = nil
 		if w.scanDenied {
-			denialFailure = jobs.WithSummary(errWatchDenied, watchAccessHint)
+			hint := watchAccessHint
+			var summaryErr *jobs.SummaryError
+			if errors.As(err, &summaryErr) {
+				hint = summaryErr.Summary
+			}
+			denialFailure = jobs.WithSummary(errWatchDenied, hint)
 		}
 		failure := w.notificationErr
 		w.notificationErr = nil
@@ -1641,7 +1652,7 @@ func (w *Watcher) scanDirectory(
 			observe = func(withChange bool) (watchFileState, error) { return w.observeFile(source, withChange) }
 		}
 		state, err := observe(w.process == nil || !w.immediate)
-		err = w.sourceDenied(err)
+		err = w.sourceDeniedFile(err, rel)
 		if err != nil {
 			if inventory != nil {
 				if retryableWatchCollectionError(err) {
@@ -1725,7 +1736,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 	if observation.digest != "" && (hints.matches(rel) || fingerprintChanged || (hints.Reconcile && fingerprint.change == 0)) {
 		var digest string
 		digest, err = source.digest(ctx, fingerprint)
-		err = w.sourceDenied(err)
+		err = w.sourceDeniedFile(err, rel)
 		if err == nil && digest != observation.digest {
 			observation = watchObservation{
 				fingerprint: fingerprint, stableSince: observedAt, digest: digest, accepted: observation.accepted,
@@ -1755,7 +1766,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 						ctx, w.config.Name, w.config.Destination, rel, fingerprint, source.open, w.config.Tags,
 					)
 					if _, ok := errors.AsType[*SourceAccessError](writeErr); ok {
-						writeErr = w.sourceDenied(writeErr)
+						writeErr = w.sourceDeniedFile(writeErr, rel)
 					}
 					return writeErr
 				})

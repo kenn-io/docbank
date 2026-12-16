@@ -188,8 +188,9 @@ func TestWatcherAdmissionRetryCapAndHeldScanFailure(t *testing.T) {
 		time.Sleep(35 * time.Second)
 		synctest.Wait()
 		require.Equal(t, atCap+2, attempts)
-		require.Equal(t, "scanning watch \"inbox\": observing entry \"report.txt\": synthetic scan failure\npermission denied", supervisor.Snapshot()[0].Error)
-		require.Empty(t, supervisor.Snapshot()[0].ErrorSummary)
+		require.Contains(t, supervisor.Snapshot()[0].Error, "synthetic scan failure\npermission denied")
+		require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, "report.txt")
+		require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, watchAccessHint)
 		require.Empty(t, supervisor.PendingRetries())
 	})
 }

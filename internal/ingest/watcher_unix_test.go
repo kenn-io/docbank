@@ -120,6 +120,28 @@ func (r chmodAtEOF) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func TestWatchUnreadableFileNamesResource(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 files")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		source := writeTree(t, map[string]string{"sub/private.txt": "content"})
+		file := filepath.Join(source, "sub", "private.txt")
+		require.NoError(t, os.Chmod(file, 0))
+		t.Cleanup(func() { require.NoError(t, os.Chmod(file, 0o600)) })
+		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{Name: "access", Source: source, Destination: "/archive", CaptureOnChange: true}, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.Start("watch:access", watcher.Run))
+		synctest.Wait()
+		job := s.Snapshot()[0]
+		require.Equal(t, jobs.StatusFailed, job.Status)
+		require.Contains(t, job.ErrorSummary, "sub/private.txt")
+		require.Contains(t, job.ErrorSummary, watchAccessHint)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
 func TestWatchVaultWriteDeniedAfterSourceRead(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can write mode-000 directories")
