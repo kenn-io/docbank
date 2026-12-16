@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import TermReportDrawer from "./TermReportDrawer.svelte";
 import { drawerPage } from "./drawerNavigation.js";
 import { problem } from "./test-response.js";
+import { formatDate } from "./format.js";
+import { readFileSync } from "node:fs";
 
 beforeEach(() => {
   localStorage.clear();
@@ -175,7 +177,7 @@ it.each([false, true])("explains revision coverage (open=%s)", async (formOpen) 
   );
   expect(await screen.findByRole("alert")).toHaveProperty(
     "textContent",
-    "This report can't be revised because some documents have no searchable text or incomplete relationships. In Recent reports, choose Use as draft on this report, open Options, choose Count available text, and create a new report. You'll review the dates again.",
+    `This report can't be revised because some documents have no searchable text or incomplete relationships. In Recent reports, choose Use as draft on the ${formatDate(oldSummary.observed_at)} report, open Options, choose Count available text, and create a new report. You'll review the dates again.`,
   );
   expect(screen.getByRole("radio", { name: /2026-01-15/ })).toHaveProperty("checked", true);
   expect(screen.getByRole("textbox", { name: "Reason" })).toHaveProperty(
@@ -484,6 +486,36 @@ it("distinguishes recent reports with the same expression by their date ranges",
   expect(rows).toHaveLength(2);
   expect(rows[0].textContent).toContain("2024-01-01 to 2026-12-31");
   expect(rows[1].textContent).toContain("2023-01-01 to 2023-12-31");
+});
+
+it("keeps all details of a multi-term recent report visible", async () => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync("src/toolForm.css", "utf8");
+  document.head.append(style);
+  try {
+    const terms = [original.terms[0], { ...original.terms[0], number: 2, expression: "beta" }];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+      String(url).startsWith("/api/v1/collections?")
+        ? json({ items: [], total: 0 })
+        : json({ items: [{ request: { ...original, terms }, summary: oldSummary }], total: 1 }),
+    );
+    render(TermReportDrawer, {
+      session: "session",
+      initialExpression: "",
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    });
+    const history = screen.getByRole("region", { name: "Recent reports" });
+    const row = await within(history).findByRole("listitem");
+    const details = within(row).getByText(/2024-01-01 to 2026-12-31/);
+    expect(details.tagName).toBe("SPAN");
+    expect(details.textContent).toContain(formatDate(oldSummary.observed_at));
+    expect(details.textContent).toContain("Counts ready");
+    expect(details.textContent).toContain("All documents");
+    expect(getComputedStyle(details).whiteSpace).not.toBe("nowrap");
+  } finally {
+    style.remove();
+  }
 });
 
 it("loads a prior request, changes its source, and sends a fresh run without old review choices", async () => {
