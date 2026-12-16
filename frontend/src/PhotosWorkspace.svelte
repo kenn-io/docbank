@@ -752,7 +752,7 @@
     localReturn = undefined;
   }
   export function captureReturn(element: HTMLElement = document.activeElement as HTMLElement) {
-    photos.cancelJump();
+    photos.seek = "";
     openingElement = element;
     openingID =
       element.dataset.mapAsset ?? element.closest<HTMLElement>("[data-asset]")?.dataset.asset ?? "";
@@ -1006,7 +1006,7 @@
       void photos.resume(preserve);
     }
     return () => {
-      photos.cancelJump();
+      photos.seek = "";
       photos.cancelPending();
       openingElement = undefined;
       restorePosition = undefined;
@@ -1569,7 +1569,6 @@
                       onjump={mapMode
                         ? undefined
                         : (month, hasMonth) => photos.jumpTo(month, hasMonth)}
-                      oncancelseek={() => photos.cancelJump()}
                       more={!mapMode && (!photos.started || !!photos.cursor)}
                       bind:seek={photos.seek}
                       expandedStacks={photos.expandedStacks}

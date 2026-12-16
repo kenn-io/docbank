@@ -320,7 +320,6 @@ export class Photos {
   // The active jump's month stays pending while pages load. Clearing it cancels the jump.
   seek = $state("");
   from = $state("");
-  private pendingFrom: string | undefined;
   personFilter = $state<{ id: string; name: string }>();
   // queryResets counts accepted resetQuery calls; the search box remounts on it.
   queryResets = $state(0);
@@ -470,11 +469,7 @@ export class Photos {
   }
 
   jumpTo(month: string, hasMonth: boolean) {
-    if (hasMonth && !this.loading && (!this.from || month < this.from)) {
-      if (this.error && this.pendingFrom !== undefined) {
-        this.pendingFrom = undefined;
-        this.error = "";
-      }
+    if (hasMonth && (!this.from || month < this.from)) {
       this.seek = month;
       return;
     }
@@ -484,25 +479,17 @@ export class Photos {
       (latest, day) => (day.key.slice(0, 7) > latest ? day.key.slice(0, 7) : latest),
       "",
     );
+    this.from = month === newest ? "" : month;
     this.seek = month;
-    return this.restart(month === newest ? "" : month);
-  }
-
-  cancelJump() {
-    this.seek = "";
-    if (this.pendingFrom === undefined) return;
-    this.controller.abort();
-    this.controller = new AbortController();
-    this.pendingFrom = undefined;
-    this.loading = false;
-    this.error = "";
+    return this.restart();
   }
 
   showNewer(month: string) {
     if (this.refusesChange()) return;
     this.resolveTargets(this.selectedIDs);
     this.seek = month || this.from;
-    return this.restart("");
+    this.from = "";
+    return this.restart();
   }
 
   setSort(sort: QuerySort) {
@@ -516,29 +503,21 @@ export class Photos {
     return this.restart();
   }
 
-  private restart(jump?: string) {
+  private restart() {
     this.controller.abort();
     this.controller = new AbortController();
     this.loading = false;
     this.backgroundRefresh = false;
     this.staged = undefined;
-    this.pendingFrom = jump;
-    if (jump === undefined) {
-      this.items = [];
-      this.total = 0;
-      this.cursor = undefined;
-      this.scrollTop = 0;
-      this.started = false;
-    }
+    this.items = [];
+    this.total = 0;
+    this.cursor = undefined;
+    this.scrollTop = 0;
+    this.started = false;
     this.expired = false;
     this.replacement = undefined;
     this.error = "";
-    return this.loadAfterRestart(jump);
-  }
-
-  // An aborted refresh can't reveal the editor it concealed.
-  private loadAfterRestart(jump?: string) {
-    if (jump !== undefined && this.authored.concealed) void this.revalidateAuthored(() => true);
+    if (this.authored.concealed) void this.revalidateAuthored(() => true);
     return this.loadMore();
   }
 
@@ -811,7 +790,6 @@ export class Photos {
     }
     this.query = next;
     this.from = "";
-    this.pendingFrom = undefined;
     this.seek = "";
     this.snapshotID = "";
     this.fallbackReason = "";
@@ -866,12 +844,12 @@ export class Photos {
       return;
     }
     if (this.projection === "map" && this.items.length >= mapPhotoLimit) return;
-    if (this.started && !this.cursor && this.pendingFrom === undefined) return;
+    if (this.started && !this.cursor) return;
     this.loading = true;
     const controller = this.controller;
     let signal = controller.signal;
     try {
-      const first = !this.started || this.pendingFrom !== undefined;
+      const first = !this.started;
       if (first && this.needsFacets) void this.retryFacets();
       let pages = 0;
       do {
@@ -881,20 +859,12 @@ export class Photos {
         const page = await this.page(
           this.query,
           signal,
-          this.pendingFrom === undefined ? this.cursor : undefined,
+          this.cursor,
           undefined,
           undefined,
-          this.pendingFrom ?? this.from,
+          this.from,
         );
         if (signal.aborted) throw signal.reason;
-        if (this.pendingFrom !== undefined) {
-          this.items = [];
-          this.from = this.pendingFrom;
-          this.pendingFrom = undefined;
-          this.cursor = undefined;
-          this.scrollTop = 0;
-          this.started = false;
-        }
         this.snapshotID = page.snapshot_id ?? "";
         if (page.snapshot_id) {
           this.timelineController.abort();
@@ -957,7 +927,6 @@ export class Photos {
       if (controller.signal.aborted) return;
       const handled = this.authFailure(cause);
       this.expired =
-        this.pendingFrom === undefined &&
         cause instanceof APIError &&
         [
           "cursor_expired",
@@ -1172,22 +1141,11 @@ export class Photos {
     return this.snapshotID ? this.refresh(undefined, true).catch(() => {}) : this.refresh();
   }
 
-  // An explicit refresh finishes a jump that failed instead of reloading the old window.
-  private async replaceView(
-    preserve: (() => (() => Promise<void>) | undefined) | undefined,
-    live: boolean,
-  ) {
-    if (live || this.pendingFrom === undefined)
-      return this.replace("refresh", preserve, live && this.resumeStaged, live);
-    this.error = "";
-    return !!(await this.loadMore(preserve))?.accepted;
-  }
-
   async refresh(preserve?: () => (() => Promise<void>) | undefined, live = false) {
     this.timelineController.abort();
     this.timelineLoading = false;
     const timeline = this.loadTimeline();
-    const done = await this.replaceView(preserve, live);
+    const done = await this.replace("refresh", preserve, live && this.resumeStaged, live);
     if (!live) return done;
     // Live refreshes report failure, of the list or the reads that follow it, so the watcher tries again.
     await Promise.all([timeline, this.facetsRead]);
