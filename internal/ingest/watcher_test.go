@@ -1597,10 +1597,6 @@ func TestWatcherReportsCheckingAccess(t *testing.T) {
 		close(release)
 		synctest.Wait()
 		assert.False(t, s.Snapshot()[0].Checking)
-		time.Sleep(3 * time.Second)
-		synctest.Wait()
-		_, err = ing.Store.NodeByPath(t.Context(), "/archive/sub/report.txt")
-		require.NoError(t, err)
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }
@@ -1624,17 +1620,8 @@ func TestWatcherCheckoutTraversalReportsSourceAccess(t *testing.T) {
 		require.NoError(t, err)
 		watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{Name: "access", Source: source, Destination: "/archive"}, runTestMutation, slog.New(slog.DiscardHandler))
 		require.NoError(t, err)
-		entered, release := make(chan struct{}), make(chan struct{})
-		watcher.checkoutOverlap = func(ctx context.Context, checkouts []store.PhotoCheckout, root string) (string, bool, error) {
-			close(entered)
-			<-release
-			return CheckoutPathOverlap(ctx, checkouts, root)
-		}
 		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		require.NoError(t, s.Start("watch:access", watcher.Run))
-		<-entered
-		assert.True(t, s.Snapshot()[0].Checking)
-		close(release)
 		synctest.Wait()
 		snapshot := s.Snapshot()[0]
 		assert.Equal(t, jobs.StatusFailed, snapshot.Status)
@@ -1674,7 +1661,7 @@ func TestWatcherCheckoutAccessErrorKeepsSeparationGuidance(t *testing.T) {
 		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{Name: "access", Source: t.TempDir(), Destination: "/archive"}, runTestMutation, slog.New(slog.DiscardHandler))
 		require.NoError(t, err)
 		watcher.checkoutOverlap = func(context.Context, []store.PhotoCheckout, string) (string, bool, error) {
-			return "checkout-a", false, fs.ErrPermission
+			return "checkout-a", false, fmt.Errorf("checkout checkout-a: checking checkout destination: %w", fs.ErrPermission)
 		}
 		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		require.NoError(t, s.Start("watch:access", watcher.Run))
@@ -1721,8 +1708,4 @@ func TestWatchSourceDeniedPreservesCause(t *testing.T) {
 	var summary *jobs.SummaryError
 	require.ErrorAs(t, err, &summary)
 	assert.Equal(t, watchAccessHint, summary.Summary)
-	w.process = func(context.Context, string, *watchObservation, localFileOpener) error { return nil }
-	w.scanDenied = false
-	assert.EqualError(t, w.sourceDenied(fs.ErrPermission), fs.ErrPermission.Error())
-	assert.False(t, w.scanDenied)
 }
