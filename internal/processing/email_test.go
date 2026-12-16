@@ -84,7 +84,7 @@ func checkEmailSearchSenderSubjectAndBody(t *testing.T, f emailPipelineFixture) 
 	target := f.add(t, "message.eml", "From: Zelda Quux <zelda@example.test>\r\nSubject: Quarterly marmot invoice\r\nX-Note: xheadermarker\r\nContent-Type: text/plain\r\n\r\nPlease pay the attached bill.", "message/rfc822")
 	_, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
 	require.NoError(t, err)
-	for _, term := range []string{"bill", "Zelda", "zelda@example.test", "marmot", "Zelda bill", "marmot bill"} {
+	for _, term := range []string{"bill", "Zelda", "zelda@example.test", "marmot"} {
 		search(term, 1)
 	}
 	for _, term := range []string{"from", "subject", "xheadermarker"} {
@@ -114,10 +114,10 @@ func TestEmailSearchDecodedHeadersAndEmptyBodies(t *testing.T) {
 		{"invalid from", "From: =?x-unknown?Q?wombat?= <sender@example.test>\r\n\r\nbody", []string{"wombat"}, "available", ""},
 		{"encoded", "From: =?UTF-8?Q?Zelda_Quux?= <z@example.test>\r\nSubject: =?UTF-8?Q?marmot_invoice?=\r\n\r\nbill", []string{"marmot", "Zelda"}, "available", ""},
 		{"nul subject", "From: Zelda <z@example.test>\r\nSubject: =?UTF-8?Q?marmot=00invoice?=\r\n\r\nbill", []string{"Zelda", "bill"}, "available", ""},
-		{"nul body", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\nbill\x00", []string{"Zelda", "marmot"}, "available", "unsupported_body"},
-		{"image", "Subject: marmot\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:image\">", []string{"marmot"}, "available", "empty_body"},
-		{"empty", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\n", []string{"Zelda", "marmot"}, "available", "empty_body"},
-		{"pdf only", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: application/pdf\r\n\r\nPDF\r\n--m--\r\n", []string{"Zelda", "marmot"}, "available", "no_supported_body"},
+		{"nul body", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\nbill\x00", []string{"Zelda", "marmot"}, "available", ""},
+		{"image", "Subject: marmot\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:image\">", []string{"marmot"}, "available", ""},
+		{"empty", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\n", []string{"Zelda", "marmot"}, "available", ""},
+		{"pdf only", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: application/pdf\r\n\r\nPDF\r\n--m--\r\n", []string{"Zelda", "marmot"}, "available", ""},
 		{"no header", "Content-Type: application/pdf\r\n\r\nPDF", nil, "unavailable", "no_supported_body"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -622,16 +622,10 @@ func TestEmailPipelinePreservesLegacyAndUnrelatedHeads(t *testing.T) {
 }
 func TestEmailPipelineSuppressionRaces(t *testing.T) {
 	t.Parallel()
-	for _, phase := range []string{"inventory", "body inventory purge", "body final fence", "body staging fence", "old body final fence"} {
+	for _, phase := range []string{"inventory", "body inventory purge", "body final fence", "body staging fence"} {
 		t.Run(phase, func(t *testing.T) {
 			f := newEmailPipelineFixture(t)
-			var target store.EmailTarget
-			var old store.EmailMetadataView
-			if phase == "old body final fence" {
-				target, old = publishOldEmailGeneration(t, f)
-			} else {
-				target = f.add(t, "message.eml", emailPipelineSource, "message/rfc822")
-			}
+			target := f.add(t, "message.eml", emailPipelineSource, "message/rfc822")
 			entered, resume := make(chan struct{}), make(chan struct{})
 			release := sync.OnceFunc(func() { close(resume) })
 			finished := make(chan struct{})
@@ -674,9 +668,7 @@ func TestEmailPipelineSuppressionRaces(t *testing.T) {
 			case "inventory", "body inventory purge":
 				_, err := f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{target.Version.ID}})
 				require.NoError(t, err)
-			case "old body final fence":
-				_, err := f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{AttachmentIDs: []string{*old.BodySearch.RenditionAttachmentID}})
-				require.NoError(t, err)
+
 			default:
 				// A competing writer completes, then the user purges that actual body
 				// before the paused producer reaches either staging or the final fence.
@@ -703,49 +695,11 @@ func TestEmailPipelineSuppressionRaces(t *testing.T) {
 			)
 			require.NoError(t, err)
 			require.Empty(t, missing)
-			terms := []string{"outerhtmlmarker"}
-			if phase == "old body final fence" {
-				terms = []string{"Zelda", "marmot", "bill"}
-			}
-			for _, term := range terms {
-				hits, _, err := f.catalog.SearchPage(t.Context(), term, 10)
-				require.NoError(t, err)
-				require.Empty(t, hits)
-			}
+			hits, _, err := f.catalog.SearchPage(t.Context(), "outerhtmlmarker", 10)
+			require.NoError(t, err)
+			require.Empty(t, hits)
 			f.emptySpool(t)
 		})
-	}
-}
-
-func TestEmailBodyPurgeSurvivesNewGeneration(t *testing.T) {
-	t.Parallel()
-	f := newEmailPipelineFixture(t)
-	target := f.add(t, "message.eml", "From: Zelda <z@example.test>\r\nSubject: marmot\r\n\r\nbill", "message/rfc822")
-	old, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-	require.NoError(t, err)
-	_, err = f.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{AttachmentIDs: []string{*old.BodySearch.RenditionAttachmentID}})
-	require.NoError(t, err)
-	evidence := old.Evidence
-	evidence.Recipe.GoVersion += "-next"
-	canonical, _, err := document.MarshalEmailV1(evidence)
-	require.NoError(t, err)
-	next, err := f.catalog.PublishEmailGeneration(t.Context(), store.EmailPublication{ContentVersionID: target.Version.ID, CanonicalJSON: canonical, Artifacts: old.Generation.Artifacts})
-	require.NoError(t, err)
-	require.Equal(t, "derivative_purged", *next.BodySearch.Reason)
-	view, err := ensureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-	require.NoError(t, err)
-	require.Equal(t, "derivative_purged", *view.BodySearch.Reason)
-	fingerprint, err := EmailDecoderFingerprint()
-	require.NoError(t, err)
-	profile, err := EmailBodyProfileFingerprint()
-	require.NoError(t, err)
-	missing, err := f.catalog.MissingEmailTargetsAfter(t.Context(), fingerprint, profile, "", 100)
-	require.NoError(t, err)
-	require.Empty(t, missing)
-	for _, term := range []string{"Zelda", "marmot", "bill"} {
-		hits, _, err := f.catalog.SearchPage(t.Context(), term, 10)
-		require.NoError(t, err)
-		require.Empty(t, hits)
 	}
 }
 

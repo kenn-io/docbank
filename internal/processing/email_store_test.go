@@ -299,7 +299,7 @@ func TestEmailStoreRejectsReceiptTamperingBeforeHeadPublication(t *testing.T) {
 	}
 }
 
-func TestEmailStoreChangedInventoryRetainsBodyUntilUnavailable(t *testing.T) {
+func TestEmailStoreChangedInventoryRetiresOnlyItsServingBody(t *testing.T) {
 	t.Parallel()
 	f := newEmailStoreFixture(t)
 	_, err := f.publisher(t, nil).PublishRendition(t.Context(), f.bodyStage(t))
@@ -313,23 +313,16 @@ func TestEmailStoreChangedInventoryRetainsBodyUntilUnavailable(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, f.email.Generation.ID, selected.Generation.ID)
 	_, err = f.catalog.ActiveRendition(t.Context(), f.versionID, f.profile.Fingerprint)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, store.ErrNotFound)
 	historical, err := f.catalog.EmailMetadataGeneration(t.Context(), f.versionID, f.email.Generation.ID)
 	require.NoError(t, err)
 	require.Equal(t, "unavailable", historical.BodySearch.State)
 	require.Equal(t, "superseded", *historical.BodySearch.Reason)
 	hits, _, err := f.catalog.SearchPage(t.Context(), "mercury", 10)
 	require.NoError(t, err)
-	require.Len(t, hits, 1)
+	require.Empty(t, hits)
 	_, err = f.publisher(t, nil).PublishRendition(t.Context(), f.bodyStage(t))
 	require.ErrorContains(t, err, "no longer selected")
-	recipe, err := document.EmailBodyRecipeFingerprint(selected.Evidence.Recipe)
-	require.NoError(t, err)
-	path := selected.Evidence.Inventory.Messages[0].SelectedBodyPath
-	require.NoError(t, f.catalog.RecordEmailBodyUnavailable(t.Context(), selected.Attachment.ID, recipe, path, "empty_body"))
-	hits, _, err = f.catalog.SearchPage(t.Context(), "mercury", 10)
-	require.NoError(t, err)
-	require.Empty(t, hits)
 	require.NoError(t, f.catalog.ValidateMetadata(t.Context()))
 }
 

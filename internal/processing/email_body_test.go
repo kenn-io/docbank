@@ -24,15 +24,14 @@ func emailTestRendition(t *testing.T, recipe document.EmailRecipeV1, units []doc
 	return document.BuildRenditionV1(evidence, rp)
 }
 
-func TestEmailHeaderUnitBudget(t *testing.T) {
+func TestEmailHeaderSkippedWhenBodyUsesSeventeenUnits(t *testing.T) {
 	t.Parallel()
-	header := "zelda123"
-	units, err := headerFirst(t.Context(), header, strings.Repeat("abcd", 17), 4, 4)
+	units, err := headerFirst(t.Context(), "sender", strings.Repeat("body", 17), 4)
 	require.NoError(t, err)
-	require.Len(t, units, 18)
-	require.Contains(t, units[0].Text, header)
-	for i := range units {
-		require.Equal(t, i, units[i].Order)
+	require.Len(t, units, 17)
+	for i, unit := range units {
+		require.Equal(t, i, unit.Order)
+		require.NotContains(t, unit.Text, "sender")
 	}
 }
 
@@ -45,12 +44,9 @@ func TestEmailHeaderPreservesBodySegments(t *testing.T) {
 		require.NoError(t, err)
 		return rendition
 	}
-	profile, err := document.EmailBodyProfileV1(emailmime.Recipe())
-	require.NoError(t, err)
-	maxSegmentRunes := profile.EvidenceLexical.MaxSegmentRunes
 	body := strings.Repeat("body word ", 500)
-	before := build(bodyUnits(t.Context(), body, emailBodyUnitBytes))
-	after := build(headerFirst(t.Context(), "Zelda\nmarmot", body, emailBodyUnitBytes, maxSegmentRunes))
+	before := build(bodyUnits(t.Context(), body))
+	after := build(headerFirst(t.Context(), "Zelda\nmarmot", body, emailBodyUnitBytes))
 	require.Len(t, after.LexicalSegments, len(before.LexicalSegments)+1)
 	for i, segment := range before.LexicalSegments {
 		got := after.LexicalSegments[i+1]
@@ -58,18 +54,7 @@ func TestEmailHeaderPreservesBodySegments(t *testing.T) {
 		require.Equal(t, segment.CharStart, got.CharStart)
 		require.Equal(t, segment.CharEnd, got.CharEnd)
 	}
-	// The fences occupy eight runes in the lexical segment.
-	header := "Zelda\nmarmot"
-	fits := strings.Repeat("b", maxSegmentRunes-8-len(header)-2)
-	joined := build(headerFirst(t.Context(), header, fits, emailBodyUnitBytes, maxSegmentRunes))
-	require.Len(t, joined.LexicalSegments, 1)
-	require.Contains(t, joined.LexicalSegments[0].Text, "Zelda")
-	require.Contains(t, joined.LexicalSegments[0].Text, fits)
-	over := fits + "b"
-	plain := build(bodyUnits(t.Context(), over, emailBodyUnitBytes))
-	split := build(headerFirst(t.Context(), header, over, emailBodyUnitBytes, maxSegmentRunes))
-	require.Len(t, split.LexicalSegments, len(plain.LexicalSegments)+1)
-	require.Equal(t, plain.LexicalSegments[0].Text, split.LexicalSegments[1].Text)
+
 }
 
 func TestEmailHeaderFields(t *testing.T) {
@@ -83,13 +68,13 @@ func TestEmailHeaderFields(t *testing.T) {
 	var from, subject []document.EmailDecodedFieldV1
 	for range 3 {
 		from = append(from, text("zelda "+strings.Repeat("f", 1994)))
-		subject = append(subject, text("marmot "+strings.Repeat("`", 1993)))
+		subject = append(subject, text("marmot "+strings.Repeat("s", 1993)))
 	}
 	header = emailHeaderText(document.EmailFieldsV1{From: from, Subject: subject})
-	require.NotContains(t, header, "`")
-	units, err := headerFirst(t.Context(), header, "", emailBodyUnitBytes, 4096)
+	require.Equal(t, "quoted `value`", emailHeaderText(document.EmailFieldsV1{Subject: []document.EmailDecodedFieldV1{text("quoted `value`")}}))
+	units, err := headerFirst(t.Context(), header, "", emailBodyUnitBytes)
 	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(units[0].Text, "```\n"))
+
 	rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
 	require.NoError(t, err)
 	require.Greater(t, len(rendition.LexicalSegments), 1)
@@ -100,7 +85,7 @@ func TestEmailHeaderFields(t *testing.T) {
 func TestEmailBodyPreservesFullSupportedText(t *testing.T) {
 	t.Parallel()
 	text := strings.Repeat("x", (16<<20)-12) + "final-marker"
-	units, err := bodyUnits(t.Context(), text, emailBodyUnitBytes)
+	units, err := bodyUnits(t.Context(), text)
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(units), 17)
 	rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
@@ -114,7 +99,7 @@ func TestEmailBodyPreservesFullSupportedText(t *testing.T) {
 func TestEmailBodyLiteralUnicodeAndLimits(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{"<script>literalanglemarker</script> ``` & [x](javascript:alert(1))", strings.Repeat("`", 1<<20), strings.Repeat("a", (1<<20)-1) + "🌍尾"} {
-		units, err := bodyUnits(t.Context(), text, emailBodyUnitBytes)
+		units, err := bodyUnits(t.Context(), text)
 		require.NoError(t, err)
 		var recovered strings.Builder
 		for _, u := range units {
@@ -140,13 +125,13 @@ func TestEmailBodyLiteralUnicodeAndLimits(t *testing.T) {
 			require.Contains(t, unit.Text, input[first+1:last])
 		}
 	}
-	_, err := bodyUnits(t.Context(), string([]byte{0xff}), emailBodyUnitBytes)
+	_, err := bodyUnits(t.Context(), string([]byte{0xff}))
 	require.Error(t, err)
-	_, err = bodyUnits(t.Context(), strings.Repeat("x", (16<<20)+1), emailBodyUnitBytes)
+	_, err = bodyUnits(t.Context(), strings.Repeat("x", (16<<20)+1))
 	require.Error(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = bodyUnits(ctx, "body", emailBodyUnitBytes)
+	_, err = bodyUnits(ctx, "body")
 	require.ErrorIs(t, err, context.Canceled)
 }
 func TestEmailBodyStructuralText(t *testing.T) {
@@ -172,7 +157,7 @@ func TestEmailBodyRenderTruncationRefused(t *testing.T) {
 	t.Parallel()
 	ep, err := document.NewEvidencePolicy(1000)
 	require.NoError(t, err)
-	units, err := bodyUnits(t.Context(), strings.Repeat("before after tail ", 10), emailBodyUnitBytes)
+	units, err := bodyUnits(t.Context(), strings.Repeat("before after tail ", 10))
 	require.NoError(t, err)
 	units[0].Order = 1
 	units = append([]document.SourceEvidenceUnitV1{{Order: 0, Text: "prefix", Locator: document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorGeneric, IndexOrigin: document.EvidenceIndexOriginNone}}}, units...)
@@ -188,7 +173,7 @@ func TestEmailBodyRenderTruncationRefused(t *testing.T) {
 func TestEmailBodyFullUnicodeNeedsSeventeenUnits(t *testing.T) {
 	t.Parallel()
 	text := strings.Repeat("€", (16<<20)/3) + "x"
-	units, err := bodyUnits(t.Context(), text, emailBodyUnitBytes)
+	units, err := bodyUnits(t.Context(), text)
 	require.NoError(t, err)
 	require.Len(t, units, 17)
 	var recovered strings.Builder

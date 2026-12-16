@@ -93,7 +93,7 @@ func EmailPDFProfile(b EmailPDFBindingV1) (ProcessingProfileV1, error) {
 	if err != nil {
 		return ProcessingProfileV1{}, err
 	}
-	p := emailBodyProfile(fp, 17)
+	p := emailBodyProfile(fp)
 	p.Rendition.AdapterContract = EmailPDFContract
 	p.Rendition.Name = EmailPDFContract
 	p.Rendition.Descriptor = ProviderDescriptorV1{ID: d.ID, Fingerprint: d.Fingerprint}

@@ -31,7 +31,7 @@ func emailHeaderText(fields document.EmailFieldsV1) string {
 				continue
 			}
 			value := strings.TrimSpace(strings.Map(func(r rune) rune {
-				if unicode.IsControl(r) || r == '`' {
+				if unicode.IsControl(r) {
 					return ' '
 				}
 				return r
@@ -51,31 +51,17 @@ func emailHeaderText(fields document.EmailFieldsV1) string {
 	return strings.Join(groups, "\n")
 }
 
-// headerFirst joins the header to a body that fits one search segment with it,
-// so sender, subject, and body words match together; a longer body keeps its
-// own segment boundaries behind a separate header unit.
-func headerFirst(ctx context.Context, header, body string, unitBytes, maxSegmentRunes int) ([]document.SourceEvidenceUnitV1, error) {
-	if header == "" {
-		return bodyUnits(ctx, body, unitBytes)
+// headerFirst keeps the body units intact and adds headers when the profile has room.
+func headerFirst(ctx context.Context, header, body string, unitBytes int) ([]document.SourceEvidenceUnitV1, error) {
+	units, err := bodyUnitsSized(ctx, body, unitBytes)
+	if err != nil || header == "" || len(units) > 16 {
+		return units, err
 	}
-	joined := header
-	if body != "" {
-		joined += "\n\n" + body
-	}
-	if utf8.RuneCountInString(literalBlock(joined)) <= maxSegmentRunes {
-		return bodyUnits(ctx, joined, len(joined))
-	}
-	// Decoded headers are bounded to 1 MiB; separators can add a few bytes.
-	// Keep them in one unit so a maximum-size body still fits the profile.
-	units, err := bodyUnits(ctx, header, max(unitBytes, len(header)))
+	headers, err := bodyUnitsSized(ctx, header, max(unitBytes, len(header)))
 	if err != nil {
 		return nil, err
 	}
-	bodyBlocks, err := bodyUnits(ctx, body, unitBytes)
-	if err != nil {
-		return nil, err
-	}
-	units = append(units, bodyBlocks...)
+	units = append(headers, units...)
 	for i := range units {
 		units[i].Order = i
 	}
@@ -99,7 +85,11 @@ func literalBlock(s string) string {
 	fence := strings.Repeat("`", max(3, longest+1))
 	return fence + "\n" + s + "\n" + fence
 }
-func bodyUnits(ctx context.Context, s string, unitBytes int) ([]document.SourceEvidenceUnitV1, error) {
+func bodyUnits(ctx context.Context, s string) ([]document.SourceEvidenceUnitV1, error) {
+	return bodyUnitsSized(ctx, s, emailBodyUnitBytes)
+}
+
+func bodyUnitsSized(ctx context.Context, s string, unitBytes int) ([]document.SourceEvidenceUnitV1, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -233,7 +223,7 @@ func emailBodyBlock(tag string) bool {
 type emailRenditionCatalog struct {
 	emailCatalog
 
-	attachmentID, partPath, recipe, reason string
+	attachmentID, partPath, recipe string
 }
 
 func (c emailRenditionCatalog) StageRenditionBuild(ctx context.Context, record store.RenditionBuildRecord) error {
@@ -245,7 +235,6 @@ func (c emailRenditionCatalog) PublishRendition(ctx context.Context, attachment 
 		store.EmailBodyPublication{EmailAttachmentID: c.attachmentID,
 			PartPath:              c.partPath,
 			BodyRecipeFingerprint: c.recipe,
-			Reason:                c.reason,
 			RenditionAttachment:   attachment,
 			RenditionHead:         head})
 }
@@ -315,7 +304,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 		return err
 	}
 	path, _, _ := store.EmailBodyAuthority(view.Evidence)
-	adapter := emailRenditionCatalog{emailCatalog: catalog, attachmentID: view.Attachment.ID, partPath: path, recipe: recipe, reason: reason}
+	adapter := emailRenditionCatalog{emailCatalog: catalog, attachmentID: view.Attachment.ID, partPath: path, recipe: recipe}
 	publisher, err := NewArtifactPublisher(adapter, blobs)
 	if err != nil {
 		return err
@@ -355,7 +344,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 	if err != nil {
 		return StagedRendition{}, err
 	}
-	units, err := headerFirst(ctx, header, text, emailBodyUnitBytes, profile.EvidenceLexical.MaxSegmentRunes)
+	units, err := headerFirst(ctx, header, text, emailBodyUnitBytes)
 	if err != nil {
 		return StagedRendition{}, err
 	}

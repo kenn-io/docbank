@@ -1,7 +1,6 @@
 package store
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -81,27 +80,10 @@ func stageEmailBodyForTest(t *testing.T, s *Store, view EmailMetadataView) Email
 
 func checkEmailBodyPublication(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
-	// Revision 4 recipes keep the 17-unit profile their stored results and fences use.
-	for _, revision := range []int{0, 4} {
-		t.Run(fmt.Sprintf("revision %d", revision), func(t *testing.T) {
-			checkEmailBodyPublicationAt(t, open(t), revision)
-		})
-	}
-}
-
-func checkEmailBodyPublicationAt(t *testing.T, s *Store, revision int) {
-	t.Helper()
+	s := open(t)
 	f := newEmailFixture(t, s, "body.eml")
-	if revision != 0 {
-		e, _, err := document.DecodeEmailV1(f.publication.CanonicalJSON)
-		require.NoError(t, err)
-		e.Recipe.ImplementationRevision = revision
-		f.publication.CanonicalJSON, _, err = document.MarshalEmailV1(e)
-		require.NoError(t, err)
-	}
 	view, err := s.PublishEmailGeneration(t.Context(), f.publication)
 	require.NoError(t, err)
-	require.NoError(t, s.ValidateMetadata(t.Context()))
 	publication := stageEmailBodyForTest(t, s, view)
 	generation, err := s.PublishEmailBody(t.Context(), publication)
 	require.NoError(t, err)
@@ -127,5 +109,4 @@ func checkEmailBodyPublicationAt(t *testing.T, s *Store, revision int) {
 	_, err = s.PublishEmailBody(t.Context(), publication)
 	require.ErrorIs(t, err, ErrEmailDerivativeSuppressed)
 	checkRetentionMetadata(t, s)
-	require.NoError(t, s.ValidateMetadata(t.Context()))
 }

@@ -83,29 +83,11 @@ func loadEmailBodyResult(ctx context.Context, q metadataQuerier, id string) (met
 	return r, err
 }
 func emailBodySuppressed(ctx context.Context, q metadataQuerier, v EmailMetadataView) (bool, error) {
-	return emailVersionBodySuppressed(ctx, q, v.Version)
-}
-
-func emailVersionBodySuppressed(ctx context.Context, q metadataQuerier, version ContentVersion) (bool, error) {
-	ids, err := pageMetadataKeys(ctx, q, `SELECT generation_id FROM email_attachments WHERE content_version_id=$1`, version.ID)
+	profile, err := emailBodyProfileRecord(v.Evidence.Recipe)
 	if err != nil {
 		return false, err
 	}
-	for _, id := range ids {
-		_, evidence, err := loadEmailGeneration(ctx, q, id)
-		if err != nil {
-			return false, err
-		}
-		profile, err := emailBodyProfileRecord(evidence.Recipe)
-		if err != nil {
-			return false, err
-		}
-		suppressed, err := emailBodyProfileSuppressed(ctx, q, version, profile.Fingerprint)
-		if err != nil || suppressed {
-			return suppressed, err
-		}
-	}
-	return false, nil
+	return emailBodyProfileSuppressed(ctx, q, v.Version, profile.Fingerprint)
 }
 
 func emailBodyProfileSuppressed(
@@ -131,20 +113,7 @@ func validateEmailBodyShape(v EmailMetadataView, r metadataEmailBodyResult) erro
 		if v.Evidence.Inventory == nil || r.PartPath == nil || *r.PartPath != path || r.RenditionAttachmentID == nil {
 			return fmt.Errorf("%w: available body selection", ErrEmailCorrupt)
 		}
-		if r.Reason != nil {
-			switch *r.Reason {
-			case "no_supported_body":
-				if selected != nil {
-					return fmt.Errorf("%w: absent body implication", ErrEmailCorrupt)
-				}
-			case "empty_body", "body_text_limit", "body_render_limit", "unsupported_body":
-				if selected == nil || body == nil {
-					return fmt.Errorf("%w: unavailable selected body", ErrEmailCorrupt)
-				}
-			default:
-				return fmt.Errorf("%w: unknown body reason", ErrEmailCorrupt)
-			}
-		}
+
 	case "unavailable":
 		if r.RenditionAttachmentID != nil || r.Reason == nil {
 			return fmt.Errorf("%w: unavailable body shape", ErrEmailCorrupt)
@@ -247,7 +216,7 @@ func emailBodySearch(ctx context.Context, q metadataQuerier, v EmailMetadataView
 	if !serving {
 		return pending()
 	}
-	return EmailBodySearch{State: "available", RenditionBuildID: new(buildID), RenditionAttachmentID: r.RenditionAttachmentID, Reason: r.Reason}, nil
+	return EmailBodySearch{State: "available", RenditionBuildID: new(buildID), RenditionAttachmentID: r.RenditionAttachmentID}, nil
 }
 func selectedEmailAttachment(ctx context.Context, q metadataQuerier, id string) (EmailMetadataView, error) {
 	a, err := loadEmailAttachment(ctx, q, id)
@@ -302,18 +271,8 @@ func (s *Store) RecordEmailBodyUnavailable(ctx context.Context, emailAttachmentI
 		if err := validateEmailBodyShape(v, r); err != nil {
 			return err
 		}
-		if err := s.deleteSupersededEmailBodyHeads(ctx, tx, v.Version.ID, emailAttachmentID); err != nil {
-			return err
-		}
 		return insertEmailBodyResult(ctx, tx, v.Version.ID, r)
 	})
-}
-
-func (s *Store) deleteSupersededEmailBodyHeads(ctx context.Context, tx *sql.Tx, versionID, emailAttachmentID string) error {
-	_, err := deleteRenditionHeadsTx(ctx, tx, s.postgresSchema != "", `attachment_id IN (
- SELECT b.rendition_attachment_id FROM email_body_results b JOIN email_attachments a ON a.attachment_id=b.email_attachment_id
- WHERE a.content_version_id=$1 AND a.attachment_id<>$2)`, versionID, emailAttachmentID)
-	return err
 }
 
 // validateEmailBodyBuild binds the local receipt to independently loaded MIME
@@ -386,9 +345,6 @@ func (s *Store) PublishEmailBody(ctx context.Context, p EmailBodyPublication) (L
 			return fmt.Errorf("%w: body rendition attachment source/profile", ErrEmailCorrupt)
 		}
 		r := metadataEmailBodyResult{Type: "email_body_result", EmailAttachmentID: p.EmailAttachmentID, BodyRecipeFingerprint: p.BodyRecipeFingerprint, State: "available", PartPath: new(p.PartPath), RenditionAttachmentID: new(a.ID)}
-		if p.Reason != "" {
-			r.Reason = new(p.Reason)
-		}
 		if err := validateEmailBodyShape(v, r); err != nil {
 			return err
 		}
@@ -404,9 +360,6 @@ func (s *Store) PublishEmailBody(ctx context.Context, p EmailBodyPublication) (L
 			return fmt.Errorf("%w: conflicting permanent body result", ErrEmailCorrupt)
 		}
 		if err != nil && !errors.Is(err, ErrNotFound) {
-			return err
-		}
-		if err := s.deleteSupersededEmailBodyHeads(ctx, tx, v.Version.ID, p.EmailAttachmentID); err != nil {
 			return err
 		}
 		generation, err = extendLexicalHeadTx(ctx, tx, []string{a.BuildID}, s.postgresSchema != "")
