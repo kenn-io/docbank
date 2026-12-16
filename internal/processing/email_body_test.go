@@ -24,15 +24,17 @@ func emailTestRendition(t *testing.T, recipe document.EmailRecipeV1, units []doc
 	return document.BuildRenditionV1(evidence, rp)
 }
 
-func TestEmailHeaderSkippedWhenBodyUsesSeventeenUnits(t *testing.T) {
+func TestEmailHeaderWithSeventeenBodyUnits(t *testing.T) {
 	t.Parallel()
-	units, err := headerFirst(t.Context(), "sender", strings.Repeat("body", 17), 4)
+	units, err := headerFirst(t.Context(), "sender", strings.Repeat("body", 17), 4, 4)
 	require.NoError(t, err)
-	require.Len(t, units, 17)
+	require.Len(t, units, 18)
+	require.Contains(t, units[0].Text, "sender")
 	for i, unit := range units {
 		require.Equal(t, i, unit.Order)
-		require.NotContains(t, unit.Text, "sender")
 	}
+	_, err = emailTestRendition(t, emailmime.Recipe(), units)
+	require.NoError(t, err)
 }
 
 func TestEmailHeaderPreservesBodySegments(t *testing.T) {
@@ -46,7 +48,7 @@ func TestEmailHeaderPreservesBodySegments(t *testing.T) {
 	}
 	body := strings.Repeat("body word ", 500)
 	before := build(bodyUnits(t.Context(), body))
-	after := build(headerFirst(t.Context(), "Zelda\nmarmot", body, emailBodyUnitBytes))
+	after := build(headerFirst(t.Context(), "Zelda\nmarmot", body, emailBodyUnitBytes, 4096))
 	require.Len(t, after.LexicalSegments, len(before.LexicalSegments)+1)
 	for i, segment := range before.LexicalSegments {
 		got := after.LexicalSegments[i+1]
@@ -72,7 +74,7 @@ func TestEmailHeaderFields(t *testing.T) {
 	}
 	header = emailHeaderText(document.EmailFieldsV1{From: from, Subject: subject})
 	require.Equal(t, "quoted `value`", emailHeaderText(document.EmailFieldsV1{Subject: []document.EmailDecodedFieldV1{text("quoted `value`")}}))
-	units, err := headerFirst(t.Context(), header, "", emailBodyUnitBytes)
+	units, err := headerFirst(t.Context(), header, "", emailBodyUnitBytes, 4096)
 	require.NoError(t, err)
 
 	rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
@@ -84,16 +86,19 @@ func TestEmailHeaderFields(t *testing.T) {
 
 func TestEmailBodyPreservesFullSupportedText(t *testing.T) {
 	t.Parallel()
-	text := strings.Repeat("x", (16<<20)-12) + "final-marker"
-	units, err := bodyUnits(t.Context(), text)
+	text := strings.Repeat("x", emailBodyUnitBytes-1) + "🌍" + strings.Repeat("x", emailBodyMaxBytes-emailBodyUnitBytes-3-12) + "final-marker"
+	units, err := headerFirst(t.Context(), "sender\nsubject", text, emailBodyUnitBytes, 4096)
 	require.NoError(t, err)
-	require.LessOrEqual(t, len(units), 17)
+	require.Len(t, units, 18)
 	rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
 	require.NoError(t, err)
 	for _, warning := range rendition.Warnings {
 		require.NotEqual(t, "truncated", warning.Code)
 	}
-	require.Contains(t, rendition.Units[len(rendition.Units)-1].Text, "final-marker")
+	require.Contains(t, rendition.Units[0].Text, "sender")
+	require.Contains(t, rendition.Units[0].Text, "subject")
+	require.Contains(t, rendition.Units[len(rendition.Units)-2].Text, "final-marke")
+	require.Contains(t, rendition.Units[len(rendition.Units)-1].Text, "r")
 }
 
 func TestEmailBodyLiteralUnicodeAndLimits(t *testing.T) {

@@ -12,10 +12,14 @@ func EmailBodyProfileV1(recipe EmailRecipeV1) (ProcessingProfileV1, error) {
 	if err != nil {
 		return ProcessingProfileV1{}, err
 	}
-	return emailBodyProfile(fingerprint), nil
+	maxUnits := 17
+	if recipe.ImplementationRevision >= 5 {
+		maxUnits = 18
+	}
+	return emailBodyProfile(fingerprint, maxUnits), nil
 }
 
-func emailBodyProfile(recipe string) ProcessingProfileV1 {
+func emailBodyProfile(recipe string, maxUnits int) ProcessingProfileV1 {
 	fp := func(field string) string {
 		sum := sha256.Sum256([]byte("docbank-email-body-profile/v1\x00" + recipe + "\x00" + field))
 		return hex.EncodeToString(sum[:])
@@ -28,7 +32,7 @@ func emailBodyProfile(recipe string) ProcessingProfileV1 {
 			CredentialBinding: emailLocalCredentialBinding, DeploymentFingerprint: fp("builtin-v1"),
 			Descriptor:            ProviderDescriptorV1{ID: "docbank-email-body", Fingerprint: fp("descriptor")},
 			DisclosureFingerprint: fp("local-only"), MaxDocumentBytes: 128 << 20,
-			MaxResponseBytes: 256 << 20, MaxUnits: 17, Name: "email-body-v1",
+			MaxResponseBytes: 256 << 20, MaxUnits: maxUnits, Name: "email-body-v1",
 			RequestedArtifacts: []EvidenceArtifactRole{EvidenceArtifactStructured}, TrustBoundary: "local-vault",
 			UploadOptionsFingerprint: fp("exact-email-generation"),
 		},

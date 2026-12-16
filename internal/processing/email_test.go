@@ -84,7 +84,7 @@ func checkEmailSearchSenderSubjectAndBody(t *testing.T, f emailPipelineFixture) 
 	target := f.add(t, "message.eml", "From: Zelda Quux <zelda@example.test>\r\nSubject: Quarterly marmot invoice\r\nX-Note: xheadermarker\r\nContent-Type: text/plain\r\n\r\nPlease pay the attached bill.", "message/rfc822")
 	_, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
 	require.NoError(t, err)
-	for _, term := range []string{"bill", "Zelda", "zelda@example.test", "marmot"} {
+	for _, term := range []string{"bill", "Zelda", "zelda@example.test", "marmot", "Zelda bill"} {
 		search(term, 1)
 	}
 	for _, term := range []string{"from", "subject", "xheadermarker"} {

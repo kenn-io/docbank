@@ -51,10 +51,19 @@ func emailHeaderText(fields document.EmailFieldsV1) string {
 	return strings.Join(groups, "\n")
 }
 
-// headerFirst keeps the body units intact and adds headers when the profile has room.
-func headerFirst(ctx context.Context, header, body string, unitBytes int) ([]document.SourceEvidenceUnitV1, error) {
+// headerFirst joins short messages while preserving longer body segment boundaries.
+func headerFirst(ctx context.Context, header, body string, unitBytes, maxSegmentRunes int) ([]document.SourceEvidenceUnitV1, error) {
+	if header != "" {
+		joined := header
+		if body != "" {
+			joined += "\n\n" + body
+		}
+		if utf8.RuneCountInString(literalBlock(joined)) <= maxSegmentRunes {
+			return bodyUnitsSized(ctx, joined, max(unitBytes, len(joined)))
+		}
+	}
 	units, err := bodyUnitsSized(ctx, body, unitBytes)
-	if err != nil || header == "" || len(units) > 16 {
+	if err != nil || header == "" {
 		return units, err
 	}
 	headers, err := bodyUnitsSized(ctx, header, max(unitBytes, len(header)))
@@ -344,7 +353,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 	if err != nil {
 		return StagedRendition{}, err
 	}
-	units, err := headerFirst(ctx, header, text, emailBodyUnitBytes)
+	units, err := headerFirst(ctx, header, text, emailBodyUnitBytes, profile.EvidenceLexical.MaxSegmentRunes)
 	if err != nil {
 		return StagedRendition{}, err
 	}
