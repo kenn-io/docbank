@@ -264,6 +264,62 @@ func TestPhotoJumpGrouping(t *testing.T) {
 	}
 }
 
+func TestPhotoJumpSessionScanIsBounded(t *testing.T) {
+	t.Parallel()
+	// A chain of photos 3 hours apart follows one anchor photo before the
+	// padded end of January. With a budget of 6 rows, a chain of 6 reaches the
+	// newest photo and starts at the top; a chain of 7 keeps the month-end start.
+	for _, chain := range []int{6, 7} {
+		for _, stacks := range []bool{false, true} {
+			t.Run(fmt.Sprintf("chain=%d/stacks=%t", chain, stacks), func(t *testing.T) {
+				t.Parallel()
+				s := newTestStore(t)
+				run, err := s.BeginIngest(t.Context(), "cli", "synthetic timelapse")
+				require.NoError(t, err)
+				ids := []string{stackPhoto(t, s, run, "/timelapse/anchor.jpg", "2024-02-01T22:00:00Z", document.SourceMetadataPrecisionSecond)}
+				start := time.Date(2024, 2, 2, 1, 0, 0, 0, time.UTC)
+				for i := range chain {
+					stamp := start.Add(time.Duration(i) * 3 * time.Hour).Format(time.RFC3339)
+					ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("/timelapse/%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond))
+				}
+				request := captureRequest(t, "desc")
+				request.Stacks, request.PageSize, request.JumpMonth, request.sessionRows = stacks, 5, "2024-01", 6
+				page, err := s.ListPhotoAssets(t.Context(), request, nil)
+				require.NoError(t, err)
+				want := ids[0]
+				if chain == 6 {
+					want = ids[len(ids)-1]
+				}
+				require.Equal(t, want, page.Items[0].AssetID)
+			})
+		}
+	}
+}
+
+func TestPhotoJumpSessionBudgetSpansCrossingStack(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	run, err := s.BeginIngest(t.Context(), "cli", "synthetic crossing timelapse")
+	require.NoError(t, err)
+	// One burst stack crosses the padded end of January, 2024-02-02.
+	older := stackPhoto(t, s, run, "/crossing/old.jpg", "2024-02-01T23:59:59Z", document.SourceMetadataPrecisionSecond)
+	middle := stackPhoto(t, s, run, "/crossing/mid.jpg", "2024-02-02T00:00:00Z", document.SourceMetadataPrecisionSecond)
+	newer := stackPhoto(t, s, run, "/crossing/new.jpg", "2024-02-02T00:00:01Z", document.SourceMetadataPrecisionSecond)
+	start := time.Date(2024, 2, 2, 3, 0, 1, 0, time.UTC)
+	for i := range 5 {
+		stamp := start.Add(time.Duration(i) * 3 * time.Hour).Format(time.RFC3339)
+		stackPhoto(t, s, run, fmt.Sprintf("/timelapse/%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond)
+	}
+	request := captureRequest(t, "desc")
+	request.Stacks, request.PageSize, request.JumpMonth, request.sessionRows = true, 1, "2024-01", 6
+	page, err := s.ListPhotoAssets(t.Context(), request, nil)
+	require.NoError(t, err)
+	// The chain after the start is 7 rows, over the budget of 6. The stack moves
+	// the start to its newest photo, and the 6 rows from there must not earn a
+	// second budget that reaches the top.
+	require.Equal(t, []string{newer, middle, older}, rowIDs(page.Items))
+}
+
 func TestPhotoJumpMonthsKeepsCrossingStack(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

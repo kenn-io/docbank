@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -68,6 +69,8 @@ type PhotoBrowseRequest struct {
 	Recipes                   map[string]string
 	Facets                    []string
 	assetIDs                  []string
+	// sessionRows replaces photoJumpSessionRows in tests with small fixtures.
+	sessionRows int
 }
 
 // PhotoBrowsePosition is the selected SQL key bound to the resolved query.
@@ -473,7 +476,10 @@ func (s *Store) ListPhotoAssets(
 			}
 		}
 		// Keep the session that crosses the start whole; reaching the newest row
-		// means the list must start at the top.
+		// means the list must start at the top. One click reads at most
+		// photoJumpSessionRows chained rows across every call; past that the
+		// list keeps the month-end start.
+		sessionRows, sessionBudget := 0, cmp.Or(request.sessionRows, photoJumpSessionRows)
 		sessionEdge := func(boundary *PhotoBrowsePosition) (*PhotoBrowsePosition, error) {
 			if boundary == nil {
 				return nil, nil //nolint:nilnil // A nil boundary starts the list at the top.
@@ -490,8 +496,11 @@ func (s *Store) ListPhotoAssets(
 				return nil, err
 			}
 			key, id := boundary.Key, ""
-			for {
-				statement, args, err := scope.bind(`SELECT `+sortKey+`,a.asset_id FROM `+from+` WHERE `+scope.where()+` AND `+sortKey+`>=? AND (`+sortKey+`>? OR (`+sortKey+`=? AND a.asset_id>?)) ORDER BY `+sortKey+` ASC,a.asset_id ASC LIMIT 256`, key, key, key, id)
+			for sessionRows <= sessionBudget {
+				// One row past the budget tells a chain that ends exactly at the
+				// budget from one that goes on.
+				limit := min(photoJumpSessionBatch, sessionBudget-sessionRows+1)
+				statement, args, err := scope.bind(`SELECT `+sortKey+`,a.asset_id FROM `+from+` WHERE `+scope.where()+` AND `+sortKey+`>=? AND (`+sortKey+`>? OR (`+sortKey+`=? AND a.asset_id>?)) ORDER BY `+sortKey+` ASC,a.asset_id ASC LIMIT ?`, key, key, key, id, limit)
 				if err != nil {
 					return nil, err
 				}
@@ -518,14 +527,20 @@ func (s *Store) ListPhotoAssets(
 					}
 					last, key, id = next, next, asset
 					count++
+					sessionRows++
+					if sessionRows > sessionBudget {
+						break
+					}
 				}
 				if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 					return nil, err
 				}
-				if count < 256 {
+				if count < limit {
 					return nil, nil //nolint:nilnil // Reaching the newest row starts the list at the top.
 				}
 			}
+			result := *boundary
+			return &result, nil
 		}
 		if jump && boundary != nil && !stackSort && request.JumpGrouping != "months" {
 			boundary, err = sessionEdge(boundary)
@@ -556,6 +571,13 @@ func (s *Store) ListPhotoAssets(
 	})
 	return page, err
 }
+
+// photoJumpSessionRows bounds how far one jump walks chains of photos taken
+// less than four hours apart, photoJumpSessionBatch rows per query.
+const (
+	photoJumpSessionBatch = 256
+	photoJumpSessionRows  = 4 * photoJumpSessionBatch
+)
 
 // photoBrowseScopeFrom holds only the relations photoBrowseScope.where reads.
 const photoBrowseScopeFrom = `photo_assets a
