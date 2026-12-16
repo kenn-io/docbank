@@ -1605,6 +1605,89 @@ func TestWatcherReportsCheckingAccess(t *testing.T) {
 	})
 }
 
+func TestWatcherCheckoutTraversalReportsSourceAccess(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions cannot be restricted with chmod")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := t.TempDir()
+		folder := filepath.Join(source, "restricted")
+		require.NoError(t, os.Mkdir(folder, 0o700))
+		require.NoError(t, os.Chmod(folder, 0))
+		t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+		node, err := ing.Store.CreateFile(t.Context(), ing.Store.RootID(), "photo.jpg", strings.Repeat("a", 64), 20, "image/jpeg")
+		require.NoError(t, err)
+		asset, err := ing.Store.PhotoAssetForNode(t.Context(), node.ID)
+		require.NoError(t, err)
+		_, _, _, err = ing.Store.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), "", 0)
+		require.NoError(t, err)
+		watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{Name: "access", Source: source, Destination: "/archive"}, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		entered, release := make(chan struct{}), make(chan struct{})
+		watcher.checkoutOverlap = func(ctx context.Context, checkouts []store.PhotoCheckout, root string) (string, bool, error) {
+			close(entered)
+			<-release
+			return CheckoutPathOverlap(ctx, checkouts, root)
+		}
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.Start("watch:access", watcher.Run))
+		<-entered
+		assert.True(t, s.Snapshot()[0].Checking)
+		close(release)
+		synctest.Wait()
+		snapshot := s.Snapshot()[0]
+		assert.Equal(t, jobs.StatusFailed, snapshot.Status)
+		assert.False(t, snapshot.Checking)
+		assert.Contains(t, snapshot.ErrorSummary, "restricted")
+		assert.Contains(t, snapshot.ErrorSummary, watchAccessHint)
+		assert.NotContains(t, snapshot.Error, "clear or move")
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
+func TestWatcherHierarchyReportsUnreadableSubfolder(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions cannot be restricted with chmod")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		source := t.TempDir()
+		folder := filepath.Join(source, "restricted")
+		require.NoError(t, os.Mkdir(folder, 0o700))
+		require.NoError(t, os.Chmod(folder, 0))
+		t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{Name: "access", Source: source, Destination: "/archive"}, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.Start("watch:access", watcher.Run))
+		synctest.Wait()
+		snapshot := s.Snapshot()[0]
+		assert.Equal(t, jobs.StatusFailed, snapshot.Status)
+		assert.Contains(t, snapshot.ErrorSummary, "restricted")
+		assert.Contains(t, snapshot.ErrorSummary, watchAccessHint)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
+func TestWatcherCheckoutAccessErrorKeepsSeparationGuidance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{Name: "access", Source: t.TempDir(), Destination: "/archive"}, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		watcher.checkoutOverlap = func(context.Context, []store.PhotoCheckout, string) (string, bool, error) {
+			return "checkout-a", false, fs.ErrPermission
+		}
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.Start("watch:access", watcher.Run))
+		synctest.Wait()
+		snapshot := s.Snapshot()[0]
+		assert.Equal(t, jobs.StatusRunning, snapshot.Status)
+		assert.False(t, snapshot.Checking)
+		assert.Contains(t, snapshot.Error, "clear or move")
+		assert.NotContains(t, snapshot.Error, watchAccessHint)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
 func TestWatcherReportsCheckingDuringLaterScan(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		source := t.TempDir()

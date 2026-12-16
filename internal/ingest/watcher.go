@@ -323,6 +323,7 @@ type Watcher struct {
 	newNotifications func(string, exclusions) (watchNotificationSource, error)
 	notifications    watchNotificationSource
 	notificationErr  error
+	checkoutOverlap  func(context.Context, []store.PhotoCheckout, string) (string, bool, error)
 	// scanFailure is the fatal scan cause held while admissions remain pending.
 	scanFailure error
 	scanDenied  bool
@@ -419,7 +420,12 @@ const watchAccessHint = "Docbank can't read this watched folder. Allow access to
 func (w *Watcher) sourceDenied(err error) error {
 	if w.process == nil && errors.Is(err, fs.ErrPermission) {
 		w.scanDenied = true
-		return jobs.WithSummary(fmt.Errorf("%w. %s", err, watchAccessHint), watchAccessHint)
+		hint := watchAccessHint
+		var folderErr *watchDirectoryError
+		if errors.As(err, &folderErr) && folderErr.path != "" {
+			hint = fmt.Sprintf("Folder %q within the watched folder needs access. %s", folderErr.path, watchAccessHint)
+		}
+		return jobs.WithSummary(fmt.Errorf("%w. %s", err, hint), hint)
 	}
 	return err
 }
@@ -617,13 +623,23 @@ var errWatchCheckoutOverlap = errors.New("watch source overlaps checkout destina
 func (w *Watcher) waitForCheckoutSeparation(ctx context.Context, root string) ([]store.PhotoCheckout, error) {
 	var checkouts []store.PhotoCheckout
 	err := WaitForCheckoutSeparation(ctx, func(ctx context.Context) error {
+		jobs.ReportChecking(ctx, true)
 		var err error
 		checkouts, err = w.ing.Store.ListPhotoCheckouts(ctx)
 		if err != nil {
 			return backoff.Permanent(err)
 		}
-		id, overlaps, err := CheckoutPathOverlap(ctx, checkouts, root)
+		checkOverlap := w.checkoutOverlap
+		if checkOverlap == nil {
+			checkOverlap = CheckoutPathOverlap
+		}
+		id, overlaps, err := checkOverlap(ctx, checkouts, root)
+		var sourceErr *SourceAccessError
+		if w.process == nil && errors.As(err, &sourceErr) && errors.Is(sourceErr, fs.ErrPermission) {
+			return backoff.Permanent(w.sourceDenied(err))
+		}
 		if err != nil || overlaps {
+			jobs.ReportChecking(ctx, false)
 			destination := ""
 			for _, checkout := range checkouts {
 				if checkout.ID == id {
@@ -671,9 +687,7 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 		return nil, fmt.Errorf("watch %q source %q overlaps the vault root %q",
 			w.config.Name, root, vaultRoot)
 	}
-	jobs.ReportChecking(ctx, false)
 	checkouts, err := w.waitForCheckoutSeparation(ctx, root)
-	jobs.ReportChecking(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -740,6 +754,16 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	}, nil
 }
 
+type watchDirectoryError struct {
+	path string
+	err  error
+}
+
+func (e *watchDirectoryError) Error() string {
+	return fmt.Sprintf("reading folder %q: %v", e.path, e.err)
+}
+func (e *watchDirectoryError) Unwrap() error { return e.err }
+
 // watchTreeContainsAnyDirectory resolves directory identity through pinned
 // handles rather than pathname ancestry. Bind mounts can present any part of
 // the vault under an unrelated lexical path, so this check runs before the
@@ -748,7 +772,13 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 func watchTreeContainsAnyDirectory(
 	ctx context.Context, dir *os.Root, sourceMount watchMount, targets []fs.FileInfo,
 	excludes exclusions, relDir string, beforeDescend func(string),
-) (bool, error) {
+) (found bool, resultErr error) {
+	defer func() {
+		var folderErr *watchDirectoryError
+		if resultErr != nil && !errors.As(resultErr, &folderErr) {
+			resultErr = &watchDirectoryError{path: relDir, err: resultErr}
+		}
+	}()
 	info, err := dir.Stat(".")
 	if err != nil {
 		return false, err
@@ -784,7 +814,7 @@ func watchTreeContainsAnyDirectory(
 			if transientWatchTraversalError(err) {
 				continue
 			}
-			return false, err
+			return false, &watchDirectoryError{path: rel, err: err}
 		}
 		if entryInfo.Mode()&fs.ModeSymlink != 0 || !entryInfo.IsDir() {
 			continue
@@ -794,7 +824,7 @@ func watchTreeContainsAnyDirectory(
 			if transientWatchTraversalError(err) {
 				continue
 			}
-			return false, err
+			return false, &watchDirectoryError{path: rel, err: err}
 		}
 		childInfo, err := child.Stat(".")
 		if err != nil {
@@ -802,7 +832,7 @@ func watchTreeContainsAnyDirectory(
 			if transientWatchTraversalError(err) {
 				continue
 			}
-			return false, err
+			return false, &watchDirectoryError{path: rel, err: err}
 		}
 		if matchesWatchDirectory(childInfo, targets) {
 			_ = child.Close()
@@ -814,7 +844,7 @@ func watchTreeContainsAnyDirectory(
 			if transientWatchTraversalError(err) {
 				continue
 			}
-			return false, err
+			return false, &watchDirectoryError{path: rel, err: err}
 		}
 		if sourceMount.same(childMount) {
 			contains, childErr := watchTreeContainsAnyDirectory(

@@ -174,7 +174,7 @@ func checkoutDestinationsRelateToPath(ctx context.Context, checkouts []store.Pho
 	contains, err := watchTreeContainsAny(ctx, watch, targets)
 	if err != nil {
 		for _, i := range remaining {
-			checks[i].err = err
+			checks[i].err = &SourceAccessError{Err: err}
 		}
 		return checks, ctx.Err()
 	}
@@ -184,6 +184,9 @@ func checkoutDestinationsRelateToPath(ctx context.Context, checkouts []store.Pho
 	// Overlap is rare; identify the matching destinations one at a time.
 	for n, i := range remaining {
 		checks[i].related, checks[i].err = watchTreeContainsAny(ctx, watch, targets[n:n+1])
+		if checks[i].err != nil {
+			checks[i].err = &SourceAccessError{Err: checks[i].err}
+		}
 	}
 	return checks, ctx.Err()
 }
