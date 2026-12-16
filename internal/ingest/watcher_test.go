@@ -1602,6 +1602,28 @@ func TestWatcherReportsCheckingAccess(t *testing.T) {
 	})
 }
 
+func TestWatcherVaultPermissionDoesNotReportSourceAccess(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions cannot be restricted with chmod")
+	}
+	fixture := newTestIngesterFixture(t, blob.Options{})
+	source := writeTree(t, map[string]string{"report.txt": "report"})
+	watcher, err := NewWatcher(fixture.Ingester, t.TempDir(), config.WatchConfig{
+		Name: "inbox", Source: source, Destination: "/archive",
+		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+	}, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, watcher)
+	at := time.Unix(1_700_000_000, 0)
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
+	require.NoError(t, os.Chmod(fixture.staging, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(fixture.staging, 0o700) })
+	err = scanWatcherAt(t.Context(), watcher, root, at.Add(time.Second))
+	require.ErrorIs(t, err, fs.ErrPermission)
+	assert.Contains(t, err.Error(), "storing content")
+	assert.NotContains(t, err.Error(), watchAccessHint)
+}
+
 func TestWatcherCheckoutTraversalReportsSourceAccess(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("directory permissions cannot be restricted with chmod")
