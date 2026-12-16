@@ -1177,7 +1177,10 @@ func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watc
 			}
 		}
 	}
-	if err := w.scanDirectory(ctx, root, root.root, "", seen, hints, inventory); err != nil {
+	jobs.ReportChecking(ctx, true)
+	err := w.scanDirectory(ctx, root, root.root, "", seen, hints, inventory)
+	jobs.ReportChecking(ctx, false)
+	if err != nil {
 		return false, fmt.Errorf("scanning watch %q: %w", w.config.Name, err)
 	}
 	retained := make(map[string]struct{})
