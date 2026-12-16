@@ -219,13 +219,14 @@ vault or publish a partial set.
 
 ## How do I deploy documentation?
 
-Documentation builds produce the complete static site in `site/` via
-`make docs-install`, `make docs-subpath-test`, and `node scripts/docs/build.mjs`,
-paired with the runtime serving configuration in `vercel.json`. This repository
-holds no deploy credentials and has no automatic deploy trigger.
+Production documentation deploys run through the external publishing pipeline.
+It builds the static site in `site/` with `make docs-install`,
+`make docs-subpath-test`, and `node scripts/docs/build.mjs`, then publishes that
+prebuilt directory with the runtime serving settings in `vercel.json`. This
+repository holds no deploy credentials and has no automatic deploy trigger.
 
 Every build fetches the current `docs-assets` tip, so the site shows the last
-accepted screenshot set. Accepting a new set needs a new deployment without a
+accepted screenshot set. Accepting a new set needs a new deploy without a
 source change.
 
 Documentation patches can be deployed independently of software releases. Keep
