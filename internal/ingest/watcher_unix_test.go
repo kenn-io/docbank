@@ -143,6 +143,29 @@ func TestWatchVaultWriteDeniedAfterSourceRead(t *testing.T) {
 	})
 }
 
+func TestFolderScannerAccessDenialHasNoWatchGuidance(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 directories")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		source := t.TempDir()
+		scanner, err := NewFolderScanner(config.WatchConfig{Name: "folder", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)}, func(context.Context, FolderFile) error { return nil }, failOnReject(t))
+		require.NoError(t, err)
+		require.NoError(t, os.Chmod(source, 0))
+		t.Cleanup(func() { require.NoError(t, os.Chmod(source, 0o700)) })
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.Start("folder:scan", func(ctx context.Context) error { return scanner.ScanOnce(ctx, 1) }))
+		synctest.Wait()
+		job := s.Snapshot()[0]
+		require.Equal(t, jobs.StatusFailed, job.Status)
+		require.Contains(t, job.Error, "permission denied")
+		require.NotContains(t, job.Error, watchAccessHint)
+		require.Empty(t, job.ErrorSummary)
+		require.False(t, job.Checking)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
 func TestWatcherDoesNotFollowSwappedDirectoryAncestor(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"sub/inside.txt": "inside"})
