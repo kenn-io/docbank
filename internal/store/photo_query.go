@@ -59,7 +59,6 @@ func (s *Store) LookupPhotoFlags(ctx context.Context, assetIDs []string) ([]Phot
 // PhotoBrowseRequest supplies query meaning and exact preview recipe identities.
 type PhotoBrowseRequest struct {
 	JumpMonth                 string
-	JumpGrouping              string
 	SourceMetadataFingerprint string
 	Stacks                    bool
 	Hidden                    bool
@@ -542,16 +541,13 @@ func (s *Store) ListPhotoAssets(
 			result := *boundary
 			return &result, nil
 		}
-		if jump && boundary != nil && !stackSort && request.JumpGrouping != "months" {
+		if jump && boundary != nil && !stackSort {
 			boundary, err = sessionEdge(boundary)
 			if err != nil {
 				return err
 			}
 		}
 		if stackSort {
-			if request.JumpGrouping == "months" {
-				sessionEdge = nil
-			}
 			err = s.listPhotoStackPage(ctx, q, scope, settings.BurstGapSeconds, primary == "DESC", request.PageSize, boundary, identity, readRaw, &page, request.SourceMetadataFingerprint, jump, sessionEdge)
 		} else {
 			page.Items, err = readRaw(boundary, request.PageSize+1)

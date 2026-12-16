@@ -229,37 +229,32 @@ func TestPhotoJumpGrouping(t *testing.T) {
 	}
 	for _, stacks := range []bool{false, true} {
 		for _, filtered := range []bool{false, true} {
-			for _, grouping := range []string{"months", ""} {
-				t.Run(fmt.Sprintf("stacks=%t/filtered=%t/grouping=%s", stacks, filtered, grouping), func(t *testing.T) {
-					t.Parallel()
-					request := captureRequest(t, "desc")
-					request.Stacks, request.PageSize = stacks, 1
-					if filtered {
-						request.Query.Filters.AssetIDs = ids[:len(ids)-1]
-					}
-					walk, _ := stackPages(t, s, request)
-					request.JumpMonth, request.JumpGrouping = "2024-01", grouping
-					page, err := s.ListPhotoAssets(t.Context(), request, nil)
+			t.Run(fmt.Sprintf("stacks=%t/filtered=%t", stacks, filtered), func(t *testing.T) {
+				t.Parallel()
+				request := captureRequest(t, "desc")
+				request.Stacks, request.PageSize = stacks, 1
+				if filtered {
+					request.Query.Filters.AssetIDs = ids[:len(ids)-1]
+				}
+				walk, _ := stackPages(t, s, request)
+				request.JumpMonth = "2024-01"
+				page, err := s.ListPhotoAssets(t.Context(), request, nil)
+				require.NoError(t, err)
+				want := ids[len(ids)-1]
+				if filtered {
+					want = ids[len(ids)-2]
+				}
+				require.Equal(t, want, page.Items[0].AssetID)
+				all := rowIDs(page.Items)
+				request.JumpMonth = ""
+				for page.Next != nil {
+					page, err = s.ListPhotoAssets(t.Context(), request, page.Next)
 					require.NoError(t, err)
-					want := ids[9]
-					if grouping != "months" {
-						want = ids[len(ids)-1]
-						if filtered {
-							want = ids[len(ids)-2]
-						}
-					}
-					require.Equal(t, want, page.Items[0].AssetID)
-					all := rowIDs(page.Items)
-					request.JumpMonth = ""
-					for page.Next != nil {
-						page, err = s.ListPhotoAssets(t.Context(), request, page.Next)
-						require.NoError(t, err)
-						all = append(all, rowIDs(page.Items)...)
-					}
-					full := slices.Concat(walk...)
-					require.Equal(t, full[slices.Index(full, want):], all)
-				})
-			}
+					all = append(all, rowIDs(page.Items)...)
+				}
+				full := slices.Concat(walk...)
+				require.Equal(t, full[slices.Index(full, want):], all)
+			})
 		}
 	}
 }
@@ -329,7 +324,7 @@ func TestPhotoJumpMonthsKeepsCrossingStack(t *testing.T) {
 	newer := stackPhoto(t, s, run, "/crossing/new.jpg", "2024-02-02T00:00:01Z", document.SourceMetadataPrecisionSecond)
 	request := captureRequest(t, "desc")
 	request.Stacks, request.PageSize = true, 1
-	request.JumpMonth, request.JumpGrouping = "2024-01", "months"
+	request.JumpMonth = "2024-01"
 	page, err := s.ListPhotoAssets(t.Context(), request, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{newer, older}, rowIDs(page.Items))
