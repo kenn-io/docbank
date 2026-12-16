@@ -187,7 +187,7 @@
     }
     if (cause instanceof APIError && cause.code === "incomplete_coverage") {
       error = revisedReport
-        ? `This report can't be revised because some documents have no searchable text or incomplete relationships. In Recent reports, choose Use as draft on the ${revisedReport} report, open Options, choose Count available text, and create a new report. You'll review the dates again.`
+        ? `This report can't be revised because some documents have no searchable text or incomplete relationships. In Recent reports, choose Use as draft on the ${revisedReport}, open Options, choose Count available text, and create a new report. You'll review the dates again.`
         : "The report didn't run because some documents have no searchable text or incomplete relationships. Open Options and choose Count available text to run it with those gaps shown in the coverage counts.";
       return;
     }
@@ -555,7 +555,7 @@
   async function revise(): Promise<void> {
     if (!active || busy) return;
     const id = active.id;
-    const observed = formatDate(active.observed_at);
+    const observed = `${active.terms.map(({ dates }) => `${dates.start} to ${dates.end}`).join(", ")} report run ${formatDate(active.observed_at)}`;
     const epoch = generation;
     const selected = Object.values(choices);
     if (!selected.length || selected.some((choice) => !choice.reason.trim())) {
