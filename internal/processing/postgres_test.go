@@ -33,6 +33,10 @@ func postgresEmailPipelineFixture(t *testing.T) emailPipelineFixture {
 	return emailPipelineFixtureWithStore(t, root, postgresProcessingStore(t))
 }
 
+func TestEmailSearchSenderSubjectAndBodyPostgres(t *testing.T) {
+	checkEmailSearchSenderSubjectAndBody(t, postgresEmailPipelineFixture(t))
+}
+
 func TestProcessingWorkersPostgres(t *testing.T) {
 	t.Parallel()
 	t.Run("RenditionWorkerPublishesNormalizedBuildAndAllAuthorizedWaiters", func(t *testing.T) {

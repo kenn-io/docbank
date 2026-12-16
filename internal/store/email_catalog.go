@@ -496,18 +496,12 @@ func (s *Store) MissingEmailTargetsAfter(
 			if suppressed {
 				continue
 			}
-			selectedRecipe, err := selectedEmailRecipeFingerprint(ctx, tx, v.ID)
-			if err != nil && !errors.Is(err, ErrNotFound) {
+			suppressed, err = emailVersionBodySuppressed(ctx, tx, v)
+			if err != nil {
 				return nil, err
 			}
-			if selectedRecipe == recipeFingerprint {
-				suppressed, err = emailBodyProfileSuppressed(ctx, tx, v, bodyProfileFingerprint)
-				if err != nil {
-					return nil, err
-				}
-				if suppressed {
-					continue
-				}
+			if suppressed {
+				continue
 			}
 			result = append(result, EmailTarget{Version: v})
 			if len(result) == limit {
@@ -516,20 +510,6 @@ func (s *Store) MissingEmailTargetsAfter(
 		}
 	}
 	return result, nil
-}
-
-func selectedEmailRecipeFingerprint(
-	ctx context.Context, q metadataQuerier, versionID string,
-) (string, error) {
-	var fingerprint string
-	err := q.QueryRowContext(ctx, `SELECT g.recipe_fingerprint FROM email_heads h
-		JOIN email_attachments a ON a.attachment_id=h.attachment_id
-		JOIN email_generations g ON g.generation_id=a.generation_id
-		WHERE h.content_version_id=$1`, versionID).Scan(&fingerprint)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
-	}
-	return fingerprint, err
 }
 
 func (s *Store) missingEmailVersionIDsQuery() string {

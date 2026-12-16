@@ -661,18 +661,23 @@ individual file or inside a pack, and text becomes searchable only after that
 complete read passes verification.
 
 A separate `extract:email` job handles files imported as `message/rfc822`. It
-preserves the raw message and canonical MIME inventory, then indexes only the
-selected outer body. Alternate bodies, nested forwarded messages, headers, and
-attachments do not leak into ordinary search. Docbank converts HTML to bounded
-visible text before publication, and an empty, unsupported, encrypted, or
-over-limit body is recorded in metadata without contributing a search hit.
+preserves the raw message and canonical MIME inventory, then indexes the
+selected outer body and the decoded sender and subject as separate text. A
+query matches the header or the body, not both together. Other headers,
+alternate bodies, nested messages, and attachments stay out of ordinary search.
+Docbank converts HTML to bounded visible text before publication. A message
+with no usable body, an encrypted message, or a zero-byte body has no search
+text, including its headers. When one alternative exceeds the limit, a usable
+alternative can still be selected. A body requiring more than 16 text units is
+indexed without its headers. Meaning-only search does not cover email.
+Previously imported email is reindexed in the background.
 
 At new import, Docbank declares `.eml`, `.EML`, and mixed-case variants as
 `message/rfc822` regardless of the host MIME registry. Existing content with
 another stored media type is never reclassified from its filename. An embedded
 or master-API caller can explicitly have Docbank decode and publish the email
 metadata for that content without changing the original media type, hash, or
-bytes.
+bytes. It receives searchable headers on its next explicit decode.
 
 Applications can
 [publish email attachments as ordinary documents](../embedding.md#publish-email-attachment-documents).

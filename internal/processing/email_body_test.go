@@ -11,6 +11,54 @@ import (
 	"go.kenn.io/docbank/internal/emailmime"
 )
 
+func TestEmailHeaderFirstUnitLimit(t *testing.T) {
+	for _, n := range []int{16, 17} {
+		body := make([]document.SourceEvidenceUnitV1, n)
+		for i := range body {
+			body[i].Order = i
+		}
+		units, err := headerFirst(t.Context(), body, "Zelda\nmarmot")
+		require.NoError(t, err)
+		if n == 16 {
+			require.Len(t, units, 17)
+			require.Contains(t, units[0].Text, "Zelda")
+		} else {
+			require.Len(t, units, 17)
+			require.Empty(t, units[0].Text)
+		}
+		for i := range units {
+			require.Equal(t, i, units[i].Order)
+		}
+	}
+}
+
+func TestEmailHeaderPreservesBodySegments(t *testing.T) {
+	profile, err := document.EmailBodyProfileV1(emailmime.Recipe())
+	require.NoError(t, err)
+	ep, rp, err := document.RenditionExecutionPoliciesForProfileV1(profile)
+	require.NoError(t, err)
+	body, err := bodyUnits(t.Context(), strings.Repeat("body word ", 500))
+	require.NoError(t, err)
+	build := func(units []document.SourceEvidenceUnitV1) document.RenditionV1 {
+		evidence, err := document.NormalizeEvidenceV1(document.SourceEvidenceV1{ContractVersion: document.SourceEvidenceContractV1, Completeness: document.EvidenceDegradedProvenance, Family: "text", UnitKind: document.EvidenceUnitGeneric, Omissions: []document.SourceEvidenceOmissionV1{{Kind: document.EvidenceOmissionField, Field: "natural_provenance", Reason: "Derived text."}}, Units: units}, ep)
+		require.NoError(t, err)
+		rendition, err := document.BuildRenditionV1(evidence, rp)
+		require.NoError(t, err)
+		return rendition
+	}
+	before := build(body)
+	withHeader, err := headerFirst(t.Context(), body, "Zelda\nmarmot")
+	require.NoError(t, err)
+	after := build(withHeader)
+	require.Len(t, after.LexicalSegments, len(before.LexicalSegments)+1)
+	for i, segment := range before.LexicalSegments {
+		got := after.LexicalSegments[i+1]
+		require.Equal(t, segment.Text, got.Text)
+		require.Equal(t, segment.CharStart, got.CharStart)
+		require.Equal(t, segment.CharEnd, got.CharEnd)
+	}
+}
+
 func TestEmailBodyPreservesFullSupportedText(t *testing.T) {
 	t.Parallel()
 	text := strings.Repeat("x", (16<<20)-12) + "final-marker"

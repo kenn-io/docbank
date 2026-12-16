@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
@@ -16,6 +17,57 @@ import (
 
 const emailBodyMaxBytes = 16 << 20
 const emailObservationTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+func emailHeaderText(fields document.EmailFieldsV1) string {
+	var values []string
+	for _, group := range [][]document.EmailDecodedFieldV1{fields.From, fields.Subject} {
+		for _, field := range group {
+			if field.State != document.EmailInterpretationDecoded || field.Text == nil {
+				continue
+			}
+			value := strings.TrimSpace(strings.Map(func(r rune) rune {
+				if unicode.IsControl(r) {
+					return ' '
+				}
+				return r
+			}, *field.Text))
+			if value != "" {
+				values = append(values, value)
+			}
+		}
+	}
+	header := strings.Join(values, "\n")
+	if len(header) > 1<<20 {
+		return ""
+	}
+	return header
+}
+
+func headerFirst(ctx context.Context, body []document.SourceEvidenceUnitV1, header string) ([]document.SourceEvidenceUnitV1, error) {
+	if header == "" || len(body) > 16 {
+		return body, nil
+	}
+	units, err := bodyUnits(ctx, header)
+	if err != nil {
+		return nil, err
+	}
+	units = append(units, body...)
+	for i := range units {
+		units[i].Order = i
+	}
+	return units, nil
+}
+
+func emailViewHeader(view store.EmailMetadataView) string {
+	if view.Evidence.Inventory != nil {
+		for _, message := range view.Evidence.Inventory.Messages {
+			if message.Path == "1" {
+				return emailHeaderText(message.Fields)
+			}
+		}
+	}
+	return ""
+}
 
 type emailBodyUnavailableError string
 
@@ -228,7 +280,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 		return errors.New("selected email body bytes differ from canonical reference")
 	}
 	text, err := emailBodyText(ctx, selected.Kind, body)
-	if err == nil && strings.TrimSpace(text) == "" {
+	if err == nil && strings.TrimSpace(text) == "" && (len(body) == 0 || emailViewHeader(view) == "") {
 		err = emailBodyUnavailableError("empty_body")
 	}
 	var staged StagedRendition
@@ -266,6 +318,10 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		return StagedRendition{}, err
 	}
 	units, err := bodyUnits(ctx, text)
+	if err != nil {
+		return StagedRendition{}, err
+	}
+	units, err = headerFirst(ctx, units, emailViewHeader(view))
 	if err != nil {
 		return StagedRendition{}, err
 	}

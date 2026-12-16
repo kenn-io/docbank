@@ -43,6 +43,23 @@ func TestDecodeEmailV1RejectsNoncanonicalAndUnknownShapes(t *testing.T) {
 	}
 }
 
+func TestEmailRevisionFourRoundTrip(t *testing.T) {
+	value := unavailableEmail()
+	value.Recipe.ImplementationRevision = 4
+	encoded, _, err := MarshalEmailV1(value)
+	require.NoError(t, err)
+	fingerprint, err := EmailRecipeFingerprint(value.Recipe)
+	require.NoError(t, err)
+	decoded, _, err := DecodeEmailV1(encoded)
+	require.NoError(t, err)
+	again, _, err := MarshalEmailV1(decoded)
+	require.NoError(t, err)
+	require.Equal(t, encoded, again)
+	got, err := EmailRecipeFingerprint(decoded.Recipe)
+	require.NoError(t, err)
+	require.Equal(t, fingerprint, got)
+}
+
 func TestEmailIdentityUsesLengthPrefixedTuple(t *testing.T) {
 	value := unavailableEmail()
 	_, checksum, err := MarshalEmailV1(value)

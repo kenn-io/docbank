@@ -70,11 +70,41 @@ func loadEmailBodyResult(ctx context.Context, q metadataQuerier, id string) (met
 	return r, err
 }
 func emailBodySuppressed(ctx context.Context, q metadataQuerier, v EmailMetadataView) (bool, error) {
-	profile, err := emailBodyProfileRecord(v.Evidence.Recipe)
+	return emailVersionBodySuppressed(ctx, q, v.Version)
+}
+
+func emailVersionBodySuppressed(ctx context.Context, q metadataQuerier, version ContentVersion) (bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT generation_id FROM email_attachments WHERE content_version_id=$1`, version.ID)
 	if err != nil {
 		return false, err
 	}
-	return emailBodyProfileSuppressed(ctx, q, v.Version, profile.Fingerprint)
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			break
+		}
+		ids = append(ids, id)
+	}
+	err = errors.Join(err, rows.Err(), rows.Close())
+	if err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		_, evidence, err := loadEmailGeneration(ctx, q, id)
+		if err != nil {
+			return false, err
+		}
+		profile, err := emailBodyProfileRecord(evidence.Recipe)
+		if err != nil {
+			return false, err
+		}
+		suppressed, err := emailBodyProfileSuppressed(ctx, q, version, profile.Fingerprint)
+		if err != nil || suppressed {
+			return suppressed, err
+		}
+	}
+	return false, nil
 }
 
 func emailBodyProfileSuppressed(

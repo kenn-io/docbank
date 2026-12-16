@@ -55,7 +55,7 @@ const (
 	mediaDetectionID          = "docbank-media-detection:jpeg+png+webp+gif+iso-bmff:v1"
 	originalRetentionID       = "docbank-original-retention:verified-blob+ingest-authority:v1"
 	// Independently pin the parser implementation, excluding its Go toolchain.
-	sourceMetadataExtractorID = "5c9177674fce408c705d148301c836297047147067b4a5d54bb1bf6eaaf9d314"
+	sourceMetadataExtractorID = "67a20f8c6cbfff44092b21200211a26b54ff30d41bc9a8c01bfe660f132a73e6"
 )
 
 var baseQualifications = []FormatQualification{

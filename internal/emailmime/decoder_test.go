@@ -1,6 +1,7 @@
 package emailmime
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -15,6 +16,36 @@ import (
 
 	"go.kenn.io/docbank/document"
 )
+
+func TestOversizedAlternativeFallsBackToUsableBody(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		selected     bool
+	}{
+		{"alternative", "Content-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nshort\r\n--a\r\nContent-Type: text/html\r\n\r\n<p>this is too long</p>\r\n--a--\r\n", true},
+		{"only", "Content-Type: text/plain\r\n\r\nthis is too long", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limits := Recipe().Limits
+			limits.BodyUTF8Bytes = 8
+			limits.HTMLDisplayBytes = 8
+			spool, err := createSpool(canonicalTempDir(t))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, spool.cleanup()) })
+			d := &decoder{ctx: t.Context(), limits: limits, spool: spool, messageIndex: make(map[string]int)}
+			require.NoError(t, d.parseEntity("1", nil, 1, 1, "1", bufio.NewReader(strings.NewReader(tc.source)), nil))
+			require.NoError(t, d.finishMessages())
+			message := d.messages[0]
+			if tc.selected {
+				require.NotNil(t, message.SelectedBodyPath)
+				require.Equal(t, "1.1", *message.SelectedBodyPath)
+				require.Equal(t, document.EmailDisplayTooLarge, message.Alternatives[1].DisplayState)
+			} else {
+				require.Nil(t, message.SelectedBodyPath)
+			}
+		})
+	}
+}
 
 func TestDecodeKeepsRawAndDisplayIdentities(t *testing.T) {
 	headers := "Subject: First\r\nSubject: Second\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: base64\r\n\r\n"
