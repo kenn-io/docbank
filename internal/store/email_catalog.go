@@ -311,6 +311,12 @@ func (s *Store) publishEmailGenerationTx(ctx context.Context, tx *sql.Tx, p Emai
 		if err != nil {
 			return err
 		}
+		// A generation with no inventory can build no body, so the old one retires now.
+		if e.Inventory == nil {
+			if err := s.deleteSupersededEmailBodyHeads(ctx, tx, version.ID, attachment.ID); err != nil {
+				return err
+			}
+		}
 		if changed != 0 {
 			if err := recordProcessedTx(ctx, tx, version.ID, ""); err != nil {
 				return err

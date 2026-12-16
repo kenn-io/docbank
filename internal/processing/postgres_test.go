@@ -34,6 +34,7 @@ func postgresEmailPipelineFixture(t *testing.T) emailPipelineFixture {
 }
 
 func TestEmailSearchSenderSubjectAndBodyPostgres(t *testing.T) {
+	t.Parallel()
 	checkEmailSearchSenderSubjectAndBody(t, postgresEmailPipelineFixture(t))
 }
 

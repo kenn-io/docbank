@@ -60,6 +60,29 @@ func TestEmailRevisionFourRoundTrip(t *testing.T) {
 	require.Equal(t, fingerprint, got)
 }
 
+func TestEmailBodyProfileUnitBudgetByRevision(t *testing.T) {
+	// Revision 4 and email PDF profiles keep the fingerprints already stored in vaults.
+	old := testEmailRecipe()
+	old.ImplementationRevision = 4
+	profile, err := EmailBodyProfileV1(old)
+	require.NoError(t, err)
+	require.Equal(t, 17, profile.Rendition.MaxUnits)
+	_, fingerprints, err := CanonicalProfile(profile)
+	require.NoError(t, err)
+	require.Equal(t, "b63648193bc070aeeee60b641eb396208f9a99095ebd5a92a3b739ef17cb9534", fingerprints.Profile)
+	current := old
+	current.ImplementationRevision = 5
+	profile, err = EmailBodyProfileV1(current)
+	require.NoError(t, err)
+	require.Equal(t, 18, profile.Rendition.MaxUnits)
+	b := EmailPDFBindingV1{GenerationID: strings.Repeat("a", 64), GenerationChecksum: strings.Repeat("b", 64), Recipe: EmailPDFRecipeV1{Contract: "email-pdf-v1", RendererVersion: "151.0.7922.34", RendererSHA256: strings.Repeat("c", 64), FontsSHA256: strings.Repeat("d", 64), Paper: "A4", WorkerSHA256: strings.Repeat("a", 64), BubblewrapSHA256: strings.Repeat("b", 64)}}
+	profile, err = EmailPDFProfile(b)
+	require.NoError(t, err)
+	_, fingerprints, err = CanonicalProfile(profile)
+	require.NoError(t, err)
+	require.Equal(t, "caedef6806f12ecaa78ed5b6630caa62e0f0d8dbc256fe3b49be7d0d262685ff", fingerprints.Profile)
+}
+
 func TestEmailIdentityUsesLengthPrefixedTuple(t *testing.T) {
 	value := unavailableEmail()
 	_, checksum, err := MarshalEmailV1(value)

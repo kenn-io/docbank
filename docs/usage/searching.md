@@ -662,15 +662,15 @@ complete read passes verification.
 
 A separate `extract:email` job handles files imported as `message/rfc822`. It
 preserves the raw message and canonical MIME inventory, then indexes the
-selected outer body and the decoded sender and subject as separate text. A
-query matches the header or the body, not both together. Other headers,
-alternate bodies, nested messages, and attachments stay out of ordinary search.
-Docbank converts HTML to bounded visible text before publication. A message
-with no selectable body, such as a message with only a PDF body, or an encrypted
-message has no search text, including its headers. A selected empty body can
-still make its sender and subject searchable. When the body and headers exceed
-17 text units together, only the body is indexed. Meaning-only search does not
-cover email.
+decoded sender and subject next to the selected outer body. In an email short
+enough for one 4096-character search segment, a query can mix sender, subject,
+and body words. In a longer one, sender and subject words match together and
+body words match together, but not across. The first 2000 characters of each of
+sender and subject are indexed. Other headers, alternate bodies, nested
+messages, and attachments stay out of ordinary search. Docbank converts HTML to
+bounded visible text before publication. A message whose body can't be indexed,
+such as one with only a PDF body, an empty body, or an encrypted body, is still
+found by its sender and subject.
 Previously imported email is reindexed in the background.
 
 At new import, Docbank declares `.eml`, `.EML`, and mixed-case variants as

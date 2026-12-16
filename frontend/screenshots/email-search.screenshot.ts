@@ -26,10 +26,14 @@ test("finds email by body, sender, and subject", async ({ page }) => {
       .toBe(1);
     await page.goto(await fixture.run("web", "--no-browser"));
     const search = page.getByRole("searchbox", { name: "Search documents" });
-    for (const term of ["bill", "Zelda", "marmot"]) {
+    const row = page.getByRole("row").filter({ hasText: "invoice.eml" });
+    for (const term of ["bill", "Zelda", "marmot", "Zelda bill"]) {
+      // Clear the previous result so a stale row can't satisfy this term.
+      await search.fill("nomatchquokka");
+      await search.press("Enter");
+      await expect(row).toHaveCount(0);
       await search.fill(term);
       await search.press("Enter");
-      const row = page.getByRole("row").filter({ hasText: "invoice.eml" });
       if (term === "Zelda" && process.env.DOCBANK_EMAIL_SEARCH_CAPTURE) {
         await page.waitForTimeout(1000);
         await mkdir(process.env.DOCBANK_EMAIL_SEARCH_CAPTURE, { recursive: true });

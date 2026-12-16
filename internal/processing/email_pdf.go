@@ -231,7 +231,7 @@ func (p *emailPDFProvider) Render(ctx context.Context, upload document.Authorize
 	if err != nil {
 		return fail(err)
 	}
-	units, err := bodyUnits(ctx, text)
+	units, err := bodyUnits(ctx, text, emailBodyUnitBytes)
 	if err != nil {
 		return fail(err)
 	}

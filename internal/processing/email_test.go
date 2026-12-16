@@ -69,47 +69,67 @@ func (f emailPipelineFixture) emptySpool(t *testing.T) {
 	require.Empty(t, entries)
 }
 func TestEmailSearchSenderSubjectAndBody(t *testing.T) {
+	t.Parallel()
 	checkEmailSearchSenderSubjectAndBody(t, newEmailPipelineFixture(t))
 }
 
 func checkEmailSearchSenderSubjectAndBody(t *testing.T, f emailPipelineFixture) {
-	target := f.add(t, "message.eml", "From: Zelda Quux <zelda@example.test>\r\nSubject: Quarterly marmot invoice\r\nContent-Type: text/plain\r\n\r\nPlease pay the attached bill.", "message/rfc822")
+	t.Helper()
+	search := func(term string, want int) {
+		t.Helper()
+		hits, _, err := f.catalog.SearchPage(t.Context(), term, 10)
+		require.NoError(t, err)
+		require.Len(t, hits, want, term)
+	}
+	target := f.add(t, "message.eml", "From: Zelda Quux <zelda@example.test>\r\nSubject: Quarterly marmot invoice\r\nX-Note: xheadermarker\r\nContent-Type: text/plain\r\n\r\nPlease pay the attached bill.", "message/rfc822")
 	_, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
 	require.NoError(t, err)
-	for _, term := range []string{"bill", "Zelda", "zelda@example.test", "marmot"} {
-		hits, _, err := f.catalog.SearchPage(t.Context(), term, 10)
-		require.NoError(t, err)
-		require.Len(t, hits, 1, term)
+	for _, term := range []string{"bill", "Zelda", "zelda@example.test", "marmot", "Zelda bill", "marmot bill"} {
+		search(term, 1)
 	}
-	for _, term := range []string{"from", "subject"} {
-		hits, _, err := f.catalog.SearchPage(t.Context(), term, 10)
-		require.NoError(t, err)
-		require.Empty(t, hits, term)
+	for _, term := range []string{"from", "subject", "xheadermarker"} {
+		search(term, 0)
+	}
+	// A body past one 4096-character segment keeps sender and body words apart.
+	long := f.add(t, "long.eml", "From: Yorick <y@example.test>\r\nSubject: wombat\r\nContent-Type: text/plain\r\n\r\n"+strings.Repeat("filler ", 700)+"ledger", "message/rfc822")
+	_, err = EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, long)
+	require.NoError(t, err)
+	for term, want := range map[string]int{"Yorick": 1, "ledger": 1, "Yorick wombat": 1, "Yorick ledger": 0} {
+		search(term, want)
 	}
 }
 
 func TestEmailSearchDecodedHeadersAndEmptyBodies(t *testing.T) {
-	for _, tc := range []struct{ name, source, term, state string }{
-		{"encoded", "From: =?UTF-8?Q?Zelda_Quux?= <z@example.test>\r\nSubject: =?UTF-8?Q?marmot_invoice?=\r\n\r\nbill", "marmot", "available"},
-		{"nul", "From: Zelda <z@example.test>\r\nSubject: =?UTF-8?Q?marmot=00invoice?=\r\n\r\nbill", "Zelda", "available"},
-		{"image", "Subject: marmot\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:image\">", "marmot", "available"},
-		{"empty", "Subject: marmot\r\nContent-Type: text/plain\r\n\r\n", "marmot", "available"},
-		{"unsupported", "Subject: marmot\r\nContent-Type: application/pdf\r\n\r\nPDF", "marmot", "unavailable"},
+	t.Parallel()
+	for _, tc := range []struct {
+		name, source string
+		terms        []string
+		state        string
+	}{
+		{"encoded", "From: =?UTF-8?Q?Zelda_Quux?= <z@example.test>\r\nSubject: =?UTF-8?Q?marmot_invoice?=\r\n\r\nbill", []string{"marmot", "Zelda"}, "available"},
+		{"nul subject", "From: Zelda <z@example.test>\r\nSubject: =?UTF-8?Q?marmot=00invoice?=\r\n\r\nbill", []string{"Zelda", "bill"}, "available"},
+		{"nul body", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\nbill\x00", []string{"Zelda", "marmot"}, "available"},
+		{"image", "Subject: marmot\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:image\">", []string{"marmot"}, "available"},
+		{"empty", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\n", []string{"Zelda", "marmot"}, "available"},
+		{"pdf only", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: application/pdf\r\n\r\nPDF\r\n--m--\r\n", []string{"Zelda", "marmot"}, "available"},
+		{"no header", "Content-Type: application/pdf\r\n\r\nPDF", nil, "unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newEmailPipelineFixture(t)
 			target := f.add(t, "message.eml", tc.source, "message/rfc822")
 			view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
 			require.NoError(t, err)
 			require.Equal(t, tc.state, view.BodySearch.State)
-			hits, _, err := f.catalog.SearchPage(t.Context(), tc.term, 10)
-			require.NoError(t, err)
-			if tc.state == "available" {
-				require.Len(t, hits, 1)
-			} else {
-				require.Empty(t, hits)
+			if tc.state == "unavailable" {
 				require.Equal(t, "no_supported_body", *view.BodySearch.Reason)
 			}
+			for _, term := range tc.terms {
+				hits, _, err := f.catalog.SearchPage(t.Context(), term, 10)
+				require.NoError(t, err)
+				require.Len(t, hits, 1, term)
+			}
+			require.NoError(t, f.catalog.ValidateMetadata(t.Context()))
 		})
 	}
 }
@@ -673,6 +693,7 @@ func TestEmailPipelineSuppressionRaces(t *testing.T) {
 }
 
 func TestEmailBodyPurgeSurvivesNewGeneration(t *testing.T) {
+	t.Parallel()
 	f := newEmailPipelineFixture(t)
 	target := f.add(t, "message.eml", "From: Zelda <z@example.test>\r\nSubject: marmot\r\n\r\nbill", "message/rfc822")
 	old, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
@@ -704,6 +725,7 @@ func TestEmailBodyPurgeSurvivesNewGeneration(t *testing.T) {
 }
 
 func TestEmailBackfillAddsHeadersToOldGeneration(t *testing.T) {
+	t.Parallel()
 	f := newEmailPipelineFixture(t)
 	target := f.add(t, "message.eml", "From: Zelda <z@example.test>\r\nSubject: marmot\r\n\r\nbill", "message/rfc822")
 	current, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
@@ -760,6 +782,7 @@ func TestEmailBackfillAddsHeadersToOldGeneration(t *testing.T) {
 }
 
 func TestEmailOldBodyPurgeDuringNewPublication(t *testing.T) {
+	t.Parallel()
 	f := newEmailPipelineFixture(t)
 	target := f.add(t, "message.eml", "From: Zelda <z@example.test>\r\nSubject: marmot\r\n\r\nbill", "message/rfc822")
 	current, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)

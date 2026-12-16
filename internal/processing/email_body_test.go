@@ -11,45 +11,53 @@ import (
 	"go.kenn.io/docbank/internal/emailmime"
 )
 
-func TestEmailHeaderFirstUnitLimit(t *testing.T) {
-	for _, n := range []int{16, 17} {
-		body := make([]document.SourceEvidenceUnitV1, n)
-		for i := range body {
-			body[i].Order = i
-		}
-		units, err := headerFirst(t.Context(), body, "Zelda\nmarmot")
+func emailTestRendition(t *testing.T, recipe document.EmailRecipeV1, units []document.SourceEvidenceUnitV1) (document.RenditionV1, error) {
+	t.Helper()
+	profile, err := document.EmailBodyProfileV1(recipe)
+	require.NoError(t, err)
+	ep, rp, err := document.RenditionExecutionPoliciesForProfileV1(profile)
+	require.NoError(t, err)
+	evidence, err := document.NormalizeEvidenceV1(document.SourceEvidenceV1{ContractVersion: document.SourceEvidenceContractV1, Completeness: document.EvidenceDegradedProvenance, Family: "text", UnitKind: document.EvidenceUnitGeneric, Omissions: []document.SourceEvidenceOmissionV1{{Kind: document.EvidenceOmissionField, Field: "natural_provenance", Reason: "Derived text."}}, Units: units}, ep)
+	if err != nil {
+		return document.RenditionV1{}, err
+	}
+	return document.BuildRenditionV1(evidence, rp)
+}
+
+func TestEmailHeaderUnitBudget(t *testing.T) {
+	t.Parallel()
+	header := strings.Repeat("z", 4090)
+	units, err := headerFirst(t.Context(), header, strings.Repeat("abcd", 17), 4, 4096)
+	require.NoError(t, err)
+	require.Len(t, units, 18)
+	require.Contains(t, units[0].Text, header)
+	for i := range units {
+		require.Equal(t, i, units[i].Order)
+	}
+	// The publisher refuses a rendition with more units than its profile allows.
+	old := emailmime.Recipe()
+	old.ImplementationRevision = 4
+	for recipe, fits := range map[document.EmailRecipeV1]bool{emailmime.Recipe(): true, old: false} {
+		rendition, err := emailTestRendition(t, recipe, units)
 		require.NoError(t, err)
-		if n == 16 {
-			require.Len(t, units, 17)
-			require.Contains(t, units[0].Text, "Zelda")
-		} else {
-			require.Len(t, units, 17)
-			require.Empty(t, units[0].Text)
-		}
-		for i := range units {
-			require.Equal(t, i, units[i].Order)
-		}
+		profile, err := document.EmailBodyProfileV1(recipe)
+		require.NoError(t, err)
+		require.Equal(t, fits, len(rendition.Units) <= profile.Rendition.MaxUnits)
 	}
 }
 
 func TestEmailHeaderPreservesBodySegments(t *testing.T) {
-	profile, err := document.EmailBodyProfileV1(emailmime.Recipe())
-	require.NoError(t, err)
-	ep, rp, err := document.RenditionExecutionPoliciesForProfileV1(profile)
-	require.NoError(t, err)
-	body, err := bodyUnits(t.Context(), strings.Repeat("body word ", 500))
-	require.NoError(t, err)
-	build := func(units []document.SourceEvidenceUnitV1) document.RenditionV1 {
-		evidence, err := document.NormalizeEvidenceV1(document.SourceEvidenceV1{ContractVersion: document.SourceEvidenceContractV1, Completeness: document.EvidenceDegradedProvenance, Family: "text", UnitKind: document.EvidenceUnitGeneric, Omissions: []document.SourceEvidenceOmissionV1{{Kind: document.EvidenceOmissionField, Field: "natural_provenance", Reason: "Derived text."}}, Units: units}, ep)
+	t.Parallel()
+	build := func(units []document.SourceEvidenceUnitV1, err error) document.RenditionV1 {
+		t.Helper()
 		require.NoError(t, err)
-		rendition, err := document.BuildRenditionV1(evidence, rp)
+		rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
 		require.NoError(t, err)
 		return rendition
 	}
-	before := build(body)
-	withHeader, err := headerFirst(t.Context(), body, "Zelda\nmarmot")
-	require.NoError(t, err)
-	after := build(withHeader)
+	body := strings.Repeat("body word ", 500)
+	before := build(bodyUnits(t.Context(), body, emailBodyUnitBytes))
+	after := build(headerFirst(t.Context(), "Zelda\nmarmot", body, emailBodyUnitBytes, 4096))
 	require.Len(t, after.LexicalSegments, len(before.LexicalSegments)+1)
 	for i, segment := range before.LexicalSegments {
 		got := after.LexicalSegments[i+1]
@@ -57,6 +65,44 @@ func TestEmailHeaderPreservesBodySegments(t *testing.T) {
 		require.Equal(t, segment.CharStart, got.CharStart)
 		require.Equal(t, segment.CharEnd, got.CharEnd)
 	}
+	// "```\n" and "\n```" fence the joined text: 4088 runes of it fill one segment.
+	header := "Zelda\nmarmot"
+	fits := strings.Repeat("b", 4088-len(header)-2)
+	joined := build(headerFirst(t.Context(), header, fits, emailBodyUnitBytes, 4096))
+	require.Len(t, joined.LexicalSegments, 1)
+	require.Contains(t, joined.LexicalSegments[0].Text, "Zelda")
+	require.Contains(t, joined.LexicalSegments[0].Text, fits)
+	over := fits + "b"
+	plain := build(bodyUnits(t.Context(), over, emailBodyUnitBytes))
+	split := build(headerFirst(t.Context(), header, over, emailBodyUnitBytes, 4096))
+	require.Len(t, split.LexicalSegments, len(plain.LexicalSegments)+1)
+	require.Equal(t, plain.LexicalSegments[0].Text, split.LexicalSegments[1].Text)
+}
+
+func TestEmailHeaderFieldCaps(t *testing.T) {
+	t.Parallel()
+	text := func(s string) document.EmailDecodedFieldV1 {
+		return document.EmailDecodedFieldV1{State: document.EmailInterpretationDecoded, Text: &s}
+	}
+	long := strings.Repeat("s", 2500)
+	header := emailHeaderText(document.EmailFieldsV1{From: []document.EmailDecodedFieldV1{text(long)}, Subject: []document.EmailDecodedFieldV1{text("marmot")}})
+	require.Equal(t, long[:2000]+"\nmarmot", header)
+	var from, subject []document.EmailDecodedFieldV1
+	for range 3 {
+		from = append(from, text("zelda "+strings.Repeat("f", 1994)))
+		subject = append(subject, text("marmot "+strings.Repeat("`", 1993)))
+	}
+	header = emailHeaderText(document.EmailFieldsV1{From: from, Subject: subject})
+	require.LessOrEqual(t, utf8.RuneCountInString(header), 4001)
+	require.NotContains(t, header, "`")
+	units, err := headerFirst(t.Context(), header, "", emailBodyUnitBytes, 4096)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(units[0].Text, "```\n"))
+	rendition, err := emailTestRendition(t, emailmime.Recipe(), units)
+	require.NoError(t, err)
+	require.Len(t, rendition.LexicalSegments, 1)
+	require.Contains(t, rendition.LexicalSegments[0].Text, "zelda")
+	require.Contains(t, rendition.LexicalSegments[0].Text, "marmot")
 }
 
 func TestEmailBodyPreservesFullSupportedText(t *testing.T) {
@@ -66,7 +112,7 @@ func TestEmailBodyPreservesFullSupportedText(t *testing.T) {
 	require.NoError(t, err)
 	ep, rp, err := document.RenditionExecutionPoliciesForProfileV1(profile)
 	require.NoError(t, err)
-	units, err := bodyUnits(t.Context(), text)
+	units, err := bodyUnits(t.Context(), text, emailBodyUnitBytes)
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(units), 17)
 	source := document.SourceEvidenceV1{
@@ -88,7 +134,7 @@ func TestEmailBodyPreservesFullSupportedText(t *testing.T) {
 func TestEmailBodyLiteralUnicodeAndLimits(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{"<script>literalanglemarker</script> ``` & [x](javascript:alert(1))", strings.Repeat("`", 1<<20), strings.Repeat("a", (1<<20)-1) + "🌍尾"} {
-		units, err := bodyUnits(t.Context(), text)
+		units, err := bodyUnits(t.Context(), text, emailBodyUnitBytes)
 		require.NoError(t, err)
 		var recovered strings.Builder
 		for _, u := range units {
@@ -114,13 +160,13 @@ func TestEmailBodyLiteralUnicodeAndLimits(t *testing.T) {
 			require.Contains(t, unit.Text, input[first+1:last])
 		}
 	}
-	_, err := bodyUnits(t.Context(), string([]byte{0xff}))
+	_, err := bodyUnits(t.Context(), string([]byte{0xff}), emailBodyUnitBytes)
 	require.Error(t, err)
-	_, err = bodyUnits(t.Context(), strings.Repeat("x", (16<<20)+1))
+	_, err = bodyUnits(t.Context(), strings.Repeat("x", (16<<20)+1), emailBodyUnitBytes)
 	require.Error(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = bodyUnits(ctx, "body")
+	_, err = bodyUnits(ctx, "body", emailBodyUnitBytes)
 	require.ErrorIs(t, err, context.Canceled)
 }
 func TestEmailBodyStructuralText(t *testing.T) {
@@ -146,7 +192,7 @@ func TestEmailBodyRenderTruncationRefused(t *testing.T) {
 	t.Parallel()
 	ep, err := document.NewEvidencePolicy(1000)
 	require.NoError(t, err)
-	units, err := bodyUnits(t.Context(), strings.Repeat("before after tail ", 10))
+	units, err := bodyUnits(t.Context(), strings.Repeat("before after tail ", 10), emailBodyUnitBytes)
 	require.NoError(t, err)
 	units[0].Order = 1
 	units = append([]document.SourceEvidenceUnitV1{{Order: 0, Text: "prefix", Locator: document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorGeneric, IndexOrigin: document.EvidenceIndexOriginNone}}}, units...)
@@ -162,7 +208,7 @@ func TestEmailBodyRenderTruncationRefused(t *testing.T) {
 func TestEmailBodyFullUnicodeNeedsSeventeenUnits(t *testing.T) {
 	t.Parallel()
 	text := strings.Repeat("€", (16<<20)/3) + "x"
-	units, err := bodyUnits(t.Context(), text)
+	units, err := bodyUnits(t.Context(), text, emailBodyUnitBytes)
 	require.NoError(t, err)
 	require.Len(t, units, 17)
 	var recovered strings.Builder
