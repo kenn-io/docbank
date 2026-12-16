@@ -2252,7 +2252,7 @@ trashed, excluded, and deleted assets).
 [photo asset browsing](../usage/photos.md#browse-photo-assets-over-http). It
 accepts strict `query`, optional `coverage`, `page_size` from 1 through 250
 (default 50, or up to 1,000 with `projection: "map"`; larger pages fail
-validation), `facets`, `cursor`, `snapshot_id`, `stacks`, and `hidden` (default
+validation), `facets`, `jump_month`, `cursor`, `snapshot_id`, `stacks`, and `hidden` (default
 false; true lists only hidden assets and validates the unlock on every
 request). It returns one item per eligible matching asset, the full `total`,
 `relevance_available`, and any requested `camera`, `lens`, `year`, `location`,
@@ -2260,6 +2260,7 @@ request). It returns one item per eligible matching asset, the full `total`,
 distinct assets across the whole scope while omitting their own root filter.
 Camera and lens group Unicode-folded make/model identities and emit original
 spellings as keys; one asset can count under both make and model.
+For `jump_month` requirements and continuation, see [photo asset browsing](../usage/photos.md#browse-photo-assets-over-http).
 
 Supported sort fields are `relevance`, `capture_time`, `import_time`,
 `added_time`, `name`, `modified_at`, `size`, and `media_type`, defaulting to
