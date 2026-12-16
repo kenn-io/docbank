@@ -91,10 +91,10 @@ func checkEmailSearchSenderSubjectAndBody(t *testing.T, f emailPipelineFixture) 
 		search(term, 0)
 	}
 	// A body past one 4096-character segment keeps sender and body words apart.
-	long := f.add(t, "long.eml", "From: Yorick <y@example.test>\r\nSubject: wombat\r\nContent-Type: text/plain\r\n\r\n"+strings.Repeat("filler ", 700)+"ledger", "message/rfc822")
+	long := f.add(t, "long.eml", "From: Yorick <y@example.test>\r\nSubject: wombat\r\nContent-Type: text/plain\r\n\r\n"+strings.Repeat("filler ", 700)+"orchard", "message/rfc822")
 	_, err = EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, long)
 	require.NoError(t, err)
-	for term, want := range map[string]int{"Yorick": 1, "ledger": 1, "Yorick wombat": 1, "Yorick ledger": 0} {
+	for term, want := range map[string]int{"Yorick": 1, "orchard": 1, "Yorick wombat": 1, "Yorick orchard": 0} {
 		search(term, want)
 	}
 	longHeader := f.add(t, "long-header.eml", "Subject: "+strings.Repeat(strings.Repeat("filler ", 9)+"\r\n ", 80)+"marmotafterheader\r\n\r\nbody", "message/rfc822")
