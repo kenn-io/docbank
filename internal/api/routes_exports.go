@@ -41,6 +41,8 @@ func exportProblem(err error) *Error {
 		return NewError(http.StatusRequestTimeout, "export_canceled", "export request canceled")
 	case errors.Is(err, bundle.ErrRetained):
 		return NewError(409, "export_retained", err.Error())
+	case errors.Is(err, store.ErrExportJobCapacity):
+		return NewError(http.StatusConflict, "export_capacity", "No export job slot is available.")
 	case errors.Is(err, bundle.ErrLimit), errors.Is(err, store.ErrQuerySnapshotTooLarge):
 		return NewError(413, "export_limit", err.Error())
 	case errors.Is(err, bundle.ErrExpired), errors.Is(err, store.ErrSnapshotGone):

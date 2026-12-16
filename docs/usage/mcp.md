@@ -1405,8 +1405,11 @@ destination too, because the file might already be saved. After a release error,
 not found confirms removal.
 
 MCP shares the API-key owner with the CLI. Completed jobs still occupy the two
-shared job slots until released or expired, and release does not delete
-originals or local downloads. `export_retained` means a download ticket or lease
+shared job slots until released or cleaned up, and release does not delete
+originals or local downloads. `export_capacity` means no job slot is available
+and no new job was created. Use `get_export_status` for known jobs. Release only
+an unneeded finished job you own, or wait for cleanup. `export_retained`
+means a download ticket or lease
 still holds the archive; retry release after it closes. Retained source and plan
 records share one combined global limit of 32, separate from the job slots. See
 [export limits and recovery](export-bundles.md).

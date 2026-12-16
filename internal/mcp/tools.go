@@ -688,7 +688,7 @@ func stableDomainError(err error) (string, int) {
 		return facts.Code, 0
 	case "changes_cursor_expired", "validation", "export_conflict", "export_expired", "export_limit", "export_retained",
 		"export_role_unavailable", "export_timeout", "export_canceled", "export_failed",
-		"export_unavailable":
+		"export_unavailable", "export_capacity":
 		return facts.Code, 0
 	case notFoundCode:
 		return notFoundCode, 0
@@ -862,6 +862,9 @@ func domainErrorMessage(code string) string {
 			"Check the daemon and retry."
 	case "export_limit":
 		return "An export size or capacity limit was reached."
+	case "export_capacity":
+		return "No export job slot is available. Check known jobs with get_export_status. " +
+			"Use release_export only for an unneeded finished job you own, or wait for cleanup."
 	case "export_retained":
 		return "A download ticket or lease still retains this export; retry release after it closes."
 	case "export_role_unavailable":
