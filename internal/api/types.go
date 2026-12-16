@@ -1335,6 +1335,7 @@ type Job struct {
 
 	Tags              []string         `json:"tags,omitempty" doc:"Existing tag names applied to files imported by this watch."`
 	TagError          string           `json:"tag_error,omitempty" doc:"Why configured watch tags are unavailable."`
+	Checking          bool             `json:"checking,omitzero" doc:"Whether the job is checking its source folder."`
 	Busy              bool             `json:"busy" doc:"Whether this job is processing work rather than waiting for an item or its next scheduled run."`
 	Lane              string           `json:"lane"`
 	CheckoutResults   map[string]int64 `json:"checkout_results,omitempty"`
@@ -1361,6 +1362,9 @@ type Job struct {
 // DisplayStatus reports a worker that is waiting for work as idle instead of
 // running, so a quiet vault doesn't list every worker as busy.
 func (j Job) DisplayStatus() string {
+	if j.Status == "running" && j.Checking && !j.Busy {
+		return "checking"
+	}
 	if j.Status == "running" && !j.Busy {
 		return "idle"
 	}

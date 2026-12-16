@@ -1125,6 +1125,12 @@ func (ing *Ingester) readLocalFile(
 	)
 }
 
+// vaultWriteError marks a failure to write content into the vault, as opposed
+// to reading the source.
+type vaultWriteError struct{ error }
+
+func (e vaultWriteError) Unwrap() error { return e.error }
+
 func (ing *Ingester) readLocalFileWith(
 	ctx context.Context, open localFileOpener, sourcePath string, progress *progressTracker,
 	expected *localFileFingerprint,
@@ -1216,7 +1222,7 @@ func (ing *Ingester) prepareLocalFileWith(
 	if result.hash == "" {
 		written, writeErr := ing.Blobs.WriteDetailedContext(ctx, content)
 		if writeErr != nil {
-			return result, fmt.Errorf("storing content of %s: %w", sourcePath, writeErr)
+			return result, fmt.Errorf("storing content of %s: %w", sourcePath, vaultWriteError{writeErr})
 		}
 		result.hash, result.size = written.Hash, written.Size
 		result.physical, err = physicalReceipt(written)

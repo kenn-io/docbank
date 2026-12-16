@@ -156,6 +156,8 @@
     if (lane.active) return "Running";
     if (lane.members.some((member) => member.status === "queued")) return "Queued";
     if (lane.failed) return "Failed";
+    if (lane.members.some((member) => member.checking && member.status === "running"))
+      return "Checking";
     if (lane.members.find((member) => member.status !== "queued")?.error) return "Waiting";
     return lane.status && lane.status !== "running" ? statusLabel(lane.status) : "Idle";
   }
@@ -346,6 +348,8 @@
                 lane.members.find((item) => item.processing_routes?.length)?.processing_routes ??
                 []}
               {@const watch = lane.members.find((item) => item.tags?.length)}
+              {@const hasControls =
+                !lane.visible && (lane.control || lane.members.some((member) => member.can_cancel))}
               <tr>
                 <th scope="row"
                   >{lane.title}
@@ -364,7 +368,7 @@
                     </p>
                   {/if}
                 </th>
-                <td
+                <td colspan={hasControls ? 1 : 2}
                   >{@render laneStateText(laneState(lane))}
                   {#if !lane.visible}
                     {#each lane.members.filter((member) => member.error) as member (member.name)}
@@ -372,14 +376,16 @@
                     {/each}
                   {/if}
                 </td>
-                <td
-                  >{#if !lane.visible}<div class="controls">
+                {#if hasControls}
+                  <td class="actions">
+                    <div class="controls">
                       {@render laneControls(lane)}
                       {#each lane.members.filter((member) => member.can_cancel) as member (member.name)}
                         {@render cancellation(member, lane.title)}
                       {/each}
-                    </div>{/if}</td
-                >
+                    </div>
+                  </td>
+                {/if}
               </tr>
             {/each}
           </tbody>
@@ -518,10 +524,10 @@
     height: 2.25rem;
   }
   tbody th,
-  tbody td:not(:last-child) {
+  tbody td:not(.actions) {
     vertical-align: top;
   }
-  td:last-child {
+  td.actions {
     text-align: right;
   }
   td .controls {
