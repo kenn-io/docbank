@@ -522,8 +522,8 @@ a profile with an original-file rendition. Only the matching family's rendition
 is queued, and unmapped families get baseline extraction only. The Docbank
 Docling document adapter accepts PDF, PPTX, XLSX, plain text, Markdown, PNG, and
 JPEG; other files in those families are ineligible. Docbank's Docling ASR v1
-adapter accepts MP3 and WAV, v2 adds M4A, and v3 adds MP4 sound tracks; MOV
-files in `audio_video` remain ineligible. Photo descriptions and image embeddings continue to use vault-wide
+adapter accepts MP3 and WAV, v2 adds M4A, v3 adds MP4 sound tracks, and v4 adds
+QuickTime (`.mov`) movies; other files in `audio_video` remain ineligible. Photo descriptions and image embeddings continue to use vault-wide
 consent, independently of watches.
 
 The rendition stage requires current consent for that profile configuration.
@@ -2081,7 +2081,7 @@ results. Name and folder matches count as results. Errors, refreshes, saved
 searches, hidden photo searches, bare API calls, and embedded library calls
 create no record.
 
-Not in the latest release yet: manage and export retained receipts with
+Manage and export retained receipts with
 `docbank miss-log list`, `label <id>`, `export <file>`, `delete <id>`, and
 `purge`. Management requires the master API credential and stays available when
 recording is disabled. Browser sessions can only submit misses, and MCP has no

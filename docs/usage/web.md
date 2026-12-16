@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-14
+last_edited: 2026-12-15
 title: Web application
 description: Find, read, organize, and export documents in the local, authenticated web app.
 ---
@@ -553,10 +553,12 @@ embedded client.
 
 Open **Searches → Run report** to create a CSV of search counts for selected
 sources and date ranges. Review any unresolved dates before downloading the CSV
-or evidence ZIP. **Recent reports** keeps the latest 100 requests and outcomes,
-and **Use as draft** runs a request against current data without its old date
-choices. See [Search exports](search-exports.md) for the full workflow, count
-definitions, and expiry limits.
+or evidence ZIP. Closing an unfinished report form keeps the terms you typed
+when you reopen it from the same search (with fresh dates), and clears the
+draft once the report runs or you cancel it. **Recent reports** keeps the latest
+100 requests and outcomes, and **Use as draft** runs a request against current
+data without its old date choices. See [Search exports](search-exports.md) for
+the full workflow, count definitions, and expiry limits.
 
 ![Search counts for one selected version with CSV and frozen evidence downloads](https://docbank.ai/assets/generated/selected-report-result.png)
 
@@ -568,7 +570,12 @@ new searches from **Filter → Save…**. Choose **Rename** to open the editor
 for the name and description fields, where you can expand **Edit as JSON** to
 view the complete definition. Choose **Save changes** to update it or
 **Save as new** to keep a copy. The list paginates in groups of 100. Choose
-**New highlight list** to create reusable highlights.
+**New highlight list** to create reusable highlights. Closing an unfinished
+saved-query or highlight-list form keeps what you typed when you reopen it from
+the same search or saved definition, and clears the draft once you save or
+cancel it. If a restored edit was typed against an older revision of a saved
+definition, a warning above the save buttons notes that saving replaces the
+newer version.
 
 **Keep query draft** keeps the complete query in the tab and URL fragment. The
 fragment contains query text and filters, so treat copied URLs as private,
