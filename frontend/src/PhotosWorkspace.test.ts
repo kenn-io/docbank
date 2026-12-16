@@ -3926,16 +3926,20 @@ it("passes loaded stack members to the grid for a date jump without paging", asy
   }
 });
 
-it("shows loading and retry when a timeline jump fails", async () => {
+it("keeps the grid and count when a timeline jump fails", async () => {
   const { photos, cache, pages } = railLibrary();
   let finish!: (reply: Response) => void;
   pages.jump = () => new Promise<Response>((resolve) => (finish = resolve));
   render(PhotosWorkspace, { photos, cache });
   const rail = await screen.findByRole("navigation", { name: "Timeline" });
+  const photo = await screen.findByRole("button", { name: "Select Photo 1.jpg" });
   await fireEvent.click(within(rail).getByRole("button", { name: "2023, 60 photos" }));
-  expect(screen.getByText("Loading…")).toBeTruthy();
+  expect(screen.getByText("180 photos")).toBeTruthy();
+  expect(photo.isConnected).toBe(true);
   finish(Response.json({ detail: "Page unavailable" }, { status: 503 }));
   await screen.findByText("Page unavailable");
+  expect(screen.getByText("180 photos")).toBeTruthy();
+  expect(photo.isConnected).toBe(true);
   expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   photos.dispose();
   await cache.dispose();

@@ -3079,6 +3079,83 @@ it("restarts for a month at the jump boundary", async () => {
   photos.dispose();
 });
 
+it.each([
+  ["jump", 503],
+  ["show newer", 503],
+  ["jump", 422],
+] as const)("retains the view after a failed %s (%i) and retries it", async (action, status) => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(response([photo(1)], "old-cursor"))
+    .mockResolvedValueOnce(
+      Response.json({ detail: "Unavailable", code: "cursor_expired" }, { status }),
+    )
+    .mockResolvedValueOnce(response([photo(2)], "new-cursor"));
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  photos.from = "2025-01";
+  photos.scrollTop = 123;
+  photos.check("photo-1", true, false, ["photo-1"]);
+  if (action === "jump") await photos.jumpTo("2024-02", false);
+  else await photos.showNewer("2025-01");
+  expect(photos.error).toBe("Unavailable");
+  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-1"]);
+  expect([photos.total, photos.cursor, photos.scrollTop, photos.started, photos.from]).toEqual([
+    3,
+    "old-cursor",
+    123,
+    true,
+    "2025-01",
+  ]);
+  expect([...photos.selectedIDs]).toEqual(["photo-1"]);
+  await photos.retry();
+  const first = JSON.parse(fetcher.mock.calls[1]![1].body as string);
+  const retry = JSON.parse(fetcher.mock.calls[2]![1].body as string);
+  expect(retry.jump_month).toBe(first.jump_month);
+  expect(retry.cursor).toBeUndefined();
+  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-2"]);
+  expect(photos.from).toBe(action === "jump" ? "2024-02" : "");
+  expect([...photos.selectedIDs]).toEqual(["photo-1"]);
+  photos.dispose();
+});
+
+it("seeks a loaded month after a failed timeline jump", async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(response([photo(1, "2025-01-01T00:00:00Z")]))
+    .mockResolvedValueOnce(Response.json({ detail: "Unavailable" }, { status: 503 }));
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  await photos.jumpTo("2024-02", false);
+  await photos.jumpTo("2025-01", true);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(photos.seek).toBe("2025-01");
+  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-1"]);
+  photos.dispose();
+});
+
+it("restarts for a loaded month when another timeline jump is pending", async () => {
+  let finish!: (response: Response) => void;
+  const fetcher = vi.fn((_url: string, init: RequestInit) => {
+    const month = JSON.parse(init.body as string).jump_month;
+    if (month === "2024-02") return new Promise<Response>((resolve) => (finish = resolve));
+    return Promise.resolve(response([photo(month ? 2 : 1)]));
+  });
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  const first = photos.jumpTo("2024-02", false);
+  await photos.jumpTo("2023-12", true);
+  finish(response([photo(3)]));
+  await first;
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(photos.from).toBe("2023-12");
+  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-2"]);
+  photos.dispose();
+});
+
 it("keeps the last timeline jump when the first request is still pending", async () => {
   let finish!: (response: Response) => void;
   const fetcher = vi.fn((_url: string, init: RequestInit) => {

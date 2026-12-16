@@ -320,6 +320,7 @@ export class Photos {
   // The active jump's month stays pending while pages load. Clearing it cancels the jump.
   seek = $state("");
   from = $state("");
+  private pendingFrom: string | undefined;
   personFilter = $state<{ id: string; name: string }>();
   // queryResets counts accepted resetQuery calls; the search box remounts on it.
   queryResets = $state(0);
@@ -469,7 +470,11 @@ export class Photos {
   }
 
   jumpTo(month: string, hasMonth: boolean) {
-    if (hasMonth && (!this.from || month < this.from)) {
+    if (hasMonth && !this.loading && (!this.from || month < this.from)) {
+      if (this.error && this.pendingFrom !== undefined) {
+        this.pendingFrom = undefined;
+        this.error = "";
+      }
       this.seek = month;
       return;
     }
@@ -479,17 +484,15 @@ export class Photos {
       (latest, day) => (day.key.slice(0, 7) > latest ? day.key.slice(0, 7) : latest),
       "",
     );
-    this.from = month === newest ? "" : month;
     this.seek = month;
-    return this.restart();
+    return this.restart(month === newest ? "" : month);
   }
 
   showNewer(month: string) {
     if (this.refusesChange()) return;
     this.resolveTargets(this.selectedIDs);
     this.seek = month || this.from;
-    this.from = "";
-    return this.restart();
+    return this.restart("");
   }
 
   setSort(sort: QuerySort) {
@@ -503,17 +506,20 @@ export class Photos {
     return this.restart();
   }
 
-  private restart() {
+  private restart(jump?: string) {
     this.controller.abort();
     this.controller = new AbortController();
     this.loading = false;
     this.backgroundRefresh = false;
     this.staged = undefined;
-    this.items = [];
-    this.total = 0;
-    this.cursor = undefined;
-    this.scrollTop = 0;
-    this.started = false;
+    this.pendingFrom = jump;
+    if (jump === undefined) {
+      this.items = [];
+      this.total = 0;
+      this.cursor = undefined;
+      this.scrollTop = 0;
+      this.started = false;
+    }
     this.expired = false;
     this.replacement = undefined;
     this.error = "";
@@ -789,6 +795,7 @@ export class Photos {
     }
     this.query = next;
     this.from = "";
+    this.pendingFrom = undefined;
     this.seek = "";
     this.snapshotID = "";
     this.fallbackReason = "";
@@ -843,12 +850,12 @@ export class Photos {
       return;
     }
     if (this.projection === "map" && this.items.length >= mapPhotoLimit) return;
-    if (this.started && !this.cursor) return;
+    if (this.started && !this.cursor && this.pendingFrom === undefined) return;
     this.loading = true;
     const controller = this.controller;
     let signal = controller.signal;
     try {
-      const first = !this.started;
+      const first = !this.started || this.pendingFrom !== undefined;
       if (first && this.needsFacets) void this.retryFacets();
       let pages = 0;
       do {
@@ -858,12 +865,20 @@ export class Photos {
         const page = await this.page(
           this.query,
           signal,
-          this.cursor,
+          this.pendingFrom === undefined ? this.cursor : undefined,
           undefined,
           undefined,
-          this.from,
+          this.pendingFrom ?? this.from,
         );
         if (signal.aborted) throw signal.reason;
+        if (this.pendingFrom !== undefined) {
+          this.items = [];
+          this.from = this.pendingFrom;
+          this.pendingFrom = undefined;
+          this.cursor = undefined;
+          this.scrollTop = 0;
+          this.started = false;
+        }
         this.snapshotID = page.snapshot_id ?? "";
         if (page.snapshot_id) {
           this.timelineController.abort();
@@ -926,6 +941,7 @@ export class Photos {
       if (controller.signal.aborted) return;
       const handled = this.authFailure(cause);
       this.expired =
+        this.pendingFrom === undefined &&
         cause instanceof APIError &&
         [
           "cursor_expired",
