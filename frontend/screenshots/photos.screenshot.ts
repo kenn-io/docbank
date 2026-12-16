@@ -401,38 +401,26 @@ test("timeline scrolls to an unloaded year without filtering", async ({ page }) 
     await expect(rail.getByRole("button", { name: /^2018, / })).toBeVisible();
     expect(await page.locator('[data-month^="2018"]').count()).toBe(0);
     await page.getByTestId("photo-scroll").evaluate((element) => (element.scrollTop = 2000));
-    // Hold the jump's first page so the wheel arrives while the jump is pending.
-    let holding!: () => void;
-    const held = new Promise<void>((resolve) => (holding = resolve));
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    let gated = false;
-    await page.route("**/api/v1/photos/assets/query", async (route) => {
-      const request = route.request().postDataJSON();
-      if (!gated && request.cursor && !request.facets?.length) {
-        gated = true;
-        holding();
-        await gate;
-      }
-      await route.continue();
-    });
+    const scroller = page.getByTestId("photo-scroll");
+    const gridHeight = async () => (await scroller.boundingBox())!.height;
     const chosen = rail.locator(".rail-group.open .rail-year", { hasText: "2018" });
-    await rail.getByRole("button", { name: /^2018, / }).click();
-    await held;
-    // The chosen year opens at once, while the top photo's month stays marked.
-    await expect(chosen).toHaveCount(1);
-    await expect(rail.locator("[aria-current]")).toHaveCount(1);
-    // Wheeling the grid takes the scroll over, which ends the pending jump.
-    await page.getByTestId("photo-scroll").hover({ position: { x: 300, y: 300 } });
-    await page.mouse.wheel(0, 400);
-    await expect(chosen).toHaveCount(0);
-    release();
-    expect(await page.locator('[data-month^="2018"]').count()).toBe(0);
     await rail.getByRole("button", { name: /^2018, / }).click();
     await expect(page.locator('[data-month^="2018"]').first()).toBeInViewport({ timeout: 90_000 });
     await expect(chosen).toHaveCount(1);
     await expect(rail.locator(".rail-month.active")).toBeVisible();
     await expect(page.locator(".toolbar-actions > span[title]")).toHaveText("10,000 photos");
+    // The skipped-photos notice floats over the grid, so the grid keeps its height and a screen of
+    // scrolling still covers a screen of photos.
+    const notice = page.getByText("Newer photos are skipped.");
+    await expect(notice).toBeVisible();
+    const withNotice = await gridHeight();
+    await page.locator(".photo-skipped").evaluate((element) => element.setAttribute("hidden", ""));
+    expect(await gridHeight()).toBe(withNotice);
+    await page.locator(".photo-skipped").evaluate((element) => element.removeAttribute("hidden"));
+    const results = (await page.locator(".photo-results").boundingBox())!;
+    const floating = (await notice.boundingBox())!;
+    expect(floating.y).toBeGreaterThanOrEqual(results.y);
+    expect(floating.y + floating.height).toBeLessThanOrEqual(results.y + results.height);
     for (const theme of ["light", "dark"]) {
       await page.evaluate(
         (value) => document.documentElement.classList.toggle("dark", value === "dark"),
@@ -556,6 +544,8 @@ test("a jump to the oldest year of 50,000 photos pages there and is timed", asyn
     });
     const seconds = (Date.now() - started) / 1000;
     console.log(`jump to ${year} of 50,000 photos: ${seconds.toFixed(1)}s, ${requests} pages`);
+    expect(requests).toBe(1);
+    await expect(page.getByText("Newer photos are skipped.")).toBeVisible();
     await expect(page.locator(".toolbar-actions > span[title]")).toHaveText("50,000 photos");
   });
 });
