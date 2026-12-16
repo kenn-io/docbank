@@ -205,10 +205,17 @@ func TestWatcherHeldFolderRefusalFailsAfterAdmissionDrains(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(source, 0o700) })
 		time.Sleep(time.Second)
 		synctest.Wait()
-		require.Equal(t, jobs.StatusRunning, s.Snapshot()[0].Status)
-		require.NotContains(t, s.Snapshot()[0].ErrorSummary, watchAccessHint)
+		for range 3 {
+			job := s.Snapshot()[0]
+			require.Equal(t, jobs.StatusRunning, job.Status)
+			require.Contains(t, job.ErrorSummary, watchAccessHint)
+			require.Contains(t, job.ErrorSummary, admissionSummary)
+			require.Contains(t, job.Error, "queue unavailable")
+			time.Sleep(5 * time.Second)
+			synctest.Wait()
+		}
 		fail = false
-		time.Sleep(5 * time.Second)
+		time.Sleep(20 * time.Second)
 		synctest.Wait()
 		job := s.Snapshot()[0]
 		require.Equal(t, jobs.StatusFailed, job.Status)

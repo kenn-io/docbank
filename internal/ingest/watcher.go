@@ -345,6 +345,9 @@ func (w *Watcher) reportAdmission(ctx context.Context, scanErr error) {
 		summary := admissionSummary
 		if scanErr != nil {
 			summary = "Watch scan has errors; processing couldn't be queued and will retry automatically."
+			if safe, ok := errors.AsType[*jobs.SummaryError](scanErr); ok && safe.Summary != "" {
+				summary = safe.Summary + " " + admissionSummary
+			}
 		}
 		errs := []error{scanErr}
 		for _, id := range slices.Sorted(maps.Keys(w.admissions)) {
