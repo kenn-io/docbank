@@ -8631,6 +8631,9 @@ components:
           type: boolean
         cancel_requested:
           type: boolean
+        checking:
+          description: Whether the job is checking its source folder.
+          type: boolean
         checkout_results:
           additionalProperties:
             format: int64

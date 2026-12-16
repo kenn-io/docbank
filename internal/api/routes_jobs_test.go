@@ -32,6 +32,7 @@ func TestListJobsReturnsStableObservableState(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) })
 		release := make(chan struct{})
 		require.NoError(t, supervisor.Start("watch:inbox", func(ctx context.Context) error {
+			jobs.ReportChecking(ctx, true)
 			select {
 			case <-release:
 				return nil
@@ -67,6 +68,7 @@ func TestListJobsReturnsStableObservableState(t *testing.T) {
 		assert.NotEmpty(t, got.Items[0].FinishedAt)
 		assert.Equal(t, "watch:inbox", got.Items[1].Name)
 		assert.Equal(t, "running", got.Items[1].Status)
+		assert.True(t, got.Items[1].Checking)
 		assert.Empty(t, got.Items[1].FinishedAt)
 		close(release)
 	})
@@ -202,4 +204,16 @@ func TestBrowserJobListWatchTags(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(body), &got))
 	require.Len(t, got.Items, 1)
 	assert.Equal(t, []string{"receipts"}, got.Items[0].Tags)
+}
+
+func TestJobCheckingDisplayStatus(t *testing.T) {
+	job := api.Job{Status: "running", Checking: true}
+	assert.Equal(t, "checking", job.DisplayStatus())
+	job.Error = "waiting"
+	assert.Equal(t, "checking", job.DisplayStatus())
+	job.Busy = true
+	assert.Equal(t, "running", job.DisplayStatus())
+	job.Busy = false
+	job.Status = "failed"
+	assert.Equal(t, "failed", job.DisplayStatus())
 }

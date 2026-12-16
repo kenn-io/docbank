@@ -64,3 +64,22 @@ func TestWriteWatchedInboxesDisplaysActivity(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteWatchedInboxesCheckingAccess(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, writeWatchedInboxes(&out, []api.WatchedInbox{{
+		Name: "inbox", Job: &api.Job{Status: "running", Checking: true},
+	}}))
+	assert.Regexp(t, `inbox\s+checking\s`, out.String())
+}
+
+func TestWriteWatchedInboxesAccessRefusal(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, writeWatchedInboxes(&out, []api.WatchedInbox{{
+		Name: "inbox", Job: &api.Job{Status: "failed", Error: `opening directory "private": permission denied. Docbank can't read this watched folder. Allow access to it, then restart Docbank to resume the watch.`},
+	}}))
+	assert.Contains(t, out.String(), "permission denied. Docbank can't read this watched folder.")
+	assert.Contains(t, out.String(), "then restart Docbank to resume the watch.")
+	assert.NotContains(t, out.String(), `\n`)
+	assert.NotContains(t, out.String(), "watch source access denied")
+}

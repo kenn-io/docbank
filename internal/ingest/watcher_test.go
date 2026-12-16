@@ -1576,3 +1576,69 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 	require.NoError(t, reader.Close())
 	assert.Equal(t, replacement, data)
 }
+
+func TestWatcherReportsCheckingAccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := writeTree(t, map[string]string{"sub/report.txt": "report"})
+		watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+			Name: "access", Source: source, Destination: "/archive",
+			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		entered, release := make(chan struct{}), make(chan struct{})
+		watcher.beforeDescend = func(string) { close(entered); <-release; watcher.beforeDescend = nil }
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.Start("watch:access", watcher.Run))
+		<-entered
+		assert.True(t, s.Snapshot()[0].Checking)
+		assert.False(t, s.Snapshot()[0].Busy)
+		close(release)
+		synctest.Wait()
+		assert.False(t, s.Snapshot()[0].Checking)
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		_, err = ing.Store.NodeByPath(t.Context(), "/archive/sub/report.txt")
+		require.NoError(t, err)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
+func TestWatcherReportsCheckingDuringLaterScan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := t.TempDir()
+		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{
+			Name: "access", Source: source, Destination: "/archive", ScanInterval: config.Duration(time.Second),
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.Start("watch:access", watcher.Run))
+		synctest.Wait()
+		assert.False(t, s.Snapshot()[0].Checking)
+		require.NoError(t, os.Mkdir(filepath.Join(source, "new"), 0o700))
+		entered, release := make(chan struct{}), make(chan struct{})
+		watcher.beforeDescend = func(string) { close(entered); <-release; watcher.beforeDescend = nil }
+		time.Sleep(time.Second)
+		<-entered
+		assert.True(t, s.Snapshot()[0].Checking)
+		close(release)
+		synctest.Wait()
+		assert.False(t, s.Snapshot()[0].Checking)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
+func TestWatchSourceDeniedPreservesCause(t *testing.T) {
+	w := &Watcher{}
+	err := w.sourceDenied(fmt.Errorf("opening folder: %w", fs.ErrPermission))
+	assert.ErrorIs(t, err, fs.ErrPermission)
+	assert.Contains(t, err.Error(), watchAccessHint)
+	assert.True(t, w.scanDenied)
+	var summary *jobs.SummaryError
+	require.ErrorAs(t, err, &summary)
+	assert.Equal(t, watchAccessHint, summary.Summary)
+	w.process = func(context.Context, string, *watchObservation, localFileOpener) error { return nil }
+	w.scanDenied = false
+	assert.EqualError(t, w.sourceDenied(fs.ErrPermission), fs.ErrPermission.Error())
+	assert.False(t, w.scanDenied)
+}

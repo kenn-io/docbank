@@ -325,6 +325,7 @@ type Watcher struct {
 	notificationErr  error
 	// scanFailure is the fatal scan cause held while admissions remain pending.
 	scanFailure error
+	scanDenied  bool
 	// worked records that a scan changed the vault since the worker last
 	// parked between scans.
 	worked bool
@@ -340,10 +341,14 @@ type pendingAdmission struct {
 const admissionSummary = "Processing couldn't be queued; retrying automatically."
 
 func (w *Watcher) reportAdmission(ctx context.Context, scanErr error) {
+	var summaryErr *jobs.SummaryError
+	errors.As(scanErr, &summaryErr)
 	jobs.ReportRetryPending(ctx, len(w.admissions) > 0)
 	if len(w.admissions) > 0 {
 		summary := admissionSummary
-		if scanErr != nil {
+		if summaryErr != nil {
+			summary = summaryErr.Summary + " " + admissionSummary
+		} else if scanErr != nil {
 			summary = "Watch scan has errors; processing couldn't be queued and will retry automatically."
 		}
 		errs := []error{scanErr}
@@ -353,7 +358,11 @@ func (w *Watcher) reportAdmission(ctx context.Context, scanErr error) {
 		jobs.ReportErrorSummary(ctx, errors.Join(errs...), summary)
 		return
 	}
-	jobs.ReportError(ctx, scanErr)
+	if summaryErr != nil {
+		jobs.ReportErrorSummary(ctx, scanErr, summaryErr.Summary)
+	} else {
+		jobs.ReportError(ctx, scanErr)
+	}
 }
 
 // reportWork marks the job busy and records that this scan did work.
@@ -403,10 +412,24 @@ func validateWatchSettings(cfg config.WatchConfig) (exclusions, error) {
 	return excludes, nil
 }
 
+var errWatchDenied = errors.New("watch source access denied")
+
+const watchAccessHint = "Docbank can't read this watched folder. Allow access to it (on macOS: System Settings > Privacy & Security > Files & Folders), then restart Docbank to resume the watch."
+
+func (w *Watcher) sourceDenied(err error) error {
+	if w.process == nil && errors.Is(err, fs.ErrPermission) {
+		w.scanDenied = true
+		return jobs.WithSummary(fmt.Errorf("%w. %s", err, watchAccessHint), watchAccessHint)
+	}
+	return err
+}
+
 // Run scans immediately, then at the configured interval until cancellation.
 func (w *Watcher) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
+	jobs.ReportChecking(ctx, true)
 	root, err := w.openRoot(ctx)
+	jobs.ReportChecking(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -420,8 +443,10 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 	var source watchNotificationSource
 	degraded := false
 	blocked := false
-	var notificationFailure, inventoryFailure error
-	report := func() { w.reportAdmission(ctx, errors.Join(notificationFailure, inventoryFailure, w.scanFailure)) }
+	var notificationFailure, inventoryFailure, denialFailure error
+	report := func() {
+		w.reportAdmission(ctx, errors.Join(notificationFailure, inventoryFailure, denialFailure, w.scanFailure))
+	}
 	retryEnrollment := w.config.CaptureOnChange
 	reportFailure := func(err error) {
 		if !degraded {
@@ -461,7 +486,12 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 		if beforeScan != nil {
 			beforeScan()
 		}
+		w.scanDenied = false
 		complete, err := w.scanWithHints(ctx, root, hints)
+		denialFailure = nil
+		if w.scanDenied {
+			denialFailure = jobs.WithSummary(errWatchDenied, watchAccessHint)
+		}
 		failure := w.notificationErr
 		w.notificationErr = nil
 		if failure != nil {
@@ -616,7 +646,7 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	root, err := filepath.EvalSymlinks(w.config.Source)
 	if err != nil {
 		return nil, fmt.Errorf("opening watch %q source %q: %w",
-			w.config.Name, w.config.Source, err)
+			w.config.Name, w.config.Source, w.sourceDenied(err))
 	}
 	root, err = filepath.Abs(root)
 	if err != nil {
@@ -624,7 +654,7 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	}
 	info, err := os.Stat(root)
 	if err != nil {
-		return nil, fmt.Errorf("checking watch %q source: %w", w.config.Name, err)
+		return nil, fmt.Errorf("checking watch %q source: %w", w.config.Name, w.sourceDenied(err))
 	}
 	if !info.IsDir() {
 		return nil, fmt.Errorf("watch %q source %q is not a directory", w.config.Name, root)
@@ -641,7 +671,9 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 		return nil, fmt.Errorf("watch %q source %q overlaps the vault root %q",
 			w.config.Name, root, vaultRoot)
 	}
+	jobs.ReportChecking(ctx, false)
 	checkouts, err := w.waitForCheckoutSeparation(ctx, root)
+	jobs.ReportChecking(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -667,7 +699,7 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	}
 	descriptor, err := os.OpenRoot(root)
 	if err != nil {
-		return nil, fmt.Errorf("pinning watch %q source: %w", w.config.Name, err)
+		return nil, fmt.Errorf("pinning watch %q source: %w", w.config.Name, w.sourceDenied(err))
 	}
 	success := false
 	defer func() {
@@ -677,11 +709,11 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	}()
 	opened, err := descriptor.Stat(".")
 	if err != nil {
-		return nil, fmt.Errorf("checking pinned watch %q source: %w", w.config.Name, err)
+		return nil, fmt.Errorf("checking pinned watch %q source: %w", w.config.Name, w.sourceDenied(err))
 	}
 	current, err := os.Lstat(root)
 	if err != nil {
-		return nil, fmt.Errorf("rechecking watch %q source: %w", w.config.Name, err)
+		return nil, fmt.Errorf("rechecking watch %q source: %w", w.config.Name, w.sourceDenied(err))
 	}
 	if current.Mode()&fs.ModeSymlink != 0 || !current.IsDir() ||
 		!os.SameFile(info, opened) || !os.SameFile(current, opened) {
@@ -689,13 +721,13 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	}
 	w.sourceMount, err = watchMountForRoot(descriptor)
 	if err != nil {
-		return nil, fmt.Errorf("identifying watch %q source mount: %w", w.config.Name, err)
+		return nil, fmt.Errorf("identifying watch %q source mount: %w", w.config.Name, w.sourceDenied(err))
 	}
 	containsVault, err := watchTreeContainsAnyDirectory(
 		ctx, descriptor, w.sourceMount, vaultDirs, w.excludes, "", w.beforeDescend,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("checking watch %q backing hierarchy: %w", w.config.Name, err)
+		return nil, fmt.Errorf("checking watch %q backing hierarchy: %w", w.config.Name, w.sourceDenied(err))
 	}
 	if containsVault {
 		return nil, fmt.Errorf("watch %q source %q contains vault storage through a filesystem alias",
@@ -1160,7 +1192,14 @@ func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watc
 			}
 		}
 	}
-	if err := w.scanDirectory(ctx, root, root.root, "", seen, hints, inventory); err != nil {
+	if w.process == nil {
+		jobs.ReportChecking(ctx, true)
+	}
+	err := w.scanDirectory(ctx, root, root.root, "", seen, hints, inventory)
+	if w.process == nil {
+		jobs.ReportChecking(ctx, false)
+	}
+	if err != nil {
 		return false, fmt.Errorf("scanning watch %q: %w", w.config.Name, err)
 	}
 	retained := make(map[string]struct{})
@@ -1341,11 +1380,11 @@ func (w *Watcher) scanDirectory(
 	seen map[string]struct{}, hints watchScanHints, inventory *watchInventory,
 ) error {
 	if err := root.verify(); err != nil {
-		return err
+		return w.sourceDenied(err)
 	}
 	f, err := dir.Open(".")
 	if err != nil {
-		failure := &unreadableDirectoryError{err: err}
+		failure := &unreadableDirectoryError{err: w.sourceDenied(err)}
 		if inventory != nil && retryableWatchCollectionError(failure) {
 			w.interruptSettlingTree(relDir)
 		}
@@ -1354,7 +1393,7 @@ func (w *Watcher) scanDirectory(
 	entries, readErr := f.ReadDir(-1)
 	closeErr := f.Close()
 	if readErr != nil || closeErr != nil {
-		failure := &unreadableDirectoryError{err: errors.Join(readErr, closeErr)}
+		failure := &unreadableDirectoryError{err: w.sourceDenied(errors.Join(readErr, closeErr))}
 		if inventory != nil && retryableWatchCollectionError(failure) {
 			w.interruptSettlingTree(relDir)
 		}
@@ -1394,6 +1433,7 @@ func (w *Watcher) scanDirectory(
 			continue
 		}
 		info, err := dir.Lstat(entry.Name())
+		err = w.sourceDenied(err)
 		if err != nil {
 			if inventory != nil {
 				if retryableWatchCollectionError(err) {
@@ -1433,6 +1473,7 @@ func (w *Watcher) scanDirectory(
 				w.beforeDescend(rel)
 			}
 			child, err := openWatchDirectory(dir, entry.Name())
+			err = w.sourceDenied(err)
 			if err != nil {
 				if inventory != nil {
 					if retryableWatchCollectionError(err) {
@@ -1455,6 +1496,7 @@ func (w *Watcher) scanDirectory(
 				return fmt.Errorf("opening directory %q: %w", rel, err)
 			}
 			childInfo, infoErr := child.Stat(".")
+			infoErr = w.sourceDenied(infoErr)
 			if infoErr != nil {
 				_ = child.Close()
 				if inventory != nil && retryableWatchCollectionError(infoErr) {
@@ -1469,6 +1511,7 @@ func (w *Watcher) scanDirectory(
 				return fmt.Errorf("directory %q is vault storage through a filesystem alias", rel)
 			}
 			childMount, mountErr := watchMountForRoot(child)
+			mountErr = w.sourceDenied(mountErr)
 			if mountErr != nil {
 				_ = child.Close()
 				if inventory != nil && retryableWatchCollectionError(mountErr) {
@@ -1568,6 +1611,7 @@ func (w *Watcher) scanDirectory(
 			observe = func(withChange bool) (watchFileState, error) { return w.observeFile(source, withChange) }
 		}
 		state, err := observe(w.process == nil || !w.immediate)
+		err = w.sourceDenied(err)
 		if err != nil {
 			if inventory != nil {
 				if retryableWatchCollectionError(err) {
@@ -1651,6 +1695,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 	if observation.digest != "" && (hints.matches(rel) || fingerprintChanged || (hints.Reconcile && fingerprint.change == 0)) {
 		var digest string
 		digest, err = source.digest(ctx, fingerprint)
+		err = w.sourceDenied(err)
 		if err == nil && digest != observation.digest {
 			observation = watchObservation{
 				fingerprint: fingerprint, stableSince: observedAt, digest: digest, accepted: observation.accepted,
@@ -1679,6 +1724,10 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 					result, writeErr = w.ing.ingestWatchedFile(
 						ctx, w.config.Name, w.config.Destination, rel, fingerprint, source.open, w.config.Tags,
 					)
+					var sourceErr *sourceReadError
+					if errors.As(writeErr, &sourceErr) {
+						writeErr = w.sourceDenied(writeErr)
+					}
 					return writeErr
 				})
 			})

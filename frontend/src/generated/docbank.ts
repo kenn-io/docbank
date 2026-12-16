@@ -3906,6 +3906,8 @@ export interface Job {
   can_cancel?: boolean;
   can_set_concurrency: boolean;
   cancel_requested?: boolean;
+  /** Whether the job is checking its source folder. */
+  checking?: boolean;
   checkout_results?: JobCheckoutResults;
   completed_objects?: number;
   concurrency?: number;

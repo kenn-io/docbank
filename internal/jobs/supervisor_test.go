@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -196,6 +197,29 @@ func TestSupervisorReportsErrorSummary(t *testing.T) {
 			}
 		}
 		close(step)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
+func TestSupervisorKeepsOnlyMatchingTerminalSummary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(t.Context(), discardLogger())
+		detail := errors.New(strings.Repeat("x", 5000) + "first")
+		other := errors.New(strings.Repeat("x", 5000) + "second")
+		require.NoError(t, s.Start("matching", func(ctx context.Context) error {
+			ReportChecking(ctx, true)
+			ReportErrorSummary(ctx, detail, "safe summary")
+			return fmt.Errorf("wrapped: %w", WithSummary(detail, "safe summary"))
+		}))
+		require.NoError(t, s.Start("stale", func(ctx context.Context) error {
+			ReportErrorSummary(ctx, detail, "stale summary")
+			return other
+		}))
+		synctest.Wait()
+		entries := s.Snapshot()
+		assert.Equal(t, "safe summary", entries[0].ErrorSummary)
+		assert.False(t, entries[0].Checking)
+		assert.Empty(t, entries[1].ErrorSummary)
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }

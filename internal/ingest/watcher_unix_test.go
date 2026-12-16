@@ -3,16 +3,19 @@
 package ingest
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -100,4 +103,54 @@ func TestWatcherAliasCheckPrunesUnreadableExcludedDirectory(t *testing.T) {
 	root, err := watcher.openRoot(t.Context())
 	require.NoError(t, err)
 	require.NoError(t, root.Close())
+}
+
+func TestWatcherFolderAccessRefusal(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 directories")
+	}
+	for _, scenario := range []string{"source at startup", "source after startup", "subfolder after startup", "vault"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				source, vault := writeTree(t, map[string]string{"file.txt": "content"}), t.TempDir()
+				watcher, err := NewWatcher(newTestIngester(t), vault, config.WatchConfig{
+					Name: "access", Source: source, Destination: "/archive", ScanInterval: config.Duration(time.Second),
+				}, runTestMutation, slog.New(slog.DiscardHandler))
+				require.NoError(t, err)
+				blocked := source
+				if scenario == "vault" {
+					blocked = vault
+				} else if scenario == "subfolder after startup" {
+					blocked = filepath.Join(source, "private")
+					require.NoError(t, os.Mkdir(blocked, 0o700))
+				}
+				t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o700)) })
+				if scenario != "source after startup" && scenario != "subfolder after startup" {
+					require.NoError(t, os.Chmod(blocked, 0))
+				}
+				s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+				require.NoError(t, s.Start("watch:access", watcher.Run))
+				synctest.Wait()
+				if scenario == "source after startup" || scenario == "subfolder after startup" {
+					require.Equal(t, jobs.StatusRunning, s.Snapshot()[0].Status)
+					require.NoError(t, os.Chmod(blocked, 0))
+					time.Sleep(2 * time.Second)
+					synctest.Wait()
+				}
+				job := s.Snapshot()[0]
+				assert.Equal(t, jobs.StatusFailed, job.Status)
+				assert.Contains(t, job.Error, "permission denied")
+				if scenario == "vault" {
+					assert.Empty(t, job.ErrorSummary)
+					assert.NotContains(t, job.Error, watchAccessHint)
+				} else {
+					assert.Equal(t, watchAccessHint, job.ErrorSummary)
+					assert.Contains(t, job.Error, watchAccessHint)
+					assert.NotContains(t, job.Error, "watch source access denied")
+					assert.NotContains(t, job.Error, "\n")
+				}
+				require.NoError(t, s.Shutdown(context.WithoutCancel(t.Context())))
+			})
+		})
+	}
 }

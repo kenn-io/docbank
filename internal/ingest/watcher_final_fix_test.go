@@ -617,3 +617,73 @@ func TestWatchStructuralBlockRestartsHiddenSettling(t *testing.T) {
 	_, err = ing.Store.NodeByPath(t.Context(), "/archive/sub/draft.md")
 	require.NoError(t, err)
 }
+
+func TestWatchRetryableAccessDenialReportsAndClears(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		watcher, root, _, _, _ := watcherFinalPair(t)
+		denied := true
+		watcher.observeFile = func(file watchSource, withChange bool) (watchFileState, error) {
+			if denied {
+				return watchFileState{}, errors.Join(ErrSourceChanged, fs.ErrPermission)
+			}
+			return file.observe(withChange)
+		}
+		step, _ := stepWatcherFinalRunner(t, watcher, root)
+		snapshot := step()
+		require.Equal(t, jobs.StatusRunning, snapshot.Status)
+		require.Equal(t, watchAccessHint, snapshot.ErrorSummary)
+		denied = false
+		snapshot = step()
+		require.Empty(t, snapshot.ErrorSummary)
+	})
+}
+
+type deniedWatchReader struct{}
+
+func (deniedWatchReader) Read([]byte) (int, error) { return 0, fs.ErrPermission }
+
+func TestWatchImportReadDenialReportsGuidance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		watcher, root, _, source, _ := watcherFinalPair(t)
+		require.NoError(t, os.WriteFile(filepath.Join(source, "new.md"), []byte("new content"), 0o600))
+		sourceReaderHook = func(io.Reader) io.Reader { return deniedWatchReader{} }
+		t.Cleanup(func() { sourceReaderHook = nil })
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.Start("watch:access", func(ctx context.Context) error {
+			return watcher.run(ctx, root, nil)
+		}))
+		synctest.Wait()
+		job := s.Snapshot()[0]
+		require.Equal(t, jobs.StatusFailed, job.Status)
+		require.Contains(t, job.Error, watchAccessHint)
+		require.Equal(t, watchAccessHint, job.ErrorSummary)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
+func TestWatchAdmissionKeepsAccessGuidance(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := &Watcher{admissions: map[int64]pendingAdmission{1: {err: errors.New("queue unavailable")}}}
+		scanErr := w.sourceDenied(fs.ErrPermission)
+		next := make(chan struct{})
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.Start("watch:access", func(ctx context.Context) error {
+			w.reportAdmission(ctx, scanErr)
+			<-next
+			delete(w.admissions, 1)
+			w.reportAdmission(ctx, scanErr)
+			<-next
+			w.reportAdmission(ctx, nil)
+			return nil
+		}))
+		synctest.Wait()
+		require.Equal(t, watchAccessHint+" "+admissionSummary, s.Snapshot()[0].ErrorSummary)
+		next <- struct{}{}
+		synctest.Wait()
+		require.Equal(t, watchAccessHint, s.Snapshot()[0].ErrorSummary)
+		next <- struct{}{}
+		synctest.Wait()
+		require.Empty(t, s.Snapshot()[0].ErrorSummary)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
