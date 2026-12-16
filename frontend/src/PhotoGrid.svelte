@@ -189,17 +189,21 @@
     seekStart = Math.min(seekStart, layout.changedFrom);
   });
   $effect(() => {
-    if (!initialized || loading) return;
+    if (!initialized) return;
     if (seek) {
       const offset = seekOffset(chunks, seek, !more, loadedItems, appendedFrom, seekStart);
       seekStart = Infinity;
+      // A loaded month scrolls now, even while a page is loading or after paging failed.
+      if (loading) {
+        if (offset !== undefined) place(Math.ceil(offset));
+        return;
+      }
       // Done once the month can sit at the top of the view, or the list ends.
       const done = !more || (offset !== undefined && offset + viewport <= totalHeight);
-      // A loaded month scrolls now, so it still works when paging has failed.
       if (offset !== undefined || done) place(Math.ceil(offset ?? totalHeight));
       if (done) seek = "";
       else untrack(onloadmore);
-    } else {
+    } else if (!loading) {
       seekOffset = createPhotoSeek();
       if (totalHeight < scrollTop + viewport + 800) untrack(onloadmore);
     }
