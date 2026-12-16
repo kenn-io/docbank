@@ -96,6 +96,12 @@ func TestEmailBodyProfileIsCanonicalAndRecipeBound(t *testing.T) {
 
 func TestEmailBodyProfileUnitBudgetByRevision(t *testing.T) {
 	recipe := testEmailRecipe()
+	for revision := 1; revision <= 4; revision++ {
+		recipe.ImplementationRevision = revision
+		profile, err := EmailBodyProfileV1(recipe)
+		require.NoError(t, err)
+		require.Equal(t, 17, profile.Rendition.MaxUnits)
+	}
 	recipe.ImplementationRevision = 4
 	old, err := EmailBodyProfileV1(recipe)
 	require.NoError(t, err)
@@ -107,6 +113,11 @@ func TestEmailBodyProfileUnitBudgetByRevision(t *testing.T) {
 	current, err := EmailBodyProfileV1(recipe)
 	require.NoError(t, err)
 	require.Equal(t, 18, current.Rendition.MaxUnits)
+	for _, revision := range []int{-1, 0, 6} {
+		recipe.ImplementationRevision = revision
+		_, err = EmailBodyProfileV1(recipe)
+		require.ErrorContains(t, err, "unsupported")
+	}
 }
 
 func validDecodedEmail() EmailV1 {

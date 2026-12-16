@@ -3,18 +3,24 @@ package document
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 )
 
 const emailLocalCredentialBinding = "credential:" + "email-local"
 
 func EmailBodyProfileV1(recipe EmailRecipeV1) (ProcessingProfileV1, error) {
+	var maxUnits int
+	switch recipe.ImplementationRevision {
+	case 1, 2, 3, 4:
+		maxUnits = 17
+	case 5:
+		maxUnits = 18
+	default:
+		return ProcessingProfileV1{}, fmt.Errorf("unsupported email implementation revision %d", recipe.ImplementationRevision)
+	}
 	fingerprint, err := EmailBodyRecipeFingerprint(recipe)
 	if err != nil {
 		return ProcessingProfileV1{}, err
-	}
-	maxUnits := 17
-	if recipe.ImplementationRevision >= 5 {
-		maxUnits = 18
 	}
 	return emailBodyProfile(fingerprint, maxUnits), nil
 }
