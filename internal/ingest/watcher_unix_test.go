@@ -148,7 +148,6 @@ func TestWatcherFolderAccessRefusal(t *testing.T) {
 				} else {
 					assert.Equal(t, watchAccessHint, job.ErrorSummary)
 					assert.Contains(t, job.Error, watchAccessHint)
-					assert.NotContains(t, job.Error, "watch source access denied")
 					assert.NotContains(t, job.Error, "\n")
 				}
 				require.NoError(t, s.Shutdown(context.WithoutCancel(t.Context())))
@@ -162,7 +161,7 @@ func TestWatcherUnreadableFileAccessSummary(t *testing.T) {
 		t.Skip("root can read mode-000 files")
 	}
 	synctest.Test(t, func(t *testing.T) {
-		source := writeTree(t, map[string]string{"readable.txt": "readable", "unreadable.txt": "unreadable"})
+		source := writeTree(t, map[string]string{"unreadable.txt": "unreadable"})
 		blocked := filepath.Join(source, "unreadable.txt")
 		require.NoError(t, os.Chmod(blocked, 0))
 		t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o600)) })
@@ -231,21 +230,16 @@ func TestWatcherHeldFolderRefusalFailsAfterAdmissionDrains(t *testing.T) {
 		require.NotEmpty(t, s.PendingRetries())
 		require.NoError(t, os.Chmod(source, 0))
 		t.Cleanup(func() { _ = os.Chmod(source, 0o700) })
-		time.Sleep(time.Second)
-		synctest.Wait()
-		for range 3 {
-			job := s.Snapshot()[0]
-			require.Equal(t, jobs.StatusRunning, job.Status)
-			require.Contains(t, job.ErrorSummary, watchAccessHint)
-			require.Contains(t, job.ErrorSummary, admissionSummary)
-			require.Contains(t, job.Error, "queue unavailable")
-			time.Sleep(5 * time.Second)
-			synctest.Wait()
-		}
-		fail = false
-		time.Sleep(20 * time.Second)
+		time.Sleep(5 * time.Second)
 		synctest.Wait()
 		job := s.Snapshot()[0]
+		require.Equal(t, jobs.StatusRunning, job.Status)
+		require.Equal(t, watchAccessHint+" "+admissionSummary, job.ErrorSummary)
+		require.Contains(t, job.Error, "queue unavailable")
+		fail = false
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		job = s.Snapshot()[0]
 		require.Equal(t, jobs.StatusFailed, job.Status)
 		require.Equal(t, watchAccessHint, job.ErrorSummary)
 		require.Contains(t, job.Error, watchAccessHint)

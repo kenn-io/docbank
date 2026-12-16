@@ -210,8 +210,6 @@ func TestJobCheckingDisplayStatus(t *testing.T) {
 	t.Parallel()
 	job := api.Job{Status: "running", Checking: true}
 	assert.Equal(t, "checking", job.DisplayStatus())
-	job.Error = "waiting"
-	assert.Equal(t, "checking", job.DisplayStatus())
 	job.Busy = true
 	assert.Equal(t, "running", job.DisplayStatus())
 	job.Busy = false

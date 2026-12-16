@@ -201,7 +201,7 @@ func TestSupervisorReportsErrorSummary(t *testing.T) {
 	})
 }
 
-func TestSupervisorKeepsOnlyMatchingTerminalSummary(t *testing.T) {
+func TestSupervisorKeepsWrappedTerminalSummaryAndClearsChecking(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New(t.Context(), discardLogger())
 		detail := errors.New("detail")

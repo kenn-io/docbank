@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 )
 
-func TestWatcherScanReportsCheckingAccess(t *testing.T) {
+func TestWatcherReportsCheckingDuringOpenAndScan(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ing := newTestIngester(t)
 		source := t.TempDir()
@@ -29,7 +29,7 @@ func TestWatcherScanReportsCheckingAccess(t *testing.T) {
 		calls := 0
 		watcher.beforeDescend = func(string) {
 			calls++
-			if calls == 2 || calls == 3 {
+			if calls <= 2 {
 				entered <- struct{}{}
 				<-release
 			}
@@ -42,10 +42,9 @@ func TestWatcherScanReportsCheckingAccess(t *testing.T) {
 			assert.True(t, snapshot.Checking)
 			assert.False(t, snapshot.Busy)
 			release <- struct{}{}
-			synctest.Wait()
-			assert.False(t, s.Snapshot()[0].Checking)
-			time.Sleep(time.Second)
 		}
+		synctest.Wait()
+		assert.False(t, s.Snapshot()[0].Checking)
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }
