@@ -639,9 +639,6 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 	status := api.LocalTextStatus{RestartRequired: restartPending}
 	facts := meaningFacts{followed: followed, phase: phase, pending: restartPending}
 	for _, profile := range service.Profiles() {
-		if profile.Name == config.LocalPhotosProfile {
-			continue
-		}
 		if len(profile.QueryEmbeddingBindings) == 0 {
 			continue
 		}

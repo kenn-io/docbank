@@ -169,4 +169,25 @@ func TestDaemonLocalPhotoSearchLifecycle(t *testing.T) {
 	require.Equal(t, "semantic", matched.ActualMode)
 	require.Len(t, matched.Items, 1)
 	require.Empty(t, search("unrelated").Items)
+	require.NoError(t, client.Close())
+	stop()
+	restarted, finishRestart := make(chan struct{}), make(chan struct{})
+	installPhotoRuntime = func(ctx context.Context, _ embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		close(restarted)
+		select {
+		case <-finishRestart:
+			return embedlocal.Installation{Executable: "synthetic", DataDir: dir}, nil
+		case <-ctx.Done():
+			return embedlocal.Installation{}, ctx.Err()
+		}
+	}
+	defer close(finishRestart)
+	startServe(t)
+	client, err = daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	matched = search("matching")
+	<-restarted
+	require.Equal(t, "semantic", matched.ActualMode)
+	require.Empty(t, matched.FallbackReason)
+	require.Len(t, matched.Items, 1)
 }

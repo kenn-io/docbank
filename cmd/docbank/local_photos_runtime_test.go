@@ -69,7 +69,7 @@ func TestLocalPhotoSetupCoalescesAndRespectsWithdrawal(t *testing.T) {
 	t.Cleanup(supervisor.Stop)
 	started, release := make(chan struct{}), make(chan struct{})
 	calls := 0
-	setup := &photoSetup{jobs: supervisor, eligible: func(context.Context) (bool, error) { return true, nil }, initialize: func(context.Context) (bool, error) { calls++; close(started); <-release; return true, nil }}
+	setup := &photoSetup{jobs: supervisor, eligible: func(context.Context) (bool, error) { return true, nil }, active: func(context.Context) (bool, error) { return false, nil }, initialize: func(context.Context) (bool, error) { calls++; close(started); <-release; return true, nil }}
 	require.Equal(t, "models_starting", setup.start(t.Context()))
 	<-started
 	require.Equal(t, "models_starting", setup.start(t.Context()))
@@ -90,7 +90,7 @@ func TestLocalPhotoSetupCoalescesAndRespectsWithdrawal(t *testing.T) {
 		supervisor := jobs.New(t.Context(), slog.Default())
 		t.Cleanup(supervisor.Stop)
 		calls := 0
-		setup := &photoSetup{jobs: supervisor, eligible: func(context.Context) (bool, error) { return true, nil }, active: func(context.Context) (bool, error) { return true, nil }, initialize: func(context.Context) (bool, error) {
+		setup := &photoSetup{jobs: supervisor, eligible: func(context.Context) (bool, error) { return true, nil }, active: func(context.Context) (bool, error) { return calls >= 2, nil }, initialize: func(context.Context) (bool, error) {
 			calls++
 			if calls == 1 {
 				return false, errors.New("download failed")
@@ -148,8 +148,8 @@ func TestLocalPhotosRequireConsentedTextProvider(t *testing.T) {
 	require.NoError(t, err)
 	profiles, err := executableProcessingProfiles(cfg, bundle)
 	require.NoError(t, err)
-	require.False(t, hasTextQueryBinding(nil))
-	require.True(t, hasTextQueryBinding(profiles))
+	require.False(t, hasTextEmbedding(nil))
+	require.True(t, hasTextEmbedding(profiles))
 	active, err := hasConsentedTextQuery(t.Context(), catalog, profiles)
 	require.NoError(t, err)
 	require.False(t, active)
@@ -162,4 +162,15 @@ func TestLocalPhotosRequireConsentedTextProvider(t *testing.T) {
 	active, err = hasConsentedTextQuery(t.Context(), catalog, profiles)
 	require.NoError(t, err)
 	require.True(t, active)
+}
+
+func TestLocalPhotoSetupRestartWithActiveConsent(t *testing.T) {
+	supervisor := jobs.New(t.Context(), slog.Default())
+	t.Cleanup(supervisor.Stop)
+	started, release := make(chan struct{}), make(chan struct{})
+	setup := &photoSetup{jobs: supervisor, eligible: func(context.Context) (bool, error) { return true, nil }, active: func(context.Context) (bool, error) { return true, nil }, initialize: func(context.Context) (bool, error) { close(started); <-release; return true, nil }}
+	t.Cleanup(func() { close(release) })
+	require.Empty(t, setup.start(t.Context()))
+	<-started
+	require.Empty(t, setup.start(t.Context()))
 }

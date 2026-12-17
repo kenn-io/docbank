@@ -408,7 +408,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	processingProfiles[config.LocalFacesProfile] = faceProfile
 	var photoModels *photoSetup
 	var photoEmbeddingWorker atomic.Pointer[processing.EmbeddingWorker]
-	if (inherited || len(selectedProfiles) > 0 || hasTextQueryBinding(processingProfiles)) && !hasImageQueryBinding(processingProfiles) {
+	if (inherited || len(selectedProfiles) > 0 || hasTextEmbedding(processingProfiles)) && !hasImageQueryBinding(processingProfiles) {
 		photoProfile, err := localPhotoProfile()
 		if err != nil {
 			return nil, fmt.Errorf("configure local photos: %w", err)

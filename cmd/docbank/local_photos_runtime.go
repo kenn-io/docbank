@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
@@ -33,18 +35,6 @@ func hasImageQueryBinding(profiles map[string]processing.ProfileConfig) bool {
 		for _, binding := range profile.Profile.Embeddings {
 			provider := profile.EmbeddingProviders[binding.Name]
 			if binding.InputKind == document.EmbeddingInputImage && provider != nil && provider.Descriptor().SupportsTextQuery {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func hasTextQueryBinding(profiles map[string]processing.ProfileConfig) bool {
-	for _, profile := range profiles {
-		for _, binding := range profile.Profile.Embeddings {
-			provider := profile.EmbeddingProviders[binding.Name]
-			if binding.InputKind != document.EmbeddingInputImage && provider != nil && provider.Descriptor().SupportsTextQuery {
 				return true
 			}
 		}
@@ -114,8 +104,12 @@ func resolvePhotoModel(ctx context.Context, installation embedlocal.Installation
 		args = append(args, "--offline")
 	}
 	cmd := consolewindow.CommandContext(ctx, installation.Executable, args...)
+	cmd.WaitDelay = 5 * time.Second
 	output, err := cmd.Output()
 	if err != nil {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			return "", fmt.Errorf("resolve photo model: %w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+		}
 		return "", fmt.Errorf("resolve photo model: %w", err)
 	}
 	return strings.TrimSpace(string(output)), nil
@@ -165,19 +159,20 @@ func (p *photoSetup) start(ctx context.Context) string {
 	if !eligible {
 		return "consent_required"
 	}
+	active, err := p.active(ctx)
+	if err != nil {
+		return "provider_unavailable"
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.ready {
-		active, err := p.active(ctx)
-		if err != nil {
-			return "provider_unavailable"
-		}
+	if p.ready && active {
+		return ""
+	}
+	p.ready = false
+	if p.running {
 		if active {
 			return ""
 		}
-		p.ready = false
-	}
-	if p.running {
 		return p.state
 	}
 	reason := "models_starting"
@@ -205,6 +200,9 @@ func (p *photoSetup) start(ctx context.Context) string {
 		p.running, p.failed = false, true
 		p.state = "provider_unavailable"
 		return "provider_unavailable"
+	}
+	if active {
+		return ""
 	}
 	return reason
 }
