@@ -1894,6 +1894,11 @@ export interface CustodianResolveRequest {
   person_id: string;
 }
 
+export interface DaemonKeyExclusions {
+  fingerprints: string[];
+  overflow: boolean;
+}
+
 export interface Identity {
   node_id: number;
   sha256: string;
@@ -10000,6 +10005,8 @@ nonce: string;
 };
 
 export type ChallengeDaemon200 = {
+  exclusions: DaemonKeyExclusions;
+  exclusions_proof: string;
   proof: string;
 };
 

@@ -185,7 +185,9 @@ func OpenAPIYAML() ([]byte, error) {
 	doc.AddOperation(&huma.Operation{OperationID: "challengeDaemon", Method: http.MethodGet, Path: config.DaemonChallengePath,
 		Parameters: []*huma.Param{{Name: "nonce", In: openAPIQueryLocation, Required: true, Schema: &huma.Schema{Type: "string"}}},
 		Responses: map[string]*huma.Response{"200": {Description: "Daemon ownership proof", Content: map[string]*huma.MediaType{jsonMediaType: {Schema: huma.SchemaFromType(doc.Components.Schemas, reflect.TypeFor[struct {
-			Proof string `json:"proof"`
+			Proof           string                     `json:"proof"`
+			Exclusions      config.DaemonKeyExclusions `json:"exclusions"`
+			ExclusionsProof string                     `json:"exclusions_proof"`
 		}]())}}}}})
 	doc.AddOperation(&huma.Operation{OperationID: "challengeAPIKey", Method: http.MethodGet, Path: config.DaemonKeyChallengePath,
 		Parameters: []*huma.Param{{Name: "nonce", In: openAPIQueryLocation, Required: true, Schema: &huma.Schema{Type: openAPIStringType}}},

@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -99,6 +100,74 @@ func (s ServerConfig) ClientName(key string) string {
 		}
 	}
 	return name
+}
+
+// DaemonKeyExclusions contains only nonce-bound fingerprints.
+type DaemonKeyExclusions struct {
+	Fingerprints []string `json:"fingerprints"`
+	Overflow     bool     `json:"overflow"`
+}
+
+const maxExclusionKeys = 48
+
+// ExclusionFingerprint binds an existing key digest to this daemon and challenge.
+func ExclusionFingerprint(token string, nonce []byte, digest [sha256.Size]byte) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	_, _ = mac.Write([]byte("docbank-daemon-exclusion-v1\x00"))
+	_, _ = mac.Write(nonce)
+	_, _ = mac.Write(digest[:])
+	return base64.RawStdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// KeyExclusions fails closed on overflow while keeping ownership responses bounded.
+func (s ServerConfig) KeyExclusions(token string, nonce []byte) DaemonKeyExclusions {
+	result := DaemonKeyExclusions{Fingerprints: []string{}}
+	for _, client := range s.Clients {
+		if client.keyHash == [sha256.Size]byte{} {
+			continue
+		}
+		if len(result.Fingerprints) == maxExclusionKeys {
+			return DaemonKeyExclusions{Fingerprints: []string{}, Overflow: true}
+		}
+		result.Fingerprints = append(result.Fingerprints, ExclusionFingerprint(token, nonce, client.keyHash))
+	}
+	return result
+}
+
+// ExclusionsProof authenticates the complete ordered exclusion data and nonce.
+func ExclusionsProof(token string, nonce []byte, exclusions DaemonKeyExclusions) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	_, _ = mac.Write([]byte("docbank-daemon-exclusions-proof-v1\x00"))
+	_, _ = mac.Write(nonce)
+	if exclusions.Overflow {
+		_, _ = mac.Write([]byte{1})
+	} else {
+		_, _ = mac.Write([]byte{0})
+	}
+	for _, fingerprint := range exclusions.Fingerprints {
+		_, _ = mac.Write([]byte(fingerprint))
+		_, _ = mac.Write([]byte{0})
+	}
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyExclusionsProof rejects missing, malformed or modified exclusion data.
+func VerifyExclusionsProof(token string, nonce []byte, exclusions DaemonKeyExclusions, got string) bool {
+	if exclusions.Fingerprints == nil || len(exclusions.Fingerprints) > maxExclusionKeys || (exclusions.Overflow && len(exclusions.Fingerprints) != 0) {
+		return false
+	}
+	for _, fingerprint := range exclusions.Fingerprints {
+		decoded, err := base64.RawStdEncoding.DecodeString(fingerprint)
+		if err != nil || len(decoded) != sha256.Size {
+			return false
+		}
+	}
+	decoded, err := hex.DecodeString(got)
+	if err != nil {
+		return false
+	}
+	expected, _ := hex.DecodeString(ExclusionsProof(token, nonce, exclusions))
+	return hmac.Equal(decoded, expected)
 }
 
 // DaemonAuthProof returns the domain-separated HMAC for nonce using the per-run daemon

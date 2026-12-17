@@ -54,7 +54,8 @@ type Connection struct {
 
 	// pinned is set only on ownership-proven connections. A transfer
 	// connection repeats the proof against this record.
-	pinned *pinnedDaemon
+	pinned     *pinnedDaemon
+	exclusions *exclusionSnapshot
 }
 
 // ErrBackupRepositoryNotConfigured identifies only the absent configuration
@@ -388,7 +389,22 @@ func NewAPIKeyExclusionPolicy(forbidden string) APIKeyExclusionPolicy {
 			return false
 		}
 		keyHash := sha256.Sum256([]byte(c.key))
-		return subtle.ConstantTimeCompare(forbiddenHash[:], keyHash[:]) != 1
+		if subtle.ConstantTimeCompare(forbiddenHash[:], keyHash[:]) == 1 {
+			return false
+		}
+		if c.exclusions != nil {
+			snapshot := c.exclusions
+			if !snapshot.verified || snapshot.data.Overflow {
+				return false
+			}
+			fingerprint := config.ExclusionFingerprint(snapshot.token, snapshot.nonce, forbiddenHash)
+			for _, candidate := range snapshot.data.Fingerprints {
+				if subtle.ConstantTimeCompare([]byte(fingerprint), []byte(candidate)) == 1 {
+					return false
+				}
+			}
+		}
+		return true
 	}
 }
 

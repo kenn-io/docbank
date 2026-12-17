@@ -584,9 +584,13 @@ func (s *Server) registerChallenge(mux *http.ServeMux) {
 				"nonce must be 32 bytes encoded as hexadecimal"))
 			return
 		}
+		exclusions := s.deps.Cfg.Server.KeyExclusions(s.deps.ShutdownToken, nonce)
 		writeJSON(w, http.StatusOK, struct {
-			Proof string `json:"proof"`
-		}{Proof: config.DaemonAuthProof(s.deps.ShutdownToken, nonce)})
+			Proof           string                     `json:"proof"`
+			Exclusions      config.DaemonKeyExclusions `json:"exclusions"`
+			ExclusionsProof string                     `json:"exclusions_proof"`
+		}{Proof: config.DaemonAuthProof(s.deps.ShutdownToken, nonce), Exclusions: exclusions,
+			ExclusionsProof: config.ExclusionsProof(s.deps.ShutdownToken, nonce, exclusions)})
 	})
 }
 
