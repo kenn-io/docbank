@@ -14,12 +14,12 @@ workflows:
         - 'astral-sh/setup-uv@v10.3.3'
         - 'jdx/mise-action@v5.2.6'
         - 'kenn-io/actions@main'
-        - 'kenn-io/kit@v0.69.1'
+        - 'kenn-io/kit@v0.70.0'
         - 'step-security/golangci-lint-action@v9.3.0'
     '.github/workflows/container.yml':
         - 'actions/checkout@v7.0.1'
         - 'kenn-io/actions@main'
-        - 'kenn-io/kit@v0.69.1'
+        - 'kenn-io/kit@v0.70.0'
     '.github/workflows/render-pdf-image.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/render-pdf-pr.yml': []
@@ -28,13 +28,13 @@ workflows:
         - 'actions/setup-go@v7.0.0'
         - 'actions/setup-node@v7.1.0'
         - 'kenn-io/actions@main'
-        - 'kenn-io/kit@v0.69.1'
+        - 'kenn-io/kit@v0.70.0'
     '.github/workflows/sibling-pins.yml':
         - 'kenn-io/actions@main'
     '.github/workflows/workflow-validation.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
-        - 'kenn-io/kit@v0.69.1'
+        - 'kenn-io/kit@v0.70.0'
         - 'step-security/jactionlint@v2.2.0'
 dependencies:
     'actions/cache@v6.1.0':
@@ -86,9 +86,9 @@ dependencies:
             - 'actions/checkout@v7.0.1'
             - 'actions/setup-go@v7.0.0'
             - 'step-security/paths-filter@v4.0.3'
-    'kenn-io/kit@v0.69.1':
-        ref: 'v0.69.1'
-        commit: 'sha1-b33699142f38e39ff7d7a9bda2d39b82e8889c22'
+    'kenn-io/kit@v0.70.0':
+        ref: 'v0.70.0'
+        commit: 'sha1-01ae26d08387c0709e2fb63e9e9d3923a1c715e3'
         owner_id: 259885253
         repo_id: 1238000987
     'step-security/golangci-lint-action@v9.3.0':
