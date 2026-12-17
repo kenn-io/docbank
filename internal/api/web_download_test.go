@@ -729,6 +729,8 @@ func TestWebZIPEntryVerificationFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	require.Contains(t, string(data), `"phase":"error"`)
+	require.Contains(t, string(data), `"code":"zip_entry_damaged"`)
+	require.NotContains(t, string(data), "run docbank verify")
 	require.NotContains(t, string(data), `"phase":"ready"`)
 	files, err := os.ReadDir(filepath.Join(filepath.Dir(s.DBPath), "web-downloads"))
 	require.NoError(t, err)

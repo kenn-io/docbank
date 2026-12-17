@@ -2562,7 +2562,7 @@ the requested bytes, a window's cost grows in proportion to its offset.
 (default 100, maximum 1000), and `offset` (default 0) in directory order.
 Each item has a sanitized `path`, uncompressed `size` in bytes, `modified` date,
 and `directory`, `encrypted`, `unsupported`, and `ambiguous` flags. Use the
-returned path exactly. Docbank normalizes separators and traversal segments
+returned path exactly. Docbank normalizes separators and traversal segments,
 escapes invalid UTF-8 bytes and percent signs, and replaces controls and
 bidirectional formatting characters.
 Paths that become identical are ambiguous across the entire archive.
@@ -2579,6 +2579,9 @@ with the URL-encoded `path` query parameter. Missing paths return
 entries other than unencrypted stored or deflated regular files return
 `422 zip_entry_unsupported`. The three identity headers describe the archive.
 The API imposes no separate entry size cap; the declared size bounds the stream.
+Browser previews cap entries at 64 MiB. For a browser's ZIP entry ticket,
+`X-Docbank-Blob-Hash` and `X-Docbank-Blob-Size` identify the entry bytes, while
+`X-Docbank-Content-Version` identifies the archive version.
 The daemon checks its length and
 CRC, and reads through the end of the archive to verify the blob on every
 open. Discard the result if the transfer fails or the `Content-Digest` trailer

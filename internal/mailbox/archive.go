@@ -84,7 +84,7 @@ func ListArchive(ctx context.Context, r io.ReaderAt, size int64) ([]ArchiveEntry
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		if err != nil && !errors.Is(err, zip.ErrFormat) {
+		if err != nil && !errors.Is(err, zip.ErrFormat) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, err
 		}
 		entry := ArchiveEntry{

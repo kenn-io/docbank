@@ -1,6 +1,7 @@
 package api
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -25,6 +26,7 @@ type ZIPEntryPage struct {
 }
 
 var errZIPListingCanceled = errors.New("ZIP directory load canceled")
+var errZIPEntryDamaged = errors.New("ZIP entry is damaged")
 
 type zipDirectories struct {
 	blobs *blob.Store
@@ -128,6 +130,14 @@ func (z *zipDirectories) find(ctx context.Context, v store.ContentVersion, path 
 func streamZIPEntry(ctx context.Context, dst io.Writer, stream packstore.VerifiedReadCloser, entry mailbox.ArchiveEntry) ([]byte, error) {
 	digest := sha256.New()
 	if err := mailbox.CopyArchiveEntry(ctx, io.MultiWriter(dst, digest), stream, entry); err != nil {
+		if errors.Is(err, zip.ErrFormat) || errors.Is(err, zip.ErrChecksum) || errors.Is(err, zip.ErrAlgorithm) {
+			if verifyErr := stream.Verify(); verifyErr != nil {
+				return nil, verifyErr
+			}
+			if stream.Verified() {
+				return nil, errZIPEntryDamaged
+			}
+		}
 		return nil, err
 	}
 	if err := stream.Verify(); err != nil {

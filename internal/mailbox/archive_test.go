@@ -123,14 +123,21 @@ func TestArchiveEntryVerification(t *testing.T) {
 
 func TestArchiveDamagedMemberIsolation(t *testing.T) {
 	t.Parallel()
-	for _, damage := range []string{"header", "size"} {
+	for _, damage := range []string{"header", "size", "offset", "short header"} {
 		t.Run(damage, func(t *testing.T) {
 			raw := browseZIP(t, zip.Store, "damaged", "intact")
 			if damage == "header" {
 				raw[0] = 0
-			} else {
+			} else if damage == "size" {
 				central := bytes.Index(raw, []byte("PK\x01\x02"))
 				binary.LittleEndian.PutUint32(raw[central+20:], uint32(len(raw)))
+			} else {
+				central := bytes.Index(raw, []byte("PK\x01\x02"))
+				offset := len(raw) + 1
+				if damage == "short header" {
+					offset = len(raw) - 1
+				}
+				binary.LittleEndian.PutUint32(raw[central+42:], uint32(offset))
 			}
 			entries, err := ListArchive(t.Context(), bytes.NewReader(raw), int64(len(raw)))
 			require.NoError(t, err)
@@ -147,6 +154,22 @@ func TestArchiveDamagedMemberIsolation(t *testing.T) {
 			require.Equal(t, "sample", out.String())
 		})
 	}
+}
+
+func TestArchiveCommentEndRecord(t *testing.T) {
+	t.Parallel()
+	raw := browseZIP(t, zip.Store, "intact.mbox")
+	end := len(raw) - 22
+	binary.LittleEndian.PutUint16(raw[end+20:], 22)
+	comment := make([]byte, 22)
+	binary.LittleEndian.PutUint32(comment, 0x06054b50)
+	raw = append(raw, comment...)
+	entries, err := ListArchive(t.Context(), bytes.NewReader(raw), int64(len(raw)))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "intact.mbox", entries[0].Path)
+	_, err = PreflightZIP(t.Context(), bytes.NewReader(raw), int64(len(raw)), DefaultArchiveLimits())
+	require.NoError(t, err)
 }
 
 type archiveHeaderReader struct {

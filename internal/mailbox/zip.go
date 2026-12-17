@@ -62,7 +62,7 @@ func preflightDirectory(r io.ReaderAt, size int64, maxEntries int, allowEmpty bo
 		return nil, err
 	}
 	at := -1
-	for i := len(tail) - 22; i >= 0; i-- {
+	for i := 0; i+22 <= len(tail); i++ {
 		if binary.LittleEndian.Uint32(tail[i:]) == 0x06054b50 {
 			if i+22+int(binary.LittleEndian.Uint16(tail[i+20:])) != len(tail) {
 				continue

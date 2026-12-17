@@ -394,6 +394,11 @@ func registerWebDownload(
 		closeFileErr := file.Close()
 		if err := errors.Join(copyErr, closeStreamErr, closeFileErr); err != nil ||
 			!stream.Verified() || progress.written != contentSize {
+			if errors.Is(copyErr, errZIPEntryDamaged) && closeStreamErr == nil && closeFileErr == nil {
+				_ = report(webDownloadEvent{Phase: webDownloadErrorPhase, Total: contentSize,
+					Code: "zip_entry_damaged", Detail: "The ZIP entry is damaged and could not be verified"})
+				return
+			}
 			_ = report(webDownloadEvent{
 				Phase: webDownloadErrorPhase, Total: contentSize,
 				Detail: "Docbank could not verify the complete document; run docbank verify",
