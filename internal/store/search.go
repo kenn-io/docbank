@@ -1163,8 +1163,7 @@ func (s *Store) semanticSearchCoverageTx(ctx context.Context, tx metadataQuerier
 ) (required, complete int, retErr error) {
 	var err error
 	if opts.PhotoScope != nil && inputKind == document.EmbeddingInputImage {
-		scopeSQL, args := liveSearchScopeSQL(searchFilterSQL(opts, s.postgresSchema != "", 0))
-		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) `+scopeSQL+` AND EXISTS (SELECT 1 FROM photo_files f JOIN photo_assets a ON a.display_file_id=f.file_id WHERE f.node_id=n.id AND a.kind='photo' AND a.hidden_at IS NULL)`, args...).Scan(&required)
+		required, err = s.photoSearchScopeCountTx(ctx, tx, opts)
 	} else {
 		required, err = s.liveSearchScopeCount(ctx, tx, opts)
 	}
@@ -1180,6 +1179,19 @@ func (s *Store) semanticSearchCoverageTx(ctx context.Context, tx metadataQuerier
 	return required, complete, err
 }
 
+func (s *Store) photoSearchScopeCountTx(ctx context.Context, tx metadataQuerier, opts SearchOptions) (int, error) {
+	if opts.PhotoScope == nil {
+		return s.liveSearchScopeCount(ctx, tx, opts)
+	}
+	scopeSQL, args := liveSearchScopeSQL(searchFilterSQL(opts, s.postgresSchema != "", 0))
+	var count int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) `+scopeSQL+`
+		AND EXISTS (SELECT 1 FROM photo_files f JOIN photo_assets a ON a.display_file_id=f.file_id WHERE f.node_id=n.id AND a.kind='photo' AND a.hidden_at IS NULL)
+		AND (NOT EXISTS (SELECT 1 FROM visual_preview_generations g WHERE g.content_version_id=n.current_version_id AND g.state IN ('unsupported','failed'))
+			OR EXISTS (SELECT 1 FROM visual_preview_generations g WHERE g.content_version_id=n.current_version_id AND g.state='ready'))`, args...).Scan(&count)
+	return count, err
+}
+
 // PhotoSearchScopeCount counts the indexable photos in a search scope, even
 // before a vector index exists.
 func (s *Store) PhotoSearchScopeCount(ctx context.Context, opts SearchOptions) (int, error) {
@@ -1190,7 +1202,7 @@ func (s *Store) PhotoSearchScopeCount(ctx context.Context, opts SearchOptions) (
 	var count int
 	err = s.withSearchOptionsTx(ctx, normalized, func(tx *sql.Tx, normalized SearchOptions) error {
 		var err error
-		count, _, err = s.semanticSearchCoverageTx(ctx, tx, "", "", document.EmbeddingInputImage, "", normalized)
+		count, err = s.photoSearchScopeCountTx(ctx, tx, normalized)
 		return err
 	})
 	return count, err

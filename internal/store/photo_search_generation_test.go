@@ -189,3 +189,38 @@ func TestPhotoSemanticCoverageExcludesVideo(t *testing.T) {
 	browsePhotoNode(t, s, "photo.jpg", browseHash("photo"), "image/jpeg")
 	check(1)
 }
+
+func TestPhotoSemanticCoverageExcludesTerminalPreviews(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
+	check := func(want int) {
+		t.Helper()
+		count, err := s.PhotoSearchScopeCount(t.Context(), SearchOptions{PhotoScope: &request})
+		require.NoError(t, err)
+		require.Equal(t, want, count)
+		err = s.withSearchOptionsTx(t.Context(), SearchOptions{PhotoScope: &request}, func(tx *sql.Tx, opts SearchOptions) error {
+			required, complete, err := s.semanticSearchCoverageTx(t.Context(), tx, "profile", "binding", document.EmbeddingInputImage, "space", opts)
+			require.NoError(t, err)
+			require.Equal(t, want, required)
+			require.Zero(t, complete)
+			return nil
+		})
+		require.NoError(t, err)
+	}
+	heic := browsePhotoNode(t, s, "photo.heic", browseHash("heic"), "image/heic")
+	check(1)
+	_, err := s.PublishVisualPreviewGeneration(t.Context(), heic.CurrentVersionID, terminalVisualPreviewWithRecipe(t, heic.BlobHash, visualPreviewRecipe(), document.VisualPreviewUnsupported, "unsupported_media_type"), nil)
+	require.NoError(t, err)
+	check(0)
+	photo := browsePhotoNode(t, s, "photo.jpg", browseHash("supported"), "image/jpeg")
+	check(1)
+	_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, terminalVisualPreviewWithRecipe(t, photo.BlobHash, visualPreviewRecipe(), document.VisualPreviewFailed, "decode_failed"), nil)
+	require.NoError(t, err)
+	check(0)
+	recipe := visualPreviewRecipe()
+	recipe.MaxEdgePixels++
+	_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, readyVisualPreviewWithRecipe(t, photo.BlobHash, browseHash("ready-output"), 9, recipe), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+	require.NoError(t, err)
+	check(1)
+}
