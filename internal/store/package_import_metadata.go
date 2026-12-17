@@ -143,9 +143,6 @@ func exportPackageImportMetadata(ctx context.Context, q metadataQuerier, write m
 			_ = jobs.Close()
 			return err
 		}
-		if !validPackageImportFailureCode(job.State, job.FailureCode) {
-			return ErrPackageConflict
-		}
 		if err := writePackageImportMetadataRow(write, metadataPackageImportJobType, job); err != nil {
 			_ = jobs.Close()
 			return err
@@ -208,8 +205,7 @@ func importPackageImportMetadata(ctx context.Context, tx *sql.Tx, row metadataPa
 		return err
 	case metadataPackageImportJobType:
 		job, err := canonical.Decode[packageImportJobRow](row.CanonicalJSON)
-		bindingErr := validatePackageImportJobRequest(job.PackageImportJobRequest)
-		if err != nil || bindingErr != nil ||
+		if err != nil || validatePackageImportJobRequest(job.PackageImportJobRequest) != nil ||
 			!slices.Contains(packageImportJobStates, job.State) || !validPackageImportFailureCode(job.State, job.FailureCode) || job.CreatedAt == "" || job.UpdatedAt == "" {
 			return fmt.Errorf("%w: package import job %s", ErrPackageConflict, job.ID)
 		}
