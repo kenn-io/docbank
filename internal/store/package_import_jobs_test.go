@@ -37,7 +37,6 @@ func checkPackageImportJobAdmissionReplaysExactOperation(t *testing.T, newStore 
 	changed.RequestSHA256 = fakeHash("ac")
 	_, err = s.AdmitPackageImport(t.Context(), run, packageRequest, changed)
 	require.ErrorIs(t, err, ErrPackageConflict)
-
 }
 
 func checkPackageImportJobAdmissionRejectsSecondOperationForPackage(t *testing.T, newStore func(*testing.T) *Store) {
