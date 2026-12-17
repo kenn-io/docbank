@@ -408,11 +408,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	processingProfiles[config.LocalFacesProfile] = faceProfile
 	var photoModels *photoSetup
 	var photoEmbeddingWorker atomic.Pointer[processing.EmbeddingWorker]
-	consentedText, err := hasConsentedTextQuery(sigCtx, s, processingProfiles)
-	if err != nil {
-		return nil, fmt.Errorf("check text search consent: %w", err)
-	}
-	if (consentedText || inherited || len(selectedProfiles) > 0) && !hasImageQueryBinding(processingProfiles) {
+	if (inherited || len(selectedProfiles) > 0 || hasTextQueryBinding(processingProfiles)) && !hasImageQueryBinding(processingProfiles) {
 		photoProfile, err := localPhotoProfile()
 		if err != nil {
 			return nil, fmt.Errorf("configure local photos: %w", err)
@@ -457,6 +453,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return hasConsentedTextQuery(ctx, s, processingProfiles)
 		}}
 		photoModels.eligible = setup.InheritedConsentEligible
+		photoModels.active = func(ctx context.Context) (bool, error) {
+			return processingService.ProfileConsentActive(ctx, config.LocalPhotosProfile)
+		}
 		photoModels.initialize = func(ctx context.Context) (bool, error) {
 			active, err := setup.InitializeInherited(ctx, true)
 			if active && err == nil {

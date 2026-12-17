@@ -25,13 +25,21 @@ it.each([
     false,
     "Image search isn't set up. Showing matches based on photo details.",
   ],
-  ["models_starting", false, "Setting up photo search. Showing matches based on photo details."],
+  [
+    "models_starting",
+    false,
+    "Setting up photo search. Showing matches based on photo details. Search again once ready.",
+  ],
   [
     "models_downloading",
     false,
-    "Downloading photo models (about 650 MB). Showing matches based on photo details.",
+    "Downloading photo models (about 650 MB). Showing matches based on photo details. Search again once ready.",
   ],
-  ["index_building", false, "Indexing photos. Showing matches based on photo details."],
+  [
+    "index_building",
+    false,
+    "Indexing photos. Showing matches based on photo details. Search again once ready.",
+  ],
   ["", true, "Some photos aren't indexed yet. Showing available image matches."],
 ] as const)("explains image search status: %s incomplete: %s", (reason, incomplete, message) => {
   render(PhotoSearchStatus, {

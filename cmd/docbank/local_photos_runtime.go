@@ -40,6 +40,18 @@ func hasImageQueryBinding(profiles map[string]processing.ProfileConfig) bool {
 	return false
 }
 
+func hasTextQueryBinding(profiles map[string]processing.ProfileConfig) bool {
+	for _, profile := range profiles {
+		for _, binding := range profile.Profile.Embeddings {
+			provider := profile.EmbeddingProviders[binding.Name]
+			if binding.InputKind != document.EmbeddingInputImage && provider != nil && provider.Descriptor().SupportsTextQuery {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func hasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles map[string]processing.ProfileConfig) (bool, error) {
 	for _, profile := range profiles {
 		_, fingerprints, err := document.CanonicalProfile(profile.Profile)
@@ -125,6 +137,7 @@ type photoSetup struct {
 	running, failed, ready bool
 	state                  string
 	eligible               func(context.Context) (bool, error)
+	active                 func(context.Context) (bool, error)
 	initialize             func(context.Context) (bool, error)
 	jobs                   *jobs.Supervisor
 }
@@ -155,7 +168,14 @@ func (p *photoSetup) start(ctx context.Context) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.ready {
-		return ""
+		active, err := p.active(ctx)
+		if err != nil {
+			return "provider_unavailable"
+		}
+		if active {
+			return ""
+		}
+		p.ready = false
 	}
 	if p.running {
 		return p.state

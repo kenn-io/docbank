@@ -90,7 +90,7 @@ func TestLocalPhotoSetupCoalescesAndRespectsWithdrawal(t *testing.T) {
 		supervisor := jobs.New(t.Context(), slog.Default())
 		t.Cleanup(supervisor.Stop)
 		calls := 0
-		setup := &photoSetup{jobs: supervisor, eligible: func(context.Context) (bool, error) { return true, nil }, initialize: func(context.Context) (bool, error) {
+		setup := &photoSetup{jobs: supervisor, eligible: func(context.Context) (bool, error) { return true, nil }, active: func(context.Context) (bool, error) { return true, nil }, initialize: func(context.Context) (bool, error) {
 			calls++
 			if calls == 1 {
 				return false, errors.New("download failed")
@@ -100,6 +100,30 @@ func TestLocalPhotoSetupCoalescesAndRespectsWithdrawal(t *testing.T) {
 		require.Equal(t, "models_starting", setup.start(t.Context()))
 		synctest.Wait()
 		require.Equal(t, "provider_unavailable", setup.start(t.Context()))
+		synctest.Wait()
+		require.Empty(t, setup.start(t.Context()))
+		require.Equal(t, 2, calls)
+	})
+}
+
+func TestLocalPhotoSetupRenewsRevokedConsent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		supervisor := jobs.New(t.Context(), slog.Default())
+		t.Cleanup(supervisor.Stop)
+		eligible, active, calls := true, false, 0
+		setup := &photoSetup{
+			jobs:       supervisor,
+			eligible:   func(context.Context) (bool, error) { return eligible, nil },
+			active:     func(context.Context) (bool, error) { return active, nil },
+			initialize: func(context.Context) (bool, error) { calls++; active = true; return true, nil },
+		}
+		require.Equal(t, "models_starting", setup.start(t.Context()))
+		synctest.Wait()
+		require.Empty(t, setup.start(t.Context()))
+		eligible, active = false, false
+		require.Equal(t, "consent_required", setup.start(t.Context()))
+		eligible = true
+		require.Equal(t, "models_starting", setup.start(t.Context()))
 		synctest.Wait()
 		require.Empty(t, setup.start(t.Context()))
 		require.Equal(t, 2, calls)
@@ -124,6 +148,8 @@ func TestLocalPhotosRequireConsentedTextProvider(t *testing.T) {
 	require.NoError(t, err)
 	profiles, err := executableProcessingProfiles(cfg, bundle)
 	require.NoError(t, err)
+	require.False(t, hasTextQueryBinding(nil))
+	require.True(t, hasTextQueryBinding(profiles))
 	active, err := hasConsentedTextQuery(t.Context(), catalog, profiles)
 	require.NoError(t, err)
 	require.False(t, active)
