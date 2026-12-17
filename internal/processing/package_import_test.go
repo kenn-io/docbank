@@ -791,5 +791,5 @@ func TestPackageInputVerificationRejectsSameSizeMetadataReplacement(t *testing.T
 	require.NoError(t, os.Remove(file))
 	err = verifyPackageInputFile(t.Context(), resolver, volume, ref)
 	require.ErrorIs(t, err, store.ErrPackageConflict)
-	require.NotErrorIs(t, err, errPackageSourceChanged, "open errors alone do not prove source drift")
+	require.ErrorIs(t, err, errPackageSourceChanged)
 }

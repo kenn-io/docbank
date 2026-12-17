@@ -66,31 +66,23 @@ const (
 	packageJobRunning = "running"
 
 	PackageImportSourceChanged = "source_changed"
-	maxPackageImportJobBytes   = 128 << 10
 )
 
 func validPackageImportFailureCode(state, code string) bool {
 	return code == "" || state == packageStateFailed && code == PackageImportSourceChanged
 }
 
-func decodePackageImportJobJSON(raw []byte) (map[string]any, error) {
-	if len(raw) < 2 || len(raw) > maxPackageImportJobBytes {
-		return nil, ErrPackageConflict
-	}
-	binding, err := canonical.Decode[map[string]any](raw)
-	if err != nil {
-		return nil, ErrPackageConflict
-	}
-	return binding, nil
-}
-
-func validatePackageImportJobRequest(request PackageImportJobRequest) (map[string]any, error) {
+func validatePackageImportJobRequest(request PackageImportJobRequest) error {
 	if validateUUIDv4(request.ID) != nil || validateUUIDv4(request.OperationID) != nil ||
 		validateUUIDv4(request.PreflightID) != nil || validateUUIDv4(request.PackageID) != nil ||
-		request.Owner == "" || len(request.Owner) > 256 || !canonical.IsSHA256Hex(request.RequestSHA256) {
-		return nil, ErrPackageConflict
+		request.Owner == "" || len(request.Owner) > 256 || !canonical.IsSHA256Hex(request.RequestSHA256) ||
+		len(request.JobJSON) < 2 || len(request.JobJSON) > 128<<10 {
+		return ErrPackageConflict
 	}
-	return decodePackageImportJobJSON(request.JobJSON)
+	if _, err := canonical.Decode[map[string]any](request.JobJSON); err != nil {
+		return ErrPackageConflict
+	}
+	return nil
 }
 
 func loadPackageImportJobTx(ctx context.Context, q metadataQuerier, id string) (PackageImportJob, error) {
@@ -127,8 +119,7 @@ func packageImportJobByOperationTx(ctx context.Context, q metadataQuerier, owner
 func (s *Store) AdmitPackageImport(ctx context.Context, run IngestRun, pkg PackageRequest,
 	request PackageImportJobRequest,
 ) (PackageImportJob, error) {
-	jobBinding, err := validatePackageImportJobRequest(request)
-	if err != nil {
+	if err := validatePackageImportJobRequest(request); err != nil {
 		return PackageImportJob{}, err
 	}
 	if err := validatePackageRequest(pkg); err != nil {
@@ -140,7 +131,7 @@ func (s *Store) AdmitPackageImport(ctx context.Context, run IngestRun, pkg Packa
 		return PackageImportJob{}, ErrPackageConflict
 	}
 	var result PackageImportJob
-	err = s.withLogicalTx(ctx, func(tx *sql.Tx) error {
+	err := s.withLogicalTx(ctx, func(tx *sql.Tx) error {
 		stored, err := packageImportJobByOperationTx(ctx, tx, request.Owner, request.OperationID, s.postgresSchema != "")
 		// A racing retry arrives with a freshly allocated package ID, so the
 		// package identity is deliberately not part of the replay comparison.
@@ -164,7 +155,8 @@ func (s *Store) AdmitPackageImport(ctx context.Context, run IngestRun, pkg Packa
 		if err != nil {
 			return err
 		}
-		if sourceLocator == "" || jobBinding["source_kind"] != sourceKind ||
+		jobBinding, err := canonical.Decode[map[string]any](request.JobJSON)
+		if err != nil || sourceLocator == "" || jobBinding["source_kind"] != sourceKind ||
 			jobBinding["source_locator"] != sourceLocator ||
 			blocking || profile != pkg.ProfileSHA256 || profileJSON != pkg.ProfileJSON ||
 			mapping != pkg.MappingSHA256 || mappingJSON != pkg.MappingJSON ||

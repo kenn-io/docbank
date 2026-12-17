@@ -208,7 +208,7 @@ func importPackageImportMetadata(ctx context.Context, tx *sql.Tx, row metadataPa
 		return err
 	case metadataPackageImportJobType:
 		job, err := canonical.Decode[packageImportJobRow](row.CanonicalJSON)
-		_, bindingErr := validatePackageImportJobRequest(job.PackageImportJobRequest)
+		bindingErr := validatePackageImportJobRequest(job.PackageImportJobRequest)
 		if err != nil || bindingErr != nil ||
 			!slices.Contains(packageImportJobStates, job.State) || !validPackageImportFailureCode(job.State, job.FailureCode) || job.CreatedAt == "" || job.UpdatedAt == "" {
 			return fmt.Errorf("%w: package import job %s", ErrPackageConflict, job.ID)
