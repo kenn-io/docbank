@@ -133,7 +133,7 @@ func serverModelFamily(model string) string {
 	switch {
 	case strings.HasPrefix(model, "gemini-embedding-2"):
 		return "gemini"
-	case model == "embeddinggemma" || strings.HasPrefix(model, "embeddinggemma-2-text-") || strings.HasPrefix(model, "embeddinggemma2-text-"):
+	case model == "embeddinggemma" || model == "ggml-org/embeddinggemma-300M-GGUF" || strings.HasPrefix(model, "embeddinggemma-2-text-") || strings.HasPrefix(model, "embeddinggemma2-text-"):
 		return "embeddinggemma"
 	default:
 		return ""
@@ -378,6 +378,7 @@ func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, 
 // This selector names the text GGUF catalogued in Kenn Kit #528. It does
 // not select a vision projector or open a raw-file lane.
 const nemotron35TextModel = "maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M"
+const nemotron35Embed1BTextModel = "W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M"
 
 func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTextTarget, direct bool, fallback string) (config.EmbeddingProfileConfig, error) {
 	identity := store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
@@ -392,6 +393,8 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 		if direct || target.EmbeddingDimensions != 4096 {
 			return p, fmt.Errorf("embedding model %q requires text input and 4096 dimensions", target.EmbeddingModel)
 		}
+	}
+	if target.EmbeddingModel == nemotron35TextModel || target.EmbeddingModel == nemotron35Embed1BTextModel {
 		input.Document.Template = "passage: {{content}}"
 		input.Query.Template = "query: {{content}}"
 	}

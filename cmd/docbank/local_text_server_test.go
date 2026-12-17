@@ -548,8 +548,11 @@ func TestLocalTextServerModelInput(t *testing.T) {
 		{"embeddinggemma:latest", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"embeddinggemma-2-text-r914f7f8", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"embeddinggemma2-text-f32-768-v1", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
+		{"ggml-org/embeddinggemma-300M-GGUF:Q8_0", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"nomic-embed-text:v1.5", "search_document: synthetic passage", "search_query: synthetic question"},
 		{nemotron35TextModel, "passage: synthetic passage", "query: synthetic question"},
+		{nemotron35Embed1BTextModel, "passage: synthetic passage", "query: synthetic question"},
+		{"bartowski/granite-embedding-30m-english-GGUF:F16", "synthetic passage", "synthetic question"},
 		{"Example@V2", "synthetic passage", "synthetic question"},
 		{strings.Repeat("m", 200), "synthetic passage", "synthetic question"},
 	} {
