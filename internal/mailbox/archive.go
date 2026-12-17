@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/docbank/internal/store"
 )
@@ -33,6 +34,21 @@ type ArchiveEntry struct {
 }
 
 func archivePath(name string) string {
+	var escaped strings.Builder
+	const hex = "0123456789ABCDEF"
+	for len(name) > 0 {
+		r, n := utf8.DecodeRuneInString(name)
+		if r == utf8.RuneError && n == 1 {
+			escaped.WriteByte('%')
+			escaped.WriteByte(hex[name[0]>>4])
+			escaped.WriteByte(hex[name[0]&15])
+		} else if r == '%' {
+			escaped.WriteString("%25")
+		} else {
+			escaped.WriteString(name[:n])
+		}
+		name = name[n:]
+	}
 	name = strings.Map(func(r rune) rune {
 		switch {
 		case r == '\\':
@@ -41,7 +57,7 @@ func archivePath(name string) string {
 			return '_'
 		}
 		return r
-	}, strings.ToValidUTF8(name, "\ufffd"))
+	}, escaped.String())
 	clean := strings.TrimPrefix(path.Clean("/"+name), "/")
 	if clean == "" {
 		return "_"
@@ -51,7 +67,8 @@ func archivePath(name string) string {
 
 // ListArchive reads a bounded directory without expanding any entry.
 func ListArchive(ctx context.Context, r io.ReaderAt, size int64) ([]ArchiveEntry, error) {
-	if err := preflightDirectory(r, size, maxDirectoryBytes/46, true); err != nil {
+	r, err := preflightDirectory(r, size, maxDirectoryBytes/46, true)
+	if err != nil {
 		return nil, err
 	}
 	reader, err := zip.NewReader(r, size)

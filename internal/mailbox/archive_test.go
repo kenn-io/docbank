@@ -75,7 +75,7 @@ func TestArchiveSafePathsAndFlags(t *testing.T) {
 	entries, err := ListArchive(t.Context(), bytes.NewReader(raw), int64(len(raw)))
 	require.NoError(t, err)
 	require.Len(t, entries, 9)
-	for i, path := range []string{"x", "x", "a/b", "x_.txt", "bad\ufffdname", "a_b", "dir", "secret", "other"} {
+	for i, path := range []string{"x", "x", "a/b", "x_.txt", "bad%FFname", "a_b", "dir", "secret", "other"} {
 		require.Equal(t, path, entries[i].Path)
 		require.Equal(t, i < 2, entries[i].Ambiguous)
 		require.Equal(t, i == 6, entries[i].Directory)
@@ -117,6 +117,46 @@ func TestArchiveEntryVerification(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			require.ErrorIs(t, CopyArchiveEntry(ctx, io.Discard, bytes.NewReader(raw), entries[0]), context.Canceled)
+		})
+	}
+}
+
+func TestArchiveLegacyNamesRemainDistinct(t *testing.T) {
+	t.Parallel()
+	raw := browseZIP(t, zip.Store, "\x8e\xe2\xe7\xa5\xe2.docx", "\x80\xaa\xe2.docx", "%8E%E2%E7%A5%E2.docx")
+	entries, err := ListArchive(t.Context(), bytes.NewReader(raw), int64(len(raw)))
+	require.NoError(t, err)
+	require.Len(t, entries, 3)
+	for i, want := range []string{"%8E%E2%E7%A5%E2.docx", "%80%AA%E2.docx", "%258E%25E2%25E7%25A5%25E2.docx"} {
+		require.Equal(t, want, entries[i].Path)
+		require.False(t, entries[i].Ambiguous)
+		var out bytes.Buffer
+		require.NoError(t, CopyArchiveEntry(t.Context(), &out, bytes.NewReader(raw), entries[i]))
+		require.Equal(t, "sample", out.String())
+	}
+}
+
+func TestArchiveDirectoryRejectsUncountedRecords(t *testing.T) {
+	t.Parallel()
+	original := browseZIP(t, zip.Store, "first", "second")
+	first := bytes.Index(original, []byte("PK\x01\x02"))
+	second := bytes.Index(original[first+4:], []byte("PK\x01\x02")) + first + 4
+	require.Greater(t, second, first)
+	for _, tc := range []struct {
+		name   string
+		count  uint16
+		length uint32
+	}{
+		{"one hidden", 1, uint32(second - first)},
+		{"all hidden", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := bytes.Clone(original)
+			end := raw[len(raw)-22:]
+			binary.LittleEndian.PutUint16(end[10:], tc.count)
+			binary.LittleEndian.PutUint32(end[12:], tc.length)
+			_, err := ListArchive(t.Context(), bytes.NewReader(raw), int64(len(raw)))
+			require.ErrorIs(t, err, store.ErrMailboxInvalid)
 		})
 	}
 }

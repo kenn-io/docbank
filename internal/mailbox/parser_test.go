@@ -150,3 +150,42 @@ func TestTakeoutPreflightRejectsUnsafeAndActualExpansion(t *testing.T) {
 	_, err = PreflightZIP(t.Context(), bytes.NewReader(b), int64(len(b)), DefaultArchiveLimits())
 	require.Error(t, err)
 }
+
+func TestTakeoutPreflightDirectoryVariants(t *testing.T) {
+	t.Parallel()
+	original := syntheticZIP(t, "Takeout/Mail/All.mbox", 0600, separator+"Subject: Synthetic\n\nBody\n")
+	comment := bytes.Repeat([]byte{'x'}, 40)
+	copy(comment[2:], []byte("PK\x05\x06"))
+	binary.LittleEndian.PutUint16(comment[22:], 1000) // false signature with truncated comment
+	withComment := bytes.Clone(original)
+	binary.LittleEndian.PutUint16(withComment[len(withComment)-2:], uint16(len(comment)))
+	withComment = append(withComment, comment...)
+	prefixed := append([]byte("synthetic prefix"), original...)
+	end := len(original) - 22
+	signed := append(bytes.Clone(original[:end]), []byte{'P', 'K', 5, 5, 0, 0}...)
+	signed = append(signed, original[end:]...)
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"comment", withComment}, {"prefix", prefixed}, {"signature", signed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries, err := PreflightZIP(t.Context(), bytes.NewReader(tc.data), int64(len(tc.data)), DefaultArchiveLimits())
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			listing, err := ListArchive(t.Context(), bytes.NewReader(tc.data), int64(len(tc.data)))
+			require.NoError(t, err)
+			require.Len(t, listing, 1)
+		})
+	}
+	// A later self-consistent end record must not let the preflight check
+	// different records from those archive/zip parses.
+	forged := bytes.Clone(withComment)
+	fake := len(original) + 2
+	clear(forged[fake+4 : fake+22])
+	binary.LittleEndian.PutUint16(forged[fake+10:], 1)
+	binary.LittleEndian.PutUint16(forged[fake+20:], uint16(len(forged)-fake-22))
+	_, err := ListArchive(t.Context(), bytes.NewReader(forged), int64(len(forged)))
+	require.Error(t, err)
+}
