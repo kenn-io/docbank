@@ -23,9 +23,6 @@ function html(canonical, link = "") {
 <meta property="og:site_name" content="Docbank"><meta property="og:image" content="https://docbank.ai/og.png">
 <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Docbank — Agent-native document system of record">
-<meta property="og:image" content="https://docbank.ai/og-square.png">
-<meta property="og:image:width" content="1200"><meta property="og:image:height" content="1200">
-<meta property="og:image:alt" content="Docbank — Agent-native document system of record">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Docbank"><meta name="twitter:description" content="Docbank fixture.">
 <meta name="twitter:image" content="https://docbank.ai/og.png">

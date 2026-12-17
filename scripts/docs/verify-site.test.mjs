@@ -29,10 +29,6 @@ function page({ canonical, body = "", extraHead = "" }) {
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Docbank — Agent-native document system of record">
-<meta property="og:image" content="https://docbank.ai/og-square.png">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="1200">
-<meta property="og:image:alt" content="Docbank — Agent-native document system of record">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Fixture page">
 <meta name="twitter:description" content="Fixture description.">
@@ -299,9 +295,15 @@ test("checks the square preview file and keeps Twitter on the wide image", async
   await assert.rejects(() => verifySite(input), /Twitter must use the wide Open Graph image/);
 
   await write(input.site, "index.html", html.replace('content="630"', 'content="1200"'));
-  await assert.rejects(() => verifySite(input), /expected 1200×630 and 1200×1200/);
+  await assert.rejects(() => verifySite(input), /expected one 1200×630/);
+
+  await write(input.site, "index.html", page({
+    canonical: "https://docbank.ai/",
+    extraHead: '<meta property="og:image" content="https://docbank.ai/og-square.png">',
+  }));
+  await assert.rejects(() => verifySite(input), /expected one 1200×630/);
 
   await write(input.site, "index.html", html);
   await rm(path.join(input.site, "og-square.png"));
-  await assert.rejects(() => verifySite(input), /broken og:image URL https:\/\/docbank\.ai\/og-square\.png/);
+  await assert.rejects(() => verifySite(input), /missing square preview asset og-square\.png/);
 });
