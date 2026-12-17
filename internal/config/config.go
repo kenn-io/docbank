@@ -5,6 +5,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -55,14 +56,23 @@ func (d *Duration) UnmarshalText(b []byte) error {
 // Std returns d as a time.Duration.
 func (d Duration) Std() time.Duration { return time.Duration(d) }
 
-// ServerConfig configures the docbank API daemon's listen address and idle
-// shutdown behavior.
+// ServerConfig configures the daemon's listener, authentication and idle shutdown.
 type ServerConfig struct {
-	AllowedHosts []string `toml:"allowed_hosts"` // additional HTTP authorities
-	BindAddr     string   `toml:"bind_addr"`     // default "127.0.0.1"
-	APIPort      int      `toml:"api_port"`      // default 0 (ephemeral)
-	APIKey       string   `toml:"api_key"`       // default "" (ephemeral per-run key on loopback)
-	IdleTimeout  Duration `toml:"idle_timeout"`  // default 30m; automatically started daemons only
+	AllowedHosts []string             `toml:"allowed_hosts"` // additional HTTP authorities
+	BindAddr     string               `toml:"bind_addr"`     // default "127.0.0.1"
+	APIPort      int                  `toml:"api_port"`      // default 0 (ephemeral)
+	APIKey       string               `toml:"api_key"`       // default "" (ephemeral per-run key on loopback)
+	Clients      []ServerClientConfig `toml:"clients"`
+	IdleTimeout  Duration             `toml:"idle_timeout"` // default 30m; automatically started daemons only
+}
+
+// ServerClientConfig names a full-authority API key for request logging.
+// Only its digest is retained after resolving the secret reference.
+type ServerClientConfig struct {
+	Name       string `toml:"name"`
+	APIKeyEnv  string `toml:"api_key_env"`
+	APIKeyFile string `toml:"api_key_file"`
+	keyHash    [sha256.Size]byte
 }
 
 // WebConfig controls the built-in web UI.
@@ -730,6 +740,29 @@ func loadTOML(root string) (Config, error) {
 
 func resolveConfig(root string, c Config) (Config, error) {
 	path := filepath.Join(root, "config.toml")
+	for i := range c.Server.Clients {
+		client := &c.Server.Clients[i]
+		if (client.APIKeyEnv == "") == (client.APIKeyFile == "") {
+			return Config{}, fmt.Errorf("loading %s: [[server.clients]] entry %d: select exactly one of api_key_env or api_key_file", path, i+1)
+		}
+		var key string
+		if file := client.APIKeyFile; file != "" {
+			if !filepath.IsAbs(file) && file != "~" && !strings.HasPrefix(file, "~/") {
+				file = filepath.Join(root, file)
+			}
+			var err error
+			key, err = ReadSecretFile(file)
+			if err != nil {
+				return Config{}, fmt.Errorf("loading %s: [[server.clients]] entry %d: api_key_file: %w", path, i+1, err)
+			}
+		} else {
+			key = os.Getenv(client.APIKeyEnv)
+		}
+		if !validSecret(key) {
+			return Config{}, fmt.Errorf("loading %s: [[server.clients]] entry %d: key must contain 1-4096 bytes without whitespace or control bytes", path, i+1)
+		}
+		client.keyHash = sha256.Sum256([]byte(key))
+	}
 	if err := resolveBackupRepo(root, &c.Backup); err != nil {
 		return Config{}, fmt.Errorf("loading %s: %w", path, err)
 	}
@@ -960,6 +993,9 @@ func (c Config) Validate() error {
 	}
 	if c.Server.APIKey != "" && !ValidSecret(c.Server.APIKey) {
 		return errors.New("[server] api_key must contain 1-4096 bytes without whitespace or control bytes")
+	}
+	if err := c.Server.validateClients(); err != nil {
+		return err
 	}
 	if err := ValidateAllowedHosts(c.Server.AllowedHosts); err != nil {
 		return fmt.Errorf("[server] allowed_hosts: %w", err)
@@ -1873,16 +1909,24 @@ func validateStoreBindings(bindings map[string]StoreBindingConfig) error {
 	return nil
 }
 
-func validateWatch(watch WatchConfig) error {
-	if watch.Name == "" || len(watch.Name) > 64 {
-		return errors.New("[[watch]] name must contain 1-64 characters")
+// Watch and API client names follow the same rules as store.ValidatePushName.
+func validatePortableName(section, name string) error {
+	if name == "" || len(name) > 64 {
+		return fmt.Errorf("%s name must contain 1-64 characters", section)
 	}
-	for _, char := range watch.Name {
+	for _, char := range name {
 		if (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') ||
 			strings.ContainsRune("-_.", char) {
 			continue
 		}
-		return fmt.Errorf("[[watch]] name %q contains unsupported characters", watch.Name)
+		return fmt.Errorf("%s name %q contains unsupported characters", section, name)
+	}
+	return nil
+}
+
+func validateWatch(watch WatchConfig) error {
+	if err := validatePortableName("[[watch]]", watch.Name); err != nil {
+		return err
 	}
 	if watch.Source == "" {
 		return fmt.Errorf("[[watch]] %q source is required", watch.Name)

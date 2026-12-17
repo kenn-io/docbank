@@ -56,8 +56,25 @@ wildcard
 bind as a wildcard Host. Server-path ingest remains loopback-peer only.
 
 Auth-exempt health, ping, docs, and OpenAPI routes establish discovery and
-contract access only. Every data route and the hidden shutdown route requires
-the effective key; shutdown additionally requires its token.
+contract access only. Every data route and the hidden shutdown route require
+authentication. Shutdown additionally requires its token.
+
+### Named API keys
+
+Each [named key](../configuration.md#named-api-keys) grants the same master
+authority and workspace owner as the effective API key. Configuration retains
+only the client key digests and checks uniqueness after startup overrides.
+Both the startup server and the ready server compare the supplied key against
+the master first, then compare its digest against every configured client
+digest in constant time. Only the master key goes into the runtime record,
+enables non-loopback binds or browser key login when configured, and signs
+the daemon key challenge.
+
+Request logging wraps authentication, so it supplies a request-local holder
+that authentication fills with the verified name. The asynchronous log queue
+copies the name alongside the path without query parameters. Requests using
+the master key or browser sessions, exempt routes and rejected credentials
+leave the `client` field absent.
 
 ### Browser key login
 

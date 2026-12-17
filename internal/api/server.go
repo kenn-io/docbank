@@ -383,7 +383,7 @@ func NewServer(d Deps) *Server {
 		_, zone := d.Settings.values(d.Cfg)
 		queryHandler.ServeHTTP(w, r.WithContext(store.WithQueryDefaultTimezone(r.Context(), zone)))
 	})
-	h = authMiddleware(h, d.Cfg.Server.APIKey, s.webSessions, s.masterOwner)
+	h = authMiddleware(h, d.Cfg.Server, s.webSessions, s.masterOwner)
 	h = webHostMiddleware(h, s.webSessions.login)
 	h = loopbackMiddleware(h)
 	h = timeoutMiddleware(h)

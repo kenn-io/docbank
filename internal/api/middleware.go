@@ -278,11 +278,9 @@ func writeError(w http.ResponseWriter, e *Error) {
 	_ = json.MarshalWrite(w, e)
 }
 
-// authMiddleware requires key on every non-exempt route. There is no
-// keyless bypass: NewServer refuses to build a server with an empty key
-// (the offline OpenAPI-document path is the only caller that doesn't serve
-// requests, and it supplies a placeholder key), so key is always set here.
-func authMiddleware(next http.Handler, key string, sessions *webSessionRegistry, masterOwner string) http.Handler {
+// Both server constructors require a nonempty master key. Named keys share
+// its authority and workspace owner, differing only in request attribution.
+func authMiddleware(next http.Handler, server config.ServerConfig, sessions *webSessionRegistry, masterOwner string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, facts := versionFactsPath(r.URL.Path); facts {
 			setHiddenReadCacheHeaders(w)
@@ -295,7 +293,15 @@ func authMiddleware(next http.Handler, key string, sessions *webSessionRegistry,
 		if got == "" {
 			got = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		}
-		if subtle.ConstantTimeCompare([]byte(got), []byte(key)) == 1 {
+		master := subtle.ConstantTimeCompare([]byte(got), []byte(server.APIKey)) == 1
+		var client string
+		if !master {
+			client = server.ClientName(got)
+		}
+		if master || client != "" {
+			if log, ok := r.Context().Value(requestLogContextKey{}).(*requestLogClient); ok {
+				log.name = client
+			}
 			ctx := context.WithValue(r.Context(), authenticationContextKey{}, "master")
 			ctx = context.WithValue(ctx, workspaceSnapshotOwnerContextKey{}, masterOwner)
 			next.ServeHTTP(w, r.WithContext(ctx))
@@ -407,11 +413,17 @@ func trackMiddleware(next http.Handler, t *ActivityTracker) http.Handler {
 
 const maxPendingRequestLogs = 256
 
+// Auth runs inside logMiddleware, so it cannot pass a derived context back
+// to the logger. Only the verified name crosses this request-local boundary.
+type requestLogContextKey struct{}
+type requestLogClient struct{ name string }
+
 type requestLogEntry struct {
 	when     time.Time
 	method   string
 	path     string
 	remote   string
+	client   string
 	duration time.Duration
 }
 
@@ -500,6 +512,9 @@ func (l *requestLogger) drain() {
 				slog.String("remote", entry.remote),
 				slog.Duration("duration", entry.duration),
 			)
+			if entry.client != "" {
+				rec.AddAttrs(slog.String("client", entry.client))
+			}
 			_ = l.logger.Handler().Handle(ctx, rec)
 		} else if dropped > 0 {
 			l.logger.WarnContext(ctx, "request log queue full; dropped request logs", "dropped", dropped)
@@ -528,7 +543,8 @@ func (l *requestLogger) shutdown(ctx context.Context) {
 func logMiddleware(next http.Handler, logger *requestLogger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		next.ServeHTTP(w, r)
+		client := &requestLogClient{}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestLogContextKey{}, client)))
 		if !logger.enabled(r.Context()) {
 			return
 		}
@@ -538,6 +554,7 @@ func logMiddleware(next http.Handler, logger *requestLogger) http.Handler {
 			method:   r.Method,
 			path:     r.URL.Path,
 			remote:   r.RemoteAddr,
+			client:   client.name,
 			duration: now.Sub(start),
 		})
 	})
