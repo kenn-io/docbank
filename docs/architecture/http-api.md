@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-07
+last_edited: 2026-12-16
 title: HTTP API
 description: The agent-first HTTP API, with filesystem-shaped endpoints, revision preconditions, and the daemon's error contract.
 ---
@@ -109,6 +109,18 @@ samples messages, while the background job verifies all ZIP entries before
 publishing and retains their hashes for resume. For retention, capacity, and
 retry guarantees, see
 [Mailbox archives](../usage/importing.md#mailbox-archives).
+
+## Package import receipts
+
+`GET /api/v1/packages/by-id/{package_id}/receipts` lists committed rows in
+ascending `row_id` order, even if the import failed or was cancelled. Each
+item includes `package_id`, `row_id`, `load_file`, `row_ordinal`, and the retained
+`content_version_id`. Use `GET /api/v1/packages/by-id/{package_id}/records/{row_id}`
+to read the sender row. The `/members` route lists only sealed snapshot members.
+
+Set `limit` to 1–250 (default 100). On a full page, pass `next_after_row_id`
+as `after_row_id` to continue. The final page can be empty. An unknown package
+returns 404 and an invalid cursor returns 422.
 
 ## Shape
 

@@ -78,6 +78,14 @@ type PackageMemberPage struct {
 	Limit            int             `json:"limit" minimum:"1" maximum:"250"`
 }
 
+// PackageReceiptPage lists committed import rows in row ID order.
+type PackageReceiptPage struct {
+	Items          []store.PackageCommittedReceipt `json:"items" maxItems:"250"`
+	AfterRowID     string                          `json:"after_row_id,omitempty" maxLength:"64"`
+	NextAfterRowID string                          `json:"next_after_row_id,omitempty" maxLength:"64"`
+	Limit          int                             `json:"limit" minimum:"1" maximum:"250"`
+}
+
 // PackageRecord is one immutable sender row. Browser sessions do not receive
 // RawJSON when the retained mapping classified the row as sensitive.
 type PackageRecord struct {
@@ -175,6 +183,25 @@ func registerPackageBrowseRoutes(api huma.API, d Deps) {
 			body.NextAfterOrdinal = items[len(items)-1].Ordinal
 		}
 		return &struct{ Body PackageMemberPage }{Body: body}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "listPackageImportReceipts", Method: http.MethodGet,
+		Path: "/api/v1/packages/by-id/{package_id}/receipts", Summary: "List committed package import receipts",
+	}, func(ctx context.Context, input *struct {
+		PackageID  string `path:"package_id"`
+		AfterRowID string `query:"after_row_id" maxLength:"64"`
+		Limit      int    `query:"limit" default:"100" minimum:"1" maximum:"250"`
+	}) (*struct{ Body PackageReceiptPage }, error) {
+		items, err := d.Store.PackageCommittedReceipts(ctx, input.PackageID, input.AfterRowID, input.Limit)
+		if err != nil {
+			return nil, packageBrowseError(err)
+		}
+		body := PackageReceiptPage{Items: items, AfterRowID: input.AfterRowID, Limit: input.Limit}
+		if len(items) == input.Limit {
+			body.NextAfterRowID = items[len(items)-1].RowID
+		}
+		return &struct{ Body PackageReceiptPage }{Body: body}, nil
 	})
 
 	huma.Register(api, huma.Operation{

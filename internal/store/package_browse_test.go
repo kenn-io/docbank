@@ -35,6 +35,48 @@ func checkPackageMembersReadSealedOccurrenceThroughPackageID(t *testing.T, newSt
 	require.ErrorIs(t, err, ErrPackageConflict)
 }
 
+func checkPackageCommittedReceiptsPageByRowID(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	s := newStore(t)
+	job, gap, _, receipt := receivedRecordPublication(t, s)
+	versionID := receipt.ContentVersionID
+	receipt.State, receipt.ContentVersionID = "skipped", ""
+	_, err := s.RecordPackageGapWithLease(ctx, job.ID, job.Epoch, job.Token, gap, receipt)
+	require.NoError(t, err)
+	firstDoc, secondDoc := timelineDocIDsWithDescendingKeys(t)
+	first := commitTimelineInput(t, s, job, versionID, 1, firstDoc, `{}`)
+	second := commitTimelineInput(t, s, job, versionID, 2, secondDoc, `{}`)
+
+	page, err := s.PackageCommittedReceipts(ctx, job.PackageID, "", 1)
+	require.NoError(t, err)
+	require.Equal(t, []PackageCommittedReceipt{{
+		PackageID: job.PackageID, RowID: second, LoadFile: "VOL001.dat", RowOrdinal: 2, ContentVersionID: versionID,
+	}}, page)
+	next, err := s.PackageCommittedReceipts(ctx, job.PackageID, page[0].RowID, 1)
+	require.NoError(t, err)
+	require.Equal(t, []PackageCommittedReceipt{{
+		PackageID: job.PackageID, RowID: first, LoadFile: "VOL001.dat", RowOrdinal: 1, ContentVersionID: versionID,
+	}}, next)
+	last, err := s.PackageCommittedReceipts(ctx, job.PackageID, next[0].RowID, 1)
+	require.NoError(t, err)
+	require.Empty(t, last)
+
+	unknown, err := newUUIDv4()
+	require.NoError(t, err)
+	_, err = s.PackageCommittedReceipts(ctx, unknown, "", 100)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = s.PackageCommittedReceipts(ctx, "bad-id", "", 100)
+	require.ErrorIs(t, err, ErrPackageConflict)
+	_, err = s.PackageCommittedReceipts(ctx, job.PackageID, "bad-cursor", 100)
+	require.ErrorIs(t, err, ErrPackageConflict)
+	for _, limit := range []int{0, 251} {
+		_, err = s.PackageCommittedReceipts(ctx, job.PackageID, "", limit)
+		require.ErrorIs(t, err, ErrPackageConflict)
+	}
+}
+
 func checkPackageTimelineInputsPreserveRawDateAndDeclaredZone(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()

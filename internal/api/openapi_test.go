@@ -429,6 +429,7 @@ func TestOpenAPIDeclaresPackageBrowseContract(t *testing.T) {
 		"/api/v1/packages":                                    "listPackages",
 		"/api/v1/packages/by-id/{package_id}":                 "getPackage",
 		"/api/v1/packages/by-id/{package_id}/members":         "listPackageMembers",
+		"/api/v1/packages/by-id/{package_id}/receipts":        "listPackageImportReceipts",
 		"/api/v1/packages/label-candidates":                   "listPackageLabelCandidates",
 		"/api/v1/packages/field-catalog":                      "listPackageFieldCatalog",
 		"/api/v1/packages/by-id/{package_id}/timeline-inputs": "listPackageTimelineInputs",
@@ -440,6 +441,7 @@ func TestOpenAPIDeclaresPackageBrowseContract(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/api/v1/packages", "/api/v1/packages/by-id/{package_id}/members",
+		"/api/v1/packages/by-id/{package_id}/receipts",
 		"/api/v1/packages/label-candidates",
 		"/api/v1/packages/by-id/{package_id}/timeline-inputs",
 	} {

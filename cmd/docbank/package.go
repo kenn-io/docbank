@@ -33,6 +33,7 @@ var (
 	packageListAfter               string
 	packageReadLimit               int
 	packageReadAfterOrdinal        int
+	packageReadAfterRowID          string
 	packageReadJSON                bool
 	packageExportProfile           string
 	packageExportSourcePackage     string
@@ -45,12 +46,12 @@ var packageCmd = &cobra.Command{
 Received: preflight <local-dir> --profile P --encoding E ->
 import <preflight-id> --name N --into /folder -> import status <operation-id>.
 Produced: export <snapshot-id> out.zip --profile P.
-<snapshot-id> must be a sealed collection snapshot UUID. A package import
-creates one; read snapshot_id with docbank package list --json or
+<snapshot-id> must be a sealed collection snapshot UUID. After an import
+seals a snapshot, read snapshot_id with docbank package list --json or
 docbank package show <package-id> --json. The CLI does not create a sealed
 snapshot from an arbitrary document selection; workspace query snapshots are
 temporary and cannot be used.
-Package and row IDs come from list, show and members.`,
+Get package IDs from list and row IDs from members or receipts.`,
 	GroupID: groupProductions,
 	Use:     "package",
 	Short:   "Inspect and exchange load-file packages",
@@ -313,8 +314,10 @@ var packageShowCmd = &cobra.Command{
 var packageMembersCmd = &cobra.Command{
 	Example: `  docbank package members <package-id> --json`,
 	Use:     "members <package-id>",
-	Short:   "List immutable document occurrences in one package",
-	Args:    cobra.ExactArgs(1),
+	Short:   "List document occurrences in a sealed package snapshot",
+	Long: `List document occurrences in a sealed package snapshot.
+Without a snapshot, use docbank package receipts to list committed rows.`,
+	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if _, err := uuid.Parse(args[0]); err != nil {
 			return usageError(errors.New("package ID must be a UUID"))
@@ -339,6 +342,46 @@ var packageMembersCmd = &cobra.Command{
 		for _, item := range page.Items {
 			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%d\t%s\t%s\t%s\n", item.Ordinal, item.RowID, item.DocumentKind, strconv.QuoteToASCII(item.DisplayName)); err != nil {
 				return fmt.Errorf("writing package members: %w", err)
+			}
+		}
+		return nil
+	},
+}
+
+var packageReceiptsCmd = &cobra.Command{
+	Example: `  docbank package receipts <package-id> --json`,
+	Use:     "receipts <package-id>",
+	Short:   "List committed import rows and their retained content versions",
+	Args:    cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if _, err := uuid.Parse(args[0]); err != nil {
+			return usageError(errors.New("package ID must be a UUID"))
+		}
+		if err := validatePackageReadLimit(packageReadLimit); err != nil {
+			return usageError(err)
+		}
+		connection, err := daemonconn.Ensure(cmd.Context())
+		if err != nil {
+			return err
+		}
+		query := &apiclient.ListPackageImportReceiptsQuery{Limit: new(int64(packageReadLimit))}
+		if packageReadAfterRowID != "" {
+			query.AfterRowID = &packageReadAfterRowID
+		}
+		page, err := connection.API().ListPackageImportReceipts(cmd.Context(), &apiclient.ListPackageImportReceiptsRequestOptions{
+			PathParams: &apiclient.ListPackageImportReceiptsPath{PackageID: args[0]},
+			Query:      query,
+		})
+		if err != nil {
+			return err
+		}
+		if packageReadJSON {
+			return writeCLIJSON(cmd.OutOrStdout(), page)
+		}
+		for _, item := range page.Items {
+			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%d\t%s\t%s\t%s\n",
+				item.RowOrdinal, item.RowID, item.ContentVersionID, strconv.QuoteToASCII(item.LoadFile)); err != nil {
+				return fmt.Errorf("writing package receipts: %w", err)
 			}
 		}
 		return nil
@@ -428,12 +471,15 @@ func init() {
 	packageMembersCmd.Flags().IntVar(&packageReadAfterOrdinal, "after-ordinal", 0, "continue after this member ordinal")
 	packageMembersCmd.Flags().IntVar(&packageReadLimit, "limit", 100, "page size: 50, 100, or 250")
 	packageMembersCmd.Flags().BoolVar(&packageReadJSON, "json", false, "print JSON to stdout")
+	packageReceiptsCmd.Flags().StringVar(&packageReadAfterRowID, "after-row-id", "", "continue after this receipt row ID")
+	packageReceiptsCmd.Flags().IntVar(&packageReadLimit, "limit", 100, "page size: 50, 100, or 250")
+	packageReceiptsCmd.Flags().BoolVar(&packageReadJSON, "json", false, "print JSON to stdout")
 	packageRecordCmd.Flags().BoolVar(&packageReadJSON, "json", false, "print JSON to stdout")
 	packageExportCmd.Flags().StringVar(&packageExportProfile, "profile", "", "export profile ID")
 	packageExportCmd.Flags().StringVar(&packageExportSourcePackage, "source-package", "", "source package UUID for received labels")
 	packageExportCmd.Flags().StringVar(&packageExportBatesAllocation, "bates-allocation", "", "committed Bates allocation UUID to reuse")
 	packageExportCmd.Flags().BoolVar(&packageExportOverwrite, "overwrite", false, "replace an existing destination")
-	packageCmd.AddCommand(packagePreflightCmd, packageListCmd, packageShowCmd, packageMembersCmd, packageRecordCmd)
+	packageCmd.AddCommand(packagePreflightCmd, packageListCmd, packageShowCmd, packageMembersCmd, packageReceiptsCmd, packageRecordCmd)
 	packageImportCmd.AddCommand(packageImportStatusCmd, packageImportCancelCmd)
 	packageCmd.AddCommand(packageImportCmd, packageExportCmd)
 	rootCmd.AddCommand(packageCmd)
