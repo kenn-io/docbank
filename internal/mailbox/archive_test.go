@@ -121,6 +121,67 @@ func TestArchiveEntryVerification(t *testing.T) {
 	}
 }
 
+func TestArchiveDamagedMemberIsolation(t *testing.T) {
+	t.Parallel()
+	for _, damage := range []string{"header", "size"} {
+		t.Run(damage, func(t *testing.T) {
+			raw := browseZIP(t, zip.Store, "damaged", "intact")
+			if damage == "header" {
+				raw[0] = 0
+			} else {
+				central := bytes.Index(raw, []byte("PK\x01\x02"))
+				binary.LittleEndian.PutUint32(raw[central+20:], uint32(len(raw)))
+			}
+			entries, err := ListArchive(t.Context(), bytes.NewReader(raw), int64(len(raw)))
+			require.NoError(t, err)
+			require.Len(t, entries, 2)
+			require.Equal(t, "damaged", entries[0].Path)
+			require.EqualValues(t, 6, entries[0].Size)
+			require.True(t, entries[0].Unsupported)
+			require.Zero(t, entries[0].offset)
+			require.Zero(t, entries[0].compressed)
+			require.Equal(t, "intact", entries[1].Path)
+			require.False(t, entries[1].Unsupported)
+			var out bytes.Buffer
+			require.NoError(t, CopyArchiveEntry(t.Context(), &out, bytes.NewReader(raw), entries[1]))
+			require.Equal(t, "sample", out.String())
+		})
+	}
+}
+
+type archiveHeaderReader struct {
+	io.ReaderAt
+	offset int64
+	err    error
+	cancel context.CancelFunc
+}
+
+func (r archiveHeaderReader) ReadAt(p []byte, off int64) (int, error) {
+	if off == r.offset && len(p) == 30 {
+		if r.cancel != nil {
+			r.cancel()
+		}
+		if r.err != nil {
+			return 0, r.err
+		}
+	}
+	return r.ReaderAt.ReadAt(p, off)
+}
+
+func TestArchiveMemberReadFailureAndCancellation(t *testing.T) {
+	t.Parallel()
+	raw := browseZIP(t, zip.Store, "first", "last")
+	second := bytes.Index(raw[4:], []byte("PK\x03\x04")) + 4
+	require.Greater(t, second, 4)
+	readErr := errors.New("local header read failed")
+	_, err := ListArchive(t.Context(), archiveHeaderReader{ReaderAt: bytes.NewReader(raw), offset: int64(second), err: readErr}, int64(len(raw)))
+	require.ErrorIs(t, err, readErr)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err = ListArchive(ctx, archiveHeaderReader{ReaderAt: bytes.NewReader(raw), offset: int64(second), cancel: cancel}, int64(len(raw)))
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 func TestArchiveLegacyNamesRemainDistinct(t *testing.T) {
 	t.Parallel()
 	raw := browseZIP(t, zip.Store, "\x8e\xe2\xe7\xa5\xe2.docx", "\x80\xaa\xe2.docx", "%8E%E2%E7%A5%E2.docx")

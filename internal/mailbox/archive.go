@@ -14,8 +14,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"go.kenn.io/docbank/internal/store"
 )
 
 // ArchiveEntry retains only directory metadata, never a handle to the blob.
@@ -83,15 +81,23 @@ func ListArchive(ctx context.Context, r io.ReaderAt, size int64) ([]ArchiveEntry
 			return nil, err
 		}
 		offset, err := f.DataOffset()
-		if err != nil || offset < 0 || offset > size || f.CompressedSize64 > uint64(size-offset) || f.UncompressedSize64 > math.MaxInt64 {
-			return nil, store.ErrMailboxInvalid
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err != nil && !errors.Is(err, zip.ErrFormat) {
+			return nil, err
 		}
 		entry := ArchiveEntry{
 			Path: archivePath(f.Name), Size: int64(f.UncompressedSize64), Modified: f.Modified.UTC(),
 			Directory: f.Mode().IsDir(), Encrypted: f.Flags&1 != 0,
 			Unsupported: !f.Mode().IsRegular() || f.Flags&1 != 0 || (f.Method != zip.Store && f.Method != zip.Deflate),
-			offset:      offset, method: f.Method, crc: f.CRC32,
-			compressed: int64(f.CompressedSize64), //nolint:gosec // Bounded by size-offset (at most 256 GiB) above.
+			method:      f.Method, crc: f.CRC32,
+		}
+		if err != nil || offset < 0 || offset > size || f.CompressedSize64 > uint64(size-offset) || f.UncompressedSize64 > math.MaxInt64 {
+			entry.Unsupported = true
+		} else {
+			entry.offset = offset
+			entry.compressed = int64(f.CompressedSize64) //nolint:gosec // Bounded by size-offset (at most 256 GiB) above.
 		}
 		if previous, ok := seen[entry.Path]; ok {
 			entries[previous].Ambiguous = true
