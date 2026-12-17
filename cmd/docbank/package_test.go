@@ -21,9 +21,9 @@ func TestPackageReceiptsCLITextContinuation(t *testing.T) {
 	packageID := uuid.NewString()
 	cursor := strings.Repeat("a", 64)
 	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "/api/v1/packages/by-id/"+packageID+"/receipts", r.URL.Path)
+		assert.Equal(t, "/api/v1/packages/by-id/"+packageID+"/receipts", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		require.NoError(t, json.MarshalWrite(w, api.PackageReceiptPage{Items: []store.PackageCommittedReceipt{{RowID: cursor, RowOrdinal: 1, ContentVersionID: "version-1", LoadFile: "records.dat"}}, Limit: 1, NextAfterRowID: cursor}))
+		assert.NoError(t, json.MarshalWrite(w, api.PackageReceiptPage{Items: []store.PackageCommittedReceipt{{RowID: cursor, RowOrdinal: 1, ContentVersionID: "version-1", LoadFile: "records.dat"}}, Limit: 1, NextAfterRowID: cursor}))
 	})
 	out, err := runCLI(t, "package", "receipts", packageID)
 	require.NoError(t, err)
