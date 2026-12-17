@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -28,8 +27,13 @@ func namedKeyConfig(t *testing.T) config.Config {
 	t.Helper()
 	root := t.TempDir()
 	require.NoError(t, safefileio.EnsurePrivateDir(root))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "notes.key"), []byte("synthetic-notes"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "scan.key"), []byte("synthetic-scan"), 0o600))
+	for name, secret := range map[string]string{"notes.key": "synthetic-notes", "scan.key": "synthetic-scan"} {
+		file, err := safefileio.CreatePrivateFile(filepath.Join(root, name))
+		require.NoError(t, err)
+		_, err = file.WriteString(secret)
+		require.NoError(t, err)
+		require.NoError(t, file.Close())
+	}
 	cfg := config.Default()
 	cfg.Server.APIKey = "synthetic-master"
 	cfg.Server.Clients = []config.ServerClientConfig{
