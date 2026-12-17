@@ -393,13 +393,13 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 		input.Query.Template = "task: search result | query: {{content}}"
 	}
 	model := ollamaBaseName(target.EmbeddingModel)
-	nemotron8B, _, _ := strings.Cut(embedlocal.Nemotron35Embed8BModel, ":")
-	if model == nemotron8B {
-		if direct || target.EmbeddingDimensions != 4096 {
-			return p, fmt.Errorf("embedding model %q requires text input and 4096 dimensions", target.EmbeddingModel)
-		}
+	_, repo, ok := strings.Cut(model, "/")
+	_, nemotron8B, _ := strings.Cut(embedlocal.Nemotron35Embed8BModel, "/")
+	nemotron8B, _, _ = strings.Cut(nemotron8B, ":")
+	if repo == nemotron8B && (direct || target.EmbeddingDimensions != 4096) {
+		return p, fmt.Errorf("embedding model %q requires text input and 4096 dimensions", target.EmbeddingModel)
 	}
-	if _, repo, ok := strings.Cut(model, "/"); ok && strings.HasPrefix(repo, "Nemotron-3.5-Embed-") {
+	if ok && strings.HasPrefix(repo, "Nemotron-3.5-Embed-") {
 		input.Document.Template = "passage: {{content}}"
 		input.Query.Template = "query: {{content}}"
 	}
@@ -419,7 +419,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	p.CredentialBinding, p.TrustBoundary = "credential:embedding-server", string(document.EmbeddingTrustOperatorNetwork)
 	p.MaxBatchItems = 0
 	p.Embedder = &embedconfig.Embedder{API: embedconfig.APIKit, BaseURL: target.EmbeddingServer, Model: target.EmbeddingModel, Dims: target.EmbeddingDimensions, FingerprintSalt: identity, TimeoutSeconds: 120, TrustPrivateNetwork: true}
-	if model == nemotron8B {
+	if repo == nemotron8B {
 		p.Embedder.BatchSize = 8
 	}
 	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: openAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,

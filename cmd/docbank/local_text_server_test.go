@@ -118,6 +118,14 @@ func TestLocalTextServerNemotronRenditionChunks(t *testing.T) {
 	profile, err = serverEmbedding(source, target, false, "")
 	require.NoError(t, err)
 	require.Equal(t, 8, profile.Embedder.BatchSize)
+	target.EmbeddingModel = "W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M"
+	target.EmbeddingDimensions = 384
+	_, err = serverEmbedding(source, target, false, "")
+	require.ErrorContains(t, err, "requires text input and 4096 dimensions")
+	target.EmbeddingDimensions = 4096
+	profile, err = serverEmbedding(source, target, false, "")
+	require.NoError(t, err)
+	require.Equal(t, 8, profile.Embedder.BatchSize)
 }
 
 func TestLocalTextServerRetainsContextualText(t *testing.T) {
@@ -591,7 +599,7 @@ func TestLocalTextServerModelInput(t *testing.T) {
 			}))
 			defer server.Close()
 			dims := 2
-			if tc.model == embedlocal.Nemotron35Embed8BModel {
+			if tc.model == embedlocal.Nemotron35Embed8BModel || tc.model == "W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M" {
 				dims = 4096
 			}
 			target := processing.LocalTextTarget{EmbeddingServer: server.URL, EmbeddingModel: tc.model, EmbeddingDimensions: dims}
