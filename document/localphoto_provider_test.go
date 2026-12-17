@@ -48,16 +48,11 @@ func TestLocalPhotoProvider(t *testing.T) {
 	_, err = provider.Embed(t.Context(), []document.EmbeddingInput{{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "dog"}}, auth)
 	require.NoError(t, err)
 	require.Equal(t, []embedclient.Input{{Role: embedconfig.RoleDocument, MediaType: "image/jpeg", Data: data}, {Role: embedconfig.RoleQuery, Text: "search_query: dog"}}, backend.inputs)
-}
-
-func TestLocalPhotoProviderServerError(t *testing.T) {
-	_, descriptor, err := config.LocalPhotos()
-	require.NoError(t, err)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	serverError := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
-	t.Cleanup(server.Close)
-	provider, err := document.NewLocalPhotoProvider(descriptor, func(context.Context) (string, error) { return server.URL, nil })
+	t.Cleanup(serverError.Close)
+	provider, err = document.NewLocalPhotoProvider(descriptor, func(context.Context) (string, error) { return serverError.URL, nil })
 	require.NoError(t, err)
 	_, err = provider.Embed(t.Context(), []document.EmbeddingInput{{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "dog"}}, testEmbeddingAuthorization(descriptor))
 	require.Error(t, err)

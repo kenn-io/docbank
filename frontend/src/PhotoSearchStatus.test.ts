@@ -25,34 +25,19 @@ it.each([
     false,
     "Image search isn't set up. Showing matches based on photo details.",
   ],
+  ["models_starting", false, "Setting up photo search. Showing matches based on photo details."],
+  [
+    "models_downloading",
+    false,
+    "Downloading photo models (about 650 MB). Showing matches based on photo details.",
+  ],
+  ["index_building", false, "Indexing photos. Showing matches based on photo details."],
   ["", true, "Some photos aren't indexed yet. Showing available image matches."],
 ] as const)("explains image search status: %s incomplete: %s", (reason, incomplete, message) => {
   render(PhotoSearchStatus, {
     status: { fallback_reason: reason, coverage_incomplete: incomplete },
     total: 3,
   });
-  expect(screen.getByRole("status").textContent?.replace(/\s+/g, " ")).toContain(message);
-});
-
-it.each([
-  [
-    { fallback_reason: "models_starting" },
-    "Setting up photo search. Showing matches based on photo details.",
-  ],
-  [
-    { fallback_reason: "models_downloading" },
-    "Downloading photo models (about 650 MB). Showing matches based on photo details.",
-  ],
-  [
-    { fallback_reason: "index_building" },
-    "Indexing photos. Showing matches based on photo details.",
-  ],
-  [
-    { coverage_incomplete: true },
-    "Some photos aren't indexed yet. Showing available image matches.",
-  ],
-])("explains local photo indexing", (status, message) => {
-  render(PhotoSearchStatus, { status, total: 3 });
   expect(screen.getByRole("status").textContent?.replace(/\s+/g, " ")).toContain(message);
 });
 

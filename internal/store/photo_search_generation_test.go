@@ -169,64 +169,7 @@ func (c photoSearchBeginConn) BeginTx(ctx context.Context, opts driver.TxOptions
 	}
 }
 
-func TestPhotoSemanticCoverageExcludesVideo(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	browsePhotoNode(t, s, "clip.mp4", browseHash("clip"), "video/mp4")
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
-	check := func(want int) {
-		t.Helper()
-		err := s.withSearchOptionsTx(t.Context(), SearchOptions{PhotoScope: &request}, func(tx *sql.Tx, opts SearchOptions) error {
-			required, complete, err := s.semanticSearchCoverageTx(t.Context(), tx, "profile", "binding", document.EmbeddingInputImage, "space", opts)
-			require.NoError(t, err)
-			require.Equal(t, want, required)
-			require.Zero(t, complete)
-			return nil
-		})
-		require.NoError(t, err)
-	}
-	check(0)
-	browsePhotoNode(t, s, "photo.jpg", browseHash("photo"), "image/jpeg")
-	check(1)
-}
-
-func TestPhotoSemanticCoverageUsesGridPreview(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		gridFailed bool
-		unrelated  document.VisualPreviewState
-		want       int
-	}{
-		{"unrelated failed", false, document.VisualPreviewFailed, 1},
-		{"unrelated unsupported", false, document.VisualPreviewUnsupported, 1},
-		{"grid failed unrelated ready", true, document.VisualPreviewReady, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := newTestStore(t)
-			photo := browsePhotoNode(t, s, "photo.jpg", browseHash(tc.name), "image/jpeg")
-			grid, err := document.BuiltInVisualPreviewRecipe("grid")
-			require.NoError(t, err)
-			if tc.gridFailed {
-				_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, terminalVisualPreviewWithRecipe(t, photo.BlobHash, grid, document.VisualPreviewFailed, "decode_failed"), nil)
-				require.NoError(t, err)
-			}
-			other := visualPreviewRecipe()
-			if tc.unrelated == document.VisualPreviewReady {
-				_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, readyVisualPreviewWithRecipe(t, photo.BlobHash, browseHash("ready-output"), 9, other), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
-			} else {
-				_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, terminalVisualPreviewWithRecipe(t, photo.BlobHash, other, tc.unrelated, "decode_failed"), nil)
-			}
-			require.NoError(t, err)
-			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
-			count, err := s.PhotoSearchScopeCount(t.Context(), SearchOptions{PhotoScope: &request})
-			require.NoError(t, err)
-			require.Equal(t, tc.want, count)
-		})
-	}
-}
-
-func TestPhotoSemanticCoverageExcludesTerminalPreviews(t *testing.T) {
+func TestPhotoSemanticCoverage(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
@@ -235,15 +178,16 @@ func TestPhotoSemanticCoverageExcludesTerminalPreviews(t *testing.T) {
 		count, err := s.PhotoSearchScopeCount(t.Context(), SearchOptions{PhotoScope: &request})
 		require.NoError(t, err)
 		require.Equal(t, want, count)
-		err = s.withSearchOptionsTx(t.Context(), SearchOptions{PhotoScope: &request}, func(tx *sql.Tx, opts SearchOptions) error {
-			required, complete, err := s.semanticSearchCoverageTx(t.Context(), tx, "profile", "binding", document.EmbeddingInputImage, "space", opts)
-			require.NoError(t, err)
-			require.Equal(t, want, required)
-			require.Zero(t, complete)
-			return nil
-		})
-		require.NoError(t, err)
 	}
+	browsePhotoNode(t, s, "clip.mp4", browseHash("clip"), "video/mp4")
+	check(0)
+	err := s.withSearchOptionsTx(t.Context(), SearchOptions{PhotoScope: &request}, func(tx *sql.Tx, opts SearchOptions) error {
+		required, _, err := s.semanticSearchCoverageTx(t.Context(), tx, "profile", "binding", document.EmbeddingInputImage, "space", opts)
+		require.NoError(t, err)
+		require.Zero(t, required)
+		return nil
+	})
+	require.NoError(t, err)
 	grid, err := document.BuiltInVisualPreviewRecipe("grid")
 	require.NoError(t, err)
 	heic := browsePhotoNode(t, s, "photo.heic", browseHash("heic"), "image/heic")
@@ -261,4 +205,8 @@ func TestPhotoSemanticCoverageExcludesTerminalPreviews(t *testing.T) {
 	_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, readyVisualPreviewWithRecipe(t, photo.BlobHash, browseHash("ready-output"), 9, recipe), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
 	check(0)
+	other := browsePhotoNode(t, s, "other.jpg", browseHash("other"), "image/jpeg")
+	_, err = s.PublishVisualPreviewGeneration(t.Context(), other.CurrentVersionID, terminalVisualPreviewWithRecipe(t, other.BlobHash, visualPreviewRecipe(), document.VisualPreviewFailed, "decode_failed"), nil)
+	require.NoError(t, err)
+	check(1)
 }

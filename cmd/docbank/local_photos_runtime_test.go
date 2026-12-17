@@ -86,10 +86,6 @@ func TestLocalPhotoSetupCoalescesAndRespectsWithdrawal(t *testing.T) {
 	setup.eligible = func(context.Context) (bool, error) { return false, nil }
 	require.Equal(t, "consent_required", setup.start(t.Context()))
 	require.Equal(t, 1, calls)
-}
-
-func TestLocalPhotoSetupRetriesFailure(t *testing.T) {
-	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		supervisor := jobs.New(t.Context(), slog.Default())
 		t.Cleanup(supervisor.Stop)

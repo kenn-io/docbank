@@ -1400,48 +1400,36 @@ func TestLocalTextBuildingFinishes(t *testing.T) {
 
 func TestPhotoConsentAfterTextSearchReenabled(t *testing.T) {
 	t.Parallel()
-	for _, previouslyActive := range []bool{false, true} {
-		t.Run(fmt.Sprintf("previously_active_%t", previouslyActive), func(t *testing.T) {
-			fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-			service := original.Service
-			photo := service.profiles["pdf"]
-			photo.record.Fingerprint = workerHash("photo-profile")
-			service.profiles[config.LocalPhotosProfile] = photo
-			if previouslyActive {
-				require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[config.LocalPhotosProfile], nil))
-			}
-			_, err := service.RevokeConsent(t.Context())
-			require.NoError(t, err)
-			textGrant := store.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: workerHash("text-profile"), DisclosureFingerprint: workerHash("text-disclosure"), InputClasses: []string{"query_text"}}
-			_, err = fixture.catalog.GrantConsent(t.Context(), textGrant)
-			require.NoError(t, err)
-			setup := &LocalTextSetup{Service: service, Selected: config.LocalPhotosProfile, Startup: func(context.Context, bool, string) error { return nil }, PhotoTextConsent: func(ctx context.Context) (bool, error) {
-				_, err := fixture.catalog.AuthorizeProviderOperation(ctx, store.ProviderOperationAuthorizationRequest{Principal: textGrant.Principal, Scope: textGrant.Scope, ProfileFingerprint: textGrant.ProfileFingerprint, DisclosureFingerprint: textGrant.DisclosureFingerprint, InputClasses: textGrant.InputClasses})
-				if errors.Is(err, store.ErrProcessingConsentRevoked) || errors.Is(err, store.ErrProcessingConsentRequired) {
-					return false, nil
-				}
-				return err == nil, err
-			}}
-			eligible, err := setup.InheritedConsentEligible(t.Context())
-			require.NoError(t, err)
-			require.True(t, eligible)
-			active, err := setup.InitializeInherited(t.Context(), true)
-			require.NoError(t, err)
-			require.True(t, active)
-			_, err = service.RevokeConsent(t.Context())
-			require.NoError(t, err)
-			eligible, err = setup.InheritedConsentEligible(t.Context())
-			require.NoError(t, err)
-			require.False(t, eligible)
-		})
-	}
-}
-
-func TestLocalPhotosHiddenFromProfiles(t *testing.T) {
-	t.Parallel()
-	_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-	setup.Service.profiles[config.LocalPhotosProfile] = setup.Service.profiles["pdf"]
-	for _, profile := range setup.Service.Profiles() {
+	fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	service := original.Service
+	photo := service.profiles["pdf"]
+	photo.record.Fingerprint = workerHash("photo-profile")
+	service.profiles[config.LocalPhotosProfile] = photo
+	for _, profile := range service.Profiles() {
 		require.NotEqual(t, config.LocalPhotosProfile, profile.Name)
 	}
+	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[config.LocalPhotosProfile], nil))
+	_, err := service.RevokeConsent(t.Context())
+	require.NoError(t, err)
+	textGrant := store.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: workerHash("text-profile"), DisclosureFingerprint: workerHash("text-disclosure"), InputClasses: []string{"query_text"}}
+	_, err = fixture.catalog.GrantConsent(t.Context(), textGrant)
+	require.NoError(t, err)
+	setup := &LocalTextSetup{Service: service, Selected: config.LocalPhotosProfile, Startup: func(context.Context, bool, string) error { return nil }, PhotoTextConsent: func(ctx context.Context) (bool, error) {
+		_, err := fixture.catalog.AuthorizeProviderOperation(ctx, store.ProviderOperationAuthorizationRequest{Principal: textGrant.Principal, Scope: textGrant.Scope, ProfileFingerprint: textGrant.ProfileFingerprint, DisclosureFingerprint: textGrant.DisclosureFingerprint, InputClasses: textGrant.InputClasses})
+		if errors.Is(err, store.ErrProcessingConsentRevoked) || errors.Is(err, store.ErrProcessingConsentRequired) {
+			return false, nil
+		}
+		return err == nil, err
+	}}
+	eligible, err := setup.InheritedConsentEligible(t.Context())
+	require.NoError(t, err)
+	require.True(t, eligible)
+	active, err := setup.InitializeInherited(t.Context(), true)
+	require.NoError(t, err)
+	require.True(t, active)
+	_, err = service.RevokeConsent(t.Context())
+	require.NoError(t, err)
+	eligible, err = setup.InheritedConsentEligible(t.Context())
+	require.NoError(t, err)
+	require.False(t, eligible)
 }

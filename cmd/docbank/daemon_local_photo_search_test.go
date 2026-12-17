@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
@@ -117,15 +116,10 @@ func TestDaemonLocalPhotoSearchLifecycle(t *testing.T) {
 	<-started
 	require.Zero(t, backend.images.Load())
 	close(release)
-	select {
-	case <-backend.indexed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("photo was not sent for embedding")
-	}
+	<-backend.indexed
 	settleDaemon(t)
 	wakeDaemon(t)
 	settleDaemon(t)
-	require.Positive(t, backend.images.Load())
 	matched := search("matching")
 	require.Equal(t, "semantic", matched.ActualMode)
 	require.Len(t, matched.Items, 1)

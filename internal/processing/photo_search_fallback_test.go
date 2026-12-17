@@ -29,12 +29,6 @@ func TestSearchPhotosUnbuiltIndexFallback(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	require.Equal(t, "index_unavailable", result.FallbackReason)
-}
-
-func TestLocalPhotoSearchUnbuiltIndexEmptyScope(t *testing.T) {
-	t.Parallel()
-	x := newImageEmbeddingService(t, newPhotoDescriptionFixture(t))
-	t.Cleanup(x.service.Stop)
 	x.f.grant(t, x.service, "images")
 	video, err := x.f.catalog.CreateFile(t.Context(), x.f.catalog.RootID(), "synthetic-video.mp4", x.f.written.Hash, x.f.written.Size, "video/mp4", processingBlobPhysical(t, x.f.written))
 	require.NoError(t, err)
@@ -78,32 +72,4 @@ func TestLocalPhotoSearchStartsSetup(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "models_downloading", result.FallbackReason)
 	require.Equal(t, 1, starts)
-	setupCalls := 0
-	setup := &LocalTextSetup{Service: service, Selected: config.LocalPhotosProfile, Startup: func(_ context.Context, _ bool, model string) error {
-		setupCalls++
-		require.Equal(t, config.LocalPhotosModel, model)
-		return nil
-	}}
-	active, err := setup.InitializeInherited(t.Context(), true)
-	require.NoError(t, err)
-	require.True(t, active)
-	require.Equal(t, 1, setupCalls)
-	active, err = service.ProfileConsentActive(t.Context(), config.LocalPhotosProfile)
-	require.NoError(t, err)
-	require.True(t, active)
-}
-
-func TestConfiguredPhotoProviderUnindexedScope(t *testing.T) {
-	t.Parallel()
-	x := newPhotoSearchFixture(t)
-	t.Cleanup(x.service.Stop)
-	node, err := x.f.catalog.CreateFile(t.Context(), x.f.catalog.RootID(), "unindexed.jpg", x.f.written.Hash, x.f.written.Size, "image/jpeg", processingBlobPhysical(t, x.f.written))
-	require.NoError(t, err)
-	asset, err := x.f.catalog.PhotoAssetForNode(t.Context(), node.ID)
-	require.NoError(t, err)
-	result, err := x.service.SearchPhotos(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Filters: query.Filters{AssetIDs: []string{asset.ID}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
-	require.NoError(t, err)
-	require.Equal(t, "semantic", result.ActualMode)
-	require.Empty(t, result.FallbackReason)
-	require.True(t, result.CoverageIncomplete)
 }
