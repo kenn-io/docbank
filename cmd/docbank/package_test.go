@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json/v2"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,19 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/loadfile"
 )
+
+func TestPackageReceiptsCLITextContinuation(t *testing.T) {
+	packageID := uuid.NewString()
+	cursor := strings.Repeat("a", 64)
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v1/packages/by-id/"+packageID+"/receipts", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.MarshalWrite(w, api.PackageReceiptPage{NextAfterRowID: cursor}))
+	})
+	out, err := runCLI(t, "package", "receipts", packageID)
+	require.NoError(t, err)
+	require.Equal(t, "next_after_row_id: "+cursor+"\n", out)
+}
 
 func TestPackagePreflightCLIUsesDaemonAndReturnsTypedResult(t *testing.T) {
 	dataRoot := setupVaultHome(t)

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -200,7 +201,10 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	invalid := srv.get(t, "/api/v1/packages/by-id/"+job.PackageID+"/receipts?after_row_id=invalid")
 	require.Equal(t, http.StatusUnprocessableEntity, invalid.Code, invalid.Body.String())
 	require.Contains(t, invalid.Body.String(), "invalid_package_query")
-	page := checkPackageReceiptsAcrossRestart(t, srv, catalog, job.PackageID, 0, "DOC-A")
+	invalid = srv.get(t, "/api/v1/packages/by-id/"+job.PackageID+"/receipts?after_row_id="+strings.Repeat("0", 64))
+	require.Equal(t, http.StatusUnprocessableEntity, invalid.Code, invalid.Body.String())
+	require.Contains(t, invalid.Body.String(), "invalid_package_query")
+	page := checkPackageReceiptsAcrossRestart(t, srv, catalog, job.PackageID, 0, secondKey, "DOC-A")
 	require.Equal(t, firstKey, page.Items[0].RowID)
 	require.Equal(t, first.ContentVersionID, page.Items[0].ContentVersionID)
 }

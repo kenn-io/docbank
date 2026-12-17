@@ -113,7 +113,8 @@ retry guarantees, see
 ## Package import receipts
 
 `GET /api/v1/packages/by-id/{package_id}/receipts` lists committed rows in
-ascending `row_id` order, even if the import failed or was cancelled. Each
+ascending `row_id` hash order, even if the import failed or was cancelled. This
+is not source order; use `row_ordinal` to locate rows in the load file. Each
 item includes `package_id`, `row_id`, `load_file`, `row_ordinal`, and the retained
 `content_version_id`. Use `GET /api/v1/packages/by-id/{package_id}/records/{row_id}`
 to read the sender row. The `/members` route lists only sealed snapshot members.
