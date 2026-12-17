@@ -186,6 +186,7 @@
     align-content: start;
     gap: var(--space-3);
     min-width: 0;
+    container-type: inline-size;
     color: var(--text-primary);
     font-size: var(--font-size-xs);
   }
@@ -223,9 +224,12 @@
   }
   .entry {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    gap: var(--space-3);
-    align-items: center;
+    grid-template-areas:
+      "path path"
+      "size date";
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--space-1) var(--space-3);
+    align-items: baseline;
     box-sizing: border-box;
     width: 100%;
     min-width: 0;
@@ -248,9 +252,13 @@
     outline-offset: -2px;
   }
   .muted .entry {
+    grid-template-areas:
+      "path path"
+      "reason date";
     color: var(--text-muted);
   }
   .path {
+    grid-area: path;
     overflow: hidden;
     font-family: var(--font-mono);
     text-overflow: ellipsis;
@@ -261,6 +269,31 @@
   .reason {
     color: var(--text-muted);
     white-space: nowrap;
+  }
+  .size {
+    grid-area: size;
+  }
+  .reason {
+    grid-area: reason;
+  }
+  .date {
+    grid-area: date;
+    justify-self: end;
+  }
+  @container (min-width: 440px) {
+    .entry,
+    .muted .entry {
+      grid-template-areas: "path size date";
+      grid-template-columns: minmax(0, 1fr) 72px auto;
+      align-items: center;
+    }
+    .muted .entry {
+      grid-template-areas: "path reason date";
+      grid-template-columns: minmax(0, 1fr) auto auto;
+    }
+    .size {
+      justify-self: end;
+    }
   }
   .entry-view {
     display: grid;
