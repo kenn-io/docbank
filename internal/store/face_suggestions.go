@@ -244,9 +244,10 @@ func faceCandidatePhotoCountSQL() string {
 }
 
 // FaceSuggestionQueueFull frees obsolete unnamed cards only when admission is
-// blocked. Eligible cards and decisions remain untouched.
+// blocked. Eligible cards, decisions and cards a face decision receipt can undo
+// remain untouched.
 func (s *Store) FaceSuggestionQueueFull(ctx context.Context) (bool, error) {
-	predicate := `state='open' AND reason='face_match' AND suggested_person_id IS NULL AND ` + faceCandidatePhotoCountSQL() + ` < 3`
+	predicate := `state='open' AND reason='face_match' AND suggested_person_id IS NULL AND ` + faceCandidatePhotoCountSQL() + ` < 3 AND NOT EXISTS(SELECT 1 FROM photo_change_receipts r WHERE r.operation='face_decision' AND CAST(r.after_json AS TEXT) LIKE '%' || person_match_candidates.candidate_id || '%')`
 	var full, obsolete bool
 	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
 		var err error
