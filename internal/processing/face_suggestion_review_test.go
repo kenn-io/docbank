@@ -34,12 +34,7 @@ func addMatchingPhotos(t *testing.T, x *faceEmbeddingFixture, box document.FaceB
 
 func TestFaceSuggestionsRecoverFromLegacyFullQueue(t *testing.T) {
 	t.Parallel()
-	checkFaceSuggestionsRecoverFromLegacyFullQueue(t, newFaceEmbeddingFixture)
-}
-
-func checkFaceSuggestionsRecoverFromLegacyFullQueue(t *testing.T, open faceEmbeddingFixtureFactory) {
-	t.Helper()
-	x := open(t, false)
+	x := newFaceEmbeddingFixture(t, false)
 	x.matchAll = true
 	ctx := t.Context()
 	addMatchingPhotos(t, x, document.FaceBox{Width: .2, Height: .2})
@@ -57,7 +52,7 @@ func checkFaceSuggestionsRecoverFromLegacyFullQueue(t *testing.T, open faceEmbed
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)
 	require.Len(t, groups, 1)
-	require.GreaterOrEqual(t, len(groups[0].Faces), 3)
+	require.Len(t, groups[0].Faces, 4)
 }
 
 func TestFaceSuggestionsRecoverAfterQueueSpaceReturns(t *testing.T) {

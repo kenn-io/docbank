@@ -75,7 +75,7 @@ func (s *Store) faceSuggestionInputsTx(ctx context.Context, tx *sql.Tx, faceID, 
 	}
 	defer func(rows *sql.Rows) { _ = rows.Close() }(rows)
 	for rows.Next() {
-		face := FaceSuggestionFace{}
+		var face FaceSuggestionFace
 		if err := rows.Scan(&face.FaceID, &face.PhotoRecordedAt, &face.PersonID, &face.PersonName, &face.Hidden, &face.MatchingAssetID); err != nil {
 			return nil, err
 		}

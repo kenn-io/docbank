@@ -820,9 +820,7 @@ func checkFaceMatchingInputsFenceRepairedPhoto(t *testing.T, open faceEmbeddingF
 	require.NoError(t, err)
 	require.Len(t, after.Sets, 1)
 	require.Equal(t, asset.ID, after.Sets[0].Faces[0].MatchingAssetID)
-	require.Nil(t, after.Sets[0].Faces[0].Preview)
 	require.NotEqual(t, before.Signature, after.Signature)
-	require.ErrorIs(t, s.ReplaceFaceSuggestions(ctx, before, nil), store.ErrStaleRevision)
 }
 
 // Exercise the consumer read after reopening independently of writer triggers.

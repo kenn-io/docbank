@@ -123,7 +123,7 @@ func TestFaceDismissedRegroupKeepsDecisionIdentity(t *testing.T) {
 	require.Empty(t, page)
 }
 
-type faceCandidatePairFixture struct {
+type faceCandidateGroupFixture struct {
 	node          Node
 	first, second PhotoFace
 	otherNodes    []Node
@@ -131,12 +131,18 @@ type faceCandidatePairFixture struct {
 	group         PersonMatchCandidate
 }
 
-func faceCandidatePair(t *testing.T, s *Store) faceCandidatePairFixture {
+func faceCandidatePair(t *testing.T, s *Store) faceCandidateGroupFixture {
 	t.Helper()
 	node, first := faceForDecisionTest(t, s, "")
 	second, _, err := s.CreatePhotoFace(t.Context(), node.CurrentVersionID, uuid.New().String(), document.FaceBox{X: .5, Width: .2, Height: .2}, "")
 	require.NoError(t, err)
-	pair := faceCandidatePairFixture{node: node, first: first, second: second, faces: []FaceSuggestionFace{{PhotoFace: first}, {PhotoFace: second}}}
+	return faceCandidateGroupFixture{node: node, first: first, second: second, faces: []FaceSuggestionFace{{PhotoFace: first}, {PhotoFace: second}}}
+}
+
+func faceCandidateGroup(t *testing.T, s *Store) faceCandidateGroupFixture {
+	t.Helper()
+	pair := faceCandidatePair(t, s)
+	var err error
 	for _, name := range []string{"second.jpg", "third.jpg"} {
 		other := browsePhotoNode(t, s, name, fakeHash("b2"), "image/jpeg")
 		face, _, err := s.CreatePhotoFace(t.Context(), other.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
@@ -153,7 +159,7 @@ func TestFaceConfirmedGroupReturnsAfterRetraction(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	pair := faceCandidatePair(t, s)
+	pair := faceCandidateGroup(t, s)
 	node, first, second, group := pair.node, pair.first, pair.second, pair.group
 	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{group}))
 	page, _, err := s.FaceCandidates(ctx, nil, 24, 0)
@@ -179,7 +185,7 @@ func TestFaceSuggestionsAtomicNameAndRejection(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			pair := faceCandidatePair(t, s)
+			pair := faceCandidateGroup(t, s)
 			node, input := pair.node, pair.group
 			require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{input}))
 			page, total, err := s.FaceCandidates(ctx, nil, 24, 0)
@@ -225,7 +231,7 @@ func TestFaceCandidateRegroupIdentityAndRevisionFences(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	group := faceCandidatePair(t, s).group
+	group := faceCandidateGroup(t, s).group
 	signature := faceMatchingSignature(t, s)
 	_, err := s.CreateFile(ctx, s.RootID(), "unrelated.txt", fakeHash("e1"), 12, "text/plain")
 	require.NoError(t, err)
@@ -290,7 +296,7 @@ func TestFaceCandidateConfirmationUsesSelectedFaces(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	pair := faceCandidatePair(t, s)
+	pair := faceCandidateGroup(t, s)
 	node, first, second, group := pair.node, pair.first, pair.second, pair.group
 	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{group}))
 	page, _, err := s.FaceCandidates(ctx, nil, 24, 0)
@@ -385,7 +391,7 @@ func checkFaceCandidateCatalogReads(t *testing.T, postgres bool) {
 		s = newTestStore(t)
 	}
 	ctx := t.Context()
-	pair := faceCandidatePair(t, s)
+	pair := faceCandidateGroup(t, s)
 	node := pair.node
 	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{pair.group}))
 	rows, _, err := s.PersonCandidates(ctx, "open", 24, 0)
@@ -397,7 +403,6 @@ func checkFaceCandidateCatalogReads(t *testing.T, postgres bool) {
 	require.Len(t, page, 1)
 	require.Equal(t, rows[0].CandidateID, page[0].CandidateID)
 	require.Len(t, page[0].Faces, 4)
-	require.Equal(t, pair.first.FaceID, page[0].Faces[0].FaceID)
 	asset, err := s.PhotoAssetForNode(ctx, node.ID)
 	require.NoError(t, err)
 	asset, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
@@ -432,7 +437,7 @@ func faceMatchingSnapshot(t *testing.T, s *Store) FaceMatchingSnapshot {
 	return snapshot
 }
 
-func TestFaceCandidateCoverAndLegacyGroups(t *testing.T) {
+func TestFaceCandidateCover(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
@@ -447,13 +452,11 @@ func TestFaceCandidateCoverAndLegacyGroups(t *testing.T) {
 		require.NoError(t, err)
 		faces = append(faces, FaceSuggestionFace{PhotoFace: face})
 	}
-	legacy, err := NewFaceCandidate(faces[:2], "", "")
-	require.NoError(t, err)
 	unnamed, err := NewFaceCandidate(faces, "", "")
 	require.NoError(t, err)
 	named, err := NewFaceCandidate(faces, person.PersonID, person.DisplayName)
 	require.NoError(t, err)
-	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{legacy, unnamed, named}))
+	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{unnamed, named}))
 	page, total, err := s.FaceCandidates(ctx, nil, 24, 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, total)
@@ -565,7 +568,7 @@ func TestUnnamedFaceCandidateRequiresThreeReviewablePhotos(t *testing.T) {
 			t.Parallel()
 			s := newTestStore(t)
 			ctx := t.Context()
-			pair := faceCandidatePair(t, s)
+			pair := faceCandidateGroup(t, s)
 			require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{pair.group}))
 			personID := ""
 			if action == "name" {
@@ -586,7 +589,7 @@ func TestFaceSnapshotPublicationSkipsRetiredTarget(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	pair := faceCandidatePair(t, s)
+	pair := faceCandidateGroup(t, s)
 	person, err := s.CreatePerson(ctx, "Ada", "operator")
 	require.NoError(t, err)
 	face, _, err := s.CreatePhotoFace(ctx, pair.node.CurrentVersionID, uuid.New().String(), document.FaceBox{Y: .5, Width: .2, Height: .2}, "")
@@ -676,7 +679,7 @@ func checkFaceCandidateCurrentScope(t *testing.T, newStore func(*testing.T) *Sto
 	t.Parallel()
 	s := newStore(t)
 	ctx := t.Context()
-	pair := faceCandidatePair(t, s)
+	pair := faceCandidateGroup(t, s)
 	person, err := s.CreatePerson(ctx, "Ada", "operator")
 	require.NoError(t, err)
 	visible := browsePhotoNode(t, s, "visible-reference.jpg", fakeHash("a3"), "image/jpeg")

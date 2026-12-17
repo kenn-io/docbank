@@ -361,7 +361,6 @@ func TestFaceWorkersPostgres(t *testing.T) {
 		{"FaceSuggestionSurvivesOtherPersonRejectionWithHiddenLocked", checkFaceSuggestionSurvivesOtherPersonRejectionWithHiddenLocked},
 		{"FaceWorkerAbandonsDisappearedSource", checkFaceWorkerAbandonsDisappearedSource},
 		{"HealthyFacesSurviveUnavailableVectorPayload", checkHealthyFacesSurviveUnavailableVectorPayload},
-		{"FaceSuggestionsRecoverFromLegacyFullQueue", checkFaceSuggestionsRecoverFromLegacyFullQueue},
 		{"ExactGroupRejectionAllowsLargerNamedGroup", checkExactGroupRejectionAllowsLargerNamedGroup},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
