@@ -121,7 +121,9 @@ to read the sender row. The `/members` route lists only sealed snapshot members.
 
 Set `limit` to 1–250 (default 100). On a full page, pass `next_after_row_id`
 as `after_row_id` to continue. The final page can be empty. An unknown package
-returns 404 and an invalid cursor returns 422.
+returns 404 and an invalid cursor returns 422. Page after the import stops, or
+start over after it stops: rows committed during an import may sort before the
+cursor and be missed.
 
 ## Shape
 
