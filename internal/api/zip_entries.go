@@ -94,7 +94,7 @@ func (z *zipDirectories) load(ctx context.Context, v store.ContentVersion) ([]ma
 	if err := blob.VerifySeekableSource(ctx, source, v.BlobHash, size); err != nil {
 		return nil, err
 	}
-	entries, err := mailbox.ListArchive(ctx, &blob.SeekReaderAt{Ctx: ctx, Seeker: source}, size)
+	entries, err := mailbox.ListArchive(ctx, &blob.SeekReaderAt{Seeker: source}, size)
 	if errors.Is(err, store.ErrMailboxLimit) {
 		return nil, NewError(http.StatusRequestEntityTooLarge, "zip_limit", "ZIP directory exceeds the 8 MiB limit")
 	}

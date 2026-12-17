@@ -2582,8 +2582,7 @@ The API imposes no separate entry size cap; the declared size bounds the stream.
 Browser previews cap entries at 64 MiB. For a browser's ZIP entry ticket,
 `X-Docbank-Blob-Hash` and `X-Docbank-Blob-Size` identify the entry bytes, while
 `X-Docbank-Content-Version` identifies the archive version.
-The daemon checks its length and
-CRC, and reads through the end of the archive to verify the blob on every
+The daemon checks the entry length and CRC, and reads through the end of the archive to verify the blob on every
 open. Discard the result if the transfer fails or the `Content-Digest` trailer
 is missing. Compare its SHA-256 with your own hash of the entry bytes.
 Cite the version ID, returned path and entry SHA-256 together. To verify a

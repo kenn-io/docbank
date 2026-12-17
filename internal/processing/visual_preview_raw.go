@@ -40,7 +40,7 @@ func produceVisualPreviewCameraRAW(
 	mediaType string,
 	base document.VisualPreviewV1,
 ) (VisualPreviewProduct, error) {
-	readerAt := &blob.SeekReaderAt{Ctx: ctx, Seeker: source}
+	readerAt := &blob.SeekReaderAt{Seeker: source}
 	locations, malformed, err := visualPreviewRAWLocations(readerAt, mediaType, sourceSize)
 	if err != nil {
 		return VisualPreviewProduct{}, sourceContentUnavailable(

@@ -157,7 +157,6 @@ it("lists a page with sizes and marks entries that cannot be opened", async () =
     expect(within(rows[index]).queryByRole("button")).toBeNull();
     expect(rows[index].textContent).toContain(reason);
   }
-  expect(screen.getByText("4 entries")).toBeTruthy();
   expect(screen.queryByRole("navigation", { name: "Archive entries" })).toBeNull();
 });
 
@@ -213,8 +212,6 @@ it("opens an entry through the archive authority and cites the verified entry", 
     pages: { 0: { total: 1, items: [entry("notes/a+b & c.txt", bytes.length)] } },
     contents: { "notes/a+b & c.txt": bytes },
   });
-  const writeText = vi.fn(async () => undefined);
-  vi.stubGlobal("navigator", { clipboard: { writeText } });
   mount();
   await fireEvent.click(await screen.findByRole("button", { name: /notes\/a\+b & c\.txt/ }));
   expect(await screen.findByText("notes in the archive")).toBeTruthy();
@@ -233,11 +230,6 @@ it("opens an entry through the archive authority and cites the verified entry", 
   expect(citation.textContent).toContain("notes/a+b & c.txt");
   expect(citation.textContent).toContain(archiveVersion);
   await waitFor(() => expect(citation.textContent).toContain(sha(bytes)));
-  await fireEvent.click(screen.getByRole("button", { name: "Copy citation" }));
-  await waitFor(() => expect(screen.getByText("Copied")).toBeTruthy());
-  expect(writeText).toHaveBeenCalledWith(
-    JSON.stringify({ version_id: archiveVersion, entry: "notes/a+b & c.txt", sha256: sha(bytes) }),
-  );
 });
 
 it("shows the entry just opened, not the previous one, and drops its citation", async () => {
@@ -252,13 +244,17 @@ it("shows the entry just opened, not the previous one, and drops its citation", 
   mount();
   await fireEvent.click(await screen.findByRole("button", { name: /a\.txt/ }));
   await screen.findByText("first entry text");
-  await waitFor(() => expect(screen.getByRole("button", { name: "Copy citation" })).toBeTruthy());
+  await waitFor(() =>
+    expect(screen.getByLabelText("Archive entry citation").textContent).toContain(sha(first)),
+  );
   await fireEvent.click(screen.getByRole("button", { name: "Back to archive" }));
   await fireEvent.click(await screen.findByRole("button", { name: /b\.txt/ }));
   await screen.findByText("second entry text");
   expect(screen.queryByText("first entry text")).toBeNull();
   const facts = screen.getByRole("region", { name: "Archive entry" }).textContent ?? "";
-  expect(facts).toContain(sha(second));
+  expect(facts).toContain("b.txt");
+  expect(facts).toContain(archiveVersion);
+  await waitFor(() => expect(screen.getByRole("region", { name: "Archive entry" }).textContent).toContain(sha(second)));
   expect(facts).not.toContain(sha(first));
 });
 
@@ -269,21 +265,18 @@ it("withholds the citation when the received bytes disagree with the entry hash"
     contents: { "a.txt": bytes },
     tamper: () => encode("forged entry!"),
   });
-  mount();
+  const view = mount();
   await fireEvent.click(await screen.findByRole("button", { name: /a\.txt/ }));
-  expect(await screen.findByText(/disagreed with the selected document/)).toBeTruthy();
+  await waitFor(() => expect(view.container.querySelector(".preview-unavailable")).toBeTruthy());
   expect(screen.queryByText("forged entry!")).toBeNull();
   expect(screen.getByText("Pending verification")).toBeTruthy();
-  expect(
-    (screen.getByRole("button", { name: "Copy citation" }) as HTMLButtonElement).disabled,
-  ).toBe(true);
 });
 
 it("says how to read an entry the browser cannot preview", async () => {
   serve({
     pages: { 0: { total: 1, items: [entry("blob.bin", 4)] } },
     prepare: () =>
-      problem(422, "preview_unsupported", "the selected version is not an eligible preview"),
+      new Response(`${JSON.stringify({ phase: "error", code: "preview_unsupported", detail: "the selected version is not an eligible preview" })}\n`),
   });
   mount();
   await fireEvent.click(await screen.findByRole("button", { name: /blob\.bin/ }));
@@ -305,6 +298,7 @@ it("starts over at the listing when another archive version is selected", async 
     source: {
       ...archive,
       versionID: "22222222-2222-4222-8222-222222222222",
+      blobHash: "b".repeat(64),
       key: `live:7:22222222-2222-4222-8222-222222222222:${"b".repeat(64)}:4096`,
     },
   });

@@ -62,8 +62,6 @@ export type VerifiedPreview = (
 const previewTextMaxBytes = 16 * 1024 * 1024;
 const previewImageMaxBytes = 32 * 1024 * 1024;
 const previewPDFMaxBytes = 64 * 1024 * 1024;
-// The daemon reads at most 4 KiB of preparation request, and the entry path is most of it.
-const zipEntryPathMaxBytes = 3 * 1024;
 const entryHint = "Fetch it through the HTTP API to read and cite it.";
 
 export async function prepareEmailPDFDownload(
@@ -187,18 +185,6 @@ export async function prepareExactDownload(
     !Number.isSafeInteger(source.size)
   ) {
     throw new Error("The selected source does not have complete download authority.");
-  }
-  if (entry) {
-    if (
-      purpose !== "preview" ||
-      hosted ||
-      !entry.path ||
-      !Number.isSafeInteger(entry.size) ||
-      entry.size < 0
-    )
-      throw new Error("The selected archive entry does not have complete preview authority.");
-    if (new TextEncoder().encode(JSON.stringify(entry.path)).length > zipEntryPathMaxBytes)
-      throw new Error(`This entry's path is too long to open in the browser. ${entryHint}`);
   }
   return prepareDownload(
     session,
@@ -399,10 +385,6 @@ function entryPreviewFailure(cause: unknown): unknown {
     return new Error(
       `This entry has no browser preview, only text, PNG, JPEG, WebP and PDF. ${entryHint}`,
     );
-  }
-  if (cause instanceof APIError && cause.code === "preview_too_large") {
-    const detail = cause.message.charAt(0).toUpperCase() + cause.message.slice(1);
-    return new Error(`${detail}. ${entryHint}`);
   }
   return cause;
 }

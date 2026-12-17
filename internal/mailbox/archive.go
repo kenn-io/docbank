@@ -51,7 +51,7 @@ func archivePath(name string) string {
 		switch {
 		case r == '\\':
 			return '/'
-		case unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r), r == ':':
+		case unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r):
 			return '_'
 		}
 		return r

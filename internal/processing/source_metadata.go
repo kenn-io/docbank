@@ -191,7 +191,7 @@ func sourceMetadataForTarget(
 		return document.SourceMetadataV1{}, sourceContentUnavailable(errors.Join(
 			fmt.Errorf("verifying seekable content: %w", err), reader.Close()))
 	}
-	metadata, extractErr := extractLargeSourceMetadata(ctx, &blob.SeekReaderAt{Ctx: ctx, Seeker: reader}, size, spoolParent)
+	metadata, extractErr := extractLargeSourceMetadata(ctx, &blob.SeekReaderAt{Seeker: reader}, size, spoolParent)
 	return metadata, errors.Join(extractErr, reader.Close())
 }
 

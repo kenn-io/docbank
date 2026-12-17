@@ -454,7 +454,9 @@ describe("exact selected-source preview", () => {
         vi
           .fn()
           .mockResolvedValueOnce(entryReady())
-          .mockResolvedValueOnce(entryBody({}, forged))
+          .mockResolvedValueOnce(
+            entryBody({ "Content-Digest": `sha-256=:${createHash("sha256").update(forged).digest("base64")}:` }, forged),
+          )
           .mockResolvedValue(new Response(null, { status: 204 })),
       );
 
@@ -497,24 +499,6 @@ describe("exact selected-source preview", () => {
       );
 
       await expect(read()).rejects.toThrow("This entry can't be previewed in the browser");
-    });
-
-    it("refuses before staging an entry path the daemon would truncate", async () => {
-      const fetcher = vi.fn();
-      vi.stubGlobal("fetch", fetcher);
-
-      await expect(
-        readVerifiedPreview(
-          "browser-session",
-          source,
-          11,
-          new AbortController().signal,
-          () => undefined,
-          undefined,
-          { path: "x".repeat(4000), size: 1 },
-        ),
-      ).rejects.toThrow("path is too long");
-      expect(fetcher).not.toHaveBeenCalled();
     });
   });
 

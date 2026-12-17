@@ -677,7 +677,7 @@ func TestWebZIPEntryPreview(t *testing.T) {
 func TestWebZIPEntryRefusals(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
-	raw := zipFixture(t, "data")
+	raw := zipFixtureNames(t, "data", zipTextPath)
 	central := bytes.Index(raw, []byte("PK\x01\x02"))
 	binary.LittleEndian.PutUint32(raw[central+24:], (64<<20)+1)
 	n := createFileWithChecksum(t, s, "large.zip", string(raw))
@@ -716,7 +716,7 @@ func TestWebZIPEntryRefusals(t *testing.T) {
 func TestWebZIPEntryVerificationFailure(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
-	raw := zipFixture(t, "data")
+	raw := zipFixtureNames(t, "data", zipTextPath)
 	central := bytes.Index(raw, []byte("PK\x01\x02"))
 	binary.LittleEndian.PutUint32(raw[central+16:], 0)
 	n := createFileWithChecksum(t, s, "bad-crc.zip", string(raw))

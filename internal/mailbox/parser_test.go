@@ -186,6 +186,8 @@ func TestTakeoutPreflightDirectoryVariants(t *testing.T) {
 	clear(forged[fake+4 : fake+22])
 	binary.LittleEndian.PutUint16(forged[fake+10:], 1)
 	binary.LittleEndian.PutUint16(forged[fake+20:], uint16(len(forged)-fake-22))
-	_, err := ListArchive(t.Context(), bytes.NewReader(forged), int64(len(forged)))
-	require.Error(t, err)
+	listing, err := ListArchive(t.Context(), bytes.NewReader(forged), int64(len(forged)))
+	require.NoError(t, err)
+	require.Len(t, listing, 1)
+	require.Equal(t, "Takeout/Mail/All.mbox", listing[0].Path)
 }

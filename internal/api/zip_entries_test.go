@@ -27,9 +27,14 @@ const zipTextPath = "notes/a+b & c.txt"
 
 func zipFixture(t *testing.T, text string) []byte {
 	t.Helper()
+	return zipFixtureNames(t, text, zipTextPath, "notes/", "../duplicate", "duplicate", "empty.txt", "nested.zip")
+}
+
+func zipFixtureNames(t *testing.T, text string, names ...string) []byte {
+	t.Helper()
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
-	for _, name := range []string{zipTextPath, "notes/", "../duplicate", "duplicate", "empty.txt", "nested.zip"} {
+	for _, name := range names {
 		f, err := w.Create(name)
 		require.NoError(t, err)
 		switch name {
@@ -149,7 +154,7 @@ func TestZIPEntryAbortsWithoutDigest(t *testing.T) {
 	for _, fault := range []string{"crc", "archive tail"} {
 		t.Run(fault, func(t *testing.T) {
 			ts, s := newTestServer(t, nil)
-			raw := zipFixture(t, strings.Repeat("record\n", 4096))
+			raw := zipFixtureNames(t, strings.Repeat("record\n", 4096), zipTextPath)
 			if fault == "crc" {
 				central := bytes.Index(raw, []byte("PK\x01\x02"))
 				binary.LittleEndian.PutUint32(raw[central+16:], 0)

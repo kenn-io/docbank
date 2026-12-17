@@ -283,7 +283,7 @@ func NewServer(d Deps) *Server {
 	s.webSessions.login = newWebLoginPolicy(d)
 
 	registerMissLogRoutes(humaAPI, d)
-	registerReadRoutes(humaAPI, d)
+	registerReadRoutes(humaAPI, d) // Task 5 (stat-by-id lands in this task)
 	zipEntries := newZIPDirectories(d.Blobs)
 	registerZIPRoutes(humaAPI, d, zipEntries)
 	registerCollectionRoutes(humaAPI, d, g)

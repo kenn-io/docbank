@@ -799,14 +799,10 @@ func VerifySeekableSource(ctx context.Context, reader io.ReadSeeker, expectedSHA
 
 // SeekReaderAt adapts a seekable source for sequential calls to ReadAt.
 type SeekReaderAt struct {
-	Ctx    context.Context
 	Seeker io.ReadSeeker
 }
 
 func (r *SeekReaderAt) ReadAt(target []byte, offset int64) (int, error) {
-	if err := r.Ctx.Err(); err != nil {
-		return 0, err
-	}
 	if _, err := r.Seeker.Seek(offset, io.SeekStart); err != nil {
 		return 0, err
 	}
