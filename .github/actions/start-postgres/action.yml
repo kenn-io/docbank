@@ -19,12 +19,12 @@ runs:
           --health-cmd 'pg_isready -h 127.0.0.1 -U docbank_test -d docbank_test' \
           --health-interval 5s --health-timeout 5s --health-retries 12 \
           "$IMAGE"
-        for _ in $(seq 1 60); do
-          # workflowretry: allow Poll the local service for readiness.
-          if [ "$(docker inspect --format '{{.State.Health.Status}}' docbank-postgres)" = healthy ]; then
-            exit 0
-          fi
+        # workflowretry: allow Poll the local service for readiness.
+        while [ "$(docker inspect --format '{{.State.Health.Status}}' docbank-postgres)" = starting ]; do
           sleep 1
         done
+        if [ "$(docker inspect --format '{{.State.Health.Status}}' docbank-postgres)" = healthy ]; then
+          exit 0
+        fi
         docker logs docbank-postgres
         exit 1

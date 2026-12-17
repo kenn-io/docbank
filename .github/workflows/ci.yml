@@ -149,10 +149,6 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-      - name: Remove PostgreSQL container
-        if: always()
-        run: docker rm --force docbank-postgres || true
-
   postgres-no-pgvector:
     needs: changes
     if: *go-changed-outside-queue
@@ -184,10 +180,6 @@ jobs:
         run: >-
           go test -tags fts5 -count=1 ./internal/store/pgschema ./docbank -run 'TestSetup|TestRuntimeCannotChangeSchema|TestGrantRuntimePostgres' &&
           go test -tags fts5 -count=1 ./internal/store -run '^TestBackendContractsPostgres$/^vector-index-publication$/^VectorIndexWithoutPgvector$'
-
-      - name: Remove PostgreSQL container
-        if: always()
-        run: docker rm --force docbank-postgres || true
 
   docs:
     needs: changes
