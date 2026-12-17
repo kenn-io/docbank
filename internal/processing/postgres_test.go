@@ -349,6 +349,7 @@ func TestFaceWorkersPostgres(t *testing.T) {
 		{"FaceMatchingInputsFenceRepairedPhoto", checkFaceMatchingInputsFenceRepairedPhoto},
 		{"FaceProfileKeepsSourceEligibility", checkFaceProfileKeepsSourceEligibility},
 		{"FaceSuggestionBatchesPublishThenCatchUp", checkFaceSuggestionBatchesPublishThenCatchUp},
+		{"FaceSuggestionLaneCatchesUpAfterMidPassWrite", checkFaceSuggestionLaneCatchesUpAfterMidPassWrite},
 		{"FaceSuggestionsPublishDuringImports", checkFaceSuggestionsPublishDuringImports},
 		{"FaceMissingPreviewDoesNotBlockOtherPhotos", checkFaceMissingPreviewDoesNotBlockOtherPhotos},
 		{"FacePeopleRankingPrecedesPagingAndKeepsNamesakes", checkFacePeopleRankingPrecedesPagingAndKeepsNamesakes},

@@ -207,6 +207,25 @@ func TestFaceSuggestionsHonorCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+func TestFaceSuggestionComparisonBudget(t *testing.T) {
+	t.Parallel()
+	vectors := make([]faceVector, 4)
+	for i := range vectors {
+		values := make([]float32, 4)
+		values[i] = 1
+		vectors[i] = faceVector{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: fmt.Sprintf("%d", i)}}, Space: "model", Values: values}
+	}
+	pass := newFaceSuggestionPass(vectors)
+	done, err := pass.advance(t.Context(), 4)
+	require.NoError(t, err)
+	require.False(t, done)
+	require.Equal(t, 3, pass.face)
+	require.Equal(t, 1, pass.group, "four comparisons stop midway through the fourth face")
+	done, err = pass.advance(t.Context(), 2)
+	require.NoError(t, err)
+	require.True(t, done, "the remaining two comparisons finish the pass")
+}
+
 func buildFaceSuggestions(ctx context.Context, vectors []faceVector) ([]store.PersonMatchCandidate, error) {
 	pass := newFaceSuggestionPass(vectors)
 	for {

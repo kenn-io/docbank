@@ -187,7 +187,11 @@ func (service *Service) rebuildFaceSuggestions(ctx context.Context) error {
 		pass.snapshot, pass.incomplete = snapshot, unavailable != nil
 		service.faceSuggestionsPending = pass
 	}
-	done, err := pass.advance(ctx, faceSuggestionComparisonBatch)
+	budget := service.faceSuggestionBudget
+	if budget == 0 {
+		budget = faceSuggestionComparisonBatch
+	}
+	done, err := pass.advance(ctx, budget)
 	if err != nil || !done {
 		return err
 	}
