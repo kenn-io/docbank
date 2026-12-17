@@ -1144,7 +1144,7 @@ func validateProcessingProfiles(c Config) error {
 		}
 	}
 	for name, profile := range c.ProcessingProfiles {
-		if name == LocalFacesProfile || name == LocalPhotosProfile {
+		if name == LocalFacesProfile {
 			return fmt.Errorf("profile %q is reserved", name)
 		}
 		prefix := fmt.Sprintf("[processing_profiles.%s]", name)

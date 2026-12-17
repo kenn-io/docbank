@@ -3,7 +3,7 @@ package config
 import "go.kenn.io/docbank/document"
 
 const (
-	LocalPhotosProfile       = "local-photos"
+	LocalPhotosProfile       = "docbank.local-photos"
 	LocalPhotosModel         = document.LocalPhotoModel
 	LocalPhotosModelID       = document.LocalPhotoModel + "@" + document.LocalPhotoRevision
 	LocalPhotosMinSimilarity = 0.051066
@@ -31,7 +31,7 @@ func LocalPhotos() (document.ProcessingProfileV1, document.EmbeddingDescriptor, 
 	p := base.Document
 	p.Rendition = nil
 	p.RetentionDisclosure.RetainSanitizedMarkdown = false
-	p.Embeddings = []document.EmbeddingBindingV1{{Name: LocalPhotosProfile, Activation: document.EmbeddingOptional, AuthorizationFingerprint: localTextFingerprint("photos-authorization"), DisclosureFingerprint: localTextFingerprint("photos-disclosure"), CredentialBinding: "credential:local-photos", Descriptor: document.ProviderDescriptorV1{ID: d.ID, Fingerprint: d.Fingerprint}, CompatibilityID: d.CompatibilityID, Dimensions: d.Dimension, DocumentFormatter: d.DocumentFormatter, QueryFormatter: d.QueryFormatter, Model: d.Model, ModelInput: input, Metric: d.Metric, Normalization: d.Normalization, ScalarEncoding: d.ScalarEncoding, InputKind: document.EmbeddingInputImage, MaxBatchItems: 8, MaxInputBytes: 8 << 20, MaxResponseBytes: 1 << 20, TrustBoundary: string(d.TrustBoundary)}} //nolint:gosec // Anonymous local model identity.
+	p.Embeddings = []document.EmbeddingBindingV1{{Name: "local-photos", Activation: document.EmbeddingOptional, AuthorizationFingerprint: localTextFingerprint("photos-authorization"), DisclosureFingerprint: localTextFingerprint("photos-disclosure"), CredentialBinding: "credential:local-photos", Descriptor: document.ProviderDescriptorV1{ID: d.ID, Fingerprint: d.Fingerprint}, CompatibilityID: d.CompatibilityID, Dimensions: d.Dimension, DocumentFormatter: d.DocumentFormatter, QueryFormatter: d.QueryFormatter, Model: d.Model, ModelInput: input, Metric: d.Metric, Normalization: d.Normalization, ScalarEncoding: d.ScalarEncoding, InputKind: document.EmbeddingInputImage, MaxBatchItems: 8, MaxInputBytes: 8 << 20, MaxResponseBytes: 1 << 20, TrustBoundary: string(d.TrustBoundary)}} //nolint:gosec // Anonymous local model identity.
 	p.RetentionDisclosure.ConsentFingerprint = localTextFingerprint("photos-consent")
 	_, _, err = document.CanonicalProfile(p)
 	return p, d, err

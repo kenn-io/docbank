@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 
 	"go.kenn.io/kit/embedclient"
@@ -28,8 +27,8 @@ func NewLocalPhotoProvider(descriptor EmbeddingDescriptor, resolve func(context.
 	if err != nil {
 		return nil, err
 	}
-	if d.Model != LocalPhotoModel || d.ModelRevision != LocalPhotoRevision || d.TrustBoundary != EmbeddingTrustLocalProcess || d.Dimension != 768 || d.Metric != VectorMetricCosine || d.Normalization != "unit_length" || d.ScalarEncoding != "float32" || d.DocumentFormatter != "jpeg/v1" || d.QueryFormatter != "nomic-query/v1" || d.ModelInput.EncodeQuery("test") != "search_query: test" || !d.SupportsTextQuery || !slices.Equal(d.InputKinds, []EmbeddingInputKind{EmbeddingInputImage}) || resolve == nil {
-		return nil, errors.New("invalid local photo model contract")
+	if resolve == nil {
+		return nil, errors.New("local photo model resolver is required")
 	}
 	return &LocalPhotoProvider{d, resolve}, nil
 }

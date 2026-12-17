@@ -25,7 +25,7 @@ func localPhotoProfile() (processing.ProfileConfig, error) {
 	if err != nil {
 		return processing.ProfileConfig{}, err
 	}
-	return processing.ProfileConfig{Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{config.LocalPhotosProfile: provider}, EmbeddingSimilarityFloors: map[string]float64{config.LocalPhotosProfile: config.LocalPhotosMinSimilarity}}, nil
+	return processing.ProfileConfig{Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{profile.Embeddings[0].Name: provider}, EmbeddingSimilarityFloors: map[string]float64{profile.Embeddings[0].Name: config.LocalPhotosMinSimilarity}}, nil
 }
 
 func hasImageQueryBinding(profiles map[string]processing.ProfileConfig) bool {

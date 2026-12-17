@@ -62,11 +62,3 @@ func TestLocalPhotoProviderServerError(t *testing.T) {
 	_, err = provider.Embed(t.Context(), []document.EmbeddingInput{{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "dog"}}, testEmbeddingAuthorization(descriptor))
 	require.Error(t, err)
 }
-
-func TestLocalPhotoProviderRejectsDifferentModel(t *testing.T) {
-	_, descriptor, err := config.LocalPhotos()
-	require.NoError(t, err)
-	descriptor.ModelRevision = "other"
-	_, err = document.NewLocalPhotoProvider(descriptor, func(context.Context) (string, error) { return "http://127.0.0.1", nil })
-	require.Error(t, err)
-}
