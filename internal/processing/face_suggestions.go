@@ -1,6 +1,7 @@
 package processing
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -36,7 +37,12 @@ type faceSuggestionPass struct {
 
 func newFaceSuggestionPass(vectors []faceVector) *faceSuggestionPass {
 	slices.SortFunc(vectors, func(a, b faceVector) int { return strings.Compare(a.Face.FaceID, b.Face.FaceID) })
-	return &faceSuggestionPass{vectors: vectors, centroids: store.FacePersonCentroids(vectors, true), visibleCentroids: store.FacePersonCentroids(vectors, false), known: map[string]int{}, closest: -1, distance: store.FaceMatchDistance}
+	// Accumulate both centroids in FaceID order before ranking possible leaders.
+	pass := &faceSuggestionPass{vectors: vectors, centroids: store.FacePersonCentroids(vectors, true), visibleCentroids: store.FacePersonCentroids(vectors, false), known: map[string]int{}, closest: -1, distance: store.FaceMatchDistance}
+	slices.SortFunc(vectors, func(a, b faceVector) int {
+		return cmp.Or(cmp.Compare(b.Face.Box.Area(), a.Face.Box.Area()), strings.Compare(a.Face.FaceID, b.Face.FaceID))
+	})
+	return pass
 }
 
 // advance preserves the exact leader order while releasing the maintenance gate
@@ -115,24 +121,45 @@ nextFace:
 	return true, nil
 }
 
+func hasThreePhotos(faces []store.FaceSuggestionFace) bool {
+	assets := make(map[string]bool)
+	for _, f := range faces {
+		if f.Preview != nil && f.Preview.AssetID != "" {
+			assets[f.Preview.AssetID] = true
+			if len(assets) == 3 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) {
 	var candidates []store.PersonMatchCandidate
 	for _, g := range p.groups {
-		if g.person == "" && len(g.faces) < 2 {
+		if g.person == "" && len(g.faces) < 3 {
 			continue
 		}
+		// Keep evidence and actor keys stable for unchanged groups, including named matches.
+		slices.SortFunc(g.faces, func(a, b store.FaceSuggestionFace) int {
+			return strings.Compare(a.FaceID, b.FaceID)
+		})
 		// 48 UUID occurrences fit the existing 16 KiB evidence limit.
 		for start := 0; start < len(g.faces); {
 			end := min(start+48, len(g.faces))
 			if g.person == "" && len(g.faces)-end == 1 {
 				end--
 			}
-			c, err := store.NewFaceCandidate(g.faces[start:end], g.person, g.name)
+			chunk := g.faces[start:end]
+			start = end
+			if g.person == "" && !hasThreePhotos(chunk) {
+				continue
+			}
+			c, err := store.NewFaceCandidate(chunk, g.person, g.name)
 			if err != nil {
 				return nil, err
 			}
 			candidates = append(candidates, c)
-			start = end
 		}
 	}
 	return candidates, nil
