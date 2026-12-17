@@ -337,7 +337,10 @@ hyphens, underscores or dots. Set exactly one of `api_key_env` (an environment
 variable available to the daemon) or `api_key_file` (a [secret file](#secret-files),
 relative to the vault root or absolute). Each key must contain 1–4096 bytes
 without whitespace or control bytes and differ from the effective master key
-and every other client key. Use a fresh random secret for each program.
+and every other client key. With `public_origin`, each key must be at least 32 bytes.
+Use a fresh random secret for each program. If its variable or file is unavailable
+at daemon startup, that client cannot authenticate until the daemon restarts with
+the secret available.
 
 Send the key in `X-Api-Key` or `Authorization: Bearer <key>`. The daemon adds the
 configured name, such as `client=notes-job`, to the request log when that

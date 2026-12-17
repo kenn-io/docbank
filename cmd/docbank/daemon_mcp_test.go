@@ -258,6 +258,7 @@ func TestDaemonMCPHTTPStartupFailuresReleaseOwnership(t *testing.T) {
 		{name: "unknown config", config: "[mcp.http]\nbogus=true\n", message: "unknown key"},
 		{name: "missing binding", message: "credential_binding is required"},
 		{name: "equal API key", token: "synthetic-api-key", message: "must differ"},
+		{name: "equal client key", config: "[[server.clients]]\nname='notes'\napi_key_env='DOCBANK_MCP_HTTP_TOKEN'\n", token: "synthetic-mcp-bearer", message: "must differ"},
 		{name: "occupied port", token: "synthetic-mcp-bearer", message: "listen for MCP HTTP"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -615,4 +616,19 @@ environment_variable = "SYNTHETIC_MCP_BEARER"
 	assert.Equal(t, http.StatusUnauthorized, response.StatusCode)
 	stop()
 	assertDaemonMCPCleanedUp(t, root, record.Address, address)
+}
+
+func TestDaemonNamedAPIKeyStartup(t *testing.T) {
+	root := daemonMCPEnvironment(t)
+	t.Setenv("DOCBANK_API_KEY", "synthetic-master")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "client.key"), []byte("synthetic-client"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte("[[server.clients]]\nname='notes'\napi_key_file='client.key'\n"), 0o600))
+	stop := startServe(t)
+	record := waitForDaemon(t, root)
+	client := daemonconn.New("http://"+record.Address, "synthetic-client")
+	_, err := client.API().VaultInfo(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, client.Close())
+	stop()
+	assertDaemonMCPCleanedUp(t, root, record.Address)
 }

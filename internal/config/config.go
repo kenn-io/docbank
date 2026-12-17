@@ -738,29 +738,6 @@ func loadTOML(root string) (Config, error) {
 
 func resolveConfig(root string, c Config) (Config, error) {
 	path := filepath.Join(root, "config.toml")
-	for i := range c.Server.Clients {
-		client := &c.Server.Clients[i]
-		if (client.APIKeyEnv == "") == (client.APIKeyFile == "") {
-			return Config{}, fmt.Errorf("loading %s: [[server.clients]] entry %d: select exactly one of api_key_env or api_key_file", path, i+1)
-		}
-		var key string
-		if file := client.APIKeyFile; file != "" {
-			if !filepath.IsAbs(file) && file != "~" && !strings.HasPrefix(file, "~/") {
-				file = filepath.Join(root, file)
-			}
-			var err error
-			key, err = ReadSecretFile(file)
-			if err != nil {
-				return Config{}, fmt.Errorf("loading %s: [[server.clients]] entry %d: api_key_file: %w", path, i+1, err)
-			}
-		} else {
-			key = os.Getenv(client.APIKeyEnv)
-		}
-		if !validSecret(key) {
-			return Config{}, fmt.Errorf("loading %s: [[server.clients]] entry %d: key must contain 1-4096 bytes without whitespace or control bytes", path, i+1)
-		}
-		client.keyHash = sha256.Sum256([]byte(key))
-	}
 	if err := resolveBackupRepo(root, &c.Backup); err != nil {
 		return Config{}, fmt.Errorf("loading %s: %w", path, err)
 	}
