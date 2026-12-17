@@ -124,9 +124,8 @@ func fromStorePhotoSearchStatus(ranking *store.PhotoRanking) PhotoSearchStatus {
 	if ranking == nil {
 		return PhotoSearchStatus{}
 	}
-	status := PhotoSearchStatus{RequestedMode: ranking.RequestedMode, ActualMode: ranking.ActualMode,
+	return PhotoSearchStatus{RequestedMode: ranking.RequestedMode, ActualMode: ranking.ActualMode,
 		FallbackReason: ranking.FallbackReason, Truncated: ranking.Truncated, CoverageIncomplete: ranking.CoverageIncomplete}
-	return status
 }
 
 type PhotoBrowsePage struct {

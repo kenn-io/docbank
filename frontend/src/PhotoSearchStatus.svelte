@@ -6,10 +6,7 @@
     total,
     located = false,
   }: {
-    status: Pick<
-      PhotoBrowsePage,
-      "fallback_reason" | "truncated" | "coverage_incomplete"
-    >;
+    status: Pick<PhotoBrowsePage, "fallback_reason" | "truncated" | "coverage_incomplete">;
     total: number;
     located?: boolean;
   } = $props();

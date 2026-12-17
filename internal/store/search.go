@@ -1184,11 +1184,15 @@ func (s *Store) photoSearchScopeCountTx(ctx context.Context, tx metadataQuerier,
 		return s.liveSearchScopeCount(ctx, tx, opts)
 	}
 	scopeSQL, args := liveSearchScopeSQL(searchFilterSQL(opts, s.postgresSchema != "", 0))
+	quality, err := document.CurrentPhotoQualityFingerprints()
+	if err != nil {
+		return 0, err
+	}
+	args = append(args, quality.GridRecipe)
 	var count int
-	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) `+scopeSQL+`
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) `+scopeSQL+`
 		AND EXISTS (SELECT 1 FROM photo_files f JOIN photo_assets a ON a.display_file_id=f.file_id WHERE f.node_id=n.id AND a.kind='photo' AND a.hidden_at IS NULL)
-		AND (NOT EXISTS (SELECT 1 FROM visual_preview_generations g WHERE g.content_version_id=n.current_version_id AND g.state IN ('unsupported','failed'))
-			OR EXISTS (SELECT 1 FROM visual_preview_generations g WHERE g.content_version_id=n.current_version_id AND g.state='ready'))`, args...).Scan(&count)
+		AND NOT EXISTS (SELECT 1 FROM visual_preview_generations g WHERE g.content_version_id=n.current_version_id AND g.recipe_fingerprint=`+fmt.Sprintf("$%d", len(args))+` AND g.state IN ('unsupported','failed'))`, args...).Scan(&count)
 	return count, err
 }
 

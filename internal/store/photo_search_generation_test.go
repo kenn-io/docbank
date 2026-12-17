@@ -190,6 +190,42 @@ func TestPhotoSemanticCoverageExcludesVideo(t *testing.T) {
 	check(1)
 }
 
+func TestPhotoSemanticCoverageUsesGridPreview(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		gridFailed bool
+		unrelated  document.VisualPreviewState
+		want       int
+	}{
+		{"unrelated failed", false, document.VisualPreviewFailed, 1},
+		{"unrelated unsupported", false, document.VisualPreviewUnsupported, 1},
+		{"grid failed unrelated ready", true, document.VisualPreviewReady, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			photo := browsePhotoNode(t, s, "photo.jpg", browseHash(tc.name), "image/jpeg")
+			grid, err := document.BuiltInVisualPreviewRecipe("grid")
+			require.NoError(t, err)
+			if tc.gridFailed {
+				_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, terminalVisualPreviewWithRecipe(t, photo.BlobHash, grid, document.VisualPreviewFailed, "decode_failed"), nil)
+				require.NoError(t, err)
+			}
+			other := visualPreviewRecipe()
+			if tc.unrelated == document.VisualPreviewReady {
+				_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, readyVisualPreviewWithRecipe(t, photo.BlobHash, browseHash("ready-output"), 9, other), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+			} else {
+				_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, terminalVisualPreviewWithRecipe(t, photo.BlobHash, other, tc.unrelated, "decode_failed"), nil)
+			}
+			require.NoError(t, err)
+			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
+			count, err := s.PhotoSearchScopeCount(t.Context(), SearchOptions{PhotoScope: &request})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, count)
+		})
+	}
+}
+
 func TestPhotoSemanticCoverageExcludesTerminalPreviews(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
@@ -208,19 +244,21 @@ func TestPhotoSemanticCoverageExcludesTerminalPreviews(t *testing.T) {
 		})
 		require.NoError(t, err)
 	}
+	grid, err := document.BuiltInVisualPreviewRecipe("grid")
+	require.NoError(t, err)
 	heic := browsePhotoNode(t, s, "photo.heic", browseHash("heic"), "image/heic")
 	check(1)
-	_, err := s.PublishVisualPreviewGeneration(t.Context(), heic.CurrentVersionID, terminalVisualPreviewWithRecipe(t, heic.BlobHash, visualPreviewRecipe(), document.VisualPreviewUnsupported, "unsupported_media_type"), nil)
+	_, err = s.PublishVisualPreviewGeneration(t.Context(), heic.CurrentVersionID, terminalVisualPreviewWithRecipe(t, heic.BlobHash, grid, document.VisualPreviewUnsupported, "unsupported_media_type"), nil)
 	require.NoError(t, err)
 	check(0)
 	photo := browsePhotoNode(t, s, "photo.jpg", browseHash("supported"), "image/jpeg")
 	check(1)
-	_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, terminalVisualPreviewWithRecipe(t, photo.BlobHash, visualPreviewRecipe(), document.VisualPreviewFailed, "decode_failed"), nil)
+	_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, terminalVisualPreviewWithRecipe(t, photo.BlobHash, grid, document.VisualPreviewFailed, "decode_failed"), nil)
 	require.NoError(t, err)
 	check(0)
 	recipe := visualPreviewRecipe()
 	recipe.MaxEdgePixels++
 	_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, readyVisualPreviewWithRecipe(t, photo.BlobHash, browseHash("ready-output"), 9, recipe), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
-	check(1)
+	check(0)
 }

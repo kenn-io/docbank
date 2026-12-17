@@ -453,7 +453,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, fmt.Errorf("configuring processing service: %w", err)
 	}
 	if photoModels != nil {
-		setup := &processing.LocalTextSetup{Service: processingService, Selected: config.LocalPhotosProfile, Startup: photoModels.startModels, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End}
+		setup := &processing.LocalTextSetup{Service: processingService, Selected: config.LocalPhotosProfile, Startup: photoModels.startModels, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End, PhotoTextConsent: func(ctx context.Context) (bool, error) {
+			return hasConsentedTextQuery(ctx, s, processingProfiles)
+		}}
 		photoModels.eligible = setup.InheritedConsentEligible
 		photoModels.initialize = func(ctx context.Context) (bool, error) {
 			active, err := setup.InitializeInherited(ctx, true)

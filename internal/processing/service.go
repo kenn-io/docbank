@@ -36,6 +36,7 @@ import (
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/upload"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
@@ -783,7 +784,7 @@ func (service *Service) Building() bool {
 func (service *Service) Profiles() []ProfileSummary {
 	result := make([]ProfileSummary, 0, len(service.profiles))
 	for name, profile := range service.profiles {
-		if profile.hasFaces() {
+		if profile.hasFaces() || name == config.LocalPhotosProfile {
 			continue
 		}
 		textSkipsPDFs := profile.portable.Rendition == nil || !profile.provider.Descriptor().Supports(
