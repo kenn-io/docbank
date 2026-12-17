@@ -111,21 +111,19 @@ func TestLocalTextServerNemotronRenditionChunks(t *testing.T) {
 	target.EmbeddingDimensions = 384
 	_, err = serverEmbedding(source, target, false, "")
 	require.ErrorContains(t, err, "requires text input and 4096 dimensions")
-	target.EmbeddingModel = "maternion/Nemotron-3.5-Embed-8B-GGUF:Q8_0"
-	_, err = serverEmbedding(source, target, false, "")
-	require.ErrorContains(t, err, "requires text input and 4096 dimensions")
-	target.EmbeddingDimensions = 4096
-	profile, err = serverEmbedding(source, target, false, "")
-	require.NoError(t, err)
-	require.Equal(t, 8, profile.Embedder.BatchSize)
-	target.EmbeddingModel = "W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M"
-	target.EmbeddingDimensions = 384
-	_, err = serverEmbedding(source, target, false, "")
-	require.ErrorContains(t, err, "requires text input and 4096 dimensions")
-	target.EmbeddingDimensions = 4096
-	profile, err = serverEmbedding(source, target, false, "")
-	require.NoError(t, err)
-	require.Equal(t, 8, profile.Embedder.BatchSize)
+	for _, model := range []string{"maternion/Nemotron-3.5-Embed-8B-GGUF:Q8_0", "W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M"} {
+		t.Run(model, func(t *testing.T) {
+			target := target
+			target.EmbeddingModel = model
+			target.EmbeddingDimensions = 384
+			_, err := serverEmbedding(source, target, false, "")
+			require.ErrorContains(t, err, "requires text input and 4096 dimensions")
+			target.EmbeddingDimensions = 4096
+			profile, err := serverEmbedding(source, target, false, "")
+			require.NoError(t, err)
+			require.Equal(t, 8, profile.Embedder.BatchSize)
+		})
+	}
 }
 
 func TestLocalTextServerRetainsContextualText(t *testing.T) {
@@ -607,7 +605,7 @@ func TestLocalTextServerModelInput(t *testing.T) {
 			require.NoError(t, err)
 			profile := candidate.EmbeddingProfiles["semantic"]
 			require.Equal(t, tc.model, profile.Embedder.Model)
-			if tc.model != "nomic-embed-text:v1.5" && tc.model != "ollama:nomic-embed-text" && tc.model != "library/nomic-embed-text:v1.5" && tc.model != "registry.ollama.ai/library/nomic-embed-text:v1.5" && tc.model != "nomic-ai/nomic-embed-text-v1.5-GGUF:F16" {
+			if !strings.Contains(tc.model, "nomic") {
 				require.False(t, ids[profile.CompatibilityID])
 				ids[profile.CompatibilityID] = true
 				require.Equal(t, "server/"+store.LengthPrefixedSHA256(tc.model)+"/search/v1", profile.CompatibilityID)
