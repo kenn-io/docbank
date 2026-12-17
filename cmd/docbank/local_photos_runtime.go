@@ -63,22 +63,42 @@ func hasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles m
 	return false, nil
 }
 
-func startPhotoModels(ctx context.Context, _ bool, _ string) error {
+func (p *photoSetup) startModels(ctx context.Context, _ bool, _ string) error {
 	dir, err := embedlocal.DefaultDir()
 	if err != nil {
 		return fmt.Errorf("find embeddings directory: %w", err)
 	}
-	installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.TextModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
+	installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.TextModel, Confirm: func(context.Context, int64) (bool, error) { p.setState("models_downloading"); return true, nil }})
 	if err != nil {
 		return fmt.Errorf("install photo model runtime: %w", err)
 	}
-	return resolveAndStartPhotos(ctx, installation, resolvePhotoModel, func(ctx context.Context) error {
+	p.setState("models_starting")
+	return resolveAndStartPhotos(ctx, installation, func(ctx context.Context, installation embedlocal.Installation) (string, error) {
+		return p.resolveModel(ctx, installation, resolvePhotoModel)
+	}, func(ctx context.Context) error {
 		return startWithRestart(ctx, localEmbeddingOrigin, stopOldEmbeddingServer, embedlocal.TextModel, func(context.Context, int64) (bool, error) { return true, nil })
 	})
 }
 
-func resolvePhotoModel(ctx context.Context, installation embedlocal.Installation) (string, error) {
-	cmd := consolewindow.CommandContext(ctx, installation.Executable, "--data-dir", installation.DataDir, "--resolve-model", config.LocalPhotosModel)
+func (p *photoSetup) resolveModel(ctx context.Context, installation embedlocal.Installation, resolve func(context.Context, embedlocal.Installation, bool) (string, error)) (string, error) {
+	id, err := resolve(ctx, installation, true)
+	if err == nil || ctx.Err() != nil {
+		return id, err
+	}
+	p.setState("models_downloading")
+	id, err = resolve(ctx, installation, false)
+	if err == nil {
+		p.setState("models_starting")
+	}
+	return id, err
+}
+
+func resolvePhotoModel(ctx context.Context, installation embedlocal.Installation, offline bool) (string, error) {
+	args := []string{"--data-dir", installation.DataDir, "--resolve-model", config.LocalPhotosModel}
+	if offline {
+		args = append(args, "--offline")
+	}
+	cmd := consolewindow.CommandContext(ctx, installation.Executable, args...)
 	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("resolve photo model: %w", err)
@@ -100,9 +120,25 @@ func resolveAndStartPhotos(ctx context.Context, installation embedlocal.Installa
 type photoSetup struct {
 	mu                     sync.Mutex
 	running, failed, ready bool
+	state                  string
 	eligible               func(context.Context) (bool, error)
 	initialize             func(context.Context) (bool, error)
 	jobs                   *jobs.Supervisor
+}
+
+func (p *photoSetup) setState(state string) {
+	p.mu.Lock()
+	p.state = state
+	p.mu.Unlock()
+}
+
+func (p *photoSetup) status() string {
+	if p == nil {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.state
 }
 
 func (p *photoSetup) start(ctx context.Context) string {
@@ -119,18 +155,23 @@ func (p *photoSetup) start(ctx context.Context) string {
 		return ""
 	}
 	if p.running {
-		return "models_downloading"
+		return p.state
 	}
-	reason := "models_downloading"
+	reason := "models_starting"
 	if p.failed {
 		reason = "provider_unavailable"
 	}
 	p.running = true
+	p.state = "models_starting"
 	err = p.jobs.StartTransient("setup:local-photos", func(ctx context.Context) error {
 		active, err := p.initialize(ctx)
 		p.mu.Lock()
 		p.running, p.failed = false, err != nil
 		p.ready = active && err == nil
+		p.state = ""
+		if err != nil {
+			p.state = "provider_unavailable"
+		}
 		p.mu.Unlock()
 		if active && err == nil {
 			p.jobs.Wake()
@@ -139,6 +180,7 @@ func (p *photoSetup) start(ctx context.Context) string {
 	})
 	if err != nil {
 		p.running, p.failed = false, true
+		p.state = "provider_unavailable"
 		return "provider_unavailable"
 	}
 	return reason

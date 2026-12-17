@@ -452,7 +452,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, fmt.Errorf("configuring processing service: %w", err)
 	}
 	if photoModels != nil {
-		setup := &processing.LocalTextSetup{Service: processingService, Selected: config.LocalPhotosProfile, Startup: startPhotoModels, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End}
+		setup := &processing.LocalTextSetup{Service: processingService, Selected: config.LocalPhotosProfile, Startup: photoModels.startModels, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End}
 		photoModels.eligible = setup.InheritedConsentEligible
 		photoModels.initialize = func(ctx context.Context) (bool, error) { return setup.InitializeInherited(ctx, true) }
 		active, err := processingService.ProfileConsentActive(sigCtx, config.LocalPhotosProfile)
@@ -622,7 +622,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		WebLoginEnabled: p.webLoginEnabled, APIAddress: p.apiAddr,
 		Processing: processingService, LocalText: localText, PDFText: pdfText, Faces: faces,
 		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
-			return localTextStatus(ctx, processingProfiles, processingService, localText, layout.Root, startupChoice, restartPending.Load(), configured, inherited, inheritedPhase(phase.Load()))
+			status, err := localTextStatus(ctx, processingProfiles, processingService, localText, layout.Root, startupChoice, restartPending.Load(), configured, inherited, inheritedPhase(phase.Load()))
+			status.PhotoSetup = photoModels.status()
+			return status, err
 		}, EnsureEmail: processing.EnsureEmailTarget,
 		PublishEmailDocuments: processing.PublishEmailDocuments,
 		PageRuntimeProvider:   pageRuntime.Wait,

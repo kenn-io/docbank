@@ -31,6 +31,38 @@ func TestSearchPhotosUnbuiltIndexFallback(t *testing.T) {
 	require.Equal(t, "index_unavailable", result.FallbackReason)
 }
 
+func TestLocalPhotoSearchUnbuiltIndexEmptyScope(t *testing.T) {
+	t.Parallel()
+	x := newImageEmbeddingService(t, newPhotoDescriptionFixture(t))
+	t.Cleanup(x.service.Stop)
+	x.f.grant(t, x.service, "images")
+	video, err := x.f.catalog.CreateFile(t.Context(), x.f.catalog.RootID(), "synthetic-video.mp4", x.f.written.Hash, x.f.written.Size, "video/mp4", processingBlobPhysical(t, x.f.written))
+	require.NoError(t, err)
+	asset, err := x.f.catalog.PhotoAssetForNode(t.Context(), video.ID)
+	require.NoError(t, err)
+	profile := x.service.profiles["images"]
+	for _, tc := range []struct {
+		name, assetID, mode, fallback, actual string
+	}{
+		{"video", asset.ID, "semantic", "", "semantic"},
+		{"video hybrid", asset.ID, "hybrid", "", "lexical"},
+		{"photo", x.f.asset.ID, "semantic", "index_building", "lexical"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: tc.mode, Text: "harbor", Filters: query.Filters{AssetIDs: []string{tc.assetID}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
+			text, scope, ok := photoSemanticScope(request.Query)
+			require.True(t, ok)
+			result, err := x.service.searchPhotoBinding(t.Context(), request, text, scope, profile, x.binding, x.provider, true, x.f.catalog.PhotoAssetIDsForNodes)
+			require.NoError(t, err)
+			require.Equal(t, tc.fallback, result.FallbackReason)
+			require.Equal(t, tc.actual, result.ActualMode)
+			if tc.fallback == "" {
+				require.Empty(t, result.Members)
+			}
+		})
+	}
+}
+
 func TestLocalPhotoSearchStartsSetup(t *testing.T) {
 	t.Parallel()
 	f := newPhotoDescriptionFixture(t)

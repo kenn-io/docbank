@@ -32,6 +32,10 @@
   <p class="photo-search-limit" role="status">
     Indexing photos. Showing matches based on photo details.
   </p>
+{:else if status.fallback_reason === "models_starting"}
+  <p class="photo-search-limit" role="status">
+    Setting up photo search. Showing matches based on photo details.
+  </p>
 {:else if status.fallback_reason}
   <p class="photo-search-limit" role="status">
     {(

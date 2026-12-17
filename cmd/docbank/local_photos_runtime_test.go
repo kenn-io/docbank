@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"testing/synctest"
 
@@ -35,6 +36,33 @@ func TestLocalPhotoModelIdentity(t *testing.T) {
 	}
 }
 
+func TestLocalPhotoResolveReportsDownloadOnlyWhenMissing(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(strconv.FormatBool(missing), func(t *testing.T) {
+			setup := &photoSetup{state: "models_starting"}
+			var calls []bool
+			id, err := setup.resolveModel(t.Context(), embedlocal.Installation{}, func(_ context.Context, _ embedlocal.Installation, offline bool) (string, error) {
+				calls = append(calls, offline)
+				if offline && missing {
+					return "", errors.New("not cached")
+				}
+				if !offline {
+					require.Equal(t, "models_downloading", setup.status())
+				}
+				return config.LocalPhotosModelID, nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, config.LocalPhotosModelID, id)
+			require.Equal(t, "models_starting", setup.status())
+			if missing {
+				require.Equal(t, []bool{true, false}, calls)
+			} else {
+				require.Equal(t, []bool{true}, calls)
+			}
+		})
+	}
+}
+
 func TestLocalPhotoSetupCoalescesAndRespectsWithdrawal(t *testing.T) {
 	t.Parallel()
 	supervisor := jobs.New(t.Context(), slog.Default())
@@ -42,11 +70,18 @@ func TestLocalPhotoSetupCoalescesAndRespectsWithdrawal(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	calls := 0
 	setup := &photoSetup{jobs: supervisor, eligible: func(context.Context) (bool, error) { return true, nil }, initialize: func(context.Context) (bool, error) { calls++; close(started); <-release; return true, nil }}
-	require.Equal(t, "models_downloading", setup.start(t.Context()))
+	require.Equal(t, "models_starting", setup.start(t.Context()))
 	<-started
+	require.Equal(t, "models_starting", setup.start(t.Context()))
+	require.Equal(t, "models_starting", setup.status())
+	setup.setState("models_downloading")
 	require.Equal(t, "models_downloading", setup.start(t.Context()))
+	require.Equal(t, "models_downloading", setup.status())
+	setup.setState("models_starting")
+	require.Equal(t, "models_starting", setup.start(t.Context()))
 	close(release)
 	require.NoError(t, supervisor.Shutdown(t.Context()))
+	require.Empty(t, setup.status())
 	require.Equal(t, 1, calls)
 	setup.eligible = func(context.Context) (bool, error) { return false, nil }
 	require.Equal(t, "consent_required", setup.start(t.Context()))
@@ -66,7 +101,7 @@ func TestLocalPhotoSetupRetriesFailure(t *testing.T) {
 			}
 			return true, nil
 		}}
-		require.Equal(t, "models_downloading", setup.start(t.Context()))
+		require.Equal(t, "models_starting", setup.start(t.Context()))
 		synctest.Wait()
 		require.Equal(t, "provider_unavailable", setup.start(t.Context()))
 		synctest.Wait()

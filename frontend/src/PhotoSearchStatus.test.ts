@@ -36,6 +36,10 @@ it.each([
 
 it.each([
   [
+    { fallback_reason: "models_starting" },
+    "Setting up photo search. Showing matches based on photo details.",
+  ],
+  [
     { fallback_reason: "models_downloading" },
     "Downloading photo models (about 650 MB). Showing matches based on photo details.",
   ],

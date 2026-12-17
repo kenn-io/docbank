@@ -1180,6 +1180,22 @@ func (s *Store) semanticSearchCoverageTx(ctx context.Context, tx metadataQuerier
 	return required, complete, err
 }
 
+// PhotoSearchScopeCount counts the indexable photos in a search scope, even
+// before a vector index exists.
+func (s *Store) PhotoSearchScopeCount(ctx context.Context, opts SearchOptions) (int, error) {
+	normalized, err := s.NormalizeSearchOptions(ctx, opts)
+	if err != nil {
+		return 0, err
+	}
+	var count int
+	err = s.withSearchOptionsTx(ctx, normalized, func(tx *sql.Tx, normalized SearchOptions) error {
+		var err error
+		count, _, err = s.semanticSearchCoverageTx(ctx, tx, "", "", document.EmbeddingInputImage, "", normalized)
+		return err
+	})
+	return count, err
+}
+
 // ResolveSemanticCandidates applies current-version, live-head, and operator
 // scope fencing before reducing ordered vector rows to bounded documents.
 func (s *Store) ResolveSemanticCandidates(ctx context.Context, profileFingerprint, bindingID string,

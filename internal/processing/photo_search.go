@@ -102,6 +102,16 @@ func (service *Service) searchPhotoBinding(ctx context.Context, request store.Ph
 		}
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrVectorIndexUnavailable) || errors.Is(err, store.ErrVectorIndexBackendUnavailable) || errors.Is(err, store.ErrVectorIndexSourceStale) {
 			if local {
+				count, countErr := service.catalog.PhotoSearchScopeCount(ctx, store.SearchOptions{PhotoScope: &semanticRequest})
+				if countErr != nil {
+					return result, countErr
+				}
+				if count == 0 {
+					if request.Query.Mode == "semantic" {
+						result.ActualMode = "semantic"
+					}
+					return result, nil
+				}
 				return fallback("index_building")
 			}
 			return fallback("index_unavailable")
