@@ -41,7 +41,10 @@ type PackageImportConfig struct {
 
 type PackageImportWorker struct{ cfg PackageImportConfig }
 
-var errPackageSuppliedText = errors.New("package supplied-text publication failed")
+var (
+	errPackageSuppliedText  = errors.New("package supplied-text publication failed")
+	errPackageSourceChanged = fmt.Errorf("package source changed after preflight: %w", store.ErrPackageConflict)
+)
 
 type packageImportWork struct {
 	SourceKind        string `json:"source_kind"`
@@ -161,9 +164,13 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 		err = errors.Join(err, renewErr)
 	}
 	if err != nil && ctx.Err() == nil && terminalPackageImportError(err) {
+		var failureCode string
+		if errors.Is(err, errPackageSourceChanged) {
+			failureCode = store.PackageImportSourceChanged
+		}
 		finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		finishErr := w.cfg.Mutate(finishCtx, func() error {
-			_, failErr := w.cfg.Catalog.FinishPackageImportJob(finishCtx, job.ID, job.Epoch, job.Token, "failed", "", nil)
+			_, failErr := w.cfg.Catalog.FinishPackageImportJob(finishCtx, job.ID, job.Epoch, job.Token, "failed", failureCode, "", nil)
 			return failErr
 		})
 		finishCancel()
@@ -414,7 +421,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		state = "partial"
 	}
 	return w.cfg.Mutate(ctx, func() error {
-		_, finishErr := w.cfg.Catalog.FinishPackageImportJob(ctx, job.ID, job.Epoch, job.Token, state, snapshotID, spool)
+		_, finishErr := w.cfg.Catalog.FinishPackageImportJob(ctx, job.ID, job.Epoch, job.Token, state, "", snapshotID, spool)
 		return finishErr
 	})
 }
@@ -485,7 +492,7 @@ func verifyPackageVolumes(pkg store.Package, manifest loadfile.Manifest, resolve
 			return err
 		}
 		if binding != bound.ResolvedRootSHA256 {
-			return fmt.Errorf("package source root %s changed after preflight: %w", volume.Name, store.ErrPackageConflict)
+			return fmt.Errorf("package source root %s: %w", volume.Name, errPackageSourceChanged)
 		}
 	}
 	return nil
@@ -664,7 +671,7 @@ func verifyPackageInputFile(ctx context.Context, resolver *loadfile.Resolver,
 		return err
 	}
 	if count != ref.Size || hex.EncodeToString(digest.Sum(nil)) != ref.SHA256 {
-		return store.ErrPackageConflict
+		return errPackageSourceChanged
 	}
 	return nil
 }
@@ -982,7 +989,7 @@ func (w *PackageImportWorker) stageFile(ctx context.Context, job store.PackageIm
 				return writeErr
 			}
 			if written.Hash != ref.SHA256 || written.Size != ref.Size {
-				return fmt.Errorf("package source %s changed after preflight: %w", original, store.ErrPackageConflict)
+				return fmt.Errorf("package source %s: %w", original, errPackageSourceChanged)
 			}
 			encoding, encodeErr := written.EncodingName()
 			if encodeErr != nil {

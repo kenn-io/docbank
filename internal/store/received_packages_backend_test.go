@@ -48,7 +48,7 @@ func checkReceivedPackageStagingAndRetention(t *testing.T, newStore func(*testin
 			case "cancel":
 				_, err = s.CancelPackageImportJob(t.Context(), job.Owner, job.OperationID)
 			case "fail":
-				_, err = s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "failed", "", nil)
+				_, err = s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "failed", "", "", nil)
 			case "revoke-owner":
 				err = s.RevokePackageImportOwner(t.Context(), job.Owner)
 			}
@@ -148,7 +148,7 @@ func checkReceivedPackagePublicationRollbackPostgres(t *testing.T) {
 					return err
 				}
 				_, err := s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token,
-					"partial", snapshotID, streamSnapshotMembers(t, member))
+					"partial", "", snapshotID, streamSnapshotMembers(t, member))
 				return err
 			}
 			// The last update fails after the snapshot/package or cleanup writes.

@@ -210,10 +210,15 @@ func packageImportStatus(ctx context.Context, catalog *store.Store, job store.Pa
 	if err != nil {
 		return PackageImportJob{}, err
 	}
-	return PackageImportJob{OperationID: job.OperationID, JobID: job.ID,
+	result := PackageImportJob{OperationID: job.OperationID, JobID: job.ID,
 		PackageID: job.PackageID, PreflightID: job.PreflightID, State: job.State,
 		Committed: progress.Committed, Total: binding.Total, GapCount: progress.GapCount, Gaps: progress.Gaps,
-		CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt}, nil
+		CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt}
+	if job.FailureCode == store.PackageImportSourceChanged {
+		result.FailureCode = job.FailureCode
+		result.FailureHint = "The package source changed after preflight. Check the source, then run a fresh preflight."
+	}
+	return result, nil
 }
 
 // ReadPackageImport returns current progress for one owner-scoped operation.

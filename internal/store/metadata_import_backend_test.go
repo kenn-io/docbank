@@ -295,7 +295,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		job, record, labels, receipt := receivedRecordPublication(t, s)
 		_, err := s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, record, labels, receipt)
 		require.NoError(t, err)
-		_, err = s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "failed", "", nil)
+		_, err = s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "failed", "", "", nil)
 		require.NoError(t, err)
 		return s
 	}

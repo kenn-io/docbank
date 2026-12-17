@@ -5244,6 +5244,8 @@ export interface PackageImportJob {
   readonly $schema?: string;
   committed: number;
   created_at: string;
+  failure_code?: string;
+  failure_hint?: string;
   gap_count: number;
   gaps?: string[];
   job_id: string;
