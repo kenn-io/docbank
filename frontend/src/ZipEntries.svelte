@@ -79,7 +79,7 @@
     if (entry.directory) return "Folder";
     if (entry.ambiguous) return "Duplicate path";
     if (entry.encrypted) return "Encrypted";
-    if (entry.unsupported) return "Unsupported compression";
+    if (entry.unsupported) return "Can't open";
     return "";
   }
 
