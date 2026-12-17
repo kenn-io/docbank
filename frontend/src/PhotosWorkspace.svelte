@@ -1163,6 +1163,8 @@
       fallback_reason: photos.fallbackReason,
       truncated: photos.truncated,
       coverage_incomplete: photos.coverageIncomplete,
+      indexed_photos: photos.indexedPhotos,
+      scoped_photos: photos.scopedPhotos,
     }}
     total={photos.total}
     located={mapMode}

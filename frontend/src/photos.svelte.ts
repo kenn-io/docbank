@@ -316,6 +316,8 @@ export class Photos {
   fallbackReason = $state("");
   truncated = $state(false);
   coverageIncomplete = $state(false);
+  indexedPhotos = $state<number | undefined>();
+  scopedPhotos = $state<number | undefined>();
   query = $state.raw<Query>(photoQuery);
   // The active jump's month stays pending while pages load. Clearing it cancels the jump.
   seek = $state("");
@@ -415,6 +417,8 @@ export class Photos {
         fallbackReason: string;
         truncated: boolean;
         coverageIncomplete: boolean;
+        indexedPhotos: number | undefined;
+        scopedPhotos: number | undefined;
         complete: boolean;
         pages: number;
       }
@@ -795,6 +799,8 @@ export class Photos {
     this.fallbackReason = "";
     this.truncated = false;
     this.coverageIncomplete = false;
+    this.indexedPhotos = undefined;
+    this.scopedPhotos = undefined;
     this.reconcileFrozen();
     this.timeline = undefined;
     this.timelineError = "";
@@ -878,6 +884,8 @@ export class Photos {
         this.fallbackReason = page.fallback_reason ?? "";
         this.truncated = page.truncated ?? false;
         this.coverageIncomplete = page.coverage_incomplete ?? false;
+        this.indexedPhotos = page.indexed_photos ?? (this.cursor ? this.indexedPhotos : undefined);
+        this.scopedPhotos = page.scoped_photos ?? (this.cursor ? this.scopedPhotos : undefined);
         if (!this.started) this.relevanceAvailable = page.relevance_available;
         pages++;
         const added: PhotoRow[] = [];
@@ -1404,6 +1412,8 @@ export class Photos {
             fallbackReason: "",
             truncated: false,
             coverageIncomplete: false,
+            indexedPhotos: undefined,
+            scopedPhotos: undefined,
             complete: false,
             pages: 0,
           });
@@ -1426,6 +1436,8 @@ export class Photos {
         staged.fallbackReason = page.fallback_reason ?? "";
         staged.truncated = page.truncated ?? false;
         staged.coverageIncomplete = page.coverage_incomplete ?? false;
+        staged.indexedPhotos = page.indexed_photos ?? (cursor ? staged.indexedPhotos : undefined);
+        staged.scopedPhotos = page.scoped_photos ?? (cursor ? staged.scopedPhotos : undefined);
         if (signal.aborted) throw signal.reason;
         if (!cursor) staged.relevanceAvailable = page.relevance_available;
         const reachedPreviously = reachedPrefix;
@@ -1475,6 +1487,8 @@ export class Photos {
       this.fallbackReason = staged.fallbackReason;
       this.truncated = staged.truncated;
       this.coverageIncomplete = staged.coverageIncomplete;
+      this.indexedPhotos = staged.indexedPhotos;
+      this.scopedPhotos = staged.scopedPhotos;
       if (!live || this.countsHidden) this.facets = [];
       if (staged.snapshotID) this.timeline = undefined;
       this.facetsError = "";

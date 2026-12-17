@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
@@ -48,7 +49,12 @@ func (service *Service) searchPhotosWithAssetLookup(ctx context.Context, request
 				}
 				continue
 			}
-			selected, err := service.searchPhotoBinding(ctx, request, semanticText, scope, profile, binding, provider, lookup)
+			if name == config.LocalPhotosProfile && service.startPhotoSetup != nil {
+				if state := service.startPhotoSetup(ctx); state != "" {
+					return fallback(state)
+				}
+			}
+			selected, err := service.searchPhotoBinding(ctx, request, semanticText, scope, profile, binding, provider, name == config.LocalPhotosProfile, lookup)
 			if err != nil || selected.FallbackReason == "" || selected.FallbackReason == "unsupported_query" {
 				return selected, err
 			}
@@ -60,7 +66,7 @@ func (service *Service) searchPhotosWithAssetLookup(ctx context.Context, request
 	return fallback(reason)
 }
 
-func (service *Service) searchPhotoBinding(ctx context.Context, request store.PhotoBrowseRequest, semanticText string, scope query.Query, profile configuredProfile, binding document.EmbeddingBindingV1, provider document.EmbeddingProvider, lookup photoAssetLookup) (store.PhotoRanking, error) {
+func (service *Service) searchPhotoBinding(ctx context.Context, request store.PhotoBrowseRequest, semanticText string, scope query.Query, profile configuredProfile, binding document.EmbeddingBindingV1, provider document.EmbeddingProvider, local bool, lookup photoAssetLookup) (store.PhotoRanking, error) {
 	result := store.PhotoRanking{RequestedMode: request.Query.Mode, ActualMode: query.ModeLexical}
 	fallback := func(reason string) (store.PhotoRanking, error) { result.FallbackReason = reason; return result, nil }
 	available, err := service.catalog.VectorIndexAvailable(ctx)
@@ -68,6 +74,9 @@ func (service *Service) searchPhotoBinding(ctx context.Context, request store.Ph
 		return result, err
 	}
 	if !available {
+		if local {
+			return fallback("index_building")
+		}
 		return fallback("index_unavailable")
 	}
 	_, fence, err := service.catalog.BeginProviderEgress(ctx, store.ProviderOperationAuthorizationRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}, RetainedArtifactClasses: []string{}})
@@ -95,6 +104,9 @@ func (service *Service) searchPhotoBinding(ctx context.Context, request store.Ph
 			return result, err
 		}
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrVectorIndexUnavailable) || errors.Is(err, store.ErrVectorIndexBackendUnavailable) || errors.Is(err, store.ErrVectorIndexSourceStale) {
+			if local {
+				return fallback("index_building")
+			}
 			return fallback("index_unavailable")
 		}
 		if _, ok := errors.AsType[*query.ExpressionError](err); ok {
@@ -105,6 +117,11 @@ func (service *Service) searchPhotoBinding(ctx context.Context, request store.Ph
 	}
 	result.ActualMode, result.Truncated = string(report.ActualMode), report.Truncated
 	result.CoverageIncomplete = report.Coverage.State == retrieval.CoverageIncomplete
+	result.IndexedPhotos, result.ScopedPhotos = report.Coverage.CompleteDocuments, report.Coverage.ScopedDocuments
+	if result.ScopedPhotos > 0 && result.IndexedPhotos == 0 {
+		result.ActualMode = query.ModeLexical
+		return fallback("index_building")
+	}
 	result.Members, err = photoRankingMembers(ctx, report, request.Query.Filters.CollapseDuplicates, lookup)
 	if err != nil {
 		return result, err

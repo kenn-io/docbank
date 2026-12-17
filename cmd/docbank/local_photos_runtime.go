@@ -1,0 +1,117 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+
+	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/kit/consolewindow"
+	"go.kenn.io/kit/embedlocal"
+)
+
+func localPhotoProfile() (processing.ProfileConfig, error) {
+	profile, descriptor, err := config.LocalPhotos()
+	if err != nil {
+		return processing.ProfileConfig{}, err
+	}
+	provider, err := document.NewLocalPhotoProvider(descriptor, func(ctx context.Context) (string, error) { return localEmbeddingOrigin(ctx, embedlocal.TextModel, nil) })
+	if err != nil {
+		return processing.ProfileConfig{}, err
+	}
+	return processing.ProfileConfig{Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{config.LocalPhotosProfile: provider}, EmbeddingSimilarityFloors: map[string]float64{config.LocalPhotosProfile: config.LocalPhotosMinSimilarity}}, nil
+}
+
+func hasImageQueryBinding(profiles map[string]processing.ProfileConfig) bool {
+	for _, profile := range profiles {
+		for _, binding := range profile.Profile.Embeddings {
+			provider := profile.EmbeddingProviders[binding.Name]
+			if binding.InputKind == document.EmbeddingInputImage && provider != nil && provider.Descriptor().SupportsTextQuery {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func startPhotoModels(ctx context.Context, _ bool, _ string) error {
+	dir, err := embedlocal.DefaultDir()
+	if err != nil {
+		return fmt.Errorf("find embeddings directory: %w", err)
+	}
+	installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.TextModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
+	if err != nil {
+		return fmt.Errorf("install photo model runtime: %w", err)
+	}
+	return resolveAndStartPhotos(ctx, installation, resolvePhotoModel, func(ctx context.Context) error {
+		return startWithRestart(ctx, localEmbeddingOrigin, stopOldEmbeddingServer, embedlocal.TextModel, func(context.Context, int64) (bool, error) { return true, nil })
+	})
+}
+
+func resolvePhotoModel(ctx context.Context, installation embedlocal.Installation) (string, error) {
+	cmd := consolewindow.CommandContext(ctx, installation.Executable, "--data-dir", installation.DataDir, "--resolve-model", config.LocalPhotosModel)
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("resolve photo model: %w", err)
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+func resolveAndStartPhotos(ctx context.Context, installation embedlocal.Installation, resolve func(context.Context, embedlocal.Installation) (string, error), start func(context.Context) error) error {
+	id, err := resolve(ctx, installation)
+	if err != nil {
+		return err
+	}
+	if id != config.LocalPhotosModelID {
+		return fmt.Errorf("unexpected photo model identity: %s", id)
+	}
+	return start(ctx)
+}
+
+type photoSetup struct {
+	mu                     sync.Mutex
+	running, failed, ready bool
+	eligible               func(context.Context) (bool, error)
+	initialize             func(context.Context) (bool, error)
+	jobs                   *jobs.Supervisor
+}
+
+func (p *photoSetup) start(ctx context.Context) string {
+	eligible, err := p.eligible(ctx)
+	if err != nil {
+		return "provider_unavailable"
+	}
+	if !eligible {
+		return "consent_required"
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ready {
+		return ""
+	}
+	if p.running {
+		return "models_downloading"
+	}
+	reason := "models_downloading"
+	if p.failed {
+		reason = "provider_unavailable"
+	}
+	p.running = true
+	err = p.jobs.StartTransient("setup:local-photos", func(ctx context.Context) error {
+		active, err := p.initialize(ctx)
+		p.mu.Lock()
+		p.running, p.failed = false, err != nil
+		p.ready = active && err == nil
+		p.mu.Unlock()
+		return err
+	})
+	if err != nil {
+		p.running, p.failed = false, true
+		return "provider_unavailable"
+	}
+	return reason
+}

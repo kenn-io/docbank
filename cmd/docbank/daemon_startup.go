@@ -406,6 +406,15 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, fmt.Errorf("configure local faces: %w", err)
 	}
 	processingProfiles[config.LocalFacesProfile] = faceProfile
+	var photoModels *photoSetup
+	if (configured || inherited || len(selectedProfiles) > 0) && !hasImageQueryBinding(processingProfiles) {
+		photoProfile, err := localPhotoProfile()
+		if err != nil {
+			return nil, fmt.Errorf("configure local photos: %w", err)
+		}
+		processingProfiles[config.LocalPhotosProfile] = photoProfile
+		photoModels = &photoSetup{jobs: jobSupervisor}
+	}
 	captionName, captionProfile, err := processing.NewSuppliedCaptionProfile(s, blobs, "daemon:operator")
 	if err != nil {
 		return nil, fmt.Errorf("configuring supplied caption profile: %w", err)
@@ -431,9 +440,27 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		Lifecycle:     sigCtx,
 		MediaMaxBytes: cfg.Media.MaxSourceBytes,
 		MediaOrigins:  mediaOrigins, MediaOriginProbes: mediaOriginProbes, MediaTokenKey: mediaTokenKey,
+		StartPhotoSetup: func(ctx context.Context) string {
+			if photoModels == nil {
+				return "provider_unavailable"
+			}
+			return photoModels.start(ctx)
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configuring processing service: %w", err)
+	}
+	if photoModels != nil {
+		setup := &processing.LocalTextSetup{Service: processingService, Selected: config.LocalPhotosProfile, Startup: startPhotoModels, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End}
+		photoModels.eligible = setup.InheritedConsentEligible
+		photoModels.initialize = func(ctx context.Context) (bool, error) { return setup.InitializeInherited(ctx, true) }
+		active, err := processingService.ProfileConsentActive(sigCtx, config.LocalPhotosProfile)
+		if err != nil {
+			return nil, err
+		}
+		if active {
+			photoModels.start(sigCtx)
+		}
 	}
 
 	var restartPending atomic.Bool

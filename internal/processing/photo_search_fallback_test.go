@@ -1,9 +1,12 @@
 package processing
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -26,4 +29,34 @@ func TestSearchPhotosUnbuiltIndexFallback(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	require.Equal(t, "index_unavailable", result.FallbackReason)
+}
+
+func TestLocalPhotoSearchStartsSetup(t *testing.T) {
+	t.Parallel()
+	f := newPhotoDescriptionFixture(t)
+	profile, descriptor, err := config.LocalPhotos()
+	require.NoError(t, err)
+	provider, err := document.NewLocalPhotoProvider(descriptor, func(context.Context) (string, error) { t.Fatal("provider called during setup"); return "", nil })
+	require.NoError(t, err)
+	starts := 0
+	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Principal: "synthetic-operator", Scope: "document-processing", Profiles: map[string]ProfileConfig{config.LocalPhotosProfile: {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{config.LocalPhotosProfile: provider}, EmbeddingSimilarityFloors: map[string]float64{config.LocalPhotosProfile: config.LocalPhotosMinSimilarity}}}, StartPhotoSetup: func(context.Context) string { starts++; return "models_downloading" }})
+	require.NoError(t, err)
+	t.Cleanup(service.Stop)
+	result, err := service.SearchPhotos(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "dog", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
+	require.NoError(t, err)
+	require.Equal(t, "models_downloading", result.FallbackReason)
+	require.Equal(t, 1, starts)
+	setupCalls := 0
+	setup := &LocalTextSetup{Service: service, Selected: config.LocalPhotosProfile, Startup: func(_ context.Context, _ bool, model string) error {
+		setupCalls++
+		require.Equal(t, config.LocalPhotosModel, model)
+		return nil
+	}}
+	active, err := setup.InitializeInherited(t.Context(), true)
+	require.NoError(t, err)
+	require.True(t, active)
+	require.Equal(t, 1, setupCalls)
+	active, err = service.ProfileConsentActive(t.Context(), config.LocalPhotosProfile)
+	require.NoError(t, err)
+	require.True(t, active)
 }

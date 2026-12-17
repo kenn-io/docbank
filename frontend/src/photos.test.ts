@@ -4078,6 +4078,30 @@ it("continues a metadata fallback with the captured query", async () => {
   photos.dispose();
 });
 
+it("retains indexing counts across fallback pages and refresh", async () => {
+  vi.spyOn(api, "listPhotoAssets").mockImplementation(async (request) => ({
+    items: [photo(request.cursor ? 2 : 1)],
+    total: 2,
+    facets: [],
+    relevance_available: true,
+    ...(request.cursor
+      ? {}
+      : { fallback_reason: "index_building", indexed_photos: 0, scoped_photos: 1240 }),
+    next_cursor: request.cursor ? undefined : "tail",
+  }));
+  const photos = new Photos("scoped", vi.fn(), false, {
+    ...photoQuery,
+    mode: "semantic",
+    text: "dog",
+  });
+  await photos.loadMore();
+  await photos.loadMore();
+  expect([photos.indexedPhotos, photos.scopedPhotos]).toEqual([0, 1240]);
+  await photos.refresh();
+  expect([photos.indexedPhotos, photos.scopedPhotos]).toEqual([0, 1240]);
+  photos.dispose();
+});
+
 it.each(["reload", "revalidateAuthored"] as const)(
   "keeps ranked Map membership during %s when retrieval is unavailable",
   async (operation) => {

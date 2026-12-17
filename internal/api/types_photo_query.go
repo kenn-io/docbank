@@ -118,14 +118,20 @@ type PhotoSearchStatus struct {
 	FallbackReason     string `json:"fallback_reason,omitempty"`
 	Truncated          bool   `json:"truncated,omitempty"`
 	CoverageIncomplete bool   `json:"coverage_incomplete,omitempty"`
+	IndexedPhotos      *int   `json:"indexed_photos,omitempty"`
+	ScopedPhotos       *int   `json:"scoped_photos,omitempty"`
 }
 
 func fromStorePhotoSearchStatus(ranking *store.PhotoRanking) PhotoSearchStatus {
 	if ranking == nil {
 		return PhotoSearchStatus{}
 	}
-	return PhotoSearchStatus{RequestedMode: ranking.RequestedMode, ActualMode: ranking.ActualMode,
+	status := PhotoSearchStatus{RequestedMode: ranking.RequestedMode, ActualMode: ranking.ActualMode,
 		FallbackReason: ranking.FallbackReason, Truncated: ranking.Truncated, CoverageIncomplete: ranking.CoverageIncomplete}
+	if ranking.ScopedPhotos > 0 {
+		status.IndexedPhotos, status.ScopedPhotos = &ranking.IndexedPhotos, &ranking.ScopedPhotos
+	}
+	return status
 }
 
 type PhotoBrowsePage struct {

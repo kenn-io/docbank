@@ -201,7 +201,7 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 func (setup *LocalTextSetup) startTextModels(ctx context.Context, managed bool, profile configuredProfile) error {
 	seen := make(map[string]bool)
 	for _, binding := range profile.portable.Embeddings {
-		if binding.InputKind == document.EmbeddingInputRenditionChunk && !seen[binding.Model] {
+		if (binding.InputKind == document.EmbeddingInputRenditionChunk || setup.Selected == config.LocalPhotosProfile && binding.InputKind == document.EmbeddingInputImage) && !seen[binding.Model] {
 			seen[binding.Model] = true
 			if err := setup.Startup(ctx, managed, binding.Model); err != nil {
 				return err

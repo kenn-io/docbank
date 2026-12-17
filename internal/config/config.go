@@ -1144,8 +1144,8 @@ func validateProcessingProfiles(c Config) error {
 		}
 	}
 	for name, profile := range c.ProcessingProfiles {
-		if name == LocalFacesProfile {
-			return fmt.Errorf("profile %q is reserved", LocalFacesProfile)
+		if name == LocalFacesProfile || name == LocalPhotosProfile {
+			return fmt.Errorf("profile %q is reserved", name)
 		}
 		prefix := fmt.Sprintf("[processing_profiles.%s]", name)
 		if err := validateProfileName(name, prefix); err != nil {
@@ -1932,7 +1932,7 @@ func (c Config) validateSuppliedMediaEmbeddingProfile() error {
 		return fmt.Errorf("supplied_media_embedding_profile %q must not have surrounding whitespace", name)
 	}
 	switch name {
-	case "supplied-transcript", "supplied-captions", "pdf-text", LocalFacesProfile:
+	case "supplied-transcript", "supplied-captions", "pdf-text", LocalFacesProfile, LocalPhotosProfile:
 		return fmt.Errorf("supplied_media_embedding_profile %q cannot reference a built-in profile", name)
 	case LocalTextProfile:
 		if _, ok := c.ProcessingProfiles[LocalTextProfile]; !ok {
