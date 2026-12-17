@@ -589,7 +589,7 @@ func exportMetadataSnapshotWithVaultIdentity(
 		if err := exportPackageMetadata(ctx, tx, write, layout.postgres); err != nil {
 			return err
 		}
-		if err := exportPackageImportMetadata(ctx, tx, write); err != nil {
+		if err := exportPackageImportMetadata(ctx, tx, write, layout.schemaVersion); err != nil {
 			return err
 		}
 	}
@@ -1792,7 +1792,7 @@ func validateMetadataStateWithVaultIdentity(
 		if err := validatePackageMetadataState(ctx, tx, vaultID, layout.postgres); err != nil {
 			return err
 		}
-		if err := validatePackageImportMetadataState(ctx, tx); err != nil {
+		if err := validatePackageImportMetadataState(ctx, tx, layout.schemaVersion); err != nil {
 			return err
 		}
 	}

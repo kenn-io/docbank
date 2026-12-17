@@ -26,9 +26,10 @@ var packageImportJobStates = []string{packageJobQueued, packageJobRunning,
 type packageImportJobRow struct {
 	PackageImportJobRequest
 
-	State     string `json:"state"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	State       string `json:"state"`
+	FailureCode string `json:"failure_code,omitzero"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
 }
 
 type metadataPackageImportRow struct {
@@ -45,7 +46,7 @@ func writePackageImportMetadataRow(write metadataWrite, kind string, value any) 
 	return write(metadataPackageImportRow{Type: kind, CanonicalJSON: encoded, Checksum: checksum})
 }
 
-func exportPackageImportMetadata(ctx context.Context, q metadataQuerier, write metadataWrite) error {
+func exportPackageImportMetadata(ctx context.Context, q metadataQuerier, write metadataWrite, schemaVersion int) error {
 	records, err := q.QueryContext(ctx, `SELECT package_id,row_id,load_file,row_ordinal,occurrence_id,
 		raw_json,raw_sha256,sensitive FROM package_records ORDER BY package_id,row_id`)
 	if err != nil {
@@ -125,8 +126,12 @@ func exportPackageImportMetadata(ctx context.Context, q metadataQuerier, write m
 	if err := receipts.Close(); err != nil {
 		return err
 	}
+	failureColumn := "''"
+	if schemaVersion >= 52 {
+		failureColumn = "failure_code"
+	}
 	jobs, err := q.QueryContext(ctx, `SELECT id,owner,operation_id,request_sha256,preflight_id,package_id,
-		job_json,state,created_at,updated_at FROM package_import_jobs ORDER BY id`)
+		job_json,state,created_at,updated_at,`+failureColumn+` FROM package_import_jobs ORDER BY id`)
 	if err != nil {
 		return err
 	}
@@ -134,9 +139,12 @@ func exportPackageImportMetadata(ctx context.Context, q metadataQuerier, write m
 	for jobs.Next() {
 		var job packageImportJobRow
 		if err := jobs.Scan(&job.ID, &job.Owner, &job.OperationID, &job.RequestSHA256, &job.PreflightID,
-			&job.PackageID, &job.JobJSON, &job.State, &job.CreatedAt, &job.UpdatedAt); err != nil {
+			&job.PackageID, &job.JobJSON, &job.State, &job.CreatedAt, &job.UpdatedAt, &job.FailureCode); err != nil {
 			_ = jobs.Close()
 			return err
+		}
+		if !validPackageImportFailureCode(job.State, job.FailureCode) {
+			return ErrPackageConflict
 		}
 		if err := writePackageImportMetadataRow(write, metadataPackageImportJobType, job); err != nil {
 			_ = jobs.Close()
@@ -200,13 +208,10 @@ func importPackageImportMetadata(ctx context.Context, tx *sql.Tx, row metadataPa
 		return err
 	case metadataPackageImportJobType:
 		job, err := canonical.Decode[packageImportJobRow](row.CanonicalJSON)
-		binding, bindingErr := validatePackageImportJobRequest(job.PackageImportJobRequest)
+		_, bindingErr := validatePackageImportJobRequest(job.PackageImportJobRequest)
 		if err != nil || bindingErr != nil ||
-			!slices.Contains(packageImportJobStates, job.State) || job.CreatedAt == "" || job.UpdatedAt == "" {
+			!slices.Contains(packageImportJobStates, job.State) || !validPackageImportFailureCode(job.State, job.FailureCode) || job.CreatedAt == "" || job.UpdatedAt == "" {
 			return fmt.Errorf("%w: package import job %s", ErrPackageConflict, job.ID)
-		}
-		if code, present := binding["failure_code"]; present && !validPackageImportFailureCode(job.State, code) {
-			return ErrPackageConflict
 		}
 		// A restored worker has no lease. Interrupted work resumes from its
 		// committed receipts once a worker claims the queued job again.
@@ -214,17 +219,17 @@ func importPackageImportMetadata(ctx context.Context, tx *sql.Tx, row metadataPa
 			job.State = packageJobQueued
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO package_import_jobs(id,owner,operation_id,request_sha256,
-			preflight_id,package_id,state,epoch,token,job_json,created_at,updated_at)
-			VALUES($1,$2,$3,$4,$5,$6,$7,0,'',$8,$9,$10)`, job.ID, storedString(postgres, job.Owner), job.OperationID, job.RequestSHA256,
-			job.PreflightID, job.PackageID, job.State, job.JobJSON, job.CreatedAt, job.UpdatedAt)
+			preflight_id,package_id,state,epoch,token,job_json,created_at,updated_at,failure_code)
+			VALUES($1,$2,$3,$4,$5,$6,$7,0,'',$8,$9,$10,$11)`, job.ID, storedString(postgres, job.Owner), job.OperationID, job.RequestSHA256,
+			job.PreflightID, job.PackageID, job.State, job.JobJSON, job.CreatedAt, job.UpdatedAt, job.FailureCode)
 		return err
 	default:
 		return errors.New("unknown package import authority record")
 	}
 }
 
-func validatePackageImportMetadataState(ctx context.Context, q metadataQuerier) error {
-	if err := exportPackageImportMetadata(ctx, q, func(any) error { return nil }); err != nil {
+func validatePackageImportMetadataState(ctx context.Context, q metadataQuerier, schemaVersion int) error {
+	if err := exportPackageImportMetadata(ctx, q, func(any) error { return nil }, schemaVersion); err != nil {
 		return err
 	}
 	var invalid bool

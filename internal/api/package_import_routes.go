@@ -214,9 +214,13 @@ func packageImportStatus(ctx context.Context, catalog *store.Store, job store.Pa
 		PackageID: job.PackageID, PreflightID: job.PreflightID, State: job.State,
 		Committed: progress.Committed, Total: binding.Total, GapCount: progress.GapCount, Gaps: progress.Gaps,
 		CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt}
-	if job.FailureCode == store.PackageImportSourceChanged {
+	switch job.FailureCode {
+	case store.PackageImportSourceChanged:
 		result.FailureCode = job.FailureCode
 		result.FailureHint = "The package source changed after preflight. Check the source, then run a fresh preflight."
+	case store.PackageImportSourceUnavailable:
+		result.FailureCode = job.FailureCode
+		result.FailureHint = "The package source is unavailable. Check that it can be read, then run a fresh preflight."
 	}
 	return result, nil
 }

@@ -65,12 +65,13 @@ const (
 	packageJobQueued  = "queued"
 	packageJobRunning = "running"
 
-	PackageImportSourceChanged = "source_changed"
-	maxPackageImportJobBytes   = 128 << 10
+	PackageImportSourceChanged     = "source_changed"
+	PackageImportSourceUnavailable = "source_unavailable"
+	maxPackageImportJobBytes       = 128 << 10
 )
 
-func validPackageImportFailureCode(state string, code any) bool {
-	return state == packageStateFailed && code == PackageImportSourceChanged
+func validPackageImportFailureCode(state, code string) bool {
+	return code == "" || state == packageStateFailed && (code == PackageImportSourceChanged || code == PackageImportSourceUnavailable)
 }
 
 func decodePackageImportJobJSON(raw []byte) (map[string]any, error) {
@@ -93,41 +94,18 @@ func validatePackageImportJobRequest(request PackageImportJobRequest) (map[strin
 	return decodePackageImportJobJSON(request.JobJSON)
 }
 
-// A diagnostic must never prevent terminal failure or replace admitted data.
-func withPackageImportFailure(raw []byte, code string) []byte {
-	binding, err := decodePackageImportJobJSON(raw)
-	if _, present := binding["failure_code"]; err != nil || present {
-		return raw
-	}
-	binding["failure_code"] = code
-	encoded, err := canonical.Marshal(binding)
-	if err != nil || len(encoded) > maxPackageImportJobBytes {
-		return raw
-	}
-	return encoded
-}
-
 func loadPackageImportJobTx(ctx context.Context, q metadataQuerier, id string) (PackageImportJob, error) {
 	var job PackageImportJob
 	err := q.QueryRowContext(ctx, `SELECT id,owner,operation_id,request_sha256,preflight_id,package_id,
-		job_json,state,epoch,token,COALESCE(claim_owner,''),COALESCE(lease_expires_at,''),created_at,updated_at
+		job_json,state,failure_code,epoch,token,COALESCE(claim_owner,''),COALESCE(lease_expires_at,''),created_at,updated_at
 		FROM package_import_jobs WHERE id=$1`, id).Scan(&job.ID, &job.Owner, &job.OperationID,
-		&job.RequestSHA256, &job.PreflightID, &job.PackageID, &job.JobJSON, &job.State,
+		&job.RequestSHA256, &job.PreflightID, &job.PackageID, &job.JobJSON, &job.State, &job.FailureCode,
 		&job.Epoch, &job.Token, &job.ClaimOwner, &job.LeaseExpiresAt, &job.CreatedAt, &job.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PackageImportJob{}, ErrNotFound
 	}
-	if err == nil && job.State == packageStateFailed {
-		// Replay and strict worker/API decoders need the exact admitted bytes.
-		binding, decodeErr := decodePackageImportJobJSON(job.JobJSON)
-		if decodeErr != nil {
-			return PackageImportJob{}, decodeErr
-		}
-		if validPackageImportFailureCode(job.State, binding["failure_code"]) {
-			job.FailureCode = PackageImportSourceChanged
-			delete(binding, "failure_code")
-			job.JobJSON, err = canonical.Marshal(binding)
-		}
+	if err == nil && !validPackageImportFailureCode(job.State, job.FailureCode) {
+		return PackageImportJob{}, ErrPackageConflict
 	}
 	return job, err
 }
@@ -187,7 +165,7 @@ func (s *Store) AdmitPackageImport(ctx context.Context, run IngestRun, pkg Packa
 		if err != nil {
 			return err
 		}
-		if _, reserved := jobBinding["failure_code"]; reserved || sourceLocator == "" || jobBinding["source_kind"] != sourceKind ||
+		if sourceLocator == "" || jobBinding["source_kind"] != sourceKind ||
 			jobBinding["source_locator"] != sourceLocator ||
 			blocking || profile != pkg.ProfileSHA256 || profileJSON != pkg.ProfileJSON ||
 			mapping != pkg.MappingSHA256 || mappingJSON != pkg.MappingJSON ||
@@ -438,7 +416,7 @@ func (s *Store) ReleasePackageImportJob(ctx context.Context, id string, epoch in
 // Terminal failure discards staged files that no committed receipt retains.
 func (s *Store) FinishPackageImportJob(ctx context.Context, id string, epoch int64, token, state, failureCode, snapshotID string, memberStream io.Reader) (PackageImportJob, error) {
 	if validateUUIDv4(id) != nil || state != packageStateComplete && state != packageStatePartial && state != packageStateFailed ||
-		failureCode != "" && !validPackageImportFailureCode(state, failureCode) ||
+		!validPackageImportFailureCode(state, failureCode) ||
 		(state == packageStateComplete || state == packageStatePartial) && (validateUUIDv4(snapshotID) != nil || memberStream == nil) ||
 		state == packageStateFailed && (snapshotID != "" || memberStream != nil) {
 		return PackageImportJob{}, ErrPackageConflict
@@ -484,9 +462,6 @@ func (s *Store) FinishPackageImportJob(ctx context.Context, id string, epoch int
 			if err := s.discardUnreceiptedPackageFilesTx(ctx, tx, pkg); err != nil {
 				return err
 			}
-			if failureCode != "" {
-				job.JobJSON = withPackageImportFailure(job.JobJSON, failureCode)
-			}
 		}
 		now := nowRFC3339()
 		_, err = tx.ExecContext(ctx, `UPDATE packages SET state=$1,snapshot_id=COALESCE(snapshot_id,$2),completed_at=$3
@@ -495,7 +470,7 @@ func (s *Store) FinishPackageImportJob(ctx context.Context, id string, epoch int
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE package_import_jobs SET state=$1,epoch=epoch+1,
-			claim_owner=NULL,lease_expires_at=NULL,token='',updated_at=$2,job_json=$3 WHERE id=$4`, state, now, job.JobJSON, id)
+			claim_owner=NULL,lease_expires_at=NULL,token='',updated_at=$2,failure_code=$3 WHERE id=$4`, state, now, failureCode, id)
 		if err != nil {
 			return err
 		}

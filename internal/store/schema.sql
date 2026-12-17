@@ -332,6 +332,7 @@ CREATE TABLE IF NOT EXISTS package_import_jobs (
     state TEXT NOT NULL,
     epoch INTEGER NOT NULL,
     token TEXT NOT NULL,
+    failure_code TEXT NOT NULL DEFAULT '',
     job_json BLOB NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
