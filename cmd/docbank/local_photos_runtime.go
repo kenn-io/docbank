@@ -63,18 +63,21 @@ func hasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles m
 	return false, nil
 }
 
+var installPhotoRuntime = embedlocal.Install
+var resolvePhotoRuntimeModel = resolvePhotoModel
+
 func (p *photoSetup) startModels(ctx context.Context, _ bool, _ string) error {
 	dir, err := embedlocal.DefaultDir()
 	if err != nil {
 		return fmt.Errorf("find embeddings directory: %w", err)
 	}
-	installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.TextModel, Confirm: func(context.Context, int64) (bool, error) { p.setState("models_downloading"); return true, nil }})
+	installation, err := installPhotoRuntime(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.TextModel, Confirm: func(context.Context, int64) (bool, error) { p.setState("models_downloading"); return true, nil }})
 	if err != nil {
 		return fmt.Errorf("install photo model runtime: %w", err)
 	}
 	p.setState("models_starting")
 	return resolveAndStartPhotos(ctx, installation, func(ctx context.Context, installation embedlocal.Installation) (string, error) {
-		return p.resolveModel(ctx, installation, resolvePhotoModel)
+		return p.resolveModel(ctx, installation, resolvePhotoRuntimeModel)
 	}, func(ctx context.Context) error {
 		return startWithRestart(ctx, localEmbeddingOrigin, stopOldEmbeddingServer, embedlocal.TextModel, func(context.Context, int64) (bool, error) { return true, nil })
 	})
