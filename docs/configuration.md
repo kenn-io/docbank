@@ -206,6 +206,7 @@ exclude_patterns = ["*.swp"]
   empty, the daemon generates a key at startup and publishes it to same-user
   clients in the runtime record. Set a fixed key when a client cannot read that
   record, such as a client connecting over an SSH tunnel from another machine.
+  To identify programs in the request log, give each a [named API key](#named-api-keys).
 - **`idle_timeout`.** How long an automatically started daemon waits without
   requests or a background job working, such as a mailbox import, before exiting
   on its own. Setting `"0"` disables idle shutdown. A fresh `daemon start`,
@@ -314,6 +315,41 @@ make progress. The `automatic packing completed` and
 too short. To stop scheduled packing, set `pack_interval = "0"` and restart the
 daemon. Automatic packing does not delete logical content and does not run GC or
 repack; you still need to request those reclamation operations explicitly.
+
+### Named API keys
+
+Give each HTTP client its own key to see which program made a request and
+to revoke one key independently. **Each key has full master authority over
+the vault.** Only give one to a program you trust with that access.
+
+```toml
+[[server.clients]]
+name = "notes-job"
+api_key_env = "DOCBANK_NOTES_JOB_KEY"
+
+[[server.clients]]
+name = "scanner"
+api_key_file = "secrets/scanner.key"
+```
+
+Choose a unique, nonsecret name of 1–64 lowercase ASCII letters, digits,
+hyphens, underscores or dots. Set exactly one of `api_key_env` (an environment
+variable available to the daemon) or `api_key_file` (a [secret file](#secret-files),
+relative to the vault root or absolute). Each key must contain 1–4096 bytes
+without whitespace or control bytes and differ from the effective master key
+and every other client key. Use a fresh random secret for each program.
+
+Send the key in `X-Api-Key` or `Authorization: Bearer <key>`. The daemon adds the
+configured name, such as `client=notes-job`, to the request log when that
+key authenticates the request. It records the path without the query string.
+Remove a client's table to revoke its key. Restart the daemon after adding,
+changing or removing a key.
+
+Named keys stay out of the runtime record. Browser key login and non-loopback
+binds still require a configured master key. Only the effective master key
+can verify the proof used by `docbank push`. A push client given a named key
+rejects the proof before sending the key or any documents. Keep each named
+key separate from the [MCP HTTP credential](#mcp-http-credential).
 
 ### Kata connection
 
@@ -1974,8 +2010,9 @@ Secrets are resolved once per process; restart the process to rotate them.
 ## Secret files
 
 `DOCBANK_API_KEY_FILE`, `DOCBANK_MCP_HTTP_TOKEN_FILE`, `docbank push
---api-key-file`, `[media] pdf_passwords_file`, and `[integrations.kata]
-api_key_file` follow one rule. A leading `~/` means your home folder. Errors
+--api-key-file`, `[media] pdf_passwords_file`, and `api_key_file` in
+`[[server.clients]]` and `[integrations.kata]` follow one rule.
+A leading `~/` means your home folder. Errors
 show neither the path nor the contents.
 
 On Linux and macOS:

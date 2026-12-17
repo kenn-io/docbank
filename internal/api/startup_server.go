@@ -119,7 +119,7 @@ func NewStartupServer(d StartupDeps) *Server {
 	})
 
 	var h http.Handler = mux
-	h = authMiddleware(h, d.Cfg.Server.APIKey, s.webSessions, s.masterOwner)
+	h = authMiddleware(h, d.Cfg.Server, s.webSessions, s.masterOwner)
 	h = webHostMiddleware(h, s.webSessions.login)
 	h = loopbackMiddleware(h)
 	h = timeoutMiddleware(h)

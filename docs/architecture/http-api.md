@@ -3083,7 +3083,7 @@ the cursor's last accepted source digest. For the operator workflow, see
 [Push a folder](../usage/pushing.md).
 
 `GET /api/daemon/key-challenge?nonce=<64 hex>` needs no API key and returns
-`{"proof": ...}`, an HMAC-SHA256 of the nonce under the daemon API key with its
+`{"proof": ...}`, an HMAC-SHA256 of the nonce under the master API key with its
 own domain separator. The push client runs this challenge on every new
 connection and sends the API key and document bytes only after the proof
 verifies. The challenge never carries the key, and its proof cannot act as a
@@ -3250,8 +3250,8 @@ and `2024-11-05`) through the official Go SDK v1.8.0. Stdio is newline framed,
 and its optional HTTP transport is stateless, POST-only, and separately
 authenticated, with loopback as the usual listen address. The MCP bearer
 resolves from a named credential binding and cannot equal the daemon's
-configured, ephemeral, or runtime-discovered API key; the daemon API key is
-never accepted as an inbound MCP credential.
+configured, ephemeral, or runtime-discovered master key. Keep the bearer
+distinct from any named API keys as well.
 
 MCP exposes 43 bounded read tools, including photo inspection, plus opt-in
 write tools for processing enqueue, package and Bates work, photo mutation,
@@ -3272,9 +3272,13 @@ catalog and limits, see [Model Context Protocol](../usage/mcp.md).
 
 ## Auth
 
-Send the key in `X-Api-Key` or `Authorization: Bearer <key>`, which the daemon
-compares in constant time against its effective key. The daemon always has a
-key: if `[server] api_key` is unset, it generates a fresh one at startup and
+Send the key in `X-Api-Key` or `Authorization: Bearer <key>`. The daemon
+checks the master key first, then any [named API keys](../configuration.md#named-api-keys),
+using constant-time comparisons. All have the same API authority. Only a
+named key adds a `client` field to the request log. Browser key login and
+`/api/daemon/key-challenge` use the master key alone.
+
+If `[server] api_key` is unset, the daemon generates a fresh master key at startup and
 writes it inside owner-private `$DOCBANK_HOME` in the same runtime record the
 CLI uses for discovery. Only the vault's owner can read it, and it is never
 logged. Same-user discovery proves daemon ownership before sending credentials.

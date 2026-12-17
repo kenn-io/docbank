@@ -3,7 +3,9 @@ package config
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
+	"fmt"
 )
 
 const (
@@ -17,6 +19,47 @@ const (
 	proofDomain          = "docbank-daemon-ownership-v1\x00"
 	keyProofDomain       = "docbank-api-key-proof-v1\x00"
 )
+
+// Validate against the effective master key, including startup overrides.
+func (s ServerConfig) validateClients() error {
+	if len(s.Clients) == 0 {
+		return nil
+	}
+	names := make(map[string]bool, len(s.Clients))
+	keys := map[[sha256.Size]byte]bool{sha256.Sum256([]byte(s.APIKey)): true}
+	for i, client := range s.Clients {
+		if err := validatePortableName("[[server.clients]]", client.Name); err != nil {
+			return err
+		}
+		if names[client.Name] {
+			return fmt.Errorf("[[server.clients]] entry %d: duplicate name", i+1)
+		}
+		if client.keyHash == [sha256.Size]byte{} {
+			return fmt.Errorf("[[server.clients]] entry %d: unresolved API key", i+1)
+		}
+		if keys[client.keyHash] {
+			return fmt.Errorf("[[server.clients]] entry %d: key must differ from the server api_key and every other client key", i+1)
+		}
+		names[client.Name] = true
+		keys[client.keyHash] = true
+	}
+	return nil
+}
+
+// ClientName returns the name authenticated by a named key, or an empty string.
+func (s ServerConfig) ClientName(key string) string {
+	if len(s.Clients) == 0 || key == "" {
+		return ""
+	}
+	hash := sha256.Sum256([]byte(key))
+	var name string
+	for _, client := range s.Clients {
+		if subtle.ConstantTimeCompare(hash[:], client.keyHash[:]) == 1 {
+			name = client.Name
+		}
+	}
+	return name
+}
 
 // DaemonAuthProof returns the domain-separated HMAC for nonce using the per-run daemon
 // token held in the owner-private runtime record.
