@@ -1337,8 +1337,10 @@ func TestNamedKeyExclusionRejectsStrippedProof(t *testing.T) {
 	const token = "synthetic-shutdown-token"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
-		require.NoError(t, err)
-		require.NoError(t, json.MarshalWrite(w, map[string]string{"proof": config.DaemonAuthProof(token, nonce)}))
+		if !assert.NoError(t, err) {
+			return
+		}
+		assert.NoError(t, json.MarshalWrite(w, map[string]string{"proof": config.DaemonAuthProof(token, nonce)}))
 	}))
 	t.Cleanup(server.Close)
 	record := NewRecord(strings.TrimPrefix(server.URL, "http://"), "synthetic-master-key", token, "")
