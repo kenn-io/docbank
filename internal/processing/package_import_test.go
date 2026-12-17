@@ -461,6 +461,9 @@ func TestPackageImportWorkerStrictModeRejectsDriftedRootBeforePublishing(t *test
 	pkg, err := env.Catalog.Package(t.Context(), env.PackageID)
 	require.NoError(t, err)
 	require.Equal(t, "failed", pkg.State)
+	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, "source_changed", job.FailureCode)
 	firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
 	require.NoError(t, err)
 	_, err = env.Catalog.PackageImportHead(t.Context(), env.PackageID, firstKey)
@@ -496,11 +499,27 @@ func TestPackageImportWorkerFailsChangedAdmittedBytes(t *testing.T) {
 			job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
 			require.NoError(t, err)
 			require.Equal(t, "failed", job.State)
+			require.Equal(t, "source_changed", job.FailureCode)
 			more, err := worker.ProcessOnce(t.Context())
 			require.NoError(t, err)
 			require.False(t, more)
 		})
 	}
+}
+
+func TestPackageImportWorkerDetectsChangedBytesDuringStaging(t *testing.T) {
+	t.Parallel()
+	// Partial mode skips the up-front native file check.
+	env := newPackageImportTestEnv(t, 1, true)
+	require.NoError(t, os.WriteFile(filepath.Join(env.Root, "VOL001", "A.txt"), []byte("changed"), 0o600))
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.ErrorIs(t, err, store.ErrPackageConflict)
+	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, "failed", job.State)
+	require.Equal(t, "source_changed", job.FailureCode)
 }
 
 func TestPackageImportWorkerTreatsInvalidDestinationsAsTerminal(t *testing.T) {
@@ -710,6 +729,11 @@ func TestPackageInputVerificationRejectsSameSizeMetadataReplacement(t *testing.T
 	require.NoError(t, os.WriteFile(file, []byte("tampered"), 0o600))
 	ref := loadfile.FileRef{Role: "raw_load_file", Volume: "VOL001", RelPath: "DATA.DAT",
 		SHA256: packageImportTestHash([]byte("original")), Size: 8, Status: "available"}
-	err = verifyPackageInputFile(t.Context(), resolver, loadfile.Volume{Name: "VOL001", DeclaredRoot: "VOL001"}, ref)
+	volume := loadfile.Volume{Name: "VOL001", DeclaredRoot: "VOL001"}
+	err = verifyPackageInputFile(t.Context(), resolver, volume, ref)
+	require.ErrorIs(t, err, errPackageSourceChanged)
+	require.NoError(t, os.Remove(file))
+	err = verifyPackageInputFile(t.Context(), resolver, volume, ref)
 	require.ErrorIs(t, err, store.ErrPackageConflict)
+	require.NotErrorIs(t, err, errPackageSourceChanged, "open errors alone do not prove source drift")
 }

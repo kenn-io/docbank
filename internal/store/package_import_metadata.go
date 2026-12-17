@@ -200,9 +200,13 @@ func importPackageImportMetadata(ctx context.Context, tx *sql.Tx, row metadataPa
 		return err
 	case metadataPackageImportJobType:
 		job, err := canonical.Decode[packageImportJobRow](row.CanonicalJSON)
-		if err != nil || validatePackageImportJobRequest(job.PackageImportJobRequest) != nil ||
+		binding, bindingErr := validatePackageImportJobRequest(job.PackageImportJobRequest)
+		if err != nil || bindingErr != nil ||
 			!slices.Contains(packageImportJobStates, job.State) || job.CreatedAt == "" || job.UpdatedAt == "" {
 			return fmt.Errorf("%w: package import job %s", ErrPackageConflict, job.ID)
+		}
+		if code, present := binding["failure_code"]; present && !validPackageImportFailureCode(job.State, code) {
+			return ErrPackageConflict
 		}
 		// A restored worker has no lease. Interrupted work resumes from its
 		// committed receipts once a worker claims the queued job again.
