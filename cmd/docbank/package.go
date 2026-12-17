@@ -46,12 +46,12 @@ var packageCmd = &cobra.Command{
 Received: preflight <local-dir> --profile P --encoding E ->
 import <preflight-id> --name N --into /folder -> import status <operation-id>.
 Produced: export <snapshot-id> out.zip --profile P.
-<snapshot-id> must be a sealed collection snapshot UUID. After an import
-seals a snapshot, read snapshot_id with docbank package list --json or
+<snapshot-id> must be a sealed collection snapshot UUID. A package import
+creates one; read snapshot_id with docbank package list --json or
 docbank package show <package-id> --json. The CLI does not create a sealed
 snapshot from an arbitrary document selection; workspace query snapshots are
 temporary and cannot be used.
-Get package IDs from list and row IDs from members or receipts.`,
+Package and row IDs come from list, show, members and receipts.`,
 	GroupID: groupProductions,
 	Use:     "package",
 	Short:   "Inspect and exchange load-file packages",
