@@ -121,6 +121,7 @@ type ServiceConfig struct {
 	MediaTokenKey      [32]byte
 	WatchProfiles      []string
 	StartPhotoSetup    func(context.Context) string
+	PhotoSetupStatus   func() string
 }
 
 type configuredProfile struct {
@@ -158,6 +159,7 @@ type Service struct {
 	gate                processingOperationGate
 	profiles            map[string]configuredProfile
 	startPhotoSetup     func(context.Context) string
+	photoSetupStatus    func() string
 	principal           string
 	scope               string
 	spoolDirectory      string
@@ -478,11 +480,12 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	maps.Copy(mediaOriginProbes, config.MediaOriginProbes)
 	service := &Service{navigationSlots: semaphore.NewWeighted(2), textParser: newTextSectionParser,
 		catalog: config.Catalog, blobs: config.Blobs, gate: config.Gate,
-		profiles:        make(map[string]configuredProfile, len(config.Profiles)),
-		startPhotoSetup: config.StartPhotoSetup,
-		principal:       config.Principal,
-		scope:           config.Scope,
-		spoolDirectory:  config.SpoolDirectory, clock: config.Clock, lifecycle: config.Lifecycle,
+		profiles:         make(map[string]configuredProfile, len(config.Profiles)),
+		startPhotoSetup:  config.StartPhotoSetup,
+		photoSetupStatus: config.PhotoSetupStatus,
+		principal:        config.Principal,
+		scope:            config.Scope,
+		spoolDirectory:   config.SpoolDirectory, clock: config.Clock, lifecycle: config.Lifecycle,
 		renditions: renditionRuntimes, embeddings: NewEmbeddingRuntimeRegistry(), embeddingEndpoints: make(map[string]string),
 		mediaEvidence: retrieval.NewMediaEvidenceResolver(config.Blobs),
 		mediaMaxBytes: config.MediaMaxBytes,

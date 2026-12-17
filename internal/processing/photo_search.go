@@ -55,6 +55,12 @@ func (service *Service) searchPhotosWithAssetLookup(ctx context.Context, request
 				}
 			}
 			selected, err := service.searchPhotoBinding(ctx, request, semanticText, scope, profile, binding, provider, name == config.LocalPhotosProfile, lookup)
+			if err == nil && selected.FallbackReason == "provider_unavailable" && name == config.LocalPhotosProfile && service.photoSetupStatus != nil {
+				switch state := service.photoSetupStatus(); state {
+				case "models_starting", "models_downloading":
+					selected.FallbackReason = state
+				}
+			}
 			if err != nil || selected.FallbackReason == "" || selected.FallbackReason == "unsupported_query" {
 				return selected, err
 			}

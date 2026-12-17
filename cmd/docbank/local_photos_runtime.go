@@ -43,6 +43,8 @@ func hasImageQueryBinding(profiles map[string]processing.ProfileConfig) bool {
 }
 
 func hasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles map[string]processing.ProfileConfig) (bool, *time.Time, error) {
+	var latest *time.Time
+	consented := false
 	for _, profile := range profiles {
 		_, fingerprints, err := document.CanonicalProfile(profile.Profile)
 		if err != nil {
@@ -55,14 +57,22 @@ func hasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles m
 			}
 			authorization, err := catalog.AuthorizeProviderOperation(ctx, store.ProviderOperationAuthorizationRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}})
 			if err == nil {
-				return true, authorization.ExpiresAt(), nil
+				consented = true
+				expiry := authorization.ExpiresAt()
+				if expiry == nil {
+					return true, nil, nil
+				}
+				if latest == nil || expiry.After(*latest) {
+					latest = expiry
+				}
+				continue
 			}
 			if !errors.Is(err, store.ErrProcessingConsentRequired) && !errors.Is(err, store.ErrProcessingConsentExpired) && !errors.Is(err, store.ErrProcessingConsentRevoked) {
 				return false, nil, err
 			}
 		}
 	}
-	return false, nil, nil
+	return consented, latest, nil
 }
 
 var installPhotoRuntime = embedlocal.Install
@@ -127,13 +137,13 @@ func resolveAndStartPhotos(ctx context.Context, installation embedlocal.Installa
 }
 
 type photoSetup struct {
-	mu                     sync.Mutex
-	running, failed, ready bool
-	state                  string
-	eligible               func(context.Context) (bool, error)
-	active                 func(context.Context) (bool, error)
-	initialize             func(context.Context) (bool, error)
-	jobs                   *jobs.Supervisor
+	mu             sync.Mutex
+	running, ready bool
+	state          string
+	eligible       func(context.Context) (bool, error)
+	active         func(context.Context) (bool, error)
+	initialize     func(context.Context) (bool, error)
+	jobs           *jobs.Supervisor
 }
 
 func (p *photoSetup) setState(state string) {
@@ -176,7 +186,7 @@ func (p *photoSetup) start(ctx context.Context) string {
 		return p.state
 	}
 	reason := "models_starting"
-	if p.failed {
+	if p.state == "provider_unavailable" {
 		reason = "provider_unavailable"
 	}
 	p.running = true
@@ -184,7 +194,7 @@ func (p *photoSetup) start(ctx context.Context) string {
 	err = p.jobs.StartTransient("setup:local-photos", func(ctx context.Context) error {
 		active, err := p.initialize(ctx)
 		p.mu.Lock()
-		p.running, p.failed = false, err != nil
+		p.running = false
 		p.ready = active && err == nil
 		p.state = ""
 		if err != nil {
@@ -197,7 +207,7 @@ func (p *photoSetup) start(ctx context.Context) string {
 		return err
 	})
 	if err != nil {
-		p.running, p.failed = false, true
+		p.running = false
 		p.state = "provider_unavailable"
 		return "provider_unavailable"
 	}

@@ -444,6 +444,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		StartPhotoSetup: func(ctx context.Context) string {
 			return photoModels.start(ctx)
 		},
+		PhotoSetupStatus: photoModels.status,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configuring processing service: %w", err)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"testing/synctest"
@@ -184,4 +185,47 @@ func TestLocalPhotoSetupRestartWithActiveConsent(t *testing.T) {
 	require.Empty(t, setup.start(t.Context()))
 	<-started
 	require.Empty(t, setup.start(t.Context()))
+}
+
+func TestConsentedTextQueryUsesLongestConsent(t *testing.T) {
+	t.Parallel()
+	catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "catalog.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
+	cfg, err := config.Default().WithLocalText(embedlocal.TextModel)
+	require.NoError(t, err)
+	bundle, err := configureEmbeddingRuntimeBundle(cfg)
+	require.NoError(t, err)
+	profiles, err := executableProcessingProfiles(cfg, bundle)
+	require.NoError(t, err)
+	first := profiles[config.LocalTextProfile]
+	second := first
+	second.Profile.Embeddings = slices.Clone(first.Profile.Embeddings)
+	second.Profile.Embeddings[0].Name = "other-text"
+	second.EmbeddingProviders = map[string]document.EmbeddingProvider{"other-text": first.EmbeddingProviders[first.Profile.Embeddings[0].Name]}
+	profiles = map[string]processing.ProfileConfig{"first": first, "second": second}
+	expires := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	grant := func(profile processing.ProfileConfig, expiry *time.Time) {
+		_, fingerprints, err := document.CanonicalProfile(profile.Profile)
+		require.NoError(t, err)
+		_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: profile.Profile.Embeddings[0].DisclosureFingerprint, InputClasses: []string{"query_text"}, ExpiresAt: expiry})
+		require.NoError(t, err)
+	}
+	grant(first, &expires)
+	grant(second, nil)
+	for range 100 {
+		active, expiry, err := hasConsentedTextQuery(t.Context(), catalog, profiles)
+		require.NoError(t, err)
+		require.True(t, active)
+		require.Nil(t, expiry)
+	}
+	later := expires.Add(time.Hour)
+	grant(second, &later)
+	for range 100 {
+		active, expiry, err := hasConsentedTextQuery(t.Context(), catalog, profiles)
+		require.NoError(t, err)
+		require.True(t, active)
+		require.NotNil(t, expiry)
+		require.True(t, later.Equal(*expiry))
+	}
 }

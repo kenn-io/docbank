@@ -2,6 +2,7 @@ package processing
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -54,6 +55,37 @@ func TestSearchPhotosUnbuiltIndexFallback(t *testing.T) {
 				require.Empty(t, result.Members)
 			}
 		})
+	}
+}
+
+func TestLocalPhotoSearchDuringRestart(t *testing.T) {
+	t.Parallel()
+	x := newPhotoSearchFixture(t)
+	t.Cleanup(x.service.Stop)
+	profile := x.service.profiles["images"]
+	delete(x.service.profiles, "images")
+	x.service.profiles[config.LocalPhotosProfile] = profile
+	x.service.startPhotoSetup = func(context.Context) string { return "" }
+	state := "models_starting"
+	x.service.photoSetupStatus = func() string { return state }
+	request := store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
+	result, err := x.service.SearchPhotos(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, "semantic", result.ActualMode)
+	require.NotEmpty(t, result.Members)
+	for _, state = range []string{"models_starting", "models_downloading", ""} {
+		x.fake.runtime.mu.Lock()
+		calls := x.fake.runtime.callsByBinding[x.binding.Name]
+		x.fake.runtime.failures[x.binding.Name] = make([]error, calls+1)
+		x.fake.runtime.failures[x.binding.Name][calls] = errors.New("helper unavailable")
+		x.fake.runtime.mu.Unlock()
+		result, err = x.service.SearchPhotos(t.Context(), request)
+		require.NoError(t, err)
+		want := state
+		if want == "" {
+			want = "provider_unavailable"
+		}
+		require.Equal(t, want, result.FallbackReason)
 	}
 }
 
