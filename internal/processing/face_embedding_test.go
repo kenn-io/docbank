@@ -796,7 +796,11 @@ func checkFaceMatchingInputsRejectTrashedPhoto(t *testing.T, open faceEmbeddingF
 // The fixture publishes real face generations and payloads for all three readers.
 func TestFaceMatchingInputsFenceRepairedPhoto(t *testing.T) {
 	t.Parallel()
-	x := newFaceEmbeddingFixture(t, false)
+	checkFaceMatchingInputsFenceRepairedPhoto(t, newFaceEmbeddingFixture)
+}
+
+func checkFaceMatchingInputsFenceRepairedPhoto(t *testing.T, open faceEmbeddingFixtureFactory) {
+	x := open(t, false)
 	ctx := t.Context()
 	x.enable(t)
 	_, err := x.worker.ScanOnce(ctx)
@@ -817,7 +821,8 @@ func TestFaceMatchingInputsFenceRepairedPhoto(t *testing.T) {
 	after, err := s.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
 	require.Len(t, after.Sets, 1)
-	require.Equal(t, asset.ID, after.Sets[0].Faces[0].Preview.AssetID)
+	require.Equal(t, asset.ID, after.Sets[0].Faces[0].MatchingAssetID)
+	require.Nil(t, after.Sets[0].Faces[0].Preview)
 	require.NotEqual(t, before.Signature, after.Signature)
 	require.ErrorIs(t, s.ReplaceFaceSuggestions(ctx, before, nil), store.ErrStaleRevision)
 }

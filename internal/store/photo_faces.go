@@ -139,6 +139,7 @@ func faceSuggestionDecided(face, version, person string) string {
 }
 
 // personFaceCropOrder chooses a ready crop, then its area and stable IDs.
+// The SQL multiplication mirrors document.FaceBox.Area.
 const personFaceCropOrder = `(g.state='ready' AND g.output_blob_hash IS NOT NULL) DESC,
  face.width*face.height DESC,cv.version_id,face.face_id`
 

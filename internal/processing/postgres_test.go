@@ -346,6 +346,7 @@ func TestFaceWorkersPostgres(t *testing.T) {
 		{"FaceEmbeddingBoxesAndNilResults", checkFaceEmbeddingBoxesAndNilResults},
 		{"FaceEmbeddingCompletionStorageError", checkFaceEmbeddingCompletionStorageError},
 		{"FaceMatchingInputsRejectTrashedPhoto", checkFaceMatchingInputsRejectTrashedPhoto},
+		{"FaceMatchingInputsFenceRepairedPhoto", checkFaceMatchingInputsFenceRepairedPhoto},
 		{"FaceProfileKeepsSourceEligibility", checkFaceProfileKeepsSourceEligibility},
 		{"FaceSuggestionBatchesPublishThenCatchUp", checkFaceSuggestionBatchesPublishThenCatchUp},
 		{"FaceSuggestionsPublishDuringImports", checkFaceSuggestionsPublishDuringImports},

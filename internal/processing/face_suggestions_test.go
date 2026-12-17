@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -17,15 +18,15 @@ import (
 func suggestionVector(i int, values ...float32) faceVector {
 	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
 	return faceVector{Face: store.FaceSuggestionFace{
-		PhotoFace: store.PhotoFace{FaceID: id, ContentVersionID: fmt.Sprintf("00000000-0000-4000-8001-%012d", i)},
-		Preview:   &store.PersonFacePreview{AssetID: fmt.Sprintf("00000000-0000-4000-8002-%012d", i)},
+		PhotoFace:       store.PhotoFace{FaceID: id, ContentVersionID: fmt.Sprintf("00000000-0000-4000-8001-%012d", i)},
+		MatchingAssetID: fmt.Sprintf("00000000-0000-4000-8002-%012d", i),
 	}, Space: "model", Values: values}
 }
 
 func TestUnnamedFaceSuggestionRequiresThreePhotos(t *testing.T) {
 	t.Parallel()
 	raw, jpeg := suggestionVector(1, 1, 0), suggestionVector(2, 1, 0)
-	jpeg.Face.Preview.AssetID = raw.Face.Preview.AssetID
+	jpeg.Face.MatchingAssetID = raw.Face.MatchingAssetID
 	vectors := []faceVector{raw, jpeg, suggestionVector(3, 1, 0)}
 	suggestions, err := buildFaceSuggestions(t.Context(), vectors)
 	require.NoError(t, err)
@@ -78,7 +79,7 @@ func TestFaceSuggestionLargestLeaderAndHiddenScope(t *testing.T) {
 	require.Len(t, suggestions, 2)
 	for i, group := range suggestions {
 		require.EqualValues(t, 3, group.OccurrenceCount)
-		require.Equal(t, "face:"+suggestionVector(3*i+1).Face.FaceID, group.ActorKey)
+		require.Equal(t, "face:"+suggestionVector(3*i+2).Face.FaceID, group.ActorKey)
 	}
 }
 
@@ -92,22 +93,22 @@ func TestFaceSuggestionEvidenceSplitRequiresThreePhotosPerCard(t *testing.T) {
 		vectors = append(vectors, v)
 		faces = append(faces, v.Face)
 	}
-	suggestions, err := buildFaceSuggestions(t.Context(), vectors[:49])
+	for _, count := range []int{49, 51} {
+		suggestions, err := buildFaceSuggestions(t.Context(), append([]faceVector(nil), vectors[:count]...))
+		require.NoError(t, err)
+		selected := slices.Clone(faces[count-48 : count])
+		slices.Reverse(selected)
+		expected, err := store.NewFaceCandidate(selected, "", "")
+		require.NoError(t, err)
+		require.Equal(t, []store.PersonMatchCandidate{expected}, suggestions)
+	}
+	// Even if the entire group spans three photos, the best 48 must do so.
+	for i := 3; i < len(vectors); i++ {
+		vectors[i].Face.MatchingAssetID = faces[i%2].MatchingAssetID
+	}
+	suggestions, err := buildFaceSuggestions(t.Context(), vectors)
 	require.NoError(t, err)
-	expected, err := store.NewFaceCandidate(faces[:47], "", "")
-	require.NoError(t, err)
-	require.Equal(t, []store.PersonMatchCandidate{expected}, suggestions)
-
-	suggestions, err = buildFaceSuggestions(t.Context(), vectors)
-	require.NoError(t, err)
-	require.Len(t, suggestions, 2)
-	require.EqualValues(t, 48, suggestions[0].OccurrenceCount)
-	require.EqualValues(t, 3, suggestions[1].OccurrenceCount)
-	faces[50].Preview.AssetID = faces[49].Preview.AssetID
-	suggestions, err = buildFaceSuggestions(t.Context(), vectors)
-	require.NoError(t, err)
-	require.Len(t, suggestions, 1)
-	require.EqualValues(t, 48, suggestions[0].OccurrenceCount)
+	require.Empty(t, suggestions)
 }
 
 func TestFaceSuggestionNamedEvidenceOrder(t *testing.T) {

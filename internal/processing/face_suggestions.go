@@ -124,8 +124,8 @@ nextFace:
 func hasThreePhotos(faces []store.FaceSuggestionFace) bool {
 	assets := make(map[string]bool)
 	for _, f := range faces {
-		if f.Preview != nil && f.Preview.AssetID != "" {
-			assets[f.Preview.AssetID] = true
+		if f.MatchingAssetID != "" {
+			assets[f.MatchingAssetID] = true
 			if len(assets) == 3 {
 				return true
 			}
@@ -137,24 +137,22 @@ func hasThreePhotos(faces []store.FaceSuggestionFace) bool {
 func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) {
 	var candidates []store.PersonMatchCandidate
 	for _, g := range p.groups {
-		if g.person == "" && len(g.faces) < 3 {
-			continue
-		}
-		// Keep evidence and actor keys stable for unchanged groups, including named matches.
-		slices.SortFunc(g.faces, func(a, b store.FaceSuggestionFace) int {
-			return strings.Compare(a.FaceID, b.FaceID)
-		})
-		// 48 UUID occurrences fit the existing 16 KiB evidence limit.
-		for start := 0; start < len(g.faces); {
-			end := min(start+48, len(g.faces))
-			if g.person == "" && len(g.faces)-end == 1 {
-				end--
-			}
-			chunk := g.faces[start:end]
-			start = end
-			if g.person == "" && !hasThreePhotos(chunk) {
+		faces := g.faces
+		if g.person == "" {
+			// The pass already ordered unnamed faces by area, then FaceID.
+			faces = faces[:min(len(faces), 48)]
+			if !hasThreePhotos(faces) {
 				continue
 			}
+		} else {
+			// Preserve named chunk membership independently of face quality.
+			slices.SortFunc(faces, func(a, b store.FaceSuggestionFace) int {
+				return strings.Compare(a.FaceID, b.FaceID)
+			})
+		}
+		// 48 UUID occurrences fit the existing 16 KiB evidence limit.
+		for start := 0; start < len(faces); start += 48 {
+			chunk := faces[start:min(start+48, len(faces))]
 			c, err := store.NewFaceCandidate(chunk, g.person, g.name)
 			if err != nil {
 				return nil, err

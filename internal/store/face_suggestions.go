@@ -21,6 +21,7 @@ type FaceSuggestionFace struct {
 	PhotoRecordedAt string             `json:"photo_recorded_at"`
 	Preview         *PersonFacePreview `json:"preview"`
 	Hidden          bool               `json:"hidden"`
+	MatchingAssetID string             `json:"-"`
 }
 type FaceSuggestionSet struct {
 	Set   EmbeddingSetRecord
@@ -74,8 +75,8 @@ func (s *Store) faceSuggestionInputsTx(ctx context.Context, tx *sql.Tx, faceID, 
 	}
 	defer func(rows *sql.Rows) { _ = rows.Close() }(rows)
 	for rows.Next() {
-		face := FaceSuggestionFace{Preview: &PersonFacePreview{}}
-		if err := rows.Scan(&face.FaceID, &face.PhotoRecordedAt, &face.PersonID, &face.PersonName, &face.Hidden, &face.Preview.AssetID); err != nil {
+		face := FaceSuggestionFace{}
+		if err := rows.Scan(&face.FaceID, &face.PhotoRecordedAt, &face.PersonID, &face.PersonName, &face.Hidden, &face.MatchingAssetID); err != nil {
 			return nil, err
 		}
 		metadata[face.FaceID] = face
@@ -258,6 +259,7 @@ func (s *Store) FaceCandidates(ctx context.Context, reader RenditionBlobReader, 
 			locked = 1
 		}
 		args := []any{1, locked}
+		// Mirror hasThreePhotos: count distinct live photo assets, not file members.
 		visible += ` AND (SELECT COUNT(*) FROM (SELECT DISTINCT a.asset_id FROM person_candidate_faces e JOIN photo_faces f ON f.face_id=e.face_id AND f.content_version_id=e.content_version_id JOIN content_versions cv ON cv.version_id=f.content_version_id JOIN nodes n ON n.id=cv.node_id JOIN photo_files pf ON pf.node_id=n.id JOIN photo_assets a ON a.asset_id=pf.asset_id WHERE e.candidate_id=person_match_candidates.candidate_id AND f.assertion_id IS NULL AND a.kind='photo' AND a.excluded_at IS NULL AND ` + currentPhotoSourcePredicate("pf", "n", "f.content_version_id") + ` AND NOT ` + faceSuggestionDecided("f.face_id", "f.content_version_id", "person_match_candidates.suggested_person_id") + ` LIMIT 3) eligible_photos) >= CASE WHEN person_match_candidates.suggested_person_id IS NULL THEN 3 ELSE 1 END`
 		ids, err := stringColumnTx(ctx, tx, "face candidates", `SELECT candidate_id FROM person_match_candidates WHERE state='open' AND reason='face_match' AND `+visible+` ORDER BY created_at,candidate_id`, args...)
 		if err != nil {
