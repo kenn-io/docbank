@@ -113,17 +113,11 @@ retry guarantees, see
 ## Package import receipts
 
 `GET /api/v1/packages/by-id/{package_id}/receipts` lists committed rows in
-ascending `row_id` hash order, even if the import failed or was cancelled. This
-is not source order; use `row_ordinal` to locate rows in the load file. Each
-item includes `package_id`, `row_id`, `load_file`, `row_ordinal`, and the retained
-`content_version_id`. Use `GET /api/v1/packages/by-id/{package_id}/records/{row_id}`
-to read the sender row. The `/members` route lists only sealed snapshot members.
-
-Set `limit` to 1–250 (default 100). On a full page, pass `next_after_row_id`
-as `after_row_id` to continue. The final page can be empty. An unknown package
-returns 404 and an invalid cursor returns 422. Page after the import stops, or
-start over after it stops: rows committed during an import may sort before the
-cursor and be missed.
+ascending `row_id` hash order, with their retained content version IDs. Set
+`limit` to 1–250 (default 100) and pass `next_after_row_id` as `after_row_id`
+to continue; the final page can be empty. An unknown package returns 404; a
+malformed or unknown cursor returns 422. Page after the import stops, or start
+over then: rows committed during an import may sort before the cursor.
 
 ## Shape
 
