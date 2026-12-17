@@ -108,7 +108,8 @@ type DaemonKeyExclusions struct {
 	Overflow     bool     `json:"overflow"`
 }
 
-const maxExclusionKeys = 48
+// MaxExclusionKeys bounds the ownership proof used by standalone MCP HTTP.
+const MaxExclusionKeys = 48
 
 // ExclusionFingerprint binds an existing key digest to this daemon and challenge.
 func ExclusionFingerprint(token string, nonce []byte, digest [sha256.Size]byte) string {
@@ -126,7 +127,7 @@ func (s ServerConfig) KeyExclusions(token string, nonce []byte) DaemonKeyExclusi
 		if client.keyHash == [sha256.Size]byte{} {
 			continue
 		}
-		if len(result.Fingerprints) == maxExclusionKeys {
+		if len(result.Fingerprints) == MaxExclusionKeys {
 			return DaemonKeyExclusions{Fingerprints: []string{}, Overflow: true}
 		}
 		result.Fingerprints = append(result.Fingerprints, ExclusionFingerprint(token, nonce, client.keyHash))
@@ -153,7 +154,7 @@ func ExclusionsProof(token string, nonce []byte, exclusions DaemonKeyExclusions)
 
 // VerifyExclusionsProof rejects missing, malformed or modified exclusion data.
 func VerifyExclusionsProof(token string, nonce []byte, exclusions DaemonKeyExclusions, got string) bool {
-	if exclusions.Fingerprints == nil || len(exclusions.Fingerprints) > maxExclusionKeys || (exclusions.Overflow && len(exclusions.Fingerprints) != 0) {
+	if exclusions.Fingerprints == nil || len(exclusions.Fingerprints) > MaxExclusionKeys || (exclusions.Overflow && len(exclusions.Fingerprints) != 0) {
 		return false
 	}
 	for _, fingerprint := range exclusions.Fingerprints {

@@ -3250,8 +3250,8 @@ and `2024-11-05`) through the official Go SDK v1.8.0. Stdio is newline framed,
 and its optional HTTP transport is stateless, POST-only, and separately
 authenticated, with loopback as the usual listen address. The MCP bearer
 resolves from a named credential binding and cannot equal the daemon's
-configured, ephemeral, or runtime-discovered master key. Keep the bearer
-distinct from any named API keys as well.
+configured, ephemeral, or runtime-discovered master key or any resolved named
+API key.
 
 MCP exposes 43 bounded read tools, including photo inspection, plus opt-in
 write tools for processing enqueue, package and Bates work, photo mutation,

@@ -352,7 +352,9 @@ Named keys stay out of the runtime record. Browser key login and non-loopback
 binds still require a configured master key. Only the effective master key
 can verify the proof used by `docbank push`. A push client given a named key
 rejects the proof before sending the key or any documents. Keep each named
-key separate from the [MCP HTTP credential](#mcp-http-credential).
+key separate from the [MCP HTTP credential](#mcp-http-credential). Standalone
+MCP HTTP supports at most 48 resolved named API keys; it refuses to start or
+reconnect when the daemon has more.
 
 ### Kata connection
 

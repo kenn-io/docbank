@@ -1311,7 +1311,9 @@ func TestNamedKeyExclusionOwnershipAndReconnect(t *testing.T) {
 			cfg.Server.Clients = []config.ServerClientConfig{{Name: "synthetic-client", APIKeyEnv: "DOCBANK_SYNTHETIC_NAMED_KEY"}}
 			require.NoError(t, cfg.ResolveClientKeys(t.TempDir()))
 		}
-		server := httptest.NewServer(api.NewServer(api.Deps{Cfg: *cfg, ShutdownToken: token}).Handler())
+		apiServer := api.NewServer(api.Deps{Cfg: *cfg, ShutdownToken: token})
+		t.Cleanup(apiServer.Close)
+		server := httptest.NewServer(apiServer.Handler())
 		t.Cleanup(server.Close)
 		return NewRecord(strings.TrimPrefix(server.URL, "http://"), cfg.Server.APIKey, token, "")
 	}
