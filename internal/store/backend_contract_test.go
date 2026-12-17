@@ -897,6 +897,13 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkPackageRecordRejectsVersionOutsideItsIngest(t, newPostgresQueryStore)
 		}},
+		{"PackageCommittedReceiptsPageByRowID", func(t *testing.T) {
+			t.Helper()
+			checkPackageCommittedReceiptsPageByRowID(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkPackageCommittedReceiptsPageByRowID(t, newPostgresQueryStore)
+		}},
 		{"PackageTimelineInputsPreserveRawDateAndDeclaredZone", func(t *testing.T) {
 			t.Helper()
 			checkPackageTimelineInputsPreserveRawDateAndDeclaredZone(t, newTestStore)

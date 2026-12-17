@@ -222,7 +222,9 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 			require.NoError(t, db.QueryRow(`SELECT (SELECT COUNT(*) FROM collection_snapshots),
 				(SELECT COUNT(*) FROM collection_snapshot_members),
 				(SELECT COUNT(*) FROM collection_snapshot_representations)`).Scan(&snapshots, &members, &representations))
+			wantMembers := 0
 			if afterPublication {
+				wantMembers = 2
 				require.NoError(t, workerErr)
 				require.Equal(t, "complete", pkg.State)
 				require.NotEmpty(t, pkg.SnapshotID)
@@ -238,6 +240,8 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 				require.Zero(t, members)
 				require.Zero(t, representations)
 			}
+			require.NoError(t, db.Close())
+			checkPackageReceiptsAcrossRestart(t, srv, catalog, pkg.PackageID, wantMembers, "DOC-A", "DOC-B")
 		})
 	}
 }
@@ -357,6 +361,60 @@ func TestPackageImportStatusReportsInventoryLimitDrift(t *testing.T) {
 	require.Equal(t, "complete", job.State)
 	require.NotContains(t, status.Body.String(), "failure_code")
 	require.NotContains(t, status.Body.String(), "failure_hint")
+}
+
+func checkPackageReceiptsAcrossRestart(t *testing.T, srv *testServer, catalog *testStore, packageID string, memberCount int, docIDs ...string) api.PackageReceiptPage {
+	t.Helper()
+	base := "/api/v1/packages/by-id/" + packageID
+	read := func(srv *testServer, catalog *testStore) api.PackageReceiptPage {
+		t.Helper()
+		response := srv.get(t, base+"/members")
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var members api.PackageMemberPage
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &members))
+		require.Len(t, members.Items, memberCount)
+
+		response = srv.get(t, base+"/receipts?limit="+strconv.Itoa(len(docIDs)))
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var page api.PackageReceiptPage
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+		require.Len(t, page.Items, len(docIDs))
+		require.Equal(t, page.Items[len(page.Items)-1].RowID, page.NextAfterRowID)
+		var got []string
+		for _, item := range page.Items {
+			response = srv.get(t, base+"/records/"+item.RowID)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var row api.PackageRecord
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &row))
+			require.Equal(t, packageID, item.PackageID)
+			require.Equal(t, item.RowID, row.RowID)
+			require.Equal(t, item.LoadFile, row.LoadFile)
+			require.Equal(t, item.RowOrdinal, row.RowOrdinal)
+			head, err := catalog.PackageImportHead(t.Context(), packageID, item.RowID)
+			require.NoError(t, err)
+			require.Equal(t, head.ContentVersionID, item.ContentVersionID)
+			var sender loadfile.Record
+			require.NoError(t, json.Unmarshal(row.RawJSON, &sender))
+			got = append(got, sender.DocID)
+		}
+		require.ElementsMatch(t, docIDs, got)
+		response = srv.get(t, base+"/receipts?after_row_id="+page.NextAfterRowID)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var end api.PackageReceiptPage
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &end))
+		require.Equal(t, []storepkg.PackageCommittedReceipt{}, end.Items)
+		require.Equal(t, page.NextAfterRowID, end.AfterRowID)
+		require.Empty(t, end.NextAfterRowID)
+		return page
+	}
+	before := read(srv, catalog)
+	srv.ts.Close()
+	catalog.Server.Close()
+	require.NoError(t, catalog.Blobs.Close())
+	require.NoError(t, catalog.Close())
+	server, reopened := newTestServerAt(t, filepath.Dir(catalog.DBPath), nil)
+	require.Equal(t, before, read(&testServer{ts: server}, reopened))
+	return before
 }
 
 func TestPackageImportPreservesRepeatedImageKeysAcrossPages(t *testing.T) {
