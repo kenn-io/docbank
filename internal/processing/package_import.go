@@ -762,6 +762,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		member.ParentOccurrenceID = store.PackageOccurrenceID(pkg.PackageID, parentKey)
 	}
 	var gaps []string
+	var unavailableSource bool
 	for index, ref := range record.Files {
 		if ref.Role == "" {
 			return store.PackageImportReceipt{}, store.ErrPackageConflict
@@ -783,6 +784,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				return store.PackageImportReceipt{}, stageErr
 			}
 			if absent {
+				unavailableSource = true
 				representation.Status = "missing"
 				gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 			} else {
@@ -832,6 +834,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				return store.PackageImportReceipt{}, stageErr
 			}
 			if absent {
+				unavailableSource = true
 				representation.Status = "missing"
 				gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 			} else {
@@ -869,6 +872,9 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		}
 	}
 	if len(gaps) > 0 && !acceptPartial {
+		if unavailableSource {
+			return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, errors.Join(store.ErrPackageConflict, errPackageSourceUnavailable))
+		}
 		return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, store.ErrPackageConflict)
 	}
 	state := "committed"
