@@ -34,10 +34,12 @@ type Entry struct {
 	File   *zip.File `json:"-"`
 }
 
+const maxDirectoryBytes = 8 << 20
+
 // preflightDirectory bounds central-directory work before archive/zip allocates
 // its File slice. ZIP64 is supported within the same explicit resource bounds.
-func preflightDirectory(r io.ReaderAt, size int64, maxEntries int) error {
-	if size < 22 || size > store.MailboxContainerBytes || maxEntries < 1 || maxEntries > 1000 {
+func preflightDirectory(r io.ReaderAt, size int64, maxEntries int, allowEmpty bool) error {
+	if size < 22 || size > store.MailboxContainerBytes || maxEntries < 1 {
 		return store.ErrMailboxInvalid
 	}
 	tail := make([]byte, min(size, int64(65557)))
@@ -46,7 +48,10 @@ func preflightDirectory(r io.ReaderAt, size int64, maxEntries int) error {
 	}
 	at := -1
 	for i := len(tail) - 22; i >= 0; i-- {
-		if binary.LittleEndian.Uint32(tail[i:]) == 0x06054b50 && i+22+int(binary.LittleEndian.Uint16(tail[i+20:])) == len(tail) {
+		if binary.LittleEndian.Uint32(tail[i:]) == 0x06054b50 {
+			if i+22+int(binary.LittleEndian.Uint16(tail[i+20:])) != len(tail) {
+				return store.ErrMailboxInvalid
+			}
 			at = i
 			break
 		}
@@ -62,6 +67,7 @@ func preflightDirectory(r io.ReaderAt, size int64, maxEntries int) error {
 	length := uint64(binary.LittleEndian.Uint32(end[12:]))
 	offset := uint64(binary.LittleEndian.Uint32(end[16:]))
 	endOffset := size - int64(len(tail)) + int64(at)
+	directoryEnd := uint64(endOffset)
 	if count == 65535 || length == 0xffffffff || offset == 0xffffffff {
 		var locator [20]byte
 		if endOffset < 20 {
@@ -74,7 +80,8 @@ func preflightDirectory(r io.ReaderAt, size int64, maxEntries int) error {
 			return store.ErrMailboxInvalid
 		}
 		pos := binary.LittleEndian.Uint64(locator[8:])
-		if size < 56 || pos > uint64(size-56) {
+		directoryEnd = pos
+		if endOffset < 76 || pos > uint64(endOffset-76) {
 			return store.ErrMailboxInvalid
 		}
 		var record [56]byte
@@ -88,8 +95,13 @@ func preflightDirectory(r io.ReaderAt, size int64, maxEntries int) error {
 		length = binary.LittleEndian.Uint64(record[40:])
 		offset = binary.LittleEndian.Uint64(record[48:])
 	}
-	if count == 0 || count > uint64(maxEntries) || length > 8<<20 || offset > uint64(size) || length > uint64(size)-offset {
+	if (!allowEmpty && count == 0) || count > uint64(maxEntries) || length > maxDirectoryBytes || offset > uint64(size) || length > uint64(size)-offset {
 		return store.ErrMailboxLimit
+	}
+	// archive/zip infers a base offset from the end position. It must parse
+	// exactly the records checked here, even for a forged directory length.
+	if offset+length != directoryEnd {
+		return store.ErrMailboxInvalid
 	}
 	// Validate the declared count against actual bounded records as well.
 	var consumed uint64
@@ -118,10 +130,10 @@ func preflightDirectory(r io.ReaderAt, size int64, maxEntries int) error {
 	return nil
 }
 func zipDirectory(r io.ReaderAt, size int64, limits ArchiveLimits) (*zip.Reader, []Entry, error) {
-	if limits.EntryBytes <= 0 || limits.EntryBytes > 50<<30 || limits.ExpandedBytes <= 0 || limits.ExpandedBytes > 200<<30 {
+	if limits.Entries > 1000 || limits.EntryBytes <= 0 || limits.EntryBytes > 50<<30 || limits.ExpandedBytes <= 0 || limits.ExpandedBytes > 200<<30 {
 		return nil, nil, store.ErrMailboxInvalid
 	}
-	if err := preflightDirectory(r, size, limits.Entries); err != nil {
+	if err := preflightDirectory(r, size, limits.Entries, false); err != nil {
 		return nil, nil, err
 	}
 	archive, err := zip.NewReader(r, size)

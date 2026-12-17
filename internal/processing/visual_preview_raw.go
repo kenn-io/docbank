@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/blob"
 )
 
 const (
@@ -39,7 +40,7 @@ func produceVisualPreviewCameraRAW(
 	mediaType string,
 	base document.VisualPreviewV1,
 ) (VisualPreviewProduct, error) {
-	readerAt := &seekReaderAt{seeker: source}
+	readerAt := &blob.SeekReaderAt{Ctx: ctx, Seeker: source}
 	locations, malformed, err := visualPreviewRAWLocations(readerAt, mediaType, sourceSize)
 	if err != nil {
 		return VisualPreviewProduct{}, sourceContentUnavailable(

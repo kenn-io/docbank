@@ -1,0 +1,127 @@
+package mailbox
+
+import (
+	"archive/zip"
+	"bufio"
+	"compress/flate"
+	"context"
+	"errors"
+	"hash/crc32"
+	"io"
+	"math"
+	"path"
+	"strings"
+	"time"
+	"unicode"
+
+	"go.kenn.io/docbank/internal/store"
+)
+
+// ArchiveEntry retains only directory metadata, never a handle to the blob.
+type ArchiveEntry struct {
+	Path        string    `json:"path"`
+	Size        int64     `json:"size"`
+	Modified    time.Time `json:"modified"`
+	Directory   bool      `json:"directory"`
+	Ambiguous   bool      `json:"ambiguous"`
+	Encrypted   bool      `json:"encrypted"`
+	Unsupported bool      `json:"unsupported"`
+
+	offset, compressed int64
+	method             uint16
+	crc                uint32
+}
+
+func archivePath(name string) string {
+	name = strings.Map(func(r rune) rune {
+		switch {
+		case r == '\\':
+			return '/'
+		case unicode.IsControl(r), unicode.Is(unicode.Bidi_Control, r), r == ':':
+			return '_'
+		}
+		return r
+	}, strings.ToValidUTF8(name, "\ufffd"))
+	clean := strings.TrimPrefix(path.Clean("/"+name), "/")
+	if clean == "" {
+		return "_"
+	}
+	return clean
+}
+
+// ListArchive reads a bounded directory without expanding any entry.
+func ListArchive(ctx context.Context, r io.ReaderAt, size int64) ([]ArchiveEntry, error) {
+	if err := preflightDirectory(r, size, maxDirectoryBytes/46, true); err != nil {
+		return nil, err
+	}
+	reader, err := zip.NewReader(r, size)
+	// No raw name is ever used as a filesystem path.
+	if err != nil && !errors.Is(err, zip.ErrInsecurePath) {
+		return nil, err
+	}
+	entries := make([]ArchiveEntry, len(reader.File))
+	seen := make(map[string]int, len(entries))
+	for i, f := range reader.File {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		offset, err := f.DataOffset()
+		if err != nil || offset < 0 || offset > size || f.CompressedSize64 > uint64(size-offset) || f.UncompressedSize64 > math.MaxInt64 {
+			return nil, store.ErrMailboxInvalid
+		}
+		entry := ArchiveEntry{
+			Path: archivePath(f.Name), Size: int64(f.UncompressedSize64), Modified: f.Modified.UTC(),
+			Directory: f.Mode().IsDir(), Encrypted: f.Flags&1 != 0,
+			Unsupported: !f.Mode().IsRegular() || f.Flags&1 != 0 || (f.Method != zip.Store && f.Method != zip.Deflate),
+			offset:      offset, method: f.Method, crc: f.CRC32,
+			compressed: int64(f.CompressedSize64), //nolint:gosec // Bounded by size-offset (at most 256 GiB) above.
+		}
+		if previous, ok := seen[entry.Path]; ok {
+			entries[previous].Ambiguous = true
+			entry.Ambiguous = true
+		}
+		seen[entry.Path] = i
+		entries[i] = entry
+	}
+	return entries, nil
+}
+
+// CopyArchiveEntry starts at the beginning of the archive. Only the caller
+// can verify the enclosing blob after this returns.
+func CopyArchiveEntry(ctx context.Context, dst io.Writer, src io.Reader, entry ArchiveEntry) error {
+	if entry.Unsupported || entry.Ambiguous || entry.Directory {
+		return zip.ErrAlgorithm
+	}
+	source := contextReader{ctx, src}
+	if _, err := io.CopyN(io.Discard, source, entry.offset); err != nil {
+		return err
+	}
+	compressed := &io.LimitedReader{R: source, N: entry.compressed}
+	var data io.Reader = compressed
+	var buffered *bufio.Reader
+	if entry.method == zip.Deflate {
+		buffered = bufio.NewReader(compressed)
+		inflater := flate.NewReader(buffered)
+		defer func() { _ = inflater.Close() }()
+		data = inflater
+	}
+	checksum := crc32.NewIEEE()
+	decoded := contextReader{ctx, data}
+	n, err := io.Copy(io.MultiWriter(dst, checksum), io.LimitReader(decoded, entry.Size))
+	if err != nil {
+		return err
+	}
+	// Probe the inflater separately so a forged length can never send
+	// the extra byte to a client or a staging file.
+	extra, err := io.Copy(io.Discard, io.LimitReader(decoded, 1))
+	if err != nil {
+		return err
+	}
+	if n != entry.Size || extra != 0 || compressed.N != 0 || (buffered != nil && buffered.Buffered() != 0) {
+		return zip.ErrFormat
+	}
+	if checksum.Sum32() != entry.crc {
+		return zip.ErrChecksum
+	}
+	return nil
+}

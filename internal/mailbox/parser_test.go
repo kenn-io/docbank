@@ -110,6 +110,10 @@ func TestTakeoutPreflightCRCAndForgedDirectoryCounts(t *testing.T) {
 	entries, err := PreflightZIP(t.Context(), bytes.NewReader(z64), int64(len(z64)), DefaultArchiveLimits())
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
+	listing, err := ListArchive(t.Context(), bytes.NewReader(z64), int64(len(z64)))
+	require.NoError(t, err)
+	require.Len(t, listing, 1)
+	require.Equal(t, entries[0].Name, listing[0].Path)
 }
 func syntheticZIP(t *testing.T, name string, mode os.FileMode, content string) []byte {
 	t.Helper()

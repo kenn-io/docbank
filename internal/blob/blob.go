@@ -5,6 +5,8 @@ package blob
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -757,6 +759,58 @@ func (s *Store) OpenSeekableContext(
 		return nil, 0, fmt.Errorf("opening blob %s: %w", hash, err)
 	}
 	return reader, size, nil
+}
+
+// VerifySeekableSource hashes the complete logical content before random access.
+func VerifySeekableSource(ctx context.Context, reader io.ReadSeeker, expectedSHA256 string, expectedSize int64) error {
+	if _, err := reader.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("seeking to start: %w", err)
+	}
+	hasher := sha256.New()
+	buffer := make([]byte, 128<<10)
+	var read int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := reader.Read(buffer)
+		if n > 0 {
+			read += int64(n)
+			_, _ = hasher.Write(buffer[:n])
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrNoProgress
+		}
+	}
+	if read != expectedSize {
+		return fmt.Errorf("length changed: catalog=%d read=%d", expectedSize, read)
+	}
+	if actual := hex.EncodeToString(hasher.Sum(nil)); actual != expectedSHA256 {
+		return fmt.Errorf("SHA-256 changed: expected=%s actual=%s", expectedSHA256, actual)
+	}
+	return nil
+}
+
+// SeekReaderAt adapts a seekable source for sequential calls to ReadAt.
+type SeekReaderAt struct {
+	Ctx    context.Context
+	Seeker io.ReadSeeker
+}
+
+func (r *SeekReaderAt) ReadAt(target []byte, offset int64) (int, error) {
+	if err := r.Ctx.Err(); err != nil {
+		return 0, err
+	}
+	if _, err := r.Seeker.Seek(offset, io.SeekStart); err != nil {
+		return 0, err
+	}
+	return io.ReadFull(r.Seeker, target)
 }
 
 // OpenStreamContext returns catalog-authorized loose or packed content without
