@@ -1,6 +1,9 @@
 package store
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -33,6 +36,28 @@ func checkFaceSuggestionQueueCleanupUndo(t *testing.T, open func(*testing.T) *St
 				personID = person.PersonID
 			}
 			receipt := decideFaceForTest(t, s, group.otherNodes[0], group.faces[2].FaceID, personID, action)
+			require.NotEmpty(t, receipt.After.Candidates)
+			id := ""
+			for _, c := range receipt.After.Candidates {
+				if c.State == "open" {
+					id = c.CandidateID
+				}
+			}
+			require.Len(t, id, 36)
+			var before, after []byte
+			err = s.db.QueryRowContext(ctx, `SELECT before_json,after_json FROM photo_change_receipts WHERE receipt_id=$1`, receipt.ReceiptID).Scan(&before, &after)
+			require.NoError(t, err)
+			escaped := strings.ReplaceAll(string(after), id, id[:4]+fmt.Sprintf(`\u%04x`, id[4])+id[5:])
+			require.NotContains(t, escaped, id)
+			require.True(t, json.Valid([]byte(escaped)))
+			_, err = decodeFaceDecisionReceipt(before, []byte(escaped), receipt.ReceiptID)
+			require.NoError(t, err)
+			query := `UPDATE photo_change_receipts SET after_json=$1 WHERE receipt_id=$2`
+			if s.postgresSchema != "" {
+				query = `UPDATE photo_change_receipts SET after_json=$1,query_json=$1 WHERE receipt_id=$2`
+			}
+			_, err = s.db.ExecContext(ctx, query, escaped, receipt.ReceiptID)
+			require.NoError(t, err)
 			s.SetMaxOpenPersonCandidatesForTest(1)
 			_, err = s.FaceSuggestionQueueFull(ctx)
 			require.NoError(t, err)

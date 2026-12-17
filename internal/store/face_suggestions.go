@@ -247,7 +247,7 @@ func faceCandidatePhotoCountSQL() string {
 // blocked. Eligible cards, decisions and cards a face decision receipt can undo
 // remain untouched.
 func (s *Store) FaceSuggestionQueueFull(ctx context.Context) (bool, error) {
-	predicate := `state='open' AND reason='face_match' AND suggested_person_id IS NULL AND ` + faceCandidatePhotoCountSQL() + ` < 3 AND NOT EXISTS(SELECT 1 FROM photo_change_receipts r WHERE r.operation='face_decision' AND CAST(r.after_json AS TEXT) LIKE '%' || person_match_candidates.candidate_id || '%')`
+	predicate := `state='open' AND reason='face_match' AND suggested_person_id IS NULL AND ` + faceCandidatePhotoCountSQL() + ` < 3 AND candidate_id NOT IN (SELECT ` + (metadataJSONDialect{s.postgresSchema != ""}).text("items.value", "CandidateID") + ` FROM photo_change_receipts r, ` + (metadataJSONDialect{s.postgresSchema != ""}).receiptArray("after.candidates") + ` items WHERE r.operation='face_decision')`
 	var full, obsolete bool
 	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
 		var err error
