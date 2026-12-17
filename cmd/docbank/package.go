@@ -384,6 +384,11 @@ var packageReceiptsCmd = &cobra.Command{
 				return fmt.Errorf("writing package receipts: %w", err)
 			}
 		}
+		if page.NextAfterRowID != "" {
+			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "next_after_row_id: %s\n", page.NextAfterRowID); err != nil {
+				return fmt.Errorf("writing package receipts cursor: %w", err)
+			}
+		}
 		return nil
 	},
 }

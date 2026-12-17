@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -241,12 +242,69 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 				require.Zero(t, representations)
 			}
 			require.NoError(t, db.Close())
-			checkPackageReceiptsAcrossRestart(t, srv, catalog, pkg.PackageID, wantMembers, "DOC-A", "DOC-B")
+			checkPackageReceiptsAcrossRestart(t, srv, catalog, pkg.PackageID, wantMembers, "", "DOC-A", "DOC-B")
 		})
 	}
 }
 
-func checkPackageReceiptsAcrossRestart(t *testing.T, srv *testServer, catalog *testStore, packageID string, memberCount int, docIDs ...string) api.PackageReceiptPage {
+func TestPackageImportCancellationWithStagedRowReceipts(t *testing.T) {
+	t.Parallel()
+	gate := api.NewOperationGate()
+	server, catalog := newTestServer(t, func(d *api.Deps) { d.Gate = gate })
+	srv := &testServer{ts: server}
+	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: syntheticPackageRoot(t),
+	}))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var preview api.PackagePreflight
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: "partial-cancellation", OperationID: uuid.NewString()}
+	response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
+	var admitted api.PackageImportJob
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &admitted))
+	secondKey, err := storepkg.PackageRecordKey("ab-package.dat", 3, "DOC-B")
+	require.NoError(t, err)
+	pendingPath := "/" + admitted.PackageID + "/" + storepkg.PackageOccurrenceID(admitted.PackageID, secondKey) + "-00-native.pdf"
+	cancelled := false
+	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
+		Mutate: func(ctx context.Context, fn func() error) error {
+			if err := gate.MutateContext(ctx, fn); err != nil || cancelled {
+				return err
+			}
+			_, err := catalog.NodeByPath(ctx, pendingPath)
+			if errors.Is(err, storepkg.ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			progress, err := catalog.PackageImportProgress(ctx, admitted.PackageID)
+			if err != nil {
+				return err
+			}
+			require.Equal(t, 1, progress.Committed)
+			response := srv.call(t, http.MethodPost, "/api/v1/packages/imports/"+request.OperationID+"/cancel", "", nil)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			cancelled = true
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.Error(t, err)
+	require.True(t, cancelled)
+	pkg, err := catalog.Package(t.Context(), admitted.PackageID)
+	require.NoError(t, err)
+	require.Equal(t, "cancelled", pkg.State)
+	require.Empty(t, pkg.SnapshotID)
+	_, err = catalog.NodeByPath(t.Context(), pendingPath)
+	require.ErrorIs(t, err, storepkg.ErrNotFound)
+	checkPackageReceiptsAcrossRestart(t, srv, catalog, admitted.PackageID, 0, secondKey, "DOC-A")
+}
+
+func checkPackageReceiptsAcrossRestart(t *testing.T, srv *testServer, catalog *testStore, packageID string, memberCount int, absentRowID string, docIDs ...string) api.PackageReceiptPage {
 	t.Helper()
 	base := "/api/v1/packages/by-id/" + packageID
 	read := func(srv *testServer, catalog *testStore) api.PackageReceiptPage {
@@ -281,6 +339,10 @@ func checkPackageReceiptsAcrossRestart(t *testing.T, srv *testServer, catalog *t
 			got = append(got, sender.DocID)
 		}
 		require.ElementsMatch(t, docIDs, got)
+		if absentRowID != "" {
+			response = srv.get(t, base+"/records/"+absentRowID)
+			require.Equal(t, http.StatusNotFound, response.Code, response.Body.String())
+		}
 		response = srv.get(t, base+"/receipts?after_row_id="+page.NextAfterRowID)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		var end api.PackageReceiptPage

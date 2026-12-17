@@ -92,6 +92,16 @@ func (s *Store) PackageCommittedReceipts(ctx context.Context, packageID, afterRo
 	if !exists {
 		return nil, ErrNotFound
 	}
+	if afterRowID != "" {
+		var rowID string
+		err := tx.QueryRowContext(ctx, `SELECT row_id FROM package_records WHERE package_id=$1 AND row_id=$2`, packageID, afterRowID).Scan(&rowID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrPackageConflict
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT r.record_key,p.load_file,p.row_ordinal,r.content_version_id
 		FROM package_import_receipts r JOIN package_records p ON p.package_id=r.package_id AND p.row_id=r.record_key
 		WHERE r.package_id=$1 AND r.state='committed' AND r.record_key>$2
