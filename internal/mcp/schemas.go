@@ -137,7 +137,7 @@ func packageImportOutputSchema() schema {
 	return rootObjectSchema(withPrivateCache(schema{
 		"operation_id": uuidSchema(), schemaJobIDField: uuidSchema(), packageIDField: uuidSchema(),
 		"preflight_id": uuidSchema(), schemaStateField: enumSchema("queued", "running", "complete", "partial", "failed", "cancelled"),
-		"failure_code": enumSchema(store.PackageImportSourceChanged), "failure_hint": stringSchema(128),
+		"failure_code": enumSchema(store.PackageImportSourceChanged, store.PackageImportSourceUnavailable), "failure_hint": stringSchema(128),
 		"committed": integerSchema(0, 100_000), schemaTotalField: integerSchema(1, 100_000),
 		"gap_count": integerSchema(0, 100_000), "gaps": arraySchema(stringSchema(4096), 100),
 		schemaCreatedAtField: dateTimeSchema(), "updated_at": dateTimeSchema(),

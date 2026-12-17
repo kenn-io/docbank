@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
@@ -15,6 +16,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -107,4 +109,55 @@ func TestWriteOptionsSeparateProcessingFromPackageMutations(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetPackageImportReportsUnavailableSource(t *testing.T) {
+	vault := t.TempDir()
+	catalog, err := store.Open(t.Context(), filepath.Join(vault, "docbank.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
+	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(vault, "blobs"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
+	cfg := config.Default()
+	cfg.Server.APIKey = "synthetic-package-key"
+	daemon := api.NewServer(api.Deps{Store: catalog, Blobs: blobs, VaultRoot: vault, Cfg: cfg})
+	t.Cleanup(daemon.Close)
+	httpServer := httptest.NewServer(daemon.Handler())
+	t.Cleanup(httpServer.Close)
+	connection := daemonconn.New(httpServer.URL, cfg.Server.APIKey)
+	t.Cleanup(func() { require.NoError(t, connection.Close()) })
+	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) { return connection, nil },
+		func(*daemonconn.Connection) error { return nil })
+
+	root := filepath.Join(t.TempDir(), "source")
+	require.NoError(t, os.Mkdir(root, 0o700))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "VOL001"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "package.dat"),
+		[]byte("þDOCIDþ\x14þNATIVEþ\r\nþDOC-Aþ\x14þA.txtþ\r\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "A.txt"), []byte("synthetic native"), 0o600))
+	preflight, err := connection.API().CreatePackagePreflight(t.Context(), &apiclient.CreatePackagePreflightRequestOptions{
+		Body: &api.PackagePreflightRequest{SourceKind: "root", SourceRef: root, Profile: "dat-concordance-v1", Encoding: "utf-8"},
+	})
+	require.NoError(t, err)
+	job, err := connection.API().CreatePackageImport(t.Context(), &apiclient.CreatePackageImportRequestOptions{
+		Body: &api.PackageImportRequest{PreflightID: preflight.PreflightID, Into: "/", Name: "synthetic-package", OperationID: uuid.New().String()},
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(root, root+"-moved"))
+	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{Catalog: catalog, Blobs: blobs,
+		Owner: "synthetic-worker", LeaseDuration: time.Minute, IdleDelay: time.Second,
+		Mutate: func(_ context.Context, fn func() error) error { return fn() }})
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.Error(t, err)
+	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
+	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
+		"name": "get_package_import", "arguments": map[string]any{"operation_id": job.OperationID},
+	})))
+	require.NotEqual(t, true, result["isError"])
+	status := objectField(t, result, "structuredContent")
+	require.Equal(t, "failed", status["state"])
+	require.Equal(t, "source_unavailable", status["failure_code"])
+	require.Equal(t, "The package source is unavailable. Check that it can be read, then run a fresh preflight.", status["failure_hint"])
 }
