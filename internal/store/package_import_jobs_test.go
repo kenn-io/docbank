@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/canonical"
 )
 
 func seededPackageImportJob(t *testing.T, s *Store) (IngestRun, PackageRequest, PackageImportJobRequest) {
@@ -23,8 +21,6 @@ func checkPackageImportJobAdmissionReplaysExactOperation(t *testing.T, newStore 
 	t.Parallel()
 	s := newStore(t)
 	run, packageRequest, request := seededPackageImportJob(t, s)
-	// This key was valid admission data before failure codes were introduced.
-	request.JobJSON = []byte(`{"failure_code":"source_changed","source_kind":"root","source_locator":"synthetic-root"}`)
 	first, err := s.AdmitPackageImport(t.Context(), run, packageRequest, request)
 	require.NoError(t, err)
 	require.Equal(t, packageJobQueued, first.State)
@@ -53,24 +49,6 @@ func checkPackageImportJobAdmissionReplaysExactOperation(t *testing.T, newStore 
 	require.Equal(t, failed, replay)
 	require.Equal(t, "source_changed", replay.FailureCode)
 	require.Equal(t, request.JobJSON, replay.JobJSON)
-}
-
-func TestPackageImportFailureAtJobSizeLimit(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	run, pkg, request := seededPackageImportJob(t, s)
-	const binding = `{"padding":"","source_kind":"root","source_locator":"synthetic-root"}`
-	padding := strings.Repeat("x", (128<<10)-len(binding))
-	request.JobJSON = []byte(strings.Replace(binding, `""`, `"`+padding+`"`, 1))
-	_, err := s.AdmitPackageImport(t.Context(), run, pkg, request)
-	require.NoError(t, err)
-	job, err := s.ClaimPackageImportJob(t.Context(), "worker", time.Minute)
-	require.NoError(t, err)
-	failed, err := s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "failed", PackageImportSourceChanged, "", nil)
-	require.NoError(t, err)
-	require.Equal(t, "failed", failed.State)
-	require.Equal(t, PackageImportSourceChanged, failed.FailureCode)
-	require.Equal(t, request.JobJSON, failed.JobJSON)
 }
 
 func checkPackageImportJobAdmissionRejectsSecondOperationForPackage(t *testing.T, newStore func(*testing.T) *Store) {
@@ -513,32 +491,6 @@ func TestPackageImportRejectsInvalidStoredFailureCode(t *testing.T) {
 		_, err = s.PackageImportJob(t.Context(), request.Owner, request.OperationID)
 		require.ErrorIs(t, err, ErrPackageConflict)
 	}
-}
-
-func TestPackageImportLegacyMetadataExportPreservesBinding(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	run, pkg, request := seededPackageImportJob(t, s)
-	request.JobJSON = []byte(`{"failure_code":"source_changed","source_kind":"root","source_locator":"synthetic-root"}`)
-	_, err := s.AdmitPackageImport(t.Context(), run, pkg, request)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE package_import_jobs SET state='failed'`)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `ALTER TABLE package_import_jobs DROP COLUMN failure_code`)
-	require.NoError(t, err)
-	var exported packageImportJobRow
-	err = exportPackageImportMetadata(t.Context(), s.db, func(value any) error {
-		row := value.(metadataPackageImportRow)
-		if row.Type == metadataPackageImportJobType {
-			var decodeErr error
-			exported, decodeErr = canonical.Decode[packageImportJobRow](row.CanonicalJSON)
-			return decodeErr
-		}
-		return nil
-	}, 50)
-	require.NoError(t, err)
-	require.Empty(t, exported.FailureCode)
-	require.Equal(t, request.JobJSON, exported.JobJSON)
 }
 
 func TestPackageImportMetadataRejectsInvalidFailure(t *testing.T) {

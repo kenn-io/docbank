@@ -665,11 +665,14 @@ func verifyPackageInputFile(ctx context.Context, resolver *loadfile.Resolver,
 	}
 	source, err := resolver.Open(volume, ref.RelPath)
 	if err != nil {
-		return fmt.Errorf("open admitted package file: %w", store.ErrPackageConflict)
+		return fmt.Errorf("open admitted package file: %w", errPackageSourceChanged)
 	}
 	digest := sha256.New()
 	count, readErr := io.Copy(digest, mediaContextReader{ctx: ctx, r: source})
 	closeErr := source.Close()
+	if errors.Is(closeErr, loadfile.ErrMalformedInput) && ctx.Err() == nil {
+		return errors.Join(errPackageSourceChanged, readErr, closeErr)
+	}
 	if err := errors.Join(readErr, closeErr, ctx.Err()); err != nil {
 		return err
 	}
@@ -780,9 +783,6 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				return store.PackageImportReceipt{}, stageErr
 			}
 			if absent {
-				if !acceptPartial {
-					return store.PackageImportReceipt{}, errPackageSourceChanged
-				}
 				representation.Status = "missing"
 				gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 			} else {
@@ -832,9 +832,6 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				return store.PackageImportReceipt{}, stageErr
 			}
 			if absent {
-				if !acceptPartial {
-					return store.PackageImportReceipt{}, errPackageSourceChanged
-				}
 				representation.Status = "missing"
 				gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 			} else {
@@ -872,7 +869,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		}
 	}
 	if len(gaps) > 0 && !acceptPartial {
-		return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, store.ErrPackageConflict)
+		return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, errPackageSourceChanged)
 	}
 	state := "committed"
 	var contentVersionID string
