@@ -222,6 +222,7 @@ export async function verifySite({ site, sources }) {
   const errors = [];
   const files = await filesUnder(site);
   const fileSet = new Set(files);
+  if (!fileSet.has("og-square.png")) errors.push("missing square preview asset og-square.png");
   for (const relative of files) {
     const parts = relative.split("/");
     if (parts.some((part) => forbiddenParts.has(part))) {
@@ -249,11 +250,9 @@ export async function verifySite({ site, sources }) {
         errors.push(`${relative}: og:url does not match its route`);
       }
     }
-    const [wide, square] = parsed.previews;
-    if (parsed.previews.length !== 2 || wide.url === square.url ||
-        wide.height !== "630" || square.height !== "1200" ||
-        parsed.previews.some((image) => image.width !== "1200" || !image.alt)) {
-      errors.push(`${relative}: expected 1200×630 and 1200×1200 Open Graph images in that order with alt text`);
+    const [wide] = parsed.previews;
+    if (parsed.previews.length !== 1 || wide.width !== "1200" || wide.height !== "630" || !wide.alt) {
+      errors.push(`${relative}: expected one 1200×630 Open Graph image with alt text`);
     }
     if (parsed.metadata.get("twitter:card") !== "summary_large_image" ||
         parsed.metadata.get("twitter:image") !== wide?.url) {
