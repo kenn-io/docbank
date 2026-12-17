@@ -246,33 +246,82 @@ func faceCandidatePhotoCountSQL() string {
 // FaceSuggestionQueueFull frees obsolete unnamed cards only when admission is
 // blocked. Eligible cards, decisions and cards a face decision receipt can undo
 // remain untouched.
-func (s *Store) FaceSuggestionQueueFull(ctx context.Context) (bool, error) {
-	predicate := `state='open' AND reason='face_match' AND suggested_person_id IS NULL AND ` + faceCandidatePhotoCountSQL() + ` < 3 AND candidate_id NOT IN (SELECT ` + (metadataJSONDialect{s.postgresSchema != ""}).text("items.value", "CandidateID") + ` FROM photo_change_receipts r, ` + (metadataJSONDialect{s.postgresSchema != ""}).receiptArray("after.candidates") + ` items WHERE r.operation='face_decision')`
-	var full, obsolete bool
-	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
-		var err error
-		_, full, err = s.openPersonCandidateCount(ctx, tx)
-		if err != nil || !full {
+func (s *Store) FaceSuggestionQueueFull(ctx context.Context) (full bool, err error) {
+	var obsolete []string
+	err = s.withReadTx(ctx, func(tx *sql.Tx) (err error) {
+		if _, full, err = s.openPersonCandidateCount(ctx, tx); err != nil || !full {
 			return err
 		}
-		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM person_match_candidates WHERE `+predicate+`)`).Scan(&obsolete)
+		obsolete, err = s.obsoleteFaceCandidatesTx(ctx, tx)
+		return err
 	})
-	if err != nil || !full || !obsolete {
+	if err != nil || !full || len(obsolete) == 0 {
 		return full, err
 	}
-	err = s.withLogicalTx(ctx, func(tx *sql.Tx) error {
-		var err error
-		_, full, err = s.openPersonCandidateCount(ctx, tx)
-		if err != nil || !full {
+	err = s.withLogicalTx(ctx, func(tx *sql.Tx) (err error) {
+		if _, full, err = s.openPersonCandidateCount(ctx, tx); err != nil || !full {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE person_match_candidates SET state='superseded',decided_at=NULL,decided_person_id=NULL,revision=revision+1 WHERE `+predicate); err != nil {
+		if err = s.supersedeObsoleteFaceCandidatesTx(ctx, tx); err != nil {
 			return err
 		}
 		_, full, err = s.openPersonCandidateCount(ctx, tx)
 		return err
 	})
 	return full, err
+}
+
+// obsoleteFaceCandidatesTx lists open unnamed cards below three photos that no
+// face decision receipt can undo. One pass decodes the raw receipts in Go on both
+// engines, so imported and escaped evidence needs no stored projection, and only
+// obsolete IDs are held in memory.
+func (s *Store) obsoleteFaceCandidatesTx(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	obsolete, err := stringColumnTx(ctx, tx, "obsolete face candidates", `SELECT candidate_id FROM person_match_candidates WHERE state='open' AND reason='face_match' AND suggested_person_id IS NULL AND `+faceCandidatePhotoCountSQL()+` < 3 ORDER BY candidate_id`)
+	if err != nil || len(obsolete) == 0 {
+		return nil, err
+	}
+	unprotected := make(map[string]bool, len(obsolete))
+	for _, id := range obsolete {
+		unprotected[id] = true
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT receipt_id,before_json,after_json FROM photo_change_receipts WHERE operation='face_decision'`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		var before, after []byte
+		if err := rows.Scan(&id, &before, &after); err != nil {
+			return nil, err
+		}
+		receipt, err := decodeFaceDecisionReceipt(before, after, id)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range receipt.After.Candidates {
+			delete(unprotected, c.CandidateID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(obsolete, func(id string) bool { return !unprotected[id] }), nil
+}
+
+// supersedeObsoleteFaceCandidatesTx recomputes the set inside the write
+// transaction, so a card an undo receipt now protects is never superseded.
+func (s *Store) supersedeObsoleteFaceCandidatesTx(ctx context.Context, tx *sql.Tx) error {
+	obsolete, err := s.obsoleteFaceCandidatesTx(ctx, tx)
+	if err != nil || len(obsolete) == 0 {
+		return err
+	}
+	encoded, err := stringListJSON(obsolete)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE person_match_candidates SET state='superseded',decided_at=NULL,decided_person_id=NULL,revision=revision+1 WHERE state='open' AND candidate_id IN (SELECT value FROM `+(metadataJSONDialect{s.postgresSchema != ""}).arrayValues("$1")+`)`, encoded)
+	return err
 }
 
 func (s *Store) FaceCandidates(ctx context.Context, reader RenditionBlobReader, limit, offset int) ([]FaceCandidate, int64, error) {
