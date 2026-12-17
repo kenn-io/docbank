@@ -38,17 +38,6 @@ func checkPackageImportJobAdmissionReplaysExactOperation(t *testing.T, newStore 
 	_, err = s.AdmitPackageImport(t.Context(), run, packageRequest, changed)
 	require.ErrorIs(t, err, ErrPackageConflict)
 
-	job, err := s.ClaimPackageImportJob(t.Context(), "worker", time.Minute)
-	require.NoError(t, err)
-	_, err = s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "failed", "unknown", "", nil)
-	require.ErrorIs(t, err, ErrPackageConflict)
-	failed, err := s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "failed", PackageImportSourceChanged, "", nil)
-	require.NoError(t, err)
-	replay, err = s.AdmitPackageImport(t.Context(), run, packageRequest, retry)
-	require.NoError(t, err)
-	require.Equal(t, failed, replay)
-	require.Equal(t, "source_changed", replay.FailureCode)
-	require.Equal(t, request.JobJSON, replay.JobJSON)
 }
 
 func checkPackageImportJobAdmissionRejectsSecondOperationForPackage(t *testing.T, newStore func(*testing.T) *Store) {
@@ -451,6 +440,29 @@ func checkPackageImportFinishPublishesOnlyMatchingReceiptSnapshot(t *testing.T, 
 	require.NoError(t, err)
 	require.Equal(t, snapshotID, pkg.SnapshotID)
 	require.Equal(t, "complete", pkg.State)
+
+	// A separate job exercises failed finalization and admission replay.
+	failedStore := newStore(t)
+	run, packageRequest, request = seededPackageImportJob(t, failedStore)
+	_, err = failedStore.AdmitPackageImport(t.Context(), run, packageRequest, request)
+	require.NoError(t, err)
+	job, err := failedStore.ClaimPackageImportJob(t.Context(), "worker", time.Minute)
+	require.NoError(t, err)
+	_, err = failedStore.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "failed", "unknown", "", nil)
+	require.ErrorIs(t, err, ErrPackageConflict)
+	failed, err := failedStore.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "failed", PackageImportSourceChanged, "", nil)
+	require.NoError(t, err)
+	got, err := failedStore.PackageImportJob(t.Context(), request.Owner, request.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, failed, got)
+	require.Equal(t, "source_changed", got.FailureCode)
+	require.Equal(t, request.JobJSON, got.JobJSON)
+	retry := request
+	retry.ID, err = newUUIDv4()
+	require.NoError(t, err)
+	replay, err := failedStore.AdmitPackageImport(t.Context(), run, packageRequest, retry)
+	require.NoError(t, err)
+	require.Equal(t, failed, replay)
 }
 
 func TestPackageImportFailureSurvivesReopenAndMetadataRestore(t *testing.T) {

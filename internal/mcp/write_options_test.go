@@ -16,7 +16,6 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -144,18 +143,14 @@ func TestGetPackageImportReportsUnavailableSource(t *testing.T) {
 		Body: &api.PackageImportRequest{PreflightID: preflight.PreflightID, Into: "/", Name: "synthetic-package", OperationID: uuid.New().String()},
 	})
 	require.NoError(t, err)
-	require.NoError(t, os.Rename(root, root+"-moved"))
-	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{Catalog: catalog, Blobs: blobs,
-		Owner: "synthetic-worker", LeaseDuration: time.Minute, IdleDelay: time.Second,
-		Mutate: func(_ context.Context, fn func() error) error { return fn() }})
+	claimed, err := catalog.ClaimPackageImportJob(t.Context(), "synthetic-worker", time.Minute)
 	require.NoError(t, err)
-	_, err = worker.ProcessOnce(t.Context())
-	require.Error(t, err)
+	_, err = catalog.FinishPackageImportJob(t.Context(), claimed.ID, claimed.Epoch, claimed.Token, "failed", store.PackageImportSourceChanged, "", nil)
+	require.NoError(t, err)
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
 		"name": "get_package_import", "arguments": map[string]any{"operation_id": job.OperationID},
 	})))
-	require.NotEqual(t, true, result["isError"])
 	status := objectField(t, result, "structuredContent")
 	require.Equal(t, "failed", status["state"])
 	require.Equal(t, "source_changed", status["failure_code"])

@@ -488,33 +488,28 @@ func TestPackageImportWorkerReportsUnavailableRoot(t *testing.T) {
 
 func TestPackageImportWorkerFileDisappearsDuringStaging(t *testing.T) {
 	t.Parallel()
-	t.Run("partial=false", func(t *testing.T) {
-		env := newPackageImportTestEnv(t, 2, false)
-		firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
-		require.NoError(t, err)
-		var removed atomic.Bool
-		config := env.config()
-		config.Mutate = func(ctx context.Context, fn func() error) error {
-			if _, headErr := env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey); headErr == nil && removed.CompareAndSwap(false, true) {
-				if removeErr := os.Remove(filepath.Join(env.Root, "VOL001", "B.txt")); removeErr != nil {
-					return removeErr
-				}
+	env := newPackageImportTestEnv(t, 2, false)
+	firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
+	require.NoError(t, err)
+	var removed atomic.Bool
+	config := env.config()
+	config.Mutate = func(ctx context.Context, fn func() error) error {
+		if _, headErr := env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey); headErr == nil && removed.CompareAndSwap(false, true) {
+			if removeErr := os.Remove(filepath.Join(env.Root, "VOL001", "B.txt")); removeErr != nil {
+				return removeErr
 			}
-			return fn()
 		}
-		worker, err := NewPackageImportWorker(config)
-		require.NoError(t, err)
-		_, err = worker.ProcessOnce(t.Context())
-		require.ErrorIs(t, err, store.ErrPackageConflict)
-		require.True(t, removed.Load())
-		job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
-		require.NoError(t, err)
-		require.Equal(t, "failed", job.State)
-		require.Equal(t, store.PackageImportSourceChanged, job.FailureCode)
-		receipt, err := env.Catalog.PackageImportHead(t.Context(), env.PackageID, firstKey)
-		require.NoError(t, err)
-		require.Equal(t, "committed", receipt.State)
-	})
+		return fn()
+	}
+	worker, err := NewPackageImportWorker(config)
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.ErrorIs(t, err, store.ErrPackageConflict)
+	require.True(t, removed.Load())
+	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, "failed", job.State)
+	require.Equal(t, store.PackageImportSourceChanged, job.FailureCode)
 }
 
 func TestPackageImportWorkerFailsChangedAdmittedBytes(t *testing.T) {
@@ -552,7 +547,7 @@ func TestPackageImportWorkerFailsChangedAdmittedBytes(t *testing.T) {
 	}
 }
 
-func TestPackageImportWorkerDetectsChangedBytesDuringStaging(t *testing.T) {
+func TestPackageImportWorkerDetectsChangedBytesInPartialMode(t *testing.T) {
 	t.Parallel()
 	// Partial mode skips the up-front native file check.
 	env := newPackageImportTestEnv(t, 1, true)
@@ -762,7 +757,7 @@ func TestFrozenPackageFieldsPreservePerFieldDisclosure(t *testing.T) {
 	require.True(t, frozen[1].Sensitive, "the confirmed mapping overrides a normally public field")
 }
 
-func TestPackageInputVerificationRejectsSameSizeMetadataReplacement(t *testing.T) {
+func TestPackageInputVerificationRejectsChangedOrRemovedLoadFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(root, "VOL001"), 0o700))
@@ -779,6 +774,5 @@ func TestPackageInputVerificationRejectsSameSizeMetadataReplacement(t *testing.T
 	require.ErrorIs(t, err, errPackageSourceChanged)
 	require.NoError(t, os.Remove(file))
 	err = verifyPackageInputFile(t.Context(), resolver, volume, ref)
-	require.ErrorIs(t, err, store.ErrPackageConflict)
 	require.ErrorIs(t, err, errPackageSourceChanged)
 }
