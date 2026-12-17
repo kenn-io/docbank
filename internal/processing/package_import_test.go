@@ -472,6 +472,20 @@ func TestPackageImportWorkerStrictModeRejectsDriftedRootBeforePublishing(t *test
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
+func TestPackageImportWorkerReportsUnavailableRoot(t *testing.T) {
+	t.Parallel()
+	env := newPackageImportTestEnv(t, 2, false)
+	require.NoError(t, os.Rename(env.Root, env.Root+"-moved"))
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.ErrorIs(t, err, loadfile.ErrUnsafeReference)
+	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, "failed", job.State)
+	require.Equal(t, store.PackageImportSourceUnavailable, job.FailureCode)
+}
+
 func TestPackageImportWorkerFailsChangedAdmittedBytes(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"B.txt", "B-supplied.txt", "B-1.tif"} {

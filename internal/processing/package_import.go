@@ -42,8 +42,9 @@ type PackageImportConfig struct {
 type PackageImportWorker struct{ cfg PackageImportConfig }
 
 var (
-	errPackageSuppliedText  = errors.New("package supplied-text publication failed")
-	errPackageSourceChanged = fmt.Errorf("package source changed after preflight: %w", store.ErrPackageConflict)
+	errPackageSourceUnavailable = errors.New("package source unavailable")
+	errPackageSuppliedText      = errors.New("package supplied-text publication failed")
+	errPackageSourceChanged     = fmt.Errorf("package source changed after preflight: %w", store.ErrPackageConflict)
 )
 
 type packageImportWork struct {
@@ -167,6 +168,8 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 		var failureCode string
 		if errors.Is(err, errPackageSourceChanged) {
 			failureCode = store.PackageImportSourceChanged
+		} else if errors.Is(err, errPackageSourceUnavailable) {
+			failureCode = store.PackageImportSourceUnavailable
 		}
 		finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		finishErr := w.cfg.Mutate(finishCtx, func() error {
@@ -254,6 +257,9 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 	defer func() { retErr = errors.Join(retErr, cleanup()) }()
 	resolver, err := loadfile.NewResolver(ctx, root, manifest.Mapping.VolumeRoots)
 	if err != nil {
+		if errors.Is(err, loadfile.ErrUnsafeReference) {
+			return errors.Join(errPackageSourceUnavailable, err)
+		}
 		return err
 	}
 	defer func() { _ = resolver.Close() }()

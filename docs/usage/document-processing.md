@@ -821,6 +821,7 @@ docbank package import status <operation-id> --json
 
 If the source changed after preflight, status reports `failure_code` as
 `source_changed` and a `failure_hint` to check the source and run a fresh preflight.
+When the source cannot be safely opened, the code is `source_unavailable` instead.
 
 Use the returned preflight ID, and do not add `--accept-partial` to bypass an
 error. `package preflight` accepts a directory; direct ZIP import is available
