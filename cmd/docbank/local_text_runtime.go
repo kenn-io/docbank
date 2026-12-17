@@ -129,6 +129,7 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 }
 
 func serverModelFamily(model string) string {
+	model = strings.TrimPrefix(model, "ollama:")
 	model, _, _ = strings.Cut(model, ":")
 	switch {
 	case strings.HasPrefix(model, "gemini-embedding-2"):
@@ -375,11 +376,6 @@ func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, 
 	return "", fmt.Errorf("embedding binding %q cannot be created", binding)
 }
 
-// This selector names the text GGUF catalogued in Kenn Kit #528. It does
-// not select a vision projector or open a raw-file lane.
-const nemotron35TextModel = "maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M"
-const nemotron35Embed1BTextModel = "W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M"
-
 func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTextTarget, direct bool, fallback string) (config.EmbeddingProfileConfig, error) {
 	identity := store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
 	compatibility := "server/" + store.LengthPrefixedSHA256(target.EmbeddingModel) + "/search/v1"
@@ -389,17 +385,23 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 		input.Document.Template = "title: none | text: {{content}}"
 		input.Query.Template = "task: search result | query: {{content}}"
 	}
-	if target.EmbeddingModel == nemotron35TextModel {
+	model, _, _ := strings.Cut(strings.TrimPrefix(target.EmbeddingModel, "ollama:"), ":")
+	nemotron8B, _, _ := strings.Cut(embedlocal.Nemotron35Embed8BModel, ":")
+	if model == nemotron8B {
 		if direct || target.EmbeddingDimensions != 4096 {
 			return p, fmt.Errorf("embedding model %q requires text input and 4096 dimensions", target.EmbeddingModel)
 		}
 	}
-	if target.EmbeddingModel == nemotron35TextModel || target.EmbeddingModel == nemotron35Embed1BTextModel {
+	if _, repo, ok := strings.Cut(model, "/"); ok && strings.HasPrefix(repo, "Nemotron-3.5-Embed-") {
 		input.Document.Template = "passage: {{content}}"
 		input.Query.Template = "query: {{content}}"
 	}
-	model, _, _ := strings.Cut(target.EmbeddingModel, ":")
-	if model == "nomic-embed-text" {
+	info, catalogued := embedlocal.TextInfoFor(target.EmbeddingModel)
+	if catalogued {
+		input.Document.Template = info.DocumentPrefix + "{{content}}"
+		input.Query.Template = info.QueryPrefix + "{{content}}"
+	}
+	if model == "nomic-embed-text" || catalogued && info.Name == embedlocal.TextModel {
 		input = config.EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileNomic)}
 		compatibility = "nomic/search/v1"
 	}
@@ -410,7 +412,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	p.CredentialBinding, p.TrustBoundary = "credential:embedding-server", string(document.EmbeddingTrustOperatorNetwork)
 	p.MaxBatchItems = 0
 	p.Embedder = &embedconfig.Embedder{API: embedconfig.APIKit, BaseURL: target.EmbeddingServer, Model: target.EmbeddingModel, Dims: target.EmbeddingDimensions, FingerprintSalt: identity, TimeoutSeconds: 120, TrustPrivateNetwork: true}
-	if target.EmbeddingModel == nemotron35TextModel {
+	if model == nemotron8B {
 		p.Embedder.BatchSize = 8
 	}
 	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: openAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,

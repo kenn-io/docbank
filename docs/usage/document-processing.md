@@ -84,10 +84,6 @@ chunking settings and use a new vector space. Try a small vault first: a
 scans need a processing profile that already extracts or OCRs their text; this
 setting does not add an extractor or send original files to Nemotron.
 
-For Nemotron 3.5 Embed 1B, Docbank also applies `passage: ` to text chunks and
-`query: ` to searches. For EmbeddingGemma 300M, it applies `title: none | text: `
-to text chunks and `task: search result | query: ` to searches.
-
 To see what setup would do before you run it, add `--dry-run --json` to either
 command. It lists each current or newly selected embedding lane, with its
 provider, model, endpoint without credentials, and dimensions. A managed local
