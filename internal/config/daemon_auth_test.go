@@ -47,7 +47,7 @@ func TestDaemonExclusionProofRejectsTamperingAndOverflow(t *testing.T) {
 	data := cfg.Server.KeyExclusions(token, nonce)
 	proof := ExclusionsProof(token, nonce, data)
 	require.True(t, VerifyExclusionsProof(token, nonce, data, proof))
+	require.False(t, VerifyExclusionsProof(token, []byte("other-nonce"), data, proof))
 	data.Fingerprints = []string{}
 	require.False(t, VerifyExclusionsProof(token, nonce, data, proof))
-	require.False(t, VerifyExclusionsProof(token, []byte("other-nonce"), data, proof))
 }
