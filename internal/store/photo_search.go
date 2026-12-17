@@ -5,8 +5,6 @@ import "go.kenn.io/docbank/document"
 // PhotoRanking pins ranked asset membership and retrieval mode for a snapshot.
 type PhotoRanking struct {
 	CoverageIncomplete bool             `json:"coverage_incomplete,omitempty"`
-	IndexedPhotos      int              `json:"indexed_photos,omitempty"`
-	ScopedPhotos       int              `json:"scoped_photos,omitempty"`
 	Truncated          bool             `json:"truncated,omitempty"`
 	RequestedMode      string           `json:"requested_mode"`
 	ActualMode         string           `json:"actual_mode"`

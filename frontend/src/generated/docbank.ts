@@ -6983,14 +6983,12 @@ export interface PhotoBrowsePage {
   fallback_reason?: string;
   /** Photos with stale source metadata group as photos with no serial until it updates, so their stacks can change. */
   grouping_incomplete?: boolean;
-  indexed_photos?: number;
   items: PhotoBrowseRow[];
   map_items?: PhotoMapRow[];
   member_hash?: string;
   next_cursor?: string;
   relevance_available: boolean;
   requested_mode?: string;
-  scoped_photos?: number;
   snapshot_id?: string;
   /** Bursts among items when stacks were requested; other items are single photos. */
   stacks?: PhotoStack[];
@@ -8878,7 +8876,6 @@ export interface WorkspaceQueryResponse {
   facets: WorkspaceQueryResponseFacetsItem[];
   fallback_reason?: string;
   generation: WorkspaceQueryGeneration;
-  indexed_photos?: number;
   /** @pattern ^[0-9a-f]{64}$ */
   member_hash: string;
   /** @maxLength 2048 */
@@ -8893,7 +8890,6 @@ export interface WorkspaceQueryResponse {
   requested_mode?: string;
   /** @maxItems 250 */
   rows: WorkspaceQueryRow[];
-  scoped_photos?: number;
   snapshot: boolean;
   /** @pattern ^sha256:[0-9a-f]{64}$ */
   snapshot_fingerprint: string;

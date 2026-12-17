@@ -134,7 +134,7 @@ func TestWorkspacePagePreservesPhotoRankingStatus(t *testing.T) {
 	value, err := query.Parse([]byte(`{"mode":"semantic","text":"sunset","sort":{"field":"relevance","direction":"desc"}}`))
 	require.NoError(t, err)
 	wire, err := fromStoreWorkspacePage(store.SnapshotPage{
-		Query: value, PhotoRanking: &store.PhotoRanking{RequestedMode: "semantic", ActualMode: "semantic", Truncated: true, CoverageIncomplete: true, IndexedPhotos: 3, ScopedPhotos: 12},
+		Query: value, PhotoRanking: &store.PhotoRanking{RequestedMode: "semantic", ActualMode: "semantic", Truncated: true, CoverageIncomplete: true},
 	})
 	require.NoError(t, err)
 	encoded, err := json.Marshal(wire)
@@ -144,6 +144,4 @@ func TestWorkspacePagePreservesPhotoRankingStatus(t *testing.T) {
 	assert.Equal(t, "semantic", fields["actual_mode"])
 	assert.Equal(t, true, fields["truncated"])
 	assert.Equal(t, true, fields["coverage_incomplete"])
-	assert.InDelta(t, 3, fields["indexed_photos"], 0.001)
-	assert.InDelta(t, 12, fields["scoped_photos"], 0.001)
 }

@@ -44,12 +44,8 @@ it.each([
     "Indexing photos. Showing matches based on photo details.",
   ],
   [
-    { fallback_reason: "index_building", scoped_photos: 1240 },
-    "Indexing photos: 0 of 1,240. Showing matches based on photo details.",
-  ],
-  [
-    { coverage_incomplete: true, indexed_photos: 310, scoped_photos: 1240 },
-    "Some photos aren't indexed yet (310 of 1,240). Showing available image matches.",
+    { coverage_incomplete: true },
+    "Some photos aren't indexed yet. Showing available image matches.",
   ],
 ])("explains local photo indexing", (status, message) => {
   render(PhotoSearchStatus, { status, total: 3 });

@@ -14738,9 +14738,6 @@ components:
         grouping_incomplete:
           description: Photos with stale source metadata group as photos with no serial until it updates, so their stacks can change.
           type: boolean
-        indexed_photos:
-          format: int64
-          type: integer
         items:
           items:
             $ref: "#/components/schemas/PhotoBrowseRow"
@@ -14757,9 +14754,6 @@ components:
           type: boolean
         requested_mode:
           type: string
-        scoped_photos:
-          format: int64
-          type: integer
         snapshot_id:
           type: string
         stacks:
@@ -24216,9 +24210,6 @@ components:
           type: string
         generation:
           $ref: "#/components/schemas/WorkspaceQueryGeneration"
-        indexed_photos:
-          format: int64
-          type: integer
         member_hash:
           pattern: ^[0-9a-f]{64}$
           type: string
@@ -24250,9 +24241,6 @@ components:
             $ref: "#/components/schemas/WorkspaceQueryRow"
           maxItems: 250
           type: array
-        scoped_photos:
-          format: int64
-          type: integer
         snapshot:
           type: boolean
         snapshot_fingerprint:

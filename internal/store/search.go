@@ -1161,7 +1161,13 @@ func (s *Store) selectedSemanticCompleteVersionsTx(ctx context.Context, tx metad
 func (s *Store) semanticSearchCoverageTx(ctx context.Context, tx metadataQuerier, profileFingerprint, bindingID string,
 	inputKind document.EmbeddingInputKind, vectorSpaceID string, opts SearchOptions,
 ) (required, complete int, retErr error) {
-	required, err := s.liveSearchScopeCount(ctx, tx, opts)
+	var err error
+	if opts.PhotoScope != nil && inputKind == document.EmbeddingInputImage {
+		scopeSQL, args := liveSearchScopeSQL(searchFilterSQL(opts, s.postgresSchema != "", 0))
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) `+scopeSQL+` AND EXISTS (SELECT 1 FROM photo_files f JOIN photo_assets a ON a.display_file_id=f.file_id WHERE f.node_id=n.id AND a.kind='photo' AND a.hidden_at IS NULL)`, args...).Scan(&required)
+	} else {
+		required, err = s.liveSearchScopeCount(ctx, tx, opts)
+	}
 	if err != nil {
 		return 0, 0, err
 	}

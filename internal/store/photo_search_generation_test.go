@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 )
 
 func TestPhotoSearchRevalidationCompilesAfterPublication(t *testing.T) {
@@ -166,4 +167,25 @@ func (c photoSearchBeginConn) BeginTx(ctx context.Context, opts driver.TxOptions
 	case <-c.release:
 		return c.photoSearchDriverConn.BeginTx(ctx, opts)
 	}
+}
+
+func TestPhotoSemanticCoverageExcludesVideo(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	browsePhotoNode(t, s, "clip.mp4", browseHash("clip"), "video/mp4")
+	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
+	check := func(want int) {
+		t.Helper()
+		err := s.withSearchOptionsTx(t.Context(), SearchOptions{PhotoScope: &request}, func(tx *sql.Tx, opts SearchOptions) error {
+			required, complete, err := s.semanticSearchCoverageTx(t.Context(), tx, "profile", "binding", document.EmbeddingInputImage, "space", opts)
+			require.NoError(t, err)
+			require.Equal(t, want, required)
+			require.Zero(t, complete)
+			return nil
+		})
+		require.NoError(t, err)
+	}
+	check(0)
+	browsePhotoNode(t, s, "photo.jpg", browseHash("photo"), "image/jpeg")
+	check(1)
 }

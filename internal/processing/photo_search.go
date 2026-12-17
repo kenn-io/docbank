@@ -74,9 +74,6 @@ func (service *Service) searchPhotoBinding(ctx context.Context, request store.Ph
 		return result, err
 	}
 	if !available {
-		if local {
-			return fallback("index_building")
-		}
 		return fallback("index_unavailable")
 	}
 	_, fence, err := service.catalog.BeginProviderEgress(ctx, store.ProviderOperationAuthorizationRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: profile.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}, RetainedArtifactClasses: []string{}})
@@ -117,8 +114,7 @@ func (service *Service) searchPhotoBinding(ctx context.Context, request store.Ph
 	}
 	result.ActualMode, result.Truncated = string(report.ActualMode), report.Truncated
 	result.CoverageIncomplete = report.Coverage.State == retrieval.CoverageIncomplete
-	result.IndexedPhotos, result.ScopedPhotos = report.Coverage.CompleteDocuments, report.Coverage.ScopedDocuments
-	if result.ScopedPhotos > 0 && result.IndexedPhotos == 0 {
+	if local && report.Coverage.ScopedDocuments > 0 && report.Coverage.CompleteDocuments == 0 {
 		result.ActualMode = query.ModeLexical
 		return fallback("index_building")
 	}

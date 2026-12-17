@@ -60,3 +60,18 @@ func TestLocalPhotoSearchStartsSetup(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, active)
 }
+
+func TestConfiguredPhotoProviderUnindexedScope(t *testing.T) {
+	t.Parallel()
+	x := newPhotoSearchFixture(t)
+	t.Cleanup(x.service.Stop)
+	node, err := x.f.catalog.CreateFile(t.Context(), x.f.catalog.RootID(), "unindexed.jpg", x.f.written.Hash, x.f.written.Size, "image/jpeg", processingBlobPhysical(t, x.f.written))
+	require.NoError(t, err)
+	asset, err := x.f.catalog.PhotoAssetForNode(t.Context(), node.ID)
+	require.NoError(t, err)
+	result, err := x.service.SearchPhotos(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Filters: query.Filters{AssetIDs: []string{asset.ID}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
+	require.NoError(t, err)
+	require.Equal(t, "semantic", result.ActualMode)
+	require.Empty(t, result.FallbackReason)
+	require.True(t, result.CoverageIncomplete)
+}

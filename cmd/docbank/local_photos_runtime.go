@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/consolewindow"
 	"go.kenn.io/kit/embedlocal"
 )
@@ -36,6 +38,29 @@ func hasImageQueryBinding(profiles map[string]processing.ProfileConfig) bool {
 		}
 	}
 	return false
+}
+
+func hasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles map[string]processing.ProfileConfig) (bool, error) {
+	for _, profile := range profiles {
+		_, fingerprints, err := document.CanonicalProfile(profile.Profile)
+		if err != nil {
+			return false, err
+		}
+		for _, binding := range profile.Profile.Embeddings {
+			provider := profile.EmbeddingProviders[binding.Name]
+			if binding.InputKind == document.EmbeddingInputImage || provider == nil || !provider.Descriptor().SupportsTextQuery {
+				continue
+			}
+			_, err := catalog.AuthorizeProviderOperation(ctx, store.ProviderOperationAuthorizationRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}})
+			if err == nil {
+				return true, nil
+			}
+			if !errors.Is(err, store.ErrProcessingConsentRequired) && !errors.Is(err, store.ErrProcessingConsentExpired) && !errors.Is(err, store.ErrProcessingConsentRevoked) {
+				return false, err
+			}
+		}
+	}
+	return false, nil
 }
 
 func startPhotoModels(ctx context.Context, _ bool, _ string) error {
@@ -107,6 +132,9 @@ func (p *photoSetup) start(ctx context.Context) string {
 		p.running, p.failed = false, err != nil
 		p.ready = active && err == nil
 		p.mu.Unlock()
+		if active && err == nil {
+			p.jobs.Wake()
+		}
 		return err
 	})
 	if err != nil {

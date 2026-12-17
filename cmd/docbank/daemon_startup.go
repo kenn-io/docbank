@@ -407,7 +407,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	processingProfiles[config.LocalFacesProfile] = faceProfile
 	var photoModels *photoSetup
-	if (configured || inherited || len(selectedProfiles) > 0) && !hasImageQueryBinding(processingProfiles) {
+	consentedText, err := hasConsentedTextQuery(sigCtx, s, processingProfiles)
+	if err != nil {
+		return nil, fmt.Errorf("check text search consent: %w", err)
+	}
+	if (consentedText || inherited || len(selectedProfiles) > 0) && !hasImageQueryBinding(processingProfiles) {
 		photoProfile, err := localPhotoProfile()
 		if err != nil {
 			return nil, fmt.Errorf("configure local photos: %w", err)
@@ -441,9 +445,6 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		MediaMaxBytes: cfg.Media.MaxSourceBytes,
 		MediaOrigins:  mediaOrigins, MediaOriginProbes: mediaOriginProbes, MediaTokenKey: mediaTokenKey,
 		StartPhotoSetup: func(ctx context.Context) string {
-			if photoModels == nil {
-				return "provider_unavailable"
-			}
 			return photoModels.start(ctx)
 		},
 	})

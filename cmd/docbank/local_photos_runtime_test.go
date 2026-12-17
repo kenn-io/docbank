@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/embedlocal"
 )
 
@@ -77,4 +80,29 @@ func TestLocalPhotoProfileConfiguredImagePrecedence(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, hasImageQueryBinding(nil))
 	require.True(t, hasImageQueryBinding(map[string]processing.ProfileConfig{"configured": photo}))
+}
+
+func TestLocalPhotosRequireConsentedTextProvider(t *testing.T) {
+	t.Parallel()
+	catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "catalog.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
+	cfg, err := config.Default().WithLocalText(embedlocal.TextModel)
+	require.NoError(t, err)
+	bundle, err := configureEmbeddingRuntimeBundle(cfg)
+	require.NoError(t, err)
+	profiles, err := executableProcessingProfiles(cfg, bundle)
+	require.NoError(t, err)
+	active, err := hasConsentedTextQuery(t.Context(), catalog, profiles)
+	require.NoError(t, err)
+	require.False(t, active)
+	profile := profiles[config.LocalTextProfile]
+	_, fingerprints, err := document.CanonicalProfile(profile.Profile)
+	require.NoError(t, err)
+	binding := profile.Profile.Embeddings[0]
+	_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}})
+	require.NoError(t, err)
+	active, err = hasConsentedTextQuery(t.Context(), catalog, profiles)
+	require.NoError(t, err)
+	require.True(t, active)
 }

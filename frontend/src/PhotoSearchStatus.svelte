@@ -8,7 +8,7 @@
   }: {
     status: Pick<
       PhotoBrowsePage,
-      "fallback_reason" | "truncated" | "coverage_incomplete" | "indexed_photos" | "scoped_photos"
+      "fallback_reason" | "truncated" | "coverage_incomplete"
     >;
     total: number;
     located?: boolean;
@@ -30,10 +30,7 @@
   </p>
 {:else if status.fallback_reason === "index_building"}
   <p class="photo-search-limit" role="status">
-    Indexing photos{#if status.scoped_photos !== undefined}: {(
-        status.indexed_photos ?? 0
-      ).toLocaleString()} of {status.scoped_photos.toLocaleString()}{/if}. Showing matches based on
-    photo details.
+    Indexing photos. Showing matches based on photo details.
   </p>
 {:else if status.fallback_reason}
   <p class="photo-search-limit" role="status">
@@ -51,10 +48,7 @@
   </p>
 {:else if status.coverage_incomplete}
   <p class="photo-search-limit" role="status">
-    Some photos aren't indexed yet{#if status.scoped_photos !== undefined}{" "}({(
-        status.indexed_photos ?? 0
-      ).toLocaleString()} of {status.scoped_photos.toLocaleString()}){/if}. Showing available image
-    matches.
+    Some photos aren't indexed yet. Showing available image matches.
   </p>
 {/if}
 
