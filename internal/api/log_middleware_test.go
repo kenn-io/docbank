@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -26,25 +28,20 @@ func namedKeyConfig(t *testing.T) config.Config {
 	t.Helper()
 	root := t.TempDir()
 	require.NoError(t, safefileio.EnsurePrivateDir(root))
-	t.Setenv("DOCBANK_API_KEY", "synthetic-master")
-	t.Setenv("DOCBANK_API_KEY_FILE", "")
-	t.Setenv("DOCBANK_TEST_NOTES", "synthetic-notes")
-	t.Setenv("DOCBANK_TEST_SCAN", "synthetic-scan")
-	require.NoError(t, config.PublishWindowSettings(root, []byte(`
-[[server.clients]]
-name = "notes-job"
-api_key_env = "DOCBANK_TEST_NOTES"
-[[server.clients]]
-name = "scanner"
-api_key_env = "DOCBANK_TEST_SCAN"
-`)))
-	cfg, err := config.Load(root)
-	require.NoError(t, err)
-	require.NoError(t, cfg.Validate())
+	require.NoError(t, os.WriteFile(filepath.Join(root, "notes.key"), []byte("synthetic-notes"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "scan.key"), []byte("synthetic-scan"), 0o600))
+	cfg := config.Default()
+	cfg.Server.APIKey = "synthetic-master"
+	cfg.Server.Clients = []config.ServerClientConfig{
+		{Name: "notes-job", APIKeyFile: "notes.key"},
+		{Name: "scanner", APIKeyFile: "scan.key"},
+	}
+	require.NoError(t, cfg.ResolveClientKeys(root))
 	return cfg
 }
 
 func TestRequestLogNamedAPIKeys(t *testing.T) {
+	t.Parallel()
 	cfg := namedKeyConfig(t)
 	sessions := newWebSessionRegistry(nil)
 	token, _, err := sessions.issue()
@@ -103,16 +100,24 @@ func TestRequestLogNamedAPIKeys(t *testing.T) {
 }
 
 func TestNamedAPIKeyServerBoundaries(t *testing.T) {
+	t.Parallel()
 	cfg := namedKeyConfig(t)
 	const origin = "http://localhost:7777"
-	startup := NewStartupServer(StartupDeps{Cfg: cfg})
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	startup := NewStartupServer(StartupDeps{Cfg: cfg, Logger: logger})
 	defer startup.Close()
-	srv := NewServer(Deps{Cfg: cfg, WebLoginEnabled: true, WebURL: origin + "/"})
+	srv := NewServer(Deps{Cfg: cfg, Logger: logger, WebLoginEnabled: true, WebURL: origin + "/"})
 	defer srv.Close()
 	for server, path := range map[*Server]string{startup: "/api/v1/jobs", srv: webAuthSessionsPath} {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, origin+path, nil)
 		req.Header.Set("X-Api-Key", "synthetic-notes")
 		w := httptest.NewRecorder()
+		server.Handler().ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, origin+path, nil)
+		req.Header.Set("X-Api-Key", "synthetic-master")
+		w = httptest.NewRecorder()
 		server.Handler().ServeHTTP(w, req)
 		require.Equal(t, http.StatusOK, w.Code)
 	}
@@ -137,6 +142,11 @@ func TestNamedAPIKeyServerBoundaries(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 	assert.True(t, config.VerifyDaemonKeyProof(cfg.Server.APIKey, nonce, result.Proof))
 	assert.False(t, config.VerifyDaemonKeyProof("synthetic-notes", nonce, result.Proof))
+	startup.Close()
+	srv.Close()
+	assert.Equal(t, 2, strings.Count(logs.String(), `"client":"notes-job"`))
+	assert.Equal(t, 2, strings.Count(logs.String(), `"client":`))
+	assert.NotContains(t, logs.String(), "synthetic-notes")
 }
 
 type blockingLogWriter struct {

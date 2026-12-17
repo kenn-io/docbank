@@ -209,6 +209,10 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		return fmt.Errorf("%w: %w", daemonconn.ErrDaemonConfigInvalid, err)
 	}
 
+	if err := cfg.ResolveClientKeys(layout.Root); err != nil {
+		return fmt.Errorf("%w: %w", daemonconn.ErrDaemonConfigInvalid, err)
+	}
+
 	// An explicit enable requires the credential. The default enable hosts MCP
 	// only when the credential resolves and otherwise starts without it.
 	var mcpToken string
@@ -219,6 +223,9 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		mcpToken, err = resolveMCPHTTPBearer(cfg)
 		if err != nil && mcpEnabled {
 			return fmt.Errorf("%w: %w", daemonconn.ErrDaemonConfigInvalid, err)
+		}
+		if err == nil && cfg.Server.ClientName(mcpToken) != "" {
+			return fmt.Errorf("%w: MCP HTTP credential must differ from client API keys", daemonconn.ErrDaemonConfigInvalid)
 		}
 		mcpSkipped = err
 	}
