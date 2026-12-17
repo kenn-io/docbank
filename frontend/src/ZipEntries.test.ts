@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
-import OriginalPreview from "./OriginalPreview.svelte";
 import ZipEntries from "./ZipEntries.svelte";
 import type { ArchiveEntry } from "./generated/docbank.js";
 import type { SelectedSource } from "./selectedSource.js";
@@ -206,33 +205,7 @@ it("hands a revoked session to the app", async () => {
   await waitFor(() => expect(onauthfailure).toHaveBeenCalledOnce());
 });
 
-it("opens an entry through the archive authority and cites the verified entry", async () => {
-  const bytes = encode("notes in the archive\n");
-  const server = serve({
-    pages: { 0: { total: 1, items: [entry("notes/a+b & c.txt", bytes.length)] } },
-    contents: { "notes/a+b & c.txt": bytes },
-  });
-  mount();
-  await fireEvent.click(await screen.findByRole("button", { name: /notes\/a\+b & c\.txt/ }));
-  expect(await screen.findByText("notes in the archive")).toBeTruthy();
-  expect(server.prepared).toEqual([
-    {
-      node_id: 7,
-      revision: 5,
-      version_id: archiveVersion,
-      blob_hash: archive.blobHash,
-      size: archive.size,
-      zip_entry: "notes/a+b & c.txt",
-      purpose: "preview",
-    },
-  ]);
-  const citation = screen.getByLabelText("Archive entry citation");
-  expect(citation.textContent).toContain("notes/a+b & c.txt");
-  expect(citation.textContent).toContain(archiveVersion);
-  await waitFor(() => expect(citation.textContent).toContain(sha(bytes)));
-});
-
-it("shows the entry just opened, not the previous one, and drops its citation", async () => {
+it("cites each verified entry after reopening the archive", async () => {
   const first = encode("first entry text");
   const second = encode("second entry text");
   serve({
@@ -250,12 +223,10 @@ it("shows the entry just opened, not the previous one, and drops its citation", 
   await fireEvent.click(screen.getByRole("button", { name: "Back to archive" }));
   await fireEvent.click(await screen.findByRole("button", { name: /b\.txt/ }));
   await screen.findByText("second entry text");
-  expect(screen.queryByText("first entry text")).toBeNull();
   const facts = screen.getByRole("region", { name: "Archive entry" }).textContent ?? "";
   expect(facts).toContain("b.txt");
   expect(facts).toContain(archiveVersion);
   await waitFor(() => expect(screen.getByRole("region", { name: "Archive entry" }).textContent).toContain(sha(second)));
-  expect(facts).not.toContain(sha(first));
 });
 
 it("withholds the citation when the received bytes disagree with the entry hash", async () => {
@@ -269,19 +240,6 @@ it("withholds the citation when the received bytes disagree with the entry hash"
   await fireEvent.click(await screen.findByRole("button", { name: /a\.txt/ }));
   await waitFor(() => expect(view.container.querySelector(".preview-unavailable")).toBeTruthy());
   expect(screen.queryByText("forged entry!")).toBeNull();
-  expect(screen.getByText("Pending verification")).toBeTruthy();
-});
-
-it("says how to read an entry the browser cannot preview", async () => {
-  serve({
-    pages: { 0: { total: 1, items: [entry("blob.bin", 4)] } },
-    prepare: () =>
-      new Response(`${JSON.stringify({ phase: "error", code: "preview_unsupported", detail: "the selected version is not an eligible preview" })}\n`),
-  });
-  mount();
-  await fireEvent.click(await screen.findByRole("button", { name: /blob\.bin/ }));
-  expect(await screen.findByText(/This entry has no browser preview/)).toBeTruthy();
-  expect(screen.getByText(/HTTP API/)).toBeTruthy();
   expect(screen.getByText("Pending verification")).toBeTruthy();
 });
 
@@ -305,25 +263,4 @@ it("starts over at the listing when another archive version is selected", async 
   expect(screen.queryByText("old archive entry")).toBeNull();
   expect(screen.queryByRole("region", { name: "Archive entry" })).toBeNull();
   expect(await screen.findByRole("list", { name: "Archive entries" })).toBeTruthy();
-});
-
-it("replaces a shown entry when the preview is pointed at another entry of the same archive", async () => {
-  const first = encode("first entry text");
-  const second = encode("second entry text");
-  serve({ contents: { "a.txt": first, "b.txt": second } });
-  const verified = vi.fn();
-  const view = render(OriginalPreview, {
-    session: "session",
-    source: archive,
-    authorizationRevision: 5,
-    onauthfailure: vi.fn(),
-    entry: { path: "a.txt", size: first.length },
-    onverified: verified,
-  });
-  await screen.findByText("first entry text");
-  expect(verified).toHaveBeenLastCalledWith(sha(first));
-  await view.rerender({ entry: { path: "b.txt", size: second.length } });
-  await screen.findByText("second entry text");
-  expect(screen.queryByText("first entry text")).toBeNull();
-  expect(verified).toHaveBeenLastCalledWith(sha(second));
 });

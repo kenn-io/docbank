@@ -40,6 +40,7 @@ const maxDirectoryBytes = 8 << 20
 // archiveCommentReader hides end-record signatures inside the ZIP comment.
 type archiveCommentReader struct {
 	io.ReaderAt
+
 	masked []int64
 }
 
@@ -82,7 +83,7 @@ func preflightDirectory(r io.ReaderAt, size int64, maxEntries int, allowEmpty bo
 	length := uint64(binary.LittleEndian.Uint32(end[12:]))
 	offset := uint64(binary.LittleEndian.Uint32(end[16:]))
 	endOffset := size - int64(len(tail)) + int64(at)
-	directoryEnd := uint64(endOffset)
+	directoryEnd := uint64(endOffset) //nolint:gosec // The end record lies within the nonnegative file size.
 	if count == 65535 || length == 0xffffffff || offset == 0xffffffff {
 		var locator [20]byte
 		if endOffset < 20 {
@@ -127,7 +128,7 @@ func preflightDirectory(r io.ReaderAt, size int64, maxEntries int, allowEmpty bo
 		if offset+4 > uint64(size) {
 			return nil, store.ErrMailboxInvalid
 		}
-		if _, err := r.ReadAt(sig[:], int64(offset)); err != nil {
+		if _, err := r.ReadAt(sig[:], int64(offset)); err != nil { //nolint:gosec // offset is bounded by the 256 GiB file size.
 			return nil, err
 		}
 		if binary.LittleEndian.Uint32(sig[:]) != 0x02014b50 {
@@ -165,7 +166,7 @@ func preflightDirectory(r io.ReaderAt, size int64, maxEntries int, allowEmpty bo
 	// regardless of the count or declared length.
 	if offset+length+4 <= uint64(size) {
 		var next [4]byte
-		if _, err := r.ReadAt(next[:], int64(offset+length)); err != nil {
+		if _, err := r.ReadAt(next[:], int64(offset+length)); err != nil { //nolint:gosec // The sum is bounded by the 256 GiB file size.
 			return nil, err
 		}
 		if binary.LittleEndian.Uint32(next[:]) == 0x02014b50 {

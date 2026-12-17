@@ -488,6 +488,13 @@ describe("exact selected-source preview", () => {
       }
     });
 
+    it("explains an unsupported entry reported by the prepare stream", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(
+        `${JSON.stringify({ phase: "error", code: "preview_unsupported", detail: "unsupported" })}\n`,
+      )));
+      await expect(read()).rejects.toThrow(/This entry has no browser preview.*HTTP API/);
+    });
+
     it("does not preview an entry whose received type is not previewable", async () => {
       vi.stubGlobal(
         "fetch",

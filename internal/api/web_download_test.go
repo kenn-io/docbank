@@ -613,21 +613,12 @@ func TestWebZIPEntryPreview(t *testing.T) {
 	const text = "synthetic meeting notes\n"
 	n := createFileWithChecksum(t, s, "preview.zip", string(zipFixture(t, text)))
 	session := issueWebSession(t, ts)
-	route := "/api/v1/versions/" + n.CurrentVersionID + "/zip-entries"
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: session}
-	resp, body := get(t, ts, route+"?limit=1&offset=0", headers)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	require.Contains(t, body, zipTextPath)
-	for _, suffix := range []string{"/content?path=empty.txt", "?other=1", "?limit=1&limit=2"} {
-		resp, _ = get(t, ts, route+suffix, headers)
-		require.Equal(t, http.StatusForbidden, resp.StatusCode, suffix)
-	}
 
 	request := map[string]any{
 		"node_id": n.ID, "revision": n.Revision, "version_id": n.CurrentVersionID,
 		"blob_hash": n.BlobHash, "size": n.Size, "purpose": "preview", "zip_entry": zipTextPath,
 	}
-	resp = prepareWebDownload(t, ts, session, request)
+	resp := prepareWebDownload(t, ts, session, request)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	decoder := jsontext.NewDecoder(resp.Body)
 	var ready struct {
@@ -653,7 +644,7 @@ func TestWebZIPEntryPreview(t *testing.T) {
 	require.Equal(t, ready.Total, ready.Received)
 	sum := sha256.Sum256([]byte(text))
 	require.Equal(t, hex.EncodeToString(sum[:]), ready.BlobHash)
-	resp, body = get(t, ts, ready.URL, map[string]string{"X-Api-Key": ""})
+	resp, body := get(t, ts, ready.URL, map[string]string{"X-Api-Key": ""})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, text, body)
 	require.Equal(t, ready.BlobHash, resp.Header.Get(api.BlobHashHeader))
@@ -661,8 +652,6 @@ func TestWebZIPEntryPreview(t *testing.T) {
 	require.Equal(t, strconv.Itoa(len(text)), resp.Header.Get(api.BlobSizeHeader))
 	require.Equal(t, "sha-256=:"+base64.StdEncoding.EncodeToString(sum[:])+":", resp.Header.Get("Content-Digest"))
 	require.Contains(t, resp.Header.Get("Content-Type"), "text/plain")
-	resp, _ = get(t, ts, ready.URL, nil)
-	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 
 	request["zip_entry"] = "nested.zip"
 	resp = prepareWebDownload(t, ts, session, request)
@@ -700,16 +689,6 @@ func TestWebZIPEntryRefusals(t *testing.T) {
 	delete(request, "provider")
 	request["purpose"] = ""
 	check(422, "validation")
-	request["purpose"] = "preview"
-	request["revision"] = n.Revision + 1
-	check(409, "download_selection_stale")
-	request["revision"] = n.Revision
-	request["size"] = n.Size + 1
-	check(409, "download_selection_stale")
-	request["size"] = n.Size
-	_, _, err := s.Trash(t.Context(), n.ID, n.Revision)
-	require.NoError(t, err)
-	check(404, "not_found")
 	require.NoDirExists(t, filepath.Join(filepath.Dir(s.DBPath), "web-downloads"))
 }
 

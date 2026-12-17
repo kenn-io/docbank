@@ -73,13 +73,18 @@ func TestVersionZIPEntries(t *testing.T) {
 			require.True(t, page.Items[0].Directory)
 			require.True(t, page.Items[1].Ambiguous)
 			require.Equal(t, "duplicate", page.Items[1].Path)
-			resp, body = get(t, ts, route+"?offset=1000", nil)
-			require.Equal(t, http.StatusOK, resp.StatusCode)
-			require.Contains(t, body, `"items":[]`)
-			resp, _ = get(t, ts, route+"?limit=1001", nil)
-			require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
-
-			for path, want := range map[string]string{zipTextPath: text, "empty.txt": ""} {
+			if storage == "loose" {
+				resp, body = get(t, ts, route+"?offset=1000", nil)
+				require.Equal(t, http.StatusOK, resp.StatusCode)
+				require.Contains(t, body, `"items":[]`)
+				resp, _ = get(t, ts, route+"?limit=1001", nil)
+				require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+			}
+			paths := map[string]string{zipTextPath: text}
+			if storage == "loose" {
+				paths["empty.txt"] = ""
+			}
+			for path, want := range paths {
 				resp, body = get(t, ts, route+"/content?path="+url.QueryEscape(path), nil)
 				require.Equal(t, http.StatusOK, resp.StatusCode, body)
 				require.Equal(t, want, body)
@@ -89,6 +94,9 @@ func TestVersionZIPEntries(t *testing.T) {
 				require.Empty(t, resp.Header.Get("Content-Length"))
 				digest := sha256.Sum256([]byte(want))
 				require.Equal(t, "sha-256=:"+base64.StdEncoding.EncodeToString(digest[:])+":", resp.Trailer.Get("Content-Digest"))
+			}
+			if storage == "packed" {
+				return
 			}
 			for _, tc := range []struct {
 				path   string

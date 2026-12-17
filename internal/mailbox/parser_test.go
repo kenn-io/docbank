@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/store"
 	"io"
 	"os"
 	"path/filepath"
@@ -83,6 +84,10 @@ func TestTakeoutPreflightCRCAndForgedDirectoryCounts(t *testing.T) {
 		_, err = PreflightZIP(t.Context(), bytes.NewReader(bad), int64(len(bad)), DefaultArchiveLimits())
 		require.Error(t, err)
 	}
+	limits := DefaultArchiveLimits()
+	limits.Entries++
+	_, err = PreflightZIP(t.Context(), bytes.NewReader(original), int64(len(original)), limits)
+	require.ErrorIs(t, err, store.ErrMailboxInvalid)
 	// A valid small ZIP64 archive exercises the same path as large offsets,
 	// without claiming this fixture measures multi-gigabyte throughput.
 	end := original[len(original)-22:]
@@ -155,11 +160,14 @@ func TestTakeoutPreflightDirectoryVariants(t *testing.T) {
 	t.Parallel()
 	original := syntheticZIP(t, "Takeout/Mail/All.mbox", 0600, separator+"Subject: Synthetic\n\nBody\n")
 	comment := bytes.Repeat([]byte{'x'}, 40)
-	copy(comment[2:], []byte("PK\x05\x06"))
+	copy(comment[2:], "PK\x05\x06")
 	binary.LittleEndian.PutUint16(comment[22:], 1000) // false signature with truncated comment
 	withComment := bytes.Clone(original)
 	binary.LittleEndian.PutUint16(withComment[len(withComment)-2:], uint16(len(comment)))
 	withComment = append(withComment, comment...)
+	aligned := bytes.Clone(original)
+	binary.LittleEndian.PutUint16(aligned[len(aligned)-2:], 22)
+	aligned = append(aligned, []byte("PK\x05\x06"+strings.Repeat("\x00", 18))...)
 	prefixed := append([]byte("synthetic prefix"), original...)
 	end := len(original) - 22
 	signed := append(bytes.Clone(original[:end]), []byte{'P', 'K', 5, 5, 0, 0}...)
@@ -168,7 +176,7 @@ func TestTakeoutPreflightDirectoryVariants(t *testing.T) {
 		name string
 		data []byte
 	}{
-		{"comment", withComment}, {"prefix", prefixed}, {"signature", signed},
+		{"comment", withComment}, {"aligned comment", aligned}, {"prefix", prefixed}, {"signature", signed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entries, err := PreflightZIP(t.Context(), bytes.NewReader(tc.data), int64(len(tc.data)), DefaultArchiveLimits())

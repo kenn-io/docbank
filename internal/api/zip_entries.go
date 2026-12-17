@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -132,7 +133,7 @@ func streamZIPEntry(ctx context.Context, dst io.Writer, stream packstore.Verifie
 	if err := mailbox.CopyArchiveEntry(ctx, io.MultiWriter(dst, digest), stream, entry); err != nil {
 		if errors.Is(err, zip.ErrFormat) || errors.Is(err, zip.ErrChecksum) || errors.Is(err, zip.ErrAlgorithm) {
 			if verifyErr := stream.Verify(); verifyErr != nil {
-				return nil, verifyErr
+				return nil, fmt.Errorf("verify ZIP archive: %w", verifyErr)
 			}
 			if stream.Verified() {
 				return nil, errZIPEntryDamaged
@@ -141,7 +142,7 @@ func streamZIPEntry(ctx context.Context, dst io.Writer, stream packstore.Verifie
 		return nil, err
 	}
 	if err := stream.Verify(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("verify ZIP archive: %w", err)
 	}
 	if !stream.Verified() {
 		return nil, errors.New("incomplete ZIP verification")

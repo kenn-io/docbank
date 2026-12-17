@@ -6,6 +6,7 @@ import (
 	"compress/flate"
 	"context"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"math"
@@ -72,7 +73,7 @@ func ListArchive(ctx context.Context, r io.ReaderAt, size int64) ([]ArchiveEntry
 	reader, err := zip.NewReader(r, size)
 	// No raw name is ever used as a filesystem path.
 	if err != nil && !errors.Is(err, zip.ErrInsecurePath) {
-		return nil, err
+		return nil, fmt.Errorf("open ZIP directory: %w", err)
 	}
 	entries := make([]ArchiveEntry, len(reader.File))
 	seen := make(map[string]int, len(entries))
@@ -85,15 +86,16 @@ func ListArchive(ctx context.Context, r io.ReaderAt, size int64) ([]ArchiveEntry
 			return nil, ctxErr
 		}
 		if err != nil && !errors.Is(err, zip.ErrFormat) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return nil, err
+			return nil, fmt.Errorf("read ZIP entry offset: %w", err)
 		}
+		size64 := int64(min(f.UncompressedSize64, math.MaxInt64))
 		entry := ArchiveEntry{
-			Path: archivePath(f.Name), Size: int64(f.UncompressedSize64), Modified: f.Modified.UTC(),
+			Path: archivePath(f.Name), Size: size64, Modified: f.Modified.UTC(),
 			Directory: f.Mode().IsDir(), Encrypted: f.Flags&1 != 0,
 			Unsupported: !f.Mode().IsRegular() || f.Flags&1 != 0 || (f.Method != zip.Store && f.Method != zip.Deflate),
 			method:      f.Method, crc: f.CRC32,
 		}
-		if err != nil || offset < 0 || offset > size || f.CompressedSize64 > uint64(size-offset) || f.UncompressedSize64 > math.MaxInt64 {
+		if err != nil || offset < 0 || offset > size || f.CompressedSize64 > uint64(max(size-offset, 0)) || f.UncompressedSize64 > math.MaxInt64 {
 			entry.Unsupported = true
 		} else {
 			entry.offset = offset

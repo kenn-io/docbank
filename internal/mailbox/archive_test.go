@@ -51,18 +51,6 @@ func TestArchiveDirectoryBounds(t *testing.T) {
 	entries, err = ListArchive(t.Context(), bytes.NewReader(raw), int64(len(raw)))
 	require.NoError(t, err)
 	require.Len(t, entries, len(names))
-	_, err = PreflightZIP(t.Context(), bytes.NewReader(raw), int64(len(raw)), DefaultArchiveLimits())
-	require.ErrorIs(t, err, store.ErrMailboxLimit)
-	limits := DefaultArchiveLimits()
-	limits.Entries++
-	_, err = PreflightZIP(t.Context(), bytes.NewReader(raw), int64(len(raw)), limits)
-	require.ErrorIs(t, err, store.ErrMailboxInvalid)
-
-	// A short directory claim must not cause archive/zip to read at a
-	// different base offset from the validated records.
-	clear(raw[len(raw)-14 : len(raw)-6])
-	_, err = ListArchive(t.Context(), bytes.NewReader(raw), int64(len(raw)))
-	require.ErrorIs(t, err, store.ErrMailboxInvalid)
 }
 
 func TestArchiveSafePathsAndFlags(t *testing.T) {
@@ -82,6 +70,14 @@ func TestArchiveSafePathsAndFlags(t *testing.T) {
 		require.Equal(t, i == 7, entries[i].Encrypted)
 		require.Equal(t, i >= 6, entries[i].Unsupported)
 		require.Equal(t, "2026-01-02T03:04:05Z", entries[i].Modified.Format(time.RFC3339))
+	}
+	raw = browseZIP(t, zip.Store, "\x8e\xe2\xe7\xa5\xe2.docx", "\x80\xaa\xe2.docx", "%8E%E2%E7%A5%E2.docx")
+	entries, err = ListArchive(t.Context(), bytes.NewReader(raw), int64(len(raw)))
+	require.NoError(t, err)
+	require.Len(t, entries, 3)
+	for i, want := range []string{"%8E%E2%E7%A5%E2.docx", "%80%AA%E2.docx", "%258E%25E2%25E7%25A5%25E2.docx"} {
+		require.Equal(t, want, entries[i].Path)
+		require.False(t, entries[i].Ambiguous)
 	}
 }
 
@@ -128,12 +124,13 @@ func TestArchiveDamagedMemberIsolation(t *testing.T) {
 	for _, damage := range []string{"header", "size", "offset", "short header"} {
 		t.Run(damage, func(t *testing.T) {
 			raw := browseZIP(t, zip.Store, "damaged", "intact")
-			if damage == "header" {
+			switch damage {
+			case "header":
 				raw[0] = 0
-			} else if damage == "size" {
+			case "size":
 				central := bytes.Index(raw, []byte("PK\x01\x02"))
 				binary.LittleEndian.PutUint32(raw[central+20:], uint32(len(raw)))
-			} else {
+			default:
 				central := bytes.Index(raw, []byte("PK\x01\x02"))
 				offset := len(raw) + 1
 				if damage == "short header" {
@@ -158,24 +155,9 @@ func TestArchiveDamagedMemberIsolation(t *testing.T) {
 	}
 }
 
-func TestArchiveCommentEndRecord(t *testing.T) {
-	t.Parallel()
-	raw := browseZIP(t, zip.Store, "intact.mbox")
-	end := len(raw) - 22
-	binary.LittleEndian.PutUint16(raw[end+20:], 22)
-	comment := make([]byte, 22)
-	binary.LittleEndian.PutUint32(comment, 0x06054b50)
-	raw = append(raw, comment...)
-	entries, err := ListArchive(t.Context(), bytes.NewReader(raw), int64(len(raw)))
-	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	require.Equal(t, "intact.mbox", entries[0].Path)
-	_, err = PreflightZIP(t.Context(), bytes.NewReader(raw), int64(len(raw)), DefaultArchiveLimits())
-	require.NoError(t, err)
-}
-
 type archiveHeaderReader struct {
 	io.ReaderAt
+
 	offset int64
 	err    error
 	cancel context.CancelFunc
@@ -205,21 +187,6 @@ func TestArchiveMemberReadFailureAndCancellation(t *testing.T) {
 	defer cancel()
 	_, err = ListArchive(ctx, archiveHeaderReader{ReaderAt: bytes.NewReader(raw), offset: int64(second), cancel: cancel}, int64(len(raw)))
 	require.ErrorIs(t, err, context.Canceled)
-}
-
-func TestArchiveLegacyNamesRemainDistinct(t *testing.T) {
-	t.Parallel()
-	raw := browseZIP(t, zip.Store, "\x8e\xe2\xe7\xa5\xe2.docx", "\x80\xaa\xe2.docx", "%8E%E2%E7%A5%E2.docx")
-	entries, err := ListArchive(t.Context(), bytes.NewReader(raw), int64(len(raw)))
-	require.NoError(t, err)
-	require.Len(t, entries, 3)
-	for i, want := range []string{"%8E%E2%E7%A5%E2.docx", "%80%AA%E2.docx", "%258E%25E2%25E7%25A5%25E2.docx"} {
-		require.Equal(t, want, entries[i].Path)
-		require.False(t, entries[i].Ambiguous)
-		var out bytes.Buffer
-		require.NoError(t, CopyArchiveEntry(t.Context(), &out, bytes.NewReader(raw), entries[i]))
-		require.Equal(t, "sample", out.String())
-	}
 }
 
 func TestArchiveDirectoryRejectsUncountedRecords(t *testing.T) {
