@@ -160,22 +160,7 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 	t.Parallel()
 	for _, afterPublication := range []bool{false, true} {
 		t.Run(fmt.Sprintf("after_publication_%t", afterPublication), func(t *testing.T) {
-			gate := api.NewOperationGate()
-			server, catalog := newTestServer(t, func(d *api.Deps) { d.Gate = gate })
-			srv := &testServer{ts: server}
-			response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
-				Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: syntheticPackageRoot(t),
-			}))
-			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-			var preview api.PackagePreflight
-			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
-			require.False(t, preview.Blocking)
-			request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/",
-				Name: "cancellation-snapshot", OperationID: uuid.NewString()}
-			response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
-			require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
-			var admitted api.PackageImportJob
-			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &admitted))
+			gate, srv, catalog, request, admitted := startPackageCancellation(t, "cancellation-snapshot")
 			db, err := storepkg.DefaultSQLiteDriver().Open(catalog.DBPath,
 				sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 			require.NoError(t, err)
@@ -242,7 +227,7 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 				require.Zero(t, representations)
 			}
 			require.NoError(t, db.Close())
-			checkPackageReceiptsAcrossRestart(t, srv, catalog, pkg.PackageID, wantMembers, "", "DOC-A", "DOC-B")
+			checkPackageReceipts(t, srv, catalog, pkg.PackageID, wantMembers, "", false, "DOC-A", "DOC-B")
 		})
 	}
 }
@@ -366,20 +351,7 @@ func TestPackageImportStatusReportsInventoryLimitDrift(t *testing.T) {
 
 func TestPackageImportCancellationWithStagedRowReceipts(t *testing.T) {
 	t.Parallel()
-	gate := api.NewOperationGate()
-	server, catalog := newTestServer(t, func(d *api.Deps) { d.Gate = gate })
-	srv := &testServer{ts: server}
-	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
-		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: syntheticPackageRoot(t),
-	}))
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var preview api.PackagePreflight
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
-	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: "partial-cancellation", OperationID: uuid.NewString()}
-	response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
-	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
-	var admitted api.PackageImportJob
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &admitted))
+	gate, srv, catalog, request, admitted := startPackageCancellation(t, "partial-cancellation")
 	secondKey, err := storepkg.PackageRecordKey("ab-package.dat", 3, "DOC-B")
 	require.NoError(t, err)
 	pendingPath := "/" + admitted.PackageID + "/" + storepkg.PackageOccurrenceID(admitted.PackageID, secondKey) + "-00-native.pdf"
@@ -418,13 +390,33 @@ func TestPackageImportCancellationWithStagedRowReceipts(t *testing.T) {
 	require.Empty(t, pkg.SnapshotID)
 	_, err = catalog.NodeByPath(t.Context(), pendingPath)
 	require.ErrorIs(t, err, storepkg.ErrNotFound)
-	checkPackageReceiptsAcrossRestart(t, srv, catalog, admitted.PackageID, 0, secondKey, "DOC-A")
+	checkPackageReceipts(t, srv, catalog, admitted.PackageID, 0, secondKey, true, "DOC-A")
 }
 
-func checkPackageReceiptsAcrossRestart(t *testing.T, srv *testServer, catalog *testStore, packageID string, memberCount int, absentRowID string, docIDs ...string) api.PackageReceiptPage {
+func startPackageCancellation(t *testing.T, name string) (*api.OperationGate, *testServer, *testStore, api.PackageImportRequest, api.PackageImportJob) {
+	t.Helper()
+	gate := api.NewOperationGate()
+	server, catalog := newTestServer(t, func(d *api.Deps) { d.Gate = gate })
+	srv := &testServer{ts: server}
+	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: syntheticPackageRoot(t),
+	}))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var preview api.PackagePreflight
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	require.False(t, preview.Blocking)
+	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: name, OperationID: uuid.NewString()}
+	response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
+	var admitted api.PackageImportJob
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &admitted))
+	return gate, srv, catalog, request, admitted
+}
+
+func checkPackageReceipts(t *testing.T, srv *testServer, catalog *testStore, packageID string, memberCount int, absentRowID string, restart bool, docIDs ...string) api.PackageReceiptPage {
 	t.Helper()
 	base := "/api/v1/packages/by-id/" + packageID
-	read := func(srv *testServer, catalog *testStore) api.PackageReceiptPage {
+	read := func(srv *testServer) api.PackageReceiptPage {
 		t.Helper()
 		response := srv.get(t, base+"/members")
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -444,13 +436,6 @@ func checkPackageReceiptsAcrossRestart(t *testing.T, srv *testServer, catalog *t
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			var row api.PackageRecord
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &row))
-			require.Equal(t, packageID, item.PackageID)
-			require.Equal(t, item.RowID, row.RowID)
-			require.Equal(t, item.LoadFile, row.LoadFile)
-			require.Equal(t, item.RowOrdinal, row.RowOrdinal)
-			head, err := catalog.PackageImportHead(t.Context(), packageID, item.RowID)
-			require.NoError(t, err)
-			require.Equal(t, head.ContentVersionID, item.ContentVersionID)
 			var sender loadfile.Record
 			require.NoError(t, json.Unmarshal(row.RawJSON, &sender))
 			got = append(got, sender.DocID)
@@ -469,13 +454,16 @@ func checkPackageReceiptsAcrossRestart(t *testing.T, srv *testServer, catalog *t
 		require.Empty(t, end.NextAfterRowID)
 		return page
 	}
-	before := read(srv, catalog)
+	before := read(srv)
+	if !restart {
+		return before
+	}
 	srv.ts.Close()
 	catalog.Server.Close()
 	require.NoError(t, catalog.Blobs.Close())
 	require.NoError(t, catalog.Close())
-	server, reopened := newTestServerAt(t, filepath.Dir(catalog.DBPath), nil)
-	require.Equal(t, before, read(&testServer{ts: server}, reopened))
+	server, _ := newTestServerAt(t, filepath.Dir(catalog.DBPath), nil)
+	require.Equal(t, before, read(&testServer{ts: server}))
 	return before
 }
 

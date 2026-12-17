@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/store"
 )
 
 func TestPackageReceiptsCLITextContinuation(t *testing.T) {
@@ -22,11 +23,11 @@ func TestPackageReceiptsCLITextContinuation(t *testing.T) {
 	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/api/v1/packages/by-id/"+packageID+"/receipts", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		require.NoError(t, json.MarshalWrite(w, api.PackageReceiptPage{NextAfterRowID: cursor}))
+		require.NoError(t, json.MarshalWrite(w, api.PackageReceiptPage{Items: []store.PackageCommittedReceipt{{RowID: cursor, RowOrdinal: 1, ContentVersionID: "version-1", LoadFile: "records.dat"}}, Limit: 1, NextAfterRowID: cursor}))
 	})
 	out, err := runCLI(t, "package", "receipts", packageID)
 	require.NoError(t, err)
-	require.Equal(t, "next_after_row_id: "+cursor+"\n", out)
+	require.Equal(t, "1\t"+cursor+"\tversion-1\t\"records.dat\"\nnext_after_row_id: "+cursor+"\n", out)
 }
 
 func TestPackagePreflightCLIUsesDaemonAndReturnsTypedResult(t *testing.T) {
