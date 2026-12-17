@@ -119,6 +119,9 @@ do not appear in suggestions.
 In **Photos → People**, **Suggestions** shows likely matches and groups of
 similar unnamed faces. An unnamed group appears once it spans at least three
 photos (a RAW and its paired JPEG count as one) and shows the largest face first.
+The background job offers at most one card per new group, using up to its 48
+largest faces. Older pending cards remain available if their reviewable faces
+still span three photos; cards below that threshold are hidden.
 Open a card to review its crops:
 
 - For a named group, choose **Not X** on the sheet to reject the group and close

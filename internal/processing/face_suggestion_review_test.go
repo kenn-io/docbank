@@ -32,6 +32,34 @@ func addMatchingPhotos(t *testing.T, x *faceEmbeddingFixture, box document.FaceB
 	return versions
 }
 
+func TestFaceSuggestionsRecoverFromLegacyFullQueue(t *testing.T) {
+	t.Parallel()
+	checkFaceSuggestionsRecoverFromLegacyFullQueue(t, newFaceEmbeddingFixture)
+}
+
+func checkFaceSuggestionsRecoverFromLegacyFullQueue(t *testing.T, open faceEmbeddingFixtureFactory) {
+	t.Helper()
+	x := open(t, false)
+	x.matchAll = true
+	ctx := t.Context()
+	addMatchingPhotos(t, x, document.FaceBox{Width: .2, Height: .2})
+	x.enable(t)
+	_, err := x.worker.ScanOnce(ctx)
+	require.NoError(t, err)
+	legacy, err := store.NewFaceCandidate([]store.FaceSuggestionFace{{PhotoFace: x.inputs[0]}, {PhotoFace: x.inputs[1]}}, "", "")
+	require.NoError(t, err)
+	snapshot, err := x.f.catalog.FaceMatchingInputs(ctx)
+	require.NoError(t, err)
+	require.NoError(t, x.f.catalog.ReplaceFaceSuggestions(ctx, snapshot, []store.PersonMatchCandidate{legacy}))
+	x.f.catalog.SetMaxOpenPersonCandidatesForTest(1)
+	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	groups, total, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, groups, 1)
+	require.GreaterOrEqual(t, len(groups[0].Faces), 3)
+}
+
 func TestFaceSuggestionsRecoverAfterQueueSpaceReturns(t *testing.T) {
 	t.Parallel()
 	x := newFaceEmbeddingFixture(t, false)

@@ -468,6 +468,96 @@ func TestFaceCandidateCoverAndLegacyGroups(t *testing.T) {
 	}
 }
 
+func TestFaceSuggestionQueueAdmission(t *testing.T) {
+	t.Parallel()
+	checkFaceSuggestionQueueAdmission(t, newTestStore)
+}
+
+func TestFaceSuggestionQueueAdmissionPostgres(t *testing.T) {
+	t.Parallel()
+	checkFaceSuggestionQueueAdmission(t, newPostgresQueryStore)
+}
+
+func checkFaceSuggestionQueueAdmission(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	var faces []FaceSuggestionFace
+	var nodes []Node
+	for _, name := range []string{"one.jpg", "two.jpg", "three.jpg", "four.jpg"} {
+		node := browsePhotoNode(t, s, name, fakeHash("a1"), "image/jpeg")
+		face, _, err := s.CreatePhotoFace(ctx, node.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
+		require.NoError(t, err)
+		nodes = append(nodes, node)
+		faces = append(faces, FaceSuggestionFace{PhotoFace: face})
+	}
+	person, err := s.CreatePerson(ctx, "Synthetic person", "operator")
+	require.NoError(t, err)
+	legacy, err := NewFaceCandidate(faces[:3], "", "")
+	require.NoError(t, err)
+	normalizedLegacy, err := normalizePersonCandidate(legacy)
+	require.NoError(t, err)
+	eligible, err := NewFaceCandidate([]FaceSuggestionFace{faces[0], faces[1], faces[3]}, "", "")
+	require.NoError(t, err)
+	named, err := NewFaceCandidate(faces[:1], person.PersonID, person.DisplayName)
+	require.NoError(t, err)
+	rejected, err := NewFaceCandidate(faces, "", "")
+	require.NoError(t, err)
+	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{legacy, eligible, named, rejected}))
+	openCards, _, err := s.PersonCandidates(ctx, "open", 24, 0)
+	require.NoError(t, err)
+	for _, card := range openCards {
+		if card.OccurrenceCount == 4 {
+			_, err = s.DecidePersonCandidate(ctx, nil, CandidateDecision{CandidateID: card.CandidateID, ExpectedRevision: card.Revision, Action: "reject"})
+			require.NoError(t, err)
+		}
+	}
+	evidence, err := json.Marshal([]PersonCandidateOccurrence{{ContentVersionID: nodes[0].CurrentVersionID, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "synthetic"}})
+	require.NoError(t, err)
+	require.NoError(t, s.withLogicalTx(ctx, func(tx *sql.Tx) error {
+		_, _, err := s.OpenPersonCandidate(ctx, tx, PersonMatchCandidate{ActorKey: "name_alias:synthetic", DisplayName: "Synthetic", Reason: "name_only", Evidence: evidence})
+		return err
+	}))
+	asset, err := s.PhotoAssetForNode(ctx, nodes[2].ID)
+	require.NoError(t, err)
+	asset, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
+	require.NoError(t, err)
+	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
+	hidden, err := s.PhotoAssetForNode(ctx, nodes[3].ID)
+	require.NoError(t, err)
+	hidden, err = s.SetPhotoAssetHidden(ctx, hidden.ID, hidden.Revision, true)
+	require.NoError(t, err)
+	s.SetMaxOpenPersonCandidatesForTest(4)
+	full, err := s.FaceSuggestionQueueFull(ctx)
+	require.NoError(t, err)
+	require.False(t, full)
+	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
+	require.NoError(t, err)
+	_, err = s.SetPhotoAssetHidden(WithPhotoHiddenToken(ctx, token), hidden.ID, hidden.Revision, false)
+	require.NoError(t, err)
+	openCards, _, err = s.PersonCandidates(ctx, "open", 24, 0)
+	require.NoError(t, err)
+	require.Len(t, openCards, 3)
+	closed, _, err := s.PersonCandidates(ctx, "superseded", 24, 0)
+	require.NoError(t, err)
+	require.Len(t, closed, 1)
+	require.Equal(t, normalizedLegacy.EvidenceSHA256, closed[0].EvidenceSHA256)
+	decisions, _, err := s.PersonCandidates(ctx, "rejected", 24, 0)
+	require.NoError(t, err)
+	require.Len(t, decisions, 1)
+	_, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, false)
+	require.NoError(t, err)
+	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{legacy}))
+	before := s.WriteRevision()
+	full, err = s.FaceSuggestionQueueFull(ctx)
+	require.NoError(t, err)
+	require.True(t, full)
+	require.Equal(t, before, s.WriteRevision(), "a full queue with no obsolete cards must not write")
+	openCards, _, err = s.PersonCandidates(ctx, "open", 24, 0)
+	require.NoError(t, err)
+	require.Len(t, openCards, 4, "the restored legacy card can reopen without displacing eligible, named or unrelated cards")
+}
+
 func TestUnnamedFaceCandidateRequiresThreeReviewablePhotos(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{"name", "dismiss"} {

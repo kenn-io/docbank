@@ -792,8 +792,6 @@ func checkFaceMatchingInputsRejectTrashedPhoto(t *testing.T, open faceEmbeddingF
 	require.ErrorIs(t, x.f.catalog.PublishEmbeddingHead(ctx, head), store.ErrEmbeddingAuthorityStale)
 }
 
-// Exercise the consumer read after reopening independently of writer triggers.
-// The fixture publishes real face generations and payloads for all three readers.
 func TestFaceMatchingInputsFenceRepairedPhoto(t *testing.T) {
 	t.Parallel()
 	checkFaceMatchingInputsFenceRepairedPhoto(t, newFaceEmbeddingFixture)
@@ -827,6 +825,8 @@ func checkFaceMatchingInputsFenceRepairedPhoto(t *testing.T, open faceEmbeddingF
 	require.ErrorIs(t, s.ReplaceFaceSuggestions(ctx, before, nil), store.ErrStaleRevision)
 }
 
+// Exercise the consumer read after reopening independently of writer triggers.
+// The fixture publishes real face generations and payloads for all three readers.
 func TestFaceMatchingInputsPreserveStoredAuthority(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
