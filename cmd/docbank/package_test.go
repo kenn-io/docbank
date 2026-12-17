@@ -171,7 +171,7 @@ func TestWritePackageImportFailure(t *testing.T) {
 
 	out.Reset()
 	job.FailureCode = "source_changed"
-	job.FailureHint = "The package source changed after preflight. Check the source, then run a fresh preflight."
+	job.FailureHint = "The package source or its accessibility changed after preflight. Check the source, then run a fresh preflight."
 	require.NoError(t, writePackageImport(cmd, job))
 	require.Equal(t, summary+"reason: source_changed\nhint: "+job.FailureHint+"\n", out.String())
 

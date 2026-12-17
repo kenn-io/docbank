@@ -65,13 +65,12 @@ const (
 	packageJobQueued  = "queued"
 	packageJobRunning = "running"
 
-	PackageImportSourceChanged     = "source_changed"
-	PackageImportSourceUnavailable = "source_unavailable"
-	maxPackageImportJobBytes       = 128 << 10
+	PackageImportSourceChanged = "source_changed"
+	maxPackageImportJobBytes   = 128 << 10
 )
 
 func validPackageImportFailureCode(state, code string) bool {
-	return code == "" || state == packageStateFailed && (code == PackageImportSourceChanged || code == PackageImportSourceUnavailable)
+	return code == "" || state == packageStateFailed && code == PackageImportSourceChanged
 }
 
 func decodePackageImportJobJSON(raw []byte) (map[string]any, error) {

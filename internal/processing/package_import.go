@@ -42,9 +42,8 @@ type PackageImportConfig struct {
 type PackageImportWorker struct{ cfg PackageImportConfig }
 
 var (
-	errPackageSourceUnavailable = errors.New("package source unavailable")
-	errPackageSuppliedText      = errors.New("package supplied-text publication failed")
-	errPackageSourceChanged     = fmt.Errorf("package source changed after preflight: %w", store.ErrPackageConflict)
+	errPackageSuppliedText  = errors.New("package supplied-text publication failed")
+	errPackageSourceChanged = fmt.Errorf("package source changed after preflight: %w", store.ErrPackageConflict)
 )
 
 type packageImportWork struct {
@@ -168,8 +167,6 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 		var failureCode string
 		if errors.Is(err, errPackageSourceChanged) {
 			failureCode = store.PackageImportSourceChanged
-		} else if errors.Is(err, errPackageSourceUnavailable) {
-			failureCode = store.PackageImportSourceUnavailable
 		}
 		finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		finishErr := w.cfg.Mutate(finishCtx, func() error {
@@ -258,7 +255,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 	resolver, err := loadfile.NewResolver(ctx, root, manifest.Mapping.VolumeRoots)
 	if err != nil {
 		if errors.Is(err, loadfile.ErrUnsafeReference) {
-			return errors.Join(errPackageSourceUnavailable, err)
+			return fmt.Errorf("package source unavailable: %w", errors.Join(errPackageSourceChanged, err))
 		}
 		return err
 	}
@@ -762,7 +759,6 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		member.ParentOccurrenceID = store.PackageOccurrenceID(pkg.PackageID, parentKey)
 	}
 	var gaps []string
-	var unavailableSource bool
 	for index, ref := range record.Files {
 		if ref.Role == "" {
 			return store.PackageImportReceipt{}, store.ErrPackageConflict
@@ -784,7 +780,9 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				return store.PackageImportReceipt{}, stageErr
 			}
 			if absent {
-				unavailableSource = true
+				if !acceptPartial {
+					return store.PackageImportReceipt{}, errPackageSourceChanged
+				}
 				representation.Status = "missing"
 				gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 			} else {
@@ -834,7 +832,9 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				return store.PackageImportReceipt{}, stageErr
 			}
 			if absent {
-				unavailableSource = true
+				if !acceptPartial {
+					return store.PackageImportReceipt{}, errPackageSourceChanged
+				}
 				representation.Status = "missing"
 				gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 			} else {
@@ -872,9 +872,6 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		}
 	}
 	if len(gaps) > 0 && !acceptPartial {
-		if unavailableSource {
-			return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, errors.Join(store.ErrPackageConflict, errPackageSourceUnavailable))
-		}
 		return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, store.ErrPackageConflict)
 	}
 	state := "committed"

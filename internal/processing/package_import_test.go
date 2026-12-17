@@ -483,7 +483,7 @@ func TestPackageImportWorkerReportsUnavailableRoot(t *testing.T) {
 	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
 	require.NoError(t, err)
 	require.Equal(t, "failed", job.State)
-	require.Equal(t, store.PackageImportSourceUnavailable, job.FailureCode)
+	require.Equal(t, store.PackageImportSourceChanged, job.FailureCode)
 }
 
 func TestPackageImportWorkerFileDisappearsDuringStaging(t *testing.T) {
@@ -519,7 +519,7 @@ func TestPackageImportWorkerFileDisappearsDuringStaging(t *testing.T) {
 				require.Empty(t, job.FailureCode)
 			} else {
 				require.Equal(t, "failed", job.State)
-				require.Equal(t, store.PackageImportSourceUnavailable, job.FailureCode)
+				require.Equal(t, store.PackageImportSourceChanged, job.FailureCode)
 			}
 			receipt, err := env.Catalog.PackageImportHead(t.Context(), env.PackageID, firstKey)
 			require.NoError(t, err)

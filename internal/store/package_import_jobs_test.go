@@ -507,7 +507,7 @@ func TestPackageImportRejectsInvalidStoredFailureCode(t *testing.T) {
 	run, pkg, request := seededPackageImportJob(t, s)
 	_, err := s.AdmitPackageImport(t.Context(), run, pkg, request)
 	require.NoError(t, err)
-	for _, tc := range []struct{ state, code string }{{"queued", PackageImportSourceUnavailable}, {"failed", "unknown"}} {
+	for _, tc := range []struct{ state, code string }{{"queued", PackageImportSourceChanged}, {"failed", "unknown"}} {
 		_, err = s.db.ExecContext(t.Context(), `UPDATE package_import_jobs SET state=$1,failure_code=$2`, tc.state, tc.code)
 		require.NoError(t, err)
 		_, err = s.PackageImportJob(t.Context(), request.Owner, request.OperationID)

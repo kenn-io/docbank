@@ -158,6 +158,6 @@ func TestGetPackageImportReportsUnavailableSource(t *testing.T) {
 	require.NotEqual(t, true, result["isError"])
 	status := objectField(t, result, "structuredContent")
 	require.Equal(t, "failed", status["state"])
-	require.Equal(t, "source_unavailable", status["failure_code"])
-	require.Equal(t, "The package source is unavailable. Check that it can be read, then run a fresh preflight.", status["failure_hint"])
+	require.Equal(t, "source_changed", status["failure_code"])
+	require.Equal(t, "The package source or its accessibility changed after preflight. Check the source, then run a fresh preflight.", status["failure_hint"])
 }
