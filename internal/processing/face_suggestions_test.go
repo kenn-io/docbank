@@ -123,6 +123,23 @@ func TestFaceSuggestionNamedEvidenceOrder(t *testing.T) {
 	require.Equal(t, []store.PersonMatchCandidate{expected}, suggestions)
 }
 
+func TestFaceSuggestionNamedGroupAdmissionOrder(t *testing.T) {
+	t.Parallel()
+	a, b := suggestionVector(10, 1, 0), suggestionVector(11, -1, 0)
+	a.Face.PersonID, a.Face.PersonName, a.Face.AssertionID = "00000000-0000-4000-8000-000000000020", "Ada", "named"
+	b.Face.PersonID, b.Face.PersonName, b.Face.AssertionID = "00000000-0000-4000-8000-000000000021", "Bea", "named"
+	first, other, larger := suggestionVector(1, 1, 0), suggestionVector(2, -1, 0), suggestionVector(3, 1, 0)
+	first.Face.Box = document.FaceBox{Width: .1, Height: .1}
+	other.Face.Box = document.FaceBox{Width: .9, Height: .9}
+	larger.Face.Box = document.FaceBox{Width: .5, Height: .5}
+	suggestions, err := buildFaceSuggestions(t.Context(), []faceVector{a, b, first, other, larger})
+	require.NoError(t, err)
+	require.Len(t, suggestions, 2)
+	// With room for one card, the group containing the lowest FaceID wins.
+	require.Equal(t, a.Face.PersonID, suggestions[0].SuggestedPersonID)
+	require.Equal(t, b.Face.PersonID, suggestions[1].SuggestedPersonID)
+}
+
 func TestFaceSuggestionCentroidsKeepFaceIDOrder(t *testing.T) {
 	t.Parallel()
 	// The tiny x component survives only if the two unit x components cancel first.

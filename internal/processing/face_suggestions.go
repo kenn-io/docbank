@@ -135,8 +135,23 @@ func hasThreePhotos(faces []store.FaceSuggestionFace) bool {
 }
 
 func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) {
-	var candidates []store.PersonMatchCandidate
+	type orderedGroup struct {
+		group faceSuggestionGroup
+		minID string
+	}
+	groups := make([]orderedGroup, 0, len(p.groups))
 	for _, g := range p.groups {
+		minID := g.faces[0].FaceID
+		for _, face := range g.faces[1:] {
+			minID = min(minID, face.FaceID)
+		}
+		groups = append(groups, orderedGroup{group: g, minID: minID})
+	}
+	slices.SortFunc(groups, func(a, b orderedGroup) int { return strings.Compare(a.minID, b.minID) })
+
+	var candidates []store.PersonMatchCandidate
+	for _, ordered := range groups {
+		g := ordered.group
 		faces := g.faces
 		if g.person == "" {
 			// The pass already ordered unnamed faces by area, then FaceID.
