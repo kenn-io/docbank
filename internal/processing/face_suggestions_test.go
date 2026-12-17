@@ -230,7 +230,7 @@ func TestFaceSuggestionComparisonBudget(t *testing.T) {
 	for i := range vectors {
 		values := make([]float32, 4)
 		values[i] = 1
-		vectors[i] = faceVector{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: fmt.Sprintf("%d", i)}}, Space: "model", Values: values}
+		vectors[i] = faceVector{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: strconv.Itoa(i)}}, Space: "model", Values: values}
 	}
 	pass := newFaceSuggestionPass(vectors)
 	done, err := pass.advance(t.Context(), 4)

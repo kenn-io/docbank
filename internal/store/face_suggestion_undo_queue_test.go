@@ -7,10 +7,12 @@ import (
 )
 
 func TestFaceSuggestionQueueCleanupUndo(t *testing.T) {
+	t.Parallel()
 	checkFaceSuggestionQueueCleanupUndo(t, newTestStore)
 }
 
 func TestFaceSuggestionQueueCleanupUndoPostgres(t *testing.T) {
+	t.Parallel()
 	checkFaceSuggestionQueueCleanupUndo(t, newPostgresQueryStore)
 }
 
