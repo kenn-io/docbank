@@ -110,27 +110,16 @@ jobs:
             image: pgvector/pgvector:1.0.0-pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
           - version: 18
             image: pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
-    services:
-      postgres:
-        image: ${{ matrix.image }}
-        env:
-          POSTGRES_USER: docbank_test
-          POSTGRES_PASSWORD: docbank_test
-          POSTGRES_DB: docbank_test
-          PGDATA: /pgdata/data
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /pgdata
-          --health-cmd "pg_isready -h 127.0.0.1 -U docbank_test -d docbank_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - name: Check out repository
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.69.1
+      - uses: $/.github/actions/docker-mirror
+      - uses: $/.github/actions/start-postgres
+        with:
+          image: ${{ matrix.image }}
       - name: Set up Go
         uses: actions/setup-go@v7.0.0
         with:
@@ -166,27 +155,16 @@ jobs:
     name: PostgreSQL 18 without pgvector
     runs-on: ubuntu-26.04
     timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_USER: docbank_test
-          POSTGRES_PASSWORD: docbank_test
-          POSTGRES_DB: docbank_test
-          PGDATA: /pgdata/data
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /pgdata
-          --health-cmd "pg_isready -h 127.0.0.1 -U docbank_test -d docbank_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
     steps:
       - name: Check out repository
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.69.1
+      - uses: $/.github/actions/docker-mirror
+      - uses: $/.github/actions/start-postgres
+        with:
+          image: postgres:18-alpine
       - name: Set up Go
         uses: actions/setup-go@v7.0.0
         with:
@@ -492,6 +470,8 @@ jobs:
 
       - name: Vet
         run: go vet -tags fts5 ./...
+
+      - uses: $/.github/actions/docker-mirror
 
       - name: Start S3-compatible test service
         env:
