@@ -128,9 +128,16 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 	return choice, nil
 }
 
-func serverModelFamily(model string) string {
+func ollamaBaseName(model string) string {
 	model = strings.TrimPrefix(model, "ollama:")
+	model = strings.TrimPrefix(model, "registry.ollama.ai/")
+	model = strings.TrimPrefix(model, "library/")
 	model, _, _ = strings.Cut(model, ":")
+	return model
+}
+
+func serverModelFamily(model string) string {
+	model = ollamaBaseName(model)
 	switch {
 	case strings.HasPrefix(model, "gemini-embedding-2"):
 		return "gemini"
@@ -385,7 +392,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 		input.Document.Template = "title: none | text: {{content}}"
 		input.Query.Template = "task: search result | query: {{content}}"
 	}
-	model, _, _ := strings.Cut(strings.TrimPrefix(target.EmbeddingModel, "ollama:"), ":")
+	model := ollamaBaseName(target.EmbeddingModel)
 	nemotron8B, _, _ := strings.Cut(embedlocal.Nemotron35Embed8BModel, ":")
 	if model == nemotron8B {
 		if direct || target.EmbeddingDimensions != 4096 {

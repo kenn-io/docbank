@@ -554,11 +554,15 @@ func TestLocalTextServerModelInput(t *testing.T) {
 	for _, tc := range []struct{ model, document, query string }{
 		{"embeddinggemma:latest", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"ollama:embeddinggemma:latest", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
+		{"library/embeddinggemma:latest", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
+		{"registry.ollama.ai/library/embeddinggemma:latest", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"embeddinggemma-2-text-r914f7f8", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"embeddinggemma2-text-f32-768-v1", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"ggml-org/embeddinggemma-300M-GGUF:Q8_0", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"nomic-embed-text:v1.5", "search_document: synthetic passage", "search_query: synthetic question"},
 		{"ollama:nomic-embed-text", "search_document: synthetic passage", "search_query: synthetic question"},
+		{"library/nomic-embed-text:v1.5", "search_document: synthetic passage", "search_query: synthetic question"},
+		{"registry.ollama.ai/library/nomic-embed-text:v1.5", "search_document: synthetic passage", "search_query: synthetic question"},
 		{"nomic-ai/nomic-embed-text-v1.5-GGUF:F16", "search_document: synthetic passage", "search_query: synthetic question"},
 		{embedlocal.Nemotron35Embed8BModel, "passage: synthetic passage", "query: synthetic question"},
 		{"W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M", "passage: synthetic passage", "query: synthetic question"},
@@ -595,7 +599,7 @@ func TestLocalTextServerModelInput(t *testing.T) {
 			require.NoError(t, err)
 			profile := candidate.EmbeddingProfiles["semantic"]
 			require.Equal(t, tc.model, profile.Embedder.Model)
-			if tc.model != "nomic-embed-text:v1.5" && tc.model != "ollama:nomic-embed-text" && tc.model != "nomic-ai/nomic-embed-text-v1.5-GGUF:F16" {
+			if tc.model != "nomic-embed-text:v1.5" && tc.model != "ollama:nomic-embed-text" && tc.model != "library/nomic-embed-text:v1.5" && tc.model != "registry.ollama.ai/library/nomic-embed-text:v1.5" && tc.model != "nomic-ai/nomic-embed-text-v1.5-GGUF:F16" {
 				require.False(t, ids[profile.CompatibilityID])
 				ids[profile.CompatibilityID] = true
 				require.Equal(t, "server/"+store.LengthPrefixedSHA256(tc.model)+"/search/v1", profile.CompatibilityID)
