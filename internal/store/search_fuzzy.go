@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"go.kenn.io/kit/search/fuzzy"
 )
 
 // ErrFuzzyQuery reports opt-in discovery without query text.
@@ -95,7 +97,7 @@ func fuzzyComparable(s string) bool {
 	return true
 }
 
-func fuzzyAlpha(b byte) bool { return b >= 'a' && b <= 'z' }
+func fuzzyAlpha(r rune) bool { return r >= 'a' && r <= 'z' }
 
 func fuzzyWords(s string) []string {
 	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
@@ -203,7 +205,7 @@ func matchFuzzyWord(query, candidate string) (fuzzyRank, bool) {
 	var best fuzzyRank
 	found := false
 	for length := len(query) - 1; length <= len(query)+1 && length <= len(candidate); length++ {
-		if fuzzyOneEdit(query, candidate[:length]) {
+		if fuzzy.OneEdit(query, candidate[:length], fuzzyAlpha) {
 			r := rank(1, length)
 			if !found || r.less(best) {
 				best = r
@@ -212,30 +214,4 @@ func matchFuzzyWord(query, candidate string) (fuzzyRank, bool) {
 		}
 	}
 	return best, found
-}
-
-func fuzzyOneEdit(a, b string) bool {
-	i := 0
-	for i < len(a) && i < len(b) && a[i] == b[i] {
-		i++
-	}
-	if i == 0 {
-		return false
-	}
-	switch len(b) - len(a) {
-	case 1:
-		return i < len(b) && fuzzyAlpha(b[i]) && a[i:] == b[i+1:]
-	case -1:
-		return i < len(a) && fuzzyAlpha(a[i]) && a[i+1:] == b[i:]
-	case 0:
-		if i == len(a) {
-			return false
-		}
-		if fuzzyAlpha(a[i]) && fuzzyAlpha(b[i]) && a[i+1:] == b[i+1:] {
-			return true
-		}
-		return i+1 < len(a) && fuzzyAlpha(a[i]) && fuzzyAlpha(a[i+1]) &&
-			a[i] == b[i+1] && a[i+1] == b[i] && a[i+2:] == b[i+2:]
-	}
-	return false
 }
