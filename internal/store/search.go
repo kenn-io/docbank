@@ -1180,9 +1180,6 @@ func (s *Store) semanticSearchCoverageTx(ctx context.Context, tx metadataQuerier
 }
 
 func (s *Store) photoSearchScopeCountTx(ctx context.Context, tx metadataQuerier, opts SearchOptions) (int, error) {
-	if opts.PhotoScope == nil {
-		return s.liveSearchScopeCount(ctx, tx, opts)
-	}
 	scopeSQL, args := liveSearchScopeSQL(searchFilterSQL(opts, s.postgresSchema != "", 0))
 	quality, err := document.CurrentPhotoQualityFingerprints()
 	if err != nil {

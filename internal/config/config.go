@@ -1932,7 +1932,7 @@ func (c Config) validateSuppliedMediaEmbeddingProfile() error {
 		return fmt.Errorf("supplied_media_embedding_profile %q must not have surrounding whitespace", name)
 	}
 	switch name {
-	case "supplied-transcript", "supplied-captions", "pdf-text", LocalFacesProfile, LocalPhotosProfile:
+	case "supplied-transcript", "supplied-captions", "pdf-text", LocalFacesProfile:
 		return fmt.Errorf("supplied_media_embedding_profile %q cannot reference a built-in profile", name)
 	case LocalTextProfile:
 		if _, ok := c.ProcessingProfiles[LocalTextProfile]; !ok {
