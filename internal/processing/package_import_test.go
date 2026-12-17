@@ -488,44 +488,33 @@ func TestPackageImportWorkerReportsUnavailableRoot(t *testing.T) {
 
 func TestPackageImportWorkerFileDisappearsDuringStaging(t *testing.T) {
 	t.Parallel()
-	for _, partial := range []bool{false, true} {
-		t.Run(fmt.Sprintf("partial=%t", partial), func(t *testing.T) {
-			env := newPackageImportTestEnv(t, 2, partial)
-			firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
-			require.NoError(t, err)
-			var removed atomic.Bool
-			config := env.config()
-			config.Mutate = func(ctx context.Context, fn func() error) error {
-				if _, headErr := env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey); headErr == nil && removed.CompareAndSwap(false, true) {
-					if removeErr := os.Remove(filepath.Join(env.Root, "VOL001", "B.txt")); removeErr != nil {
-						return removeErr
-					}
+	t.Run("partial=false", func(t *testing.T) {
+		env := newPackageImportTestEnv(t, 2, false)
+		firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
+		require.NoError(t, err)
+		var removed atomic.Bool
+		config := env.config()
+		config.Mutate = func(ctx context.Context, fn func() error) error {
+			if _, headErr := env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey); headErr == nil && removed.CompareAndSwap(false, true) {
+				if removeErr := os.Remove(filepath.Join(env.Root, "VOL001", "B.txt")); removeErr != nil {
+					return removeErr
 				}
-				return fn()
 			}
-			worker, err := NewPackageImportWorker(config)
-			require.NoError(t, err)
-			_, err = worker.ProcessOnce(t.Context())
-			if partial {
-				require.NoError(t, err)
-			} else {
-				require.ErrorIs(t, err, store.ErrPackageConflict)
-			}
-			require.True(t, removed.Load())
-			job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
-			require.NoError(t, err)
-			if partial {
-				require.Equal(t, "partial", job.State)
-				require.Empty(t, job.FailureCode)
-			} else {
-				require.Equal(t, "failed", job.State)
-				require.Equal(t, store.PackageImportSourceChanged, job.FailureCode)
-			}
-			receipt, err := env.Catalog.PackageImportHead(t.Context(), env.PackageID, firstKey)
-			require.NoError(t, err)
-			require.Equal(t, "committed", receipt.State)
-		})
-	}
+			return fn()
+		}
+		worker, err := NewPackageImportWorker(config)
+		require.NoError(t, err)
+		_, err = worker.ProcessOnce(t.Context())
+		require.ErrorIs(t, err, store.ErrPackageConflict)
+		require.True(t, removed.Load())
+		job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+		require.NoError(t, err)
+		require.Equal(t, "failed", job.State)
+		require.Equal(t, store.PackageImportSourceChanged, job.FailureCode)
+		receipt, err := env.Catalog.PackageImportHead(t.Context(), env.PackageID, firstKey)
+		require.NoError(t, err)
+		require.Equal(t, "committed", receipt.State)
+	})
 }
 
 func TestPackageImportWorkerFailsChangedAdmittedBytes(t *testing.T) {

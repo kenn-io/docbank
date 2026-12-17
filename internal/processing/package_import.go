@@ -670,9 +670,6 @@ func verifyPackageInputFile(ctx context.Context, resolver *loadfile.Resolver,
 	digest := sha256.New()
 	count, readErr := io.Copy(digest, mediaContextReader{ctx: ctx, r: source})
 	closeErr := source.Close()
-	if errors.Is(closeErr, loadfile.ErrMalformedInput) && ctx.Err() == nil {
-		return errors.Join(errPackageSourceChanged, readErr, closeErr)
-	}
 	if err := errors.Join(readErr, closeErr, ctx.Err()); err != nil {
 		return err
 	}
