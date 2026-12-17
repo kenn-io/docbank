@@ -798,6 +798,7 @@ func TestFaceMatchingInputsFenceRepairedPhoto(t *testing.T) {
 }
 
 func checkFaceMatchingInputsFenceRepairedPhoto(t *testing.T, open faceEmbeddingFixtureFactory) {
+	t.Helper()
 	x := open(t, false)
 	ctx := t.Context()
 	x.enable(t)
