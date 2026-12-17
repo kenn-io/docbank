@@ -290,14 +290,9 @@ func TestPackageImportStatusReportsSourceChange(t *testing.T) {
 			require.Zero(t, job.Committed)
 			require.Equal(t, 2, job.Total)
 			require.Zero(t, job.GapCount)
-			if change == "root" || change == "mapped-volume" {
-				require.Equal(t, "source_unavailable", job.FailureCode)
-				require.Equal(t, "The package source is unavailable. Check that it can be read, then run a fresh preflight.", job.FailureHint)
-			} else {
-				require.ErrorIs(t, err, storepkg.ErrPackageConflict)
-				require.Equal(t, "source_changed", job.FailureCode)
-				require.Equal(t, "The package source changed after preflight. Check the source, then run a fresh preflight.", job.FailureHint)
-			}
+			require.ErrorIs(t, err, storepkg.ErrPackageConflict)
+			require.Equal(t, "source_changed", job.FailureCode)
+			require.Equal(t, "The package source or its accessibility changed after preflight. Check the source, then run a fresh preflight.", job.FailureHint)
 			for _, private := range []string{root, "VOL001", "DOC-B.pdf", "package source root", err.Error()} {
 				require.NotContains(t, status.Body.String(), private)
 			}
