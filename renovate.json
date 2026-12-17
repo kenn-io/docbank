@@ -120,7 +120,7 @@
       "customType": "regex",
       "managerFilePatterns": ["/(^|/)\\.github/workflows/ci\\.yml$/"],
       "matchStrings": [
-        "- version: \\d+\\n\\s+image: mirror\\.gcr\\.io/(?<depName>[^\\s:@]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+        "- version: \\d+\\n\\s+image: (?<depName>[^\\s:@]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
       ],
       "datasourceTemplate": "docker"
     }

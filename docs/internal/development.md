@@ -2602,7 +2602,7 @@ these packages needs no Makefile edit. It runs the entire
 `internal/store/pgschema` package separately. Filesystem imports, stored ZIP
 exports and mailbox workers use separate three-minute package limits.
 
-CI supplies the server through its service-container configuration, uses the
+CI starts the server in a Docker container, uses the
 existing Linux cache group, and runs only the PostgreSQL tests in this lane.
 Ordinary jobs still cover both SQLite builds. The main-pinned PR dispatcher
 uses the workflow from `main` and the checked-out branch's `make test-pg`.
