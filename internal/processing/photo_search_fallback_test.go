@@ -3,7 +3,6 @@ package processing
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -73,31 +72,4 @@ func TestLocalPhotoSearchStartsSetup(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "models_downloading", result.FallbackReason)
 	require.Equal(t, 1, starts)
-}
-
-func TestLocalPhotoSearchTerminalEmbeddingFailure(t *testing.T) {
-	t.Parallel()
-	f := newPhotoDescriptionFixture(t)
-	x := newImageEmbeddingService(t, f)
-	t.Cleanup(x.service.Stop)
-	f.grant(t, x.service, "images")
-	x.fake.runtime.mutate[x.binding.Name] = func(result document.EmbeddingResult) document.EmbeddingResult {
-		result.Vectors = nil
-		return result
-	}
-	worker, err := NewEmbeddingWorker(EmbeddingWorkerConfig{Catalog: f.catalog, Authority: f.catalog, Blobs: f.blobs, GenerationBlobs: f.blobs, Runtime: x.service.EmbeddingRuntimes(), Gate: newTestOperationGate(), Owner: "synthetic-images", RetryLimit: 3, RetryBaseDelay: time.Millisecond, MaxRetryDelay: time.Second, AttemptLifetime: 10 * time.Minute, MaxRows: 100, MaxDimensions: 100, MaxVectorBlobBytes: 1 << 20, LeaseDuration: time.Minute, IdleDelay: time.Millisecond, DescriptorFingerprints: []string{x.descriptor.Fingerprint}})
-	require.NoError(t, err)
-	_, err = worker.ScanOnce(t.Context())
-	require.NoError(t, err)
-	jobs, err := f.catalog.EmbeddingJobsForVersionProfile(t.Context(), f.node.CurrentVersionID, x.service.profiles["images"].record.Fingerprint)
-	require.NoError(t, err)
-	require.Len(t, jobs, 1)
-	require.Equal(t, "failed", jobs[0].State)
-	request := store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
-	text, scope, ok := photoSemanticScope(request.Query)
-	require.True(t, ok)
-	result, err := x.service.searchPhotoBinding(t.Context(), request, text, scope, x.service.profiles["images"], x.binding, x.provider, true, f.catalog.PhotoAssetIDsForNodes)
-	require.NoError(t, err)
-	require.Empty(t, result.FallbackReason)
-	require.Equal(t, "semantic", result.ActualMode)
 }

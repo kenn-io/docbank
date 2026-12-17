@@ -95,7 +95,7 @@ type LocalTextSetup struct {
 	Startup          func(context.Context, bool, string) error
 	Save             func(string, string) error
 	CheckLocal       func() error
-	PhotoTextConsent func(context.Context) (bool, error)
+	PhotoTextConsent func(context.Context) (bool, *time.Time, error)
 	ActivityBegin    func()
 	ActivityEnd      func()
 	OnCovered        func(string) error
@@ -634,7 +634,7 @@ func (setup *LocalTextSetup) listTargets(ctx context.Context, after string, limi
 func (setup *LocalTextSetup) inheritedConsent(ctx context.Context) (bool, bool, error) {
 	service := setup.Service
 	if setup.PhotoTextConsent != nil {
-		consented, err := setup.PhotoTextConsent(ctx)
+		consented, _, err := setup.PhotoTextConsent(ctx)
 		if err != nil || !consented {
 			return false, false, err
 		}
@@ -750,7 +750,13 @@ func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bo
 		if undecided {
 			grants := setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], nil)
 			if setup.PhotoTextConsent != nil {
-				err = setup.Service.grantProfileConsentUngated(ctx, setup.Service.profiles[setup.Selected], nil)
+				var consented bool
+				var expiresAt *time.Time
+				consented, expiresAt, err = setup.PhotoTextConsent(ctx)
+				if err != nil || !consented {
+					return err
+				}
+				err = setup.Service.grantProfileConsentUngated(ctx, setup.Service.profiles[setup.Selected], expiresAt)
 				active = err == nil
 			} else if setup.Previous != nil {
 				old := setup.Previous

@@ -42,27 +42,27 @@ func hasImageQueryBinding(profiles map[string]processing.ProfileConfig) bool {
 	return false
 }
 
-func hasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles map[string]processing.ProfileConfig) (bool, error) {
+func hasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles map[string]processing.ProfileConfig) (bool, *time.Time, error) {
 	for _, profile := range profiles {
 		_, fingerprints, err := document.CanonicalProfile(profile.Profile)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		for _, binding := range profile.Profile.Embeddings {
 			provider := profile.EmbeddingProviders[binding.Name]
 			if binding.InputKind == document.EmbeddingInputImage || provider == nil || !provider.Descriptor().SupportsTextQuery {
 				continue
 			}
-			_, err := catalog.AuthorizeProviderOperation(ctx, store.ProviderOperationAuthorizationRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}})
+			authorization, err := catalog.AuthorizeProviderOperation(ctx, store.ProviderOperationAuthorizationRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}})
 			if err == nil {
-				return true, nil
+				return true, authorization.ExpiresAt(), nil
 			}
 			if !errors.Is(err, store.ErrProcessingConsentRequired) && !errors.Is(err, store.ErrProcessingConsentExpired) && !errors.Is(err, store.ErrProcessingConsentRevoked) {
-				return false, err
+				return false, nil, err
 			}
 		}
 	}
-	return false, nil
+	return false, nil, nil
 }
 
 var installPhotoRuntime = embedlocal.Install

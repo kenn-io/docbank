@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -150,18 +151,28 @@ func TestLocalPhotosRequireConsentedTextProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, hasTextEmbedding(nil))
 	require.True(t, hasTextEmbedding(profiles))
-	active, err := hasConsentedTextQuery(t.Context(), catalog, profiles)
+	active, expiry, err := hasConsentedTextQuery(t.Context(), catalog, profiles)
 	require.NoError(t, err)
 	require.False(t, active)
+	require.Nil(t, expiry)
 	profile := profiles[config.LocalTextProfile]
 	_, fingerprints, err := document.CanonicalProfile(profile.Profile)
 	require.NoError(t, err)
 	binding := profile.Profile.Embeddings[0]
 	_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}})
 	require.NoError(t, err)
-	active, err = hasConsentedTextQuery(t.Context(), catalog, profiles)
+	active, expiry, err = hasConsentedTextQuery(t.Context(), catalog, profiles)
 	require.NoError(t, err)
 	require.True(t, active)
+	require.Nil(t, expiry)
+	expiresAt := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
+	_, err = catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: "daemon:operator", Scope: "document-processing", ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"query_text"}, ExpiresAt: &expiresAt})
+	require.NoError(t, err)
+	active, expiry, err = hasConsentedTextQuery(t.Context(), catalog, profiles)
+	require.NoError(t, err)
+	require.True(t, active)
+	require.NotNil(t, expiry)
+	require.True(t, expiresAt.Equal(*expiry))
 }
 
 func TestLocalPhotoSetupRestartWithActiveConsent(t *testing.T) {

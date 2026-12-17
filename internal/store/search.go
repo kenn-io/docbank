@@ -1189,9 +1189,7 @@ func (s *Store) photoSearchScopeCountTx(ctx context.Context, tx metadataQuerier,
 	var count int
 	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) `+scopeSQL+`
 		AND EXISTS (SELECT 1 FROM photo_files f JOIN photo_assets a ON a.display_file_id=f.file_id WHERE f.node_id=n.id AND a.kind='photo' AND a.hidden_at IS NULL)
-		AND NOT EXISTS (SELECT 1 FROM visual_preview_generations g WHERE g.content_version_id=n.current_version_id AND g.recipe_fingerprint=`+fmt.Sprintf("$%d", len(args))+` AND g.state IN ('unsupported','failed'))
-		AND NOT (EXISTS (SELECT 1 FROM embedding_jobs j WHERE j.content_version_id=n.current_version_id AND j.input_kind='image' AND j.state='failed' AND j.failure_code NOT IN ('provider_unavailable','authorization'))
-			AND NOT EXISTS (SELECT 1 FROM embedding_heads eh WHERE eh.content_version_id=n.current_version_id AND eh.input_kind='image'))`, args...).Scan(&count)
+		AND NOT EXISTS (SELECT 1 FROM visual_preview_generations g WHERE g.content_version_id=n.current_version_id AND g.recipe_fingerprint=`+fmt.Sprintf("$%d", len(args))+` AND g.state IN ('unsupported','failed'))`, args...).Scan(&count)
 	return count, err
 }
 
