@@ -131,6 +131,7 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 func ollamaBaseName(model string) string {
 	model = strings.TrimPrefix(model, "ollama:")
 	model = strings.TrimPrefix(model, "registry.ollama.ai/")
+	model = strings.TrimPrefix(model, "hf.co/")
 	model = strings.TrimPrefix(model, "library/")
 	model, _, _ = strings.Cut(model, ":")
 	return model
@@ -407,6 +408,16 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	if catalogued {
 		input.Document.Template = info.DocumentPrefix + "{{content}}"
 		input.Query.Template = info.QueryPrefix + "{{content}}"
+		if !direct && p.InputKind == string(document.EmbeddingInputRenditionChunk) && info.MaxTokens > 2 {
+			limit := info.MaxTokens - 2
+			if p.Chunk.MaxTokens > limit {
+				p.Chunk.MaxTokens = limit
+				p.Chunk.OverlapTokens = min(p.Chunk.OverlapTokens, limit-1)
+			}
+			if p.MaxInputTokens > limit {
+				p.MaxInputTokens = limit
+			}
+		}
 	}
 	if model == "nomic-embed-text" || catalogued && info.Name == embedlocal.TextModel {
 		input = config.EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileNomic)}

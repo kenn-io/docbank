@@ -111,7 +111,7 @@ func TestLocalTextServerNemotronRenditionChunks(t *testing.T) {
 	target.EmbeddingDimensions = 384
 	_, err = serverEmbedding(source, target, false, "")
 	require.ErrorContains(t, err, "requires text input and 4096 dimensions")
-	for _, model := range []string{"maternion/Nemotron-3.5-Embed-8B-GGUF:Q8_0", "W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M"} {
+	for _, model := range []string{"maternion/Nemotron-3.5-Embed-8B-GGUF:Q8_0", "W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M", "hf.co/W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M"} {
 		t.Run(model, func(t *testing.T) {
 			target := target
 			target.EmbeddingModel = model
@@ -124,6 +124,17 @@ func TestLocalTextServerNemotronRenditionChunks(t *testing.T) {
 			require.Equal(t, 8, profile.Embedder.BatchSize)
 		})
 	}
+}
+
+func TestLocalTextServerModelInputGraniteTokenLimit(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: embedlocal.Granite30MModel, EmbeddingDimensions: 384}
+	candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
+	require.NoError(t, err)
+	profile, err := candidate.EmbeddingProfile("semantic")
+	require.NoError(t, err)
+	assert.Equal(t, 510, profile.Chunk.MaxTokens)
+	assert.Equal(t, 510, profile.MaxInputTokens)
 }
 
 func TestLocalTextServerRetainsContextualText(t *testing.T) {
@@ -565,6 +576,7 @@ func TestLocalTextServerModelInput(t *testing.T) {
 		{"embeddinggemma-2-text-r914f7f8", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"embeddinggemma2-text-f32-768-v1", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"ggml-org/embeddinggemma-300M-GGUF:Q8_0", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
+		{"ollama:hf.co/ggml-org/embeddinggemma-300M-GGUF:Q8_0", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"nomic-embed-text:v1.5", "search_document: synthetic passage", "search_query: synthetic question"},
 		{"ollama:nomic-embed-text", "search_document: synthetic passage", "search_query: synthetic question"},
 		{"library/nomic-embed-text:v1.5", "search_document: synthetic passage", "search_query: synthetic question"},
@@ -574,6 +586,7 @@ func TestLocalTextServerModelInput(t *testing.T) {
 		{"W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M", "passage: synthetic passage", "query: synthetic question"},
 		{"W4D/Nemotron-3.5-Embed-1B-GGUF:Q8_0", "passage: synthetic passage", "query: synthetic question"},
 		{"W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M", "passage: synthetic passage", "query: synthetic question"},
+		{"hf.co/W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M", "passage: synthetic passage", "query: synthetic question"},
 		{"bartowski/granite-embedding-30m-english-GGUF:F16", "synthetic passage", "synthetic question"},
 		{"Example@V2", "synthetic passage", "synthetic question"},
 		{strings.Repeat("m", 200), "synthetic passage", "synthetic question"},
@@ -597,7 +610,7 @@ func TestLocalTextServerModelInput(t *testing.T) {
 			}))
 			defer server.Close()
 			dims := 2
-			if tc.model == embedlocal.Nemotron35Embed8BModel || tc.model == "W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M" {
+			if tc.model == embedlocal.Nemotron35Embed8BModel || strings.Contains(tc.model, "Nemotron-3.5-Embed-8B-GGUF") {
 				dims = 4096
 			}
 			target := processing.LocalTextTarget{EmbeddingServer: server.URL, EmbeddingModel: tc.model, EmbeddingDimensions: dims}
