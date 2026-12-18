@@ -3,8 +3,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -12,6 +14,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/vision"
+	"go.kenn.io/kit/safefileio"
 )
 
 // ImageReaderProfile names every profile and credential binding WithImageReader adds.
@@ -21,11 +24,12 @@ const ImageReaderProfile = "docbank-image-reader"
 // The endpoint is the app's forwarder on this computer, and credential_env
 // names the variable holding the app's own access, never the provider's key.
 type ImageReaderConfig struct {
-	Manager       string `toml:"manager"`
-	Provider      string `toml:"provider"`
-	Model         string `toml:"model"`
-	Endpoint      string `toml:"endpoint"`
-	CredentialEnv string `toml:"credential_env"`
+	Manager        string `toml:"manager"`
+	Provider       string `toml:"provider"`
+	Model          string `toml:"model"`
+	Endpoint       string `toml:"endpoint"`
+	CredentialEnv  string `toml:"credential_env"`
+	CredentialFile string `toml:"credential_file"`
 }
 
 // origin returns the endpoint as a root origin. Only a forwarder on this
@@ -49,7 +53,13 @@ func (c Config) WithImageReader(reader ImageReaderConfig) (Config, error) {
 			return c, fmt.Errorf("[image_reader] %s must be 1-128 characters of plain text", field)
 		}
 	}
-	if !environmentVariablePattern.MatchString(reader.CredentialEnv) {
+	if (reader.CredentialEnv == "") == (reader.CredentialFile == "") {
+		return c, errors.New("[image_reader] set exactly one of credential_env or credential_file")
+	}
+	if reader.CredentialFile != "" && !filepath.IsAbs(reader.CredentialFile) {
+		return c, errors.New("[image_reader] credential_file must be an absolute path")
+	}
+	if reader.CredentialEnv != "" && !environmentVariablePattern.MatchString(reader.CredentialEnv) {
 		return c, errors.New("[image_reader] credential_env must be a variable name")
 	}
 	origin, err := reader.origin()
@@ -83,7 +93,11 @@ func (c Config) WithImageReader(reader ImageReaderConfig) (Config, error) {
 			return c, fmt.Errorf("[rendition_profiles.%s] already reads images with this model at this endpoint", other)
 		}
 	}
-	c.CredentialBindings = withEntry(c.CredentialBindings, name, CredentialBindingConfig{EnvironmentVariable: reader.CredentialEnv})
+	credentialEnv := reader.CredentialEnv
+	if credentialEnv == "" {
+		credentialEnv = "DOCBANK_IMAGE_READER_FILE"
+	}
+	c.CredentialBindings = withEntry(c.CredentialBindings, name, CredentialBindingConfig{EnvironmentVariable: credentialEnv, File: reader.CredentialFile})
 	c.RenditionProfiles = withEntry(c.RenditionProfiles, name, RenditionProfileConfig{
 		AdapterContract: vision.AdapterContract, Model: reader.Model, AuthorizationFingerprint: h("authorization"),
 		CredentialBinding: "credential:" + name, DeploymentFingerprint: deployment, DescriptorID: descriptor.ID,
@@ -111,4 +125,27 @@ func withEntry[V any](m map[string]V, key string, value V) map[string]V {
 	maps.Copy(out, m)
 	out[key] = value
 	return out
+}
+
+// ReadImageReaderCredential reads the managing app's current token.
+func ReadImageReaderCredential(path string) (string, error) {
+	file, err := safefileio.OpenSecretFile(path)
+	if err != nil {
+		return "", errors.New("cannot open image reader credential file")
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.Mode().Perm()&0o077 != 0 {
+		return "", errors.New("image reader credential file must be owner-only")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxSecretBytes+3))
+	if err != nil {
+		return "", errors.New("cannot read image reader credential file")
+	}
+	defer clear(data)
+	value := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+	if !validSecret(value) {
+		return "", errors.New("image reader credential must be a single nonempty token")
+	}
+	return value, nil
 }

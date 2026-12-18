@@ -716,8 +716,8 @@ leaves settled descriptions alone.
 #### Image reader from a managing app
 
 An app that manages Docbank can supply one image model without a terminal setup.
-It writes an `[image_reader]` table and sets the credential variable in the
-daemon's environment, then restarts Docbank:
+It writes an `[image_reader]` table and supplies the credential in an environment
+variable or a private file, then restarts Docbank:
 
 ```toml
 [image_reader]
@@ -728,10 +728,14 @@ endpoint = "http://127.0.0.1:4100"
 credential_env = "DOCBANK_IMAGE_READER_KEY"
 ```
 
+Alternatively, replace `credential_env` with `credential_file = "/absolute/path/to/token"`.
+The file must be owner-only, its parent directories must meet the secret file rules,
+and it must contain one bearer token on one line. Docbank
+reads it for each request, so the app can rotate the token.
+
 The endpoint is the app's forwarder on this computer: `http` on `localhost`, in
 `127.0.0.0/8`, or `::1`. The variable holds the app's own access, never the
-provider's key. Docbank leaves the reader out, and logs why, when the variable
-is empty or a profile or credential binding named `docbank-image-reader` exists.
+provider's key. Docbank leaves the reader out, and logs why, when the credential is unavailable or a profile or credential binding named `docbank-image-reader` exists.
 Settings, Photo descriptions shows the reader and asks once before photos go to
 it. Readers you wrote in `config.toml` come first, and this one describes photos
 while none of them has consent and answers.

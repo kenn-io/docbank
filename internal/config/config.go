@@ -419,6 +419,7 @@ type RenditionRuntimeConfig struct {
 }
 
 type CredentialBindingConfig struct {
+	File                string `toml:"-"`
 	EnvironmentVariable string `toml:"environment_variable"`
 }
 

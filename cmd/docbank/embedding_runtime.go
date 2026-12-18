@@ -40,9 +40,15 @@ func recoverEmbeddingRuntimeSpool(ctx context.Context, spoolDirectory string) er
 	return err
 }
 
-type environmentCredentialSecrets struct{ variables map[string]string }
+type environmentCredentialSecrets struct {
+	variables map[string]string
+	files     map[string]string
+}
 
 func (resolver environmentCredentialSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
+	if path := resolver.files[name]; path != "" {
+		return config.ReadImageReaderCredential(path)
+	}
 	variable, ok := resolver.variables[name]
 	if !ok {
 		return "", errors.New("credential binding is unavailable")

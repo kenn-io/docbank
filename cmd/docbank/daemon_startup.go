@@ -310,7 +310,10 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	managedReader := ""
 	if reader := cfg.ImageReader; reader != nil && !hasOwnReader {
 		withReader, readerErr := cfg.WithImageReader(*reader)
-		if readerErr == nil && os.Getenv(reader.CredentialEnv) == "" {
+		if readerErr == nil && reader.CredentialFile != "" {
+			_, readerErr = config.ReadImageReaderCredential(reader.CredentialFile)
+		}
+		if readerErr == nil && reader.CredentialEnv != "" && os.Getenv(reader.CredentialEnv) == "" {
 			readerErr = fmt.Errorf("environment variable %s is not set", reader.CredentialEnv)
 		}
 		if readerErr != nil {

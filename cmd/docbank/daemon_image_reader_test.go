@@ -117,7 +117,7 @@ func startImageReaderDaemonAt(t *testing.T, root string, cfg config.Config, read
 	file, err := os.OpenFile(filepath.Join(root, "config.toml"), os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
 	_, err = file.WriteString("\n[image_reader]\nmanager = \"" + reader.Manager + "\"\nprovider = \"" + reader.Provider +
-		"\"\nmodel = \"" + reader.Model + "\"\nendpoint = \"" + reader.Endpoint + "\"\ncredential_env = \"" + reader.CredentialEnv + "\"\n")
+		"\"\nmodel = \"" + reader.Model + "\"\nendpoint = \"" + reader.Endpoint + "\"\ncredential_env = \"" + reader.CredentialEnv + "\"\ncredential_file = " + strconv.Quote(reader.CredentialFile) + "\n")
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
 	t.Setenv("DOCBANK_HOME", root)
@@ -260,4 +260,25 @@ func TestInvalidImageReaderDoesNotStopDaemon(t *testing.T) {
 	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable("http://example.com:4100", "synthetic-vision"))
 	defer stop()
 	require.Nil(t, planImageReader(t, daemon).Enabled)
+}
+
+func TestImageReaderCredentialFileSurvivesRestart(t *testing.T) {
+	provider := newReaderServer(t, imageReaderKey, "synthetic")
+	root := t.TempDir()
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	dir, err := os.MkdirTemp(home, ".docbank-reader-test-")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+	path := filepath.Join(dir, "token")
+	require.NoError(t, os.WriteFile(path, []byte(imageReaderKey+"\n"), 0o600))
+	reader := managedReaderTable(provider.URL, "synthetic-vision")
+	reader.CredentialEnv = ""
+	reader.CredentialFile = path
+	stop, daemon := startImageReaderDaemonAt(t, root, config.Default(), reader)
+	turnOnImageReader(t, daemon)
+	stop()
+	stop, daemon = startImageReaderDaemonAt(t, root, config.Default(), reader)
+	defer stop()
+	require.True(t, *planImageReader(t, daemon).Enabled)
 }
