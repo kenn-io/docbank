@@ -38,7 +38,7 @@ const (
 
 	// DefaultDeploymentFingerprint identifies the complete validated local
 	// inference deployment described by DefaultDeploymentIdentity.
-	DefaultDeploymentFingerprint = "8588b534bee016e9981afcba9aeb440662f45af235f20efdb7e84a25384fc8d9"
+	DefaultDeploymentFingerprint = "ef1d6a22b4e82b60877c60d9ab76b31c8f063e00eaa0ae05a31b993fb7f19b20"
 
 	MaxDocumentBytes = int64(64 << 20)
 	MaxResponseBytes = int64(512 << 20)
@@ -65,14 +65,16 @@ type RuntimeDependency struct {
 
 // EngineEnvironment pins output-affecting and model-loading engine settings.
 type EngineEnvironment struct {
-	FlashInferWorkspace   string `json:"FLASHINFER_WORKSPACE_DIR"`
-	HuggingFaceOffline    string `json:"HF_HUB_OFFLINE"`
-	TransformersOffline   string `json:"TRANSFORMERS_OFFLINE"`
-	TritonCache           string `json:"TRITON_CACHE_DIR"`
-	VLLMCache             string `json:"VLLM_CACHE_ROOT"`
-	VLLMCUDACompatibility string `json:"VLLM_ENABLE_CUDA_COMPATIBILITY"`
-	VLLMNoUsageStats      string `json:"VLLM_NO_USAGE_STATS"`
-	VLLMUsageSource       string `json:"VLLM_USAGE_SOURCE"`
+	FlashInferWorkspace       string `json:"FLASHINFER_WORKSPACE_DIR"`
+	HuggingFaceOffline        string `json:"HF_HUB_OFFLINE"`
+	TransformersOffline       string `json:"TRANSFORMERS_OFFLINE"`
+	TritonCacheAutotuning     string `json:"TRITON_CACHE_AUTOTUNING"`
+	TritonCache               string `json:"TRITON_CACHE_DIR"`
+	VLLMCache                 string `json:"VLLM_CACHE_ROOT"`
+	VLLMCUDACompatibility     string `json:"VLLM_ENABLE_CUDA_COMPATIBILITY"`
+	VLLMNoUsageStats          string `json:"VLLM_NO_USAGE_STATS"`
+	VLLMUsageSource           string `json:"VLLM_USAGE_SOURCE"`
+	VLLMWorkerMultiprocMethod string `json:"VLLM_WORKER_MULTIPROC_METHOD"`
 }
 
 // DeploymentIdentity contains every pinned artifact and configuration input
@@ -133,14 +135,14 @@ func DefaultDeploymentIdentity() DeploymentIdentity {
 		EngineCommand: []string{
 			"python3", "-m", "vllm.entrypoints.cli.main", "serve", "/models/glm-ocr",
 			"--host", "0.0.0.0", "--port", "30005", "--served-model-name", "glm-ocr",
-			"--max-model-len", "8192", "--max-num-seqs", "4", "--gpu-memory-utilization", "0.12",
+			"--max-model-len", "8192", "--max-num-seqs", "4", "--gpu-memory-utilization", "0.12", "--kv-cache-memory-bytes", "2684354560",
 			"--speculative-config", `{"method":"mtp","num_speculative_tokens":3}`,
 			"--middleware", "engine_identity.deployment_identity",
 		},
 		EngineEnvironment: EngineEnvironment{
 			FlashInferWorkspace: "/root/.cache/flashinfer", HuggingFaceOffline: "1",
-			TransformersOffline: "1", TritonCache: "/root/.cache/triton", VLLMCache: "/root/.cache/vllm",
-			VLLMCUDACompatibility: "0", VLLMNoUsageStats: "1", VLLMUsageSource: "production-docker-image",
+			TransformersOffline: "1", TritonCacheAutotuning: "1", TritonCache: "/root/.cache/triton", VLLMCache: "/root/.cache/vllm",
+			VLLMCUDACompatibility: "0", VLLMNoUsageStats: "1", VLLMUsageSource: "production-docker-image", VLLMWorkerMultiprocMethod: "spawn",
 		},
 		AdapterSHA256:     DefaultAdapterSHA256,
 		ImageRecipeSHA256: DefaultImageRecipeSHA256, DependencyLockSHA256: DefaultDependencyLockSHA256,

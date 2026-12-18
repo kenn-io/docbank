@@ -33,7 +33,7 @@
     "python3", "-m", "vllm.entrypoints.cli.main", "serve", "/models/glm-ocr",
     "--host", "0.0.0.0", "--port", "30005", "--served-model-name", "glm-ocr",
     "--max-model-len", "8192", "--max-num-seqs", "4",
-    "--gpu-memory-utilization", "0.12", "--speculative-config",
+    "--gpu-memory-utilization", "0.12", "--kv-cache-memory-bytes", "2684354560", "--speculative-config",
     "{\"method\":\"mtp\",\"num_speculative_tokens\":3}", "--middleware",
     "engine_identity.deployment_identity"
   ],
@@ -41,11 +41,13 @@
     "FLASHINFER_WORKSPACE_DIR": "/root/.cache/flashinfer",
     "HF_HUB_OFFLINE": "1",
     "TRANSFORMERS_OFFLINE": "1",
+    "TRITON_CACHE_AUTOTUNING": "1",
     "TRITON_CACHE_DIR": "/root/.cache/triton",
     "VLLM_CACHE_ROOT": "/root/.cache/vllm",
     "VLLM_ENABLE_CUDA_COMPATIBILITY": "0",
     "VLLM_NO_USAGE_STATS": "1",
-    "VLLM_USAGE_SOURCE": "production-docker-image"
+    "VLLM_USAGE_SOURCE": "production-docker-image",
+    "VLLM_WORKER_MULTIPROC_METHOD": "spawn"
   },
   "adapter_sha256": "8d9f2beb16235df29395842ce585db477af11884a4681365cfb49fa5b19a258a",
   "image_recipe_sha256": "5ec4af8625ea3ecab3fef32ee37658f4aa35d50a09769654d978f3a1e40f5dc1",

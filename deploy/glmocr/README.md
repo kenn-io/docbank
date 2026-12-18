@@ -72,7 +72,7 @@ image:
 docker run --rm \
   -v "$GLMOCR_MODEL_ROOT:/models" \
   --entrypoint hf \
-  docbank-glmocr:8588b534bee0 \
+  docbank-glmocr:ef1d6a22b4e8 \
   download zai-org/GLM-OCR \
   --revision ca5d8b3e287e52589e37c28385d9655ee4372f9d \
   --local-dir /models/glm-ocr
@@ -80,7 +80,7 @@ docker run --rm \
 docker run --rm \
   -v "$GLMOCR_MODEL_ROOT:/models" \
   --entrypoint hf \
-  docbank-glmocr:8588b534bee0 \
+  docbank-glmocr:ef1d6a22b4e8 \
   download PaddlePaddle/PP-DocLayoutV3_safetensors \
   --revision 97d101e6db2642e162a1d05392d1b0231c91033e \
   --local-dir /models/pp-doclayout-v3
@@ -139,9 +139,10 @@ nvidia-smi pmon -c 1
 docker stats --no-stream docbank-glmocr-engine-1 docbank-glmocr-api-1
 ```
 
-The vLLM engine reserves 12 percent of GPU memory and accepts four concurrent
-sequences. This setting is sized for a GB10, where the deployment used about
-12.6 GiB; a smaller card may not start. amd64 inference is untested. The SDK uses four region workers and a single-page
+The vLLM engine checks for 12 percent of GPU memory at startup, uses a 2.5 GiB
+KV cache, and accepts four concurrent sequences. The earlier GB10 profile used
+about 12.6 GiB; memory use with this cache setting and amd64 inference remain
+untested. The SDK uses four region workers and a single-page
 layout batch. Triton and the layout model need executable private tmpfs caches
 for JIT-compiled GPU kernels; the rest of each container filesystem is
 read-only.
