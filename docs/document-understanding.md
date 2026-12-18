@@ -956,7 +956,7 @@ ingest without any provider.
 
 For single images on a small GPU, Apple Silicon, or a CPU, use `document/glmocr` with llama.cpp. The `deploy/glmocr` service also handles PDF layout but needs a larger NVIDIA GPU.
 
-Download `GLM-OCR-Q8_0.gguf` and `mmproj-GLM-OCR-Q8_0.gguf` from [ggml-org/GLM-OCR-GGUF at revision 65a42de](https://huggingface.co/ggml-org/GLM-OCR-GGUF/tree/65a42de1148dbed2297e922b5dbc7d9b70c36578). Verify them with `sha256sum`:
+Download `GLM-OCR-Q8_0.gguf` and `mmproj-GLM-OCR-Q8_0.gguf` from [ggml-org/GLM-OCR-GGUF at revision 65a42de](https://huggingface.co/ggml-org/GLM-OCR-GGUF/tree/65a42de1148dbed2297e922b5dbc7d9b70c36578). Verify the files with `sha256sum GLM-OCR-Q8_0.gguf mmproj-GLM-OCR-Q8_0.gguf` on Linux or `shasum -a 256 GLM-OCR-Q8_0.gguf mmproj-GLM-OCR-Q8_0.gguf` on macOS. The output should match:
 
 ```text
 45bc244a6446aff850521dc41f18bc8d7105ad5f0c2c8c28af04e7cc4f4d50b1  GLM-OCR-Q8_0.gguf
