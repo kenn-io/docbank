@@ -107,7 +107,11 @@ func managedReaderTable(endpoint, model string) config.ImageReaderConfig {
 // startImageReaderDaemon serves a daemon whose config.toml holds cfg and the managed reader table.
 func startImageReaderDaemon(t *testing.T, cfg config.Config, reader config.ImageReaderConfig) (stop func(), daemon *daemonconn.Connection) {
 	t.Helper()
-	root := t.TempDir()
+	return startImageReaderDaemonAt(t, t.TempDir(), cfg, reader)
+}
+
+func startImageReaderDaemonAt(t *testing.T, root string, cfg config.Config, reader config.ImageReaderConfig) (stop func(), daemon *daemonconn.Connection) {
+	t.Helper()
 	cfg.Server.APIKey = "synthetic-reader-daemon-key"
 	require.NoError(t, writeDaemonASRConfig(root, cfg))
 	file, err := os.OpenFile(filepath.Join(root, "config.toml"), os.O_APPEND|os.O_WRONLY, 0o600)
@@ -166,7 +170,8 @@ func turnOnImageReader(t *testing.T, daemon *daemonconn.Connection) {
 func TestImageReaderFromAManagingAppDescribesPhotosAfterOneTurnOn(t *testing.T) {
 	provider := newReaderServer(t, imageReaderKey, "RECEIPT")
 	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	root := t.TempDir()
+	stop, daemon := startImageReaderDaemonAt(t, root, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
 	addReaderPhoto(t)
 	require.Zero(t, provider.photos.Load()+int64(photosWithWord(t, daemon, "RECEIPT")), "nothing is sent before consent")
 
@@ -193,10 +198,14 @@ func TestImageReaderFromAManagingAppDescribesPhotosAfterOneTurnOn(t *testing.T) 
 	require.True(t, *plan.Enabled)
 	require.Equal(t, "ready", plan.ReaderState)
 
-	// A reader that changed asks again.
+	// Consent survives a restart, but a changed model asks again.
 	stop()
 	require.NoError(t, daemon.Close())
-	stop, daemon = startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "another-model"))
+	stop, daemon = startImageReaderDaemonAt(t, root, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	require.True(t, *planImageReader(t, daemon).Enabled)
+	stop()
+	require.NoError(t, daemon.Close())
+	stop, daemon = startImageReaderDaemonAt(t, root, config.Default(), managedReaderTable(provider.URL, "another-model"))
 	defer stop()
 	require.False(t, *planImageReader(t, daemon).Enabled)
 }
@@ -273,4 +282,11 @@ func TestImageReaderSaysWhenItsProviderDoesNotAnswer(t *testing.T) {
 	addReaderPhoto(t)
 	require.Equal(t, "unavailable", planImageReader(t, daemon).ReaderState)
 	require.Zero(t, photosWithWord(t, daemon, "RECEIPT"))
+}
+
+func TestInvalidImageReaderDoesNotStopDaemon(t *testing.T) {
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable("http://example.com:4100", "synthetic-vision"))
+	defer stop()
+	require.Nil(t, planImageReader(t, daemon).Enabled)
 }

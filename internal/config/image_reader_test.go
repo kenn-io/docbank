@@ -31,13 +31,12 @@ func TestImageReaderConfigValidation(t *testing.T) {
 			edit(&reader)
 			cfg := Default()
 			cfg.ImageReader = &reader
-			err := cfg.Validate()
+			require.NoError(t, cfg.Validate())
+			_, err := Default().WithImageReader(reader)
 			switch name {
 			case "localhost", "loopback range", "ipv6 loopback":
 				require.NoError(t, err)
 			default:
-				require.Error(t, err)
-				_, err = Default().WithImageReader(reader)
 				require.Error(t, err)
 			}
 		})
@@ -90,9 +89,15 @@ func TestWithImageReaderSkipsCopiedDisclosure(t *testing.T) {
 	managed, err := Default().WithImageReader(imageReader())
 	require.NoError(t, err)
 	user := Default()
-	user.RenditionProfiles["mine"] = managed.RenditionProfiles[ImageReaderProfile]
-	_, err = user.WithImageReader(imageReader())
+	profile := managed.RenditionProfiles[ImageReaderProfile]
+	profile.DeploymentFingerprint = "different deployment"
+	profile.DisclosureFingerprint = "different disclosure"
+	user.RenditionProfiles["mine"] = profile
+	before := user.RenditionProfiles["mine"]
+	result, err := user.WithImageReader(imageReader())
 	require.ErrorContains(t, err, "mine")
+	require.Equal(t, before, result.RenditionProfiles["mine"])
+	require.Len(t, result.RenditionProfiles, 1)
 }
 
 func TestImageReaderTableLoads(t *testing.T) {

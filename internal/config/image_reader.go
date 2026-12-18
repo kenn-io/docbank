@@ -86,7 +86,11 @@ func (c Config) WithImageReader(reader ImageReaderConfig) (Config, error) {
 	deployment := h("deployment")
 	disclosure := vision.DisclosureFingerprint(descriptor, origin, deployment)
 	for other, profile := range c.RenditionProfiles {
-		if profile.DescriptorFingerprint == descriptor.Fingerprint && profile.DisclosureFingerprint == disclosure {
+		if profile.DescriptorFingerprint != descriptor.Fingerprint || profile.Runtime == nil {
+			continue
+		}
+		otherOrigin, err := vision.ValidateOrigin(profile.Runtime.Endpoint, trust)
+		if err == nil && otherOrigin == origin {
 			return c, fmt.Errorf("[rendition_profiles.%s] already reads images with this model at this endpoint", other)
 		}
 	}

@@ -923,9 +923,6 @@ func (c Config) Validate() error {
 	if err := validateProcessingProfiles(c); err != nil {
 		return err
 	}
-	if err := c.ImageReader.validate(); err != nil {
-		return err
-	}
 	if err := c.validateSuppliedMediaEmbeddingProfile(); err != nil {
 		return err
 	}
