@@ -120,27 +120,30 @@
         isn't used.
       </p>
     {:else if photos.plan}
-      <div class="line">
-        {#if photos.plan.enabled}
-          <Chip size="sm" uppercase={false} dot class="on" tone="success">On</Chip>
-        {/if}
-        <span>Set in {photos.plan.manager} · {photos.plan.provider} · {photos.plan.model}</span>
-        {#if !photos.plan.enabled}
-          <Button
-            size="sm"
-            tone="info"
-            surface="soft"
-            disabled={photos.busy}
-            onclick={photos.turnOn}>Turn on</Button
+      <div class="group">
+        <div class="line">
+          <span class="label"
+            >Set in {photos.plan.manager} · {photos.plan.provider} · {photos.plan.model}</span
           >
+          {#if photos.plan.enabled}
+            <Chip size="sm" uppercase={false} dot class="on" tone="success">On</Chip>
+          {:else}
+            <Button
+              size="sm"
+              tone="info"
+              surface="soft"
+              disabled={photos.busy}
+              onclick={photos.turnOn}>Turn on</Button
+            >
+          {/if}
+        </div>
+        {#if !photos.plan.enabled}
+          <p class="note">
+            Turning this on sends photos already in your vault, and new ones, to {photos.plan
+              .provider} as <span class="nowrap">512-pixel</span> copies.
+          </p>
         {/if}
       </div>
-      {#if !photos.plan.enabled}
-        <p class="note">
-          Turning this on sends photos already in your vault, and new ones, to {photos.plan
-            .provider} as <span class="nowrap">512-pixel</span> copies.
-        </p>
-      {/if}
     {/if}
     {#if photos.error}
       <p class="error" role="alert">{photos.error}</p>
@@ -151,22 +154,24 @@
     {/if}
 
     {#if pdfReader && pdfs.plan}
-      <div class="line">
-        <span>Scanned PDFs</span>
-        {#if pdfs.plan.enabled}
-          <Chip size="sm" uppercase={false} dot class="on" tone="success">On</Chip>
-        {:else}
-          <Button size="sm" tone="info" surface="soft" disabled={pdfs.busy} onclick={pdfs.turnOn}
-            >Turn on</Button
-          >
+      <div class="group">
+        <div class="line">
+          <span class="label">Scanned PDFs</span>
+          {#if pdfs.plan.enabled}
+            <Chip size="sm" uppercase={false} dot class="on" tone="success">On</Chip>
+          {:else}
+            <Button size="sm" tone="info" surface="soft" disabled={pdfs.busy} onclick={pdfs.turnOn}
+              >Turn on</Button
+            >
+          {/if}
+        </div>
+        {#if !pdfs.plan.enabled}
+          <p class="note">
+            Turning this on sends the pages without text among the first 20 of each scanned PDF,
+            including ones already in your vault, to {pdfs.plan.provider} as images.
+          </p>
         {/if}
       </div>
-      {#if !pdfs.plan.enabled}
-        <p class="note">
-          Turning this on sends the pages without text among the first 20 of each scanned PDF,
-          including ones already in your vault, to {pdfs.plan.provider} as images.
-        </p>
-      {/if}
     {/if}
     {#if pdfs.error}
       <p class="error" role="alert">{pdfs.error}</p>
@@ -182,7 +187,7 @@
   .reader {
     display: grid;
     justify-items: start;
-    gap: var(--space-4);
+    gap: var(--space-6);
     font-size: var(--font-size-sm);
   }
 
@@ -192,12 +197,23 @@
     color: var(--text-primary);
   }
 
+  /* Both readers share this shape: label left, chip or button right, note under the row. */
+  .group {
+    display: grid;
+    gap: var(--space-2);
+    width: min(100%, 72ch);
+  }
+
   .line {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
     column-gap: var(--space-6);
-    row-gap: var(--space-3);
+    min-height: 2rem;
+  }
+
+  .label {
+    overflow-wrap: anywhere;
   }
 
   /* A ring keeps the pill's shape visible when its tint sits close to the page. */
