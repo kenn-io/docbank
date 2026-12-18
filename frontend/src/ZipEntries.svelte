@@ -163,12 +163,7 @@
               <span class="date">{formatDate(entry.modified)}</span>
             </div>
           {:else}
-            <button
-              type="button"
-              class="entry"
-              title={entry.path}
-              onclick={() => open(entry)}
-            >
+            <button type="button" class="entry" title={entry.path} onclick={() => open(entry)}>
               <span class="path">{entry.path}</span>
               <span class="size">{formatBytes(entry.size)}</span>
               <span class="date">{formatDate(entry.modified)}</span>

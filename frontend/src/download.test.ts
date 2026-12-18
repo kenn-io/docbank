@@ -455,7 +455,12 @@ describe("exact selected-source preview", () => {
           .fn()
           .mockResolvedValueOnce(entryReady())
           .mockResolvedValueOnce(
-            entryBody({ "Content-Digest": `sha-256=:${createHash("sha256").update(forged).digest("base64")}:` }, forged),
+            entryBody(
+              {
+                "Content-Digest": `sha-256=:${createHash("sha256").update(forged).digest("base64")}:`,
+              },
+              forged,
+            ),
           )
           .mockResolvedValue(new Response(null, { status: 204 })),
       );
@@ -489,9 +494,16 @@ describe("exact selected-source preview", () => {
     });
 
     it("explains an unsupported entry reported by the prepare stream", async () => {
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(
-        `${JSON.stringify({ phase: "error", code: "preview_unsupported", detail: "unsupported" })}\n`,
-      )));
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(
+            new Response(
+              `${JSON.stringify({ phase: "error", code: "preview_unsupported", detail: "unsupported" })}\n`,
+            ),
+          ),
+      );
       await expect(read()).rejects.toThrow(/This entry has no browser preview.*HTTP API/);
     });
 

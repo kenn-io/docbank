@@ -226,7 +226,11 @@ it("cites each verified entry after reopening the archive", async () => {
   const facts = screen.getByRole("region", { name: "Archive entry" }).textContent ?? "";
   expect(facts).toContain("b.txt");
   expect(facts).toContain(archiveVersion);
-  await waitFor(() => expect(screen.getByRole("region", { name: "Archive entry" }).textContent).toContain(sha(second)));
+  await waitFor(() =>
+    expect(screen.getByRole("region", { name: "Archive entry" }).textContent).toContain(
+      sha(second),
+    ),
+  );
 });
 
 it("withholds the citation when the received bytes disagree with the entry hash", async () => {
