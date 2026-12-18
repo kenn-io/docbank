@@ -122,6 +122,9 @@ type ServiceConfig struct {
 	WatchProfiles      []string
 	StartPhotoSetup    func(context.Context) string
 	PhotoSetupStatus   func() string
+	// LastPhotoReader names the profile a managing app supplied. Profiles the
+	// person wrote in config.toml describe photos before it.
+	LastPhotoReader string
 }
 
 type configuredProfile struct {
@@ -160,6 +163,7 @@ type Service struct {
 	profiles            map[string]configuredProfile
 	startPhotoSetup     func(context.Context) string
 	photoSetupStatus    func() string
+	lastPhotoReader     string
 	principal           string
 	scope               string
 	spoolDirectory      string
@@ -483,6 +487,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		profiles:         make(map[string]configuredProfile, len(config.Profiles)),
 		startPhotoSetup:  config.StartPhotoSetup,
 		photoSetupStatus: config.PhotoSetupStatus,
+		lastPhotoReader:  config.LastPhotoReader,
 		principal:        config.Principal,
 		scope:            config.Scope,
 		spoolDirectory:   config.SpoolDirectory, clock: config.Clock, lifecycle: config.Lifecycle,
@@ -532,7 +537,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	if service.mediaMaxBytes < 1 || service.mediaMaxBytes > media.MaxMediaSourceBytes {
 		return nil, fmt.Errorf("processing service media byte limit must be between 1 and %d", media.MaxMediaSourceBytes)
 	}
-	registeredRenditions := make(map[string]document.RenditionProvider)
+	registeredRenditions := make(map[renditionRuntimeKey]document.RenditionProvider)
 	registeredEmbeddings := make(map[string]document.EmbeddingProvider)
 	registeredEmbeddingBindings := make(map[embeddingRuntimeBinding]bool)
 	for name, supplied := range config.Profiles {
@@ -595,11 +600,12 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 				catalog: config.Catalog, blobs: config.Blobs, spoolDirectory: config.SpoolDirectory, clock: config.Clock,
 				mediaMaxBytes: service.mediaMaxBytes, visionReadiness: service.requireVisionFingerprint,
 				visionProviderFailed: service.invalidateVisionReadiness, service: service}
-			if existing, exists := registeredRenditions[descriptor.Fingerprint]; !exists {
-				if err := service.renditions.Register(descriptor.Fingerprint, runtime); err != nil {
+			key := renditionRuntimeKey{descriptor.Fingerprint, profile.Rendition.DisclosureFingerprint}
+			if existing, exists := registeredRenditions[key]; !exists {
+				if err := service.renditions.RegisterDisclosed(key.descriptor, key.disclosure, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q: %w", name, err)
 				}
-				registeredRenditions[descriptor.Fingerprint] = supplied.RenditionProvider
+				registeredRenditions[key] = supplied.RenditionProvider
 			} else if !sameProvider(existing, supplied.RenditionProvider) {
 				return nil, fmt.Errorf("processing profile %q rendition provider %q conflicts with "+
 					"another profile's provider for the same descriptor", name, descriptor.ID)

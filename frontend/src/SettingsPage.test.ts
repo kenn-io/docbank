@@ -1228,3 +1228,24 @@ it.each([
     expect(field.getAttribute("aria-invalid")).not.toBe("true");
   },
 );
+
+it("lists Photo descriptions after Search by meaning and opens it from the hash", async () => {
+  serve({
+    "POST /api/v1/processing/image-reader/plans": () =>
+      Response.json({
+        fingerprint: "a".repeat(64),
+        manager: "Example",
+        provider: "Provider",
+        model: "synthetic-model",
+        own_reader: false,
+        enabled: false,
+      }),
+  });
+  open("photo-descriptions");
+  expect(await screen.findByText("Set in Example · Provider · synthetic-model")).toBeTruthy();
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  const labels = within(nav)
+    .getAllByRole("button")
+    .map((button) => button.textContent?.trim());
+  expect(labels.indexOf("Photo descriptions")).toBe(labels.indexOf("Search by meaning") + 1);
+});

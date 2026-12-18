@@ -494,7 +494,10 @@ func configureVision(cfg config.Config, name string, registered map[string]regis
 	inputs := renditionProviderInputs{runtime: storedRuntime, egress: egress, adapterContract: configured.AdapterContract,
 		maxResponseBytes: configured.MaxResponseBytes, credentialEnvironment: credential.EnvironmentVariable}
 	disclosure = processing.RuntimeDisclosure{ImmediateProcessor: configured.AdapterContract, UltimateProcessor: descriptor.ID, Endpoint: profile.Origin, Deployment: configured.DeploymentFingerprint, Model: profile.Model}
-	if existing, ok := registered[descriptor.Fingerprint]; ok {
+	// The descriptor leaves out the endpoint, the disclosure fingerprint binds it, so
+	// two endpoints for one model each get their own provider and credential.
+	key := descriptor.Fingerprint + "/" + configured.DisclosureFingerprint
+	if existing, ok := registered[key]; ok {
 		if !reflect.DeepEqual(existing.inputs, inputs) {
 			return nil, disclosure, errors.New("conflicts with another profile's provider for the same descriptor")
 		}
@@ -512,6 +515,6 @@ func configureVision(cfg config.Config, name string, registered map[string]regis
 		return nil, disclosure, err
 	}
 	bound := &configuredRenditionProvider{RenditionProvider: provider, allowedRenditionRequests: requestFingerprints}
-	registered[descriptor.Fingerprint] = registeredRenditionProvider{provider: bound, allowed: requestFingerprints, inputs: inputs}
+	registered[key] = registeredRenditionProvider{provider: bound, allowed: requestFingerprints, inputs: inputs}
 	return bound, disclosure, nil
 }

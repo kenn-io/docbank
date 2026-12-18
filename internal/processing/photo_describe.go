@@ -196,7 +196,21 @@ func (service *Service) visionProfileNames() []string {
 		}
 	}
 	slices.Sort(names)
+	if i := slices.Index(names, service.lastPhotoReader); i >= 0 && service.lastPhotoReader != "" {
+		names = append(slices.Delete(names, i, i+1), service.lastPhotoReader)
+	}
 	return names
+}
+
+// HasPhotoDescriptionProfilesBesides reports whether a photo description
+// profile other than the named one is configured.
+func (service *Service) HasPhotoDescriptionProfilesBesides(name string) bool {
+	for _, other := range service.visionProfileNames() {
+		if other != name && service.profiles[other].portable.Rendition.Descriptor.ID == vision.ProviderID {
+			return true
+		}
+	}
+	return false
 }
 
 // PhotoDescriptionBackfill admits bounded work for eligible photos once a
@@ -248,8 +262,9 @@ type photoDescriptionTarget struct {
 
 // photoDescriptionTargets lists photos once fewer than workers requests wait,
 // so a large library cannot flood the queue. Fresh photos go to the first ready
-// profile only. Photos with restored unresolved fields also go to the other
-// ready profiles, each at most once, so no photo is described by two providers.
+// profile only. Later ready profiles also list restored photos the query doesn't
+// hold back. At most one description is published, but a photo can be sent to
+// more than one provider.
 func (service *Service) photoVisionTargets(ctx context.Context, logger *slog.Logger, after string, limit, workers int, task string) ([]photoDescriptionTarget, error) {
 	names, err := service.photoDescriptionProfiles(ctx, logger, task)
 	if err != nil {

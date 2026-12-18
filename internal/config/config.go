@@ -545,6 +545,7 @@ type Config struct {
 	Media              MediaConfig                        `toml:"media"`
 	PageRuntime        *pagerender.Profile                `toml:"page_runtime"`
 	EmailPDF           *EmailPDFConfig                    `toml:"email_pdf"`
+	ImageReader        *ImageReaderConfig                 `toml:"image_reader"`
 	Server             ServerConfig                       `toml:"server"`
 	Web                WebConfig                          `toml:"web"`
 	MCP                MCPConfig                          `toml:"mcp"`
@@ -920,6 +921,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := validateProcessingProfiles(c); err != nil {
+		return err
+	}
+	if err := c.ImageReader.validate(); err != nil {
 		return err
 	}
 	if err := c.validateSuppliedMediaEmbeddingProfile(); err != nil {

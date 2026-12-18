@@ -298,6 +298,20 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("configuring embedding runtimes: %w", err)
 	}
+	// A managing app's image reader loads beside any reader the person wrote.
+	// When it can't load, nothing below treats its name as the managed reader.
+	managedReader := ""
+	if reader := cfg.ImageReader; reader != nil {
+		withReader, readerErr := cfg.WithImageReader(*reader)
+		if readerErr == nil && os.Getenv(reader.CredentialEnv) == "" {
+			readerErr = fmt.Errorf("environment variable %s is not set", reader.CredentialEnv)
+		}
+		if readerErr != nil {
+			logger.Warn("image reader from the managing app is not used", "error", readerErr)
+		} else {
+			cfg, managedReader = withReader, config.ImageReaderProfile
+		}
+	}
 	processingProfiles, err := executableProcessingProfiles(cfg, embeddingRuntimes)
 	if err != nil {
 		return nil, fmt.Errorf("configuring executable processing profiles: %w", err)
@@ -445,6 +459,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return photoModels.start(ctx)
 		},
 		PhotoSetupStatus: photoModels.status,
+		LastPhotoReader:  managedReader,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configuring processing service: %w", err)
@@ -556,6 +571,12 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil
 		},
 	}
+	imageReaderSource := api.ImageReaderSource{OwnReader: processingService.HasPhotoDescriptionProfilesBesides(managedReader)}
+	var imageReader *processing.ImageReaderSetup
+	if managedReader != "" {
+		imageReader = &processing.ImageReaderSetup{Service: processingService, Profile: managedReader}
+		imageReaderSource.Manager, imageReaderSource.Provider, imageReaderSource.Model = cfg.ImageReader.Manager, cfg.ImageReader.Provider, cfg.ImageReader.Model
+	}
 	facesEnabled, err := faces.IsEnabled(sigCtx)
 	if err != nil {
 		return nil, fmt.Errorf("checking face suggestions consent: %w", err)
@@ -632,6 +653,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		Jobs:               jobSupervisor, Gate: operationGate, WebURL: p.webURL, BlobRegistry: blobRegistry,
 		WebLoginEnabled: p.webLoginEnabled, APIAddress: p.apiAddr,
 		Processing: processingService, LocalText: localText, PDFText: pdfText, Faces: faces,
+		ImageReader: imageReader, ImageReaderSource: imageReaderSource,
 		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
 			status, err := localTextStatus(ctx, processingProfiles, processingService, localText, layout.Root, startupChoice, restartPending.Load(), configured, inherited, inheritedPhase(phase.Load()))
 			status.PhotoSetup = photoModels.status()

@@ -61,6 +61,8 @@ type Deps struct {
 	RestartForSettings    func(ctx context.Context, openWindow bool) (string, error)
 	LocalText             *processing.LocalTextSetup
 	Faces                 *processing.FaceSetup
+	ImageReader           *processing.ImageReaderSetup
+	ImageReaderSource     ImageReaderSource
 	FaceDownloadBytes     func(context.Context) (int64, error)
 	MissLog               *MissLogService
 	Store                 *store.Store

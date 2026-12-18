@@ -635,8 +635,8 @@ larger. Vision profiles require every `retain_*` flag to be `false`.
 The example below uses a named environment credential and the
 [shared transport settings](#supplied-audio-transcription). Use a root origin, a
 positive request timeout of at most ten minutes, and HTTPS for
-`hosted_provider`. Profiles that share a descriptor must share endpoint,
-credential, and runtime settings.
+`hosted_provider`. Profiles with the same model and endpoint must share
+credential and runtime settings.
 
 Compute both fingerprints with the release binary using the exact model, trust
 boundary, endpoint, and deployment fingerprint for your configuration. This
@@ -712,6 +712,29 @@ whose provider passes its probe. If the probe for the smallest name fails, the
 next consented profile receives the photos. Docbank checks readiness on demand
 when a description starts, and status output does not list it. Automatic work
 leaves settled descriptions alone.
+
+#### Image reader from a managing app
+
+An app that manages Docbank can supply one image model without a terminal setup.
+It writes an `[image_reader]` table and sets the credential variable in the
+daemon's environment, then restarts Docbank:
+
+```toml
+[image_reader]
+manager = "Example"
+provider = "Provider"
+model = "vision-model"
+endpoint = "http://127.0.0.1:4100"
+credential_env = "DOCBANK_IMAGE_READER_KEY"
+```
+
+The endpoint is the app's forwarder on this computer: `http` on `localhost`, in
+`127.0.0.0/8`, or `::1`. The variable holds the app's own access, never the
+provider's key. Docbank leaves the reader out, and logs why, when the variable
+is empty or a profile or credential binding named `docbank-image-reader` exists.
+Settings, Photo descriptions shows the reader and asks once before photos go to
+it. Readers you wrote in `config.toml` come first, and this one describes photos
+while none of them has consent and answers.
 
 A consented explicit build under another provider fingerprint can refresh
 rotation even when the photo already has a description. Pending and accepted
