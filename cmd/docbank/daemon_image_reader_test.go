@@ -180,7 +180,6 @@ func TestImageReaderFromAManagingAppDescribesPhotosAfterOneTurnOn(t *testing.T) 
 	require.Equal(t, "Example", plan.Manager)
 	require.Equal(t, "Synthetic", plan.Provider)
 	require.Equal(t, "synthetic-vision", plan.Model)
-	require.False(t, plan.OwnReader)
 	require.NotNil(t, plan.Enabled)
 	require.False(t, *plan.Enabled)
 	require.Equal(t, "unprobed", plan.ReaderState)
@@ -217,7 +216,6 @@ func TestImageReaderWithoutItsVariableOffersNothing(t *testing.T) {
 	plan := planImageReader(t, daemon)
 	require.Nil(t, plan.Enabled)
 	require.Empty(t, plan.Manager)
-	require.False(t, plan.OwnReader)
 }
 
 func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
@@ -228,7 +226,6 @@ func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
 	stop, daemon := startImageReaderDaemon(t, visionProcessingConfig(t, own.URL, vision.ProviderID), managedReaderTable(managed.URL, "synthetic-vision"))
 	defer stop()
 	plan := planImageReader(t, daemon)
-	require.True(t, plan.OwnReader)
 	require.Nil(t, plan.Enabled)
 	require.Empty(t, plan.Manager)
 	addReaderPhoto(t)
@@ -245,7 +242,6 @@ func TestImageReaderSkipsANameThePersonAlreadyUses(t *testing.T) {
 	plan := planImageReader(t, daemon)
 	require.Nil(t, plan.Enabled, "no managed reader is offered")
 	require.Empty(t, plan.Manager)
-	require.False(t, plan.OwnReader)
 }
 
 func TestImageReaderSaysWhenItsProviderDoesNotAnswer(t *testing.T) {

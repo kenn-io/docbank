@@ -9,11 +9,9 @@ import (
 )
 
 // ImageReaderSource says where the image reader came from. Manager, Provider
-// and Model are empty when no managing app supplied one; OwnReader reports a
-// reader the person wrote in config.toml.
+// and Model are empty when no managing app supplied one.
 type ImageReaderSource struct {
 	Manager, Provider, Model string
-	OwnReader                bool
 }
 
 type ImageReaderApplyRequest struct {
@@ -27,7 +25,6 @@ type ImageReaderPlan struct {
 	Manager     string `json:"manager"`
 	Provider    string `json:"provider"`
 	Model       string `json:"model"`
-	OwnReader   bool   `json:"own_reader"`
 	ReaderState string `json:"reader_state,omitempty" enum:"unprobed,ready,unavailable"`
 }
 
@@ -35,7 +32,7 @@ func registerImageReaderRoutes(api huma.API, d Deps) {
 	type output struct{ Body ImageReaderPlan }
 	source := func(plan processing.LocalTextPlan) ImageReaderPlan {
 		return ImageReaderPlan{LocalTextPlan: fromLocalTextPlan(plan), Manager: d.ImageReaderSource.Manager,
-			Provider: d.ImageReaderSource.Provider, Model: d.ImageReaderSource.Model, OwnReader: d.ImageReaderSource.OwnReader}
+			Provider: d.ImageReaderSource.Provider, Model: d.ImageReaderSource.Model}
 	}
 	huma.Register(api, huma.Operation{OperationID: "planImageReader", Method: http.MethodPost, Path: "/api/v1/processing/image-reader/plans", Summary: "Preview photo description setup"}, func(ctx context.Context, _ *struct{}) (*output, error) {
 		if d.ImageReader == nil {

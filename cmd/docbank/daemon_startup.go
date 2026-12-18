@@ -577,7 +577,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil
 		},
 	}
-	imageReaderSource := api.ImageReaderSource{OwnReader: hasOwnReader}
+	imageReaderSource := api.ImageReaderSource{}
 	var imageReader *processing.ImageReaderSetup
 	if managedReader != "" {
 		imageReader = &processing.ImageReaderSetup{Service: processingService, Profile: managedReader}

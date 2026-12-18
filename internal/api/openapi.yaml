@@ -8266,8 +8266,6 @@ components:
           items:
             type: string
           type: array
-        own_reader:
-          type: boolean
         profile:
           type: string
         profile_fingerprint:
@@ -8306,7 +8304,6 @@ components:
         - manager
         - provider
         - model
-        - own_reader
         - fingerprint
         - vault_uid
         - profile

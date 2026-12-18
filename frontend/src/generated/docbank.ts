@@ -3806,7 +3806,6 @@ export interface ImageReaderPlan {
   manager: string;
   model: string;
   models: string[];
-  own_reader: boolean;
   profile: string;
   profile_fingerprint: string;
   profiles?: LocalTextProfilePlan[];
