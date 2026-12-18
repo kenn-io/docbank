@@ -1,0 +1,30 @@
+name: Start PostgreSQL
+description: Start and wait for the PostgreSQL test server
+inputs:
+  image:
+    description: PostgreSQL image
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        kit-retry 3 5 docker pull "$IMAGE"
+        docker run -d --name docbank-postgres -p 5432:5432 \
+          -e POSTGRES_USER=docbank_test -e POSTGRES_PASSWORD=docbank_test \
+          -e POSTGRES_DB=docbank_test -e PGDATA=/pgdata/data \
+          --tmpfs /pgdata \
+          --health-cmd 'pg_isready -h 127.0.0.1 -U docbank_test -d docbank_test' \
+          --health-interval 5s --health-timeout 5s --health-retries 12 \
+          "$IMAGE"
+        # workflowretry: allow Poll the local service for readiness.
+        while [ "$(docker inspect --format '{{.State.Health.Status}}' docbank-postgres)" = starting ]; do
+          sleep 1
+        done
+        if [ "$(docker inspect --format '{{.State.Health.Status}}' docbank-postgres)" = healthy ]; then
+          exit 0
+        fi
+        docker logs docbank-postgres
+        exit 1

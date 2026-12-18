@@ -60,6 +60,8 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.70.0
 
+      - uses: $/.github/actions/docker-mirror
+
       - name: Build nonroot image and check startup
         run: |
           trap 'docker rm -f docbank-smoke >/dev/null 2>&1 || true' EXIT
