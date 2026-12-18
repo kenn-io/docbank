@@ -9,6 +9,16 @@ import { sessionEmpty } from '../api-transport';
 import { sessionResponse } from '../api-transport';
 import { sessionPhotoPreview } from '../api-transport';
 import { mediaFormData } from '../media-form-data';
+export interface ArchiveEntry {
+  ambiguous: boolean;
+  directory: boolean;
+  encrypted: boolean;
+  modified: string;
+  path: string;
+  size: number;
+  unsupported: boolean;
+}
+
 export interface AssignTagPathRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -10006,6 +10016,15 @@ export interface WorkspaceQueryPageRequest {
   cursor: string;
 }
 
+export interface ZIPEntryPage {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  items: ArchiveEntry[];
+  limit: number;
+  offset: number;
+  total: number;
+}
+
 export type ChallengeDaemonParams = {
 nonce: string;
 };
@@ -10094,6 +10113,7 @@ export type PrepareWebDownloadBody = {
   size: number;
   vault_id?: string;
   version_id: string;
+  zip_entry?: string;
 };
 
 export type PrepareWebDownload200 = {
@@ -11370,6 +11390,25 @@ export const GetVersionPeopleDisclosure = {
   safe: 'safe',
   full: 'full',
 } as const;
+
+export type ListZIPEntriesParams = {
+/**
+ * @minimum 1
+ * @maximum 1000
+ */
+limit?: number;
+/**
+ * @minimum 0
+ */
+offset?: number;
+};
+
+export type GetZIPEntryContentParams = {
+/**
+ * @minLength 1
+ */
+path: string;
+};
 
 export type Health200 = {
   status: string;
@@ -24204,6 +24243,72 @@ export const getVersionPeople = async (versionId: string,
     params?: GetVersionPeopleParams, options?: Parameters<typeof sessionJSON>[1]): Promise<VersionPeople> => {
 
   return sessionJSON<VersionPeople>(getGetVersionPeopleUrl(versionId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getListZIPEntriesUrl = (versionId: string,
+    params?: ListZIPEntriesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/versions/${encodeURIComponent(String(versionId))}/zip-entries?${stringifiedParams}` : `/api/v1/versions/${encodeURIComponent(String(versionId))}/zip-entries`
+}
+
+/**
+ * @summary List sanitized ZIP entries in central directory order
+ */
+export const listZIPEntries = async (versionId: string,
+    params?: ListZIPEntriesParams, options?: Parameters<typeof sessionJSON>[1]): Promise<ZIPEntryPage> => {
+
+  return sessionJSON<ZIPEntryPage>(getListZIPEntriesUrl(versionId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getGetZIPEntryContentUrl = (versionId: string,
+    params: GetZIPEntryContentParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/versions/${encodeURIComponent(String(versionId))}/zip-entries/content?${stringifiedParams}` : `/api/v1/versions/${encodeURIComponent(String(versionId))}/zip-entries/content`
+}
+
+/**
+ * @summary Stream one ZIP entry by its unique sanitized path
+ */
+export const getZIPEntryContent = (versionId: string,
+    params: GetZIPEntryContentParams, options?: Parameters<typeof sessionResponse>[1]) => {
+
+  return sessionResponse<Blob>(getGetZIPEntryContentUrl(versionId,params),
   {
     ...options,
     method: 'GET'
