@@ -44,7 +44,7 @@ func TestLlamaProcess(t *testing.T) {
 		}
 		assert.Contains(t, string(b), `"max_tokens":4096`)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"# Hello world"}}]}`)
+		_, _ = fmt.Fprint(w, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{"finish_reason":"stop","message":{"content":"# Hello world"}}]}`)
 	}))
 	defer s.Close()
 	c := llamaClient(t, s.URL)
@@ -66,7 +66,7 @@ func TestLlamaProcessRejectsWrongModel(t *testing.T) {
 }
 
 func TestLlamaMalformed(t *testing.T) {
-	for _, body := range []string{`{"choices":[]}`, `{"choices":[{},{}]}`, `{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}`, `{"choices":[{"finish_reason":"stop","message":{"content":" "}}]}`, `{"choices":[{"finish_reason":"stop","message":{"content":"<!-- hidden -->"}}]}`, `not json`, string([]byte{255})} {
+	for _, body := range []string{`{"model":"ggml-org/GLM-OCR-GGUF","choices":[]}`, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{},{}]}`, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{"finish_reason":"length","message":{"content":"partial"}}]}`, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{"finish_reason":"stop","message":{"content":" "}}]}`, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{"finish_reason":"stop","message":{"content":"<!-- hidden -->"}}]}`, `not json`, string([]byte{255})} {
 		t.Run(fmt.Sprintf("%q", body), func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -147,7 +147,7 @@ func TestLlamaInputMedia(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		received = string(b)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"text"}}]}`)
+		_, _ = fmt.Fprint(w, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{"finish_reason":"stop","message":{"content":"text"}}]}`)
 	}))
 	defer s.Close()
 	c := llamaClient(t, s.URL)

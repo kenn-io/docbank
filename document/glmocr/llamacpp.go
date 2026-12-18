@@ -146,33 +146,41 @@ func (c *LlamaClient) Process(ctx context.Context, source ocr.Source) (ocr.Resul
 		return ocr.Result{}, err
 	}
 	return c.process(ctx, c.policy.values.Endpoint+"/v1/chat/completions", payload, c.policy.values.MaxResponseBytes, func(body []byte, metrics ocr.RequestMetrics) (ocr.Result, error) {
-		var response struct {
-			Choices []struct {
-				FinishReason string `json:"finish_reason"`
-				Message      struct {
-					Content string `json:"content"`
-				} `json:"message"`
-			} `json:"choices"`
-		}
-		if err := json.Unmarshal(body, &response); err != nil {
-			return ocr.Result{}, err
-		}
-		if len(response.Choices) != 1 || response.Choices[0].FinishReason != "stop" || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
-			return ocr.Result{}, errors.New("invalid or incomplete llama OCR response")
-		}
-		doc := document.SourceDocument{Family: "image", UnitKind: "page", Units: []document.SourceUnit{{Index: 0, Markdown: response.Choices[0].Message.Content}}}
-		normalized, err := document.NormalizeDocument(doc, c.policy.normalize)
-		if err != nil {
-			return ocr.Result{}, err
-		}
-		for _, unit := range normalized.Units {
-			if strings.TrimSpace(unit.Text) != "" {
-				n := source.Size
-				return ocr.Result{Source: doc, Document: normalized, Identity: c.policy.identity, PolicyFingerprint: c.policy.fingerprint, UnitsProcessed: 1, ProviderBytes: &n, Metrics: metrics}, nil
-			}
-		}
-		return ocr.Result{}, errors.New("no text after normalization")
+		return c.convert(body, source, metrics)
 	})
+}
+
+func (c *LlamaClient) convert(body []byte, source ocr.Source, metrics ocr.RequestMetrics) (ocr.Result, error) {
+	var response struct {
+		Model   string `json:"model"`
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return ocr.Result{}, err
+	}
+	if response.Model != LlamaModel {
+		return ocr.Result{}, fmt.Errorf("llama OCR returned model %q, want %q", response.Model, LlamaModel)
+	}
+	if len(response.Choices) != 1 || response.Choices[0].FinishReason != "stop" || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
+		return ocr.Result{}, errors.New("invalid or incomplete llama OCR response")
+	}
+	doc := document.SourceDocument{Family: "image", UnitKind: "page", Units: []document.SourceUnit{{Index: 0, Markdown: response.Choices[0].Message.Content}}}
+	normalized, err := document.NormalizeDocument(doc, c.policy.normalize)
+	if err != nil {
+		return ocr.Result{}, err
+	}
+	for _, unit := range normalized.Units {
+		if strings.TrimSpace(unit.Text) != "" {
+			n := source.Size
+			return ocr.Result{Source: doc, Document: normalized, Identity: c.policy.identity, PolicyFingerprint: c.policy.fingerprint, UnitsProcessed: 1, ProviderBytes: &n, Metrics: metrics}, nil
+		}
+	}
+	return ocr.Result{}, errors.New("no text after normalization")
 }
 
 // Health checks the reported model name, shape, and image support, not file digests.
