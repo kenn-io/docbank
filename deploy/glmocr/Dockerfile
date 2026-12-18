@@ -2,7 +2,7 @@
 FROM vllm/vllm-openai:v0.19.0-ubuntu2404@sha256:69234fc31ff1d5e1687b2f06bba39e0f8c58dd4755f0508dbe0595cd3692b851
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates=20260816ubuntu0.24.04.1 \
+      ca-certificates=20261130ubuntu0.24.04.1 \
     && rm -rf /var/lib/apt/lists/*
 
 ADD --checksum=sha256:fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70 \

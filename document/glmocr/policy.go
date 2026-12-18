@@ -33,12 +33,12 @@ const (
 	DefaultVLLMVersion          = "0.19.0"
 	DefaultEngineAdapterSHA256  = "a2d7233c75ba1d1e73d8a60702afb3b26ecfc3ff0c05e508794fcf6ad77277c6"
 	DefaultAdapterSHA256        = "8d9f2beb16235df29395842ce585db477af11884a4681365cfb49fa5b19a258a"
-	DefaultImageRecipeSHA256    = "d926bd954e91673a2149794f7e3f22bb4f727ecf5dad22113d480d0c8ced2680"
+	DefaultImageRecipeSHA256    = "5ec4af8625ea3ecab3fef32ee37658f4aa35d50a09769654d978f3a1e40f5dc1"
 	DefaultDependencyLockSHA256 = "e52d48a79f807873d8536f6697bf4a0e9624ca46e4977e617ee2c620e3e19515"
 
 	// DefaultDeploymentFingerprint identifies the complete validated local
 	// inference deployment described by DefaultDeploymentIdentity.
-	DefaultDeploymentFingerprint = "2ef0e7b394976f466cc7a2e4d6ddbd1a085416892cbb70d75f46d4f552faaf38"
+	DefaultDeploymentFingerprint = "8588b534bee016e9981afcba9aeb440662f45af235f20efdb7e84a25384fc8d9"
 
 	MaxDocumentBytes = int64(64 << 20)
 	MaxResponseBytes = int64(512 << 20)

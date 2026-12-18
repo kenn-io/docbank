@@ -72,7 +72,7 @@ image:
 docker run --rm \
   -v "$GLMOCR_MODEL_ROOT:/models" \
   --entrypoint hf \
-  docbank-glmocr:2ef0e7b39497 \
+  docbank-glmocr:8588b534bee0 \
   download zai-org/GLM-OCR \
   --revision ca5d8b3e287e52589e37c28385d9655ee4372f9d \
   --local-dir /models/glm-ocr
@@ -80,7 +80,7 @@ docker run --rm \
 docker run --rm \
   -v "$GLMOCR_MODEL_ROOT:/models" \
   --entrypoint hf \
-  docbank-glmocr:2ef0e7b39497 \
+  docbank-glmocr:8588b534bee0 \
   download PaddlePaddle/PP-DocLayoutV3_safetensors \
   --revision 97d101e6db2642e162a1d05392d1b0231c91033e \
   --local-dir /models/pp-doclayout-v3
