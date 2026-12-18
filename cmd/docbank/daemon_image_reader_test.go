@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/safefileio"
 )
 
 const imageReaderKey = "synthetic-app-access"
@@ -281,12 +282,20 @@ func TestImageReaderCredentialFileRecoversAndRotates(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0o700))
 	path := filepath.Join(dir, "token")
+	writeSecret := func(value string) {
+		t.Helper()
+		file, err := safefileio.CreatePrivateFile(path)
+		require.NoError(t, err)
+		_, err = file.WriteString(value)
+		require.NoError(t, err)
+		require.NoError(t, file.Close())
+	}
 	reader := managedReaderTable(provider.URL, "synthetic-vision")
 	reader.CredentialEnv = ""
 	reader.CredentialFile = path
 	stop, daemon := startImageReaderDaemonAt(t, root, config.Default(), reader)
 	require.NotNil(t, planImageReader(t, daemon).Enabled)
-	require.NoError(t, os.WriteFile(path, []byte(imageReaderKey+"\n"), 0o600))
+	writeSecret(imageReaderKey + "\n")
 
 	value, err := config.ReadSecretFile(path)
 	require.NoError(t, err)
@@ -301,7 +310,7 @@ func TestImageReaderCredentialFileRecoversAndRotates(t *testing.T) {
 	require.True(t, *planImageReader(t, daemon).Enabled)
 	addReaderPhoto(t)
 	require.Equal(t, 1, photosWithWord(t, daemon))
-	require.NoError(t, os.WriteFile(path, []byte("invalid token"), 0o600))
+	writeSecret("invalid token")
 	_, err = (environmentCredentialSecrets{files: map[string]string{config.ImageReaderProfile: path}}).ResolveSecret(t.Context(), config.ImageReaderProfile)
 	require.Error(t, err)
 	provider.token.Store("rotated-token")

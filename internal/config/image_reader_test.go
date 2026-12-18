@@ -15,6 +15,7 @@ func imageReader() ImageReaderConfig {
 }
 
 func TestImageReaderConfigValidation(t *testing.T) {
+	tokenPath := filepath.Join(t.TempDir(), "token")
 	for name, tc := range map[string]struct {
 		edit  func(*ImageReaderConfig)
 		valid bool
@@ -27,8 +28,8 @@ func TestImageReaderConfigValidation(t *testing.T) {
 		"https":            {func(r *ImageReaderConfig) { r.Endpoint = "https://127.0.0.1:4100" }, false},
 		"endpoint path":    {func(r *ImageReaderConfig) { r.Endpoint = "http://127.0.0.1:4100/v1" }, false},
 		"relative file":    {func(r *ImageReaderConfig) { r.CredentialEnv = ""; r.CredentialFile = "relative" }, false},
-		"both credentials": {func(r *ImageReaderConfig) { r.CredentialFile = "/token" }, false},
-		"file":             {func(r *ImageReaderConfig) { r.CredentialEnv = ""; r.CredentialFile = "/token" }, true},
+		"both credentials": {func(r *ImageReaderConfig) { r.CredentialFile = tokenPath }, false},
+		"file":             {func(r *ImageReaderConfig) { r.CredentialEnv = ""; r.CredentialFile = tokenPath }, true},
 		"variable name":    {func(r *ImageReaderConfig) { r.CredentialEnv = "not a name" }, false},
 		"missing model":    {func(r *ImageReaderConfig) { r.Model = "" }, false},
 		"control in label": {func(r *ImageReaderConfig) { r.Manager = "Exa\nmple" }, false},
