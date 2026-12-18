@@ -39,9 +39,9 @@ func TestLlamaProcess(t *testing.T) {
 		var payload struct {
 			Temperature *float64 `json:"temperature"`
 		}
-		require.NoError(t, json.Unmarshal(b, &payload))
-		require.NotNil(t, payload.Temperature)
-		assert.Equal(t, float64(0), *payload.Temperature)
+		if assert.NoError(t, json.Unmarshal(b, &payload)) && assert.NotNil(t, payload.Temperature) {
+			assert.Zero(t, *payload.Temperature)
+		}
 		assert.Contains(t, string(b), `"max_tokens":4096`)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"# Hello world"}}]}`)
@@ -83,7 +83,6 @@ func TestLlamaMalformed(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, ocr.ErrorResponseTooLarge, ocr.ErrorKindOf(err))
 	})
-
 }
 
 func TestLlamaHealth(t *testing.T) {
