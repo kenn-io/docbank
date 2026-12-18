@@ -65,6 +65,65 @@ func (s *Store) PackageMembers(ctx context.Context, packageID string, afterOrdin
 	return members, tx.Commit()
 }
 
+// PackageCommittedReceipt identifies the version retained for a sender row.
+type PackageCommittedReceipt struct {
+	PackageID        string `json:"package_id" format:"uuid"`
+	RowID            string `json:"row_id" pattern:"^[0-9a-f]{64}$"`
+	LoadFile         string `json:"load_file"`
+	RowOrdinal       int    `json:"row_ordinal" minimum:"1"`
+	ContentVersionID string `json:"content_version_id" format:"uuid"`
+}
+
+// PackageCommittedReceipts pages committed rows by record key, independently
+// of whether the import published a snapshot.
+func (s *Store) PackageCommittedReceipts(ctx context.Context, packageID, afterRowID string, limit int) ([]PackageCommittedReceipt, error) {
+	if validateUUIDv4(packageID) != nil || afterRowID != "" && !canonical.IsSHA256Hex(afterRowID) || limit < 1 || limit > 250 {
+		return nil, ErrPackageConflict
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM packages WHERE package_id=$1)`, packageID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+	if afterRowID != "" {
+		var rowID string
+		err := tx.QueryRowContext(ctx, `SELECT row_id FROM package_records WHERE package_id=$1 AND row_id=$2`, packageID, afterRowID).Scan(&rowID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrPackageConflict
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT r.record_key,p.load_file,p.row_ordinal,r.content_version_id
+		FROM package_import_receipts r JOIN package_records p ON p.package_id=r.package_id AND p.row_id=r.record_key
+		WHERE r.package_id=$1 AND r.state='committed' AND r.record_key>$2
+		ORDER BY r.record_key LIMIT $3`, packageID, afterRowID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	items := make([]PackageCommittedReceipt, 0)
+	for rows.Next() {
+		item := PackageCommittedReceipt{PackageID: packageID}
+		if err := rows.Scan(&item.RowID, &item.LoadFile, &item.RowOrdinal, &item.ContentVersionID); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return items, tx.Commit()
+}
+
 // PackageRecordRowIDs maps each occurrence on one member page to its retained
 // row key. Occurrences without a retained row are absent from the result.
 func (s *Store) PackageRecordRowIDs(ctx context.Context, packageID string, occurrenceIDs []string) (map[string]string, error) {

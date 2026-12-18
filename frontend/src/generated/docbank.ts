@@ -5120,6 +5120,16 @@ export interface PackageBrowseVolume {
   volume_name: string;
 }
 
+export interface PackageCommittedReceipt {
+  content_version_id: string;
+  load_file: string;
+  package_id: string;
+  /** @pattern ^[0-9a-f]{64}$ */
+  row_id: string;
+  /** @minimum 1 */
+  row_ordinal: number;
+}
+
 export interface PackageContainer {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -5431,6 +5441,22 @@ export interface PackagePreflightRequest {
   source_kind: PackagePreflightRequestSourceKind;
   /** @minLength 1 */
   source_ref: string;
+}
+
+export interface PackageReceiptPage {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @maxLength 64 */
+  after_row_id?: string;
+  /** @maxItems 250 */
+  items: PackageCommittedReceipt[];
+  /**
+     * @minimum 1
+     * @maximum 250
+     */
+  limit: number;
+  /** @maxLength 64 */
+  next_after_row_id?: string;
 }
 
 export interface PackageRecord {
@@ -10691,6 +10717,18 @@ export type ListPackageMembersParams = {
  * @minimum 0
  */
 after_ordinal?: number;
+/**
+ * @minimum 1
+ * @maximum 250
+ */
+limit?: number;
+};
+
+export type ListPackageImportReceiptsParams = {
+/**
+ * @maxLength 64
+ */
+after_row_id?: string;
 /**
  * @minimum 1
  * @maximum 250
@@ -16927,6 +16965,39 @@ export const listPackageMembers = async (packageId: string,
     params?: ListPackageMembersParams, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageMemberPage> => {
 
   return sessionJSON<PackageMemberPage>(getListPackageMembersUrl(packageId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getListPackageImportReceiptsUrl = (packageId: string,
+    params?: ListPackageImportReceiptsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/packages/by-id/${encodeURIComponent(String(packageId))}/receipts?${stringifiedParams}` : `/api/v1/packages/by-id/${encodeURIComponent(String(packageId))}/receipts`
+}
+
+/**
+ * @summary List committed package import receipts
+ */
+export const listPackageImportReceipts = async (packageId: string,
+    params?: ListPackageImportReceiptsParams, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageReceiptPage> => {
+
+  return sessionJSON<PackageReceiptPage>(getListPackageImportReceiptsUrl(packageId,params),
   {
     ...options,
     method: 'GET'
