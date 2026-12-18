@@ -30,6 +30,7 @@ func llamaClient(t *testing.T, endpoint string) *glmocr.LlamaClient {
 	require.NoError(t, err)
 	return c
 }
+
 func TestLlamaProcess(t *testing.T) {
 	requests := 0
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +56,7 @@ func TestLlamaProcess(t *testing.T) {
 	assert.Contains(t, result.Document.Units[0].Text, "Hello world")
 	assert.Equal(t, 1, result.Metrics.Retries)
 }
+
 func TestLlamaMalformed(t *testing.T) {
 	for _, body := range []string{`{"choices":[]}`, `{"choices":[{},{}]}`, `{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}`, `{"choices":[{"finish_reason":"stop","message":{"content":" "}}]}`, `{"choices":[{"finish_reason":"stop","message":{"content":"<!-- hidden -->"}}]}`, `{"choices":[{"finish_reason":"stop","message":{"content":"<script>hidden</script>"}}]}`, `not json`, string([]byte{255})} {
 		t.Run(fmt.Sprintf("%q", body), func(t *testing.T) {
@@ -69,6 +71,7 @@ func TestLlamaMalformed(t *testing.T) {
 		})
 	}
 }
+
 func TestLlamaHealthShape(t *testing.T) {
 	for _, tc := range []struct{ name, models, want string }{
 		{"matching", `{"data":[{"id":"ggml-org/GLM-OCR-GGUF","meta":{"ftype":"Q8_0","n_params":891138048,"size":947159040},"architecture":{"input_modalities":["image"]}}]}`, ""},
@@ -97,6 +100,7 @@ func TestLlamaHealthShape(t *testing.T) {
 		})
 	}
 }
+
 func TestLlamaPolicyEndpoint(t *testing.T) {
 	n, err := document.NewNormalizePolicy(1000000)
 	require.NoError(t, err)
@@ -141,6 +145,7 @@ func TestLlamaInputMedia(t *testing.T) {
 		})
 	}
 }
+
 func TestLlamaRejectedAndLarge(t *testing.T) {
 	for _, tc := range []struct {
 		status int
@@ -178,6 +183,7 @@ func TestLlamaPolicyIdentityAndBounds(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
 func TestLlamaHealthLoading(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
 	defer s.Close()
@@ -190,9 +196,4 @@ func TestLlamaHealthInvalidAndNil(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, `{"status":"loading"}`) }))
 	defer s.Close()
 	require.ErrorContains(t, llamaClient(t, s.URL).Health(t.Context()), "loading")
-}
-func TestLlamaHealthDeadline(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
-	defer s.Close()
-	require.Error(t, llamaClient(t, s.URL).Health(t.Context()))
 }

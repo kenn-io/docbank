@@ -25,8 +25,11 @@ const (
 	LlamaRevision        = "65a42de1148dbed2297e922b5dbc7d9b70c36578"
 	LlamaWeightsSHA256   = "45bc244a6446aff850521dc41f18bc8d7105ad5f0c2c8c28af04e7cc4f4d50b1"
 	LlamaProjectorSHA256 = "9c4b58e33e316ed142eb5dcb41abec3844d3e6e5dc361ffb782c3fa9d175141f"
-	llamaPrompt          = "Text Recognition:"
-	llamaMaxTokens       = 4096
+	// The model metadata reports these values for the pinned Q8_0 revision.
+	llamaModelParams = 891138048
+	llamaModelSize   = 947159040
+	llamaPrompt      = "Text Recognition:"
+	llamaMaxTokens   = 4096
 )
 
 var llamaMediaTypes = map[string]string{"image/png": "image", "image/jpeg": "image", "image/webp": "image"}
@@ -233,11 +236,11 @@ func (c *LlamaClient) Health(ctx context.Context) error {
 	if m.Meta.FType != "Q8_0" {
 		return fmt.Errorf("ftype %q, want Q8_0", m.Meta.FType)
 	}
-	if m.Meta.Params != 891138048 {
-		return fmt.Errorf("n_params %d, want 891138048", m.Meta.Params)
+	if m.Meta.Params != llamaModelParams {
+		return fmt.Errorf("n_params %d, want %d", m.Meta.Params, llamaModelParams)
 	}
-	if m.Meta.Size != 947159040 {
-		return fmt.Errorf("size %d, want 947159040", m.Meta.Size)
+	if m.Meta.Size != llamaModelSize {
+		return fmt.Errorf("size %d, want %d", m.Meta.Size, llamaModelSize)
 	}
 	if slices.Contains(m.Architecture.Modalities, "image") {
 		return nil

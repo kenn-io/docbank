@@ -963,13 +963,15 @@ Download `GLM-OCR-Q8_0.gguf` and `mmproj-GLM-OCR-Q8_0.gguf` from [ggml-org/GLM-O
 9c4b58e33e316ed142eb5dcb41abec3844d3e6e5dc361ffb782c3fa9d175141f  mmproj-GLM-OCR-Q8_0.gguf
 ```
 
+For WebP images, install FFmpeg and ensure both `ffmpeg` and `ffprobe` are on the server's `PATH`. llama-server b13435 needs them to decode WebP.
+
 Start llama-server build b13435 or later, using `-ngl 0` for CPU or `-ngl 99` for GPU:
 
 ```sh
 llama-server -m GLM-OCR-Q8_0.gguf --mmproj mmproj-GLM-OCR-Q8_0.gguf --alias ggml-org/GLM-OCR-GGUF --host 127.0.0.1 --port 30006 -np 1 -ngl 99
 ```
 
-In a local evaluation, a 4 GiB NVIDIA T600 used about 2.2 GB of VRAM and took about 12 seconds per image; four CPU cores took about 25 seconds per image. Results vary by hardware and image.
+In a local evaluation, a 4 GiB NVIDIA T600 used about 2.2 GB of VRAM and took about 12 seconds per image; four CPU cores took about 25 seconds per image. Results vary by hardware and image. When a dense image exceeds the output token limit, the client returns an error rather than partial text.
 
 ```go
 normalize, err := document.NewNormalizePolicy(1_000_000)
