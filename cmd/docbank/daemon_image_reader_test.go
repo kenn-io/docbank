@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -285,14 +286,14 @@ func TestImageReaderCredentialFileRecoversAndRotates(t *testing.T) {
 	stop, daemon = startImageReaderDaemonAt(t, root, config.Default(), reader)
 	defer stop()
 	require.True(t, *planImageReader(t, daemon).Enabled)
+	addReaderPhoto(t)
+	require.Equal(t, 1, photosWithWord(t, daemon, "RECEIPT"))
 	require.NoError(t, os.WriteFile(path, []byte("invalid token"), 0o600))
 	_, err = (environmentCredentialSecrets{files: map[string]string{config.ImageReaderProfile: path}}).ResolveSecret(t.Context(), config.ImageReaderProfile)
 	require.Error(t, err)
 	provider.token.Store("rotated-token")
 	require.NoError(t, os.WriteFile(path, []byte("rotated-token"), 0o600))
-	turnOnImageReader(t, daemon)
-	addReaderPhoto(t)
-	require.Equal(t, 2, photosWithWord(t, daemon, "RECEIPT"))
+	require.Eventually(t, func() bool { return photosWithWord(t, daemon, "RECEIPT") == 2 }, 80*time.Second, time.Second)
 }
 
 func TestImageReaderRejectsMultilineCredential(t *testing.T) {
