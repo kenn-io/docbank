@@ -24305,10 +24305,10 @@ export const getGetZIPEntryContentUrl = (versionId: string,
 /**
  * @summary Stream one ZIP entry by its unique sanitized path
  */
-export const getZIPEntryContent = async (versionId: string,
-    params: GetZIPEntryContentParams, options?: Parameters<typeof sessionJSON>[1]): Promise<Blob> => {
+export const getZIPEntryContent = (versionId: string,
+    params: GetZIPEntryContentParams, options?: Parameters<typeof sessionResponse>[1]) => {
 
-  return sessionJSON<Blob>(getGetZIPEntryContentUrl(versionId,params),
+  return sessionResponse<Blob>(getGetZIPEntryContentUrl(versionId,params),
   {
     ...options,
     method: 'GET'
