@@ -319,6 +319,11 @@ func TestImageReaderCredentialFileRecoversAndRotates(t *testing.T) {
 	wakeDaemon(t)
 	settleDaemon(t)
 	require.Equal(t, 2, photosWithWord(t, daemon))
+
+	provider.token.Store("live-rotated-token")
+	require.NoError(t, os.WriteFile(path, []byte("live-rotated-token"), 0o600))
+	addReaderPhoto(t)
+	require.Equal(t, 3, photosWithWord(t, daemon))
 }
 
 func TestImageReaderRejectsMultilineCredential(t *testing.T) {
