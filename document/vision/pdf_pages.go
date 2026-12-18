@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"strings"
-	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
@@ -59,10 +58,6 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 			if strings.TrimSpace(page.Text) != "" {
 				reason = "text_layer_present"
 			} else {
-				expires, err := time.Parse(time.RFC3339Nano, authorization.ExpiresAt)
-				if err != nil || time.Until(expires) < p.profile.RequestTimeout {
-					return document.RenditionResult{}, provider.Classified(document.RenditionErrorTransient, "insufficient authorization time for PDF page", err)
-				}
 				raw, err := p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, authorization.ExpiresAt)
 				if err != nil {
 					return document.RenditionResult{}, err
