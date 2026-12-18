@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"sync"
 
+	"go.kenn.io/docbank/document"
+
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -29,6 +31,10 @@ func (setup *ImageReaderSetup) Plan(ctx context.Context) (LocalTextPlan, error) 
 	plan := LocalTextPlan{VaultUID: setup.Service.catalog.VaultID(), Profile: setup.Profile, ProfileFingerprint: profile.record.Fingerprint,
 		Managed: true, Models: []string{profile.renderDisclosure.Model}, Flow: operation.Flow, RetainedClasses: operation.RetainedClasses,
 		Scope: photoDiscoveryScope(profile), VectorEffect: "Adds photo descriptions", Server: "local"}
+	if profile.portable.Rendition.AdapterContract == document.PDFPagesAdapterContract {
+		plan.Scope = "Turning this on sends the pages without text among the first 20 of each scanned PDF throughout this vault, including ones already here."
+		plan.VectorEffect = "Adds text from scanned pages"
+	}
 	data, err := json.Marshal(plan, json.Deterministic(true))
 	if err != nil {
 		return plan, err

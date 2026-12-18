@@ -164,6 +164,7 @@ func (service *Service) PDFPageGaps(ctx context.Context, fence SourceFence) ([]P
 // PDFTextRunner admits automatic PDFs through the shared rendition lifecycle.
 type PDFTextRunner struct {
 	Service          *Service
+	Profile          string
 	mu               sync.Mutex
 	skips            map[string]bool
 	skipLimit        int
@@ -171,6 +172,13 @@ type PDFTextRunner struct {
 	passwordFile     os.FileInfo
 	passwordFileErr  string
 	passwordRevision uint64
+}
+
+func (r *PDFTextRunner) profileName() string {
+	if r.Profile != "" {
+		return r.Profile
+	}
+	return PDFTextProfileName
 }
 
 func (r *PDFTextRunner) maxSkips() int {
@@ -182,7 +190,10 @@ func (r *PDFTextRunner) maxSkips() int {
 
 // Initialize grants local consent only when no prior decision exists.
 func (r *PDFTextRunner) Initialize(ctx context.Context) error {
-	p := r.Service.profiles[PDFTextProfileName]
+	if r.profileName() != PDFTextProfileName {
+		return nil
+	}
+	p := r.Service.profiles[r.profileName()]
 	for _, request := range r.Service.profileConsentRequests(p) {
 		_, err := r.Service.catalog.AuthorizeProviderOperation(ctx, request)
 		state, err := processingConsentState(err)
@@ -201,16 +212,23 @@ func (r *PDFTextRunner) targets(ctx context.Context, after string, limit int) ([
 }
 
 func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int, includeWaiting bool) ([]store.DocumentSummary, error) {
-	active, err := r.Service.ProfileConsentActive(ctx, PDFTextProfileName)
+	active, err := r.Service.ProfileConsentActive(ctx, r.profileName())
 	if err != nil || !active {
 		return nil, err
 	}
 	r.checkPasswordFile()
-	p := r.Service.profiles[PDFTextProfileName]
+	p := r.Service.profiles[r.profileName()]
 	var out []store.DocumentSummary
 	for len(out) < limit {
 		const pageSize = 1000
-		items, err := r.Service.catalog.PDFTextTargetsAfter(ctx, p.record.Fingerprint, after, p.portable.Rendition.MaxDocumentBytes, pageSize, includeWaiting)
+		var items []store.DocumentSummary
+		var err error
+		if r.profileName() == PDFTextProfileName {
+			items, err = r.Service.catalog.PDFTextTargetsAfter(ctx, p.record.Fingerprint, after, p.portable.Rendition.MaxDocumentBytes, pageSize, includeWaiting)
+		} else {
+			text := r.Service.profiles[PDFTextProfileName]
+			items, err = r.Service.catalog.ScannedPDFTargetsAfter(ctx, text.record.Fingerprint, p.record.Fingerprint, after, p.portable.Rendition.MaxDocumentBytes, pageSize, includeWaiting)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -236,7 +254,7 @@ func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int
 }
 
 func (r *PDFTextRunner) checkPasswordFile() uint64 {
-	p := r.Service.profiles[PDFTextProfileName]
+	p := r.Service.profiles[r.profileName()]
 	if provider, ok := p.provider.(interface{ PDFPasswordsRevision() (os.FileInfo, error) }); ok {
 		info, statErr := provider.PDFPasswordsRevision()
 		errText := ""
@@ -263,7 +281,7 @@ func (r *PDFTextRunner) checkPasswordFile() uint64 {
 
 func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary) error {
 	s := r.Service
-	p := s.profiles[PDFTextProfileName]
+	p := s.profiles[r.profileName()]
 	r.mu.Lock()
 	revision := r.passwordRevision
 	r.mu.Unlock()
@@ -323,11 +341,11 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 
 // UnqueuedPending reports which eligible sources the runner has yet to queue.
 func (r *PDFTextRunner) UnqueuedPending(ctx context.Context) (func(string, int64) bool, error) {
-	active, err := r.Service.ProfileConsentActive(ctx, PDFTextProfileName)
+	active, err := r.Service.ProfileConsentActive(ctx, r.profileName())
 	if err != nil || !active {
 		return nil, err
 	}
-	maxBytes := r.Service.profiles[PDFTextProfileName].portable.Rendition.MaxDocumentBytes
+	maxBytes := r.Service.profiles[r.profileName()].portable.Rendition.MaxDocumentBytes
 	return func(version string, size int64) bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
