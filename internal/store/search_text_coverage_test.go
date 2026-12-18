@@ -186,6 +186,25 @@ func TestPDFTextCandidatesFiltersExactVersions(t *testing.T) {
 	require.Equal(t, map[string]string{nodes[1].CurrentVersionID: testSHA256([]byte(nodes[1].CurrentVersionID + "candidate_serving"))}, got)
 }
 
+func TestScannedPDFTargetsAfter(t *testing.T) {
+	t.Parallel()
+	s, _, nodes, textProfile := collectionCoverageFixture(t, 3)
+	collectionCoveragePublish(t, s, nodes[0], textProfile, "candidate_complete")
+	collectionCoveragePublish(t, s, nodes[1], textProfile, "candidate_serving")
+	collectionCoveragePublish(t, s, nodes[2], textProfile, "candidate_empty")
+	readerProfile := catalogProcessingProfileWith(t, false, func(p *document.ProcessingProfileV1) {
+		p.Rendition.Descriptor.ID = "scanned-pdf-reader"
+	})
+	list := func(includeWaiting bool) []string {
+		items, err := s.ScannedPDFTargetsAfter(t.Context(), textProfile.Fingerprint, readerProfile.Fingerprint, "", 500<<20, 50, includeWaiting)
+		require.NoError(t, err)
+		return versionIDsForLocalText(items)
+	}
+	require.ElementsMatch(t, []string{nodes[1].CurrentVersionID, nodes[2].CurrentVersionID}, list(false))
+	collectionCoveragePublish(t, s, nodes[2], readerProfile, "complete")
+	require.Equal(t, []string{nodes[1].CurrentVersionID}, list(false))
+}
+
 func checkSearchTextCoverageLimitsEvidenceReads(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
