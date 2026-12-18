@@ -131,8 +131,8 @@ func startImageReaderDaemonAt(t *testing.T, root string, cfg config.Config, read
 var photoCount int
 
 // addReaderPhoto imports a photo that differs from every earlier one, lets the
-// daemon finish its previews, and returns the photo's path in the vault.
-func addReaderPhoto(t *testing.T) string {
+// daemon finish its previews.
+func addReaderPhoto(t *testing.T) {
 	t.Helper()
 	photoCount++
 	name := "photo-" + strconv.Itoa(photoCount) + ".jpg"
@@ -141,7 +141,6 @@ func addReaderPhoto(t *testing.T) string {
 	_, err := runCLI(t, "add", path, "--dest", "/photos")
 	require.NoError(t, err)
 	settleDaemon(t)
-	return "/photos/" + name
 }
 
 func photosWithWord(t *testing.T, daemon *daemonconn.Connection, word string) int {
