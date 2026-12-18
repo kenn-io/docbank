@@ -83,7 +83,7 @@ func (c Config) WithImageReader(reader ImageReaderConfig) (Config, error) {
 	disclosure := vision.DisclosureFingerprint(descriptor, origin, deployment)
 	credentialEnv := reader.CredentialEnv
 	if credentialEnv == "" {
-		credentialEnv = "DOCBANK_IMAGE_READER_FILE"
+		credentialEnv = "DOCBANK_IMAGE_READER_FILE" // #nosec G101 -- environment variable name, not a credential.
 	}
 	c.CredentialBindings = withEntry(c.CredentialBindings, name, CredentialBindingConfig{EnvironmentVariable: credentialEnv, File: reader.CredentialFile})
 	c.RenditionProfiles = withEntry(c.RenditionProfiles, name, RenditionProfileConfig{

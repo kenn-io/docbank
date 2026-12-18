@@ -759,6 +759,9 @@ func daemonRepackPage(
 // never becomes due while the test reads the recorded failure.
 var renditionWorkerClock func() time.Time
 
+// processingServiceClock lets in-process tests advance provider retry time.
+var processingServiceClock func() time.Time
+
 // startProcessingJobs registers the daemon jobs that derive data from stored
 // originals. The rendition worker starts only when a provider adapter is
 // bound, so `docbank jobs` never reports rendition work that cannot happen.

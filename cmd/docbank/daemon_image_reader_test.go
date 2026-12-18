@@ -33,9 +33,10 @@ const imageReaderKey = "synthetic-app-access"
 type readerServer struct {
 	*httptest.Server
 
-	photos atomic.Int64
-	token  atomic.Value
-	down   atomic.Bool
+	photos  atomic.Int64
+	token   atomic.Value
+	down    atomic.Bool
+	onProbe func()
 }
 
 func newReaderServer(t *testing.T, token, word string) *readerServer {
@@ -47,13 +48,20 @@ func newReaderServer(t *testing.T, token, word string) *readerServer {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		assert.Equal(t, "Bearer "+reader.token.Load().(string), r.Header.Get("Authorization"))
+		token, ok := reader.token.Load().(string)
+		if !assert.True(t, ok) {
+			return
+		}
+		assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
 		body, err := io.ReadAll(r.Body)
 		if !assert.NoError(t, err) {
 			return
 		}
 		answer := `{"caption":"A page.","tags":["page"],"visible_text":"` + word + `"}`
 		if mediatest.IsVisionProbe(body) {
+			if reader.onProbe != nil {
+				reader.onProbe()
+			}
 			answer = "red,blue"
 		} else {
 			reader.photos.Add(1)
@@ -146,9 +154,9 @@ func addReaderPhoto(t *testing.T) {
 	settleDaemon(t)
 }
 
-func photosWithWord(t *testing.T, daemon *daemonconn.Connection, word string) int {
+func photosWithWord(t *testing.T, daemon *daemonconn.Connection) int {
 	t.Helper()
-	page, err := daemon.BrowsePhotoAlbum(t.Context(), api.PhotoBrowseRequest{Query: api.QueryPayload(`{"text":"` + word + `"}`)})
+	page, err := daemon.BrowsePhotoAlbum(t.Context(), api.PhotoBrowseRequest{Query: api.QueryPayload(`{"text":"RECEIPT"}`)})
 	require.NoError(t, err)
 	return len(page.Items)
 }
@@ -176,7 +184,7 @@ func TestImageReaderFromAManagingAppDescribesPhotosAfterOneTurnOn(t *testing.T) 
 	stop, daemon := startImageReaderDaemonAt(t, root, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
 	addReaderPhoto(t)
 	require.Zero(t, provider.photos.Load(), "nothing is sent before consent")
-	require.Zero(t, photosWithWord(t, daemon, "RECEIPT"))
+	require.Zero(t, photosWithWord(t, daemon))
 
 	plan := planImageReader(t, daemon)
 	require.Equal(t, "Example", plan.Manager)
@@ -194,7 +202,7 @@ func TestImageReaderFromAManagingAppDescribesPhotosAfterOneTurnOn(t *testing.T) 
 	require.Zero(t, provider.photos.Load())
 
 	turnOnImageReader(t, daemon)
-	require.Equal(t, 1, photosWithWord(t, daemon, "RECEIPT"), "the photo is found by the word printed on it")
+	require.Equal(t, 1, photosWithWord(t, daemon), "the photo is found by the word printed on it")
 	plan = planImageReader(t, daemon)
 	require.True(t, *plan.Enabled)
 
@@ -252,7 +260,7 @@ func TestImageReaderDoesNotDescribeWhenProviderDoesNotAnswer(t *testing.T) {
 	defer stop()
 	turnOnImageReader(t, daemon)
 	addReaderPhoto(t)
-	require.Zero(t, photosWithWord(t, daemon, "RECEIPT"))
+	require.Zero(t, photosWithWord(t, daemon))
 }
 
 func TestInvalidImageReaderDoesNotStopDaemon(t *testing.T) {
@@ -263,7 +271,12 @@ func TestInvalidImageReaderDoesNotStopDaemon(t *testing.T) {
 }
 
 func TestImageReaderCredentialFileRecoversAndRotates(t *testing.T) {
+	var offset atomic.Int64
+	previousClock := processingServiceClock
+	processingServiceClock = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	t.Cleanup(func() { processingServiceClock = previousClock })
 	provider := newReaderServer(t, imageReaderKey, "RECEIPT")
+	provider.onProbe = func() { offset.Store(0) }
 	root := t.TempDir()
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0o700))
@@ -280,20 +293,23 @@ func TestImageReaderCredentialFileRecoversAndRotates(t *testing.T) {
 	require.Equal(t, imageReaderKey, value)
 	turnOnImageReader(t, daemon)
 	addReaderPhoto(t)
-	require.Equal(t, 1, photosWithWord(t, daemon, "RECEIPT"))
+	require.Equal(t, 1, photosWithWord(t, daemon))
 	stop()
 	require.NoError(t, os.Remove(path))
 	stop, daemon = startImageReaderDaemonAt(t, root, config.Default(), reader)
 	defer stop()
 	require.True(t, *planImageReader(t, daemon).Enabled)
 	addReaderPhoto(t)
-	require.Equal(t, 1, photosWithWord(t, daemon, "RECEIPT"))
+	require.Equal(t, 1, photosWithWord(t, daemon))
 	require.NoError(t, os.WriteFile(path, []byte("invalid token"), 0o600))
 	_, err = (environmentCredentialSecrets{files: map[string]string{config.ImageReaderProfile: path}}).ResolveSecret(t.Context(), config.ImageReaderProfile)
 	require.Error(t, err)
 	provider.token.Store("rotated-token")
 	require.NoError(t, os.WriteFile(path, []byte("rotated-token"), 0o600))
-	require.Eventually(t, func() bool { return photosWithWord(t, daemon, "RECEIPT") == 2 }, 80*time.Second, time.Second)
+	offset.Store(int64(2 * time.Minute))
+	wakeDaemon(t)
+	settleDaemon(t)
+	require.Equal(t, 2, photosWithWord(t, daemon))
 }
 
 func TestImageReaderRejectsMultilineCredential(t *testing.T) {
