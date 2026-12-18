@@ -111,3 +111,17 @@ func writeImageReaderTOML(t *testing.T, root, body string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(body), 0o600))
 }
+
+func TestWithPDFReader(t *testing.T) {
+	cfg, err := Default().WithImageReader(imageReader())
+	require.NoError(t, err)
+	derived, err := cfg.WithPDFReader(ImageReaderProfile)
+	require.NoError(t, err)
+	require.NoError(t, derived.Validate())
+	name := ImageReaderProfile + "-pdf-pages"
+	require.Equal(t, cfg.RenditionProfiles[ImageReaderProfile].CredentialBinding, derived.RenditionProfiles[name].CredentialBinding)
+	require.NotEqual(t, cfg.ProcessingProfiles[ImageReaderProfile].ConsentFingerprint, derived.ProcessingProfiles[name].ConsentFingerprint)
+	require.Equal(t, 524288, derived.ProcessingProfiles[name].MaxDocumentChars)
+	_, err = derived.WithPDFReader(ImageReaderProfile)
+	require.ErrorContains(t, err, "already defined")
+}
