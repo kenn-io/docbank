@@ -54,7 +54,8 @@ type Connection struct {
 
 	// pinned is set only on ownership-proven connections. A transfer
 	// connection repeats the proof against this record.
-	pinned *pinnedDaemon
+	pinned     *pinnedDaemon
+	exclusions *exclusionSnapshot
 }
 
 // ErrBackupRepositoryNotConfigured identifies only the absent configuration
@@ -377,25 +378,56 @@ func New(baseURL, apiKey string) *Connection {
 // APIKeyExclusionPolicy is an opaque, fixed policy that refuses one API key.
 // It retains only a hash of the forbidden value and reveals neither the value
 // nor its hash to callers.
-type APIKeyExclusionPolicy func(*Connection) bool
+type APIKeyExclusionPolicy func(*Connection) error
+
+// ErrAPIKeyExclusionOverflow means the authenticated exclusion proof exceeds its bound.
+var ErrAPIKeyExclusionOverflow = fmt.Errorf("standalone MCP HTTP supports at most %d resolved named API keys", config.MaxExclusionKeys)
+
+var errAPIKeyExcluded = errors.New("API key excluded")
 
 // NewAPIKeyExclusionPolicy builds a fixed policy for an independently bound
 // credential. The raw forbidden value is not captured by the returned policy.
 func NewAPIKeyExclusionPolicy(forbidden string) APIKeyExclusionPolicy {
 	forbiddenHash := sha256.Sum256([]byte(forbidden))
-	return func(c *Connection) bool {
+	return func(c *Connection) error {
 		if c == nil || c.key == "" {
-			return false
+			return errAPIKeyExcluded
 		}
 		keyHash := sha256.Sum256([]byte(c.key))
-		return subtle.ConstantTimeCompare(forbiddenHash[:], keyHash[:]) != 1
+		if subtle.ConstantTimeCompare(forbiddenHash[:], keyHash[:]) == 1 {
+			return errAPIKeyExcluded
+		}
+		if c.exclusions != nil {
+			snapshot := c.exclusions
+			if !snapshot.verified {
+				return errAPIKeyExcluded
+			}
+			if snapshot.data.Overflow {
+				return ErrAPIKeyExclusionOverflow
+			}
+			fingerprint := config.ExclusionFingerprint(snapshot.token, snapshot.nonce, forbiddenHash)
+			for _, candidate := range snapshot.data.Fingerprints {
+				if subtle.ConstantTimeCompare([]byte(fingerprint), []byte(candidate)) == 1 {
+					return errAPIKeyExcluded
+				}
+			}
+		}
+		return nil
 	}
 }
 
 // Allows reports whether the ownership-proven client has a non-empty API key
 // distinct from the policy's forbidden credential.
 func (policy APIKeyExclusionPolicy) Allows(c *Connection) bool {
-	return policy != nil && policy(c)
+	return policy.Check(c) == nil
+}
+
+// Check reports whether the connection meets the exclusion policy.
+func (policy APIKeyExclusionPolicy) Check(c *Connection) error {
+	if policy == nil {
+		return errAPIKeyExcluded
+	}
+	return policy(c)
 }
 
 // Close releases pending and idle transport connections owned by this client.

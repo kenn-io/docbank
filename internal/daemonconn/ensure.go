@@ -163,7 +163,8 @@ func newProvenClientForDial(
 			return errors.New("daemon requests must not redirect")
 		},
 	}
-	owned, proofErr := proveOwnershipWithClient(probeCtx, rec, hc)
+	var exclusions exclusionSnapshot
+	owned, proofErr := proveOwnershipWithExclusions(probeCtx, rec, hc, &exclusions)
 	if !stop() || probeCtx.Err() != nil {
 		return nil, fmt.Errorf("proving daemon ownership: %w", context.Cause(probeCtx))
 	}
@@ -186,6 +187,7 @@ func newProvenClientForDial(
 	c := New("http://"+rec.Address, rec.Metadata[metaAPIKey])
 	c.hc = hc
 	c.pinned = &pinnedDaemon{record: rec}
+	c.exclusions = &exclusions
 	ready = true
 	return c, nil
 }
@@ -753,6 +755,17 @@ func proveEndpointOwnershipWithClient(
 func proveOwnershipWithClient(
 	ctx context.Context, rec kitdaemon.RuntimeRecord, challengeClient *http.Client,
 ) (bool, error) {
+	return proveOwnershipWithExclusions(ctx, rec, challengeClient, nil)
+}
+
+type exclusionSnapshot struct {
+	verified bool
+	token    string
+	nonce    []byte
+	data     config.DaemonKeyExclusions
+}
+
+func proveOwnershipWithExclusions(ctx context.Context, rec kitdaemon.RuntimeRecord, challengeClient *http.Client, snapshot *exclusionSnapshot) (bool, error) {
 	token := rec.Metadata[metaShutdownToken]
 	if token == "" {
 		return false, nil
@@ -782,12 +795,22 @@ func proveOwnershipWithClient(
 		return false, nil
 	}
 	var result struct {
-		Proof string `json:"proof"`
+		Proof           string                     `json:"proof"`
+		Exclusions      config.DaemonKeyExclusions `json:"exclusions"`
+		ExclusionsProof string                     `json:"exclusions_proof"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
 		return false, nil
 	}
-	return config.VerifyDaemonAuthProof(token, nonce, result.Proof), nil
+	if !config.VerifyDaemonAuthProof(token, nonce, result.Proof) {
+		return false, nil
+	}
+	if snapshot != nil {
+		if config.VerifyExclusionsProof(token, nonce, result.Exclusions, result.ExclusionsProof) {
+			*snapshot = exclusionSnapshot{verified: true, token: token, nonce: nonce, data: result.Exclusions}
+		}
+	}
+	return true, nil
 }
 
 // Stop gracefully stops the discovered daemon: token endpoint first,

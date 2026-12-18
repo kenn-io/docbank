@@ -95,15 +95,30 @@ func (lease *daemonLease) bindAPIKeyExclusion(policy daemonconn.APIKeyExclusionP
 	}
 	lease.keyPolicy = policy
 	current := lease.daemonconn
-	rejected := current != nil && !policy.Allows(current)
+	var policyErr error
+	if current != nil {
+		policyErr = credentialPolicyError(policy, current)
+	}
+	rejected := policyErr != nil
 	if rejected {
 		lease.daemonconn = nil
 		lease.generation++
-		lease.acquireErr = errDaemonCredentialReuse
+		lease.acquireErr = policyErr
 	}
 	lease.mu.Unlock()
 	if rejected {
 		_ = lease.close(current)
+		return policyErr
+	}
+	return nil
+}
+
+func credentialPolicyError(policy daemonconn.APIKeyExclusionPolicy, c *daemonconn.Connection) error {
+	err := policy.Check(c)
+	if errors.Is(err, daemonconn.ErrAPIKeyExclusionOverflow) {
+		return err
+	}
+	if err != nil {
 		return errDaemonCredentialReuse
 	}
 	return nil
@@ -147,11 +162,14 @@ func (lease *daemonLease) transferConnection(ctx context.Context) (*daemonconn.C
 		return nil, daemonStartupAcquisitionError(err)
 	}
 	lease.mu.Lock()
-	allowed := lease.keyPolicy == nil || lease.keyPolicy.Allows(c)
+	var policyErr error
+	if lease.keyPolicy != nil {
+		policyErr = credentialPolicyError(lease.keyPolicy, c)
+	}
 	lease.mu.Unlock()
-	if !allowed {
+	if policyErr != nil {
 		_ = lease.close(c)
-		return nil, errDaemonCredentialReuse
+		return nil, policyErr
 	}
 	return c, nil
 }
@@ -201,8 +219,12 @@ func (lease *daemonLease) completeAcquisition(acquiring *daemonAcquisition) {
 	}
 	var rejected *daemonconn.Connection
 	lease.mu.Lock()
-	if err == nil && lease.keyPolicy != nil && !lease.keyPolicy.Allows(c) {
-		acquiring.err = errDaemonCredentialReuse
+	var policyErr error
+	if err == nil && lease.keyPolicy != nil {
+		policyErr = credentialPolicyError(lease.keyPolicy, c)
+	}
+	if policyErr != nil {
+		acquiring.err = policyErr
 		lease.acquireErr = acquiring.err
 		rejected = c
 	} else if err == nil {

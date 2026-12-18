@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
+	"fmt"
 	"image/png"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -258,6 +260,7 @@ func TestDaemonMCPHTTPStartupFailuresReleaseOwnership(t *testing.T) {
 		{name: "unknown config", config: "[mcp.http]\nbogus=true\n", message: "unknown key"},
 		{name: "missing binding", message: "credential_binding is required"},
 		{name: "equal API key", token: "synthetic-api-key", message: "must differ"},
+		{name: "equal client key", config: "[[server.clients]]\nname='notes'\napi_key_env='DOCBANK_MCP_HTTP_TOKEN'\n", token: "synthetic-mcp-bearer", message: "must differ"},
 		{name: "occupied port", token: "synthetic-mcp-bearer", message: "listen for MCP HTTP"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -615,4 +618,69 @@ environment_variable = "SYNTHETIC_MCP_BEARER"
 	assert.Equal(t, http.StatusUnauthorized, response.StatusCode)
 	stop()
 	assertDaemonMCPCleanedUp(t, root, record.Address, address)
+}
+
+func TestDaemonNamedAPIKeyStartup(t *testing.T) {
+	root := daemonMCPEnvironment(t)
+	t.Setenv("DOCBANK_API_KEY", "synthetic-master")
+	require.NoError(t, safefileio.EnsurePrivateDir(root))
+	file, err := safefileio.CreatePrivateFile(filepath.Join(root, "client.key"))
+	require.NoError(t, err)
+	_, err = file.WriteString("synthetic-client")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte("[[server.clients]]\nname='notes'\napi_key_file='client.key'\n"), 0o600))
+	stop := startServe(t)
+	record := waitForDaemon(t, root)
+	client := daemonconn.New("http://"+record.Address, "synthetic-client")
+	_, err = client.API().VaultInfo(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, client.Close())
+	stop()
+	assertDaemonMCPCleanedUp(t, root, record.Address)
+}
+
+func TestStandaloneMCPHTTPNamedKeyLimitAndReconnect(t *testing.T) {
+	root := daemonMCPEnvironment(t)
+	t.Setenv("DOCBANK_API_KEY", "synthetic-master")
+	t.Setenv("SYNTHETIC_MCP_TOKEN", "synthetic-mcp-bearer")
+	var clients strings.Builder
+	for i := range 49 {
+		name := fmt.Sprintf("SYNTHETIC_NAMED_KEY_%d", i)
+		t.Setenv(name, fmt.Sprintf("synthetic-key-%d", i))
+		if i < 48 {
+			fmt.Fprintf(&clients, "[[server.clients]]\nname='client-%d'\napi_key_env='%s'\n", i, name)
+		}
+	}
+	configPrefix := `[mcp.http]
+credential_binding = "credential:inbound"
+[credential_bindings.inbound]
+environment_variable = "SYNTHETIC_MCP_TOKEN"
+`
+	writeConfig := func() {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(configPrefix+clients.String()), 0o600))
+	}
+	writeConfig()
+	stop := startServe(t)
+	server := docmcp.NewServerWithOptions(docmcp.ServerOptions{})
+	handler, err := docmcp.PrepareHTTPHandler(t.Context(), server, "127.0.0.1", docmcp.HTTPOptions{BearerToken: "synthetic-mcp-bearer"})
+	require.NoError(t, err, "48 keys must be accepted")
+	endpoint := httptest.NewServer(handler)
+	t.Cleanup(endpoint.Close)
+	status, body := postDaemonMCP(t, endpoint.URL+"/mcp", "127.0.0.1", "synthetic-mcp-bearer", "tools/call")
+	require.Equal(t, http.StatusOK, status)
+	require.NotContains(t, body, "daemon_key_limit")
+	stop()
+	fmt.Fprintf(&clients, "[[server.clients]]\nname='client-48'\napi_key_env='SYNTHETIC_NAMED_KEY_48'\n")
+	writeConfig()
+	stopAgain := startServe(t)
+	defer stopAgain()
+	status, body = postDaemonMCP(t, endpoint.URL+"/mcp", "127.0.0.1", "synthetic-mcp-bearer", "tools/call")
+	require.Equal(t, http.StatusOK, status)
+	require.Contains(t, body, "at most 48 resolved named API keys")
+	require.NotContains(t, body, "synthetic-key-")
+	_, err = runCLI(t, "mcp", "--transport", "http", "--listen", "127.0.0.1:0")
+	require.ErrorContains(t, err, "at most 48 resolved named API keys")
+	require.NotContains(t, err.Error(), "synthetic-mcp-bearer")
 }

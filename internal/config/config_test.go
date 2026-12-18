@@ -50,6 +50,75 @@ func TestBackupScheduleConfig(t *testing.T) {
 	}
 }
 
+func TestNamedAPIKeys(t *testing.T) {
+	clearServerEnvironment(t)
+	root := privateTestConfigDir(t)
+	t.Setenv("DOCBANK_TEST_NOTES", "synthetic-notes-key")
+	writePrivateSecret(t, filepath.Join(root, "scanner.key"), "synthetic-scanner-key\r\n")
+	longName := strings.Repeat("a", 64)
+	const notes = "[[server.clients]]\nname='notes-job_1.0'\napi_key_env='DOCBANK_TEST_NOTES'\n"
+	scanner := "[[server.clients]]\nname='" + longName + "'\napi_key_file='scanner.key'\n"
+	path := filepath.Join(root, "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte(notes+scanner), 0o600))
+	cfg, err := Load(root)
+	require.NoError(t, err)
+	require.NoError(t, cfg.Validate())
+	require.NoError(t, cfg.ResolveClientKeys(root))
+	assert.Empty(t, cfg.Server.APIKey)
+	assert.Equal(t, "notes-job_1.0", cfg.Server.ClientName("synthetic-notes-key"))
+	assert.Equal(t, longName, cfg.Server.ClientName("synthetic-scanner-key"))
+	assert.Empty(t, cfg.Server.ClientName("synthetic-wrong-key"))
+	assert.NotContains(t, fmt.Sprint(cfg.Server.Clients), "synthetic-")
+
+	cfg.Server.BindAddr = "0.0.0.0"
+	require.ErrorContains(t, cfg.Validate(), "requires an explicit api_key")
+	t.Setenv("DOCBANK_API_KEY", "synthetic-notes-key")
+	cfg, err = Load(root)
+	require.NoError(t, err)
+	require.ErrorContains(t, cfg.ResolveClientKeys(root), "must differ")
+}
+
+func TestNamedAPIKeysRejectInvalidConfig(t *testing.T) {
+	clearServerEnvironment(t)
+	t.Setenv("DOCBANK_TEST_A", "synthetic-key")
+	t.Setenv("DOCBANK_TEST_B", "synthetic-other")
+	t.Setenv("DOCBANK_TEST_EMPTY", "")
+	t.Setenv("DOCBANK_TEST_SPACE", "synthetic key")
+	t.Setenv("DOCBANK_TEST_LONG", strings.Repeat("x", maxSecretBytes+1))
+	const first = "[[server.clients]]\nname='notes'\napi_key_env='DOCBANK_TEST_A'\n"
+	const second = "[[server.clients]]\nname='scanner'\n"
+	for _, tc := range []struct{ name, body, problem string }{
+		{"no name", "[[server.clients]]\napi_key_env='DOCBANK_TEST_A'", "1-64"},
+		{"long name", strings.Replace(first, "notes", strings.Repeat("a", 65), 1), "1-64"},
+		{"bad name", strings.Replace(first, "notes", "Notes/job", 1), "unsupported characters"},
+		{"duplicate name", first + strings.Replace(first, "TEST_A", "TEST_B", 1), "duplicate name"},
+		{"duplicate key", first + second + "api_key_file='private.key'", "must differ"},
+		{"master key", "[server]\napi_key='synthetic-key'\n" + first, "must differ"},
+		{"no source", second, "exactly one"},
+		{"both sources", first + "api_key_file='private.key'", "exactly one"},
+		{"inline key", second + "api_key='synthetic-key'", "unknown key"},
+		{"empty key", second + "api_key_env='DOCBANK_TEST_EMPTY'", "1-4096"},
+		{"whitespace", second + "api_key_env='DOCBANK_TEST_SPACE'", "1-4096"},
+		{"oversize", second + "api_key_env='DOCBANK_TEST_LONG'", "1-4096"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := privateTestConfigDir(t)
+			writePrivateSecret(t, filepath.Join(root, "private.key"), "synthetic-key")
+			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(tc.body), 0o600))
+			cfg, err := Load(root)
+			if err == nil {
+				err = cfg.Validate()
+			}
+			if err == nil {
+				err = cfg.ResolveClientKeys(root)
+			}
+			require.ErrorContains(t, err, tc.problem)
+			assert.NotContains(t, err.Error(), "synthetic")
+			assert.NotContains(t, err.Error(), "private.missing")
+		})
+	}
+}
+
 func TestLoadParsesFile(t *testing.T) {
 	dir := privateTestConfigDir(t)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(
@@ -1576,4 +1645,20 @@ func TestDoclingASRVideoRuntime(t *testing.T) {
 			require.ErrorContains(t, cfg.Validate(), "max_transcript_chars")
 		})
 	}
+}
+
+func TestNamedAPIKeysUnavailableAndPublicOrigin(t *testing.T) {
+	clearServerEnvironment(t)
+	root := privateTestConfigDir(t)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte("[[server.clients]]\nname='missing'\napi_key_file='absent.key'\n"), 0o600))
+	cfg, err := Load(root)
+	require.NoError(t, err)
+	require.NoError(t, cfg.Validate())
+	require.NoError(t, cfg.ResolveClientKeys(root))
+	assert.Empty(t, cfg.Server.ClientName("anything"))
+	writePrivateSecret(t, filepath.Join(root, "absent.key"), "short")
+	cfg.Web.PublicOrigin = "https://example.test"
+	require.ErrorContains(t, cfg.ResolveClientKeys(root), "at least 32")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "absent.key"), []byte("invalid key"), 0o600))
+	require.ErrorContains(t, cfg.ResolveClientKeys(root), "1-4096")
 }

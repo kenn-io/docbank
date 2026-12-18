@@ -517,6 +517,9 @@ type searchProfileError struct{ code, message string }
 func (e *searchProfileError) Error() string { return e.message }
 
 func domainToolError(err error) (*sdkmcp.CallToolResult, bool) {
+	if errors.Is(err, daemonconn.ErrAPIKeyExclusionOverflow) {
+		return toolErrorResult(toolErrorOutput{Code: "daemon_key_limit", Message: daemonconn.ErrAPIKeyExclusionOverflow.Error()})
+	}
 	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
 		return toolErrorResult(toolErrorOutput{Code: "daemon_unavailable", Message: err.Error()})
 	}

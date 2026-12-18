@@ -31279,7 +31279,9 @@ type GetVersionPeopleQuery struct {
 }
 
 type ChallengeDaemonResponse struct {
-	Proof string `json:"proof"`
+	Exclusions      DaemonKeyExclusions `json:"exclusions"`
+	ExclusionsProof string              `json:"exclusions_proof"`
+	Proof           string              `json:"proof"`
 }
 
 type ChallengeAPIKeyResponse struct {
@@ -33306,6 +33308,8 @@ type CustodianAssignment = api.CustodianAssignment
 type CustodianPage = api.CustodianPage
 
 type CustodianResolveRequest = api.CustodianResolveRequest
+
+type DaemonKeyExclusions = config.DaemonKeyExclusions
 
 type DateCandidate = report.DateCandidate
 

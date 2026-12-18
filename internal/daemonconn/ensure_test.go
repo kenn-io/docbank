@@ -1299,3 +1299,53 @@ func TestProveEndpointOwnershipTimeouts(t *testing.T) {
 		})
 	})
 }
+
+func TestNamedKeyExclusionOwnershipAndReconnect(t *testing.T) {
+	const token = "synthetic-shutdown-token"
+	const bearer = "synthetic-named-client-key"
+	t.Setenv("DOCBANK_SYNTHETIC_NAMED_KEY", bearer)
+	start := func(named bool) kitdaemon.RuntimeRecord {
+		cfg := &config.Config{}
+		cfg.Server.APIKey = "synthetic-master-key"
+		if named {
+			cfg.Server.Clients = []config.ServerClientConfig{{Name: "synthetic-client", APIKeyEnv: "DOCBANK_SYNTHETIC_NAMED_KEY"}}
+			require.NoError(t, cfg.ResolveClientKeys(t.TempDir()))
+		}
+		apiServer := api.NewServer(api.Deps{Cfg: *cfg, ShutdownToken: token})
+		t.Cleanup(apiServer.Close)
+		server := httptest.NewServer(apiServer.Handler())
+		t.Cleanup(server.Close)
+		return NewRecord(strings.TrimPrefix(server.URL, "http://"), cfg.Server.APIKey, token, "")
+	}
+	first, err := newProvenClientFor(t.Context(), start(false))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = first.Close() })
+	policy := NewAPIKeyExclusionPolicy(bearer)
+	require.True(t, policy.Allows(first))
+	next, err := newProvenClientFor(t.Context(), start(true))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = next.Close() })
+	require.False(t, NewAPIKeyExclusionPolicy(bearer).Allows(next))
+	transfer, err := next.TransferConnection(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = transfer.Close() })
+	require.False(t, policy.Allows(transfer))
+	require.True(t, NewAPIKeyExclusionPolicy("synthetic-independent-key").Allows(next))
+}
+
+func TestNamedKeyExclusionRejectsStrippedProof(t *testing.T) {
+	const token = "synthetic-shutdown-token"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
+		if !assert.NoError(t, err) {
+			return
+		}
+		assert.NoError(t, json.MarshalWrite(w, map[string]string{"proof": config.DaemonAuthProof(token, nonce)}))
+	}))
+	t.Cleanup(server.Close)
+	record := NewRecord(strings.TrimPrefix(server.URL, "http://"), "synthetic-master-key", token, "")
+	connection, err := newProvenClientFor(t.Context(), record)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = connection.Close() })
+	require.False(t, NewAPIKeyExclusionPolicy("synthetic-independent-key").Allows(connection))
+}

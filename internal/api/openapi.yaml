@@ -3713,6 +3713,23 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    DaemonKeyExclusions:
+      additionalProperties: false
+      properties:
+        fingerprints:
+          items:
+            type: string
+          type: array
+        overflow:
+          type: boolean
+      required:
+        - fingerprints
+        - overflow
+      type: object
+      x-go-type: config.DaemonKeyExclusions
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/config
+        name: config
     DateCandidate:
       additionalProperties: false
       properties:
@@ -24434,10 +24451,16 @@ paths:
               schema:
                 additionalProperties: false
                 properties:
+                  exclusions:
+                    $ref: "#/components/schemas/DaemonKeyExclusions"
+                  exclusions_proof:
+                    type: string
                   proof:
                     type: string
                 required:
                   - proof
+                  - exclusions
+                  - exclusions_proof
                 type: object
           description: Daemon ownership proof
   /api/daemon/key-challenge:

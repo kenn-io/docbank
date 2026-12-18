@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -34,7 +35,7 @@ func TestAuthenticatedSnapshotOwnerIsExplicitAndBrowserRevocationCancelsRequest(
 			entered <- owner
 			<-r.Context().Done()
 			close(canceled)
-		}), "master-key", sessions, "master-owner")
+		}), config.ServerConfig{APIKey: "master-key"}, sessions, "master-owner")
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/workspace/queries", nil)
 		req.Header.Set(WebSessionHeader, token)
 		done := make(chan struct{})
