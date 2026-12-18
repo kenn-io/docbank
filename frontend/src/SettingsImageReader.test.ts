@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import SettingsImageReader from "./SettingsImageReader.svelte";
 
 const plansURL = "/api/v1/processing/image-reader/plans";
@@ -11,7 +11,6 @@ const reader = {
   manager: "Example",
   provider: "Provider",
   model: "synthetic-model",
-  own_reader: false,
   enabled: false,
 };
 
@@ -73,23 +72,11 @@ it("names the source and what is sent, and Turn on posts the consent", async () 
   expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
 });
 
-it.each([
-  [false, "No image reader is set."],
-  [true, "Uses the reader in config.toml."],
-])("without a managed reader (config.toml reader: %s)", async (own_reader, text) => {
-  replies = [{ ...reader, manager: "", provider: "", model: "", own_reader }];
+it("without a managed reader, offers no Turn on", async () => {
+  replies = [{ ...reader, manager: "", provider: "", model: "" }];
   open();
-  expect(await screen.findByText(text)).toBeTruthy();
+  expect(await screen.findByText("No app supplies an image reader.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
-});
-
-it("explains the order when config.toml also sets a reader", async () => {
-  replies = [{ ...reader, own_reader: true }];
-  open();
-  expect(
-    await screen.findByText(/config.toml also sets a reader\. While it has your consent/),
-  ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
 it("says so when the provider doesn't answer", async () => {
@@ -144,4 +131,21 @@ it("reads the plan again when it changed under Turn on", async () => {
   await fireEvent.click(turnOn);
   expect(await screen.findByText("Set in Example · Provider · newer-model")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("acknowledges Turn on and offers a retry when the status read fails", async () => {
+  replies = [reader];
+  open();
+  const turnOn = await screen.findByRole("button", { name: "Turn on" });
+  replies = [Response.json({ detail: "Daemon busy" }, { status: 500 })];
+  await fireEvent.click(turnOn);
+  expect((await screen.findByRole("alert")).textContent?.trim()).toBe(
+    "Photo descriptions are on, but checking the reader failed: Daemon busy",
+  );
+  expect(screen.getByText("On")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
+  replies = [{ ...reader, enabled: true, reader_state: "ready" }];
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(screen.getByText("On")).toBeTruthy();
 });

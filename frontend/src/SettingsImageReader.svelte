@@ -68,13 +68,14 @@
     error = "";
     const signal = controller.signal;
     try {
-      await applyImageReader(
+      const applied = await applyImageReader(
         { plan_fingerprint: plan.fingerprint, consent: true },
         { session, signal },
       );
       if (signal.aborted) return;
+      plan = applied;
       rereads = 0;
-      await read(true);
+      await read();
     } catch (cause) {
       if (signal.aborted) return;
       if (cause instanceof APIError && cause.code === "processing_plan_changed") await read();
@@ -99,7 +100,7 @@
     {#if loading && !plan}
       <p class="loading"><Spinner size={16} /> Reading photo description settings…</p>
     {:else if plan && !managed}
-      <p>{plan.own_reader ? "Uses the reader in config.toml." : "No image reader is set."}</p>
+      <p>No app supplies an image reader.</p>
     {:else if plan}
       <div class="line">
         {#if plan.enabled}
@@ -121,19 +122,16 @@
           <span class="nowrap">512-pixel</span> copies.
         </p>
       {/if}
-      {#if plan.own_reader}
-        <p class="note">
-          config.toml also sets a reader. While it has your consent and answers, it describes new
-          photos first; otherwise this one does. This one can also help with photos that reader
-          isn't taking.
-        </p>
-      {/if}
     {/if}
     {#if error}
       <p class="error" role="alert">{error}</p>
     {/if}
     {#if readError}
-      <p class="error" role="alert">{readError}</p>
+      <p class="error" role="alert">
+        {plan?.enabled
+          ? `Photo descriptions are on, but checking the reader failed: ${readError}`
+          : readError}
+      </p>
       <Button size="sm" onclick={() => void read()}>Try again</Button>
     {/if}
   </div>
