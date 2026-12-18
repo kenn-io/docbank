@@ -1,8 +1,11 @@
 package vision
 
 import (
+	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,4 +35,75 @@ func TestPDFPagesMixed(t *testing.T) {
 	require.Equal(t, "scanned words", result.Evidence.Units[0].Text)
 	require.Len(t, result.Evidence.Omissions, 1)
 	require.Equal(t, "text_layer_present", result.Evidence.Omissions[0].Reason)
+}
+
+func TestPDFPagesLimitsAndRetry(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(mediatest.VisionCompletion(`{"text":"` + strings.Repeat("x", 16<<10) + `"}`))
+	}))
+	defer server.Close()
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+	require.NoError(t, err)
+	data := mediatest.PDFScanPages(21)
+	newUpload := func() *mediatest.Upload {
+		return mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+	}
+	upload := newUpload()
+	auth := mediatest.Authorization(p.Descriptor(), upload.Metadata())
+	auth.ExpiresAt = time.Now().Add(500 * time.Millisecond).UTC().Format(time.RFC3339Nano)
+	result, err := document.RenderRendition(t.Context(), p, upload, auth)
+	classified, ok := errors.AsType[*document.RenditionProviderError](err)
+	require.True(t, ok)
+	require.Equal(t, document.RenditionErrorTransient, classified.Code())
+	require.Empty(t, result.Evidence.Units)
+	require.Zero(t, calls)
+	upload = newUpload()
+	result, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+	require.NoError(t, err)
+	require.Equal(t, 20, calls)
+	require.Len(t, result.Evidence.Units, 20)
+	require.Len(t, result.Evidence.Omissions, 1)
+	require.Equal(t, "page_limit", result.Evidence.Omissions[0].Reason)
+	require.Equal(t, int64(21), result.Evidence.Omissions[0].Locator.Start)
+}
+
+func TestPDFPagesRejectsBadReplies(t *testing.T) {
+	for _, tc := range []struct{ name, reply, finish string }{
+		{"malformed", `not JSON`, ""},
+		{"missing text", `{"other":"value"}`, ""},
+		{"filtered", `{"text":"words"}`, "content_filter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				body := mediatest.VisionCompletion(tc.reply)
+				if tc.finish != "" {
+					body = bytes.Replace(body, []byte(`"finish_reason":"stop"`), []byte(`"finish_reason":"`+tc.finish+`"`), 1)
+				}
+				_, _ = w.Write(body)
+			}))
+			defer server.Close()
+			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+			require.NoError(t, err)
+			upload := mediatest.NewUpload(mediatest.PDFScanPages(1), document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+			result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+			require.Error(t, err)
+			require.Empty(t, result.Evidence.Units)
+		})
+	}
+}
+
+func TestPDFPagesAllText(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected reader request") }))
+	defer server.Close()
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+	require.NoError(t, err)
+	upload := mediatest.NewUpload(mediatest.PDFTextPages([]string{"first", "second"}, false), document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+	result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+	require.NoError(t, err)
+	require.Empty(t, result.Evidence.Units)
+	require.Len(t, result.Evidence.Omissions, 2)
 }

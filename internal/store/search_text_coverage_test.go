@@ -203,6 +203,15 @@ func TestScannedPDFTargetsAfter(t *testing.T) {
 	require.ElementsMatch(t, []string{nodes[1].CurrentVersionID, nodes[2].CurrentVersionID}, list(false))
 	collectionCoveragePublish(t, s, nodes[2], readerProfile, "complete")
 	require.Equal(t, []string{nodes[1].CurrentVersionID}, list(false))
+	request := renditionJobTestRequest(nodes[1].CurrentVersionID, readerProfile)
+	request.ExecutionIdentity.Authorization.ProviderID = "scanned-pdf-reader"
+	request.ExecutionIdentity.Upload.SHA256 = nodes[1].BlobHash
+	request.ExecutionIdentity.Authorization.SourceSHA256 = nodes[1].BlobHash
+	grantRenditionJobConsent(t, s, request)
+	_, _, err := s.EnqueueRenditionJob(t.Context(), request)
+	require.NoError(t, err)
+	require.Empty(t, list(false))
+	require.Equal(t, []string{nodes[1].CurrentVersionID}, list(true))
 }
 
 func checkSearchTextCoverageLimitsEvidenceReads(t *testing.T, open func(*testing.T) *Store) {
