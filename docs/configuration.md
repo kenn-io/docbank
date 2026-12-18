@@ -739,7 +739,9 @@ The endpoint is the app's forwarder on this computer: `http` on `localhost`, in
 provider's key. Docbank leaves the reader out, and logs why, when the environment
 credential is unavailable, a vision rendition profile exists, or a profile or credential
 binding named `docbank-image-reader` exists in `config.toml`. Settings, Photo
-descriptions shows the reader and asks once before photos go to it.
+descriptions shows the reader and asks once before photos go to it. Consent
+requires the same endpoint, so changing it, including its port, asks for consent
+again. The managing app should keep the forwarder's port fixed across restarts.
 
 A consented explicit build under another provider fingerprint can refresh
 rotation even when the photo already has a description. Pending and accepted
