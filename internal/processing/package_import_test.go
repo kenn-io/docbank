@@ -512,6 +512,37 @@ func TestPackageImportWorkerFileDisappearsDuringStaging(t *testing.T) {
 	require.Equal(t, store.PackageImportSourceChanged, job.FailureCode)
 }
 
+func TestPackageImportWorkerResizedDuringStagingIsSourceChanged(t *testing.T) {
+	t.Parallel()
+	env := newPackageImportTestEnv(t, 2, false)
+	firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
+	require.NoError(t, err)
+	var resized atomic.Bool
+	config := env.config()
+	config.Mutate = func(ctx context.Context, fn func() error) error {
+		if _, headErr := env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey); headErr == nil && resized.CompareAndSwap(false, true) {
+			file := filepath.Join(env.Root, "VOL001", "B.txt")
+			content, readErr := os.ReadFile(file)
+			if readErr != nil {
+				return readErr
+			}
+			if writeErr := os.WriteFile(file, append(content, "extra"...), 0o600); writeErr != nil {
+				return writeErr
+			}
+		}
+		return fn()
+	}
+	worker, err := NewPackageImportWorker(config)
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.ErrorIs(t, err, loadfile.ErrMalformedInput)
+	require.True(t, resized.Load())
+	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, "failed", job.State)
+	require.Equal(t, store.PackageImportSourceChanged, job.FailureCode)
+}
+
 func TestPackageImportWorkerFailsChangedAdmittedBytes(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"B.txt", "B-supplied.txt", "B-1.tif"} {

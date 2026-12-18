@@ -657,6 +657,15 @@ func normalizeCommittedPackageFamily(member *store.CollectionSnapshotMember, rec
 	return nil
 }
 
+// packageSizeChanged marks the resolver's size-change rejection, the only
+// malformed-input error Open and Close can return, as a changed package source.
+func packageSizeChanged(err error) error {
+	if errors.Is(err, loadfile.ErrMalformedInput) {
+		return errors.Join(errPackageSourceChanged, err)
+	}
+	return err
+}
+
 func verifyPackageInputFile(ctx context.Context, resolver *loadfile.Resolver,
 	volume loadfile.Volume, ref loadfile.FileRef,
 ) error {
@@ -669,7 +678,7 @@ func verifyPackageInputFile(ctx context.Context, resolver *loadfile.Resolver,
 	}
 	digest := sha256.New()
 	count, readErr := io.Copy(digest, mediaContextReader{ctx: ctx, r: source})
-	closeErr := source.Close()
+	closeErr := packageSizeChanged(source.Close())
 	if err := errors.Join(readErr, closeErr, ctx.Err()); err != nil {
 		return err
 	}
@@ -963,7 +972,7 @@ func (w *PackageImportWorker) stageFile(ctx context.Context, job store.PackageIm
 		return store.ContentWriteReceipt{}, true, nil
 	}
 	if err != nil {
-		return store.ContentWriteReceipt{}, false, err
+		return store.ContentWriteReceipt{}, false, packageSizeChanged(err)
 	}
 	defer func() {
 		if source != nil {
@@ -1008,7 +1017,7 @@ func (w *PackageImportWorker) stageFile(ctx context.Context, job store.PackageIm
 			return writeErr
 		})
 	})
-	closeErr := source.Close()
+	closeErr := packageSizeChanged(source.Close())
 	source = nil
 	return result, false, errors.Join(err, closeErr)
 }
