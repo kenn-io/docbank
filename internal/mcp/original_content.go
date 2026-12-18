@@ -18,6 +18,11 @@ const (
 	maxOriginalChunk = 256 << 10
 )
 
+var (
+	errOriginalSelectionStale  = errors.New("original content selection is stale")
+	errOriginalVersionNotFound = errors.New("original content version not found on the selected node")
+)
+
 var originalContentTool = toolDefinition{
 	name: "read_document_content", title: "Read original document bytes",
 	description: "Read a base64 byte window from one selected immutable document version, up to 32 MiB. " +
@@ -98,7 +103,7 @@ func (in originalContentInput) checkSelection(ctx context.Context, c *daemonconn
 		return err
 	}
 	if node.Path == "" {
-		return errors.New("original content node is unavailable")
+		return errOriginalSelectionStale
 	}
 	version, err := c.API().GetContentVersion(ctx, &apiclient.GetContentVersionRequestOptions{
 		PathParams: &apiclient.GetContentVersionPath{VersionID: in.ContentVersionID.String()},
@@ -106,9 +111,12 @@ func (in originalContentInput) checkSelection(ctx context.Context, c *daemonconn
 	if err != nil {
 		return err
 	}
+	if version.NodeID != in.NodeID {
+		return errOriginalVersionNotFound
+	}
 	selection := api.OriginalDownloadSelection{VaultID: in.VaultID.String(), NodeID: in.NodeID, BlobHash: in.BlobHash, Size: in.Size}
 	if !selection.Matches(info.VaultID, in.ContentVersionID.String(), *node, *version) {
-		return errors.New("original content version does not match the selection")
+		return errOriginalSelectionStale
 	}
 	return nil
 }

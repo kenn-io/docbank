@@ -10,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
@@ -110,6 +112,14 @@ func TestMCPOriginalContent(t *testing.T) {
 	}
 }
 
+func requireSelectionError(t *testing.T, raw []byte, code string) {
+	t.Helper()
+	result := decodeResult(t, raw)
+	require.Equal(t, true, result["isError"])
+	require.Equal(t, code, objectField(t, result, "structuredContent")["code"])
+	require.NotContains(t, string(raw), "data_base64")
+}
+
 func TestMCPOriginalContentSelection(t *testing.T) {
 	f := newNativeExportFixture(t)
 	selected := f.addFile(t, "selected.txt", "selected")
@@ -129,7 +139,14 @@ func TestMCPOriginalContentSelection(t *testing.T) {
 			}))
 			// An error must carry no original bytes.
 			require.NotContains(t, string(raw), base64.StdEncoding.EncodeToString([]byte("selected")))
-			require.NotZero(t, decodeWireError(t, raw).Code)
+			switch field {
+			case "offset":
+				require.EqualValues(t, -32602, decodeWireError(t, raw).Code)
+			case "node_id", "content_version_id":
+				requireSelectionError(t, raw, "not_found")
+			default:
+				requireSelectionError(t, raw, "download_selection_stale")
+			}
 		})
 	}
 }
@@ -160,8 +177,32 @@ func TestMCPOriginalContentBoundsAndTrash(t *testing.T) {
 		_, _, err = f.catalog.Trash(t.Context(), node.ID, node.Revision)
 		require.NoError(t, err)
 		raw = exportExchange(t, server, "http", "tools/call", map[string]any{"name": "read_document_content", "arguments": args})
-		require.NotZero(t, decodeWireError(t, raw).Code)
+		requireSelectionError(t, raw, "download_selection_stale")
 	}
+}
+
+func TestMCPOriginalContentRechecksSelectionBeforeReturningBytes(t *testing.T) {
+	f := newNativeExportFixture(t)
+	selected := f.addFile(t, "selected.txt", "selected")
+	var requested atomic.Bool
+	wrapped := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/content") {
+			requested.Store(true)
+		}
+		if r.URL.Path == "/api/v1/vault" && requested.Load() {
+			writeDaemonJSON(t, w, api.VaultIdentity{VaultID: testVaultID})
+			return
+		}
+		f.handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(wrapped.Close)
+	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, wrapped.URL))
+	args := map[string]any{"vault_id": f.catalog.VaultID(), "node_id": selected.NodeID,
+		"content_version_id": selected.VersionID, "blob_hash": selected.SHA256, "size": selected.Size}
+	raw := exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "read_document_content", "arguments": args}))
+	require.True(t, requested.Load())
+	requireSelectionError(t, raw, "download_selection_stale")
+	require.NotContains(t, string(raw), base64.StdEncoding.EncodeToString([]byte("selected")))
 }
 
 func TestOriginalChunkRejectsStreamMismatch(t *testing.T) {
@@ -177,6 +218,8 @@ func TestOriginalChunkRejectsStreamMismatch(t *testing.T) {
 				ReadCloser: io.NopCloser(strings.NewReader(tc.bytes)), BlobHash: tc.hash, Size: tc.size,
 			})
 			require.Error(t, err)
+			code, _ := stableDomainError(sanitizedDaemonError(errDaemonRequestFailed, err))
+			require.Empty(t, code, "stream corruption is not a stale selection")
 		})
 	}
 }

@@ -349,6 +349,12 @@ func sanitizedDaemonError(message, cause error) error {
 	if errors.Is(cause, store.ErrProcessingSourceFenceStaleVersion) {
 		facts = daemonconn.ProblemFacts{Code: "stale_version", MappedError: store.ErrProcessingSourceFenceStaleVersion}
 	}
+	if errors.Is(cause, errOriginalSelectionStale) {
+		facts = daemonconn.ProblemFacts{Code: "download_selection_stale"}
+	}
+	if errors.Is(cause, errOriginalVersionNotFound) {
+		facts = daemonconn.ProblemFacts{Code: notFoundCode, MappedError: store.ErrNotFound}
+	}
 	// Answer profile selection can fail locally within a daemon read. Retain
 	// only its stable codes, never the native error or its provider details.
 	if native, ok := errors.AsType[*api.Error](cause); ok {
