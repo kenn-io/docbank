@@ -12,6 +12,7 @@ import (
 	"hash/crc32"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"math"
@@ -1102,4 +1103,21 @@ func TestPDFTextLargeScanPage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 100, page.Pages)
 	require.Equal(t, "synthetic scanned page", page.Text)
+}
+
+func TestRenderPDFPage(t *testing.T) {
+	data := mediatest.PDFTextPages([]string{"", "some text"}, false)
+	page, encoded, err := RenderPDFPage(t.Context(), data, 0, 2, 1600)
+	require.NoError(t, err)
+	require.Equal(t, 2, page.Pages)
+	require.Zero(t, page.Characters)
+	image, err := jpeg.Decode(bytes.NewReader(encoded))
+	require.NoError(t, err)
+	require.Equal(t, 1600, max(image.Bounds().Dx(), image.Bounds().Dy()))
+	page, encoded, err = RenderPDFPage(t.Context(), data, 1, 2, 1600)
+	require.NoError(t, err)
+	require.Positive(t, page.Characters)
+	require.Empty(t, encoded)
+	_, _, err = RenderPDFPage(t.Context(), data, 2, 2, 1600)
+	require.Error(t, err)
 }
