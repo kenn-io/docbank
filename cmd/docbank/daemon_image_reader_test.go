@@ -279,3 +279,28 @@ func TestImageReaderCredentialFileSurvivesRestart(t *testing.T) {
 	defer stop()
 	require.True(t, *planImageReader(t, daemon).Enabled)
 }
+
+func TestImageReaderRejectsMultilineCredential(t *testing.T) {
+	provider := newReaderServer(t, imageReaderKey, "synthetic")
+	t.Run("file", func(t *testing.T) {
+		home, err := os.UserHomeDir()
+		require.NoError(t, err)
+		dir, err := os.MkdirTemp(home, ".docbank-reader-test-")
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+		path := filepath.Join(dir, "token")
+		require.NoError(t, os.WriteFile(path, []byte("first\nsecond\n"), 0o600))
+		reader := managedReaderTable(provider.URL, "synthetic-vision")
+		reader.CredentialEnv = ""
+		reader.CredentialFile = path
+		stop, daemon := startImageReaderDaemon(t, config.Default(), reader)
+		defer stop()
+		require.Nil(t, planImageReader(t, daemon).Enabled)
+	})
+	t.Run("environment", func(t *testing.T) {
+		t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", "first\nsecond")
+		stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+		defer stop()
+		require.Nil(t, planImageReader(t, daemon).Enabled)
+	})
+}

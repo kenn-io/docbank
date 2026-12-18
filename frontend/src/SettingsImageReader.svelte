@@ -74,7 +74,7 @@
     {#if loading && !plan}
       <p class="loading"><Spinner size={16} /> Reading photo description settings…</p>
     {:else if plan && !managed}
-      <p>No app supplies an image reader.</p>
+      <p>No image reader is available. If an app set one up, the Docbank log says why it isn't used.</p>
     {:else if plan}
       <div class="line">
         {#if plan.enabled}

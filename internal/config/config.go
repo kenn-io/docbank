@@ -958,7 +958,7 @@ func (c Config) Validate() error {
 	if c.Server.APIPort < 0 || c.Server.APIPort > 65535 {
 		return errors.New("[server] api_port must be from 0 through 65535")
 	}
-	if c.Server.APIKey != "" && !validSecret(c.Server.APIKey) {
+	if c.Server.APIKey != "" && !ValidSecret(c.Server.APIKey) {
 		return errors.New("[server] api_key must contain 1-4096 bytes without whitespace or control bytes")
 	}
 	if err := ValidateAllowedHosts(c.Server.AllowedHosts); err != nil {

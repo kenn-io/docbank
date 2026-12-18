@@ -311,10 +311,14 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if reader := cfg.ImageReader; reader != nil && !hasOwnReader {
 		withReader, readerErr := cfg.WithImageReader(*reader)
 		if readerErr == nil && reader.CredentialFile != "" {
-			_, readerErr = config.ReadSecretFile(reader.CredentialFile)
+			var value string
+			value, readerErr = config.ReadSecretFile(reader.CredentialFile)
+			if readerErr == nil && !config.ValidSecret(value) {
+				readerErr = fmt.Errorf("credential must contain 1-4096 bytes without whitespace or control bytes")
+			}
 		}
-		if readerErr == nil && reader.CredentialEnv != "" && os.Getenv(reader.CredentialEnv) == "" {
-			readerErr = fmt.Errorf("environment variable %s is not set", reader.CredentialEnv)
+		if readerErr == nil && reader.CredentialEnv != "" && !config.ValidSecret(os.Getenv(reader.CredentialEnv)) {
+			readerErr = fmt.Errorf("environment variable %s must contain 1-4096 bytes without whitespace or control bytes", reader.CredentialEnv)
 		}
 		if readerErr != nil {
 			logger.Warn("image reader from the managing app is not used", "error", readerErr)

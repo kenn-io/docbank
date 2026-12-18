@@ -635,8 +635,8 @@ larger. Vision profiles require every `retain_*` flag to be `false`.
 The example below uses a named environment credential and the
 [shared transport settings](#supplied-audio-transcription). Use a root origin, a
 positive request timeout of at most ten minutes, and HTTPS for
-`hosted_provider`. Profiles that share a descriptor must share endpoint, credential, and runtime
-settings.
+`hosted_provider`. Profiles that share a descriptor must share endpoint,
+credential, and runtime settings.
 
 Compute both fingerprints with the release binary using the exact model, trust
 boundary, endpoint, and deployment fingerprint for your configuration. This

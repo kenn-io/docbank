@@ -72,7 +72,7 @@ it("names the source and what is sent, and Turn on posts the consent", async () 
 it("without a managed reader, offers no Turn on", async () => {
   replies = [{ ...reader, manager: "", provider: "", model: "" }];
   open();
-  expect(await screen.findByText("No app supplies an image reader.")).toBeTruthy();
+  expect(await screen.findByText("No image reader is available. If an app set one up, the Docbank log says why it isn't used.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
 });
 
