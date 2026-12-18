@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM vllm/vllm-openai:v0.19.0-aarch64-ubuntu2404@sha256:4f986370d7737abacc70ac17f86695acd1dc7892a02ad89ac132639d5afee0d0
+FROM vllm/vllm-openai:v0.19.0-ubuntu2404@sha256:69234fc31ff1d5e1687b2f06bba39e0f8c58dd4755f0508dbe0595cd3692b851
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates=20260816ubuntu0.24.04.1 \

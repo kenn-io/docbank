@@ -1,7 +1,6 @@
 # Local GLM-OCR deployment
 
-This deployment runs the complete GLM-OCR document pipeline on one NVIDIA
-GB10 host. An internal vLLM engine recognizes regions; the GLM-OCR SDK performs
+This deployment runs the complete GLM-OCR document pipeline on an NVIDIA ARM64 (GB10) or amd64 host. An internal vLLM engine recognizes regions; the GLM-OCR SDK performs
 PDF rendering, layout detection, ordered region OCR, and Markdown formatting.
 Only the page-aware SDK endpoint is published, on loopback port `30004`.
 
@@ -12,7 +11,7 @@ Only the page-aware SDK endpoint is published, on loopback port `30004`.
 | GLM-OCR model | `zai-org/GLM-OCR@ca5d8b3e287e52589e37c28385d9655ee4372f9d` | MIT |
 | GLM-OCR SDK | `zai-org/GLM-OCR@cef4d0ea120d1741f5cefe8985eee45f6c8eff1d` | Apache-2.0 |
 | PP-DocLayoutV3 | `PaddlePaddle/PP-DocLayoutV3_safetensors@97d101e6db2642e162a1d05392d1b0231c91033e` | Apache-2.0 |
-| vLLM ARM64 image | `vllm/vllm-openai:v0.19.0-aarch64-ubuntu2404@sha256:4f986370d7737abacc70ac17f86695acd1dc7892a02ad89ac132639d5afee0d0` | Apache-2.0 |
+| vLLM image | `vllm/vllm-openai:v0.19.0-ubuntu2404@sha256:69234fc31ff1d5e1687b2f06bba39e0f8c58dd4755f0508dbe0595cd3692b851` | Apache-2.0 |
 
 The container build installs the SDK from its Git commit and uses artifact
 hashes to pin every package that it adds to the immutable vLLM base, including
@@ -73,7 +72,7 @@ image:
 docker run --rm \
   -v "$GLMOCR_MODEL_ROOT:/models" \
   --entrypoint hf \
-  docbank-glmocr:556a1beac97d \
+  docbank-glmocr:2ef0e7b39497 \
   download zai-org/GLM-OCR \
   --revision ca5d8b3e287e52589e37c28385d9655ee4372f9d \
   --local-dir /models/glm-ocr
@@ -81,7 +80,7 @@ docker run --rm \
 docker run --rm \
   -v "$GLMOCR_MODEL_ROOT:/models" \
   --entrypoint hf \
-  docbank-glmocr:556a1beac97d \
+  docbank-glmocr:2ef0e7b39497 \
   download PaddlePaddle/PP-DocLayoutV3_safetensors \
   --revision 97d101e6db2642e162a1d05392d1b0231c91033e \
   --local-dir /models/pp-doclayout-v3
@@ -140,8 +139,9 @@ nvidia-smi pmon -c 1
 docker stats --no-stream docbank-glmocr-engine-1 docbank-glmocr-api-1
 ```
 
-The vLLM engine reserves at most 12 percent of unified GPU memory and accepts
-four concurrent sequences. The SDK uses four region workers and a single-page
+The vLLM engine reserves 12 percent of GPU memory and accepts four concurrent
+sequences. This setting is sized for a GB10, where the deployment used about
+12.6 GiB; a smaller card may not start. amd64 inference is untested. The SDK uses four region workers and a single-page
 layout batch. Triton and the layout model need executable private tmpfs caches
 for JIT-compiled GPU kernels; the rest of each container filesystem is
 read-only.

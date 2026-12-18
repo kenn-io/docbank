@@ -26,19 +26,19 @@ const (
 	DefaultLayoutModel          = "PaddlePaddle/PP-DocLayoutV3_safetensors"
 	DefaultLayoutRevision       = "97d101e6db2642e162a1d05392d1b0231c91033e"
 	DefaultLayoutSHA256         = "5ea422c6cc5fe759a47e1357c35639b58173508e025a3131cbe4b6ac59e2b85e"
-	DefaultEngineImage          = "vllm/vllm-openai:v0.19.0-aarch64-ubuntu2404@sha256:4f986370d7737abacc70ac17f86695acd1dc7892a02ad89ac132639d5afee0d0"
+	DefaultEngineImage          = "vllm/vllm-openai:v0.19.0-ubuntu2404@sha256:69234fc31ff1d5e1687b2f06bba39e0f8c58dd4755f0508dbe0595cd3692b851"
 	DefaultPipelineSHA256       = "f299e93f6f928640d4aa7faceb79ed24c978f71ca33195a36dd8bc9f4855c5b0"
 	DefaultPyMuPDFVersion       = "1.27.2.3"
 	DefaultMuPDFVersion         = "1.27.2"
 	DefaultVLLMVersion          = "0.19.0"
 	DefaultEngineAdapterSHA256  = "a2d7233c75ba1d1e73d8a60702afb3b26ecfc3ff0c05e508794fcf6ad77277c6"
 	DefaultAdapterSHA256        = "8d9f2beb16235df29395842ce585db477af11884a4681365cfb49fa5b19a258a"
-	DefaultImageRecipeSHA256    = "6a96911b51e5cb93313d182df473c4412125848b2e35bac7998bba647e031b06"
-	DefaultDependencyLockSHA256 = "cbd3827baa03f29b929a5c635da2a2bbea43b5170fad5f3e3b9a6aee8146bd6d"
+	DefaultImageRecipeSHA256    = "d926bd954e91673a2149794f7e3f22bb4f727ecf5dad22113d480d0c8ced2680"
+	DefaultDependencyLockSHA256 = "e52d48a79f807873d8536f6697bf4a0e9624ca46e4977e617ee2c620e3e19515"
 
 	// DefaultDeploymentFingerprint identifies the complete validated local
 	// inference deployment described by DefaultDeploymentIdentity.
-	DefaultDeploymentFingerprint = "556a1beac97d97055d708b72e69f01a398848d6ce2c8e2e7846c5b89c0249e32"
+	DefaultDeploymentFingerprint = "2ef0e7b394976f466cc7a2e4d6ddbd1a085416892cbb70d75f46d4f552faaf38"
 
 	MaxDocumentBytes = int64(64 << 20)
 	MaxResponseBytes = int64(512 << 20)

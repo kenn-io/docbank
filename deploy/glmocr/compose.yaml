@@ -4,7 +4,7 @@ services:
   engine:
     build:
       context: .
-    image: docbank-glmocr:556a1beac97d
+    image: docbank-glmocr:2ef0e7b39497
     command:
       - python3
       - -m
@@ -60,7 +60,7 @@ services:
       - ${GLMOCR_MODEL_ROOT:?set GLMOCR_MODEL_ROOT}/glm-ocr:/models/glm-ocr:ro
 
   api:
-    image: docbank-glmocr:556a1beac97d
+    image: docbank-glmocr:2ef0e7b39497
     command:
       - gunicorn
       - --bind
