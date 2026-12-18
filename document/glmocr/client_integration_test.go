@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"go.kenn.io/docbank/document"
@@ -22,27 +21,7 @@ func TestClientAgainstLocalService(t *testing.T) {
 	if endpoint == "" || fixture == "" {
 		t.Skip("set GLMOCR_INTEGRATION_ENDPOINT and GLMOCR_INTEGRATION_FIXTURE")
 	}
-	content, err := os.ReadFile(fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	digest := sha256.Sum256(content)
-	mediaType := "image/png"
-	if filepath.Ext(fixture) == ".pdf" {
-		mediaType = "application/pdf"
-	}
-	stream, err := os.Open(fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	source, err := ocr.NewSource(stream, mediaType, int64(len(content)), hex.EncodeToString(digest[:]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	normalize, err := document.NewNormalizePolicy(1_000_000)
-	if err != nil {
-		t.Fatal(err)
-	}
+	source, normalize := integrationSource(t, fixture)
 	policy, err := glmocr.NewPolicy(glmocr.PolicyConfig{
 		Endpoint: endpoint, MaxDocumentBytes: glmocr.MaxDocumentBytes,
 		MaxResponseBytes: glmocr.MaxResponseBytes, MaxUnits: glmocr.MaxUnits, NormalizePolicy: normalize,
@@ -72,19 +51,7 @@ func TestLlamaClientAgainstLocalService(t *testing.T) {
 	if endpoint == "" || fixture == "" {
 		t.Skip("set GLMOCR_LLAMA_INTEGRATION_ENDPOINT and GLMOCR_INTEGRATION_FIXTURE")
 	}
-	content, err := os.ReadFile(fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	digest := sha256.Sum256(content)
-	source, err := ocr.NewSource(io.NopCloser(bytes.NewReader(content)), http.DetectContentType(content), int64(len(content)), hex.EncodeToString(digest[:]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	normalize, err := document.NewNormalizePolicy(1_000_000)
-	if err != nil {
-		t.Fatal(err)
-	}
+	source, normalize := integrationSource(t, fixture)
 	policy, err := glmocr.NewLlamaPolicy(glmocr.LlamaPolicyConfig{Endpoint: endpoint, MaxDocumentBytes: glmocr.MaxDocumentBytes, MaxResponseBytes: glmocr.MaxResponseBytes, NormalizePolicy: normalize})
 	if err != nil {
 		t.Fatal(err)
@@ -103,4 +70,22 @@ func TestLlamaClientAgainstLocalService(t *testing.T) {
 	if len(result.Document.Units) == 0 || result.Document.Units[0].Text == "" {
 		t.Fatal("empty normalized result")
 	}
+}
+
+func integrationSource(t *testing.T, fixture string) (ocr.Source, document.NormalizePolicy) {
+	t.Helper()
+	content, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(content)
+	source, err := ocr.NewSource(io.NopCloser(bytes.NewReader(content)), http.DetectContentType(content), int64(len(content)), hex.EncodeToString(digest[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	normalize, err := document.NewNormalizePolicy(1_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return source, normalize
 }
