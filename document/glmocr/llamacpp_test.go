@@ -65,8 +65,26 @@ func TestLlamaProcessRejectsWrongModel(t *testing.T) {
 	assert.Equal(t, ocr.ErrorMalformedOutput, ocr.ErrorKindOf(err))
 }
 
+func TestLlamaTextless(t *testing.T) {
+	for _, content := range []string{"", " ", "<!-- hidden -->"} {
+		t.Run(fmt.Sprintf("%q", content), func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, content)
+			}))
+			defer s.Close()
+			result, err := llamaClient(t, s.URL).Process(t.Context(), syntheticPNGSource(t))
+			require.NoError(t, err)
+			require.Len(t, result.Document.Units, 1)
+			assert.Empty(t, strings.TrimSpace(result.Document.Units[0].Text))
+			assert.Equal(t, 1, result.UnitsProcessed)
+			assert.Equal(t, glmocr.LlamaProvider, result.Identity.Provider)
+		})
+	}
+}
+
 func TestLlamaMalformed(t *testing.T) {
-	for _, body := range []string{`{"model":"ggml-org/GLM-OCR-GGUF","choices":[]}`, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{},{}]}`, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{"finish_reason":"length","message":{"content":"partial"}}]}`, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{"finish_reason":"stop","message":{"content":" "}}]}`, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{"finish_reason":"stop","message":{"content":"<!-- hidden -->"}}]}`, `not json`, string([]byte{255})} {
+	for _, body := range []string{`{"model":"ggml-org/GLM-OCR-GGUF","choices":[]}`, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{},{}]}`, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{"finish_reason":"length","message":{"content":"partial"}}]}`, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{"finish_reason":"stop","message":{}}]}`, `{"model":"ggml-org/GLM-OCR-GGUF","choices":[{"finish_reason":"stop","message":{"content":null}}]}`, `not json`, string([]byte{255})} {
 		t.Run(fmt.Sprintf("%q", body), func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")

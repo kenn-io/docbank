@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"go.kenn.io/docbank/document"
@@ -156,7 +155,7 @@ func (c *LlamaClient) convert(body []byte, source ocr.Source, metrics ocr.Reques
 		Choices []struct {
 			FinishReason string `json:"finish_reason"`
 			Message      struct {
-				Content string `json:"content"`
+				Content *string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
@@ -166,21 +165,16 @@ func (c *LlamaClient) convert(body []byte, source ocr.Source, metrics ocr.Reques
 	if response.Model != LlamaModel {
 		return ocr.Result{}, fmt.Errorf("llama OCR returned model %q, want %q", response.Model, LlamaModel)
 	}
-	if len(response.Choices) != 1 || response.Choices[0].FinishReason != "stop" || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
+	if len(response.Choices) != 1 || response.Choices[0].FinishReason != "stop" || response.Choices[0].Message.Content == nil {
 		return ocr.Result{}, errors.New("invalid or incomplete llama OCR response")
 	}
-	doc := document.SourceDocument{Family: "image", UnitKind: "page", Units: []document.SourceUnit{{Index: 0, Markdown: response.Choices[0].Message.Content}}}
+	doc := document.SourceDocument{Family: "image", UnitKind: "page", Units: []document.SourceUnit{{Index: 0, Markdown: *response.Choices[0].Message.Content}}}
 	normalized, err := document.NormalizeDocument(doc, c.policy.normalize)
 	if err != nil {
 		return ocr.Result{}, err
 	}
-	for _, unit := range normalized.Units {
-		if strings.TrimSpace(unit.Text) != "" {
-			n := source.Size
-			return ocr.Result{Source: doc, Document: normalized, Identity: c.policy.identity, PolicyFingerprint: c.policy.fingerprint, UnitsProcessed: 1, ProviderBytes: &n, Metrics: metrics}, nil
-		}
-	}
-	return ocr.Result{}, errors.New("no text after normalization")
+	n := source.Size
+	return ocr.Result{Source: doc, Document: normalized, Identity: c.policy.identity, PolicyFingerprint: c.policy.fingerprint, UnitsProcessed: 1, ProviderBytes: &n, Metrics: metrics}, nil
 }
 
 // Health checks the reported model name, shape, and image support, not file digests.
