@@ -1,6 +1,7 @@
 package processing
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -36,7 +37,12 @@ type faceSuggestionPass struct {
 
 func newFaceSuggestionPass(vectors []faceVector) *faceSuggestionPass {
 	slices.SortFunc(vectors, func(a, b faceVector) int { return strings.Compare(a.Face.FaceID, b.Face.FaceID) })
-	return &faceSuggestionPass{vectors: vectors, centroids: store.FacePersonCentroids(vectors, true), visibleCentroids: store.FacePersonCentroids(vectors, false), known: map[string]int{}, closest: -1, distance: store.FaceMatchDistance}
+	// Accumulate both centroids in FaceID order before ranking possible leaders.
+	pass := &faceSuggestionPass{vectors: vectors, centroids: store.FacePersonCentroids(vectors, true), visibleCentroids: store.FacePersonCentroids(vectors, false), known: map[string]int{}, closest: -1, distance: store.FaceMatchDistance}
+	slices.SortFunc(vectors, func(a, b faceVector) int {
+		return cmp.Or(cmp.Compare(b.Face.Box.Area(), a.Face.Box.Area()), strings.Compare(a.Face.FaceID, b.Face.FaceID))
+	})
+	return pass
 }
 
 // advance preserves the exact leader order while releasing the maintenance gate
@@ -115,24 +121,58 @@ nextFace:
 	return true, nil
 }
 
+func hasThreePhotos(faces []store.FaceSuggestionFace) bool {
+	assets := make(map[string]bool)
+	for _, f := range faces {
+		if f.MatchingAssetID != "" {
+			assets[f.MatchingAssetID] = true
+			if len(assets) == 3 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) {
-	var candidates []store.PersonMatchCandidate
+	type orderedGroup struct {
+		group faceSuggestionGroup
+		minID string
+	}
+	groups := make([]orderedGroup, 0, len(p.groups))
 	for _, g := range p.groups {
-		if g.person == "" && len(g.faces) < 2 {
-			continue
+		minID := g.faces[0].FaceID
+		for _, face := range g.faces[1:] {
+			minID = min(minID, face.FaceID)
+		}
+		groups = append(groups, orderedGroup{group: g, minID: minID})
+	}
+	slices.SortFunc(groups, func(a, b orderedGroup) int { return strings.Compare(a.minID, b.minID) })
+
+	var candidates []store.PersonMatchCandidate
+	for _, ordered := range groups {
+		g := ordered.group
+		faces := g.faces
+		if g.person == "" {
+			// The pass already ordered unnamed faces by area, then FaceID.
+			faces = faces[:min(len(faces), 48)]
+			if !hasThreePhotos(faces) {
+				continue
+			}
+		} else {
+			// Preserve named chunk membership independently of face quality.
+			slices.SortFunc(faces, func(a, b store.FaceSuggestionFace) int {
+				return strings.Compare(a.FaceID, b.FaceID)
+			})
 		}
 		// 48 UUID occurrences fit the existing 16 KiB evidence limit.
-		for start := 0; start < len(g.faces); {
-			end := min(start+48, len(g.faces))
-			if g.person == "" && len(g.faces)-end == 1 {
-				end--
-			}
-			c, err := store.NewFaceCandidate(g.faces[start:end], g.person, g.name)
+		for start := 0; start < len(faces); start += 48 {
+			chunk := faces[start:min(start+48, len(faces))]
+			c, err := store.NewFaceCandidate(chunk, g.person, g.name)
 			if err != nil {
 				return nil, err
 			}
 			candidates = append(candidates, c)
-			start = end
 		}
 	}
 	return candidates, nil
@@ -144,7 +184,7 @@ func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) 
 func (service *Service) rebuildFaceSuggestions(ctx context.Context) error {
 	pass := service.faceSuggestionsPending
 	if pass == nil {
-		if _, full, err := service.catalog.OpenPersonCandidateCount(ctx); err != nil || full {
+		if full, err := service.catalog.FaceSuggestionQueueFull(ctx); err != nil || full {
 			return err
 		}
 		snapshot, err := service.catalog.FaceMatchingInputs(ctx)
@@ -162,7 +202,11 @@ func (service *Service) rebuildFaceSuggestions(ctx context.Context) error {
 		pass.snapshot, pass.incomplete = snapshot, unavailable != nil
 		service.faceSuggestionsPending = pass
 	}
-	done, err := pass.advance(ctx, faceSuggestionComparisonBatch)
+	budget := service.faceSuggestionBudget
+	if budget == 0 {
+		budget = faceSuggestionComparisonBatch
+	}
+	done, err := pass.advance(ctx, budget)
 	if err != nil || !done {
 		return err
 	}

@@ -195,6 +195,7 @@ type Service struct {
 
 	faceSuggestionsSignature string
 	faceSuggestionsPending   *faceSuggestionPass
+	faceSuggestionBudget     int
 	watchEmbeddingProfiles   map[string]struct{}
 }
 

@@ -696,13 +696,14 @@ func checkVisibleUnnamedGroupSurvivesHiddenMatch(t *testing.T, open faceEmbeddin
 	x := open(t, false)
 	x.matchAll = true
 	ctx := t.Context()
+	visible := addMatchingPhotos(t, x, document.FaceBox{Width: .2, Height: .2})
 	hiddenVersion := x.f.addPhoto(t, "private-match.jpg", 730)
 	_, _, err := x.f.catalog.CreatePhotoFace(ctx, hiddenVersion, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
 	require.NoError(t, err)
 	x.enable(t)
 	count, err := x.worker.ScanOnce(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 2, count)
+	require.Equal(t, 4, count)
 	version, err := x.f.catalog.ContentVersionByID(ctx, hiddenVersion)
 	require.NoError(t, err)
 	asset, err := x.f.catalog.PhotoAssetForNode(ctx, version.NodeID)
@@ -715,8 +716,11 @@ func checkVisibleUnnamedGroupSurvivesHiddenMatch(t *testing.T, open faceEmbeddin
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)
 	require.Len(t, page, 1)
-	require.Len(t, page[0].Faces, 2)
-	require.ElementsMatch(t, []string{x.inputs[0].FaceID, x.inputs[1].FaceID}, []string{page[0].Faces[0].FaceID, page[0].Faces[1].FaceID})
+	var versions []string
+	for _, face := range page[0].Faces {
+		versions = append(versions, face.ContentVersionID)
+	}
+	require.ElementsMatch(t, append(visible, x.f.node.CurrentVersionID, x.f.node.CurrentVersionID), versions)
 }
 
 func TestFaceSetupDisclosesScopeAndRequiresCurrentConsent(t *testing.T) {
@@ -786,6 +790,38 @@ func checkFaceMatchingInputsRejectTrashedPhoto(t *testing.T, open faceEmbeddingF
 	require.Empty(t, after.Sets, "trashed faces must stop contributing to suggestions")
 	require.ErrorIs(t, x.f.catalog.ReplaceFaceSuggestions(ctx, before, nil), store.ErrStaleRevision)
 	require.ErrorIs(t, x.f.catalog.PublishEmbeddingHead(ctx, head), store.ErrEmbeddingAuthorityStale)
+}
+
+func TestFaceMatchingInputsFenceRepairedPhoto(t *testing.T) {
+	t.Parallel()
+	checkFaceMatchingInputsFenceRepairedPhoto(t, newFaceEmbeddingFixture)
+}
+
+func checkFaceMatchingInputsFenceRepairedPhoto(t *testing.T, open faceEmbeddingFixtureFactory) {
+	t.Helper()
+	x := open(t, false)
+	ctx := t.Context()
+	x.enable(t)
+	_, err := x.worker.ScanOnce(ctx)
+	require.NoError(t, err)
+	s := x.f.catalog
+	before, err := s.FaceMatchingInputs(ctx)
+	require.NoError(t, err)
+	require.Len(t, before.Sets, 1)
+	raw, err := s.CreateFile(ctx, s.RootID(), "capture.cr2", x.f.node.BlobHash, x.f.node.Size, "application/octet-stream")
+	require.NoError(t, err)
+	asset, err := s.PromotePhotoNode(ctx, raw.ID, nil, store.PhotoRoleRAW, "")
+	require.NoError(t, err)
+	original := x.f.asset
+	_, err = s.DetachPhotoFile(ctx, original.ID, original.Revision, original.Files[0].ID, store.PhotoDetachOptions{})
+	require.NoError(t, err)
+	_, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, x.f.node.ID, store.PhotoRoleImage, nil)
+	require.NoError(t, err)
+	after, err := s.FaceMatchingInputs(ctx)
+	require.NoError(t, err)
+	require.Len(t, after.Sets, 1)
+	require.Equal(t, asset.ID, after.Sets[0].Faces[0].MatchingAssetID)
+	require.NotEqual(t, before.Signature, after.Signature)
 }
 
 // Exercise the consumer read after reopening independently of writer triggers.

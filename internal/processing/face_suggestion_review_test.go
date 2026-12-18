@@ -20,11 +20,47 @@ import (
 	"go.kenn.io/kit/embedclient"
 )
 
+func addMatchingPhotos(t *testing.T, x *faceEmbeddingFixture, box document.FaceBox) []string {
+	t.Helper()
+	var versions []string
+	for i, name := range []string{"second.jpg", "third.jpg"} {
+		version := x.f.addPhoto(t, name, 720+i)
+		_, _, err := x.f.catalog.CreatePhotoFace(t.Context(), version, uuid.New().String(), box, "")
+		require.NoError(t, err)
+		versions = append(versions, version)
+	}
+	return versions
+}
+
+func TestFaceSuggestionsRecoverFromLegacyFullQueue(t *testing.T) {
+	t.Parallel()
+	x := newFaceEmbeddingFixture(t, false)
+	x.matchAll = true
+	ctx := t.Context()
+	addMatchingPhotos(t, x, document.FaceBox{Width: .2, Height: .2})
+	x.enable(t)
+	_, err := x.worker.ScanOnce(ctx)
+	require.NoError(t, err)
+	legacy, err := store.NewFaceCandidate([]store.FaceSuggestionFace{{PhotoFace: x.inputs[0]}, {PhotoFace: x.inputs[1]}}, "", "")
+	require.NoError(t, err)
+	snapshot, err := x.f.catalog.FaceMatchingInputs(ctx)
+	require.NoError(t, err)
+	require.NoError(t, x.f.catalog.ReplaceFaceSuggestions(ctx, snapshot, []store.PersonMatchCandidate{legacy}))
+	x.f.catalog.SetMaxOpenPersonCandidatesForTest(1)
+	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	groups, total, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, groups, 1)
+	require.Len(t, groups[0].Faces, 4)
+}
+
 func TestFaceSuggestionsRecoverAfterQueueSpaceReturns(t *testing.T) {
 	t.Parallel()
 	x := newFaceEmbeddingFixture(t, false)
 	x.matchAll = true
 	ctx := t.Context()
+	addMatchingPhotos(t, x, document.FaceBox{Width: .2, Height: .2})
 	x.enable(t)
 	_, err := x.worker.ScanOnce(ctx)
 	require.NoError(t, err)
@@ -57,7 +93,7 @@ func TestFaceSuggestionsRecoverAfterQueueSpaceReturns(t *testing.T) {
 	require.True(t, full)
 	snapshot, err := x.f.catalog.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
-	require.Len(t, snapshot.Sets, 1)
+	require.Len(t, snapshot.Sets, 3)
 	hash := snapshot.Sets[0].Set.VectorSet.PayloadBlobHash
 	source, err := x.f.blobs.OpenContext(ctx, hash)
 	require.NoError(t, err)
@@ -107,11 +143,10 @@ func checkHealthyFacesSurviveUnavailableVectorPayload(t *testing.T, open faceEmb
 		return values
 	}
 	ctx := t.Context()
-	healthy := x.f.addPhoto(t, "healthy.jpg", 700)
-	for _, left := range []float64{.1, .6} {
-		_, _, err := x.f.catalog.CreatePhotoFace(ctx, healthy, uuid.New().String(), document.FaceBox{X: left, Y: .6, Width: .2, Height: .3}, "")
-		require.NoError(t, err)
-	}
+	healthy := addMatchingPhotos(t, x, document.FaceBox{Y: .6, Width: .2, Height: .3})
+	healthy = append(healthy, x.f.addPhoto(t, "healthy.jpg", 700))
+	_, _, err := x.f.catalog.CreatePhotoFace(ctx, healthy[2], uuid.New().String(), document.FaceBox{Y: .6, Width: .2, Height: .3}, "")
+	require.NoError(t, err)
 	x.enable(t)
 	for range 2 {
 		_, err := x.worker.ScanOnce(ctx)
@@ -119,7 +154,7 @@ func checkHealthyFacesSurviveUnavailableVectorPayload(t *testing.T, open faceEmb
 	}
 	snapshot, err := x.f.catalog.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
-	require.Len(t, snapshot.Sets, 2)
+	require.Len(t, snapshot.Sets, 4)
 	for _, item := range snapshot.Sets {
 		if item.Set.ContentVersionID == x.f.node.CurrentVersionID {
 			require.NoError(t, x.f.blobs.Remove(item.Set.VectorSet.PayloadBlobHash))
@@ -129,9 +164,9 @@ func checkHealthyFacesSurviveUnavailableVectorPayload(t *testing.T, open faceEmb
 	groups, _, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
 	require.NoError(t, err)
 	require.Len(t, groups, 1)
-	require.Len(t, groups[0].Faces, 2)
+	require.Len(t, groups[0].Faces, 3)
 	for _, face := range groups[0].Faces {
-		require.Equal(t, healthy, face.ContentVersionID)
+		require.Contains(t, healthy, face.ContentVersionID)
 	}
 }
 
@@ -140,6 +175,7 @@ func TestFaceSuggestionsResumeAfterRestart(t *testing.T) {
 	x := newFaceEmbeddingFixture(t, false)
 	x.matchAll = true
 	ctx := t.Context()
+	addMatchingPhotos(t, x, document.FaceBox{Width: .2, Height: .2})
 	x.enable(t)
 	_, err := x.worker.ScanOnce(ctx)
 	require.NoError(t, err)
@@ -170,25 +206,16 @@ func TestFaceSuggestionsResumeAfterRestart(t *testing.T) {
 		}()
 		require.Eventually(t, func() bool {
 			groups, total, err := reopened.FaceCandidates(t.Context(), nil, 24, 0)
-			return err == nil && total == 1 && len(groups) == 1 && len(groups[0].Faces) == 2
+			return err == nil && total == 1 && len(groups) == 1 && len(groups[0].Faces) == 4
 		}, 5*time.Second, 10*time.Millisecond, "retained vectors must publish without another write")
 	})
-}
-
-func newFaceSuggestionBatchFixture(t *testing.T) (*faceEmbeddingFixture, store.PhotoFace) {
-	t.Helper()
-	return faceSuggestionBatchFixtureWith(t, newFaceEmbeddingFixture)
 }
 
 func faceSuggestionBatchFixtureWith(t *testing.T, open faceEmbeddingFixtureFactory) (*faceEmbeddingFixture, store.PhotoFace) {
 	t.Helper()
 	x := open(t, false)
 	x.matchAll = true
-	x.worker.maxRows = 1000
-	x.worker.maxVectorBlobBytes = 8 << 20
-	// This fixture sends hundreds of faces in batches of eight. Allow time
-	// for their database validation under the race detector on slow runners.
-	x.worker.attemptLifetime = 3 * time.Minute
+	x.service.faceSuggestionBudget = 4
 	x.vectorForBox = func(box embedclient.FaceBox) []float32 {
 		values := make([]float32, 512)
 		values[int(math.Round(box.X*600))/2] = 1
@@ -196,9 +223,10 @@ func faceSuggestionBatchFixtureWith(t *testing.T, open faceEmbeddingFixtureFacto
 	}
 	ctx := t.Context()
 	var omitted store.PhotoFace
-	// 256 pairs need 65,536 comparisons, just over one grouping batch.
-	for i := range 512 {
-		face, _, err := x.f.catalog.CreatePhotoFace(ctx, x.f.node.CurrentVersionID, fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1), document.FaceBox{X: float64(i) / 600, Width: .001, Height: .1}, "")
+	// Four groups across three photos exceed the small test comparison budget.
+	versions := []string{x.f.node.CurrentVersionID, x.f.addPhoto(t, "second.jpg", 720), x.f.addPhoto(t, "third.jpg", 721)}
+	for i := range 12 {
+		face, _, err := x.f.catalog.CreatePhotoFace(ctx, versions[i%3], fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1), document.FaceBox{X: .2 + float64(i/3)/300, Width: .001, Height: .1}, "")
 		require.NoError(t, err)
 		if i == 0 {
 			omitted = face
@@ -207,11 +235,13 @@ func faceSuggestionBatchFixtureWith(t *testing.T, open faceEmbeddingFixtureFacto
 	x.enable(t)
 	n, err := x.worker.ScanOnce(ctx)
 	require.NoError(t, err)
-	require.Equal(t, 1, n)
+	require.Equal(t, 3, n)
 	snapshot, err := x.f.catalog.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
-	require.Len(t, snapshot.Sets, 1, "the batch scenario requires published face vectors")
-	require.Equal(t, 514, snapshot.Sets[0].Set.VectorSet.RowCount)
+	require.Len(t, snapshot.Sets, 3, "the batch scenario requires published face vectors")
+	for _, set := range snapshot.Sets {
+		require.GreaterOrEqual(t, set.Set.VectorSet.RowCount, 4)
+	}
 	return x, omitted
 }
 
@@ -230,17 +260,19 @@ func checkFaceSuggestionBatchesPublishThenCatchUp(t *testing.T, open faceEmbeddi
 			service, err := NewService(ctx, ServiceConfig{Catalog: x.f.catalog, Blobs: x.f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: ctx})
 			require.NoError(t, err)
 			t.Cleanup(service.Stop)
+			service.faceSuggestionBudget = 4
 			require.NoError(t, service.rebuildFaceSuggestions(ctx))
+			require.NotNil(t, service.faceSuggestionsPending)
 			page, total, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
 			require.NoError(t, err)
 			require.Empty(t, page, "partial groups must stay unpublished")
 			require.Zero(t, total)
 			personID := ""
-			expectedTotal := int64(255)
+			expectedTotal := int64(3)
 			if action == "name" {
 				person, err := x.f.catalog.CreatePerson(ctx, "Ada", "operator")
 				require.NoError(t, err)
-				personID, expectedTotal = person.PersonID, 256
+				personID, expectedTotal = person.PersonID, 4
 			}
 			_, err = x.f.catalog.DecidePhotoFace(ctx, omitted.ContentVersionID, store.PhotoFaceDecisionRequest{FaceID: omitted.FaceID, Revision: omitted.Revision, Action: action, PersonID: personID})
 			require.NoError(t, err)
@@ -264,13 +296,15 @@ func checkFaceSuggestionBatchesPublishThenCatchUp(t *testing.T, open faceEmbeddi
 					require.NoError(t, err)
 					for _, group := range groups {
 						if group.SuggestedPersonID == personID {
-							require.Len(t, group.Faces, 1)
-							require.NotEqual(t, omitted.FaceID, group.Faces[0].FaceID)
+							require.Len(t, group.Faces, 2)
+							for _, face := range group.Faces {
+								require.NotEqual(t, omitted.FaceID, face.FaceID)
+							}
 							found = true
 						}
 					}
 				}
-				require.True(t, found, "catch-up must suggest the remaining face for the newly named person")
+				require.True(t, found, "catch-up must suggest the remaining faces for the newly named person")
 			}
 		})
 	}
@@ -281,12 +315,13 @@ func TestFaceSuggestionsRetryRepairedPayload(t *testing.T) {
 	x := newFaceEmbeddingFixture(t, false)
 	x.matchAll = true
 	ctx := t.Context()
+	addMatchingPhotos(t, x, document.FaceBox{Width: .2, Height: .2})
 	x.enable(t)
 	_, err := x.worker.ScanOnce(ctx)
 	require.NoError(t, err)
 	snapshot, err := x.f.catalog.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
-	require.Len(t, snapshot.Sets, 1)
+	require.Len(t, snapshot.Sets, 3)
 	hash := snapshot.Sets[0].Set.VectorSet.PayloadBlobHash
 	source, err := x.f.blobs.OpenContext(ctx, hash)
 	require.NoError(t, err)
@@ -316,7 +351,12 @@ func TestFaceSuggestionsRetryRepairedPayload(t *testing.T) {
 
 func TestFaceSuggestionLaneCatchesUpAfterMidPassWrite(t *testing.T) {
 	t.Parallel()
-	x, _ := newFaceSuggestionBatchFixture(t)
+	checkFaceSuggestionLaneCatchesUpAfterMidPassWrite(t, newFaceEmbeddingFixture)
+}
+
+func checkFaceSuggestionLaneCatchesUpAfterMidPassWrite(t *testing.T, open faceEmbeddingFixtureFactory) {
+	t.Helper()
+	x, _ := faceSuggestionBatchFixtureWith(t, open)
 	ctx := t.Context()
 	face := x.inputs[0]
 	person, err := x.f.catalog.CreatePerson(ctx, "Ada", "operator")
