@@ -5,7 +5,8 @@
   import { applyImageReader, planImageReader, type ImageReaderPlan } from "./generated/docbank.js";
   import { errorText } from "./settingsOptions.js";
 
-  let { session, onauthfailure }: { session: string; onauthfailure: (cause: unknown) => void } = $props();
+  let { session, onauthfailure }: { session: string; onauthfailure: (cause: unknown) => void } =
+    $props();
 
   let plan = $state.raw<ImageReaderPlan>();
   let loading = $state(true);
@@ -35,7 +36,6 @@
     } finally {
       if (!signal.aborted) loading = false;
     }
-
   }
 
   async function turnOn() {
@@ -74,7 +74,9 @@
     {#if loading && !plan}
       <p class="loading"><Spinner size={16} /> Reading photo description settings…</p>
     {:else if plan && !managed}
-      <p>No image reader is available. If an app set one up, the Docbank log says why it isn't used.</p>
+      <p>
+        No image reader is available. If an app set one up, the Docbank log says why it isn't used.
+      </p>
     {:else if plan}
       <div class="line">
         {#if plan.enabled}
