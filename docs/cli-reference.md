@@ -1865,14 +1865,21 @@ read-only HTTP hosting in the daemon process, see
 ### docbank agent setup
 
 ```text
-docbank agent setup [--agent claude|codex] [--check] [--json] [--print]
+docbank agent setup [--agent claude|codex] [--check] [--json] [--print] [--replace]
 ```
 
 Register the selected vault with installed Claude Code and Codex clients. Pass
 `--check` to report readiness without installing, or `--print` to print manual
 commands. Setup enables Codex's MCP feature, which causes an under-development
-feature notice each session. Re-running setup registers the read-only tools and
-replaces extra arguments, including `--allow-*`; to configure write tools, use
+feature notice each session.
+
+Setup leaves an existing `docbank` MCP entry it identifies as foreign unchanged.
+The report, including with `--check`, shows `foreign` and names the manager if
+the entry declares one. `--replace` takes over every foreign `docbank` entry in
+the run. To limit the change to one client, use `--agent claude` or
+`--agent codex` with `--replace`.
+
+Setup registers the read-only server. To configure write tools, use
 `docbank mcp config`.
 
 ### docbank mcp config

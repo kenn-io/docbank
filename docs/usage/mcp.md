@@ -57,10 +57,10 @@ docbank agent setup
 docbank agent setup --check
 ```
 
-Setup enables Codex's `mcp_2026_07_28` feature, and Codex then shows an
-under-development feature notice each session. Re-running setup registers the
-read-only tools and replaces extra arguments, including `--allow-*`. To
-configure write tools, use `docbank mcp config`.
+Setup registers the read-only server. It also enables Codex's
+`mcp_2026_07_28` feature, which causes an under-development feature notice each
+session. For how setup handles an existing entry, see
+[`docbank agent setup`](../cli-reference.md#docbank-agent-setup).
 
 For manual setup, print the configuration for your client:
 
