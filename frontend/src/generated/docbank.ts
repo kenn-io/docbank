@@ -3731,15 +3731,6 @@ export interface ImageReaderApplyRequest {
   plan_fingerprint: string;
 }
 
-export type ImageReaderPlanReaderState = typeof ImageReaderPlanReaderState[keyof typeof ImageReaderPlanReaderState];
-
-
-export const ImageReaderPlanReaderState = {
-  unprobed: 'unprobed',
-  ready: 'ready',
-  unavailable: 'unavailable',
-} as const;
-
 export interface ProcessingRuntimeDisclosure {
   /**
      * @minLength 1
@@ -3810,7 +3801,6 @@ export interface ImageReaderPlan {
   profile_fingerprint: string;
   profiles?: LocalTextProfilePlan[];
   provider: string;
-  reader_state?: ImageReaderPlanReaderState;
   retained?: string[];
   retained_classes: string[];
   scope: string;

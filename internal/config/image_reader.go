@@ -3,7 +3,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/url"
 	"path/filepath"
@@ -14,7 +13,6 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/vision"
-	"go.kenn.io/kit/safefileio"
 )
 
 // ImageReaderProfile names every profile and credential binding WithImageReader adds.
@@ -43,9 +41,8 @@ func (reader *ImageReaderConfig) origin() (string, error) {
 }
 
 // WithImageReader adds the managing app's image reader as profiles under
-// ImageReaderProfile. A user's own entry of that name, or a user rendition
-// profile with the same model and endpoint, leaves the config unchanged and
-// returns an error: the user's profile is never replaced.
+// ImageReaderProfile. A user's own entry of that name leaves the config
+// unchanged and returns an error: the user's profile is never replaced.
 func (c Config) WithImageReader(reader ImageReaderConfig) (Config, error) {
 	for field, value := range map[string]string{"manager": reader.Manager, "provider": reader.Provider, "model": reader.Model} {
 		if value == "" || len(value) > 128 || value != strings.TrimSpace(value) || !utf8.ValidString(value) ||
@@ -84,15 +81,6 @@ func (c Config) WithImageReader(reader ImageReaderConfig) (Config, error) {
 	}
 	deployment := h("deployment")
 	disclosure := vision.DisclosureFingerprint(descriptor, origin, deployment)
-	for other, profile := range c.RenditionProfiles {
-		if profile.DescriptorFingerprint != descriptor.Fingerprint || profile.Runtime == nil {
-			continue
-		}
-		otherOrigin, err := vision.ValidateOrigin(profile.Runtime.Endpoint, trust)
-		if err == nil && otherOrigin == origin {
-			return c, fmt.Errorf("[rendition_profiles.%s] already reads images with this model at this endpoint", other)
-		}
-	}
 	credentialEnv := reader.CredentialEnv
 	if credentialEnv == "" {
 		credentialEnv = "DOCBANK_IMAGE_READER_FILE"
@@ -125,27 +113,4 @@ func withEntry[V any](m map[string]V, key string, value V) map[string]V {
 	maps.Copy(out, m)
 	out[key] = value
 	return out
-}
-
-// ReadImageReaderCredential reads the managing app's current token.
-func ReadImageReaderCredential(path string) (string, error) {
-	file, err := safefileio.OpenSecretFile(path)
-	if err != nil {
-		return "", errors.New("cannot open image reader credential file")
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || info.Mode().Perm()&0o077 != 0 {
-		return "", errors.New("image reader credential file must be owner-only")
-	}
-	data, err := io.ReadAll(io.LimitReader(file, maxSecretBytes+3))
-	if err != nil {
-		return "", errors.New("cannot read image reader credential file")
-	}
-	defer clear(data)
-	value := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
-	if !validSecret(value) {
-		return "", errors.New("image reader credential must be a single nonempty token")
-	}
-	return value, nil
 }

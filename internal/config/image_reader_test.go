@@ -95,21 +95,6 @@ func TestWithImageReaderLeavesUserEntriesAlone(t *testing.T) {
 	}
 }
 
-func TestWithImageReaderSkipsCopiedDisclosure(t *testing.T) {
-	managed, err := Default().WithImageReader(imageReader())
-	require.NoError(t, err)
-	user := Default()
-	profile := managed.RenditionProfiles[ImageReaderProfile]
-	profile.DeploymentFingerprint = "different deployment"
-	profile.DisclosureFingerprint = "different disclosure"
-	user.RenditionProfiles["mine"] = profile
-	before := user.RenditionProfiles["mine"]
-	result, err := user.WithImageReader(imageReader())
-	require.ErrorContains(t, err, "mine")
-	require.Equal(t, before, result.RenditionProfiles["mine"])
-	require.Len(t, result.RenditionProfiles, 1)
-}
-
 func TestImageReaderTableLoads(t *testing.T) {
 	root := t.TempDir()
 	writeImageReaderTOML(t, root, "[image_reader]\nmanager = \"Example\"\nprovider = \"Provider\"\nmodel = \"m\"\nendpoint = \"http://127.0.0.1:4100\"\ncredential_env = \"K\"\n")

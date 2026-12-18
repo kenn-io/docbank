@@ -635,8 +635,8 @@ larger. Vision profiles require every `retain_*` flag to be `false`.
 The example below uses a named environment credential and the
 [shared transport settings](#supplied-audio-transcription). Use a root origin, a
 positive request timeout of at most ten minutes, and HTTPS for
-`hosted_provider`. Profiles with the same model and endpoint must share
-credential and runtime settings.
+`hosted_provider`. Profiles that share a descriptor must share endpoint, credential, and runtime
+settings.
 
 Compute both fingerprints with the release binary using the exact model, trust
 boundary, endpoint, and deployment fingerprint for your configuration. This
@@ -735,10 +735,10 @@ reads it for each request, so the app can rotate the token.
 
 The endpoint is the app's forwarder on this computer: `http` on `localhost`, in
 `127.0.0.0/8`, or `::1`. The variable holds the app's own access, never the
-provider's key. Docbank leaves the reader out, and logs why, when the credential is unavailable or a profile or credential binding named `docbank-image-reader` exists.
-Settings, Photo descriptions shows the reader and asks once before photos go to
-it. Readers you wrote in `config.toml` come first, and this one describes photos
-while none of them has consent and answers.
+provider's key. Docbank leaves the reader out, and logs why, when the credential
+is unavailable, a vision rendition profile exists, or a profile or credential
+binding named `docbank-image-reader` exists in `config.toml`. Settings, Photo
+descriptions shows the reader and asks once before photos go to it.
 
 A consented explicit build under another provider fingerprint can refresh
 rotation even when the photo already has a description. Pending and accepted

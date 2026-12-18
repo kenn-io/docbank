@@ -47,7 +47,7 @@ type environmentCredentialSecrets struct {
 
 func (resolver environmentCredentialSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
 	if path := resolver.files[name]; path != "" {
-		return config.ReadImageReaderCredential(path)
+		return config.ReadSecretFile(path)
 	}
 	variable, ok := resolver.variables[name]
 	if !ok {

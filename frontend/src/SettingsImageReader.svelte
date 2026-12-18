@@ -5,47 +5,25 @@
   import { applyImageReader, planImageReader, type ImageReaderPlan } from "./generated/docbank.js";
   import { errorText } from "./settingsOptions.js";
 
-  let {
-    session,
-    onauthfailure,
-    pollMs = 5000,
-  }: {
-    session: string;
-    onauthfailure: (cause: unknown) => void;
-    /** How often to re-read while the reader hasn't been checked yet. */
-    pollMs?: number;
-  } = $props();
-
-  // The daemon checks the reader on its own pass, so a few reads after Turn on show the result.
-  const maxRereads = 6;
+  let { session, onauthfailure }: { session: string; onauthfailure: (cause: unknown) => void } = $props();
 
   let plan = $state.raw<ImageReaderPlan>();
   let loading = $state(true);
   let readError = $state("");
   let error = $state("");
   let busy = $state(false);
-  let rereads = 0;
   let controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
 
   const managed = $derived(!!plan?.manager);
-  const readerState = $derived(plan?.reader_state ?? "unprobed");
-  const chipTone = $derived(
-    readerState === "ready" ? "success" : readerState === "unavailable" ? "warning" : "neutral",
-  );
-
   function failure(cause: unknown) {
     if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
     return errorText(cause);
   }
 
-  async function read(quiet = false) {
+  async function read() {
     const signal = controller.signal;
-    clearTimeout(timer);
-    if (!quiet) {
-      loading = true;
-      readError = "";
-    }
+    loading = true;
+    readError = "";
     try {
       const next = await planImageReader({ session, signal });
       if (signal.aborted) return;
@@ -53,13 +31,11 @@
       readError = "";
     } catch (cause) {
       if (signal.aborted) return;
-      if (!quiet) readError = failure(cause);
+      readError = failure(cause);
     } finally {
       if (!signal.aborted) loading = false;
     }
-    if (!signal.aborted && plan?.enabled && readerState === "unprobed" && rereads++ < maxRereads) {
-      timer = setTimeout(() => void read(true), pollMs);
-    }
+
   }
 
   async function turnOn() {
@@ -75,8 +51,6 @@
       if (signal.aborted) return;
       // The apply response omits `enabled`; it only answers success.
       plan = { ...applied, enabled: true };
-      rereads = 0;
-      await read();
     } catch (cause) {
       if (signal.aborted) return;
       if (cause instanceof APIError && cause.code === "processing_plan_changed") await read();
@@ -91,7 +65,6 @@
     void read();
     return () => {
       controller.abort();
-      clearTimeout(timer);
     };
   });
 </script>
@@ -105,7 +78,7 @@
     {:else if plan}
       <div class="line">
         {#if plan.enabled}
-          <Chip size="sm" uppercase={false} dot class="on" tone={chipTone}>On</Chip>
+          <Chip size="sm" uppercase={false} dot class="on" tone="success">On</Chip>
         {/if}
         <span>Set in {plan.manager} · {plan.provider} · {plan.model}</span>
         {#if !plan.enabled}
@@ -114,9 +87,6 @@
           >
         {/if}
       </div>
-      {#if plan.enabled && readerState === "unavailable"}
-        <p class="note">Docbank can't reach {plan.provider} right now.</p>
-      {/if}
       {#if !plan.enabled}
         <p class="note">
           Turning this on sends photos already in your vault, and new ones, to {plan.provider} as
@@ -128,11 +98,7 @@
       <p class="error" role="alert">{error}</p>
     {/if}
     {#if readError}
-      <p class="error" role="alert">
-        {plan?.enabled
-          ? `Photo descriptions are on, but checking the reader failed: ${readError}`
-          : readError}
-      </p>
+      <p class="error" role="alert">{readError}</p>
       <Button size="sm" onclick={() => void read()}>Try again</Button>
     {/if}
   </div>

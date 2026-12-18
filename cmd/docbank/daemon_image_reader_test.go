@@ -181,7 +181,6 @@ func TestImageReaderFromAManagingAppDescribesPhotosAfterOneTurnOn(t *testing.T) 
 	require.Equal(t, "synthetic-vision", plan.Model)
 	require.NotNil(t, plan.Enabled)
 	require.False(t, *plan.Enabled)
-	require.Equal(t, "unprobed", plan.ReaderState)
 
 	apply := func(consent bool, fingerprint string) error {
 		_, err := daemon.API().ApplyImageReader(t.Context(), &apiclient.ApplyImageReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: fingerprint, Consent: consent}})
@@ -195,7 +194,6 @@ func TestImageReaderFromAManagingAppDescribesPhotosAfterOneTurnOn(t *testing.T) 
 	require.Equal(t, 1, photosWithWord(t, daemon, "RECEIPT"), "the photo is found by the word printed on it")
 	plan = planImageReader(t, daemon)
 	require.True(t, *plan.Enabled)
-	require.Equal(t, "ready", plan.ReaderState)
 
 	// Consent survives a restart, but a changed model asks again.
 	stop()
@@ -243,7 +241,7 @@ func TestImageReaderSkipsANameThePersonAlreadyUses(t *testing.T) {
 	require.Empty(t, plan.Manager)
 }
 
-func TestImageReaderSaysWhenItsProviderDoesNotAnswer(t *testing.T) {
+func TestImageReaderDoesNotDescribeWhenProviderDoesNotAnswer(t *testing.T) {
 	provider := newReaderServer(t, imageReaderKey, "RECEIPT")
 	provider.down.Store(true)
 	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
@@ -251,7 +249,6 @@ func TestImageReaderSaysWhenItsProviderDoesNotAnswer(t *testing.T) {
 	defer stop()
 	turnOnImageReader(t, daemon)
 	addReaderPhoto(t)
-	require.Equal(t, "unavailable", planImageReader(t, daemon).ReaderState)
 	require.Zero(t, photosWithWord(t, daemon, "RECEIPT"))
 }
 

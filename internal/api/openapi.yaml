@@ -8276,12 +8276,6 @@ components:
           type: array
         provider:
           type: string
-        reader_state:
-          enum:
-            - unprobed
-            - ready
-            - unavailable
-          type: string
         retained:
           items:
             type: string

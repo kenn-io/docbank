@@ -55,28 +55,3 @@ func (setup *ImageReaderSetup) Apply(ctx context.Context, fingerprint string) (L
 func (setup *ImageReaderSetup) IsEnabled(ctx context.Context) (bool, error) {
 	return setup.Service.ProfileConsentActive(ctx, setup.Profile)
 }
-
-// VisionReadiness reports what the automatic reader last learned about a
-// description profile's provider under the current consent grant: ready,
-// unavailable after a failed probe, or unprobed. It sends no probe.
-func (service *Service) VisionReadiness(ctx context.Context, name string) (string, error) {
-	profile, ok := service.profiles[name]
-	if !ok {
-		return "", ErrProfileNotConfigured
-	}
-	authorization, err := service.catalog.AuthorizeProviderOperation(ctx, service.renditionConsentRequest(profile))
-	if err != nil {
-		_, stateErr := processingConsentState(err)
-		return "unprobed", stateErr
-	}
-	service.mediaOriginMu.Lock()
-	observation := service.mediaOriginEvidence[visionReadinessKey(profile.record.Fingerprint)]
-	service.mediaOriginMu.Unlock()
-	switch {
-	case observation.GrantID != authorization.GrantID:
-		return "unprobed", nil
-	case observation.Evidence.ProbeState == "ready":
-		return "ready", nil
-	}
-	return "unavailable", nil
-}

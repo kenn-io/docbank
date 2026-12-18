@@ -22,10 +22,9 @@ type ImageReaderApplyRequest struct {
 type ImageReaderPlan struct {
 	LocalTextPlan
 
-	Manager     string `json:"manager"`
-	Provider    string `json:"provider"`
-	Model       string `json:"model"`
-	ReaderState string `json:"reader_state,omitempty" enum:"unprobed,ready,unavailable"`
+	Manager  string `json:"manager"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
 }
 
 func registerImageReaderRoutes(api huma.API, d Deps) {
@@ -48,9 +47,6 @@ func registerImageReaderRoutes(api huma.API, d Deps) {
 			return nil, fromProcessingError(err)
 		}
 		result.Enabled = &enabled
-		if result.ReaderState, err = d.Processing.VisionReadiness(ctx, d.ImageReader.Profile); err != nil {
-			return nil, fromProcessingError(err)
-		}
 		return &output{Body: result}, nil
 	})
 	huma.Register(api, huma.Operation{OperationID: "applyImageReader", Method: http.MethodPost, Path: "/api/v1/processing/image-reader/setup", Summary: "Enable photo descriptions"}, func(ctx context.Context, in *struct{ Body ImageReaderApplyRequest }) (*output, error) {

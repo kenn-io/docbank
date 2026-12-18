@@ -248,9 +248,8 @@ type photoDescriptionTarget struct {
 
 // photoDescriptionTargets lists photos once fewer than workers requests wait,
 // so a large library cannot flood the queue. Fresh photos go to the first ready
-// profile only. Later ready profiles also list restored photos the query doesn't
-// hold back. At most one description is published, but a photo can be sent to
-// more than one provider.
+// profile only. Photos with restored unresolved fields also go to the other
+// ready profiles, each at most once, so no photo is described by two providers.
 func (service *Service) photoVisionTargets(ctx context.Context, logger *slog.Logger, after string, limit, workers int, task string) ([]photoDescriptionTarget, error) {
 	names, err := service.photoDescriptionProfiles(ctx, logger, task)
 	if err != nil {
