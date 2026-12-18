@@ -388,6 +388,9 @@ func writePackageImport(cmd *cobra.Command, result *api.PackageImportJob) error 
 	}
 	_, err := fmt.Fprintf(cmd.OutOrStdout(), "import %s: %s (%d/%d, gaps=%d)\n",
 		result.OperationID, result.State, result.Committed, result.Total, result.GapCount)
+	if err == nil && result.FailureCode != "" {
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "reason: %s\nhint: %s\n", result.FailureCode, result.FailureHint)
+	}
 	if err != nil {
 		return fmt.Errorf("writing package import status: %w", err)
 	}
