@@ -44,7 +44,8 @@ immutable base-image digest is also part of the deployment identity. Internal
 engine middleware verifies its own adapter, model snapshot, vLLM version,
 process arguments, and relevant environment before health or inference can
 succeed. Responses carry the same fingerprint that Docbank includes in its
-policy identity. The adapters and deployment manifest are copied into the image
+policy identity. ARM64 and amd64 hosts report the same deployment fingerprint, which pins the multi-platform image index and settings but does not record the architecture or GPU that produced a result.
+The adapters and deployment manifest are copied into the image
 rather than mounted from the host, so the running code changes only when the
 image is rebuilt.
 
