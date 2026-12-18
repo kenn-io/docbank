@@ -58,7 +58,13 @@ it("names the source and what is sent, and Turn on posts the consent", async () 
   open();
   expect(await screen.findByText("Set in Example · Provider · synthetic-model")).toBeTruthy();
   expect(
-    screen.getByText(/sends photos already in your vault, and new ones, to Provider as 512-pixel/),
+    screen.getByText(
+      (_, node) =>
+        node?.tagName === "P" &&
+        /sends photos already in your vault, and new ones, to Provider as 512-pixel copies/.test(
+          node.textContent ?? "",
+        ),
+    ),
   ).toBeTruthy();
   replies = [{ ...reader, enabled: true, reader_state: "ready" }];
   await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));

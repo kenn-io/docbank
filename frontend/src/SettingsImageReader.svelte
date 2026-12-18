@@ -116,8 +116,8 @@
       {/if}
       {#if !plan.enabled}
         <p class="note">
-          Turning this on sends photos already in your vault, and new ones, to {plan.provider} as 512-pixel
-          copies.
+          Turning this on sends photos already in your vault, and new ones, to {plan.provider} as
+          <span class="nowrap">512-pixel</span> copies.
         </p>
       {/if}
       {#if plan.own_reader}
@@ -165,6 +165,10 @@
     font-size: var(--font-size-xs);
     line-height: 1.45;
     text-wrap: pretty;
+  }
+
+  .nowrap {
+    white-space: nowrap;
   }
 
   .loading {
