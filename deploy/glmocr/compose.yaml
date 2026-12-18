@@ -4,7 +4,7 @@ services:
   engine:
     build:
       context: .
-    image: docbank-glmocr:556a1beac97d
+    image: docbank-glmocr:ef1d6a22b4e8
     command:
       - python3
       - -m
@@ -23,6 +23,8 @@ services:
       - "4"
       - --gpu-memory-utilization
       - "0.12"
+      - --kv-cache-memory-bytes
+      - "2684354560"
       - --speculative-config
       - '{"method":"mtp","num_speculative_tokens":3}'
       - --middleware
@@ -33,9 +35,11 @@ services:
       FLASHINFER_WORKSPACE_DIR: /root/.cache/flashinfer
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
+      TRITON_CACHE_AUTOTUNING: "1"
       TRITON_CACHE_DIR: /root/.cache/triton
       VLLM_CACHE_ROOT: /root/.cache/vllm
       VLLM_NO_USAGE_STATS: "1"
+      VLLM_WORKER_MULTIPROC_METHOD: spawn
     gpus: all
     healthcheck:
       test:
@@ -60,7 +64,7 @@ services:
       - ${GLMOCR_MODEL_ROOT:?set GLMOCR_MODEL_ROOT}/glm-ocr:/models/glm-ocr:ro
 
   api:
-    image: docbank-glmocr:556a1beac97d
+    image: docbank-glmocr:ef1d6a22b4e8
     command:
       - gunicorn
       - --bind
