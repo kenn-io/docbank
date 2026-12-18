@@ -12763,7 +12763,99 @@ func (c *Client) ApplyFaces(ctx context.Context, options *ApplyFacesRequestOptio
 	return responseParser(ctx, resp)
 }
 
-// PlanImageReader Preview photo description setup
+// PlanPDFReader Preview scanned PDF reading setup
+func (c *Client) PlanPDFReader(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*PlanPDFReaderResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/processing/image-reader/pdf/plans",
+		Method:     "POST",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*PlanPDFReaderResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(PlanPDFReaderResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "PlanPDFReaderResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[PlanPDFReaderErrorResponse](resp, "PlanPDFReaderErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/processing/image-reader/pdf/plans")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// ApplyPDFReader Enable scanned PDF reading
+func (c *Client) ApplyPDFReader(ctx context.Context, options *ApplyPDFReaderRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ApplyPDFReaderResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/processing/image-reader/pdf/setup",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ApplyPDFReaderResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ApplyPDFReaderResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ApplyPDFReaderResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ApplyPDFReaderErrorResponse](resp, "ApplyPDFReaderErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/processing/image-reader/pdf/setup")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// PlanImageReader Preview photo descriptions setup
 func (c *Client) PlanImageReader(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*PlanImageReaderResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
@@ -26215,6 +26307,34 @@ func (o *ApplyFacesRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// ApplyPDFReaderRequestOptions is the options needed to make a request to ApplyPDFReader.
+type ApplyPDFReaderRequestOptions struct {
+	Body *ApplyPDFReaderBody
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ApplyPDFReaderRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *ApplyPDFReaderRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ApplyPDFReaderRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *ApplyPDFReaderRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // ApplyImageReaderRequestOptions is the options needed to make a request to ApplyImageReader.
 type ApplyImageReaderRequestOptions struct {
 	Body *ApplyImageReaderBody
@@ -30816,6 +30936,8 @@ type RevokeProcessingConsentBody = ProcessingConsentRevocationRequest
 
 type ApplyFacesBody = FaceSetupApplyRequest
 
+type ApplyPDFReaderBody = ImageReaderApplyRequest
+
 type ApplyImageReaderBody = ImageReaderApplyRequest
 
 type StartDocumentProcessingBody = StartProcessingRequest
@@ -32585,6 +32707,14 @@ type PlanFacesErrorResponse = Error
 type ApplyFacesResponse = api.LocalTextPlan
 
 type ApplyFacesErrorResponse = Error
+
+type PlanPDFReaderResponse = api.ImageReaderPlan
+
+type PlanPDFReaderErrorResponse = Error
+
+type ApplyPDFReaderResponse = api.ImageReaderPlan
+
+type ApplyPDFReaderErrorResponse = Error
 
 type PlanImageReaderResponse = api.ImageReaderPlan
 

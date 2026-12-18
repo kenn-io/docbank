@@ -20669,6 +20669,68 @@ return sessionJSON<LocalTextPlan>(getApplyFacesUrl(),
 
 
 
+export const getPlanPDFReaderUrl = () => {
+
+
+
+
+  return `/api/v1/processing/image-reader/pdf/plans`
+}
+
+/**
+ * @summary Preview scanned PDF reading setup
+ */
+export const planPDFReader = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<ImageReaderPlan> => {
+
+  return sessionJSON<ImageReaderPlan>(getPlanPDFReaderUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export const getApplyPDFReaderUrl = () => {
+
+
+
+
+  return `/api/v1/processing/image-reader/pdf/setup`
+}
+
+/**
+ * @summary Enable scanned PDF reading
+ */
+export const applyPDFReader = async (imageReaderApplyRequest: ImageReaderApplyRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<ImageReaderPlan> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<ImageReaderPlan>(getApplyPDFReaderUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(imageReaderApplyRequest)
+  }
+);}
+
+
+
 export const getPlanImageReaderUrl = () => {
 
 
@@ -20678,7 +20740,7 @@ export const getPlanImageReaderUrl = () => {
 }
 
 /**
- * @summary Preview photo description setup
+ * @summary Preview photo descriptions setup
  */
 export const planImageReader = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<ImageReaderPlan> => {
 

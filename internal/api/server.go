@@ -62,6 +62,7 @@ type Deps struct {
 	LocalText             *processing.LocalTextSetup
 	Faces                 *processing.FaceSetup
 	ImageReader           *processing.ImageReaderSetup
+	PDFReader             *processing.ImageReaderSetup
 	ImageReaderSource     ImageReaderSource
 	FaceDownloadBytes     func(context.Context) (int64, error)
 	MissLog               *MissLogService
