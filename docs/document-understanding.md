@@ -22,7 +22,7 @@ canonical evidence is the validated text and source locations behind it.
 | Build or validate a canonical timed transcript artifact | `document/mediatranscript` |
 | Identify provider destinations and define retrieval policy | `document/embedding` |
 | Compare retrieval approaches | `document/embedding/eval` |
-| Use a provider-neutral OCR interface or local GLM-OCR | `document/ocr`, `document/glmocr` |
+| Use a provider-neutral OCR interface or local GLM-OCR with vLLM or llama.cpp | `document/ocr`, `document/glmocr` |
 | Detect media formats and enforce input limits | `document/media` |
 | Stage exact bytes for an authorized provider upload | `document/upload` |
 | Bind outbound connections to a declared destination | `document/providerhttp` |
@@ -951,3 +951,39 @@ extractors can use `document` without depending on Mistral or any network
 transport. You can use `document/embedding` without a database or provider
 client, and you can use `document/media` alone to record image dimensions at
 ingest without any provider.
+
+## Run GLM-OCR with llama.cpp
+
+For single images on a small GPU, Apple Silicon, or a CPU, use `document/glmocr` with llama.cpp. The `deploy/glmocr` service also handles PDF layout but needs a larger NVIDIA GPU.
+
+Download `GLM-OCR-Q8_0.gguf` and `mmproj-GLM-OCR-Q8_0.gguf` from [ggml-org/GLM-OCR-GGUF at revision 65a42de](https://huggingface.co/ggml-org/GLM-OCR-GGUF/tree/65a42de1148dbed2297e922b5dbc7d9b70c36578). Verify them with `sha256sum`:
+
+```text
+45bc244a6446aff850521dc41f18bc8d7105ad5f0c2c8c28af04e7cc4f4d50b1  GLM-OCR-Q8_0.gguf
+9c4b58e33e316ed142eb5dcb41abec3844d3e6e5dc361ffb782c3fa9d175141f  mmproj-GLM-OCR-Q8_0.gguf
+```
+
+Start llama-server build b13435 or later, using `-ngl 0` for CPU or `-ngl 99` for GPU:
+
+```sh
+llama-server -m GLM-OCR-Q8_0.gguf --mmproj mmproj-GLM-OCR-Q8_0.gguf --host 127.0.0.1 --port 30006 -np 1 -ngl 99
+```
+
+In a local evaluation, a 4 GiB NVIDIA T600 used about 2.2 GB of VRAM and took about 12 seconds per image; four CPU cores took about 25 seconds per image. Results vary by hardware and image.
+
+```go
+normalize, err := document.NewNormalizePolicy(1_000_000)
+if err != nil { return err }
+policy, err := glmocr.NewLlamaPolicy(glmocr.LlamaPolicyConfig{
+    MaxDocumentBytes: glmocr.MaxDocumentBytes,
+    MaxResponseBytes: glmocr.MaxResponseBytes,
+    NormalizePolicy: normalize,
+})
+if err != nil { return err }
+client, err := glmocr.NewLlamaClient(policy, glmocr.ClientConfig{})
+if err != nil { return err }
+if err := client.Health(ctx); err != nil { return err }
+result, err := client.Process(ctx, source)
+```
+
+`Health` checks the model shape and image support reported by the server. It cannot verify either file's digest. The checksum step establishes the revision recorded in the processor identity; using different files makes that revision incorrect. Switching between llama.cpp and the vLLM service changes the processor identity.

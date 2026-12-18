@@ -57,7 +57,11 @@ type ClientConfig struct {
 
 // Client calls the local GLM-OCR document service.
 type Client struct {
-	policy        Policy
+	policy Policy
+	transport
+}
+
+type transport struct {
 	http          *http.Client
 	maxRetries    int
 	maxRetryDelay time.Duration
@@ -70,14 +74,22 @@ func NewClient(policy Policy, config ClientConfig) (*Client, error) {
 	if policy.fingerprint == "" {
 		return nil, errors.New("GLM-OCR policy is invalid; use NewPolicy")
 	}
+	t, err := newTransport(policy.values.Endpoint, config)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{policy: policy, transport: t}, nil
+}
+
+func newTransport(endpointURL string, config ClientConfig) (transport, error) {
 	if config.Timeout == 0 {
 		config.Timeout = DefaultTimeout
 	}
 	if config.Timeout < 0 || config.Timeout > MaxTimeout {
-		return nil, errors.New("GLM-OCR timeout is outside package bounds")
+		return transport{}, errors.New("GLM-OCR timeout is outside package bounds")
 	}
 	if config.MaxRetries < 0 || config.MaxRetries > MaxRetries {
-		return nil, errors.New("GLM-OCR max retries is outside package bounds")
+		return transport{}, errors.New("GLM-OCR max retries is outside package bounds")
 	}
 	if config.MaxRetries == 0 {
 		config.MaxRetries = DefaultMaxRetries
@@ -86,19 +98,19 @@ func NewClient(policy Policy, config ClientConfig) (*Client, error) {
 		config.MaxRetryDelay = DefaultMaxRetryDelay
 	}
 	if config.MaxRetryDelay < 0 || config.MaxRetryDelay > MaxRetryDelay {
-		return nil, errors.New("GLM-OCR retry delay is outside package bounds")
+		return transport{}, errors.New("GLM-OCR retry delay is outside package bounds")
 	}
 	httpClient := config.HTTPClient
 	if httpClient == nil {
-		endpoint, err := url.Parse(policy.values.Endpoint)
+		endpoint, err := url.Parse(endpointURL)
 		if err != nil {
-			return nil, fmt.Errorf("parse GLM-OCR endpoint for egress: %w", err)
+			return transport{}, fmt.Errorf("parse GLM-OCR endpoint for egress: %w", err)
 		}
 		port, err := strconv.ParseUint(endpoint.Port(), 10, 16)
 		if err != nil || port == 0 {
-			return nil, errors.New("GLM-OCR endpoint has an invalid egress port")
+			return transport{}, errors.New("GLM-OCR endpoint has an invalid egress port")
 		}
-		transport, err := providerhttp.NewTransport(providerhttp.EgressPolicy{
+		egress, err := providerhttp.NewTransport(providerhttp.EgressPolicy{
 			Scheme: endpoint.Scheme, Host: endpoint.Hostname(), Port: uint16(port),
 			AllowedCIDRs: []netip.Prefix{
 				netip.MustParsePrefix("127.0.0.0/8"),
@@ -107,10 +119,10 @@ func NewClient(policy Policy, config ClientConfig) (*Client, error) {
 			ProxyMode: providerhttp.ProxyDisabled,
 		}, nil)
 		if err != nil {
-			return nil, fmt.Errorf("create GLM-OCR egress transport: %w", err)
+			return transport{}, fmt.Errorf("create GLM-OCR egress transport: %w", err)
 		}
 		httpClient = &http.Client{
-			Timeout: config.Timeout, Transport: transport, CheckRedirect: providerhttp.RefuseRedirects,
+			Timeout: config.Timeout, Transport: egress, CheckRedirect: providerhttp.RefuseRedirects,
 		}
 	} else {
 		httpClient = providerhttp.IsolateClient(httpClient)
@@ -118,7 +130,7 @@ func NewClient(policy Policy, config ClientConfig) (*Client, error) {
 			httpClient.Timeout = config.Timeout
 		}
 	}
-	return &Client{policy: policy, http: httpClient, maxRetries: config.MaxRetries, maxRetryDelay: config.MaxRetryDelay}, nil
+	return transport{http: httpClient, maxRetries: config.MaxRetries, maxRetryDelay: config.MaxRetryDelay}, nil
 }
 
 // Identity returns the pinned local provider/model identity.
@@ -138,7 +150,7 @@ func (c *Client) Process(ctx context.Context, source ocr.Source) (ocr.Result, er
 		}
 		return ocr.Result{}, errors.New("GLM-OCR client is nil")
 	}
-	content, err := c.readSource(ctx, source)
+	content, err := readSource(ctx, source, c.policy.values.MaxDocumentBytes, acceptedMediaTypes)
 	if err != nil {
 		return ocr.Result{}, err
 	}
@@ -153,17 +165,27 @@ func (c *Client) Process(ctx context.Context, source ocr.Source) (ocr.Result, er
 		return ocr.Result{}, &ocr.ProviderError{Kind: ocr.ErrorInvalidInput, Cause: fmt.Errorf("encode GLM-OCR request: %w", err)}
 	}
 
+	return c.transport.process(ctx, c.policy.values.Endpoint, payload, c.policy.values.MaxResponseBytes, func(body []byte, metrics ocr.RequestMetrics) (ocr.Result, error) {
+		var wire wireResult
+		if err := json.Unmarshal(body, &wire); err != nil {
+			return ocr.Result{}, err
+		}
+		return c.convert(wire, source, metrics)
+	})
+}
+
+func (t transport) process(ctx context.Context, endpoint string, payload []byte, maxResponseBytes int64, decode func([]byte, ocr.RequestMetrics) (ocr.Result, error)) (ocr.Result, error) {
 	requests := 0
 	var latency time.Duration
 	for attempt := 0; ; attempt++ {
-		wire, retryAfter, requested, requestLatency, err := c.processOnce(ctx, payload)
+		body, retryAfter, requested, requestLatency, err := t.processOnce(ctx, endpoint, payload, maxResponseBytes)
 		if requested {
 			requests++
 			latency += requestLatency
 		}
 		metrics := ocr.RequestMetrics{Requests: requests, Retries: max(requests-1, 0), Latency: latency}
 		if err == nil {
-			result, convertErr := c.convert(wire, source, metrics)
+			result, convertErr := decode(body, metrics)
 			if convertErr != nil {
 				return ocr.Result{}, &ocr.ProviderError{Kind: ocr.ErrorMalformedOutput, Metrics: metrics, Cause: convertErr}
 			}
@@ -175,19 +197,19 @@ func (c *Client) Process(ctx context.Context, source ocr.Source) (ocr.Result, er
 		if _, ok := errors.AsType[*retryableError](err); !ok {
 			return ocr.Result{}, &ocr.ProviderError{Kind: classifyHTTPError(err), Metrics: metrics, Cause: err}
 		}
-		if attempt == c.maxRetries {
+		if attempt == t.maxRetries {
 			return ocr.Result{}, &ocr.ProviderError{
 				Kind: ocr.ErrorTransient, Metrics: metrics,
 				Cause: fmt.Errorf("GLM-OCR transient failure after %d attempts: %w", attempt+1, err),
 			}
 		}
-		if err := waitContext(ctx, retryDelay(retryAfter, attempt, c.maxRetryDelay)); err != nil {
+		if err := waitContext(ctx, retryDelay(retryAfter, attempt, t.maxRetryDelay)); err != nil {
 			return ocr.Result{}, &ocr.ProviderError{Metrics: metrics, Cause: err}
 		}
 	}
 }
 
-func (c *Client) readSource(ctx context.Context, source ocr.Source) (_ []byte, err error) {
+func readSource(ctx context.Context, source ocr.Source, maxBytes int64, accepted map[string]string) (_ []byte, err error) {
 	if source.Content == nil {
 		return nil, &ocr.ProviderError{Kind: ocr.ErrorInvalidInput, Cause: errors.New("OCR source content is required")}
 	}
@@ -200,10 +222,10 @@ func (c *Client) readSource(ctx context.Context, source ocr.Source) (_ []byte, e
 	if err := source.Validate(); err != nil {
 		return nil, &ocr.ProviderError{Kind: ocr.ErrorInvalidInput, Cause: err}
 	}
-	if source.Size > c.policy.values.MaxDocumentBytes {
+	if source.Size > maxBytes {
 		return nil, &ocr.ProviderError{Kind: ocr.ErrorInvalidInput, Cause: errors.New("GLM-OCR source exceeds policy byte limit")}
 	}
-	if _, ok := acceptedMediaTypes[source.MediaType]; !ok {
+	if _, ok := accepted[source.MediaType]; !ok {
 		return nil, &ocr.ProviderError{Kind: ocr.ErrorInvalidInput, Cause: fmt.Errorf("GLM-OCR media type %q is unsupported", source.MediaType)}
 	}
 	if err := ctx.Err(); err != nil {
@@ -283,54 +305,50 @@ var (
 	errResponseTooLarge = errors.New("GLM-OCR response too large")
 )
 
-func (c *Client) processOnce(ctx context.Context, payload []byte) (wireResult, string, bool, time.Duration, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.policy.values.Endpoint, bytes.NewReader(payload))
+func (t transport) processOnce(ctx context.Context, endpoint string, payload []byte, maxResponseBytes int64) ([]byte, string, bool, time.Duration, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return wireResult{}, "", false, 0, fmt.Errorf("create GLM-OCR request: %w", err)
+		return nil, "", false, 0, fmt.Errorf("create GLM-OCR request: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	started := time.Now()
-	response, err := c.http.Do(request)
+	response, err := t.http.Do(request)
 	latency := time.Since(started)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return wireResult{}, "", true, latency, ctxErr
+			return nil, "", true, latency, ctxErr
 		}
-		return wireResult{}, "", true, latency, &retryableError{cause: fmt.Errorf("send GLM-OCR request: %w", err)}
+		return nil, "", true, latency, &retryableError{cause: fmt.Errorf("send GLM-OCR request: %w", err)}
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= http.StatusInternalServerError {
-		return wireResult{}, response.Header.Get("Retry-After"), true, latency, &retryableError{status: response.StatusCode}
+		return nil, response.Header.Get("Retry-After"), true, latency, &retryableError{status: response.StatusCode}
 	}
 	if response.StatusCode == http.StatusFailedDependency {
-		return wireResult{}, "", true, latency, errMalformedOutput
+		return nil, "", true, latency, errMalformedOutput
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return wireResult{}, "", true, latency, fmt.Errorf("GLM-OCR HTTP %d: %w", response.StatusCode, errRejected)
+		return nil, "", true, latency, fmt.Errorf("GLM-OCR HTTP %d: %w", response.StatusCode, errRejected)
 	}
 	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
-		return wireResult{}, "", true, latency, errors.New("GLM-OCR returned non-JSON content type")
+		return nil, "", true, latency, errors.New("GLM-OCR returned non-JSON content type")
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, c.policy.values.MaxResponseBytes+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return wireResult{}, "", true, latency, ctxErr
+			return nil, "", true, latency, ctxErr
 		}
-		return wireResult{}, "", true, latency, &retryableError{cause: fmt.Errorf("read GLM-OCR response: %w", err)}
+		return nil, "", true, latency, &retryableError{cause: fmt.Errorf("read GLM-OCR response: %w", err)}
 	}
-	if int64(len(body)) > c.policy.values.MaxResponseBytes {
-		return wireResult{}, "", true, latency, errResponseTooLarge
+	if int64(len(body)) > maxResponseBytes {
+		return nil, "", true, latency, errResponseTooLarge
 	}
 	if !utf8.Valid(body) {
-		return wireResult{}, "", true, latency, errors.New("GLM-OCR response contains invalid UTF-8")
+		return nil, "", true, latency, errors.New("GLM-OCR response contains invalid UTF-8")
 	}
-	var result wireResult
-	if err := json.Unmarshal(body, &result); err != nil {
-		return wireResult{}, "", true, latency, fmt.Errorf("decode GLM-OCR response: %w", err)
-	}
-	return result, "", true, latency, nil
+	return body, "", true, latency, nil
 }
 
 func classifyHTTPError(err error) ocr.ErrorKind {

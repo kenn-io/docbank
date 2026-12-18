@@ -224,7 +224,7 @@ func NewPolicy(config PolicyConfig) (Policy, error) {
 	if config.LayoutRevision == "" {
 		config.LayoutRevision = DefaultLayoutRevision
 	}
-	if err := validateEndpoint(config.Endpoint); err != nil {
+	if err := validateEndpoint(config.Endpoint, "/glmocr/parse"); err != nil {
 		return Policy{}, err
 	}
 	if config.Model != DefaultModel || config.ServedModel != DefaultServedModel ||
@@ -282,10 +282,10 @@ func NewPolicy(config PolicyConfig) (Policy, error) {
 	}, nil
 }
 
-func validateEndpoint(raw string) error {
+func validateEndpoint(raw, path string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme != "http" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" ||
-		parsed.Path != "/glmocr/parse" || parsed.Port() == "" {
+		parsed.Path != path || parsed.Port() == "" {
 		return errors.New("GLM-OCR endpoint must be an explicit loopback HTTP /glmocr/parse URL")
 	}
 	host := parsed.Hostname()
