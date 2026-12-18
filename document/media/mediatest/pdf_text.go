@@ -22,6 +22,23 @@ func PDFTextScanPages(pages []string) []byte {
 	return pdfTextPages(pages, false, true)
 }
 
+// PDFScanPages creates small image-only pages with distinct full-page artwork.
+func PDFScanPages(count int) []byte {
+	objects := []string{"<< /Type /Catalog /Pages 2 0 R >>", ""}
+	var kids []string
+	for i := range count {
+		photo := JPEG(32, 32, color.RGBA{R: uint8(i * 37), G: uint8(i * 73), B: uint8(i * 113), A: 255})
+		imageID := len(objects) + 1
+		objects = append(objects, fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 32 /Height 32 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n%s\nendstream", len(photo), photo))
+		pageID := len(objects) + 1
+		kids = append(kids, fmt.Sprintf("%d 0 R", pageID))
+		content := "q 612 0 0 792 0 0 cm /Photo Do Q"
+		objects = append(objects, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Photo %d 0 R >> >> /Contents %d 0 R >>", imageID, pageID+1), fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content))
+	}
+	objects[1] = fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), count)
+	return PDFObjects("synthetic scans", objects)
+}
+
 func pdfTextPages(pages []string, indirectImageSubtype, scans bool) []byte {
 	objects := []string{"<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", ""}
 	sharedImage := JPEG(8, 8, color.White)

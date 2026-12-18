@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ type readerServer struct {
 	token   atomic.Value
 	down    atomic.Bool
 	onProbe func()
+	mu      sync.Mutex
+	pages   [][]byte
 }
 
 func newReaderServer(t *testing.T, token, word string) *readerServer {
@@ -67,7 +70,39 @@ func newReaderServer(t *testing.T, token, word string) *readerServer {
 		} else {
 			reader.photos.Add(1)
 			if bytes.Contains(body, []byte("Transcribe the visible text")) {
-				answer = `{"text":"` + word + `"}`
+				var request struct {
+					Messages []struct {
+						Content []struct {
+							ImageURL *struct {
+								URL string `json:"url"`
+							} `json:"image_url"`
+						} `json:"content"`
+					} `json:"messages"`
+				}
+				if !assert.NoError(t, json.Unmarshal(body, &request)) {
+					return
+				}
+				for _, part := range request.Messages[0].Content {
+					if part.ImageURL == nil {
+						continue
+					}
+					data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(part.ImageURL.URL, "data:image/jpeg;base64,"))
+					if !assert.NoError(t, err) {
+						return
+					}
+					_, format, err := image.DecodeConfig(bytes.NewReader(data))
+					assert.NoError(t, err)
+					assert.Equal(t, "jpeg", format)
+					reader.mu.Lock()
+					reader.pages = append(reader.pages, data)
+					pageCount := len(reader.pages)
+					reader.mu.Unlock()
+					if pageCount == 1 {
+						answer = `{"text":"first page"}`
+					} else {
+						answer = `{"text":"` + word + `"}`
+					}
+				}
 			} else {
 				assertSmallImage(t, body)
 			}
@@ -135,6 +170,10 @@ func startImageReaderDaemonAt(t *testing.T, root string, cfg config.Config, read
 	_, err = file.WriteString("\n[image_reader]\nmanager = \"" + reader.Manager + "\"\nprovider = \"" + reader.Provider +
 		"\"\nmodel = \"" + reader.Model + "\"\nendpoint = \"" + reader.Endpoint + "\"\ncredential_env = \"" + reader.CredentialEnv + "\"\ncredential_file = " + strconv.Quote(reader.CredentialFile) + "\n")
 	require.NoError(t, err)
+	if cfg.Media.PDFPasswordsFile != "" {
+		_, err = file.WriteString("\n[media]\npdf_passwords_file = " + strconv.Quote(cfg.Media.PDFPasswordsFile) + "\n")
+		require.NoError(t, err)
+	}
 	require.NoError(t, file.Close())
 	t.Setenv("DOCBANK_HOME", root)
 	stop = startServe(t)
@@ -271,8 +310,75 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
 	defer stop()
 	path := filepath.Join(t.TempDir(), "scan.pdf")
-	require.NoError(t, os.WriteFile(path, mediatest.PDFTextPages([]string{"", ""}, false), 0o600))
+	require.NoError(t, os.WriteFile(path, mediatest.PDFScanPages(2), 0o600))
 	_, err := runCLI(t, "add", path, "--dest", "/scans")
+	require.NoError(t, err)
+	settleDaemon(t)
+	require.Zero(t, provider.photos.Load())
+	turnOnImageReader(t, daemon)
+	require.Zero(t, provider.photos.Load(), "photo consent does not send PDF pages")
+	plan, err := daemon.API().PlanPDFReader(t.Context())
+	require.NoError(t, err)
+	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+	require.NoError(t, err)
+	wakeDaemon(t)
+	settleDaemon(t)
+	require.EqualValues(t, 2, provider.photos.Load())
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	require.Len(t, provider.pages, 2)
+	require.NotEqual(t, provider.pages[0], provider.pages[1])
+	out, err := runCLI(t, "search", "SCANNEEDLE")
+	require.NoError(t, err)
+	require.Contains(t, out, "scan.pdf")
+}
+
+func TestPDFReaderWithOwnReaderIndexesExistingScans(t *testing.T) {
+	provider := newReaderServer(t, imageReaderKey, "OWNNEEDLE")
+	t.Setenv("DOCBANK_TEST_VISION_KEY", imageReaderKey)
+	cfg := visionProcessingConfig(t, provider.URL, vision.ProviderID)
+	stop, daemon := startImageReaderDaemon(t, cfg, config.ImageReaderConfig{})
+	defer stop()
+	path := filepath.Join(t.TempDir(), "own-scan.pdf")
+	require.NoError(t, os.WriteFile(path, mediatest.PDFScanPages(2), 0o600))
+	_, err := runCLI(t, "add", path, "--dest", "/scans")
+	require.NoError(t, err)
+	settleDaemon(t)
+	require.Zero(t, provider.photos.Load())
+	plan, err := daemon.API().PlanPDFReader(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, plan.Manager)
+	require.NotNil(t, plan.Enabled)
+	require.False(t, *plan.Enabled)
+	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+	require.NoError(t, err)
+	wakeDaemon(t)
+	settleDaemon(t)
+	require.EqualValues(t, 2, provider.photos.Load())
+	provider.mu.Lock()
+	require.Len(t, provider.pages, 2)
+	require.NotEqual(t, provider.pages[0], provider.pages[1])
+	provider.mu.Unlock()
+	out, err := runCLI(t, "search", "OWNNEEDLE")
+	require.NoError(t, err)
+	require.Contains(t, out, "own-scan.pdf")
+}
+
+func TestPDFReaderIndexesEncryptedScan(t *testing.T) {
+	provider := newReaderServer(t, imageReaderKey, "ENCRYPTEDNEEDLE")
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+	root := t.TempDir()
+	passwordFile := filepath.Join(root, "passwords")
+	require.NoError(t, os.WriteFile(passwordFile, []byte("synthetic-password\n"), 0o600))
+	cfg := config.Default()
+	cfg.Media.PDFPasswordsFile = passwordFile
+	stop, daemon := startImageReaderDaemonAt(t, root, cfg, managedReaderTable(provider.URL, "synthetic-vision"))
+	defer stop()
+	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFScanPages(2), "synthetic-password", "synthetic-owner", 128)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "encrypted-scan.pdf")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	_, err = runCLI(t, "add", path, "--dest", "/scans")
 	require.NoError(t, err)
 	settleDaemon(t)
 	require.Zero(t, provider.photos.Load())
@@ -283,9 +389,9 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 	wakeDaemon(t)
 	settleDaemon(t)
 	require.EqualValues(t, 2, provider.photos.Load())
-	out, err := runCLI(t, "search", "SCANNEEDLE")
+	out, err := runCLI(t, "search", "ENCRYPTEDNEEDLE")
 	require.NoError(t, err)
-	require.Contains(t, out, "scan.pdf")
+	require.Contains(t, out, "encrypted-scan.pdf")
 }
 
 func TestImageReaderSkipsANameThePersonAlreadyUses(t *testing.T) {
