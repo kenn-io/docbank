@@ -30,7 +30,8 @@ beforeEach(() => {
     calls.push(url);
     if (url === setupURL) {
       setupBodies.push(JSON.parse(init?.body as string) as Record<string, unknown>);
-      return respond({ ...reader, enabled: true });
+      const { enabled: _enabled, ...applied } = reader;
+      return respond(applied);
     }
     if (url !== plansURL) throw new Error(`unexpected ${url}`);
     const next = replies.length > 1 ? replies.shift() : replies[0];

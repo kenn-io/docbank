@@ -73,7 +73,8 @@
         { session, signal },
       );
       if (signal.aborted) return;
-      plan = applied;
+      // The apply response omits `enabled`; it only answers success.
+      plan = { ...applied, enabled: true };
       rereads = 0;
       await read();
     } catch (cause) {
