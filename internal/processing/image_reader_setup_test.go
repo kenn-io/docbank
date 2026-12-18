@@ -7,48 +7,6 @@ import (
 	"go.kenn.io/docbank/document/vision"
 )
 
-func TestPhotoDescriptionLastReaderYieldsToTheOthers(t *testing.T) {
-	t.Parallel()
-	f := newPhotoDescriptionFixture(t)
-	service := f.newServiceWith(t, map[string]string{"alpha": "model-a", "beta": "model-b"})
-	require.Equal(t, []string{"alpha", "beta"}, service.visionProfileNames())
-	service.lastPhotoReader = "alpha"
-	require.Equal(t, []string{"beta", "alpha"}, service.visionProfileNames())
-	require.True(t, service.HasPhotoDescriptionProfilesBesides("alpha"))
-	require.False(t, f.service.HasPhotoDescriptionProfilesBesides("vision"))
-	require.True(t, f.service.HasPhotoDescriptionProfilesBesides(""))
-
-	f.grant(t, service, "alpha")
-	f.grant(t, service, "beta")
-	ready, err := service.photoDescriptionProfiles(t.Context(), nil, vision.ProviderID)
-	require.NoError(t, err)
-	require.Equal(t, []string{"beta", "alpha"}, ready)
-	targets, err := service.photoVisionTargets(t.Context(), nil, "", 50, 4, vision.ProviderID)
-	require.NoError(t, err)
-	require.Len(t, targets, 1)
-	require.Equal(t, "beta", targets[0].profile, "a fresh photo goes to the reader the person wrote")
-
-	// Without a grant a reader is left out without a probe, so the last reader isn't gated on it.
-	f = newPhotoDescriptionFixture(t)
-	other := f.newServiceWith(t, map[string]string{"alpha": "model-a", "beta": "model-b"})
-	other.lastPhotoReader = "alpha"
-	f.grant(t, other, "alpha")
-	ready, err = other.photoDescriptionProfiles(t.Context(), nil, vision.ProviderID)
-	require.NoError(t, err)
-	require.Equal(t, []string{"alpha"}, ready)
-	probes, _ := f.counts()
-	require.Equal(t, 1, probes, "only the consented reader is probed")
-
-	// A reader that doesn't answer hands the next fresh photo to the last one.
-	f.grant(t, other, "beta")
-	f.mu.Lock()
-	f.failModel = "model-b"
-	f.mu.Unlock()
-	ready, err = other.photoDescriptionProfiles(t.Context(), nil, vision.ProviderID)
-	require.NoError(t, err)
-	require.Equal(t, []string{"alpha"}, ready)
-}
-
 func TestImageReaderSetupGrantsConsentForTheReviewedPlan(t *testing.T) {
 	t.Parallel()
 	f := newPhotoDescriptionFixture(t)

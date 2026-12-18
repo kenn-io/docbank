@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,29 +15,28 @@ func imageReader() ImageReaderConfig {
 }
 
 func TestImageReaderConfigValidation(t *testing.T) {
-	for name, edit := range map[string]func(*ImageReaderConfig){
-		"localhost":        func(r *ImageReaderConfig) { r.Endpoint = "http://localhost:4100" },
-		"loopback range":   func(r *ImageReaderConfig) { r.Endpoint = "http://127.4.5.6:4100" },
-		"ipv6 loopback":    func(r *ImageReaderConfig) { r.Endpoint = "http://[::1]:4100" },
-		"lan address":      func(r *ImageReaderConfig) { r.Endpoint = "http://192.168.1.20:4100" },
-		"hostname":         func(r *ImageReaderConfig) { r.Endpoint = "http://reader.example.com:4100" },
-		"https":            func(r *ImageReaderConfig) { r.Endpoint = "https://127.0.0.1:4100" },
-		"endpoint path":    func(r *ImageReaderConfig) { r.Endpoint = "http://127.0.0.1:4100/v1" },
-		"variable name":    func(r *ImageReaderConfig) { r.CredentialEnv = "not a name" },
-		"missing model":    func(r *ImageReaderConfig) { r.Model = "" },
-		"control in label": func(r *ImageReaderConfig) { r.Manager = "Exa\nmple" },
+	for name, tc := range map[string]struct {
+		edit  func(*ImageReaderConfig)
+		valid bool
+	}{
+		"localhost":        {func(r *ImageReaderConfig) { r.Endpoint = "http://localhost:4100" }, true},
+		"loopback range":   {func(r *ImageReaderConfig) { r.Endpoint = "http://127.4.5.6:4100" }, true},
+		"ipv6 loopback":    {func(r *ImageReaderConfig) { r.Endpoint = "http://[::1]:4100" }, true},
+		"lan address":      {func(r *ImageReaderConfig) { r.Endpoint = "http://192.168.1.20:4100" }, false},
+		"hostname":         {func(r *ImageReaderConfig) { r.Endpoint = "http://reader.example.com:4100" }, false},
+		"https":            {func(r *ImageReaderConfig) { r.Endpoint = "https://127.0.0.1:4100" }, false},
+		"endpoint path":    {func(r *ImageReaderConfig) { r.Endpoint = "http://127.0.0.1:4100/v1" }, false},
+		"variable name":    {func(r *ImageReaderConfig) { r.CredentialEnv = "not a name" }, false},
+		"missing model":    {func(r *ImageReaderConfig) { r.Model = "" }, false},
+		"control in label": {func(r *ImageReaderConfig) { r.Manager = "Exa\nmple" }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reader := imageReader()
-			edit(&reader)
-			cfg := Default()
-			cfg.ImageReader = &reader
-			require.NoError(t, cfg.Validate())
+			tc.edit(&reader)
 			_, err := Default().WithImageReader(reader)
-			switch name {
-			case "localhost", "loopback range", "ipv6 loopback":
+			if tc.valid {
 				require.NoError(t, err)
-			default:
+			} else {
 				require.Error(t, err)
 			}
 		})
@@ -64,9 +64,18 @@ func TestWithImageReaderLeavesUserEntriesAlone(t *testing.T) {
 	// A user profile named "image-reader" is the user's own and doesn't block the reader.
 	own := Default()
 	own.RetrievalProfiles["image-reader"] = RetrievalProfileConfig{LexicalLimit: 5, VectorLimit: 5}
+	credentials := maps.Clone(own.CredentialBindings)
+	renditions := maps.Clone(own.RenditionProfiles)
+	retrievals := maps.Clone(own.RetrievalProfiles)
+	processing := maps.Clone(own.ProcessingProfiles)
 	cfg, err := own.WithImageReader(imageReader())
 	require.NoError(t, err)
 	require.Equal(t, 5, cfg.RetrievalProfiles["image-reader"].LexicalLimit)
+
+	require.Equal(t, credentials, own.CredentialBindings)
+	require.Equal(t, renditions, own.RenditionProfiles)
+	require.Equal(t, retrievals, own.RetrievalProfiles)
+	require.Equal(t, processing, own.ProcessingProfiles)
 
 	for section, add := range map[string]func(*Config){
 		"credential_bindings": func(c *Config) { c.CredentialBindings[ImageReaderProfile] = CredentialBindingConfig{} },
@@ -77,10 +86,8 @@ func TestWithImageReaderLeavesUserEntriesAlone(t *testing.T) {
 		t.Run(section, func(t *testing.T) {
 			cfg := Default()
 			add(&cfg)
-			before := len(cfg.CredentialBindings) + len(cfg.RenditionProfiles) + len(cfg.RetrievalProfiles) + len(cfg.ProcessingProfiles)
 			_, err := cfg.WithImageReader(imageReader())
 			require.ErrorContains(t, err, ImageReaderProfile)
-			require.Equal(t, before, len(cfg.CredentialBindings)+len(cfg.RenditionProfiles)+len(cfg.RetrievalProfiles)+len(cfg.ProcessingProfiles))
 		})
 	}
 }

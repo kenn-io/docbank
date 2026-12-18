@@ -1233,12 +1233,9 @@ it("lists Photo descriptions after Search by meaning and opens it from the hash"
   serve({
     "POST /api/v1/processing/image-reader/plans": () =>
       Response.json({
-        fingerprint: "a".repeat(64),
         manager: "Example",
         provider: "Provider",
         model: "synthetic-model",
-        own_reader: false,
-        enabled: false,
       }),
   });
   open("photo-descriptions");

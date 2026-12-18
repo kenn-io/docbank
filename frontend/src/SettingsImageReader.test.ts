@@ -99,10 +99,11 @@ it("says so when the provider doesn't answer", async () => {
 });
 
 it("re-reads an unchecked reader a few times, then stops", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.useFakeTimers();
   replies = [{ ...reader, enabled: true, reader_state: "unprobed" }];
   open();
-  await screen.findByText("On");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(screen.getByText("On")).toBeTruthy();
   await vi.advanceTimersByTimeAsync(60000);
   const reads = planReads();
   expect(reads).toBeGreaterThan(1);
