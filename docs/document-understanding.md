@@ -966,7 +966,7 @@ Download `GLM-OCR-Q8_0.gguf` and `mmproj-GLM-OCR-Q8_0.gguf` from [ggml-org/GLM-O
 Start llama-server build b13435 or later, using `-ngl 0` for CPU or `-ngl 99` for GPU:
 
 ```sh
-llama-server -m GLM-OCR-Q8_0.gguf --mmproj mmproj-GLM-OCR-Q8_0.gguf --host 127.0.0.1 --port 30006 -np 1 -ngl 99
+llama-server -m GLM-OCR-Q8_0.gguf --mmproj mmproj-GLM-OCR-Q8_0.gguf --alias ggml-org/GLM-OCR-GGUF --host 127.0.0.1 --port 30006 -np 1 -ngl 99
 ```
 
 In a local evaluation, a 4 GiB NVIDIA T600 used about 2.2 GB of VRAM and took about 12 seconds per image; four CPU cores took about 25 seconds per image. Results vary by hardware and image.
@@ -986,4 +986,4 @@ if err := client.Health(ctx); err != nil { return err }
 result, err := client.Process(ctx, source)
 ```
 
-`Health` checks the model shape and image support reported by the server. It cannot verify either file's digest. The checksum step establishes the revision recorded in the processor identity; using different files makes that revision incorrect. Switching between llama.cpp and the vLLM service changes the processor identity.
+`Health` checks the model name, shape, and image support reported by the server. It cannot verify either file's digest. The checksum step establishes the revision recorded in the processor identity; using different files makes that revision incorrect. Switching between llama.cpp and the vLLM service changes the processor identity.

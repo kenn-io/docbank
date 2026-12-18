@@ -286,7 +286,7 @@ func validateEndpoint(raw, path string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme != "http" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" ||
 		parsed.Path != path || parsed.Port() == "" {
-		return errors.New("GLM-OCR endpoint must be an explicit loopback HTTP /glmocr/parse URL")
+		return fmt.Errorf("GLM-OCR endpoint must be an explicit loopback HTTP URL with path %q", path)
 	}
 	host := parsed.Hostname()
 	if host != "localhost" {

@@ -57,8 +57,9 @@ type ClientConfig struct {
 
 // Client calls the local GLM-OCR document service.
 type Client struct {
-	policy Policy
 	transport
+
+	policy Policy
 }
 
 type transport struct {
@@ -165,7 +166,7 @@ func (c *Client) Process(ctx context.Context, source ocr.Source) (ocr.Result, er
 		return ocr.Result{}, &ocr.ProviderError{Kind: ocr.ErrorInvalidInput, Cause: fmt.Errorf("encode GLM-OCR request: %w", err)}
 	}
 
-	return c.transport.process(ctx, c.policy.values.Endpoint, payload, c.policy.values.MaxResponseBytes, func(body []byte, metrics ocr.RequestMetrics) (ocr.Result, error) {
+	return c.process(ctx, c.policy.values.Endpoint, payload, c.policy.values.MaxResponseBytes, func(body []byte, metrics ocr.RequestMetrics) (ocr.Result, error) {
 		var wire wireResult
 		if err := json.Unmarshal(body, &wire); err != nil {
 			return ocr.Result{}, err

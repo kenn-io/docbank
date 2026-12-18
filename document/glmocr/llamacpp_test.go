@@ -1,13 +1,14 @@
 package glmocr_test
 
 import (
-	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,16 +38,18 @@ func TestLlamaProcess(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		assert.Contains(t, string(b), "data:image/png;base64,")
 		assert.Contains(t, string(b), "Text Recognition:")
+		assert.Contains(t, string(b), `"temperature":0`)
+		assert.Contains(t, string(b), `"max_tokens":4096`)
 		w.Header().Set("Content-Type", "application/json")
 		if requests == 1 {
-			w.WriteHeader(503)
+			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"# Hello world"}}]}`)
+		_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"# Hello world"}}]}`)
 	}))
 	defer s.Close()
 	c := llamaClient(t, s.URL)
-	result, err := c.Process(context.Background(), syntheticPNGSource(t))
+	result, err := c.Process(t.Context(), syntheticPNGSource(t))
 	require.NoError(t, err)
 	assert.Equal(t, glmocr.LlamaProvider, result.Identity.Provider)
 	assert.Contains(t, result.Document.Units[0].Text, "Hello world")
@@ -57,7 +60,7 @@ func TestLlamaMalformed(t *testing.T) {
 		t.Run(fmt.Sprintf("%q", body), func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprint(w, body)
+				_, _ = fmt.Fprint(w, body)
 			}))
 			defer s.Close()
 			_, err := llamaClient(t, s.URL).Process(t.Context(), syntheticPNGSource(t))
@@ -68,19 +71,20 @@ func TestLlamaMalformed(t *testing.T) {
 }
 func TestLlamaHealthShape(t *testing.T) {
 	for _, tc := range []struct{ name, models, want string }{
-		{"matching", `{"data":[{"meta":{"ftype":"Q8_0","n_params":891138048,"size":947159040},"architecture":{"input_modalities":["image"]}}]}`, ""},
-		{"wrong type", `{"data":[{"meta":{"ftype":"Q4"}}]}`, "ftype"},
-		{"wrong params", `{"data":[{"meta":{"ftype":"Q8_0"}}]}`, "n_params"},
-		{"wrong size", `{"data":[{"meta":{"ftype":"Q8_0","n_params":891138048}}]}`, "size"},
-		{"no projector", `{"data":[{"meta":{"ftype":"Q8_0","n_params":891138048,"size":947159040}}]}`, "projector"},
+		{"matching", `{"data":[{"id":"ggml-org/GLM-OCR-GGUF","meta":{"ftype":"Q8_0","n_params":891138048,"size":947159040},"architecture":{"input_modalities":["image"]}}]}`, ""},
+		{"wrong type", `{"data":[{"id":"ggml-org/GLM-OCR-GGUF","meta":{"ftype":"Q4"}}]}`, "ftype"},
+		{"wrong params", `{"data":[{"id":"ggml-org/GLM-OCR-GGUF","meta":{"ftype":"Q8_0"}}]}`, "n_params"},
+		{"wrong size", `{"data":[{"id":"ggml-org/GLM-OCR-GGUF","meta":{"ftype":"Q8_0","n_params":891138048}}]}`, "size"},
+		{"no projector", `{"data":[{"id":"ggml-org/GLM-OCR-GGUF","meta":{"ftype":"Q8_0","n_params":891138048,"size":947159040}}]}`, "projector"},
 		{"no models", `{"data":[]}`, "models"},
+		{"wrong model", `{"data":[{"id":"other","meta":{"ftype":"Q8_0","n_params":891138048,"size":947159040},"architecture":{"input_modalities":["image"]}}]}`, "model id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/health" {
-					fmt.Fprint(w, `{"status":"ok"}`)
+					_, _ = fmt.Fprint(w, `{"status":"ok"}`)
 				} else {
-					fmt.Fprint(w, tc.models)
+					_, _ = fmt.Fprint(w, tc.models)
 				}
 			}))
 			defer s.Close()
@@ -98,16 +102,19 @@ func TestLlamaPolicyEndpoint(t *testing.T) {
 	require.NoError(t, err)
 	for _, endpoint := range []string{"http://example.com:80", "http://127.0.0.1:80/path", "http://127.0.0.1:80?x=1", "http://127.0.0.1"} {
 		_, err := glmocr.NewLlamaPolicy(glmocr.LlamaPolicyConfig{Endpoint: endpoint, MaxDocumentBytes: 1, MaxResponseBytes: 1, NormalizePolicy: n})
-		require.Error(t, err, strings.Clone(endpoint))
+		require.Error(t, err, endpoint)
 	}
 }
 
 func TestLlamaInputMedia(t *testing.T) {
 	requests := 0
+	var received string
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
+		b, _ := io.ReadAll(r.Body)
+		received = string(b)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"text"}}]}`)
+		_, _ = fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"text"}}]}`)
 	}))
 	defer s.Close()
 	c := llamaClient(t, s.URL)
@@ -115,7 +122,7 @@ func TestLlamaInputMedia(t *testing.T) {
 		media, bytes string
 		valid        bool
 	}{{"image/png", "\x89PNG\r\n\x1a\n", true}, {"image/jpeg", "\xff\xd8\xff", true}, {"image/webp", "RIFF\x00\x00\x00\x00WEBP", true}, {"application/pdf", "%PDF-", false}, {"image/png", "%PDF-", false}} {
-		t.Run(tc.media+fmt.Sprint(tc.valid), func(t *testing.T) {
+		t.Run(tc.media+strconv.FormatBool(tc.valid), func(t *testing.T) {
 			content := []byte(tc.bytes + strings.Repeat("x", 512))
 			digest := sha256.Sum256(content)
 			source, err := ocr.NewSource(io.NopCloser(strings.NewReader(string(content))), tc.media, int64(len(content)), hex.EncodeToString(digest[:]))
@@ -125,6 +132,7 @@ func TestLlamaInputMedia(t *testing.T) {
 			if tc.valid {
 				require.NoError(t, err)
 				assert.Equal(t, before+1, requests)
+				assert.Contains(t, received, "data:"+tc.media+";base64,"+base64.StdEncoding.EncodeToString(content))
 			} else {
 				require.Error(t, err)
 				assert.Equal(t, ocr.ErrorInvalidInput, ocr.ErrorKindOf(err))
@@ -139,13 +147,13 @@ func TestLlamaRejectedAndLarge(t *testing.T) {
 		body   string
 		kind   ocr.ErrorKind
 	}{{400, "", ocr.ErrorRejected}, {200, strings.Repeat("x", (1<<20)+1), ocr.ErrorResponseTooLarge}} {
-		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
 			requests := 0
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
-				fmt.Fprint(w, tc.body)
+				_, _ = fmt.Fprint(w, tc.body)
 			}))
 			defer s.Close()
 			_, err := llamaClient(t, s.URL).Process(t.Context(), syntheticPNGSource(t))
@@ -174,4 +182,17 @@ func TestLlamaHealthLoading(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
 	defer s.Close()
 	require.ErrorContains(t, llamaClient(t, s.URL).Health(t.Context()), "503")
+}
+
+func TestLlamaHealthInvalidAndNil(t *testing.T) {
+	var c *glmocr.LlamaClient
+	require.Error(t, c.Health(t.Context()))
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprint(w, `{"status":"loading"}`) }))
+	defer s.Close()
+	require.ErrorContains(t, llamaClient(t, s.URL).Health(t.Context()), "loading")
+}
+func TestLlamaHealthDeadline(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer s.Close()
+	require.Error(t, llamaClient(t, s.URL).Health(t.Context()))
 }

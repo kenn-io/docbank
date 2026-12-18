@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/ocr"
@@ -26,6 +28,8 @@ const (
 	llamaPrompt          = "Text Recognition:"
 	llamaMaxTokens       = 4096
 )
+
+var llamaMediaTypes = map[string]string{"image/png": "image", "image/jpeg": "image", "image/webp": "image"}
 
 // LlamaPolicyConfig sets input, response, and normalization bounds.
 type LlamaPolicyConfig struct {
@@ -89,6 +93,7 @@ func (p LlamaPolicy) NormalizePolicy() document.NormalizePolicy { return p.norma
 // LlamaClient extracts text from images using a local llama-server.
 type LlamaClient struct {
 	transport
+
 	policy LlamaPolicy
 }
 
@@ -122,7 +127,7 @@ func (c *LlamaClient) Process(ctx context.Context, source ocr.Source) (ocr.Resul
 		}
 		return ocr.Result{}, errors.New("llama OCR client is nil")
 	}
-	content, err := readSource(ctx, source, c.policy.values.MaxDocumentBytes, map[string]string{"image/png": "image", "image/jpeg": "image", "image/webp": "image"})
+	content, err := readSource(ctx, source, c.policy.values.MaxDocumentBytes, llamaMediaTypes)
 	if err != nil {
 		return ocr.Result{}, err
 	}
@@ -133,11 +138,11 @@ func (c *LlamaClient) Process(ctx context.Context, source ocr.Source) (ocr.Resul
 	}{Messages: []map[string]any{{"role": "user", "content": []any{
 		map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:" + source.MediaType + ";base64," + base64.StdEncoding.EncodeToString(content)}},
 		map[string]string{"type": "text", "text": llamaPrompt},
-	}}}, MaxTokens: llamaMaxTokens})
+	}}}, Temperature: 0, MaxTokens: llamaMaxTokens})
 	if err != nil {
 		return ocr.Result{}, err
 	}
-	return c.transport.process(ctx, c.policy.values.Endpoint+"/v1/chat/completions", payload, c.policy.values.MaxResponseBytes, func(body []byte, metrics ocr.RequestMetrics) (ocr.Result, error) {
+	return c.process(ctx, c.policy.values.Endpoint+"/v1/chat/completions", payload, c.policy.values.MaxResponseBytes, func(body []byte, metrics ocr.RequestMetrics) (ocr.Result, error) {
 		var response struct {
 			Choices []struct {
 				FinishReason string `json:"finish_reason"`
@@ -167,11 +172,13 @@ func (c *LlamaClient) Process(ctx context.Context, source ocr.Source) (ocr.Resul
 	})
 }
 
-// Health checks the reported model shape and image support, not file digests.
+// Health checks the reported model name, shape, and image support, not file digests.
 func (c *LlamaClient) Health(ctx context.Context) error {
 	if c == nil {
 		return errors.New("llama OCR client is nil")
 	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	get := func(path string, dst any) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.policy.values.Endpoint+path, nil)
 		if err != nil {
@@ -181,7 +188,7 @@ func (c *LlamaClient) Health(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("%s HTTP %d", path, resp.StatusCode)
 		}
@@ -202,6 +209,7 @@ func (c *LlamaClient) Health(ctx context.Context) error {
 	}
 	var models struct {
 		Data []struct {
+			ID   string `json:"id"`
 			Meta struct {
 				FType  string `json:"ftype"`
 				Params int64  `json:"n_params"`
@@ -219,6 +227,9 @@ func (c *LlamaClient) Health(ctx context.Context) error {
 		return fmt.Errorf("models count %d, want 1", len(models.Data))
 	}
 	m := models.Data[0]
+	if m.ID != LlamaModel {
+		return fmt.Errorf("model id %q, want %q", m.ID, LlamaModel)
+	}
 	if m.Meta.FType != "Q8_0" {
 		return fmt.Errorf("ftype %q, want Q8_0", m.Meta.FType)
 	}
@@ -228,10 +239,8 @@ func (c *LlamaClient) Health(ctx context.Context) error {
 	if m.Meta.Size != 947159040 {
 		return fmt.Errorf("size %d, want 947159040", m.Meta.Size)
 	}
-	for _, v := range m.Architecture.Modalities {
-		if v == "image" {
-			return nil
-		}
+	if slices.Contains(m.Architecture.Modalities, "image") {
+		return nil
 	}
 	return errors.New("no image projector; start with --mmproj")
 }
