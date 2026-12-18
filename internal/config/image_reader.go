@@ -146,7 +146,7 @@ func (c Config) WithPDFReader(photoProfile string) (Config, error) {
 	photo.DescriptorID, photo.DescriptorFingerprint = descriptor.ID, descriptor.Fingerprint
 	photo.AuthorizationFingerprint = h(photo.AuthorizationFingerprint)
 	photo.DeploymentFingerprint = h(photo.DeploymentFingerprint)
-	photo.DisclosureFingerprint = h(photo.DisclosureFingerprint)
+	photo.DisclosureFingerprint = vision.DisclosureFingerprint(descriptor, photo.Runtime.Endpoint, photo.DeploymentFingerprint)
 	photo.UploadOptionsFingerprint = h(photo.UploadOptionsFingerprint)
 	photo.MaxDocumentBytes, photo.MaxUnits, photo.MaxResponseBytes = 500<<20, 5000, 1<<20
 	runtime := *photo.Runtime

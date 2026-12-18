@@ -66,7 +66,11 @@ func newReaderServer(t *testing.T, token, word string) *readerServer {
 			answer = "red,blue"
 		} else {
 			reader.photos.Add(1)
-			assertSmallImage(t, body)
+			if bytes.Contains(body, []byte("Transcribe the visible text")) {
+				answer = `{"text":"` + word + `"}`
+			} else {
+				assertSmallImage(t, body)
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(mediatest.VisionCompletion(answer))
@@ -239,6 +243,49 @@ func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
 	require.Empty(t, plan.Manager)
 	addReaderPhoto(t)
 	require.Zero(t, managed.photos.Load())
+}
+
+func TestPDFReaderConsentIsSeparate(t *testing.T) {
+	provider := newReaderServer(t, imageReaderKey, "RECEIPT")
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	defer stop()
+	plan, err := daemon.API().PlanPDFReader(t.Context())
+	require.NoError(t, err)
+	require.NotNil(t, plan.Enabled)
+	require.False(t, *plan.Enabled)
+	turnOnImageReader(t, daemon)
+	plan, err = daemon.API().PlanPDFReader(t.Context())
+	require.NoError(t, err)
+	require.False(t, *plan.Enabled)
+	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+	require.NoError(t, err)
+	plan, err = daemon.API().PlanPDFReader(t.Context())
+	require.NoError(t, err)
+	require.True(t, *plan.Enabled)
+}
+
+func TestPDFReaderIndexesExistingScans(t *testing.T) {
+	provider := newReaderServer(t, imageReaderKey, "SCANNEEDLE")
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	defer stop()
+	path := filepath.Join(t.TempDir(), "scan.pdf")
+	require.NoError(t, os.WriteFile(path, mediatest.PDFTextPages([]string{"", ""}, false), 0o600))
+	_, err := runCLI(t, "add", path, "--dest", "/scans")
+	require.NoError(t, err)
+	settleDaemon(t)
+	require.Zero(t, provider.photos.Load())
+	plan, err := daemon.API().PlanPDFReader(t.Context())
+	require.NoError(t, err)
+	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+	require.NoError(t, err)
+	wakeDaemon(t)
+	settleDaemon(t)
+	require.EqualValues(t, 2, provider.photos.Load())
+	out, err := runCLI(t, "search", "SCANNEEDLE")
+	require.NoError(t, err)
+	require.Contains(t, out, "scan.pdf")
 }
 
 func TestImageReaderSkipsANameThePersonAlreadyUses(t *testing.T) {
