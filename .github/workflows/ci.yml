@@ -115,7 +115,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.69.1
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.70.0
       - uses: $/.github/actions/docker-mirror
       - uses: $/.github/actions/start-postgres
         with:
@@ -160,7 +160,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.69.1
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.70.0
       - uses: $/.github/actions/docker-mirror
       - uses: $/.github/actions/start-postgres
         with:
