@@ -30,6 +30,9 @@
 
   const managed = $derived(!!plan?.manager);
   const readerState = $derived(plan?.reader_state ?? "unprobed");
+  const chipTone = $derived(
+    readerState === "ready" ? "success" : readerState === "unavailable" ? "warning" : "neutral",
+  );
 
   function failure(cause: unknown) {
     if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
@@ -100,9 +103,7 @@
     {:else if plan}
       <div class="line">
         {#if plan.enabled}
-          <Chip size="xs" uppercase={false} tone={readerState === "ready" ? "success" : "muted"}
-            >On</Chip
-          >
+          <Chip size="sm" uppercase={false} dot class="on" tone={chipTone}>On</Chip>
         {/if}
         <span>Set in {plan.manager} · {plan.provider} · {plan.model}</span>
         {#if !plan.enabled}
@@ -158,6 +159,11 @@
     align-items: baseline;
     column-gap: var(--space-6);
     row-gap: var(--space-3);
+  }
+
+  /* A ring keeps the pill's shape visible when its tint sits close to the page. */
+  .line :global(.on) {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 40%, transparent);
   }
 
   .note {
