@@ -28,23 +28,6 @@ type ImageReaderConfig struct {
 	CredentialEnv string `toml:"credential_env"`
 }
 
-func (reader *ImageReaderConfig) validate() error {
-	if reader == nil {
-		return nil
-	}
-	for field, value := range map[string]string{"manager": reader.Manager, "provider": reader.Provider, "model": reader.Model} {
-		if value == "" || len(value) > 128 || value != strings.TrimSpace(value) || !utf8.ValidString(value) ||
-			strings.IndexFunc(value, unicode.IsControl) >= 0 {
-			return fmt.Errorf("[image_reader] %s must be 1-128 characters of plain text", field)
-		}
-	}
-	if !environmentVariablePattern.MatchString(reader.CredentialEnv) {
-		return errors.New("[image_reader] credential_env must be a variable name")
-	}
-	_, err := reader.origin()
-	return err
-}
-
 // origin returns the endpoint as a root origin. Only a forwarder on this
 // computer qualifies, because the app's access token must not cross a network.
 func (reader *ImageReaderConfig) origin() (string, error) {
@@ -60,7 +43,17 @@ func (reader *ImageReaderConfig) origin() (string, error) {
 // profile with the same model and endpoint, leaves the config unchanged and
 // returns an error: the user's profile is never replaced.
 func (c Config) WithImageReader(reader ImageReaderConfig) (Config, error) {
-	if err := reader.validate(); err != nil {
+	for field, value := range map[string]string{"manager": reader.Manager, "provider": reader.Provider, "model": reader.Model} {
+		if value == "" || len(value) > 128 || value != strings.TrimSpace(value) || !utf8.ValidString(value) ||
+			strings.IndexFunc(value, unicode.IsControl) >= 0 {
+			return c, fmt.Errorf("[image_reader] %s must be 1-128 characters of plain text", field)
+		}
+	}
+	if !environmentVariablePattern.MatchString(reader.CredentialEnv) {
+		return c, errors.New("[image_reader] credential_env must be a variable name")
+	}
+	origin, err := reader.origin()
+	if err != nil {
 		return c, err
 	}
 	name := ImageReaderProfile
@@ -70,10 +63,6 @@ func (c Config) WithImageReader(reader ImageReaderConfig) (Config, error) {
 	_, processing := c.ProcessingProfiles[name]
 	if binding || rendition || retrieval || processing {
 		return c, fmt.Errorf("%q is already defined in config.toml", name)
-	}
-	origin, err := reader.origin()
-	if err != nil {
-		return c, err
 	}
 	trust := document.RenditionTrustOperatorNetwork
 	descriptor, err := vision.Descriptor(vision.ProviderID, reader.Model, trust)
