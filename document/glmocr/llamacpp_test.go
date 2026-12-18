@@ -54,6 +54,17 @@ func TestLlamaProcess(t *testing.T) {
 	assert.Contains(t, result.Document.Units[0].Text, "Hello world")
 }
 
+func TestLlamaProcessRejectsWrongModel(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"model":"other","choices":[{"finish_reason":"stop","message":{"content":"text"}}]}`)
+	}))
+	defer s.Close()
+	_, err := llamaClient(t, s.URL).Process(t.Context(), syntheticPNGSource(t))
+	require.Error(t, err)
+	assert.Equal(t, ocr.ErrorMalformedOutput, ocr.ErrorKindOf(err))
+}
+
 func TestLlamaMalformed(t *testing.T) {
 	for _, body := range []string{`{"choices":[]}`, `{"choices":[{},{}]}`, `{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}`, `{"choices":[{"finish_reason":"stop","message":{"content":" "}}]}`, `{"choices":[{"finish_reason":"stop","message":{"content":"<!-- hidden -->"}}]}`, `not json`, string([]byte{255})} {
 		t.Run(fmt.Sprintf("%q", body), func(t *testing.T) {
