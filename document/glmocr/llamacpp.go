@@ -141,7 +141,7 @@ func (c *LlamaClient) Process(ctx context.Context, source ocr.Source) (ocr.Resul
 	}{Messages: []map[string]any{{"role": "user", "content": []any{
 		map[string]any{"type": "image_url", "image_url": map[string]string{"url": "data:" + source.MediaType + ";base64," + base64.StdEncoding.EncodeToString(content)}},
 		map[string]string{"type": "text", "text": llamaPrompt},
-	}}}, Temperature: 0, MaxTokens: llamaMaxTokens})
+	}}}, Temperature: c.policy.values.Temperature, MaxTokens: llamaMaxTokens})
 	if err != nil {
 		return ocr.Result{}, err
 	}

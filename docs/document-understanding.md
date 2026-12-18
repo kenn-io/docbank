@@ -973,7 +973,14 @@ llama-server -m GLM-OCR-Q8_0.gguf --mmproj mmproj-GLM-OCR-Q8_0.gguf --alias ggml
 
 In a local evaluation, a 4 GiB NVIDIA T600 used about 2.2 GB of VRAM and took about 12 seconds per image; four CPU cores took about 25 seconds per image. Results vary by hardware and image. When a dense image exceeds the output token limit, the client returns an error rather than partial text.
 
+Inside a function that has a `context.Context` named `ctx`, create a source from an image and process it. This example uses `bytes`, `crypto/sha256`, `encoding/hex`, `io`, and `os`, along with `document`, `document/glmocr`, and `document/ocr` from Docbank.
+
 ```go
+content, err := os.ReadFile("image.png")
+if err != nil { return err }
+digest := sha256.Sum256(content)
+source, err := ocr.NewSource(io.NopCloser(bytes.NewReader(content)), "image/png", int64(len(content)), hex.EncodeToString(digest[:]))
+if err != nil { return err }
 normalize, err := document.NewNormalizePolicy(1_000_000)
 if err != nil { return err }
 policy, err := glmocr.NewLlamaPolicy(glmocr.LlamaPolicyConfig{
@@ -986,6 +993,8 @@ client, err := glmocr.NewLlamaClient(policy, glmocr.ClientConfig{})
 if err != nil { return err }
 if err := client.Health(ctx); err != nil { return err }
 result, err := client.Process(ctx, source)
+if err != nil { return err }
+_ = result // Use result.Document.Units for normalized text.
 ```
 
 `Health` checks the model name, shape, and image support reported by the server. It cannot verify either file's digest. The checksum step establishes the revision recorded in the processor identity; using different files makes that revision incorrect. Switching between llama.cpp and the vLLM service changes the processor identity.
