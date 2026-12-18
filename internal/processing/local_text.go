@@ -88,17 +88,18 @@ type LocalTextPlan struct {
 // LocalTextSetup builds a private service for the reviewed profile. Activation
 // happens on daemon restart, so all consumers keep one effective identity.
 type LocalTextSetup struct {
-	Service       *Service
-	Previous      *Service
-	Candidate     func(mode, name string) (*Service, error)
-	Selected      string
-	Startup       func(context.Context, bool, string) error
-	Save          func(string, string) error
-	CheckLocal    func() error
-	ActivityBegin func()
-	ActivityEnd   func()
-	OnCovered     func(string) error
-	mu            sync.Mutex
+	Service          *Service
+	Previous         *Service
+	Candidate        func(mode, name string) (*Service, error)
+	Selected         string
+	Startup          func(context.Context, bool, string) error
+	Save             func(string, string) error
+	CheckLocal       func() error
+	PhotoTextConsent func(context.Context) (bool, *time.Time, error)
+	ActivityBegin    func()
+	ActivityEnd      func()
+	OnCovered        func(string) error
+	mu               sync.Mutex
 	// mu also guards the skip cache during the daemon's final idle check.
 	skips            map[localTextSkipKey]*localTextSkip
 	pageSize         int
@@ -201,7 +202,7 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 func (setup *LocalTextSetup) startTextModels(ctx context.Context, managed bool, profile configuredProfile) error {
 	seen := make(map[string]bool)
 	for _, binding := range profile.portable.Embeddings {
-		if binding.InputKind == document.EmbeddingInputRenditionChunk && !seen[binding.Model] {
+		if (binding.InputKind == document.EmbeddingInputRenditionChunk || setup.Selected == config.LocalPhotosProfile && binding.InputKind == document.EmbeddingInputImage) && !seen[binding.Model] {
 			seen[binding.Model] = true
 			if err := setup.Startup(ctx, managed, binding.Model); err != nil {
 				return err
@@ -632,6 +633,14 @@ func (setup *LocalTextSetup) listTargets(ctx context.Context, after string, limi
 // is undecided and the vault has no revocation fence.
 func (setup *LocalTextSetup) inheritedConsent(ctx context.Context) (bool, bool, error) {
 	service := setup.Service
+	if setup.PhotoTextConsent != nil {
+		consented, _, err := setup.PhotoTextConsent(ctx)
+		if err != nil || !consented {
+			return false, false, err
+		}
+		active, err := service.ProfileConsentActive(ctx, setup.Selected)
+		return true, !active, err
+	}
 	profile, ok := service.profiles[setup.Selected]
 	if !ok {
 		return false, false, ErrProfileNotConfigured
@@ -740,7 +749,16 @@ func (setup *LocalTextSetup) InitializeInherited(ctx context.Context, managed bo
 		}
 		if undecided {
 			grants := setup.Service.profileConsentGrants(setup.Service.profiles[setup.Selected], nil)
-			if setup.Previous != nil {
+			if setup.PhotoTextConsent != nil {
+				var consented bool
+				var expiresAt *time.Time
+				consented, expiresAt, err = setup.PhotoTextConsent(ctx)
+				if err != nil || !consented {
+					return err
+				}
+				err = setup.Service.grantProfileConsentUngated(ctx, setup.Service.profiles[setup.Selected], expiresAt)
+				active = err == nil
+			} else if setup.Previous != nil {
 				old := setup.Previous
 				active, err = setup.Service.catalog.GrantInheritedConsentSet(ctx, old.profileConsentRequests(old.profiles[setup.Selected]), grants)
 			} else {

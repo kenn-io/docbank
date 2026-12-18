@@ -406,6 +406,16 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, fmt.Errorf("configure local faces: %w", err)
 	}
 	processingProfiles[config.LocalFacesProfile] = faceProfile
+	var photoModels *photoSetup
+	var photoEmbeddingWorker atomic.Pointer[processing.EmbeddingWorker]
+	if (inherited || len(selectedProfiles) > 0 || hasTextEmbedding(processingProfiles)) && !hasImageQueryBinding(processingProfiles) {
+		photoProfile, err := localPhotoProfile()
+		if err != nil {
+			return nil, fmt.Errorf("configure local photos: %w", err)
+		}
+		processingProfiles[config.LocalPhotosProfile] = photoProfile
+		photoModels = &photoSetup{jobs: jobSupervisor}
+	}
 	captionName, captionProfile, err := processing.NewSuppliedCaptionProfile(s, blobs, "daemon:operator")
 	if err != nil {
 		return nil, fmt.Errorf("configuring supplied caption profile: %w", err)
@@ -431,9 +441,38 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		Lifecycle:     sigCtx,
 		MediaMaxBytes: cfg.Media.MaxSourceBytes,
 		MediaOrigins:  mediaOrigins, MediaOriginProbes: mediaOriginProbes, MediaTokenKey: mediaTokenKey,
+		StartPhotoSetup: func(ctx context.Context) string {
+			return photoModels.start(ctx)
+		},
+		PhotoSetupStatus: photoModels.status,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configuring processing service: %w", err)
+	}
+	if photoModels != nil {
+		setup := &processing.LocalTextSetup{Service: processingService, Selected: config.LocalPhotosProfile, Startup: photoModels.startModels, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End, PhotoTextConsent: func(ctx context.Context) (bool, *time.Time, error) {
+			return hasConsentedTextQuery(ctx, s, processingProfiles)
+		}}
+		photoModels.eligible = setup.InheritedConsentEligible
+		photoModels.active = func(ctx context.Context) (bool, error) {
+			return processingService.ProfileConsentActive(ctx, config.LocalPhotosProfile)
+		}
+		photoModels.initialize = func(ctx context.Context) (bool, error) {
+			active, err := setup.InitializeInherited(ctx, true)
+			if active && err == nil {
+				if worker := photoEmbeddingWorker.Load(); worker != nil {
+					worker.RequestReconciliation()
+				}
+			}
+			return active, err
+		}
+		active, err := processingService.ProfileConsentActive(sigCtx, config.LocalPhotosProfile)
+		if err != nil {
+			return nil, err
+		}
+		if active {
+			photoModels.start(sigCtx)
+		}
 	}
 
 	var restartPending atomic.Bool
@@ -594,7 +633,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		WebLoginEnabled: p.webLoginEnabled, APIAddress: p.apiAddr,
 		Processing: processingService, LocalText: localText, PDFText: pdfText, Faces: faces,
 		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
-			return localTextStatus(ctx, processingProfiles, processingService, localText, layout.Root, startupChoice, restartPending.Load(), configured, inherited, inheritedPhase(phase.Load()))
+			status, err := localTextStatus(ctx, processingProfiles, processingService, localText, layout.Root, startupChoice, restartPending.Load(), configured, inherited, inheritedPhase(phase.Load()))
+			status.PhotoSetup = photoModels.status()
+			return status, err
 		}, EnsureEmail: processing.EnsureEmailTarget,
 		PublishEmailDocuments: processing.PublishEmailDocuments,
 		PageRuntimeProvider:   pageRuntime.Wait,
@@ -718,6 +759,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			if workerErr != nil {
 				return nil, fmt.Errorf("configuring embedding worker: %w", workerErr)
 			}
+			photoEmbeddingWorker.Store(worker)
 			return worker, nil
 		}); err != nil {
 		return nil, err

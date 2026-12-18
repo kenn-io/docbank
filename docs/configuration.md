@@ -1677,7 +1677,13 @@ input.
 
 #### Image/text retrieval
 
-For Photos Meaning and Hybrid search, use `docbank-standard-embedding-bridge/v2`
+With search by meaning enabled, Photos Meaning and Hybrid search use local photo
+models unless an image service is configured. The first image search downloads
+about 650 MB once. Results use photo details while models download and until
+photos are indexed. New Kata image attachments join Photos unless audit mode is
+active.
+
+To use a configured image service, use `docbank-standard-embedding-bridge/v2`
 with `input_kind = "image"`. The bridge receives verified, stripped JPEG grid
 previews and text queries in the same vector space while originals and filenames
 stay local. Configure the bridge endpoint origin, pinned `model_revision`,

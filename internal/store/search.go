@@ -1161,7 +1161,12 @@ func (s *Store) selectedSemanticCompleteVersionsTx(ctx context.Context, tx metad
 func (s *Store) semanticSearchCoverageTx(ctx context.Context, tx metadataQuerier, profileFingerprint, bindingID string,
 	inputKind document.EmbeddingInputKind, vectorSpaceID string, opts SearchOptions,
 ) (required, complete int, retErr error) {
-	required, err := s.liveSearchScopeCount(ctx, tx, opts)
+	var err error
+	if opts.PhotoScope != nil && inputKind == document.EmbeddingInputImage {
+		required, err = s.photoSearchScopeCountTx(ctx, tx, opts)
+	} else {
+		required, err = s.liveSearchScopeCount(ctx, tx, opts)
+	}
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1172,6 +1177,36 @@ func (s *Store) semanticSearchCoverageTx(ctx context.Context, tx metadataQuerier
 		AND eh.profile_fingerprint=$1 AND eh.binding_id=$2 AND eh.input_kind=$3 AND eh.vector_space_id=$4 `+filterSQL,
 		args...).Scan(&complete)
 	return required, complete, err
+}
+
+func (s *Store) photoSearchScopeCountTx(ctx context.Context, tx metadataQuerier, opts SearchOptions) (int, error) {
+	scopeSQL, args := liveSearchScopeSQL(searchFilterSQL(opts, s.postgresSchema != "", 0))
+	quality, err := document.CurrentPhotoQualityFingerprints()
+	if err != nil {
+		return 0, err
+	}
+	args = append(args, quality.GridRecipe)
+	var count int
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) `+scopeSQL+`
+		AND EXISTS (SELECT 1 FROM photo_files f JOIN photo_assets a ON a.display_file_id=f.file_id WHERE f.node_id=n.id AND a.kind='photo' AND a.hidden_at IS NULL)
+		AND NOT EXISTS (SELECT 1 FROM visual_preview_generations g WHERE g.content_version_id=n.current_version_id AND g.recipe_fingerprint=`+fmt.Sprintf("$%d", len(args))+` AND g.state IN ('unsupported','failed'))`, args...).Scan(&count)
+	return count, err
+}
+
+// PhotoSearchScopeCount counts the indexable photos in a search scope, even
+// before a vector index exists.
+func (s *Store) PhotoSearchScopeCount(ctx context.Context, opts SearchOptions) (int, error) {
+	normalized, err := s.NormalizeSearchOptions(ctx, opts)
+	if err != nil {
+		return 0, err
+	}
+	var count int
+	err = s.withSearchOptionsTx(ctx, normalized, func(tx *sql.Tx, normalized SearchOptions) error {
+		var err error
+		count, err = s.photoSearchScopeCountTx(ctx, tx, normalized)
+		return err
+	})
+	return count, err
 }
 
 // ResolveSemanticCandidates applies current-version, live-head, and operator

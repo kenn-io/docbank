@@ -36,6 +36,7 @@ import (
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/upload"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
@@ -119,6 +120,8 @@ type ServiceConfig struct {
 	MediaOriginProbes  map[string]MediaOriginProbe
 	MediaTokenKey      [32]byte
 	WatchProfiles      []string
+	StartPhotoSetup    func(context.Context) string
+	PhotoSetupStatus   func() string
 }
 
 type configuredProfile struct {
@@ -155,6 +158,8 @@ type Service struct {
 	blobs               *blob.Store
 	gate                processingOperationGate
 	profiles            map[string]configuredProfile
+	startPhotoSetup     func(context.Context) string
+	photoSetupStatus    func() string
 	principal           string
 	scope               string
 	spoolDirectory      string
@@ -475,10 +480,12 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	maps.Copy(mediaOriginProbes, config.MediaOriginProbes)
 	service := &Service{navigationSlots: semaphore.NewWeighted(2), textParser: newTextSectionParser,
 		catalog: config.Catalog, blobs: config.Blobs, gate: config.Gate,
-		profiles:       make(map[string]configuredProfile, len(config.Profiles)),
-		principal:      config.Principal,
-		scope:          config.Scope,
-		spoolDirectory: config.SpoolDirectory, clock: config.Clock, lifecycle: config.Lifecycle,
+		profiles:         make(map[string]configuredProfile, len(config.Profiles)),
+		startPhotoSetup:  config.StartPhotoSetup,
+		photoSetupStatus: config.PhotoSetupStatus,
+		principal:        config.Principal,
+		scope:            config.Scope,
+		spoolDirectory:   config.SpoolDirectory, clock: config.Clock, lifecycle: config.Lifecycle,
 		renditions: renditionRuntimes, embeddings: NewEmbeddingRuntimeRegistry(), embeddingEndpoints: make(map[string]string),
 		mediaEvidence: retrieval.NewMediaEvidenceResolver(config.Blobs),
 		mediaMaxBytes: config.MediaMaxBytes,
@@ -780,7 +787,7 @@ func (service *Service) Building() bool {
 func (service *Service) Profiles() []ProfileSummary {
 	result := make([]ProfileSummary, 0, len(service.profiles))
 	for name, profile := range service.profiles {
-		if profile.hasFaces() {
+		if profile.hasFaces() || name == config.LocalPhotosProfile {
 			continue
 		}
 		textSkipsPDFs := profile.portable.Rendition == nil || !profile.provider.Descriptor().Supports(

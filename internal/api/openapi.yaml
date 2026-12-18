@@ -9023,6 +9023,13 @@ components:
         download_bytes:
           format: int64
           type: integer
+        photo_setup:
+          enum:
+            - ""
+            - models_starting
+            - models_downloading
+            - provider_unavailable
+          type: string
         provider:
           enum:
             - ""

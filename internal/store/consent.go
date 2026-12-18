@@ -99,6 +99,15 @@ type ProviderOperationAuthorization struct {
 	expiresAt               time.Time
 }
 
+// ExpiresAt returns the selected grant's expiry, or nil for a grant without one.
+func (authorization ProviderOperationAuthorization) ExpiresAt() *time.Time {
+	if authorization.expiresAt.IsZero() {
+		return nil
+	}
+	expiry := authorization.expiresAt
+	return &expiry
+}
+
 type normalizedConsentAuthority struct {
 	principal, scope, profile, disclosure string
 	inputs, retained                      []string
