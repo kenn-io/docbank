@@ -56,7 +56,7 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 				return document.RenditionResult{}, provider.Classified(document.RenditionErrorTransient, "PDF page counts disagree", nil)
 			}
 			pages = page.Pages
-			if page.Characters > 0 {
+			if strings.TrimSpace(page.Text) != "" {
 				reason = "text_layer_present"
 			} else {
 				expires, err := time.Parse(time.RFC3339Nano, authorization.ExpiresAt)

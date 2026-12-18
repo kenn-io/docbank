@@ -28,4 +28,8 @@ func TestRenderDistinctPDFPages(t *testing.T) {
 	require.NoError(t, err)
 	require.Positive(t, page.Characters)
 	require.Empty(t, rendered)
+	page, rendered, err = RenderPDFPage(t.Context(), mediatest.PDFTextPages([]string{"   "}, false), 0, 20, 1600)
+	require.NoError(t, err)
+	require.Positive(t, page.Characters)
+	require.NotEmpty(t, rendered)
 }

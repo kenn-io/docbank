@@ -24,7 +24,7 @@ func TestPDFPagesMixed(t *testing.T) {
 	defer server.Close()
 	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
 	require.NoError(t, err)
-	data := mediatest.PDFTextPages([]string{"printed", ""}, false)
+	data := mediatest.PDFTextPages([]string{"printed", "   "}, false)
 	upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
 	auth := mediatest.Authorization(p.Descriptor(), upload.Metadata())
 	result, err := document.RenderRendition(t.Context(), p, upload, auth)

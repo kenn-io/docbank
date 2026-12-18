@@ -71,18 +71,22 @@ func ReadPDFTextPage(ctx context.Context, data []byte, index int, maxPages int64
 		if len(text.Text) > maxBytes {
 			return errors.New("PDF text byte limit exceeded")
 		}
-		result.Text = strings.Map(func(r rune) rune {
-			if r == '\ufffe' || (unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t') {
-				return -1
-			}
-			return r
-		}, text.Text)
+		result.Text = normalizePDFText(text.Text)
 		return nil
 	})
 	return result, err
 }
 
-// RenderPDFPage renders a page without a text layer in a bounded PDFium session.
+func normalizePDFText(text string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\ufffe' || (unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t') {
+			return -1
+		}
+		return r
+	}, text)
+}
+
+// RenderPDFPage renders a page without readable text in a bounded PDFium session.
 func RenderPDFPage(ctx context.Context, data []byte, index int, maxPages int64, maxEdge int) (result PDFTextPage, jpegData []byte, resultErr error) {
 	if maxEdge <= 0 || maxEdge > 1600 {
 		return result, nil, errors.New("invalid PDF render edge")
@@ -122,8 +126,15 @@ func RenderPDFPage(ctx context.Context, data []byte, index int, maxPages int64, 
 			return errors.New("invalid PDF character count")
 		}
 		result.Characters = chars.Count
-		if chars.Count != 0 {
-			return nil
+		if chars.Count > 0 {
+			text, err := instance.FPDFText_GetText(&requests.FPDFText_GetText{TextPage: loaded.TextPage, Count: chars.Count})
+			if err != nil {
+				return fmt.Errorf("read PDF text: %w", err)
+			}
+			result.Text = normalizePDFText(text.Text)
+			if strings.TrimSpace(result.Text) != "" {
+				return nil
+			}
 		}
 		size, err := instance.GetPageSize(&requests.GetPageSize{Page: page})
 		if err != nil {
