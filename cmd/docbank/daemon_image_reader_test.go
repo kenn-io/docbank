@@ -220,55 +220,32 @@ func TestImageReaderWithoutItsVariableOffersNothing(t *testing.T) {
 	require.False(t, plan.OwnReader)
 }
 
-func TestImageReaderRunsBesideAReaderWithTheSameModel(t *testing.T) {
+func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
 	own := newReaderServer(t, "synthetic-vision-key", "HARBOR")
 	managed := newReaderServer(t, imageReaderKey, "RECEIPT")
 	t.Setenv("DOCBANK_TEST_VISION_KEY", "synthetic-vision-key")
 	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-	// The person's reader and the managed one share a model and differ in endpoint.
 	stop, daemon := startImageReaderDaemon(t, visionProcessingConfig(t, own.URL, vision.ProviderID), managedReaderTable(managed.URL, "synthetic-vision"))
 	defer stop()
 	plan := planImageReader(t, daemon)
 	require.True(t, plan.OwnReader)
-	require.False(t, *plan.Enabled)
-
-	// A reader in config.toml that was never turned on is left out, so the managed one takes the photo.
-	turnOnImageReader(t, daemon)
-	first := addReaderPhoto(t)
-	require.Positive(t, managed.photos.Load())
-	require.Zero(t, own.photos.Load())
-	require.Equal(t, 1, photosWithWord(t, daemon, "RECEIPT"))
-
-	// Once it has consent the person's reader describes the next photo first, and the managed one gets none.
-	selector := api.ProcessingSelector{Profile: "vision"}
-	node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: first}})
-	require.NoError(t, err)
-	selector.NodeID, selector.ContentVersionID = node.ID, node.CurrentVersionID
-	processing, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
-	require.NoError(t, err)
-	_, err = daemon.StartProcessing(t.Context(), api.StartProcessingRequest{Selector: selector, PlanFingerprint: processing.Fingerprint, Consent: true}, processing.ProfileFingerprint)
-	require.NoError(t, err)
-	settleDaemon(t)
-	managedBefore, ownBefore := managed.photos.Load(), own.photos.Load()
+	require.Nil(t, plan.Enabled)
+	require.Empty(t, plan.Manager)
 	addReaderPhoto(t)
-	require.Greater(t, own.photos.Load(), ownBefore)
-	require.Equal(t, managedBefore, managed.photos.Load())
-	require.Positive(t, photosWithWord(t, daemon, "HARBOR"))
+	require.Zero(t, managed.photos.Load())
 }
 
 func TestImageReaderSkipsANameThePersonAlreadyUses(t *testing.T) {
-	own := newReaderServer(t, "synthetic-vision-key", "HARBOR")
 	managed := newReaderServer(t, imageReaderKey, "RECEIPT")
-	t.Setenv("DOCBANK_TEST_VISION_KEY", "synthetic-vision-key")
 	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-	cfg := visionProcessingConfig(t, own.URL, vision.ProviderID)
+	cfg := config.Default()
 	cfg.RetrievalProfiles[config.ImageReaderProfile] = config.RetrievalProfileConfig{LexicalLimit: 5, VectorLimit: 5}
 	stop, daemon := startImageReaderDaemon(t, cfg, managedReaderTable(managed.URL, "other-model"))
 	defer stop()
 	plan := planImageReader(t, daemon)
 	require.Nil(t, plan.Enabled, "no managed reader is offered")
 	require.Empty(t, plan.Manager)
-	require.True(t, plan.OwnReader, "the person's reader is the only one")
+	require.False(t, plan.OwnReader)
 }
 
 func TestImageReaderSaysWhenItsProviderDoesNotAnswer(t *testing.T) {

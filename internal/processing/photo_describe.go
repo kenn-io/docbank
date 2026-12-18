@@ -168,12 +168,12 @@ func preparePhotoDescription(ctx context.Context, catalog *store.Store, blobs *b
 
 // HasPhotoDescriptionProfiles reports whether automatic photo work is configured.
 func (service *Service) HasPhotoDescriptionProfiles() bool {
-	return service.hasVisionTask(vision.ProviderID, "")
+	return service.hasVisionTask(vision.ProviderID)
 }
 
-func (service *Service) hasVisionTask(id, except string) bool {
+func (service *Service) hasVisionTask(id string) bool {
 	for _, name := range service.visionProfileNames() {
-		if name != except && service.profiles[name].portable.Rendition.Descriptor.ID == id {
+		if service.profiles[name].portable.Rendition.Descriptor.ID == id {
 			return true
 		}
 	}
@@ -181,7 +181,7 @@ func (service *Service) hasVisionTask(id, except string) bool {
 }
 
 func (service *Service) HasPhotoFaceDetectionProfiles() bool {
-	return service.hasVisionTask(document.FaceDetectionProviderID, "")
+	return service.hasVisionTask(document.FaceDetectionProviderID)
 }
 
 func (service *Service) PhotoFaceDetectionBackfill(ctx context.Context, logger *slog.Logger, workers int) error {
@@ -196,16 +196,7 @@ func (service *Service) visionProfileNames() []string {
 		}
 	}
 	slices.Sort(names)
-	if i := slices.Index(names, service.lastPhotoReader); i >= 0 {
-		names = append(slices.Delete(names, i, i+1), service.lastPhotoReader)
-	}
 	return names
-}
-
-// HasPhotoDescriptionProfilesBesides reports whether a photo description
-// profile other than the named one is configured.
-func (service *Service) HasPhotoDescriptionProfilesBesides(name string) bool {
-	return service.hasVisionTask(vision.ProviderID, name)
 }
 
 // PhotoDescriptionBackfill admits bounded work for eligible photos once a

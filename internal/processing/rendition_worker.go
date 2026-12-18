@@ -58,20 +58,15 @@ var ErrRenditionRuntimeStale = errors.New("rendition runtime is no longer config
 // adding provider enumerations or provider-specific state to SQLite.
 type RenditionRuntimeRegistry struct {
 	mu       sync.RWMutex
-	runtimes map[renditionRuntimeKey]RenditionRuntime
+	runtimes map[string]RenditionRuntime
 	ready    chan struct{}
 	sealed   bool
 }
 
-// renditionRuntimeKey names a runtime by descriptor and, for providers that
-// share a descriptor across endpoints, by the profile's disclosure fingerprint,
-// which binds the endpoint. An empty disclosure serves every profile.
-type renditionRuntimeKey struct{ descriptor, disclosure string }
-
 // NewRenditionRuntimeRegistry returns an empty process-local registry.
 func NewRenditionRuntimeRegistry() *RenditionRuntimeRegistry {
 	return &RenditionRuntimeRegistry{
-		runtimes: make(map[renditionRuntimeKey]RenditionRuntime), ready: make(chan struct{}),
+		runtimes: make(map[string]RenditionRuntime), ready: make(chan struct{}),
 	}
 }
 
@@ -101,18 +96,9 @@ func (registry *RenditionRuntimeRegistry) WaitReady(ctx context.Context) error {
 	}
 }
 
-// Register binds one descriptor fingerprint once for this daemon lifecycle,
-// for profiles of any disclosure.
+// Register binds one descriptor fingerprint once for this daemon lifecycle.
 func (registry *RenditionRuntimeRegistry) Register(
 	descriptorFingerprint string, runtime RenditionRuntime,
-) error {
-	return registry.RegisterDisclosed(descriptorFingerprint, "", runtime)
-}
-
-// RegisterDisclosed binds a runtime to one descriptor and one profile
-// disclosure fingerprint, so two endpoints for one model each keep their own.
-func (registry *RenditionRuntimeRegistry) RegisterDisclosed(
-	descriptorFingerprint, disclosureFingerprint string, runtime RenditionRuntime,
 ) error {
 	if registry == nil || renditionInterfaceNil(runtime) {
 		return errors.New("rendition runtime registration is invalid")
@@ -125,12 +111,11 @@ func (registry *RenditionRuntimeRegistry) RegisterDisclosed(
 	if registry.sealed {
 		return errors.New("rendition runtime registration is sealed")
 	}
-	key := renditionRuntimeKey{descriptorFingerprint, disclosureFingerprint}
-	if _, exists := registry.runtimes[key]; exists {
+	if _, exists := registry.runtimes[descriptorFingerprint]; exists {
 		return errors.New("rendition runtime descriptor is already registered")
 	}
 	first := len(registry.runtimes) == 0
-	registry.runtimes[key] = runtime
+	registry.runtimes[descriptorFingerprint] = runtime
 	if first {
 		close(registry.ready)
 	}
@@ -145,16 +130,13 @@ func (registry *RenditionRuntimeRegistry) Seal() {
 	registry.sealed = true
 }
 
-func (registry *RenditionRuntimeRegistry) lookup(descriptor, disclosure string) (RenditionRuntime, error) {
+func (registry *RenditionRuntimeRegistry) lookup(fingerprint string) (RenditionRuntime, error) {
 	if registry == nil {
 		return nil, ErrRenditionRuntimeUnavailable
 	}
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
-	if runtime := registry.runtimes[renditionRuntimeKey{descriptor, disclosure}]; runtime != nil {
-		return runtime, nil
-	}
-	if runtime := registry.runtimes[renditionRuntimeKey{descriptor, ""}]; runtime != nil {
+	if runtime := registry.runtimes[fingerprint]; runtime != nil {
 		return runtime, nil
 	}
 	if registry.sealed {
@@ -176,7 +158,7 @@ func (registry *RenditionRuntimeRegistry) Prepare(
 		profile.Rendition == nil {
 		return RenditionExecution{}, errors.New("rendition runtime profile is invalid")
 	}
-	runtime, err := registry.lookup(profile.Rendition.Descriptor.Fingerprint, profile.Rendition.DisclosureFingerprint)
+	runtime, err := registry.lookup(profile.Rendition.Descriptor.Fingerprint)
 	if err != nil {
 		return RenditionExecution{}, err
 	}
@@ -188,14 +170,7 @@ func (registry *RenditionRuntimeRegistry) ResumeProvider(
 	ctx context.Context, work store.RenditionJobWork,
 	snapshot document.RenditionExecutionSnapshotV1,
 ) (document.RenditionProvider, error) {
-	var profile document.ProcessingProfileV1
-	if err := json.Unmarshal(
-		work.Profile.CanonicalProfile, &profile, json.RejectUnknownMembers(true)); err != nil ||
-		profile.Rendition == nil ||
-		profile.Rendition.Descriptor.Fingerprint != snapshot.Identity.Authorization.DescriptorFingerprint {
-		return nil, errors.New("rendition runtime profile is invalid")
-	}
-	runtime, err := registry.lookup(snapshot.Identity.Authorization.DescriptorFingerprint, profile.Rendition.DisclosureFingerprint)
+	runtime, err := registry.lookup(snapshot.Identity.Authorization.DescriptorFingerprint)
 	if err != nil {
 		return nil, err
 	}

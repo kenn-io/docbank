@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 
+	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
@@ -298,10 +299,16 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("configuring embedding runtimes: %w", err)
 	}
-	// A managing app's image reader loads beside any reader the person wrote.
-	// When it can't load, nothing below treats its name as the managed reader.
+	// A managing app supplies a reader only when no reader is configured.
+	hasOwnReader := false
+	for _, profile := range cfg.RenditionProfiles {
+		if profile.DescriptorID == vision.ProviderID {
+			hasOwnReader = true
+			break
+		}
+	}
 	managedReader := ""
-	if reader := cfg.ImageReader; reader != nil {
+	if reader := cfg.ImageReader; reader != nil && !hasOwnReader {
 		withReader, readerErr := cfg.WithImageReader(*reader)
 		if readerErr == nil && os.Getenv(reader.CredentialEnv) == "" {
 			readerErr = fmt.Errorf("environment variable %s is not set", reader.CredentialEnv)
@@ -459,7 +466,6 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return photoModels.start(ctx)
 		},
 		PhotoSetupStatus: photoModels.status,
-		LastPhotoReader:  managedReader,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configuring processing service: %w", err)
@@ -571,7 +577,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil
 		},
 	}
-	imageReaderSource := api.ImageReaderSource{OwnReader: processingService.HasPhotoDescriptionProfilesBesides(managedReader)}
+	imageReaderSource := api.ImageReaderSource{OwnReader: hasOwnReader}
 	var imageReader *processing.ImageReaderSetup
 	if managedReader != "" {
 		imageReader = &processing.ImageReaderSetup{Service: processingService, Profile: managedReader}
