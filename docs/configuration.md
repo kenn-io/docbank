@@ -731,12 +731,13 @@ credential_env = "DOCBANK_IMAGE_READER_KEY"
 Alternatively, replace `credential_env` with `credential_file = "/absolute/path/to/token"`.
 The file must be owner-only, its parent directories must meet the secret file rules,
 and it must contain one bearer token on one line. Docbank
-reads it for each request, so the app can rotate the token.
+reads it for each request, so the app can rotate the token. The file can appear
+after Docbank starts; requests fail until a valid token is available.
 
 The endpoint is the app's forwarder on this computer: `http` on `localhost`, in
 `127.0.0.0/8`, or `::1`. The variable holds the app's own access, never the
-provider's key. Docbank leaves the reader out, and logs why, when the credential
-is unavailable, a vision rendition profile exists, or a profile or credential
+provider's key. Docbank leaves the reader out, and logs why, when the environment
+credential is unavailable, a vision rendition profile exists, or a profile or credential
 binding named `docbank-image-reader` exists in `config.toml`. Settings, Photo
 descriptions shows the reader and asks once before photos go to it.
 

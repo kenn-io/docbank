@@ -47,7 +47,14 @@ type environmentCredentialSecrets struct {
 
 func (resolver environmentCredentialSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
 	if path := resolver.files[name]; path != "" {
-		return config.ReadSecretFile(path)
+		value, err := config.ReadSecretFile(path)
+		if err != nil {
+			return "", err
+		}
+		if !config.ValidSecret(value) {
+			return "", errors.New("credential must contain 1-4096 bytes without whitespace or control bytes")
+		}
+		return value, nil
 	}
 	variable, ok := resolver.variables[name]
 	if !ok {
@@ -56,6 +63,9 @@ func (resolver environmentCredentialSecrets) ResolveSecret(_ context.Context, na
 	value, ok := os.LookupEnv(variable)
 	if !ok || value == "" {
 		return "", errors.New("credential environment variable is unavailable")
+	}
+	if name == config.ImageReaderProfile && !config.ValidSecret(value) {
+		return "", errors.New("credential must contain 1-4096 bytes without whitespace or control bytes")
 	}
 	return value, nil
 }

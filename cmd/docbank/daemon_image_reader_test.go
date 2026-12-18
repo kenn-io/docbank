@@ -33,18 +33,20 @@ type readerServer struct {
 	*httptest.Server
 
 	photos atomic.Int64
+	token  atomic.Value
 	down   atomic.Bool
 }
 
 func newReaderServer(t *testing.T, token, word string) *readerServer {
 	t.Helper()
 	reader := &readerServer{}
+	reader.token.Store(token)
 	reader.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reader.down.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		assert.Equal(t, "Bearer "+token, r.Header.Get("Authorization"))
+		assert.Equal(t, "Bearer "+reader.token.Load().(string), r.Header.Get("Authorization"))
 		body, err := io.ReadAll(r.Body)
 		if !assert.NoError(t, err) {
 			return
@@ -259,48 +261,44 @@ func TestInvalidImageReaderDoesNotStopDaemon(t *testing.T) {
 	require.Nil(t, planImageReader(t, daemon).Enabled)
 }
 
-func TestImageReaderCredentialFileSurvivesRestart(t *testing.T) {
-	provider := newReaderServer(t, imageReaderKey, "synthetic")
+func TestImageReaderCredentialFileRecoversAndRotates(t *testing.T) {
+	provider := newReaderServer(t, imageReaderKey, "RECEIPT")
 	root := t.TempDir()
-	home, err := os.UserHomeDir()
-	require.NoError(t, err)
-	dir, err := os.MkdirTemp(home, ".docbank-reader-test-")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
 	path := filepath.Join(dir, "token")
-	require.NoError(t, os.WriteFile(path, []byte(imageReaderKey+"\n"), 0o600))
 	reader := managedReaderTable(provider.URL, "synthetic-vision")
 	reader.CredentialEnv = ""
 	reader.CredentialFile = path
 	stop, daemon := startImageReaderDaemonAt(t, root, config.Default(), reader)
+	require.NotNil(t, planImageReader(t, daemon).Enabled)
+	require.NoError(t, os.WriteFile(path, []byte(imageReaderKey+"\n"), 0o600))
+
+	value, err := config.ReadSecretFile(path)
+	require.NoError(t, err)
+	require.Equal(t, imageReaderKey, value)
 	turnOnImageReader(t, daemon)
+	addReaderPhoto(t)
+	require.Equal(t, 1, photosWithWord(t, daemon, "RECEIPT"))
 	stop()
+	require.NoError(t, os.Remove(path))
 	stop, daemon = startImageReaderDaemonAt(t, root, config.Default(), reader)
 	defer stop()
 	require.True(t, *planImageReader(t, daemon).Enabled)
+	require.NoError(t, os.WriteFile(path, []byte("invalid token"), 0o600))
+	_, err = (environmentCredentialSecrets{files: map[string]string{config.ImageReaderProfile: path}}).ResolveSecret(t.Context(), config.ImageReaderProfile)
+	require.Error(t, err)
+	provider.token.Store("rotated-token")
+	require.NoError(t, os.WriteFile(path, []byte("rotated-token"), 0o600))
+	turnOnImageReader(t, daemon)
+	addReaderPhoto(t)
+	require.Equal(t, 2, photosWithWord(t, daemon, "RECEIPT"))
 }
 
 func TestImageReaderRejectsMultilineCredential(t *testing.T) {
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", "first\nsecond")
 	provider := newReaderServer(t, imageReaderKey, "synthetic")
-	t.Run("file", func(t *testing.T) {
-		home, err := os.UserHomeDir()
-		require.NoError(t, err)
-		dir, err := os.MkdirTemp(home, ".docbank-reader-test-")
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, os.RemoveAll(dir)) })
-		path := filepath.Join(dir, "token")
-		require.NoError(t, os.WriteFile(path, []byte("first\nsecond\n"), 0o600))
-		reader := managedReaderTable(provider.URL, "synthetic-vision")
-		reader.CredentialEnv = ""
-		reader.CredentialFile = path
-		stop, daemon := startImageReaderDaemon(t, config.Default(), reader)
-		defer stop()
-		require.Nil(t, planImageReader(t, daemon).Enabled)
-	})
-	t.Run("environment", func(t *testing.T) {
-		t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", "first\nsecond")
-		stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
-		defer stop()
-		require.Nil(t, planImageReader(t, daemon).Enabled)
-	})
+	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	defer stop()
+	require.Nil(t, planImageReader(t, daemon).Enabled)
 }
