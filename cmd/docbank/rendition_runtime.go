@@ -193,6 +193,12 @@ func renditionProviderClient(cfg config.Config, egress config.ProviderEgressConf
 	secrets := environmentCredentialSecrets{variables: make(map[string]string)}
 	for name, binding := range cfg.CredentialBindings {
 		secrets.variables[name] = binding.EnvironmentVariable
+		if binding.File != "" {
+			if secrets.files == nil {
+				secrets.files = make(map[string]string)
+			}
+			secrets.files[name] = binding.File
+		}
 	}
 	transport, err := providerhttp.NewTransport(providerEgressPolicy(egress), nil)
 	return secrets, &http.Client{Transport: transport}, err

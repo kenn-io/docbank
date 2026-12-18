@@ -713,6 +713,36 @@ next consented profile receives the photos. Docbank checks readiness on demand
 when a description starts, and status output does not list it. Automatic work
 leaves settled descriptions alone.
 
+#### Image reader from a managing app
+
+An app that manages Docbank can supply one image model without a terminal setup.
+It writes an `[image_reader]` table and supplies the credential in an environment
+variable or a private file, then restarts Docbank:
+
+```toml
+[image_reader]
+manager = "Example"
+provider = "Provider"
+model = "vision-model"
+endpoint = "http://127.0.0.1:4100"
+credential_env = "DOCBANK_IMAGE_READER_KEY"
+```
+
+Alternatively, replace `credential_env` with `credential_file = "/absolute/path/to/token"`.
+The file must be owner-only, its parent directories must meet the secret file rules,
+and it must contain one bearer token on one line. Docbank
+reads it for each request, so the app can rotate the token. The file can appear
+after Docbank starts; requests fail until a valid token is available.
+
+The endpoint is the app's forwarder on this computer: `http` on `localhost`, in
+`127.0.0.0/8`, or `::1`. The variable holds the app's own access, never the
+provider's key. Docbank leaves the reader out, and logs why, when the environment
+credential is unavailable, a vision rendition profile exists, or a profile or credential
+binding named `docbank-image-reader` exists in `config.toml`. Settings, Photo
+descriptions shows the reader and asks once before photos go to it. Consent
+requires the same endpoint, so changing it, including its port, asks for consent
+again. The managing app should keep the forwarder's port fixed across restarts.
+
 A consented explicit build under another provider fingerprint can refresh
 rotation even when the photo already has a description. Pending and accepted
 caption and tag decisions stay settled. After a dismissal, an explicit build

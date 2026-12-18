@@ -14,6 +14,7 @@
   import RestartDocbank from "./RestartDocbank.svelte";
   import SettingsBackups from "./SettingsBackups.svelte";
   import SettingsDefaults from "./SettingsDefaults.svelte";
+  import SettingsImageReader from "./SettingsImageReader.svelte";
   import SettingsWatchedFolders from "./SettingsWatchedFolders.svelte";
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
@@ -48,6 +49,7 @@
     { id: "date-search", label: "Date search" },
     { id: "photos", label: "Photos" },
     { id: "search-by-meaning", label: "Search by meaning" },
+    { id: "photo-descriptions", label: "Photo descriptions" },
     { id: "watched-folders", label: "Watched folders" },
     { id: "protected-folders", label: "Protected folders" },
   ];
@@ -130,6 +132,8 @@
         <SettingsBackups {session} {onauthfailure} />
       {:else if id === "search-by-meaning"}
         {@render searchByMeaningSection()}
+      {:else if id === "photo-descriptions"}
+        <SettingsImageReader {session} {onauthfailure} />
       {:else if id === "watched-folders"}
         <SettingsWatchedFolders {session} {tags} {onauthfailure} {restart} />
       {:else if id === "protected-folders"}

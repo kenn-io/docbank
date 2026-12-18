@@ -1,0 +1,35 @@
+package processing
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestImageReaderSetupGrantsConsentForTheReviewedPlan(t *testing.T) {
+	t.Parallel()
+	f := newPhotoDescriptionFixture(t)
+	setup := &ImageReaderSetup{Service: f.service, Profile: "vision"}
+	plan, err := setup.Plan(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "Adds photo descriptions", plan.VectorEffect)
+	require.Contains(t, plan.Scope, "queues eligible photos")
+	enabled, err := setup.IsEnabled(t.Context())
+	require.NoError(t, err)
+	require.False(t, enabled)
+
+	_, err = setup.Apply(t.Context(), "")
+	require.ErrorIs(t, err, ErrPlanChanged)
+	_, err = setup.Apply(t.Context(), processingHash("another-plan"))
+	require.ErrorIs(t, err, ErrPlanChanged)
+	probes, describes := f.counts()
+	require.Zero(t, probes+describes, "nothing is sent before consent")
+
+	_, err = setup.Apply(t.Context(), plan.Fingerprint)
+	require.NoError(t, err)
+	enabled, err = setup.IsEnabled(t.Context())
+	require.NoError(t, err)
+	require.True(t, enabled)
+	_, err = (&ImageReaderSetup{Service: f.service, Profile: "missing"}).Plan(t.Context())
+	require.ErrorIs(t, err, ErrProfileNotConfigured)
+}

@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 
+	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
@@ -298,6 +299,26 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("configuring embedding runtimes: %w", err)
 	}
+	// A managing app supplies a reader only when no reader is configured.
+	hasOwnReader := false
+	for _, profile := range cfg.RenditionProfiles {
+		if profile.DescriptorID == vision.ProviderID {
+			hasOwnReader = true
+			break
+		}
+	}
+	managedReader := ""
+	if reader := cfg.ImageReader; reader != nil && !hasOwnReader {
+		withReader, readerErr := cfg.WithImageReader(*reader)
+		if readerErr == nil && reader.CredentialEnv != "" && !config.ValidSecret(os.Getenv(reader.CredentialEnv)) {
+			readerErr = fmt.Errorf("environment variable %s must contain 1-4096 bytes without whitespace or control bytes", reader.CredentialEnv)
+		}
+		if readerErr != nil {
+			logger.Warn("image reader from the managing app is not used", "error", readerErr)
+		} else {
+			cfg, managedReader = withReader, config.ImageReaderProfile
+		}
+	}
 	processingProfiles, err := executableProcessingProfiles(cfg, embeddingRuntimes)
 	if err != nil {
 		return nil, fmt.Errorf("configuring executable processing profiles: %w", err)
@@ -435,6 +456,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	watchProfiles := watchProfileNames(cfg.Watches)
 	processingService, err := processing.NewService(sigCtx, processing.ServiceConfig{
 		Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: processingProfiles,
+		Clock:             processingServiceClock,
 		WatchProfiles:     watchProfiles,
 		RenditionRuntimes: runtimeRegistry,
 		Principal:         "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(),
@@ -556,6 +578,12 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil
 		},
 	}
+	imageReaderSource := api.ImageReaderSource{}
+	var imageReader *processing.ImageReaderSetup
+	if managedReader != "" {
+		imageReader = &processing.ImageReaderSetup{Service: processingService, Profile: managedReader}
+		imageReaderSource.Manager, imageReaderSource.Provider, imageReaderSource.Model = cfg.ImageReader.Manager, cfg.ImageReader.Provider, cfg.ImageReader.Model
+	}
 	facesEnabled, err := faces.IsEnabled(sigCtx)
 	if err != nil {
 		return nil, fmt.Errorf("checking face suggestions consent: %w", err)
@@ -632,6 +660,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		Jobs:               jobSupervisor, Gate: operationGate, WebURL: p.webURL, BlobRegistry: blobRegistry,
 		WebLoginEnabled: p.webLoginEnabled, APIAddress: p.apiAddr,
 		Processing: processingService, LocalText: localText, PDFText: pdfText, Faces: faces,
+		ImageReader: imageReader, ImageReaderSource: imageReaderSource,
 		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
 			status, err := localTextStatus(ctx, processingProfiles, processingService, localText, layout.Root, startupChoice, restartPending.Load(), configured, inherited, inheritedPhase(phase.Load()))
 			status.PhotoSetup = photoModels.status()
