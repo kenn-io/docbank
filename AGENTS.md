@@ -30,6 +30,7 @@ Rely on linters and hooks (`prek`, `make lint`, `make docs-build`) for mechanica
 - **Trimmed builds & cross-platform**: Linux, macOS, and Windows (amd64/arm64) are supported; do not replace platform behavior with compile-only stubs. Because builds use `-trimpath`, never locate files via `runtime.Caller` or stack traces (use package-relative paths), and import `time/tzdata` in `_test.go` whenever a test loads a named time zone.
 - **PostgreSQL**: `DOCBANK_TEST_POSTGRES_DSN=<dsn> make test-pg` against a disposable server (`make backend-coverage` prints the contract inventory).
 - **Frontend** (Node 24+, locked in `frontend/package-lock.json`): `npm --prefix frontend test -- <files>`, `npm --prefix frontend run fmt`, and `make frontend-test`.
+- **Tool lookup**: Run checks and retries with the inherited `PATH`. If a tool is missing, tell the user which command needs it. Do not locate another executable or change `PATH` to run the check.
 - **Lint & docs**: `make lint`, `make docs-build` (strict; fix every warning), and `make docs-serve`.
 
 ## Code Conventions
