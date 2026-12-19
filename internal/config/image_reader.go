@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -130,6 +131,15 @@ func (c Config) WithPDFReader(photoProfile string) (Config, error) {
 		return c, fmt.Errorf("%q is not a photo reader", photoProfile)
 	}
 	processing, ok := c.ProcessingProfiles[photoProfile]
+	if !ok || processing.Rendition != photoProfile {
+		ok = false
+		for _, key := range slices.Sorted(maps.Keys(c.ProcessingProfiles)) {
+			if candidate := c.ProcessingProfiles[key]; candidate.Rendition == photoProfile {
+				processing, ok = candidate, true
+				break
+			}
+		}
+	}
 	if !ok {
 		return c, fmt.Errorf("%q has no processing profile", photoProfile)
 	}

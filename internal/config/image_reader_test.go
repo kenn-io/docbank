@@ -15,6 +15,17 @@ func imageReader() ImageReaderConfig {
 		Endpoint: "http://127.0.0.1:4100", CredentialEnv: "DOCBANK_IMAGE_READER_KEY"}
 }
 
+func TestWithPDFReaderFindsProcessingByRendition(t *testing.T) {
+	cfg, err := Default().WithImageReader(imageReader())
+	require.NoError(t, err)
+	cfg.ProcessingProfiles["photo-processing"] = cfg.ProcessingProfiles[ImageReaderProfile]
+	delete(cfg.ProcessingProfiles, ImageReaderProfile)
+	derived, err := cfg.WithPDFReader(ImageReaderProfile)
+	require.NoError(t, err)
+	require.NoError(t, derived.Validate())
+	require.Equal(t, cfg.ProcessingProfiles["photo-processing"].TrustBoundary, derived.ProcessingProfiles[ImageReaderProfile+"-pdf-pages"].TrustBoundary)
+}
+
 func TestImageReaderConfigValidation(t *testing.T) {
 	tokenPath := filepath.Join(t.TempDir(), "token")
 	for name, tc := range map[string]struct {
