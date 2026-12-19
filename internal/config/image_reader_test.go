@@ -160,6 +160,7 @@ func TestWithPDFReader(t *testing.T) {
 			require.Equal(t, cfg.RenditionProfiles[ImageReaderProfile].CredentialBinding, derived.RenditionProfiles[name].CredentialBinding)
 			require.NotEqual(t, cfg.ProcessingProfiles[ImageReaderProfile].ConsentFingerprint, derived.ProcessingProfiles[name].ConsentFingerprint)
 			require.Equal(t, 524288, derived.ProcessingProfiles[name].MaxDocumentChars)
+			require.True(t, derived.ProcessingProfiles[name].RetainSanitizedMarkdown)
 			_, err = derived.WithPDFReader(ImageReaderProfile)
 			require.ErrorContains(t, err, "already defined")
 		})

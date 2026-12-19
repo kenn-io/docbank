@@ -167,6 +167,7 @@ func (c Config) WithPDFReader(photoProfile string) (Config, error) {
 	photo.Runtime = &runtime
 	processing.Rendition, processing.Retrieval = name, name
 	processing.Embeddings = nil
+	processing.RetainSanitizedMarkdown = true
 	processing.AttachmentPolicyFingerprint = h(processing.AttachmentPolicyFingerprint)
 	processing.CompletenessFingerprint = h(processing.CompletenessFingerprint)
 	processing.ConsentFingerprint = h(processing.ConsentFingerprint)
