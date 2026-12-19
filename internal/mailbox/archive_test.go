@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -79,6 +80,31 @@ func TestArchiveSafePathsAndFlags(t *testing.T) {
 		require.Equal(t, want, entries[i].Path)
 		require.False(t, entries[i].Ambiguous)
 	}
+
+	// Out-of-range NTFS timestamps (year > 9999) must be cleared so JSON marshaling never fails.
+	var ntfsBuf bytes.Buffer
+	ntfsWriter := zip.NewWriter(&ntfsBuf)
+	ntfsExtra := make([]byte, 36)
+	binary.LittleEndian.PutUint16(ntfsExtra[0:2], 0x000a)
+	binary.LittleEndian.PutUint16(ntfsExtra[2:4], 32)
+	binary.LittleEndian.PutUint16(ntfsExtra[8:10], 0x0001)
+	binary.LittleEndian.PutUint16(ntfsExtra[10:12], 24)
+	binary.LittleEndian.PutUint64(ntfsExtra[12:20], uint64(1)<<62)
+	w, err := ntfsWriter.CreateHeader(&zip.FileHeader{Name: "future.txt", Method: zip.Store, Extra: ntfsExtra})
+	require.NoError(t, err)
+	_, err = io.WriteString(w, "sample")
+	require.NoError(t, err)
+	require.NoError(t, ntfsWriter.Close())
+	ntfsRaw := ntfsBuf.Bytes()
+	zr, err := zip.NewReader(bytes.NewReader(ntfsRaw), int64(len(ntfsRaw)))
+	require.NoError(t, err)
+	require.Greater(t, zr.File[0].Modified.UTC().Year(), 9999)
+	entries, err = ListArchive(t.Context(), bytes.NewReader(ntfsRaw), int64(len(ntfsRaw)))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.True(t, entries[0].Modified.IsZero())
+	_, err = json.Marshal(entries[0])
+	require.NoError(t, err)
 }
 
 func TestArchiveEntryVerification(t *testing.T) {

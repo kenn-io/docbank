@@ -89,8 +89,12 @@ func ListArchive(ctx context.Context, r io.ReaderAt, size int64) ([]ArchiveEntry
 			return nil, fmt.Errorf("read ZIP entry offset: %w", err)
 		}
 		size64 := int64(min(f.UncompressedSize64, math.MaxInt64))
+		modified := f.Modified.UTC()
+		if y := modified.Year(); y < 0 || y > 9999 {
+			modified = time.Time{}
+		}
 		entry := ArchiveEntry{
-			Path: archivePath(f.Name), Size: size64, Modified: f.Modified.UTC(),
+			Path: archivePath(f.Name), Size: size64, Modified: modified,
 			Directory: f.Mode().IsDir(), Encrypted: f.Flags&1 != 0,
 			Unsupported: !f.Mode().IsRegular() || f.Flags&1 != 0 || (f.Method != zip.Store && f.Method != zip.Deflate),
 			method:      f.Method, crc: f.CRC32,
