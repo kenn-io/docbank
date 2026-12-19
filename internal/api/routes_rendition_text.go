@@ -157,7 +157,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		MediaType: sourceView.Version.MimeType}, Profile: profile,
 		GenerationID: binding.GenerationID, AttachmentID: binding.AttachmentID, BuildID: binding.BuildID}
 	if d.Processing != nil {
-		pages, coverageErr := d.Processing.PDFSourcePagesWithoutText(ctx, request.VersionID)
+		pages, coverageErr := d.Processing.PDFSourcePagesWithoutText(ctx, request.VersionID, profile.Fingerprint)
 		if coverageErr == nil {
 			receipt.PagesWithoutText = pages
 		} else {

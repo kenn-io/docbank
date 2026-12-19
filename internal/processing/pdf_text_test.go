@@ -274,7 +274,7 @@ func TestPDFReaderCoveragePerVersion(t *testing.T) {
 			require.NoError(t, err)
 			f.runWorker(t, reader)
 			reader.profiles[name] = textService.profiles[name]
-			firstGaps, err := reader.PDFSourcePagesWithoutText(t.Context(), first.CurrentVersionID)
+			firstGaps, err := reader.PDFSourcePagesWithoutText(t.Context(), first.CurrentVersionID, reader.PDFReaderProfile())
 			require.NoError(t, err)
 			var expected []int
 			if count == 21 {
@@ -288,9 +288,12 @@ func TestPDFReaderCoveragePerVersion(t *testing.T) {
 			for i := range all {
 				all[i] = i + 1
 			}
-			secondGaps, err := reader.PDFSourcePagesWithoutText(t.Context(), second.CurrentVersionID)
+			secondGaps, err := reader.PDFSourcePagesWithoutText(t.Context(), second.CurrentVersionID, reader.PDFReaderProfile())
 			require.NoError(t, err)
 			require.Equal(t, all, secondGaps)
+			builtInGaps, err := reader.PDFSourcePagesWithoutText(t.Context(), first.CurrentVersionID, textService.profiles[name].record.Fingerprint)
+			require.NoError(t, err)
+			require.Equal(t, all, builtInGaps)
 			gaps, _, unavailable, err := reader.PDFPageGaps(t.Context(), SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: []string{first.CurrentVersionID, second.CurrentVersionID}})
 			require.NoError(t, err)
 			require.False(t, unavailable)

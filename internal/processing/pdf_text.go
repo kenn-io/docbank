@@ -180,7 +180,9 @@ func (service *Service) pdfReaderBuild(ctx context.Context, version string) (str
 }
 
 // PDFSourcePagesWithoutText reads gaps from the built-in profile for a source version.
-func (service *Service) PDFSourcePagesWithoutText(ctx context.Context, versionID string) ([]int, error) {
+// Pages the PDF reader transcribed are subtracted only when selected is the reader profile,
+// so the gaps always describe the text on screen.
+func (service *Service) PDFSourcePagesWithoutText(ctx context.Context, versionID, selected string) ([]int, error) {
 	profile, ok := service.profiles[PDFTextProfileName]
 	if !ok {
 		return nil, nil
@@ -190,9 +192,12 @@ func (service *Service) PDFSourcePagesWithoutText(ctx context.Context, versionID
 	if err != nil || buildID == "" {
 		return nil, err
 	}
-	reader, err := service.pdfReaderBuild(ctx, versionID)
-	if err != nil {
-		return nil, err
+	var reader string
+	if selected != "" && selected == service.PDFReaderProfile() {
+		reader, err = service.pdfReaderBuild(ctx, versionID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return service.PDFPagesWithoutText(ctx, buildID, reader)
 }
