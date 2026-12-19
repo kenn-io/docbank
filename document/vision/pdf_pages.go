@@ -6,8 +6,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
@@ -45,21 +43,6 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 	if err != nil {
 		return document.RenditionResult{}, pdfPageError(operation, "inspect PDF pages", err)
 	}
-	key := meta.SHA256 + sha + authorization.RenditionRequestFingerprint
-	retry := p.pdfRetry(key, authorization.ExpiresAt)
-	retry.mu.Lock()
-	defer retry.mu.Unlock()
-	retry.attempts++
-	defer func() {
-		if renderErr == nil || !document.IsRenditionProviderErrorRetryable(renderErr) || retry.attempts >= 3 {
-			clear(retry.text)
-			p.pdfMu.Lock()
-			if p.pdfRetries[key] == retry {
-				delete(p.pdfRetries, key)
-			}
-			p.pdfMu.Unlock()
-		}
-	}()
 	var requests, output int
 	for index := range pages {
 		locator := document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorPage, IndexOrigin: document.EvidenceIndexOriginOne, Start: int64(index + 1), End: int64(index + 1)}
@@ -69,17 +52,13 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 		} else if !slices.Contains(scanned, index) {
 			reason = "not_scanned"
 		} else {
-			text, ok := retry.text[index]
-			if !ok {
-				text, err = p.transcribePDFPage(ctx, operation, data, index, authorization.ExpiresAt)
-				if err != nil {
-					return document.RenditionResult{}, err
-				}
-				retry.text[index] = text
-				requests++
+			text, err := p.transcribePDFPage(ctx, operation, data, index, authorization.ExpiresAt)
+			if err != nil {
+				return document.RenditionResult{}, err
 			}
+			requests++
 			if text == "" {
-				reason = "no_text"
+				reason = "no_readable_text"
 			} else {
 				output += len(text)
 				evidence.Units = append(evidence.Units, document.SourceEvidenceUnitV1{Order: len(evidence.Units), Text: text, Locator: locator})
@@ -113,34 +92,6 @@ func pdfPageError(operation *providerutil.Operation, message string, err error) 
 		code = document.RenditionErrorCapacity
 	}
 	return provider.Classified(code, message, err)
-}
-
-// pdfPageRetry retains at most twenty validated replies for the three worker attempts.
-type pdfPageRetry struct {
-	mu       sync.Mutex
-	text     map[int]string
-	attempts int
-	expires  time.Time
-}
-
-func (p *Provider) pdfRetry(key, expiry string) *pdfPageRetry {
-	p.pdfMu.Lock()
-	defer p.pdfMu.Unlock()
-	if p.pdfRetries == nil {
-		p.pdfRetries = make(map[string]*pdfPageRetry)
-	}
-	for key, retry := range p.pdfRetries {
-		if !retry.expires.After(recordtime.Now()) {
-			delete(p.pdfRetries, key)
-		}
-	}
-	if retry := p.pdfRetries[key]; retry != nil {
-		return retry
-	}
-	expires, _ := time.Parse(time.RFC3339Nano, expiry)
-	retry := &pdfPageRetry{text: make(map[int]string), expires: expires}
-	p.pdfRetries[key] = retry
-	return retry
 }
 
 func (p *Provider) transcribePDFPage(ctx context.Context, operation *providerutil.Operation, data []byte, index int, expiresAt string) (string, error) {
