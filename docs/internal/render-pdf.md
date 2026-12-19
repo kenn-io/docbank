@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Render documents to PDF
-description: Describe the document to PDF rendering pipeline.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+description: How isolated LibreOffice conversion produces bounded PDFs and records provenance.
+generated: { by: unknown/unknown, at: "2026-09-19T14:38:55Z" }
 ---
 # Render documents to PDF
 

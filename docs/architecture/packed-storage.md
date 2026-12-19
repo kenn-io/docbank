@@ -2,7 +2,7 @@
 type: Explanation
 title: Loose and packed content
 description: The shared Kit packed content layer, and what Docbank itself remains responsible for.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T23:13:24Z" }
 ---
 
 # Loose and packed content

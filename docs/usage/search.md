@@ -2,7 +2,7 @@
 type: Guide
 title: Automatic and processing search
 description: Choose automatic retrieval or an explicit profile and source-version set.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-15T02:20:53Z" }
 ---
 
 # Automatic and processing search

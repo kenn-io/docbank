@@ -2,7 +2,7 @@
 type: Explanation
 title: Verified page images
 description: Page geometry and local page rendering for one document version, within fixed limits.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-13T23:09:12Z" }
 ---
 
 # Verified page images

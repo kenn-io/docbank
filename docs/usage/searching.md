@@ -2,7 +2,7 @@
 type: Guide
 title: Searching
 description: Ranked, prefix-matching search over document names and verified text content.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: unknown/unknown, at: "2026-12-16T20:00:41Z" }
 ---
 
 # Searching

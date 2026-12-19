@@ -2,7 +2,7 @@
 type: Guide
 title: Document processing configuration
 description: Configure processing profiles the daemon can run, with credentials kept outside the portable policy.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: unknown/claude-opus-5-5, at: "2026-12-09T04:16:33Z" }
 ---
 
 # Document processing configuration

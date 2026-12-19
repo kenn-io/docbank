@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Development guide
-description: Guide contributors through Docbank development.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+description: Repository ownership, cross-layer contracts, and checks for Docbank contributors.
+generated: { by: unknown/unknown, at: "2026-12-17T22:06:51Z" }
 ---
 # Development guide
 

@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: CSV to PDF conversion
-description: Explain the CSV to PDF conversion pipeline.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+description: How bounded CSV conversion produces PDF bytes and a receipt without authorizing upload.
+generated: { by: unknown/unknown, at: "2026-09-11T00:24:12Z" }
 ---
 # CSV to PDF conversion
 

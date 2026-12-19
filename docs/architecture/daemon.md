@@ -2,7 +2,7 @@
 type: Explanation
 title: Daemon and process model
 description: The single process that owns the vault, docbank daemon run, and how the CLI discovers, auto-starts, and stops it.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: unknown/unknown, at: "2026-12-14T17:11:45Z" }
 ---
 
 # Daemon and process model

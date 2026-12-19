@@ -2,7 +2,7 @@
 type: Guide
 title: Importing documents
 description: Import folders, preview large sources, retry partial imports, and keep changing files up to date.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-08T11:33:24Z" }
 ---
 
 # Importing documents

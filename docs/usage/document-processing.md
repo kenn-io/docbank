@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Document processing
-description: Preview, consent to, and run document processing. The original version is never changed.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+description: Preview, consent to, and run document processing without changing original versions.
+generated: { by: unknown/unknown, at: "2026-12-19T04:03:15Z" }
 ---
 
 # Document processing

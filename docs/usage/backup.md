@@ -2,7 +2,7 @@
 type: Guide
 title: Backup and restore
 description: Create incremental snapshots in a backup repository, verify them, and restore a vault from them.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-10T01:06:22Z" }
 ---
 
 # Backup and restore

@@ -2,7 +2,7 @@
 type: Guide
 title: Cite documents in Kata
 description: Quote verified document passages into Kata issues and reopen their evidence with current source status.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: codex/gpt-6.2-sol, at: "2026-12-14T17:13:00Z", x-model-estimated: true }
 ---
 
 # Cite documents in Kata

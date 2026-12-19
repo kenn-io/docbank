@@ -2,7 +2,7 @@
 type: Explanation
 title: Editing and versions
 description: Stable content-version identity, retrieval, replacement, reversion, and retention over immutable content.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-09T18:31:02Z" }
 ---
 
 # Editing and versions

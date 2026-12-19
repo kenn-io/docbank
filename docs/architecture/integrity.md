@@ -2,7 +2,7 @@
 type: Explanation
 title: Integrity and trust
 description: What Docbank defends against, which layer owns each integrity guarantee, and the trade-offs that were considered and not taken.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T23:13:24Z" }
 ---
 
 # Integrity and trust

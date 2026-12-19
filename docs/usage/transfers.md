@@ -2,7 +2,7 @@
 type: Guide
 title: Verify transfer packages
 description: Check a Msgvault transfer package locally before importing it.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T17:09:29Z" }
 ---
 
 # Verify transfer packages

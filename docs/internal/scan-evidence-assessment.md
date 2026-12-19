@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Scan evidence assessment
-description: Assess evidence produced by document scanning.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+description: What Docbank PDF inspection APIs establish on a synthetic scan corpus.
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-06T23:39:03Z" }
 ---
 
 # Scan evidence assessment

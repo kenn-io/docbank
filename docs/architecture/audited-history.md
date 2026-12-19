@@ -2,7 +2,7 @@
 type: Explanation
 title: Audited history
 description: The permanent, tamper-evident history model for protected directory scopes, content versions, backup, agents, and future interactive clients.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T18:45:04Z" }
 ---
 
 # Audited history

@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Daemon and API design
-description: Describe daemon ownership and API design.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+description: Contributor contracts for vault ownership, daemon discovery, and the HTTP API.
+generated: { by: unknown/unknown, at: "2026-12-16T13:48:43Z" }
 ---
 # Daemon and API design
 

@@ -1,8 +1,8 @@
 ---
 type: Reference
 title: Natural Earth gazetteer — provenance
-description: Record the provenance of the embedded Natural Earth gazetteer.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+description: Sources, conversion commands, and checksums for the embedded Natural Earth gazetteer.
+generated: { by: unknown/claude-opus-5-5, at: "2026-10-01T02:32:08Z" }
 ---
 # Natural Earth gazetteer — provenance
 

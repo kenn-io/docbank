@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Search reports and evidence inspection
-description: Describe search reports and evidence inspection.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+description: How search reports capture dated counts, frozen evidence, and verification receipts.
+generated: { by: unknown/unknown, at: "2026-11-13T03:05:13Z" }
 ---
 # Search reports and evidence inspection
 

@@ -2,7 +2,7 @@
 type: Explanation
 title: Ownership and concurrency
 description: How daemon and embedded owners coordinate concurrent access with SQLite, hierarchy locks, and owner-local operation gates.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-06T20:22:24Z" }
 ---
 
 # Ownership and concurrency

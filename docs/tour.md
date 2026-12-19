@@ -2,7 +2,7 @@
 type: Guide
 title: Visual tour
 description: Screenshots of the Docbank web app and terminal browser, taken against synthetic vaults.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T15:33:03Z" }
 ---
 
 # Visual tour

@@ -1,8 +1,8 @@
 ---
 type: Guide
 title: Export bundle design
-description: Describe the design of native export bundles.
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+description: How native exports freeze document versions, produce archives, and retain verifiable receipts.
+generated: { by: unknown/gpt-6.1-terra, at: "2026-11-16T14:40:37Z" }
 ---
 # Export bundle design
 
