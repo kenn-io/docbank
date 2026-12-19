@@ -2,6 +2,9 @@ package vision
 
 import (
 	"bytes"
+	"context"
+	"io"
+
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -66,11 +69,11 @@ func TestPDFPagesAuthorizationShorterThanRequestTimeout(t *testing.T) {
 		_, _ = w.Write(mediatest.VisionCompletion(`{"text":"scanned words"}`))
 	}))
 	defer server.Close()
-	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, server.Client())
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: 25 * time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
 	require.NoError(t, err)
 	upload := mediatest.NewUpload(mediatest.PDFScanPages(2), document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
 	auth := mediatest.Authorization(p.Descriptor(), upload.Metadata())
-	auth.ExpiresAt = time.Now().Add(30 * time.Second).UTC().Format(time.RFC3339Nano)
+	auth.ExpiresAt = time.Now().Add(20 * time.Second).UTC().Format(time.RFC3339Nano)
 	result, err := document.RenderRendition(t.Context(), p, upload, auth)
 	require.NoError(t, err)
 	require.Len(t, result.Evidence.Units, 2)
@@ -78,6 +81,7 @@ func TestPDFPagesAuthorizationShorterThanRequestTimeout(t *testing.T) {
 
 func TestPDFPagesRejectsBadReplies(t *testing.T) {
 	for _, tc := range []struct{ name, reply, finish string }{
+		{"oversized", `{"text":"` + strings.Repeat("x", (16<<10)+1) + `"}`, ""},
 		{"malformed", `not JSON`, ""},
 		{"missing text", `{"other":"value"}`, ""},
 		{"filtered", `{"text":"words"}`, "content_filter"},
@@ -112,4 +116,56 @@ func TestPDFPagesAllText(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, result.Evidence.Units)
 	require.Len(t, result.Evidence.Omissions, 2)
+}
+
+func TestPDFPagesScannedContent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want int
+	}{
+		{"page number on first scan", mediatest.PDFScanPages(2, "1"), 2},
+		{"small receipt with page number", mediatest.PDFTextPages([]string{"1"}, false), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(mediatest.VisionCompletion(`{"text":"words"}`))
+			}))
+			defer server.Close()
+			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: 25 * time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+			require.NoError(t, err)
+			upload := mediatest.NewUpload(tc.data, document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+			result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, calls)
+			require.Len(t, result.Evidence.Units, tc.want)
+		})
+	}
+}
+
+type pdfTimeoutTransport struct{ calls int }
+
+func (transport *pdfTimeoutTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	transport.calls++
+	if transport.calls == 1 {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(mediatest.VisionCompletion(`{"text":"first page"}`)))}, nil
+	}
+	<-r.Context().Done()
+	return nil, context.DeadlineExceeded
+}
+func TestPDFPagesTimeoutDiscardsEarlierPages(t *testing.T) {
+	transport := &pdfTimeoutTransport{}
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Millisecond, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+	require.NoError(t, err)
+	upload := mediatest.NewUpload(mediatest.PDFScanPages(2), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+	result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+	require.Error(t, err)
+	var failure *document.RenditionProviderError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, document.RenditionErrorTransient, failure.Code())
+	require.Empty(t, result.Evidence.Units)
+	require.Equal(t, 2, transport.calls)
 }

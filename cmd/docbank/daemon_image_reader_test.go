@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +29,9 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/pdfproduction"
+	"go.kenn.io/docbank/internal/recordtime"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/safefileio"
 )
 
@@ -37,6 +41,7 @@ const imageReaderKey = "synthetic-app-access"
 type readerServer struct {
 	*httptest.Server
 
+	failPages   atomic.Int64
 	photos      atomic.Int64
 	token       atomic.Value
 	down        atomic.Bool
@@ -72,6 +77,10 @@ func newReaderServer(t *testing.T, token, word string) *readerServer {
 			answer = "red,blue"
 		} else {
 			reader.photos.Add(1)
+			if bytes.Contains(body, []byte("Transcribe the visible text")) && reader.failPages.Add(-1) >= 0 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			if bytes.Contains(body, []byte("Transcribe the visible text")) {
 				var request struct {
 					Messages []struct {
@@ -516,4 +525,87 @@ func TestImageReaderRejectsMultilineCredential(t *testing.T) {
 	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
 	defer stop()
 	require.Nil(t, planImageReader(t, daemon).Enabled)
+}
+
+func TestPDFReaderPublicationAndRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failures int64
+		digital  bool
+	}{
+		{"omission only", 0, true}, {"retry succeeds", 2, false}, {"retry exhausted", 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := renditionWorkerClock
+			renditionWorkerClock = recordtime.Now
+			t.Cleanup(func() { renditionWorkerClock = previous; recordtime.Start(time.Time{}) })
+			provider := newReaderServer(t, imageReaderKey, "RETRYNEEDLE")
+			provider.failPages.Store(tc.failures)
+			t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+			root := t.TempDir()
+			reader := managedReaderTable(provider.URL, "synthetic-vision")
+			stop, daemon := startImageReaderDaemonAt(t, root, config.Default(), reader)
+			defer func() { stop() }()
+			data := mediatest.PDFScanPages(2)
+			if tc.digital {
+				data = mediatest.PDFTextPages([]string{"ordinary native paragraph with enough text", "another ordinary native paragraph"}, false)
+			}
+			path := filepath.Join(t.TempDir(), "candidate.pdf")
+			require.NoError(t, os.WriteFile(path, data, 0600))
+			_, err := runCLI(t, "add", path, "--dest", "/scans")
+			require.NoError(t, err)
+			settleDaemon(t)
+			plan, err := daemon.API().PlanPDFReader(t.Context())
+			require.NoError(t, err)
+			_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+			require.NoError(t, err)
+			wakeDaemon(t)
+			settleDaemon(t)
+			for attempt := int64(1); attempt < 3 && attempt <= tc.failures; attempt++ {
+				require.Equal(t, attempt, provider.photos.Load(), "each retry waits for its backoff")
+				recordtime.Start(recordtime.Now().Add(10 * time.Second))
+				wakeDaemon(t)
+				settleDaemon(t)
+			}
+			want := tc.failures + 2
+			if tc.digital {
+				want = 0
+			}
+			if tc.failures == 3 {
+				want = 3
+			}
+			require.Equal(t, want, provider.photos.Load())
+			recordtime.Start(recordtime.Now().Add(time.Minute))
+			wakeDaemon(t)
+			settleDaemon(t)
+			require.Equal(t, want, provider.photos.Load(), "finished sources leave the runner's candidates")
+			stop()
+			db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
+			require.NoError(t, err)
+			var state string
+			var attempts, heads int
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT j.state, j.provider_attempts FROM rendition_jobs j JOIN rendition_job_waiters w ON w.job_id=j.job_id WHERE w.profile_fingerprint=?`, plan.ProfileFingerprint).Scan(&state, &attempts))
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM rendition_heads WHERE profile_fingerprint=?`, plan.ProfileFingerprint).Scan(&heads))
+			if tc.failures == 3 {
+				require.Equal(t, "failed", state)
+				require.Equal(t, 3, attempts)
+				require.Zero(t, heads)
+			} else {
+				require.Equal(t, 1, heads)
+				if !tc.digital {
+					var units int
+					require.NoError(t, db.QueryRowContext(t.Context(), `SELECT b.unit_count FROM rendition_builds b JOIN rendition_attachments a ON a.build_id=b.build_id WHERE a.profile_fingerprint=?`, plan.ProfileFingerprint).Scan(&units))
+					require.Equal(t, 2, units)
+				}
+			}
+			if tc.digital {
+				var completeness string
+				var units int
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT b.completeness, b.unit_count FROM rendition_builds b JOIN rendition_attachments a ON a.build_id=b.build_id WHERE a.profile_fingerprint=?`, plan.ProfileFingerprint).Scan(&completeness, &units))
+				require.Equal(t, "partial", completeness)
+				require.Zero(t, units)
+			}
+			require.NoError(t, db.Close())
+		})
+	}
 }

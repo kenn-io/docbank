@@ -59,6 +59,15 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 
 			raw, err := p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, authorization.ExpiresAt)
 			if err != nil {
+				// Transcription has no remote task to reconcile, so a lost reply can retry the page.
+				if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && classified.Code() == document.RenditionErrorAmbiguousSubmission {
+					if cause, ok := errors.AsType[*document.RenditionProviderError](classified.Unwrap()); ok {
+						err = cause
+					}
+				}
+				if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && document.IsRenditionProviderErrorRetryable(err) {
+					err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", classified.RetryAfter(), err)
+				}
 				return document.RenditionResult{}, err
 			}
 			var reply struct {
