@@ -112,7 +112,7 @@ type pdfTimeoutTransport struct{ calls int }
 func (transport *pdfTimeoutTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	transport.calls++
 	if transport.calls == 1 {
-		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(mediatest.VisionCompletion(`{"text":"first page"}`)))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(mediatest.VisionCompletion(`{"text":"first page"}`)))}, nil
 	}
 	return nil, context.DeadlineExceeded
 }
@@ -154,7 +154,7 @@ func TestPDFPagesRetryKeepsCompletedPages(t *testing.T) {
 	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
 	require.NoError(t, err)
 	data := mediatest.PDFScanPages(2)
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := range 3 {
 		upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "retry.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
 		result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
 		if attempt < 2 {

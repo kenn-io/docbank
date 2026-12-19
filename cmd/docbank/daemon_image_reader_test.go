@@ -512,7 +512,7 @@ func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
 	stop()
 	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { require.NoError(t, db.Close()) }()
 	var attempts int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT j.provider_attempts FROM rendition_jobs j JOIN rendition_job_waiters w ON w.job_id=j.job_id WHERE w.profile_fingerprint=?`, fingerprint).Scan(&attempts))
 	require.Equal(t, 3, attempts)

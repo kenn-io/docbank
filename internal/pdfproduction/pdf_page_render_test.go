@@ -51,8 +51,8 @@ func TestScannedPDFPages(t *testing.T) {
 }
 
 func TestImageUnionArea(t *testing.T) {
-	require.Equal(t, 40.0, imageUnionArea([]imageBox{{-2, 0, 4, 10}, {0, 0, 4, 10}}, 10, 10))
-	require.Equal(t, 60.0, imageUnionArea([]imageBox{{0, 0, 4, 10}, {2, 0, 6, 10}}, 10, 10))
+	require.InDelta(t, 40.0, imageUnionArea([]imageBox{{-2, 0, 4, 10}, {0, 0, 4, 10}}, 10, 10), 1e-9)
+	require.InDelta(t, 60.0, imageUnionArea([]imageBox{{0, 0, 4, 10}, {2, 0, 6, 10}}, 10, 10), 1e-9)
 }
 
 func TestScannedPDFImageObjects(t *testing.T) {

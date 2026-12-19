@@ -27,7 +27,7 @@ func PDFScanPages(count int, nativeText ...string) []byte {
 	objects := []string{"<< /Type /Catalog /Pages 2 0 R >>", ""}
 	var kids []string
 	for i := range count {
-		photo := JPEG(32, 32, color.RGBA{R: uint8(i * 37), G: uint8(i * 73), B: uint8(i * 113), A: 255})
+		photo := JPEG(32, 32, color.RGBA{R: uint8(i * 37), G: uint8(i * 73), B: uint8(i * 113), A: 255}) //nolint:gosec // Synthetic colors intentionally wrap to a byte.
 		imageID := len(objects) + 1
 		objects = append(objects, fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 32 /Height 32 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n%s\nendstream", len(photo), photo))
 		pageID := len(objects) + 1

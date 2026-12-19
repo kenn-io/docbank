@@ -61,7 +61,7 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 		}
 	}()
 	var requests, output int
-	for index := 0; index < pages; index++ {
+	for index := range pages {
 		locator := document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorPage, IndexOrigin: document.EvidenceIndexOriginOne, Start: int64(index + 1), End: int64(index + 1)}
 		reason := ""
 		if index >= PDFPageLimit {

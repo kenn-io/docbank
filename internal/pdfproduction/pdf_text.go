@@ -108,11 +108,11 @@ func RenderPDFPage(ctx context.Context, data []byte, index int, maxPages int64, 
 func openPDF(instance pdfium.Pdfium, data []byte, maxPages int64) (references.FPDF_DOCUMENT, int, error) {
 	doc, err := instance.OpenDocument(&requests.OpenDocument{FileReader: bytes.NewReader(data), FileReaderSize: int64(len(data))})
 	if err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("open PDF document: %w", err)
 	}
 	count, err := instance.FPDF_GetPageCount(&requests.FPDF_GetPageCount{Document: doc.Document})
 	if err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("count PDF pages: %w", err)
 	}
 	if count.PageCount < 1 || int64(count.PageCount) > maxPages {
 		return "", 0, errors.New("PDF page limit exceeded")
@@ -164,7 +164,7 @@ func ScannedPDFPages(ctx context.Context, data []byte, maxPages int64, limit int
 			return err
 		}
 		pages = count
-		for index := 0; index < min(count, limit); index++ {
+		for index := range min(count, limit) {
 			text, err := pageText(instance, doc, index, 16<<20)
 			if err != nil {
 				return err
@@ -177,17 +177,17 @@ func ScannedPDFPages(ctx context.Context, data []byte, maxPages int64, limit int
 			page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: index}}
 			size, err := instance.GetPageSize(&requests.GetPageSize{Page: page})
 			if err != nil {
-				return err
+				return fmt.Errorf("read PDF page dimensions: %w", err)
 			}
 			count, err := instance.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: page})
 			if err != nil {
-				return err
+				return fmt.Errorf("count PDF page objects: %w", err)
 			}
 			var boxes []imageBox
-			for i := 0; i < count.Count; i++ {
+			for i := range count.Count {
 				object, err := instance.FPDFPage_GetObject(&requests.FPDFPage_GetObject{Page: page, Index: i})
 				if err != nil {
-					return err
+					return fmt.Errorf("read PDF page object: %w", err)
 				}
 				if err := collectImageBoxes(instance, object.PageObject, [6]float64{1, 0, 0, 1, 0, 0}, &boxes); err != nil {
 					return err
@@ -207,12 +207,15 @@ type imageBox struct{ left, bottom, right, top float64 }
 func collectImageBoxes(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, transform [6]float64, boxes *[]imageBox) error {
 	kind, err := instance.FPDFPageObj_GetType(&requests.FPDFPageObj_GetType{PageObject: object})
 	if err != nil {
-		return err
+		return fmt.Errorf("read PDF object type: %w", err)
 	}
-	if kind.Type == enums.FPDF_PAGEOBJ_FORM {
+	switch kind.Type {
+	case enums.FPDF_PAGEOBJ_UNKNOWN, enums.FPDF_PAGEOBJ_TEXT, enums.FPDF_PAGEOBJ_PATH, enums.FPDF_PAGEOBJ_SHADING:
+		return nil
+	case enums.FPDF_PAGEOBJ_FORM:
 		matrix, err := instance.FPDFPageObj_GetMatrix(&requests.FPDFPageObj_GetMatrix{PageObject: object})
 		if err != nil {
-			return err
+			return fmt.Errorf("read PDF form matrix: %w", err)
 		}
 		m := matrix.Matrix
 		a, b, c, d, e, f := float64(m.A), float64(m.B), float64(m.C), float64(m.D), float64(m.E), float64(m.F)
@@ -220,21 +223,21 @@ func collectImageBoxes(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT
 		next := [6]float64{t[0]*a + t[2]*b, t[1]*a + t[3]*b, t[0]*c + t[2]*d, t[1]*c + t[3]*d, t[0]*e + t[2]*f + t[4], t[1]*e + t[3]*f + t[5]}
 		count, err := instance.FPDFFormObj_CountObjects(&requests.FPDFFormObj_CountObjects{PageObject: object})
 		if err != nil {
-			return err
+			return fmt.Errorf("count PDF form objects: %w", err)
 		}
-		for i := 0; i < count.Count; i++ {
+		for i := range count.Count {
 			child, err := instance.FPDFFormObj_GetObject(&requests.FPDFFormObj_GetObject{PageObject: object, Index: uint64(i)})
 			if err != nil {
-				return err
+				return fmt.Errorf("read PDF form object: %w", err)
 			}
 			if err := collectImageBoxes(instance, child.PageObject, next, boxes); err != nil {
 				return err
 			}
 		}
-	} else if kind.Type == enums.FPDF_PAGEOBJ_IMAGE {
+	case enums.FPDF_PAGEOBJ_IMAGE:
 		bounds, err := instance.FPDFPageObj_GetBounds(&requests.FPDFPageObj_GetBounds{PageObject: object})
 		if err != nil {
-			return err
+			return fmt.Errorf("read PDF image bounds: %w", err)
 		}
 		box := imageBox{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
 		for _, x := range []float64{float64(bounds.Left), float64(bounds.Right)} {

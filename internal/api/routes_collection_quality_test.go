@@ -115,6 +115,7 @@ func TestCollectionQualityKeepsAutomaticPDFProfileUnconfigured(t *testing.T) {
 }
 
 func TestCollectionQualityDefaultsToPhotoReaderWithPDFReader(t *testing.T) {
+	t.Parallel()
 	ts, _ := newTestServer(t, func(d *api.Deps) {
 		cfg, err := d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
 		require.NoError(t, err)

@@ -2311,6 +2311,7 @@ func checkRenditionWorkerRejectsResumeAfterSourceChanges(t *testing.T, newFixtur
 }
 
 func TestPDFReaderPublishesOmissionOnlyBuild(t *testing.T) {
+	t.Parallel()
 	f := newPhotoDescriptionFixture(t)
 	data := mediatest.PDFTextPages([]string{"ordinary native paragraph with enough text", "another ordinary native paragraph"}, false)
 	written, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
