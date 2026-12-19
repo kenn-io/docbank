@@ -55,7 +55,7 @@ override GOFLAGS += -trimpath
 endif
 export GOFLAGS
 
-.PHONY: build homebrew install clean test test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test theme-contrast-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci check-timing-suppressions tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve help
+.PHONY: build homebrew install clean test test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test theme-contrast-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci check-timing-suppressions tidy install-hooks docs-frontmatter docs-install docs-subpath-test docs-assets-test docs-build docs-serve help
 
 build: frontend
 	CGO_ENABLED=1 go build -tags "$(BUILD_TAGS)" -ldflags="$(LDFLAGS)" -o bin/ ./cmd/docbank
@@ -235,6 +235,9 @@ install-hooks:
 	fi
 	prek install
 
+docs-frontmatter:
+	bash scripts/docs-frontmatter.sh
+
 docs-install:
 	cd docs && uv sync --frozen
 
@@ -254,7 +257,7 @@ docs-serve:
 	node scripts/docs/serve.mjs
 
 help:
-	@echo "Targets: build homebrew install clean test test-pg backend-coverage test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test redaction-review-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve"
+	@echo "Targets: build homebrew install clean test test-pg backend-coverage test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test redaction-review-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci tidy install-hooks docs-frontmatter docs-install docs-subpath-test docs-assets-test docs-build docs-serve"
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
