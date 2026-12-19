@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -22,7 +23,6 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/media"
-	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
@@ -2313,7 +2313,8 @@ func checkRenditionWorkerRejectsResumeAfterSourceChanges(t *testing.T, newFixtur
 func TestPDFReaderPublishesOmissionOnlyBuild(t *testing.T) {
 	t.Parallel()
 	f := newPhotoDescriptionFixture(t)
-	data := mediatest.PDFTextPages([]string{"ordinary native paragraph with enough text", "another ordinary native paragraph"}, false)
+	data, err := os.ReadFile("../../document/testdata/scanassessment/born-digital.pdf")
+	require.NoError(t, err)
 	written, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
 	require.NoError(t, err)
 	f.node, err = f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "digital.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
