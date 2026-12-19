@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-10-05
+type: Explanation
 title: Document timeline
 description: How Docbank derives date claims from stored document evidence.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Document timeline

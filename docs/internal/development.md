@@ -1,3 +1,9 @@
+---
+type: Guide
+title: Development guide
+description: Guide contributors through Docbank development.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+---
 # Development guide
 
 Start with the component that owns the behavior, then update each client and

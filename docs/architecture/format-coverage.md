@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-10-08
+type: Explanation
 title: Format coverage
 description: How Docbank reports detection, retention, metadata, expansion, text, page, and transcript support from the running binary.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Format coverage

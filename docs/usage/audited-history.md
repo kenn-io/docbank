@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Permanent audited history
 description: Keep every version and recorded change under a directory permanently, after reviewing what the scope covers.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Permanent audited history

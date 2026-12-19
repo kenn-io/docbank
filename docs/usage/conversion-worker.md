@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Run a bounded conversion worker
 description: Keep conversion off the vault host with a private durable spool, bounded Docling jobs, and repeatable result retrieval.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Run a bounded conversion worker

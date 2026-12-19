@@ -1,5 +1,8 @@
 ---
-last_edited: 2026-09-13
+type: Guide
+title: Scan evidence assessment
+description: Assess evidence produced by document scanning.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Scan evidence assessment

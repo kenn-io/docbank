@@ -1,6 +1,8 @@
 ---
+type: Explanation
 title: Editing and versions
 description: Stable content-version identity, retrieval, replacement, reversion, and retention over immutable content.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Editing and versions

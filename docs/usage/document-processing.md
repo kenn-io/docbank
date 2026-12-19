@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-14
+type: Guide
 title: Document processing
 description: Preview, consent to, and run document processing. The original version is never changed.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Document processing

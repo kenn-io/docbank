@@ -1,6 +1,8 @@
 ---
+type: Explanation
 title: Backup and recovery
 description: How Docbank snapshots and restores a vault using JSONL metadata and a Kit repository.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Backup and recovery

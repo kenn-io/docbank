@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-11-07
+type: Explanation
 title: Document processing
 description: How Docbank derives readable text and search data while keeping original versions and requiring consent for processing.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Document processing

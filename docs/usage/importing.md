@@ -1,7 +1,8 @@
 ---
+type: Guide
 title: Importing documents
 description: Import folders, preview large sources, retry partial imports, and keep changing files up to date.
-last_edited: 2026-10-31
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Importing documents

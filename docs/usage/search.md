@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-14
+type: Guide
 title: Automatic and processing search
 description: Choose automatic retrieval or an explicit profile and source-version set.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Automatic and processing search

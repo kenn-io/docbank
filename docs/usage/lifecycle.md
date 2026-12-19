@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Vault lifecycle
 description: Operate a Docbank vault safely from first import through maintenance, upgrades, snapshots, and recovery.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Vault lifecycle

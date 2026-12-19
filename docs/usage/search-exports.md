@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-15
+type: Guide
 title: Search exports
 description: Export search counts for a date range as CSV, review date evidence, and verify the frozen evidence ZIP.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Search exports

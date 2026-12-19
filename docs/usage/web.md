@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-15
+type: Guide
 title: Web application
 description: Find, read, organize, and export documents in the local, authenticated web app.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Web application

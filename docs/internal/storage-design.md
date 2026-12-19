@@ -1,3 +1,9 @@
+---
+type: Guide
+title: Storage design
+description: Describe storage responsibilities and design.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
+---
 # Storage design
 
 Keep document policy in Docbank and physical storage mechanics in Kit.

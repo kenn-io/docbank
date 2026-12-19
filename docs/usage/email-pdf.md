@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-14
+type: Guide
 title: Email PDFs
 description: Render one email version as a verified PDF kept alongside its original EML.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Email PDFs

@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-10-31
+type: Guide
 title: Organizing and tagging
 description: Browse, move, rename, and tag documents in the virtual tree.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Organizing and tagging

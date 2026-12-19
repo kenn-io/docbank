@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-02
+type: Guide
 title: Hosted vault providers
 description: Connect Docbank to a service that hosts vaults for you, and see which vaults you can open.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Hosted vault providers

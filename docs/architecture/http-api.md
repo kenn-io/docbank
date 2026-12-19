@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-07
+type: Explanation
 title: HTTP API
 description: The agent-first HTTP API, with filesystem-shaped endpoints, revision preconditions, and the daemon's error contract.
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # HTTP API
