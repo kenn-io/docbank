@@ -2,6 +2,8 @@
 last_edited: 2026-12-14
 title: Automatic and processing search
 description: Choose automatic retrieval or an explicit profile and source-version set.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
 ---
 
 # Automatic and processing search

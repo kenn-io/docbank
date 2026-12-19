@@ -2,6 +2,8 @@
 last_edited: 2026-10-05
 title: Verify transfer packages
 description: Check a Msgvault transfer package locally before importing it.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
 ---
 
 # Verify transfer packages

@@ -2,6 +2,8 @@
 last_edited: 2026-10-31
 title: Verified export bundles
 description: Download document versions, verified email PDFs, and attachment sets as verified ZIP bundles.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
 ---
 
 # Verified export bundles

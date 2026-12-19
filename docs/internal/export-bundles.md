@@ -1,3 +1,9 @@
+---
+type: Guide
+title: Export bundle design
+description: Describe the design of native export bundles.
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+---
 # Export bundle design
 
 Native exports freeze exact document versions and output receipts before a

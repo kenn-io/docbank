@@ -1,3 +1,9 @@
+---
+type: Reference
+title: Natural Earth gazetteer — provenance
+description: Record the provenance of the embedded Natural Earth gazetteer.
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
+---
 # Natural Earth gazetteer — provenance
 
 These GeoJSON files are vendored from Natural Earth 1:10m cultural vectors

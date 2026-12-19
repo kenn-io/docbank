@@ -1,6 +1,8 @@
 ---
 title: Editing and versions
 description: Stable content-version identity, retrieval, replacement, reversion, and retention over immutable content.
+type: Explanation
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
 ---
 
 # Editing and versions

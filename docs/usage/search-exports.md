@@ -2,6 +2,8 @@
 last_edited: 2026-12-15
 title: Search exports
 description: Export search counts for a date range as CSV, review date evidence, and verify the frozen evidence ZIP.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
 ---
 
 # Search exports

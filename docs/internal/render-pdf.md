@@ -1,3 +1,9 @@
+---
+type: Guide
+title: Render documents to PDF
+description: Describe the document to PDF rendering pipeline.
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+---
 # Render documents to PDF
 
 `document/renderpdf` converts byte-verified office sources to bounded PDFs

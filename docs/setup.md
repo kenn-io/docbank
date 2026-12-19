@@ -1,6 +1,8 @@
 ---
 title: Setup
 description: Install Docbank on Linux, macOS, or Windows and create the vault.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
 ---
 
 # Setup

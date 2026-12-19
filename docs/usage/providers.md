@@ -2,6 +2,8 @@
 last_edited: 2026-12-02
 title: Hosted vault providers
 description: Connect Docbank to a service that hosts vaults for you, and see which vaults you can open.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
 ---
 
 # Hosted vault providers

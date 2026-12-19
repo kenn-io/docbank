@@ -1,6 +1,8 @@
 ---
 title: Permanent audited history
 description: Keep every version and recorded change under a directory permanently, after reviewing what the scope covers.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
 ---
 
 # Permanent audited history

@@ -2,6 +2,8 @@
 last_edited: 2026-12-14
 title: Roadmap
 description: What Docbank does today, what it does not do yet, and what is planned.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
 ---
 
 # Roadmap

@@ -2,6 +2,8 @@
 last_edited: 2026-12-14
 title: Configuration
 description: Vault location, data layout, config.toml, and environment variables.
+type: Reference
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
 ---
 
 # Configuration

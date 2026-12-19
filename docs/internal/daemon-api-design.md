@@ -1,3 +1,9 @@
+---
+type: Guide
+title: Daemon and API design
+description: Describe daemon ownership and API design.
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+---
 # Daemon and API design
 
 The daemon owns a standalone vault. Every CLI data command and standalone

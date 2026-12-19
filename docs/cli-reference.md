@@ -2,6 +2,8 @@
 last_edited: 2026-12-07
 title: CLI reference
 description: Every docbank command, with its flags, output formats, and error behavior.
+type: Reference
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
 ---
 
 # CLI reference

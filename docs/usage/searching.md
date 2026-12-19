@@ -2,6 +2,8 @@
 last_edited: 2026-11-11
 title: Searching
 description: Ranked, prefix-matching search over document names and verified text content.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
 ---
 
 # Searching

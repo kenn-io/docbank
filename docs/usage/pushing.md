@@ -2,6 +2,8 @@
 title: Push a folder to another daemon
 description: Archive a local folder through a keyed daemon, resume by content hash, and continue an existing watch.
 last_edited: 2026-10-25
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
 ---
 
 # Push a folder to another daemon

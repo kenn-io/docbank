@@ -1,6 +1,8 @@
 ---
 title: Run in a container
 description: Build and run stock Docbank with environment settings, mounted secrets, and a persistent vault.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
 ---
 
 # Run in a container

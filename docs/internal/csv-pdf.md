@@ -1,3 +1,9 @@
+---
+type: Guide
+title: CSV to PDF conversion
+description: Explain the CSV to PDF conversion pipeline.
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+---
 # CSV to PDF conversion
 
 `document/csvpdf.Convert` turns a verified `text/csv` source into independently

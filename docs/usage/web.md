@@ -2,6 +2,8 @@
 last_edited: 2026-12-15
 title: Web application
 description: Find, read, organize, and export documents in the local, authenticated web app.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
 ---
 
 # Web application

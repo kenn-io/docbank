@@ -1,6 +1,8 @@
 ---
 title: Integrity and trust
 description: What Docbank defends against, which layer owns each integrity guarantee, and the trade-offs that were considered and not taken.
+type: Explanation
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
 ---
 
 # Integrity and trust

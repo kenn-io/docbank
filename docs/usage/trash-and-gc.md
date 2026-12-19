@@ -1,6 +1,8 @@
 ---
 title: Trash, garbage collection, repack, and verify
 description: How deletion and space reclamation work, from trash through garbage collection and repack.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
 ---
 
 # Trash, garbage collection, repack, and verify

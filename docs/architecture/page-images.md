@@ -2,6 +2,8 @@
 last_edited: 2026-10-24
 title: Verified page images
 description: Page geometry and local page rendering for one document version, within fixed limits.
+type: Explanation
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
 ---
 
 # Verified page images

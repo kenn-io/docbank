@@ -2,6 +2,8 @@
 last_edited: 2026-10-13
 title: Document derivatives
 description: Authority, retention, retrieval, and rendition format for processed document derivatives.
+type: Explanation
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
 ---
 
 # Document derivatives

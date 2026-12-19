@@ -1,6 +1,8 @@
 ---
 title: Visual tour
 description: Screenshots of the Docbank web app and terminal browser, taken against synthetic vaults.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
 ---
 
 # Visual tour

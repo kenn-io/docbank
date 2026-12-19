@@ -2,6 +2,8 @@
 last_edited: 2026-12-14
 title: Email PDFs
 description: Render one email version as a verified PDF kept alongside its original EML.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
 ---
 
 # Email PDFs

@@ -2,6 +2,8 @@
 last_edited: 2026-10-22
 title: People
 description: Browse people and their photos, rename or merge people, and manage canonical records through the API and CLI.
+type: Guide
+generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
 ---
 
 # People
