@@ -2,7 +2,7 @@
 type: Reference
 title: License
 description: Docbank is open-source software licensed under the Apache License, Version 2.0.
-generated: { by: codex/gpt-5.6-sol, at: "2026-07-20T02:35:29Z", x-model-estimated: true }
+generated: { by: codex/gpt-5.6-sol, at: "2026-07-20T02:35:29Z" }
 ---
 
 # License

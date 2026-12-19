@@ -2,7 +2,7 @@
 type: Guide
 title: Agent integration guide
 description: Connect an agent to Docbank using its OpenAPI contract, authenticated HTTP API, revisions, and dry-run maintenance operations.
-generated: { by: codex/gpt-6.3-astra, at: "2026-12-18T16:30:48Z", x-model-estimated: true }
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-18T16:30:48Z" }
 ---
 
 # Agent integration guide
