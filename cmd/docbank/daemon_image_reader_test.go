@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"image"
@@ -26,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/kit/safefileio"
 )
 
@@ -35,12 +37,13 @@ const imageReaderKey = "synthetic-app-access"
 type readerServer struct {
 	*httptest.Server
 
-	photos  atomic.Int64
-	token   atomic.Value
-	down    atomic.Bool
-	onProbe func()
-	mu      sync.Mutex
-	pages   [][]byte
+	photos      atomic.Int64
+	token       atomic.Value
+	down        atomic.Bool
+	onProbe     func()
+	mu          sync.Mutex
+	pages       [][]byte
+	pageReplies map[[32]byte]string
 }
 
 func newReaderServer(t *testing.T, token, word string) *readerServer {
@@ -96,8 +99,14 @@ func newReaderServer(t *testing.T, token, word string) *readerServer {
 					reader.mu.Lock()
 					reader.pages = append(reader.pages, data)
 					pageCount := len(reader.pages)
+					pageReply, known := reader.pageReplies[sha256.Sum256(data)]
+					if reader.pageReplies != nil {
+						assert.True(t, known, "unexpected page image")
+					}
 					reader.mu.Unlock()
-					if pageCount == 1 {
+					if known {
+						answer = pageReply
+					} else if pageCount == 1 {
 						answer = `{"text":"first page"}`
 					} else {
 						answer = `{"text":"` + word + `"}`
@@ -310,8 +319,21 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
 	defer stop()
 	path := filepath.Join(t.TempDir(), "scan.pdf")
-	require.NoError(t, os.WriteFile(path, mediatest.PDFScanPages(2), 0o600))
+	data := mediatest.PDFScanPages(2, "1", "2")
+	provider.mu.Lock()
+	provider.pageReplies = make(map[[32]byte]string)
+	for index, word := range []string{"first page", "SCANNEEDLE"} {
+		pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, index, 5000, 1600)
+		require.NoError(t, err)
+		provider.pageReplies[sha256.Sum256(pixels)] = `{"text":"` + word + `"}`
+	}
+	provider.mu.Unlock()
+	require.NoError(t, os.WriteFile(path, data, 0o600))
 	_, err := runCLI(t, "add", path, "--dest", "/scans")
+	require.NoError(t, err)
+	digitalPath := filepath.Join(t.TempDir(), "digital.pdf")
+	require.NoError(t, os.WriteFile(digitalPath, mediatest.PDFTextPages([]string{"ordinary paragraph with enough native text"}, false), 0o600))
+	_, err = runCLI(t, "add", digitalPath, "--dest", "/scans")
 	require.NoError(t, err)
 	settleDaemon(t)
 	require.Zero(t, provider.photos.Load())
@@ -340,7 +362,16 @@ func TestPDFReaderWithOwnReaderIndexesExistingScans(t *testing.T) {
 	stop, daemon := startImageReaderDaemon(t, cfg, config.ImageReaderConfig{})
 	defer stop()
 	path := filepath.Join(t.TempDir(), "own-scan.pdf")
-	require.NoError(t, os.WriteFile(path, mediatest.PDFScanPages(2), 0o600))
+	data := mediatest.PDFScanPages(2, "1", "2")
+	provider.mu.Lock()
+	provider.pageReplies = make(map[[32]byte]string)
+	for index, word := range []string{"first page", "OWNNEEDLE"} {
+		pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, index, 5000, 1600)
+		require.NoError(t, err)
+		provider.pageReplies[sha256.Sum256(pixels)] = `{"text":"` + word + `"}`
+	}
+	provider.mu.Unlock()
+	require.NoError(t, os.WriteFile(path, data, 0o600))
 	_, err := runCLI(t, "add", path, "--dest", "/scans")
 	require.NoError(t, err)
 	settleDaemon(t)

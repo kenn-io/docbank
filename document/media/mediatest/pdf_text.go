@@ -23,7 +23,7 @@ func PDFTextScanPages(pages []string) []byte {
 }
 
 // PDFScanPages creates small image-only pages with distinct full-page artwork.
-func PDFScanPages(count int) []byte {
+func PDFScanPages(count int, nativeText ...string) []byte {
 	objects := []string{"<< /Type /Catalog /Pages 2 0 R >>", ""}
 	var kids []string
 	for i := range count {
@@ -33,7 +33,11 @@ func PDFScanPages(count int) []byte {
 		pageID := len(objects) + 1
 		kids = append(kids, fmt.Sprintf("%d 0 R", pageID))
 		content := "q 612 0 0 792 0 0 cm /Photo Do Q"
-		objects = append(objects, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Photo %d 0 R >> >> /Contents %d 0 R >>", imageID, pageID+1), fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content))
+		if i < len(nativeText) {
+			escape := strings.NewReplacer(`\`, `\\`, "(", `\(`, ")", `\)`)
+			content += " BT /F1 12 Tf 72 720 Td (" + escape.Replace(nativeText[i]) + ") Tj ET"
+		}
+		objects = append(objects, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /XObject << /Photo %d 0 R >> >> /Contents %d 0 R >>", imageID, pageID+1), fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content))
 	}
 	objects[1] = fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), count)
 	return PDFObjects("synthetic scans", objects)

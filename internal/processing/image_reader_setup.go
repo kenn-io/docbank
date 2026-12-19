@@ -3,6 +3,8 @@ package processing
 import (
 	"context"
 	"encoding/json/v2"
+	"fmt"
+	"go.kenn.io/docbank/document/vision"
 	"sync"
 
 	"go.kenn.io/docbank/document"
@@ -32,7 +34,7 @@ func (setup *ImageReaderSetup) Plan(ctx context.Context) (LocalTextPlan, error) 
 		Managed: true, Models: []string{profile.renderDisclosure.Model}, Flow: operation.Flow, RetainedClasses: operation.RetainedClasses,
 		Scope: photoDiscoveryScope(profile), VectorEffect: "Adds photo descriptions", Server: "local"}
 	if profile.portable.Rendition.AdapterContract == document.PDFPagesAdapterContract {
-		plan.Scope = "Turning this on sends the pages without text among the first 20 of each scanned PDF throughout this vault, including ones already here."
+		plan.Scope = fmt.Sprintf("Turning this on sends scanned pages among the first %d of each PDF throughout this vault, including ones already here.", vision.PDFPageLimit)
 		plan.VectorEffect = "Adds text from scanned pages"
 	}
 	data, err := json.Marshal(plan, json.Deterministic(true))

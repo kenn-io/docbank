@@ -114,7 +114,7 @@ func Descriptor(id, model string, trust document.RenditionTrustBoundary) (docume
 		}
 	}
 	if id == document.PDFPagesProviderID {
-		contract, inputProfile = document.PDFPagesAdapterContract, "pdf-pages-jpeg-1600-v1"
+		contract, inputProfile = document.PDFPagesAdapterContract, "pdf-pages-jpeg-1600-scanned-v2"
 		formats = []document.RenditionFormatCapability{{MediaFamily: "pdf", MediaType: "application/pdf", InputKind: document.RenditionInputOriginalFile}}
 	}
 	fingerprint := providerutil.SHA256Hex([]byte(contract + "\x00" + model + "\x00" + inputProfile + "\x00" + text))

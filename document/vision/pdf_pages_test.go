@@ -23,7 +23,7 @@ func TestPDFPagesMixed(t *testing.T) {
 	defer server.Close()
 	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
 	require.NoError(t, err)
-	data := mediatest.PDFTextPages([]string{"printed", "   "}, false)
+	data := mediatest.PDFTextPages([]string{"printed paragraph with a small logo", "   "}, false)
 	upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
 	auth := mediatest.Authorization(p.Descriptor(), upload.Metadata())
 	result, err := document.RenderRendition(t.Context(), p, upload, auth)
@@ -33,7 +33,7 @@ func TestPDFPagesMixed(t *testing.T) {
 	require.Equal(t, int64(2), result.Evidence.Units[0].Locator.Start)
 	require.Equal(t, "scanned words", result.Evidence.Units[0].Text)
 	require.Len(t, result.Evidence.Omissions, 1)
-	require.Equal(t, "text_layer_present", result.Evidence.Omissions[0].Reason)
+	require.Equal(t, "not_scanned", result.Evidence.Omissions[0].Reason)
 }
 
 func TestPDFPagesLimits(t *testing.T) {
@@ -107,7 +107,7 @@ func TestPDFPagesAllText(t *testing.T) {
 	defer server.Close()
 	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
 	require.NoError(t, err)
-	upload := mediatest.NewUpload(mediatest.PDFTextPages([]string{"first", "second"}, false), document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+	upload := mediatest.NewUpload(mediatest.PDFTextPages([]string{"first born digital paragraph", "second born digital paragraph"}, false), document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
 	result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
 	require.NoError(t, err)
 	require.Empty(t, result.Evidence.Units)

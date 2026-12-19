@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { planPDFReader, applyPDFReader } from "./generated/docbank.js";
 import SettingsImageReader from "./SettingsImageReader.svelte";
 
 const plansURL = "/api/v1/processing/image-reader/plans";
@@ -16,7 +17,12 @@ const reader = {
   enabled: false,
 };
 
-const pdfReader = { ...reader, fingerprint: "c".repeat(64) };
+const pdfReader = {
+  ...reader,
+  fingerprint: "c".repeat(64),
+  scope:
+    "Turning this on sends scanned pages among the first 20 of each PDF throughout this vault, including ones already here.",
+};
 
 type Reply = Record<string, unknown> | Response;
 let replies: Reply[];
@@ -65,6 +71,14 @@ afterEach(() => {
 
 function open(onauthfailure = vi.fn()) {
   render(SettingsImageReader, { session: "synthetic", onauthfailure });
+  render(SettingsImageReader, {
+    session: "synthetic",
+    onauthfailure,
+    title: "Scanned PDFs",
+    planner: planPDFReader,
+    applier: applyPDFReader,
+    ownReader: true,
+  });
   return onauthfailure;
 }
 
@@ -117,7 +131,7 @@ it("shows a failed Turn on and keeps the button", async () => {
   );
   await fireEvent.click(turnOn);
   expect((await screen.findByRole("alert")).textContent).toBe("Consent was refused.");
-  expect(screen.getByRole("button", { name: "Turn on" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
 it("reads the plan again when it changed under Turn on", async () => {
@@ -143,7 +157,7 @@ it("shows a Scanned PDFs row that turns on separately from photos", async () => 
     screen.getByText(
       (_, node) =>
         node?.tagName === "P" &&
-        /sends the pages without text among the first 20 of each scanned PDF, including ones already in your vault, to Provider as images/.test(
+        /sends scanned pages among the first 20 of each PDF throughout this vault, including ones already here. Pages go to Provider as images/.test(
           (node.textContent ?? "").replace(/\s+/g, " "),
         ),
     ),
@@ -168,7 +182,7 @@ it("shows a Scanned PDFs row for a reader the person set up", async () => {
   pdfReplies = [{ ...pdfReader, manager: "" }];
   open();
   expect(await screen.findByText("Scanned PDFs")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Turn on" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
 it("reads the Scanned PDFs plan again when it changed under Turn on", async () => {
@@ -183,7 +197,8 @@ it("reads the Scanned PDFs plan again when it changed under Turn on", async () =
   await fireEvent.click(pdfOn!);
   expect(
     await screen.findByText(
-      (_, node) => node?.tagName === "P" && /to Other as images/.test(node.textContent ?? ""),
+      (_, node) =>
+        node?.tagName === "P" && /Pages go to Other as images/.test(node.textContent ?? ""),
     ),
   ).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();

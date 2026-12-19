@@ -47,41 +47,6 @@ func (s *Store) PDFTextTargetsAfter(ctx context.Context, profile, after string, 
 	return out, rows.Err()
 }
 
-// ScannedPDFTargetsAfter lists PDFs whose text build omitted pages and whose
-// reader profile has not published a result.
-func (s *Store) ScannedPDFTargetsAfter(ctx context.Context, textProfile, readerProfile, after string, maxBytes int64, limit int, includeWaiting bool) ([]DocumentSummary, error) {
-	if limit < 1 || limit > 1000 {
-		return nil, errors.New("invalid PDF backfill bounds")
-	}
-	d := metadataJSONDialect{s.postgresSchema != ""}
-	waiting := ""
-	if !includeWaiting {
-		waiting = ` AND NOT ` + pdfWaitingSQL("v.version_id", "$3")
-	}
-	rows, err := s.db.QueryContext(ctx, liveProcessingTargetsSQL+` WHERE v.version_id>$1
- AND EXISTS(SELECT 1 FROM rendition_heads h
- JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
-  AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
- JOIN rendition_builds b ON b.build_id=a.build_id
- WHERE h.content_version_id=v.version_id AND h.profile_fingerprint=$2 AND `+pdfOmissionCandidateSQL(d, "b")+`)
- AND NOT EXISTS(SELECT 1 FROM rendition_heads h WHERE h.content_version_id=v.version_id AND h.profile_fingerprint=$3)`+waiting+`
- AND v.size>0 AND v.size<=$4 AND `+mimeBaseSQL(s.postgresSchema != "", "v.mime_type")+`='application/pdf'
- ORDER BY v.version_id LIMIT $5`, after, textProfile, readerProfile, maxBytes, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []DocumentSummary
-	for rows.Next() {
-		var item DocumentSummary
-		if err := rows.Scan(&item.NodeID, &item.ContentVersionID, &item.Name); err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
-}
-
 func pdfOmissionCandidateSQL(d metadataJSONDialect, alias string) string {
 	return alias + ".unit_count < " + d.number(alias+".provider_receipt_json", "usage.units")
 }

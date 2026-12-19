@@ -221,14 +221,7 @@ func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int
 	var out []store.DocumentSummary
 	for len(out) < limit {
 		const pageSize = 1000
-		var items []store.DocumentSummary
-		var err error
-		if r.profileName() == PDFTextProfileName {
-			items, err = r.Service.catalog.PDFTextTargetsAfter(ctx, p.record.Fingerprint, after, p.portable.Rendition.MaxDocumentBytes, pageSize, includeWaiting)
-		} else {
-			text := r.Service.profiles[PDFTextProfileName]
-			items, err = r.Service.catalog.ScannedPDFTargetsAfter(ctx, text.record.Fingerprint, p.record.Fingerprint, after, p.portable.Rendition.MaxDocumentBytes, pageSize, includeWaiting)
-		}
+		items, err := r.Service.catalog.PDFTextTargetsAfter(ctx, p.record.Fingerprint, after, p.portable.Rendition.MaxDocumentBytes, pageSize, includeWaiting)
 		if err != nil {
 			return nil, err
 		}
@@ -360,6 +353,6 @@ func (r *PDFTextRunner) Pending(ctx context.Context) (bool, error) {
 }
 
 func (r *PDFTextRunner) Backfill(ctx context.Context, logger *slog.Logger) error {
-	lane := Backfill[store.DocumentSummary]{Name: "pdf-text", Page: 50, IdleDelay: time.Second, MaxIdleDelay: time.Second, Logger: logger, WriteRevision: func() uint64 { return r.Service.catalog.WriteRevision() + r.checkPasswordFile() }, List: r.targets, Key: func(v store.DocumentSummary) string { return v.ContentVersionID }, Process: r.process}
+	lane := Backfill[store.DocumentSummary]{Name: r.profileName(), Page: 50, IdleDelay: time.Second, MaxIdleDelay: time.Second, Logger: logger, WriteRevision: func() uint64 { return r.Service.catalog.WriteRevision() + r.checkPasswordFile() }, List: r.targets, Key: func(v store.DocumentSummary) string { return v.ContentVersionID }, Process: r.process}
 	return lane.Run(ctx)
 }
