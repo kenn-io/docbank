@@ -181,3 +181,63 @@ func TestPDFPagesRetryKeepsCompletedPages(t *testing.T) {
 	require.Equal(t, 4, calls)
 	require.Empty(t, p.pdfRetries, "a completed build releases its page text")
 }
+
+func TestPDFPagesRetrySeparatesSources(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(mediatest.VisionCompletion(fmt.Sprintf(`{"text":"reply %d"}`, calls)))
+	}))
+	defer server.Close()
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+	require.NoError(t, err)
+	first := mediatest.PDFScanPages(2)
+	second := mediatest.PDFScanPages(1)
+	render := func(data []byte) (document.RenditionResult, error) {
+		upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+		return document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+	}
+	_, err = render(first)
+	require.Error(t, err)
+	result, err := render(second)
+	require.NoError(t, err)
+	require.Equal(t, "reply 3", result.Evidence.Units[0].Text)
+	result, err = render(first)
+	require.NoError(t, err)
+	require.Equal(t, "reply 1", result.Evidence.Units[0].Text)
+	require.Equal(t, "reply 4", result.Evidence.Units[1].Text)
+}
+
+func TestPDFPagesEmptyTranscriptions(t *testing.T) {
+	for _, replies := range [][]string{{"", ""}, {"words", " "}} {
+		t.Run(fmt.Sprint(replies), func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(mediatest.VisionCompletion(fmt.Sprintf(`{"text":%q}`, replies[calls])))
+				calls++
+			}))
+			defer server.Close()
+			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+			require.NoError(t, err)
+			upload := mediatest.NewUpload(mediatest.PDFScanPages(2), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+			result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+			require.NoError(t, err)
+			require.Equal(t, document.EvidencePartial, result.Evidence.Completeness)
+			if replies[0] == "" {
+				require.Empty(t, result.Evidence.Units)
+				require.Len(t, result.Evidence.Omissions, 2)
+			} else {
+				require.Len(t, result.Evidence.Units, 1)
+				require.Equal(t, "words", result.Evidence.Units[0].Text)
+				require.Len(t, result.Evidence.Omissions, 1)
+			}
+			require.Equal(t, "no_text", result.Evidence.Omissions[0].Reason)
+		})
+	}
+}

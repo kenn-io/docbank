@@ -45,7 +45,7 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 	if err != nil {
 		return document.RenditionResult{}, pdfPageError(operation, "inspect PDF pages", err)
 	}
-	key := sha + authorization.RenditionRequestFingerprint
+	key := meta.SHA256 + sha + authorization.RenditionRequestFingerprint
 	retry := p.pdfRetry(key, authorization.ExpiresAt)
 	retry.mu.Lock()
 	defer retry.mu.Unlock()
@@ -78,8 +78,12 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 				retry.text[index] = text
 				requests++
 			}
-			output += len(text)
-			evidence.Units = append(evidence.Units, document.SourceEvidenceUnitV1{Order: len(evidence.Units), Text: text, Locator: locator})
+			if text == "" {
+				reason = "no_text"
+			} else {
+				output += len(text)
+				evidence.Units = append(evidence.Units, document.SourceEvidenceUnitV1{Order: len(evidence.Units), Text: text, Locator: locator})
+			}
 		}
 		if reason != "" {
 			evidence.Completeness = document.EvidencePartial
