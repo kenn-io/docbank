@@ -2,7 +2,7 @@
 type: Guide
 title: Searching
 description: Ranked, prefix-matching search over document names and verified text content.
-generated: { by: unknown/unknown, at: "2026-12-16T20:00:41Z" }
+generated: { by: human:rodboev, at: "2026-12-16T20:00:41Z" }
 ---
 
 # Searching

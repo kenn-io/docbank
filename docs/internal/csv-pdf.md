@@ -2,7 +2,7 @@
 type: Guide
 title: CSV to PDF conversion
 description: How bounded CSV conversion produces PDF bytes and a receipt without authorizing upload.
-generated: { by: unknown/unknown, at: "2026-09-11T00:24:12Z" }
+generated: { by: human:wesm, at: "2026-09-11T00:24:12Z" }
 ---
 # CSV to PDF conversion
 

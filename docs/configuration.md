@@ -2,7 +2,7 @@
 type: Reference
 title: Configuration
 description: Vault location, data layout, config.toml, and environment variables.
-generated: { by: unknown/unknown, at: "2026-12-19T04:03:15Z" }
+generated: { by: human:rodboev, at: "2026-12-19T04:03:15Z" }
 ---
 
 # Configuration

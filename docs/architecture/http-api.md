@@ -2,7 +2,7 @@
 type: Explanation
 title: HTTP API
 description: The agent-first HTTP API, with filesystem-shaped endpoints, revision preconditions, and the daemon's error contract.
-generated: { by: unknown/unknown, at: "2026-12-16T13:48:43Z" }
+generated: { by: human:rodboev, at: "2026-12-16T13:48:43Z" }
 ---
 
 # HTTP API

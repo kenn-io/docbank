@@ -2,7 +2,7 @@
 type: Guide
 title: Photo assets
 description: Group camera files, browse photos, and organize albums in the web app, CLI, or HTTP API.
-generated: { by: unknown/unknown, at: "2026-12-18T02:41:10Z" }
+generated: { by: human:rodboev, at: "2026-12-18T02:41:10Z" }
 ---
 
 # Photo assets

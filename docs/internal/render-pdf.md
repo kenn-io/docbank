@@ -2,7 +2,7 @@
 type: Guide
 title: Render documents to PDF
 description: How isolated LibreOffice conversion produces bounded PDFs and records provenance.
-generated: { by: unknown/unknown, at: "2026-09-19T14:38:55Z" }
+generated: { by: human:rodboev, at: "2026-09-19T14:38:55Z" }
 ---
 # Render documents to PDF
 

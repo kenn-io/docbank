@@ -2,7 +2,7 @@
 type: Guide
 title: Development guide
 description: Repository ownership, cross-layer contracts, and checks for Docbank contributors.
-generated: { by: unknown/unknown, at: "2026-12-17T22:06:51Z" }
+generated: { by: human:rodboev, at: "2026-12-17T22:06:51Z" }
 ---
 # Development guide
 
