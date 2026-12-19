@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -131,16 +132,63 @@ func (transport *pdfTimeoutTransport) RoundTrip(r *http.Request) (*http.Response
 	return nil, context.DeadlineExceeded
 }
 func TestPDFPagesTimeoutIsRetryable(t *testing.T) {
-	transport := &pdfTimeoutTransport{}
-	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
-	require.NoError(t, err)
-	upload := mediatest.NewUpload(mediatest.PDFScanPages(2), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
-	_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
-	require.Error(t, err)
-	var failure *document.RenditionProviderError
-	require.ErrorAs(t, err, &failure)
-	require.Equal(t, document.RenditionErrorTransient, failure.Code())
-	require.Equal(t, 2, transport.calls)
+	synctest.Test(t, func(t *testing.T) {
+		transport := &pdfTimeoutTransport{}
+		p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+		require.NoError(t, err)
+		upload := mediatest.NewUpload(mediatest.PDFScanPages(2), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+		_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+		require.Error(t, err)
+		var failure *document.RenditionProviderError
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, document.RenditionErrorTransient, failure.Code())
+		require.Equal(t, 4, transport.calls)
+	})
+}
+
+type pdfRetryTransport struct {
+	calls  int
+	cancel context.CancelFunc
+}
+
+func (transport *pdfRetryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	transport.calls++
+	if transport.calls == 2 {
+		if transport.cancel != nil {
+			transport.cancel()
+		}
+		return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Retry-After": []string{"1"}}, Body: io.NopCloser(strings.NewReader("unavailable"))}, nil
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(mediatest.VisionCompletion(fmt.Sprintf(`{"text":"page %d"}`, transport.calls))))}, nil
+}
+
+func TestPDFPagesRetryLaterPage(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		t.Run(fmt.Sprint(cancel), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				transport := &pdfRetryTransport{}
+				if cancel {
+					transport.cancel = stop
+				}
+				p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+				require.NoError(t, err)
+				upload := mediatest.NewUpload(mediatest.PDFScanPages(2), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+				result, err := document.RenderRendition(ctx, p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+				if cancel {
+					require.Error(t, err)
+					require.Equal(t, 2, transport.calls)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, 3, transport.calls)
+				require.Len(t, result.Evidence.Units, 2)
+				require.Equal(t, "page 1", result.Evidence.Units[0].Text)
+				require.Equal(t, "page 3", result.Evidence.Units[1].Text)
+			})
+		})
+	}
 }
 
 func TestPDFPagesMalformedInputIsTerminal(t *testing.T) {

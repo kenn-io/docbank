@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
@@ -100,8 +101,15 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		return "", pdfPageError(operation, "render PDF page", err)
 	}
 
-	raw, err := p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, expiresAt)
-	if err != nil {
+	var raw []byte
+	for attempt := range 3 {
+		if err := operation.Check(); err != nil {
+			return "", err
+		}
+		raw, err = p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, expiresAt)
+		if err == nil {
+			break
+		}
 		// Transcription has no remote task to reconcile, so a lost reply can retry the page.
 		if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && classified.Code() == document.RenditionErrorAmbiguousSubmission {
 			if cause, ok := errors.AsType[*document.RenditionProviderError](classified.Unwrap()); ok {
@@ -110,6 +118,16 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		}
 		if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && document.IsRenditionProviderErrorRetryable(err) {
 			err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", classified.RetryAfter(), err)
+			if attempt < 2 {
+				delay := classified.RetryAfter()
+				if delay <= 0 {
+					delay = 100 * time.Millisecond
+				}
+				if waitErr := operation.Wait(delay); waitErr != nil {
+					return "", waitErr
+				}
+				continue
+			}
 		}
 		return "", err
 	}
