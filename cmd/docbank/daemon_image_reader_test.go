@@ -387,6 +387,26 @@ func addReaderPDF(t *testing.T, data []byte, name string) {
 	require.NoError(t, err)
 }
 
+func TestPDFReaderBacklogAppearsInSearchHints(t *testing.T) {
+	provider := newReaderServer(t, imageReaderKey, "unused")
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	defer stop()
+	addReaderPDF(t, mediatest.PDFScanPages(1), "first.pdf")
+	addReaderPDF(t, mediatest.PDFScanPages(2), "second.pdf")
+	settleDaemon(t)
+	plan, err := daemon.API().PlanPDFReader(t.Context())
+	require.NoError(t, err)
+	provider.down.Store(true)
+	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+	require.NoError(t, err)
+	wakeDaemon(t)
+	settleDaemon(t)
+	out, err := runCLI(t, "search", "ZZZMISSING", "--json")
+	require.NoError(t, err)
+	require.Contains(t, out, "indexing_pending")
+}
+
 func TestImageReaderSkipsANameThePersonAlreadyUses(t *testing.T) {
 	managed := newReaderServer(t, imageReaderKey, "RECEIPT")
 	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
