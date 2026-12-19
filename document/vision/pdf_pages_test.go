@@ -183,6 +183,8 @@ func TestPDFPagesRetryLaterPage(t *testing.T) {
 				}
 				require.NoError(t, err)
 				require.Equal(t, 3, transport.calls)
+				require.Equal(t, int64(3), result.Receipt.Usage.Requests)
+				require.Equal(t, int64(1), result.Receipt.Usage.Retries)
 				require.Len(t, result.Evidence.Units, 2)
 				require.Equal(t, "page 1", result.Evidence.Units[0].Text)
 				require.Equal(t, "page 3", result.Evidence.Units[1].Text)
