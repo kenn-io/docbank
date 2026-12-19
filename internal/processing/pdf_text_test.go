@@ -280,7 +280,7 @@ func TestPDFReaderCoveragePerVersion(t *testing.T) {
 			if count == 21 {
 				expected = []int{21}
 			}
-			require.Equal(t, len(expected), len(firstGaps))
+			require.Len(t, firstGaps, len(expected))
 			if len(expected) > 0 {
 				require.Equal(t, expected, firstGaps)
 			}
