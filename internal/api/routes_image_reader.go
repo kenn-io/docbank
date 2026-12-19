@@ -40,7 +40,7 @@ func registerImageReaderSetup(api huma.API, d Deps, setup *processing.ImageReade
 	}
 	huma.Register(api, huma.Operation{OperationID: "plan" + name, Method: http.MethodPost, Path: base + "/plans", Summary: "Preview " + subject + " setup"}, func(ctx context.Context, _ *struct{}) (*output, error) {
 		if setup == nil {
-			return &output{Body: source(processing.LocalTextPlan{})}, nil
+			return &output{}, nil
 		}
 		plan, err := setup.Plan(ctx)
 		if err != nil {
