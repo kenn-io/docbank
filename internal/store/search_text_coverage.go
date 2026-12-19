@@ -22,7 +22,7 @@ type SearchTextCoverage struct {
 	PDFPageCoveragePartial     bool
 }
 
-func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfProfile string, noTextLayer func(context.Context, string) ([]int, error), unqueuedPDF func(string, int64) bool) (out SearchTextCoverage, err error) {
+func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfProfile, readerProfile string, noTextLayer func(context.Context, string, string) ([]int, error), unqueuedPDF func(string, int64) bool) (out SearchTextCoverage, err error) {
 	opts, err = s.NormalizeSearchOptions(ctx, opts)
 	if err != nil {
 		return out, err
@@ -44,8 +44,8 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 	families := make(map[string]bool)
 	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) (retErr error) {
 		d := metadataJSONDialect{s.postgresSchema != ""}
-		scope, args := liveSearchScopeSQL(searchFilterSQL(opts, d.postgres, 7))
-		args = append([]any{pdfProfile, pdfProfile, generation.ID, generation.ID, unqueuedPDF != nil, pdfProfile, pdfProfile}, args...)
+		scope, args := liveSearchScopeSQL(searchFilterSQL(opts, d.postgres, 8))
+		args = append([]any{pdfProfile, pdfProfile, generation.ID, generation.ID, unqueuedPDF != nil, pdfProfile, pdfProfile, readerProfile}, args...)
 		mediaType := "COALESCE(cv.mime_type, '')"
 		if d.postgres {
 			mediaType = "COALESCE(" + mimeBaseSQL(true, "cv.mime_type") + ",'')"
@@ -71,28 +71,29 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 		 AND NOT EXISTS(SELECT 1 FROM rendition_heads h WHERE h.content_version_id=cv.version_id AND h.profile_fingerprint=$6)
 		 AND NOT EXISTS(SELECT 1 FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id WHERE w.content_version_id=cv.version_id AND w.profile_fingerprint=$7 AND (w.state='rejected' OR j.state IN ('failed','operator_required')))
 		 THEN cv.version_id ELSE '' END pdf_unqueued,
+ COALESCE((SELECT a.build_id FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id WHERE h.content_version_id=cv.version_id AND h.profile_fingerprint=$8 LIMIT 1),'') pdf_reader,
 		 cv.size source_size
 
 		 `+scope+`)
-		 SELECT mime_type,native,pending,extracted,serving,pdf_evidence,pdf_waiting,pdf_unqueued,MAX(source_size),COUNT(*) FROM coverage
-		 GROUP BY mime_type,native,pending,extracted,serving,pdf_evidence,pdf_waiting,pdf_unqueued
+		 SELECT mime_type,native,pending,extracted,serving,pdf_evidence,pdf_reader,pdf_waiting,pdf_unqueued,MAX(source_size),COUNT(*) FROM coverage
+		 GROUP BY mime_type,native,pending,extracted,serving,pdf_evidence,pdf_reader,pdf_waiting,pdf_unqueued
 		 ORDER BY pdf_evidence`, args...)
 		if err != nil {
 			return fmt.Errorf("counting search text coverage: %w", err)
 		}
 		defer func() { retErr = errors.Join(retErr, rows.Close()) }()
 		type evidenceCheck struct {
-			buildID, family  string
-			count            int
-			serving, waiting bool
+			buildID, readerBuildID, family string
+			count                          int
+			serving, waiting               bool
 		}
 		var checks []evidenceCheck
 		for rows.Next() {
-			var mediaType, pdfEvidence, pdfUnqueued string
+			var mediaType, pdfEvidence, pdfReader, pdfUnqueued string
 			var sourceSize int64
 			var native, pending, extracted, serving, waiting bool
 			var count int
-			if err := rows.Scan(&mediaType, &native, &pending, &extracted, &serving, &pdfEvidence, &waiting, &pdfUnqueued, &sourceSize, &count); err != nil {
+			if err := rows.Scan(&mediaType, &native, &pending, &extracted, &serving, &pdfEvidence, &pdfReader, &waiting, &pdfUnqueued, &sourceSize, &count); err != nil {
 				return err
 			}
 			if native && pending && !serving && (generation.ID != "" || !extracted) {
@@ -111,7 +112,7 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 					out.Pending += count
 				}
 				if family, ok := formats[mediaType]; ok && !native && pdfEvidence != "" && noTextLayer != nil {
-					checks = append(checks, evidenceCheck{pdfEvidence, family, count, serving, waiting})
+					checks = append(checks, evidenceCheck{pdfEvidence, pdfReader, family, count, serving, waiting})
 				} else if !serving && !waiting {
 					out.NoText += count
 					families["pdf"] = true
@@ -130,22 +131,23 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 		read := make(map[string][]int)
 		unavailable := make(map[string]bool)
 		for _, check := range checks {
-			pages, ok := read[check.buildID]
+			key := check.buildID + "\x00" + check.readerBuildID
+			pages, ok := read[key]
 			if !ok {
 				if len(read) == 16 {
 					out.PDFPageCoveragePartial = true
 					continue
 				}
-				pages, err = noTextLayer(ctx, check.buildID)
+				pages, err = noTextLayer(ctx, check.buildID, check.readerBuildID)
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
 				if err != nil {
-					unavailable[check.buildID] = true
+					unavailable[key] = true
 				}
-				read[check.buildID] = pages
+				read[key] = pages
 			}
-			if unavailable[check.buildID] && (check.serving || !check.waiting) {
+			if unavailable[key] && (check.serving || !check.waiting) {
 				out.PDFPageCoverageUnavailable += check.count
 			}
 			if len(pages) > 0 {
