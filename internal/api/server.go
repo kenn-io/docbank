@@ -88,6 +88,7 @@ type Deps struct {
 	PhotoGroupBodyBytes   int64            // 0 → the 16 MiB bound that fits a full Cull run
 	Processing            *processing.Service
 	PDFText               *processing.PDFTextRunner
+	ScannedPDF            *processing.PDFTextRunner // nil without a scanned PDF reader
 	RequestEmailPDF       func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error)
 	PublishEmailDocuments PublishEmailDocumentsFunc
 

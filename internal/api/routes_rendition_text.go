@@ -325,3 +325,16 @@ func processingProfileFingerprint(d Deps, name string) string {
 	}
 	return ""
 }
+
+// pdfUnqueuedPending reports the sources the built-in and scanned PDF lanes have yet to queue.
+func pdfUnqueuedPending(ctx context.Context, d Deps) (builtin, scanned func(string, int64) bool, err error) {
+	if d.PDFText != nil {
+		if builtin, err = d.PDFText.UnqueuedPending(ctx); err != nil {
+			return nil, nil, err
+		}
+	}
+	if d.ScannedPDF != nil {
+		scanned, err = d.ScannedPDF.UnqueuedPending(ctx)
+	}
+	return builtin, scanned, err
+}

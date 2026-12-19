@@ -482,14 +482,11 @@ func registerReadRoutes(api huma.API, d Deps) {
 			MIMEType: mimeType, UnderNodeID: in.UnderNodeID, UnderPath: in.UnderPath, ModifiedSince: since, ModifiedBefore: before})
 		opts.PDFFilter = in.PDFFilter
 		profile, scannedProfile, noTextLayer := pdfSearchTextCoverage(d)
-		var unqueuedPDF func(string, int64) bool
-		if d.PDFText != nil {
-			unqueuedPDF, err = d.PDFText.UnqueuedPending(ctx)
-			if err != nil {
-				return nil, FromStoreError(err)
-			}
+		unqueuedPDF, unqueuedScanned, err := pdfUnqueuedPending(ctx, d)
+		if err != nil {
+			return nil, FromStoreError(err)
 		}
-		coverage, err := d.Store.SearchTextCoverage(ctx, opts, profile, scannedProfile, noTextLayer, unqueuedPDF)
+		coverage, err := d.Store.SearchTextCoverage(ctx, opts, profile, scannedProfile, noTextLayer, unqueuedPDF, unqueuedScanned)
 		if err != nil {
 			if _, ok := errors.AsType[*query.ExpressionError](err); ok {
 				return nil, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
