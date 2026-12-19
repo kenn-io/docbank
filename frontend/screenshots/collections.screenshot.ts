@@ -1,6 +1,6 @@
-import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
+import { fixedTempDir, fixedWriteFile, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -30,12 +30,12 @@ test("import collections, label conflicts and stable document navigation", async
     await mkdir(screenshots, { recursive: true, mode: 0o700 });
     const source = path.join(workspace, "Discovery");
     await mkdir(source, { mode: 0o700 });
-    await writeFile(
+    await fixedWriteFile(
       path.join(source, "review-notes.txt"),
       "Synthetic notes: compare alpha and beta proposals.\n",
       { mode: 0o600 },
     );
-    await writeFile(
+    await fixedWriteFile(
       path.join(source, "meeting-summary.txt"),
       "Synthetic meeting: review the two proposals on Friday.\n",
       { mode: 0o600 },

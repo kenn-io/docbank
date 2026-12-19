@@ -1,6 +1,6 @@
-import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
+import { fixedTempDir, fixedWriteFile, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -32,11 +32,13 @@ test("reports selected versions and preserves historical downloads", async ({ pa
   try {
     await mkdir(screenshots!, { recursive: true, mode: 0o700 });
     const source = path.join(scratch, "synthetic-review.txt");
-    await writeFile(source, "Synthetic alpha review for a new source.\n", { mode: 0o600 });
+    await fixedWriteFile(source, "Synthetic alpha review for a new source.\n", { mode: 0o600 });
     running = true;
     await run("add", source, "--dest", "/");
     const other = path.join(scratch, "other-review.txt");
-    await writeFile(other, "Synthetic alpha review outside the selected scope.\n", { mode: 0o600 });
+    await fixedWriteFile(other, "Synthetic alpha review outside the selected scope.\n", {
+      mode: 0o600,
+    });
     await run("add", other, "--dest", "/");
     let searchable = false;
     for (let attempt = 0; attempt < 80; attempt += 1) {
@@ -158,7 +160,7 @@ test("reports selected versions and preserves historical downloads", async ({ pa
       animations: "disabled",
     });
 
-    await writeFile(source, "Synthetic replacement content.\n", { mode: 0o600 });
+    await fixedWriteFile(source, "Synthetic replacement content.\n", { mode: 0o600 });
     await run("add", source, "--dest", "/", "--replace");
     const secondDownload = page.waitForEvent("download");
     await drawer.getByRole("button", { name: "Download evidence ZIP" }).click();

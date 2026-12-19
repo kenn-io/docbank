@@ -1,11 +1,19 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { screenshot, seedOperationIDs, fixedTempDir, expect, test } from "./fixed-inputs";
+import {
+  screenshot,
+  seedOperationIDs,
+  fixedTempDir,
+  fixedUUID,
+  fixedWriteFile,
+  expect,
+  test,
+} from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -49,7 +57,7 @@ test("downloads the exact 1001-member frozen source through the real export work
   try {
     await mkdir(sources, { mode: 0o700 });
     for (let i = 0; i < 1001; i++)
-      await writeFile(
+      await fixedWriteFile(
         path.join(sources, `export-${String(i).padStart(4, "0")}.txt`),
         `Synthetic export document ${i}. Original frozen bytes.\n`,
         { mode: 0o600 },
@@ -113,7 +121,7 @@ test("downloads the exact 1001-member frozen source through the real export work
     // Replace a captured head, remove that row from the live query, and add a
     // different matching document. Equal live counts must not hide substitution.
     const replacement = path.join(workspace, "replacement.txt");
-    await writeFile(replacement, "Synthetic newer head; never part of the frozen export.\n", {
+    await fixedWriteFile(replacement, "Synthetic newer head; never part of the frozen export.\n", {
       mode: 0o600,
     });
     await run("put", replacement, frozen[0]!.path);
@@ -122,13 +130,15 @@ test("downloads the exact 1001-member frozen source through the real export work
       "/api/v1/tags?limit=1000&offset=0",
     );
     await api("/api/v1/batch/tags", {
-      operation_id: randomUUID(),
+      operation_id: fixedUUID("export-drawer-batch-tag"),
       tag_id: tags.items.find((t) => t.name === "Changed after capture")!.id,
       assign: true,
       nodes: [{ node_id: frozen[0]!.node_id, revision: current.revision }],
     });
     const later = path.join(workspace, "export-later.txt");
-    await writeFile(later, "Synthetic document added after snapshot capture.\n", { mode: 0o600 });
+    await fixedWriteFile(later, "Synthetic document added after snapshot capture.\n", {
+      mode: 0o600,
+    });
     await run("add", later, "--dest", "/Export proof");
     const live = await api<Snapshot>("/api/v1/workspace/queries", {
       query,

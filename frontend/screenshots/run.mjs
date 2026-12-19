@@ -24,10 +24,16 @@ const manifestPath = path.join(repositoryRoot, "scripts", "docs-assets.txt");
 const scratch = path.join(process.platform === "win32" ? tmpdir() : "/tmp", "docbank-screenshots");
 await mkdir(scratch, { mode: 0o700 });
 
-const build = spawnSync("make", ["build", "BUILD_TAGS=fts5 screenshots"], {
-  cwd: repositoryRoot,
-  stdio: "inherit",
-});
+// Pin VERSION and COMMIT so git describe, dirty trees, and worktree-in-Docker
+// metadata never alter the built screenshot binary between commits.
+const build = spawnSync(
+  "make",
+  ["build", "BUILD_TAGS=fts5 screenshots", "VERSION=dev", "COMMIT=unknown"],
+  {
+    cwd: repositoryRoot,
+    stdio: "inherit",
+  },
+);
 if (build.error) throw build.error;
 if (build.status !== 0) process.exit(build.status ?? 1);
 

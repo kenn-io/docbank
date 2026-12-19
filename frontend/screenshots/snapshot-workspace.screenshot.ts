@@ -1,13 +1,16 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import {
+  captureNow,
   fixedTempDir,
+  fixedUUID,
+  fixedWriteFile,
   screenshot,
   seedOperationIDs,
   expect,
@@ -233,7 +236,7 @@ test("retries an interrupted send from an already-open recovery tab", async ({ p
     release = resolve;
   });
   try {
-    await writeFile(source, "Synthetic interrupted-send document.\n");
+    await fixedWriteFile(source, "Synthetic interrupted-send document.\n");
     await run("add", source, "--dest", "/");
     await run("tag", "create", "Review");
     const rawURL = await run("web", "--no-browser");
@@ -330,7 +333,7 @@ for (const outcome of ["success", "response loss"] as const) {
     try {
       await mkdir(source);
       for (let index = 0; index < 3; index++) {
-        await writeFile(
+        await fixedWriteFile(
           path.join(source, `document-${index}.txt`),
           `Synthetic race document ${index}.\n`,
         );
@@ -359,7 +362,7 @@ for (const outcome of ["success", "response loss"] as const) {
           revision: row.revision,
         };
         const request = {
-          operation_id: randomUUID(),
+          operation_id: fixedUUID(`snapshot-stale-${outcome}-batch-${index}`),
           tag_id: tag.id,
           assign: true,
           nodes: [{ node_id: member.node_id, revision: member.revision }],
@@ -376,7 +379,7 @@ for (const outcome of ["success", "response loss"] as const) {
       });
       const header = {
         version: 1,
-        action_id: randomUUID(),
+        action_id: fixedUUID(`snapshot-stale-${outcome}-action`),
         vault_id: vaultID,
         source: {
           snapshot_id: snapshot.snapshot_id,
@@ -388,7 +391,7 @@ for (const outcome of ["success", "response loss"] as const) {
         total_bytes: snapshot.total_bytes,
         tag_id: tag.id,
         assign: true,
-        created_at: new Date().toISOString(),
+        created_at: new Date(captureNow()).toISOString(),
       };
       const plan_digest = createHash("sha256")
         .update(JSON.stringify({ ...header, batches }))
@@ -399,7 +402,7 @@ for (const outcome of ["success", "response loss"] as const) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...batches[1].request,
-          operation_id: randomUUID(),
+          operation_id: fixedUUID(`snapshot-stale-${outcome}-fence`),
           tag_id: fenceTag.id,
         }),
       });
@@ -500,7 +503,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     await mkdir(source, { recursive: true, mode: 0o700 });
     for (let index = 0; index < 1001; index += 1) {
       const suffix = index % 2 === 0 ? "txt" : "md";
-      await writeFile(
+      await fixedWriteFile(
         path.join(source, `workspace-${String(index).padStart(4, "0")}.${suffix}`),
         `Synthetic workspace acceptance document ${index}.\n`,
         { mode: 0o600 },
@@ -753,7 +756,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        operation_id: randomUUID(),
+        operation_id: fixedUUID("snapshot-workspace-fence"),
         tag_id: fenceTag.id,
         assign: true,
         nodes: [{ node_id: staleMember.node_id, revision: staleMember.revision }],

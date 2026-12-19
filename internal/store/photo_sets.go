@@ -186,11 +186,11 @@ func insertPhotoSet(ctx context.Context, tx *sql.Tx, name string) (PhotoSet, err
 	if !validPhotoSetName(name) {
 		return PhotoSet{}, ErrInvalidPhotoAlbum
 	}
-	id, err := newUUIDv4()
+	id, err := newDisplayUUID("photo_set")
 	if err != nil {
 		return PhotoSet{}, err
 	}
-	now := nowRFC3339()
+	now := catalogTimestamp()
 	set := PhotoSet{ID: id, Name: name, Revision: 1, CreatedAt: now, UpdatedAt: now}
 	_, err = tx.ExecContext(ctx, `INSERT INTO photo_sets(set_id,name,revision,created_at,updated_at) VALUES($1,$2,1,$3,$4)`, id, name, now, now)
 	return set, err

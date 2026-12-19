@@ -202,7 +202,7 @@ func (s *Store) sealCollectionSnapshotStreamTx(ctx context.Context, tx *sql.Tx, 
 		SnapshotID: header.SnapshotID, PredecessorID: header.PredecessorID,
 		SourceCollectionIDs: header.SourceCollectionIDs, MemberCount: memberCount,
 		PageCount: pageCount, MemberHash: snapshotNodeVersionHash(nodeVersions),
-		ManifestSHA256: manifestHash, SealedAt: nowRFC3339(),
+		ManifestSHA256: manifestHash, SealedAt: catalogTimestamp(),
 	}
 	result.Checksum, _, err = snapshotRowChecksum(result)
 	if err != nil {

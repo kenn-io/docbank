@@ -63,11 +63,11 @@ func (s *Store) CreateSavedQuery(
 	if err != nil {
 		return SavedQuery{}, err
 	}
-	id, err := newUUIDv4()
+	id, err := newDisplayUUID("saved_query")
 	if err != nil {
 		return SavedQuery{}, fmt.Errorf("allocating saved query ID: %w", err)
 	}
-	timestamp := nowRFC3339()
+	timestamp := catalogTimestamp()
 	created := SavedQuery{
 		ID: id, Name: name, Description: description, Kind: kind,
 		Payload: canonical, Fingerprint: fingerprint, Revision: 1,
@@ -218,7 +218,7 @@ func (s *Store) UpdateSavedQuery(
 			return nil
 		}
 		updated.Revision++
-		updated.UpdatedAt = max(current.UpdatedAt, nowRFC3339())
+		updated.UpdatedAt = max(current.UpdatedAt, catalogTimestamp())
 		extraSet, where := "", "id=$7 AND revision=$8"
 		args := []any{updated.Name, updated.Description, updated.Payload, updated.Fingerprint, updated.Revision, updated.UpdatedAt}
 		if s.postgresSchema != "" {

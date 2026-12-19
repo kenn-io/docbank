@@ -51,7 +51,7 @@ func (s *Store) PrepareSecondaryBlobStore(name, kind, binding string) (BlobStore
 	if binding == "" {
 		return BlobStore{}, errors.New("blob-store binding is required")
 	}
-	id, err := newUUIDv4()
+	id, err := newDisplayUUID("blob_store")
 	if err != nil {
 		return BlobStore{}, fmt.Errorf("creating blob-store identity: %w", err)
 	}
@@ -62,7 +62,7 @@ func (s *Store) PrepareSecondaryBlobStore(name, kind, binding string) (BlobStore
 	return BlobStore{
 		ID: id, Name: name, Kind: kind, Role: blobStoreRoleSecondary,
 		Lifecycle: blobStoreLifecycleActive, Binding: binding,
-		OwnershipEpoch: epoch, CreatedAt: parseStoredTime(nowRFC3339()),
+		OwnershipEpoch: epoch, CreatedAt: parseStoredTime(catalogTimestamp()),
 	}, nil
 }
 

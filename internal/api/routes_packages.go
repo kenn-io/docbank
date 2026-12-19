@@ -19,7 +19,6 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/google/uuid"
 	pdfapi "github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 
@@ -491,7 +490,11 @@ func buildPackagePreflightFromRoot(ctx context.Context, d Deps, g PackageMutatio
 	if err != nil {
 		return PackagePreflight{}, err
 	}
-	out := PackagePreflight{PreflightID: uuid.NewString(), SourceKind: request.SourceKind, SourceRef: rootDigest, ProfileSHA256: profileSHA, MappingSHA256: mappingSHA, ManifestSHA256: manifestSHA, Records: len(records), Pages: len(images), Blocking: loadfile.Blocking(diagnostics), Diagnostics: packageDiagnostics(diagnostics)}
+	preflightID, err := store.NewDisplayUUID("package_preflight")
+	if err != nil {
+		return PackagePreflight{}, err
+	}
+	out := PackagePreflight{PreflightID: preflightID, SourceKind: request.SourceKind, SourceRef: rootDigest, ProfileSHA256: profileSHA, MappingSHA256: mappingSHA, ManifestSHA256: manifestSHA, Records: len(records), Pages: len(images), Blocking: loadfile.Blocking(diagnostics), Diagnostics: packageDiagnostics(diagnostics)}
 	for _, volume := range volumes {
 		out.Volumes = append(out.Volumes, PackageVolume{Ordinal: volume.Ordinal, VolumeName: volume.Name, DeclaredRoot: volume.DeclaredRoot})
 	}

@@ -1,6 +1,6 @@
-import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
+import { fixedTempDir, fixedWriteFile, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -28,7 +28,7 @@ test("saved queries and literal highlight management", async ({ page }) => {
   try {
     await mkdir(screenshots, { recursive: true, mode: 0o700 });
     const source = path.join(workspace, "review-notes.txt");
-    await writeFile(source, "Synthetic notes: compare alpha and beta proposals.\n", {
+    await fixedWriteFile(source, "Synthetic notes: compare alpha and beta proposals.\n", {
       mode: 0o600,
     });
     await run("add", source, "--dest", "/");

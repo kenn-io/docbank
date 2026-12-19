@@ -169,7 +169,7 @@ func (s *Store) prepareAuditedMove(
 		}
 		priorNodes[nodeID] = node
 	}
-	operationID, err := newUUIDv4()
+	operationID, err := newDisplayUUID("operation")
 	if err != nil {
 		return snapshot, "", false, err
 	}
