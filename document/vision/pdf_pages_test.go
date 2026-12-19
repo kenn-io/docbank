@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -164,7 +165,7 @@ func (transport *pdfRetryTransport) RoundTrip(r *http.Request) (*http.Response, 
 
 func TestPDFPagesRetryLaterPage(t *testing.T) {
 	for _, cancel := range []bool{false, true} {
-		t.Run(fmt.Sprint(cancel), func(t *testing.T) {
+		t.Run(strconv.FormatBool(cancel), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, stop := context.WithCancel(t.Context())
 				defer stop()

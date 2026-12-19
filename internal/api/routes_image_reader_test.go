@@ -10,6 +10,7 @@ import (
 )
 
 func TestUnavailablePDFReaderPlan(t *testing.T) {
+	t.Parallel()
 	ts, _ := newTestServer(t, func(d *api.Deps) {
 		d.ImageReaderSource = api.ImageReaderSource{Manager: "Example", Provider: "Provider", Model: "model"}
 	})
