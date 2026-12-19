@@ -19,10 +19,19 @@ func TestWithPDFReaderFindsProcessingByRendition(t *testing.T) {
 	cfg, err := Default().WithImageReader(imageReader())
 	require.NoError(t, err)
 	cfg.ProcessingProfiles["photo-processing"] = cfg.ProcessingProfiles[ImageReaderProfile]
+	photo := cfg.ProcessingProfiles["photo-processing"]
+	photo.Embeddings = []string{"existing"}
+	cfg.ProcessingProfiles["photo-processing"] = photo
 	delete(cfg.ProcessingProfiles, ImageReaderProfile)
 	derived, err := cfg.WithPDFReader(ImageReaderProfile)
 	require.NoError(t, err)
+	delete(derived.ProcessingProfiles, "photo-processing")
+	validPhoto := photo
+	validPhoto.Embeddings = nil
+	derived.ProcessingProfiles["photo-processing"] = validPhoto
 	require.NoError(t, derived.Validate())
+	require.Empty(t, derived.ProcessingProfiles[ImageReaderProfile+"-pdf-pages"].Embeddings)
+	require.Equal(t, []string{"existing"}, cfg.ProcessingProfiles["photo-processing"].Embeddings)
 	require.Equal(t, cfg.ProcessingProfiles["photo-processing"].TrustBoundary, derived.ProcessingProfiles[ImageReaderProfile+"-pdf-pages"].TrustBoundary)
 }
 

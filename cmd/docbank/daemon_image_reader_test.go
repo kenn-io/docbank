@@ -318,6 +318,7 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 			if tc.own {
 				t.Setenv("DOCBANK_TEST_VISION_KEY", imageReaderKey)
 				cfg = visionProcessingConfig(t, provider.URL, vision.ProviderID)
+				cfg.RenditionProfiles["aaa-unused-reader"] = cfg.RenditionProfiles["vision"]
 				cfg.ProcessingProfiles["photo-processing"] = cfg.ProcessingProfiles["vision"]
 				delete(cfg.ProcessingProfiles, "vision")
 				reader = config.ImageReaderConfig{}

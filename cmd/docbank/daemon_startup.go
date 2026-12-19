@@ -321,16 +321,18 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		}
 	}
 	photoReader := managedReader
-	if photoReader == "" && len(ownReaders) > 0 {
-		photoReader = ownReaders[0]
-	}
 	pdfReaderName := ""
-	if photoReader != "" {
-		withPDF, readerErr := cfg.WithPDFReader(photoReader)
+	readers := ownReaders
+	if managedReader != "" {
+		readers = []string{managedReader}
+	}
+	for _, reader := range readers {
+		withPDF, readerErr := cfg.WithPDFReader(reader)
 		if readerErr != nil {
-			logger.Warn("scanned PDF reader is not used", "error", readerErr)
+			logger.Warn("scanned PDF reader is not used", "reader", reader, "error", readerErr)
 		} else {
-			cfg, pdfReaderName = withPDF, photoReader+"-pdf-pages"
+			cfg, photoReader, pdfReaderName = withPDF, reader, reader+"-pdf-pages"
+			break
 		}
 	}
 	processingProfiles, err := executableProcessingProfiles(cfg, embeddingRuntimes)

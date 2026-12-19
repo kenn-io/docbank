@@ -163,6 +163,7 @@ func (c Config) WithPDFReader(photoProfile string) (Config, error) {
 	runtime.RequestTimeout = max(runtime.RequestTimeout, Duration(25*time.Second))
 	photo.Runtime = &runtime
 	processing.Rendition, processing.Retrieval = name, name
+	processing.Embeddings = nil
 	processing.AttachmentPolicyFingerprint = h(processing.AttachmentPolicyFingerprint)
 	processing.CompletenessFingerprint = h(processing.CompletenessFingerprint)
 	processing.ConsentFingerprint = h(processing.ConsentFingerprint)
