@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"slices"
 	"sync"
 	"time"
 
@@ -19,7 +18,7 @@ const PDFTextProfileName = "docbank-pdf-text"
 const PDFTextMaxDocumentBytes = 500 << 20
 
 // readPDFCoveragePage bounds both evidence reads and returned page numbers.
-func readPDFCoveragePage(ctx context.Context, ids []string, builds, readers map[string]string, read func(context.Context, string, string) ([]int, error)) ([]PageTextGap, string, bool, error) {
+func readPDFCoveragePage(ctx context.Context, ids []string, builds map[string]string, read func(context.Context, string) ([]int, error)) ([]PageTextGap, string, bool, error) {
 	type result struct {
 		pages []int
 		err   error
@@ -36,15 +35,13 @@ func readPDFCoveragePage(ctx context.Context, ids []string, builds, readers map[
 		if build == "" {
 			continue
 		}
-		reader := readers[id]
-		key := build + "\x00" + reader
-		r, ok := cache[key]
+		r, ok := cache[build]
 		if !ok {
 			if len(cache) == 16 {
 				return gaps, statusPartial, unavailable, nil
 			}
-			r.pages, r.err = read(ctx, build, reader)
-			cache[key] = r
+			r.pages, r.err = read(ctx, build)
+			cache[build] = r
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, "", false, err
@@ -117,7 +114,7 @@ func NewPDFTextProfile() (string, ProfileConfig, error) {
 }
 
 // PDFPagesWithoutText reads omissions from one retained build.
-func (service *Service) PDFPagesWithoutText(ctx context.Context, buildID, readerBuildID string) ([]int, error) {
+func (service *Service) PDFPagesWithoutText(ctx context.Context, buildID string) ([]int, error) {
 	build, err := service.catalog.RenditionBuild(ctx, buildID)
 	if err != nil {
 		return nil, err
@@ -134,55 +131,11 @@ func (service *Service) PDFPagesWithoutText(ctx context.Context, buildID, reader
 			}
 		}
 	}
-	if readerBuildID != "" {
-		reader, err := service.catalog.RenditionBuild(ctx, readerBuildID)
-		if err != nil {
-			return nil, err
-		}
-		evidence, _, err := service.renditionEvidence(ctx, reader)
-		if err != nil {
-			return nil, err
-		}
-		covered := make(map[int]bool)
-		for _, unit := range evidence.Units {
-			if unit.Locator.Kind == document.EvidenceLocatorPage {
-				covered[int(unit.Locator.Start)] = true
-			}
-		}
-		pages = slices.DeleteFunc(pages, func(page int) bool { return covered[page] })
-	}
 	return pages, nil
 }
 
-// PDFReaderProfile returns the configured PDF reader profile fingerprint.
-func (service *Service) PDFReaderProfile() string {
-	for _, p := range service.profiles {
-		if p.portable.Rendition != nil && p.portable.Rendition.AdapterContract == document.PDFPagesAdapterContract {
-			return p.record.Fingerprint
-		}
-	}
-	return ""
-}
-
-func (service *Service) pdfReaderBuild(ctx context.Context, version string) (string, error) {
-	profile := service.PDFReaderProfile()
-	if profile == "" {
-		return "", nil
-	}
-	view, err := service.catalog.ActiveRendition(ctx, version, profile)
-	if errors.Is(err, store.ErrNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return view.Build.ID, nil
-}
-
 // PDFSourcePagesWithoutText reads gaps from the built-in profile for a source version.
-// Pages the PDF reader transcribed are subtracted only when selected is the reader profile,
-// so the gaps always describe the text on screen.
-func (service *Service) PDFSourcePagesWithoutText(ctx context.Context, versionID, selected string) ([]int, error) {
+func (service *Service) PDFSourcePagesWithoutText(ctx context.Context, versionID string) ([]int, error) {
 	profile, ok := service.profiles[PDFTextProfileName]
 	if !ok {
 		return nil, nil
@@ -192,14 +145,7 @@ func (service *Service) PDFSourcePagesWithoutText(ctx context.Context, versionID
 	if err != nil || buildID == "" {
 		return nil, err
 	}
-	var reader string
-	if selected != "" && selected == service.PDFReaderProfile() {
-		reader, err = service.pdfReaderBuild(ctx, versionID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return service.PDFPagesWithoutText(ctx, buildID, reader)
+	return service.PDFPagesWithoutText(ctx, buildID)
 }
 
 // PDFPageGaps reads bounded page omissions for the exact source fence.
@@ -212,16 +158,7 @@ func (service *Service) PDFPageGaps(ctx context.Context, fence SourceFence) ([]P
 	if err != nil {
 		return nil, "", false, err
 	}
-	readers := make(map[string]string)
-	for _, id := range ids {
-		if builds[id] != "" {
-			readers[id], err = service.pdfReaderBuild(ctx, id)
-			if err != nil {
-				return nil, "", false, err
-			}
-		}
-	}
-	return readPDFCoveragePage(ctx, ids, builds, readers, service.PDFPagesWithoutText)
+	return readPDFCoveragePage(ctx, ids, builds, service.PDFPagesWithoutText)
 }
 
 // PDFTextRunner admits automatic PDFs through the shared rendition lifecycle.

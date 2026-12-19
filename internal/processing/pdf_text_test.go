@@ -186,7 +186,7 @@ func TestCoveragePageBounds(t *testing.T) {
 		builds[ids[i]] = ids[i]
 	}
 	calls := 0
-	gaps, state, unavailable, err := readPDFCoveragePage(t.Context(), ids, builds, nil, func(_ context.Context, build, _ string) ([]int, error) {
+	gaps, state, unavailable, err := readPDFCoveragePage(t.Context(), ids, builds, func(_ context.Context, build string) ([]int, error) {
 		calls++
 		if build == "0" {
 			return nil, errors.New("missing evidence")
@@ -202,112 +202,30 @@ func TestCoveragePageBounds(t *testing.T) {
 		builds[id] = "shared"
 	}
 	calls = 0
-	gaps, state, _, err = readPDFCoveragePage(t.Context(), ids, builds, nil, func(context.Context, string, string) ([]int, error) { calls++; return []int{2, 4}, nil })
+	gaps, state, _, err = readPDFCoveragePage(t.Context(), ids, builds, func(context.Context, string) ([]int, error) { calls++; return []int{2, 4}, nil })
 	require.NoError(t, err)
 	require.Equal(t, 1, calls)
 	require.Len(t, gaps, 17)
 	require.Empty(t, state)
-	readers := map[string]string{ids[0]: "reader"}
-	gaps, state, _, err = readPDFCoveragePage(t.Context(), ids[:2], builds, readers, func(_ context.Context, _, reader string) ([]int, error) {
-		if reader != "" {
-			return []int{2}, nil
-		}
-		return []int{1, 2}, nil
-	})
-	require.NoError(t, err)
-	require.Empty(t, state)
-	require.Equal(t, []PageTextGap{{ContentVersionID: ids[0], Pages: []int{2}}, {ContentVersionID: ids[1], Pages: []int{1, 2}}}, gaps)
 	pages := make([]int, 5000)
 	for i := range pages {
 		pages[i] = i + 1
 	}
-	gaps, state, _, err = readPDFCoveragePage(t.Context(), ids, builds, nil, func(context.Context, string, string) ([]int, error) { return pages, nil })
+	gaps, state, _, err = readPDFCoveragePage(t.Context(), ids, builds, func(context.Context, string) ([]int, error) { return pages, nil })
 	require.NoError(t, err)
 	require.Len(t, gaps, 2)
 	require.Len(t, gaps[1].Pages, 3192)
 	require.Equal(t, "partial", state)
-	_, state, unavailable, err = readPDFCoveragePage(t.Context(), ids[:1], builds, nil, func(context.Context, string, string) ([]int, error) { return nil, errors.New("missing") })
+	_, state, unavailable, err = readPDFCoveragePage(t.Context(), ids[:1], builds, func(context.Context, string) ([]int, error) { return nil, errors.New("missing") })
 	require.NoError(t, err)
 	require.Empty(t, state)
 	require.True(t, unavailable)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, state, unavailable, err = readPDFCoveragePage(ctx, ids, builds, nil, func(context.Context, string, string) ([]int, error) { return nil, nil })
+	_, state, unavailable, err = readPDFCoveragePage(ctx, ids, builds, func(context.Context, string) ([]int, error) { return nil, nil })
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, state)
 	require.False(t, unavailable)
-}
-
-//nolint:paralleltest // PDFium accounts for process-wide RSS.
-func TestPDFReaderCoveragePerVersion(t *testing.T) {
-	for _, count := range []int{2, 21} {
-		t.Run(strconv.Itoa(count), func(t *testing.T) {
-			f := newPhotoDescriptionFixture(t)
-			f.reply = `{"text":"scanned words"}`
-			written, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDFScanPages(count)))
-			require.NoError(t, err)
-			first, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "first.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-			require.NoError(t, err)
-			second, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "second.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-			require.NoError(t, err)
-			name, profile, err := NewPDFTextProfile()
-			require.NoError(t, err)
-			textService, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: profile}})
-			require.NoError(t, err)
-			t.Cleanup(textService.Stop)
-			runner := &PDFTextRunner{Service: textService}
-			require.NoError(t, runner.Initialize(t.Context()))
-			for _, node := range []store.Node{first, second} {
-				require.NoError(t, runner.process(t.Context(), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID}))
-				runPDFTextWorker(t, textService)
-			}
-			builds, err := f.catalog.PDFTextCandidates(t.Context(), []string{first.CurrentVersionID, second.CurrentVersionID}, textService.profiles[name].record.Fingerprint)
-			require.NoError(t, err)
-			require.NotEmpty(t, builds[first.CurrentVersionID])
-			require.Equal(t, builds[first.CurrentVersionID], builds[second.CurrentVersionID])
-			f.node = first
-			reader := f.newVisionServiceWith(t, map[string]string{"pdf": "synthetic"}, document.PDFPagesProviderID)
-			f.grant(t, reader, "pdf")
-			plan, err := reader.Plan(t.Context(), f.selector("pdf"))
-			require.NoError(t, err)
-			_, err = reader.Start(t.Context(), StartRequest{Selector: f.selector("pdf"), PlanFingerprint: plan.Fingerprint})
-			require.NoError(t, err)
-			f.runWorker(t, reader)
-			reader.profiles[name] = textService.profiles[name]
-			firstGaps, err := reader.PDFSourcePagesWithoutText(t.Context(), first.CurrentVersionID, reader.PDFReaderProfile())
-			require.NoError(t, err)
-			var expected []int
-			if count == 21 {
-				expected = []int{21}
-			}
-			require.Len(t, firstGaps, len(expected))
-			if len(expected) > 0 {
-				require.Equal(t, expected, firstGaps)
-			}
-			all := make([]int, count)
-			for i := range all {
-				all[i] = i + 1
-			}
-			secondGaps, err := reader.PDFSourcePagesWithoutText(t.Context(), second.CurrentVersionID, reader.PDFReaderProfile())
-			require.NoError(t, err)
-			require.Equal(t, all, secondGaps)
-			builtInGaps, err := reader.PDFSourcePagesWithoutText(t.Context(), first.CurrentVersionID, textService.profiles[name].record.Fingerprint)
-			require.NoError(t, err)
-			require.Equal(t, all, builtInGaps)
-			gaps, _, unavailable, err := reader.PDFPageGaps(t.Context(), SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: []string{first.CurrentVersionID, second.CurrentVersionID}})
-			require.NoError(t, err)
-			require.False(t, unavailable)
-			byVersion := map[string][]int{}
-			for _, gap := range gaps {
-				byVersion[gap.ContentVersionID] = gap.Pages
-			}
-			require.Equal(t, expected, byVersion[first.CurrentVersionID])
-			require.Equal(t, all, byVersion[second.CurrentVersionID])
-			coverage, err := f.catalog.SearchTextCoverage(t.Context(), store.SearchOptions{}, textService.profiles[name].record.Fingerprint, reader.PDFReaderProfile(), reader.PDFPagesWithoutText, nil)
-			require.NoError(t, err)
-			require.Equal(t, count+len(expected), coverage.PagesWithoutText)
-		})
-	}
 }
 
 func newPDFTextService(t *testing.T, fixture publicationFixture, profile ProfileConfig) *Service {

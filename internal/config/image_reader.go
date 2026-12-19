@@ -119,6 +119,9 @@ func withEntry[V any](m map[string]V, key string, value V) map[string]V {
 // WithPDFReader derives a separate scanned PDF profile from a photo reader.
 func (c Config) WithPDFReader(photoProfile string) (Config, error) {
 	name := photoProfile + "-pdf-pages"
+	if err := validateProfileName(name, fmt.Sprintf("[rendition_profiles.%s]", name)); err != nil {
+		return c, err
+	}
 	_, r := c.RenditionProfiles[name]
 	_, p := c.ProcessingProfiles[name]
 	_, t := c.RetrievalProfiles[name]

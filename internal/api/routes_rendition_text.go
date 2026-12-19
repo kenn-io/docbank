@@ -157,7 +157,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		MediaType: sourceView.Version.MimeType}, Profile: profile,
 		GenerationID: binding.GenerationID, AttachmentID: binding.AttachmentID, BuildID: binding.BuildID}
 	if d.Processing != nil {
-		pages, coverageErr := d.Processing.PDFSourcePagesWithoutText(ctx, request.VersionID, profile.Fingerprint)
+		pages, coverageErr := d.Processing.PDFSourcePagesWithoutText(ctx, request.VersionID)
 		if coverageErr == nil {
 			receipt.PagesWithoutText = pages
 		} else {
@@ -299,14 +299,14 @@ func registerRenditionTextRoutes(api huma.API, d Deps) {
 }
 
 // pdfSearchTextCoverage supplies the built-in profile and retained evidence reader.
-func pdfSearchTextCoverage(d Deps) (string, string, func(context.Context, string, string) ([]int, error)) {
+func pdfSearchTextCoverage(d Deps) (string, func(context.Context, string) ([]int, error)) {
 	if d.Processing == nil {
-		return "", "", nil
+		return "", nil
 	}
 	for _, summary := range d.Processing.Profiles() {
 		if summary.Name == processing.PDFTextProfileName {
-			return summary.Fingerprint, d.Processing.PDFReaderProfile(), d.Processing.PDFPagesWithoutText
+			return summary.Fingerprint, d.Processing.PDFPagesWithoutText
 		}
 	}
-	return "", "", nil
+	return "", nil
 }

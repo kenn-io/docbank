@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,18 @@ func TestWithPDFReaderFindsProcessingByRendition(t *testing.T) {
 	require.Empty(t, derived.ProcessingProfiles[ImageReaderProfile+"-pdf-pages"].Embeddings)
 	require.Equal(t, []string{"existing"}, cfg.ProcessingProfiles["photo-processing"].Embeddings)
 	require.Equal(t, cfg.ProcessingProfiles["photo-processing"].TrustBoundary, derived.ProcessingProfiles[ImageReaderProfile+"-pdf-pages"].TrustBoundary)
+}
+
+func TestWithPDFReaderRejectsLongDerivedName(t *testing.T) {
+	name := strings.Repeat("a", 60)
+	cfg, err := Default().WithImageReader(imageReader())
+	require.NoError(t, err)
+	cfg.RenditionProfiles[name] = cfg.RenditionProfiles[ImageReaderProfile]
+	processing := cfg.ProcessingProfiles[ImageReaderProfile]
+	processing.Rendition = name
+	cfg.ProcessingProfiles[name] = processing
+	_, err = cfg.WithPDFReader(name)
+	require.Error(t, err)
 }
 
 func TestImageReaderConfigValidation(t *testing.T) {

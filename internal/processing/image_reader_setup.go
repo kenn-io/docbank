@@ -4,11 +4,10 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
-	"go.kenn.io/docbank/document/vision"
 	"sync"
 
 	"go.kenn.io/docbank/document"
-
+	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/store"
 )
 
