@@ -91,7 +91,7 @@ it("names the source and what is sent, and Turn on posts the consent", async () 
       (_, node) =>
         node?.tagName === "P" &&
         /sends photos already in your vault, and new ones, to Provider as 512-pixel copies/.test(
-          node.textContent ?? "",
+          (node.textContent ?? "").replace(/\s+/g, " "),
         ),
     ),
   ).toBeTruthy();

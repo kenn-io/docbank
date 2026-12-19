@@ -52,6 +52,7 @@ type RenditionFailureCode string
 const (
 	RenditionFailureTransient           RenditionFailureCode = "transient"
 	RenditionFailureTerminal            RenditionFailureCode = "terminal"
+	RenditionFailureRetryExhausted      RenditionFailureCode = "retry_exhausted"
 	RenditionFailureAmbiguous           RenditionFailureCode = "ambiguous"
 	RenditionFailureConsent             RenditionFailureCode = "consent"
 	RenditionFailureStaleAuthority      RenditionFailureCode = "stale_authority"
@@ -1262,7 +1263,7 @@ func (s *Store) MarkRenditionJobOperatorRequired(
 func (s *Store) MarkRenditionJobFailed(
 	ctx context.Context, claim RenditionJobClaim, code RenditionFailureCode, at time.Time,
 ) error {
-	if code != RenditionFailureTerminal && code != RenditionFailureConsent &&
+	if code != RenditionFailureRetryExhausted && code != RenditionFailureTerminal && code != RenditionFailureConsent &&
 		code != RenditionFailureStaleAuthority && code != RenditionFailurePDFPasswordRequired && code != RenditionFailureProviderTaskFailed {
 		return errors.New("rendition job failure class is not terminal")
 	}
@@ -2093,7 +2094,7 @@ func validRenditionJobPhase(value RenditionJobPhase) bool {
 
 func validRenditionFailureCode(value RenditionFailureCode) bool {
 	switch value {
-	case RenditionFailureTransient, RenditionFailureTerminal, RenditionFailureAmbiguous,
+	case RenditionFailureRetryExhausted, RenditionFailureTransient, RenditionFailureTerminal, RenditionFailureAmbiguous,
 		RenditionFailureConsent, RenditionFailureStaleAuthority, RenditionFailurePDFPasswordRequired, RenditionFailureProviderTaskFailed:
 		return true
 	default:
