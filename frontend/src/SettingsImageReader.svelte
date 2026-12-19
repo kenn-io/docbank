@@ -111,8 +111,7 @@
         {#if !plan.enabled}
           <p class="note">
             {#if ownReader}{plan.scope} Pages go to {plan.provider} as images.
-            {:else}Turning this on sends photos already in your vault, and new ones, to {plan.provider}
-              as
+            {:else}Turning this on sends photos already in your vault, and new ones, to {plan.provider} as
               <span class="nowrap">512-pixel</span> copies.{/if}
           </p>
         {/if}
