@@ -46,6 +46,7 @@ type readerServer struct {
 	token       atomic.Value
 	down        atomic.Bool
 	onProbe     func()
+	onDown      func()
 	mu          sync.Mutex
 	pages       [][]byte
 	pageReplies map[[32]byte]string
@@ -57,6 +58,9 @@ func newReaderServer(t *testing.T, token, word string) *readerServer {
 	reader.token.Store(token)
 	reader.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reader.down.Load() {
+			if reader.onDown != nil {
+				reader.onDown()
+			}
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -389,6 +393,17 @@ func addReaderPDF(t *testing.T, data []byte, name string) {
 
 func TestPDFReaderBacklogAppearsInSearchHints(t *testing.T) {
 	provider := newReaderServer(t, imageReaderKey, "unused")
+	var heldClock atomic.Int64
+	provider.onDown = func() { heldClock.CompareAndSwap(0, time.Now().UTC().UnixNano()) }
+	// Keep the failed pages waiting for a retry until after the search.
+	previousClock := renditionWorkerClock
+	renditionWorkerClock = func() time.Time {
+		if held := heldClock.Load(); held != 0 {
+			return time.Unix(0, held).UTC()
+		}
+		return time.Now().UTC()
+	}
+	t.Cleanup(func() { renditionWorkerClock = previousClock })
 	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
 	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
 	defer stop()
@@ -402,6 +417,7 @@ func TestPDFReaderBacklogAppearsInSearchHints(t *testing.T) {
 	require.NoError(t, err)
 	wakeDaemon(t)
 	settleDaemon(t)
+	require.NotZero(t, heldClock.Load(), "the reader must have attempted a page")
 	out, err := runCLI(t, "search", "ZZZMISSING", "--json")
 	require.NoError(t, err)
 	require.Contains(t, out, "indexing_pending")
