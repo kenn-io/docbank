@@ -5,8 +5,21 @@
   import { applyImageReader, planImageReader, type ImageReaderPlan } from "./generated/docbank.js";
   import { errorText } from "./settingsOptions.js";
 
-  let { session, onauthfailure }: { session: string; onauthfailure: (cause: unknown) => void } =
-    $props();
+  let {
+    session,
+    onauthfailure,
+    title = "Photo descriptions",
+    planner = planImageReader,
+    applier = applyImageReader,
+    hideReaderNote = false,
+  }: {
+    session: string;
+    onauthfailure: (cause: unknown) => void;
+    title?: string;
+    planner?: typeof planImageReader;
+    applier?: typeof applyImageReader;
+    hideReaderNote?: boolean;
+  } = $props();
 
   let plan = $state.raw<ImageReaderPlan>();
   let loading = $state(true);
@@ -26,7 +39,7 @@
     loading = true;
     readError = "";
     try {
-      const next = await planImageReader({ session, signal });
+      const next = await planner({ session, signal });
       if (signal.aborted) return;
       plan = next;
       readError = "";
@@ -44,7 +57,7 @@
     error = "";
     const signal = controller.signal;
     try {
-      const applied = await applyImageReader(
+      const applied = await applier(
         { plan_fingerprint: plan.fingerprint, consent: true },
         { session, signal },
       );
@@ -69,43 +82,51 @@
   });
 </script>
 
-<SettingsSection title="Photo descriptions">
-  <div class="reader">
-    {#if loading && !plan}
-      <p class="loading"><Spinner size={16} /> Reading photo description settings…</p>
-    {:else if plan && !managed}
-      <p>
-        No app-managed photo reader is available. If an app set one up, the Docbank log says why it
-        isn't used.
-      </p>
-    {:else if plan}
-      <div class="line">
-        {#if plan.enabled}
-          <Chip size="sm" uppercase={false} dot class="on" tone="success">On</Chip>
-        {/if}
-        <span>Set in {plan.manager} · {plan.provider} · {plan.model}</span>
-        {#if !plan.enabled}
-          <Button size="sm" tone="info" surface="soft" disabled={busy} onclick={turnOn}
-            >Turn on</Button
-          >
-        {/if}
-      </div>
-      {#if !plan.enabled}
-        <p class="note">
-          Turning this on sends photos already in your vault, and new ones, to {plan.provider} as
-          <span class="nowrap">512-pixel</span> copies.
+{#if !hideReaderNote || loading || readError || plan?.provider}
+  <SettingsSection {title}>
+    <div class="reader">
+      {#if loading && !plan}
+        <p class="loading"><Spinner size={16} /> Reading {title.toLowerCase()} settings…</p>
+      {:else if plan && !managed && !hideReaderNote}
+        <p>
+          No app-managed photo reader is available. If an app set one up, the Docbank log says why
+          it isn't used.
         </p>
+      {:else if plan}
+        <div class="line">
+          {#if plan.enabled}
+            <Chip size="sm" uppercase={false} dot class="on" tone="success">On</Chip>
+          {/if}
+          <span
+            >{plan.manager
+              ? `Set in ${plan.manager} · ${plan.provider} · ${plan.model}`
+              : `${plan.provider} · ${plan.model}`}</span
+          >
+          {#if !plan.enabled}
+            <Button size="sm" tone="info" surface="soft" disabled={busy} onclick={turnOn}
+              >Turn on</Button
+            >
+          {/if}
+        </div>
+        {#if !plan.enabled}
+          <p class="note">
+            {#if hideReaderNote}{plan.scope} Pages go to {plan.provider} as images.
+            {:else}Turning this on sends photos already in your vault, and new ones, to {plan.provider}
+              as
+              <span class="nowrap">512-pixel</span> copies.{/if}
+          </p>
+        {/if}
       {/if}
-    {/if}
-    {#if error}
-      <p class="error" role="alert">{error}</p>
-    {/if}
-    {#if readError}
-      <p class="error" role="alert">{readError}</p>
-      <Button size="sm" onclick={() => void read()}>Try again</Button>
-    {/if}
-  </div>
-</SettingsSection>
+      {#if error}
+        <p class="error" role="alert">{error}</p>
+      {/if}
+      {#if readError}
+        <p class="error" role="alert">{readError}</p>
+        <Button size="sm" onclick={() => void read()}>Try again</Button>
+      {/if}
+    </div>
+  </SettingsSection>
+{/if}
 
 <style>
   .reader {

@@ -905,8 +905,12 @@ written.
 
 ## OCR
 
-Pages without a text layer may be scans or blank pages, and OCR can read scanned
-text. Configure a
+OCR can read text from pages with fewer than 20 readable characters or any image. If an image reader is available, turn on Scanned PDFs in Settings to read
+scanned pages among the first 20 pages of PDFs, including existing
+PDFs in the vault. This sends those pages as images to the reader and requires
+consent separate from photo descriptions.
+
+Alternatively, configure a
 [Docling profile](../configuration.md#document-conversion-with-docling) or a
 [Mistral OCR profile](../configuration.md#document-ocr-with-mistral), then run
 `processing plan` and `processing build` with consent. Neither profile runs

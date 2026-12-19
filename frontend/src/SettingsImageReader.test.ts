@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { planPDFReader, applyPDFReader } from "./generated/docbank.js";
 import SettingsImageReader from "./SettingsImageReader.svelte";
 
 const plansURL = "/api/v1/processing/image-reader/plans";
 const setupURL = "/api/v1/processing/image-reader/setup";
+const pdfPlansURL = "/api/v1/processing/image-reader/pdf/plans";
+const pdfSetupURL = "/api/v1/processing/image-reader/pdf/setup";
 
 const fingerprint = "a".repeat(64);
 const reader = {
@@ -14,10 +17,19 @@ const reader = {
   enabled: false,
 };
 
+const pdfReader = {
+  ...reader,
+  fingerprint: "c".repeat(64),
+  scope:
+    "Turning this on sends scanned pages among the first 20 of each PDF throughout this vault, including ones already here.",
+};
+
 type Reply = Record<string, unknown> | Response;
 let replies: Reply[];
 let calls: string[];
 let setupBodies: Record<string, unknown>[];
+let pdfSetupBodies: Record<string, unknown>[];
+let pdfReplies: Reply[];
 
 const respond = (reply: Reply) => (reply instanceof Response ? reply : Response.json(reply));
 
@@ -25,6 +37,8 @@ beforeEach(() => {
   replies = [];
   calls = [];
   setupBodies = [];
+  pdfSetupBodies = [];
+  pdfReplies = [{ ...reader, manager: "", provider: "", model: "" }];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     calls.push(url);
@@ -32,6 +46,16 @@ beforeEach(() => {
       setupBodies.push(JSON.parse(init?.body as string) as Record<string, unknown>);
       const { enabled: _enabled, ...applied } = reader;
       return respond(applied);
+    }
+    if (url === pdfSetupURL) {
+      pdfSetupBodies.push(JSON.parse(init?.body as string) as Record<string, unknown>);
+      const { enabled: _enabled, ...applied } = pdfReader;
+      return respond(applied);
+    }
+    if (url === pdfPlansURL) {
+      const next = pdfReplies.length > 1 ? pdfReplies.shift() : pdfReplies[0];
+      if (!next) throw new Error("no pdf reply queued");
+      return respond(next);
     }
     if (url !== plansURL) throw new Error(`unexpected ${url}`);
     const next = replies.length > 1 ? replies.shift() : replies[0];
@@ -45,8 +69,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function open(onauthfailure = vi.fn()) {
+function open(onauthfailure = vi.fn(), pdf = false) {
   render(SettingsImageReader, { session: "synthetic", onauthfailure });
+  if (pdf)
+    render(SettingsImageReader, {
+      session: "synthetic",
+      onauthfailure,
+      title: "Scanned PDFs",
+      planner: planPDFReader,
+      applier: applyPDFReader,
+      hideReaderNote: true,
+    });
   return onauthfailure;
 }
 
@@ -59,7 +92,7 @@ it("names the source and what is sent, and Turn on posts the consent", async () 
       (_, node) =>
         node?.tagName === "P" &&
         /sends photos already in your vault, and new ones, to Provider as 512-pixel copies/.test(
-          node.textContent ?? "",
+          (node.textContent ?? "").replace(/\s+/g, " "),
         ),
     ),
   ).toBeTruthy();
@@ -113,4 +146,46 @@ it("reads the plan again when it changed under Turn on", async () => {
   await fireEvent.click(turnOn);
   expect(await screen.findByText("Set in Example · Provider · newer-model")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("shows a Scanned PDFs row that turns on separately from photos", async () => {
+  replies = [reader];
+  pdfReplies = [{ ...pdfReader, manager: "" }];
+  open(vi.fn(), true);
+  const [photoOn, pdfOn] = await screen.findAllByRole("button", { name: "Turn on" });
+  expect(screen.getByText("Scanned PDFs")).toBeTruthy();
+  expect(screen.getByText("Provider · synthetic-model")).toBeTruthy();
+  expect(
+    screen.getByText(
+      (_, node) =>
+        node?.tagName === "P" &&
+        /sends scanned pages among the first 20 of each PDF throughout this vault, including ones already here. Pages go to Provider as images/.test(
+          (node.textContent ?? "").replace(/\s+/g, " "),
+        ),
+    ),
+  ).toBeTruthy();
+  await fireEvent.click(pdfOn!);
+  expect(pdfSetupBodies).toEqual([{ plan_fingerprint: pdfReader.fingerprint, consent: true }]);
+  expect(setupBodies).toEqual([]);
+  expect(await screen.findByText("On")).toBeTruthy();
+  expect(photoOn!.isConnected).toBe(true);
+  expect(screen.getAllByRole("button", { name: "Turn on" })).toHaveLength(1);
+});
+
+it("hides the Scanned PDFs row without a reader", async () => {
+  replies = [reader];
+  open(vi.fn(), true);
+  await screen.findByRole("button", { name: "Turn on" });
+  expect(screen.queryByText("Scanned PDFs")).toBeNull();
+});
+
+it("shows a failed Scanned PDFs read with Try again", async () => {
+  replies = [reader];
+  pdfReplies = [Response.json({ detail: "PDF plan failed" }, { status: 500 })];
+  open(vi.fn(), true);
+  expect((await screen.findByRole("alert")).textContent).toBe("PDF plan failed");
+  pdfReplies = [pdfReader];
+  const retry = screen.getByRole("button", { name: "Try again" });
+  await fireEvent.click(retry);
+  expect(await screen.findByText("Scanned PDFs")).toBeTruthy();
 });

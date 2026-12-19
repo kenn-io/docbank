@@ -14,6 +14,7 @@
   import RestartDocbank from "./RestartDocbank.svelte";
   import SettingsBackups from "./SettingsBackups.svelte";
   import SettingsDefaults from "./SettingsDefaults.svelte";
+  import { planPDFReader, applyPDFReader } from "./generated/docbank.js";
   import SettingsImageReader from "./SettingsImageReader.svelte";
   import SettingsWatchedFolders from "./SettingsWatchedFolders.svelte";
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
@@ -134,6 +135,14 @@
         {@render searchByMeaningSection()}
       {:else if id === "photo-descriptions"}
         <SettingsImageReader {session} {onauthfailure} />
+        <SettingsImageReader
+          {session}
+          {onauthfailure}
+          title="Scanned PDFs"
+          planner={planPDFReader}
+          applier={applyPDFReader}
+          hideReaderNote
+        />
       {:else if id === "watched-folders"}
         <SettingsWatchedFolders {session} {tags} {onauthfailure} {restart} />
       {:else if id === "protected-folders"}

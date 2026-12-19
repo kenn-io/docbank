@@ -1,6 +1,9 @@
 package processing
 
 import (
+	"fmt"
+	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/vision"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -32,4 +35,16 @@ func TestImageReaderSetupGrantsConsentForTheReviewedPlan(t *testing.T) {
 	require.True(t, enabled)
 	_, err = (&ImageReaderSetup{Service: f.service, Profile: "missing"}).Plan(t.Context())
 	require.ErrorIs(t, err, ErrProfileNotConfigured)
+}
+
+func TestImageReaderSetupDescribesPDFScope(t *testing.T) {
+	t.Parallel()
+	f := newPhotoDescriptionFixture(t)
+	pdf := f.newVisionServiceWith(t, map[string]string{"pdf": "synthetic-pdf"}, document.PDFPagesProviderID)
+	scans := &ImageReaderSetup{Service: pdf, Profile: "pdf"}
+	plan, err := scans.Plan(t.Context())
+	require.NoError(t, err)
+	require.Contains(t, plan.Scope, fmt.Sprintf("first %d", vision.PDFPageLimit))
+	require.Contains(t, plan.Scope, "including ones already here")
+	require.Equal(t, "Adds text from scanned pages", plan.VectorEffect)
 }

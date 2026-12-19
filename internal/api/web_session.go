@@ -510,6 +510,7 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		case "/api/v1/processing/local/plans", "/api/v1/processing/local/setup",
 			"/api/v1/processing/faces/plans", "/api/v1/processing/faces/setup",
 			"/api/v1/processing/image-reader/plans", "/api/v1/processing/image-reader/setup",
+			"/api/v1/processing/image-reader/pdf/plans", "/api/v1/processing/image-reader/pdf/setup",
 			"/api/v1/processing/plans", "/api/v1/processing/jobs",
 			"/api/v1/processing/consent/grants", "/api/v1/processing/consent/revocations",
 			"/api/v1/processing/source-fences/resolve", "/api/v1/search", "/api/v1/search/similar":

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -2307,4 +2308,29 @@ func checkRenditionWorkerRejectsResumeAfterSourceChanges(t *testing.T, newFixtur
 			require.Equal(t, "rejected", rejected.State)
 		})
 	}
+}
+
+func TestPDFReaderPublishesOmissionOnlyBuild(t *testing.T) {
+	t.Parallel()
+	f := newPhotoDescriptionFixture(t)
+	data, err := os.ReadFile("../../document/testdata/scanassessment/born-digital.pdf")
+	require.NoError(t, err)
+	written, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+	require.NoError(t, err)
+	f.node, err = f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "digital.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+	require.NoError(t, err)
+	service := f.newVisionServiceWith(t, map[string]string{"pdf": "synthetic"}, document.PDFPagesProviderID)
+	f.grant(t, service, "pdf")
+	selector := f.selector("pdf")
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+	require.NoError(t, err)
+	f.runWorker(t, service)
+	view, err := f.catalog.ActiveRendition(t.Context(), f.node.CurrentVersionID, service.profiles["pdf"].record.Fingerprint)
+	require.NoError(t, err)
+	require.Equal(t, document.EvidencePartial, view.Build.Completeness)
+	require.Empty(t, view.Build.Units)
+	_, describes := f.counts()
+	require.Zero(t, describes)
 }

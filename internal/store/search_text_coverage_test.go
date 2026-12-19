@@ -22,35 +22,35 @@ func checkSearchTextCoverage(t *testing.T, open func(*testing.T) *Store) {
 	text, err := s.CreateFile(t.Context(), s.RootID(), "notes.txt", testSHA256([]byte("notes")), 5, "text/plain")
 	require.NoError(t, err)
 	require.NoError(t, s.DeferTextExtraction(t.Context(), text.BlobHash, time.Now().Add(time.Hour)))
-	got, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, "", nil, nil)
+	got, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, "", "", nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, SearchTextCoverage{NoText: 1, Families: []string{"pdf"}, Pending: 1}, got)
 	emptyDir, err := s.Mkdir(t.Context(), s.RootID(), "empty")
 	require.NoError(t, err)
-	outside, err := s.SearchTextCoverage(t.Context(), SearchOptions{UnderNodeID: emptyDir.ID}, "", nil, nil)
+	outside, err := s.SearchTextCoverage(t.Context(), SearchOptions{UnderNodeID: emptyDir.ID}, "", "", nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, SearchTextCoverage{Families: []string{}}, outside)
 	// Shared bytes are two files, while the worker's queue contains one blob.
 	duplicate, err := s.CreateFile(t.Context(), s.RootID(), "copy.txt", text.BlobHash, 5, "text/plain")
 	require.NoError(t, err)
-	got, err = s.SearchTextCoverage(t.Context(), SearchOptions{MIMEType: "text/plain"}, "", nil, nil)
+	got, err = s.SearchTextCoverage(t.Context(), SearchOptions{MIMEType: "text/plain"}, "", "", nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, 2, got.Pending)
 	_, _, err = s.Trash(t.Context(), duplicate.ID, duplicate.Revision)
 	require.NoError(t, err)
 	collectionCoveragePublish(t, s, pdfs[0], profile, "complete")
-	got, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, "", nil, nil)
+	got, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, "", "", nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, SearchTextCoverage{Families: []string{}, Pending: 1}, got)
 	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: text.BlobHash,
 		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "lease renewal"}))
-	got, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, "", nil, nil)
+	got, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, "", "", nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, SearchTextCoverage{Families: []string{}}, got)
 	// An exact replacement does not inherit its old rendition.
 	_, _, err = s.ReplaceContent(t.Context(), pdfs[0].ID, pdfs[0].Revision, pdfs[0].BlobHash, pdfs[0].Size, pdfs[0].MimeType)
 	require.NoError(t, err)
-	got, err = s.SearchTextCoverage(t.Context(), SearchOptions{MIMEType: "application/pdf"}, "", nil, nil)
+	got, err = s.SearchTextCoverage(t.Context(), SearchOptions{MIMEType: "application/pdf"}, "", "", nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, SearchTextCoverage{NoText: 1, Families: []string{"pdf"}}, got)
 	_, err = s.CreateFile(t.Context(), s.RootID(), "slides.pptx", testSHA256([]byte("slides")), 6, "application/vnd.openxmlformats-officedocument.presentationml.presentation")
@@ -60,14 +60,14 @@ func checkSearchTextCoverage(t *testing.T, open func(*testing.T) *Store) {
 	failed, err := s.CreateFile(t.Context(), s.RootID(), "invalid.txt", testSHA256([]byte("invalid")), 7, "text/plain")
 	require.NoError(t, err)
 	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: failed.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionFailed, Error: "invalid UTF-8"}))
-	got, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, "", nil, nil)
+	got, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, "", "", nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, SearchTextCoverage{NoText: 2, Families: []string{"pdf", "office"}}, got)
 	t.Run("blank_text_is_not_serving", func(t *testing.T) {
 		t.Parallel()
 		s, _, pdfs, profile := collectionCoverageFixtureWithStore(t, open(t), 1)
 		collectionCoveragePublish(t, s, pdfs[0], profile, "blank_segments")
-		got, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, nil, nil)
+		got, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, "", nil, nil, nil)
 		require.NoError(t, err)
 		require.Equal(t, SearchTextCoverage{NoText: 1, Families: []string{"pdf"}}, got)
 	})
@@ -79,14 +79,33 @@ func checkSearchTextCoverage(t *testing.T, open func(*testing.T) *Store) {
 			require.Equal(t, pdfs[0].Size, size)
 			return version != skipped
 		}
-		coverage, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, nil, unqueued)
+		coverage, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, "", nil, unqueued, nil)
 		require.NoError(t, err)
 		require.Equal(t, 2, coverage.Pending)
 		skipped = pdfs[0].CurrentVersionID
-		coverage, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, nil, unqueued)
+		coverage, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, "", nil, unqueued, nil)
 		require.NoError(t, err)
 		require.Equal(t, 1, coverage.Pending)
 		require.Equal(t, 1, coverage.NoText)
+	})
+	t.Run("scanned reader backlog", func(t *testing.T) {
+		t.Parallel()
+		s, _, pdfs, profile := collectionCoverageFixtureWithStore(t, open(t), 1)
+		collectionCoveragePublish(t, s, pdfs[0], profile, "candidate_empty")
+		noText := func(context.Context, string) ([]int, error) { return []int{1}, nil }
+		for _, tc := range []struct {
+			name              string
+			queueable         bool
+			pending, scanPDFs int
+		}{{"not queued yet", true, 1, 0}, {"skipped by the lane", false, 0, 1}} {
+			got, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, "scanned-reader", noText, nil,
+				func(version string, size int64) bool {
+					return tc.queueable && version == pdfs[0].CurrentVersionID && size == pdfs[0].Size
+				})
+			require.NoError(t, err, tc.name)
+			require.Equal(t, tc.pending, got.Pending, tc.name)
+			require.Equal(t, tc.scanPDFs, got.PDFsWithoutText, tc.name)
+		}
 	})
 	t.Run("pdf waiting and terminal", func(t *testing.T) {
 		t.Parallel()
@@ -95,7 +114,7 @@ func checkSearchTextCoverage(t *testing.T, open func(*testing.T) *Store) {
 		profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
 			profile.Rendition.Descriptor.ID = document.PDFTextProviderID
 		})
-		coverage, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, nil, nil)
+		coverage, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, "", nil, nil, nil)
 		require.NoError(t, err)
 		require.Zero(t, coverage.Pending)
 		require.Equal(t, 2, coverage.NoText)
@@ -104,7 +123,7 @@ func checkSearchTextCoverage(t *testing.T, open func(*testing.T) *Store) {
 		grantRenditionJobConsent(t, s, request)
 		job, _, err := s.EnqueueRenditionJob(t.Context(), request)
 		require.NoError(t, err)
-		coverage, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, nil, nil)
+		coverage, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, "", nil, nil, nil)
 		require.NoError(t, err)
 		require.Equal(t, 1, coverage.Pending)
 		require.Equal(t, 1, coverage.NoText)
@@ -112,7 +131,7 @@ func checkSearchTextCoverage(t *testing.T, open func(*testing.T) *Store) {
 		claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "pdf-worker", now, time.Minute)
 		require.NoError(t, err)
 		require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureTerminal, now))
-		coverage, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, nil, nil)
+		coverage, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, "", nil, nil, nil)
 		require.NoError(t, err)
 		require.Zero(t, coverage.Pending)
 		require.Equal(t, 2, coverage.NoText)
@@ -137,7 +156,7 @@ func checkSearchTextCoverage(t *testing.T, open func(*testing.T) *Store) {
 				Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "lease renewal"}))
 			_, err = s.CreateFile(t.Context(), s.RootID(), "copy.txt", text.BlobHash, 5, "text/plain")
 			require.NoError(t, err)
-			got, err := s.SearchTextCoverage(t.Context(), SearchOptions{MIMEType: "text/plain"}, "", nil, nil)
+			got, err := s.SearchTextCoverage(t.Context(), SearchOptions{MIMEType: "text/plain"}, "", "", nil, nil, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.pending, got.Pending)
 		})
@@ -161,12 +180,12 @@ func checkSearchTextCoverageCandidateEvidence(t *testing.T, open func(*testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, pdfs, profile := collectionCoverageFixtureWithStore(t, open(t), 1)
 			collectionCoveragePublish(t, s, pdfs[0], profile, tc.state)
-			got, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, func(context.Context, string) ([]int, error) {
+			got, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, "", func(context.Context, string) ([]int, error) {
 				if tc.readError {
 					return nil, errors.New("evidence unavailable")
 				}
 				return tc.pages, nil
-			}, nil)
+			}, nil, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.generic, got.NoText)
 			require.Equal(t, tc.unavailable, got.PDFPageCoverageUnavailable)
@@ -199,10 +218,10 @@ func checkSearchTextCoverageLimitsEvidenceReads(t *testing.T, open func(*testing
 	}
 	slices.Sort(expected)
 	var read []string
-	got, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, func(_ context.Context, buildID string) ([]int, error) {
+	got, err := s.SearchTextCoverage(t.Context(), SearchOptions{}, profile.Fingerprint, "", func(_ context.Context, buildID string) ([]int, error) {
 		read = append(read, buildID)
 		return []int{1}, nil
-	}, nil)
+	}, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, expected[:16], read)
 	require.True(t, got.PDFPageCoveragePartial)

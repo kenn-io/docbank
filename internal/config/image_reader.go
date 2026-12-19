@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -113,4 +114,69 @@ func withEntry[V any](m map[string]V, key string, value V) map[string]V {
 	maps.Copy(out, m)
 	out[key] = value
 	return out
+}
+
+// WithPDFReader derives a separate scanned PDF profile from a photo reader.
+func (c Config) WithPDFReader(photoProfile string) (Config, error) {
+	name := photoProfile + "-pdf-pages"
+	if err := validateProfileName(name, fmt.Sprintf("[rendition_profiles.%s]", name)); err != nil {
+		return c, err
+	}
+	_, r := c.RenditionProfiles[name]
+	_, p := c.ProcessingProfiles[name]
+	_, t := c.RetrievalProfiles[name]
+	_, b := c.CredentialBindings[name]
+	if r || p || t || b {
+		return c, fmt.Errorf("%q is already defined in config.toml", name)
+	}
+	photo, ok := c.RenditionProfiles[photoProfile]
+	if !ok || photo.Runtime == nil || photo.AdapterContract != vision.AdapterContract || photo.DescriptorID != vision.ProviderID {
+		return c, fmt.Errorf("%q is not a photo reader", photoProfile)
+	}
+	processing, ok := c.ProcessingProfiles[photoProfile]
+	if !ok || processing.Rendition != photoProfile {
+		ok = false
+		for _, key := range slices.Sorted(maps.Keys(c.ProcessingProfiles)) {
+			if candidate := c.ProcessingProfiles[key]; candidate.Rendition == photoProfile {
+				processing, ok = candidate, true
+				break
+			}
+		}
+	}
+	if !ok {
+		return c, fmt.Errorf("%q has no processing profile", photoProfile)
+	}
+	retrieval, ok := c.RetrievalProfiles[processing.Retrieval]
+	if !ok {
+		return c, fmt.Errorf("%q has no retrieval profile", photoProfile)
+	}
+	descriptor, err := vision.Descriptor(document.PDFPagesProviderID, photo.Model, document.RenditionTrustBoundary(photo.TrustBoundary))
+	if err != nil {
+		return c, err
+	}
+	h := func(value string) string { return localTextFingerprint("pdf-pages\x00" + value) }
+	photo.AdapterContract = document.PDFPagesAdapterContract
+	photo.DescriptorID, photo.DescriptorFingerprint = descriptor.ID, descriptor.Fingerprint
+	photo.AuthorizationFingerprint = h(photo.AuthorizationFingerprint)
+	photo.DeploymentFingerprint = h(photo.DeploymentFingerprint)
+	photo.DisclosureFingerprint = vision.DisclosureFingerprint(descriptor, photo.Runtime.Endpoint, photo.DeploymentFingerprint)
+	photo.UploadOptionsFingerprint = h(photo.UploadOptionsFingerprint)
+	photo.MaxDocumentBytes, photo.MaxUnits, photo.MaxResponseBytes = 500<<20, 5000, 1<<20
+	runtime := *photo.Runtime
+	runtime.RequestTimeout = max(runtime.RequestTimeout, Duration(25*time.Second))
+	photo.Runtime = &runtime
+	processing.Rendition, processing.Retrieval = name, name
+	processing.Embeddings = nil
+	processing.RetainSanitizedMarkdown = true
+	processing.AttachmentPolicyFingerprint = h(processing.AttachmentPolicyFingerprint)
+	processing.CompletenessFingerprint = h(processing.CompletenessFingerprint)
+	processing.ConsentFingerprint = h(processing.ConsentFingerprint)
+	processing.LexicalSegmenterFingerprint = h(processing.LexicalSegmenterFingerprint)
+	processing.NormalizerFingerprint = h(processing.NormalizerFingerprint)
+	processing.SanitizerFingerprint = h(processing.SanitizerFingerprint)
+	processing.MaxDocumentChars, processing.MaxUnitRunes, processing.MaxSegmentRunes = 524288, 100000, 2000
+	c.RenditionProfiles = withEntry(c.RenditionProfiles, name, photo)
+	c.ProcessingProfiles = withEntry(c.ProcessingProfiles, name, processing)
+	c.RetrievalProfiles = withEntry(c.RetrievalProfiles, name, retrieval)
+	return c, nil
 }

@@ -743,6 +743,11 @@ descriptions shows the reader and asks once before photos go to it. Consent
 requires the same endpoint, so changing it, including its port, asks for consent
 again. The managing app should keep the forwarder's port fixed across restarts.
 
+Settings also offers Scanned PDFs when an image reader is available. Its consent
+is separate from photo descriptions and includes existing PDFs in the vault.
+Changing the image reader reprocesses every PDF.
+Docbank sends pages with fewer than 20 readable characters or any image among the first 20 pages as images.
+
 A consented explicit build under another provider fingerprint can refresh
 rotation even when the photo already has a description. Pending and accepted
 caption and tag decisions stay settled. After a dismissal, an explicit build

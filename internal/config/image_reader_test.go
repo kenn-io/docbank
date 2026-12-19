@@ -4,7 +4,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -12,6 +14,38 @@ import (
 func imageReader() ImageReaderConfig {
 	return ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "model-a",
 		Endpoint: "http://127.0.0.1:4100", CredentialEnv: "DOCBANK_IMAGE_READER_KEY"}
+}
+
+func TestWithPDFReaderFindsProcessingByRendition(t *testing.T) {
+	cfg, err := Default().WithImageReader(imageReader())
+	require.NoError(t, err)
+	cfg.ProcessingProfiles["photo-processing"] = cfg.ProcessingProfiles[ImageReaderProfile]
+	photo := cfg.ProcessingProfiles["photo-processing"]
+	photo.Embeddings = []string{"existing"}
+	cfg.ProcessingProfiles["photo-processing"] = photo
+	delete(cfg.ProcessingProfiles, ImageReaderProfile)
+	derived, err := cfg.WithPDFReader(ImageReaderProfile)
+	require.NoError(t, err)
+	delete(derived.ProcessingProfiles, "photo-processing")
+	validPhoto := photo
+	validPhoto.Embeddings = nil
+	derived.ProcessingProfiles["photo-processing"] = validPhoto
+	require.NoError(t, derived.Validate())
+	require.Empty(t, derived.ProcessingProfiles[ImageReaderProfile+"-pdf-pages"].Embeddings)
+	require.Equal(t, []string{"existing"}, cfg.ProcessingProfiles["photo-processing"].Embeddings)
+	require.Equal(t, cfg.ProcessingProfiles["photo-processing"].TrustBoundary, derived.ProcessingProfiles[ImageReaderProfile+"-pdf-pages"].TrustBoundary)
+}
+
+func TestWithPDFReaderRejectsLongDerivedName(t *testing.T) {
+	name := strings.Repeat("a", 60)
+	cfg, err := Default().WithImageReader(imageReader())
+	require.NoError(t, err)
+	cfg.RenditionProfiles[name] = cfg.RenditionProfiles[ImageReaderProfile]
+	processing := cfg.ProcessingProfiles[ImageReaderProfile]
+	processing.Rendition = name
+	cfg.ProcessingProfiles[name] = processing
+	_, err = cfg.WithPDFReader(name)
+	require.Error(t, err)
 }
 
 func TestImageReaderConfigValidation(t *testing.T) {
@@ -110,4 +144,25 @@ func TestImageReaderTableLoads(t *testing.T) {
 func writeImageReaderTOML(t *testing.T, root, body string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(body), 0o600))
+}
+
+func TestWithPDFReader(t *testing.T) {
+	for _, timeout := range []Duration{Duration(time.Second), Duration(2 * time.Minute)} {
+		t.Run(time.Duration(timeout).String(), func(t *testing.T) {
+			cfg, err := Default().WithImageReader(imageReader())
+			require.NoError(t, err)
+			cfg.RenditionProfiles[ImageReaderProfile].Runtime.RequestTimeout = timeout
+			derived, err := cfg.WithPDFReader(ImageReaderProfile)
+			require.NoError(t, err)
+			require.Equal(t, max(timeout, Duration(25*time.Second)), derived.RenditionProfiles[ImageReaderProfile+"-pdf-pages"].Runtime.RequestTimeout)
+			require.NoError(t, derived.Validate())
+			name := ImageReaderProfile + "-pdf-pages"
+			require.Equal(t, cfg.RenditionProfiles[ImageReaderProfile].CredentialBinding, derived.RenditionProfiles[name].CredentialBinding)
+			require.NotEqual(t, cfg.ProcessingProfiles[ImageReaderProfile].ConsentFingerprint, derived.ProcessingProfiles[name].ConsentFingerprint)
+			require.Equal(t, 524288, derived.ProcessingProfiles[name].MaxDocumentChars)
+			require.True(t, derived.ProcessingProfiles[name].RetainSanitizedMarkdown)
+			_, err = derived.WithPDFReader(ImageReaderProfile)
+			require.ErrorContains(t, err, "already defined")
+		})
+	}
 }

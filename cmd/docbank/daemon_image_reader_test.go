@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"image"
@@ -13,8 +14,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -25,6 +28,10 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/pdfproduction"
+	"go.kenn.io/docbank/internal/recordtime"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/sqlite"
 	"go.kenn.io/kit/safefileio"
 )
 
@@ -34,10 +41,14 @@ const imageReaderKey = "synthetic-app-access"
 type readerServer struct {
 	*httptest.Server
 
-	photos  atomic.Int64
-	token   atomic.Value
-	down    atomic.Bool
-	onProbe func()
+	failPages   atomic.Int64
+	photos      atomic.Int64
+	token       atomic.Value
+	down        atomic.Bool
+	onProbe     func()
+	mu          sync.Mutex
+	pages       [][]byte
+	pageReplies map[[32]byte]string
 }
 
 func newReaderServer(t *testing.T, token, word string) *readerServer {
@@ -66,7 +77,53 @@ func newReaderServer(t *testing.T, token, word string) *readerServer {
 			answer = "red,blue"
 		} else {
 			reader.photos.Add(1)
-			assertSmallImage(t, body)
+			if bytes.Contains(body, []byte("Transcribe the visible text")) && reader.failPages.Add(-1) >= 0 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if bytes.Contains(body, []byte("Transcribe the visible text")) {
+				var request struct {
+					Messages []struct {
+						Content []struct {
+							ImageURL *struct {
+								URL string `json:"url"`
+							} `json:"image_url"`
+						} `json:"content"`
+					} `json:"messages"`
+				}
+				if !assert.NoError(t, json.Unmarshal(body, &request)) {
+					return
+				}
+				for _, part := range request.Messages[0].Content {
+					if part.ImageURL == nil {
+						continue
+					}
+					data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(part.ImageURL.URL, "data:image/jpeg;base64,"))
+					if !assert.NoError(t, err) {
+						return
+					}
+					_, format, err := image.DecodeConfig(bytes.NewReader(data))
+					assert.NoError(t, err)
+					assert.Equal(t, "jpeg", format)
+					reader.mu.Lock()
+					reader.pages = append(reader.pages, data)
+					pageCount := len(reader.pages)
+					pageReply, known := reader.pageReplies[sha256.Sum256(data)]
+					if reader.pageReplies != nil {
+						assert.True(t, known, "unexpected page image")
+					}
+					reader.mu.Unlock()
+					if known {
+						answer = pageReply
+					} else if pageCount == 1 {
+						answer = `{"text":"first page"}`
+					} else {
+						answer = `{"text":"` + word + `"}`
+					}
+				}
+			} else {
+				assertSmallImage(t, body)
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(mediatest.VisionCompletion(answer))
@@ -131,6 +188,10 @@ func startImageReaderDaemonAt(t *testing.T, root string, cfg config.Config, read
 	_, err = file.WriteString("\n[image_reader]\nmanager = \"" + reader.Manager + "\"\nprovider = \"" + reader.Provider +
 		"\"\nmodel = \"" + reader.Model + "\"\nendpoint = \"" + reader.Endpoint + "\"\ncredential_env = \"" + reader.CredentialEnv + "\"\ncredential_file = " + strconv.Quote(reader.CredentialFile) + "\n")
 	require.NoError(t, err)
+	if cfg.Media.PDFPasswordsFile != "" {
+		_, err = file.WriteString("\n[media]\npdf_passwords_file = " + strconv.Quote(cfg.Media.PDFPasswordsFile) + "\n")
+		require.NoError(t, err)
+	}
 	require.NoError(t, file.Close())
 	t.Setenv("DOCBANK_HOME", root)
 	stop = startServe(t)
@@ -241,6 +302,111 @@ func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
 	require.Zero(t, managed.photos.Load())
 }
 
+func TestPDFReaderIndexesExistingScans(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		own, encrypted bool
+	}{
+		{"managed", false, false}, {"own reader", true, false}, {"encrypted", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := newReaderServer(t, imageReaderKey, "SCANNEEDLE")
+			t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+			root := t.TempDir()
+			cfg := config.Default()
+			reader := managedReaderTable(provider.URL, "synthetic-vision")
+			if tc.own {
+				t.Setenv("DOCBANK_TEST_VISION_KEY", imageReaderKey)
+				cfg = visionProcessingConfig(t, provider.URL, vision.ProviderID)
+				cfg.RenditionProfiles["aaa-unused-reader"] = cfg.RenditionProfiles["vision"]
+				cfg.ProcessingProfiles["photo-processing"] = cfg.ProcessingProfiles["vision"]
+				delete(cfg.ProcessingProfiles, "vision")
+				reader = config.ImageReaderConfig{}
+			}
+			data := mediatest.PDFScanPages(2)
+			provider.mu.Lock()
+			provider.pageReplies = make(map[[32]byte]string)
+			for index, word := range []string{"first page", "SCANNEEDLE"} {
+				pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, index, 5000, 1600)
+				require.NoError(t, err)
+				provider.pageReplies[sha256.Sum256(pixels)] = `{"text":"` + word + `"}`
+			}
+			provider.mu.Unlock()
+			if tc.encrypted {
+				cfg.Media.PDFPasswordsFile = filepath.Join(t.TempDir(), "passwords")
+				require.NoError(t, os.Chmod(filepath.Dir(cfg.Media.PDFPasswordsFile), 0o700))
+				file, err := safefileio.CreatePrivateFile(cfg.Media.PDFPasswordsFile)
+				require.NoError(t, err)
+				_, err = file.WriteString("synthetic-password\n")
+				require.NoError(t, err)
+				require.NoError(t, file.Close())
+				data, err = mediatest.EncryptPDF(t.Context(), data, "synthetic-password", "synthetic-owner", 128)
+				require.NoError(t, err)
+			}
+			stop, daemon := startImageReaderDaemonAt(t, root, cfg, reader)
+			defer stop()
+			addReaderPDF(t, data, "scan.pdf")
+			settleDaemon(t)
+			require.Zero(t, provider.photos.Load())
+			plan, err := daemon.API().PlanPDFReader(t.Context())
+			require.NoError(t, err)
+			require.NotNil(t, plan.Enabled)
+			require.False(t, *plan.Enabled)
+			if tc.own {
+				require.Empty(t, plan.Manager)
+			} else {
+				turnOnImageReader(t, daemon)
+				require.Zero(t, provider.photos.Load(), "photo consent does not send PDF pages")
+				plan, err = daemon.API().PlanPDFReader(t.Context())
+				require.NoError(t, err)
+				require.False(t, *plan.Enabled)
+			}
+			_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+			require.NoError(t, err)
+			plan, err = daemon.API().PlanPDFReader(t.Context())
+			require.NoError(t, err)
+			require.True(t, *plan.Enabled)
+			wakeDaemon(t)
+			settleDaemon(t)
+			require.EqualValues(t, 2, provider.photos.Load())
+			provider.mu.Lock()
+			require.NotEqual(t, provider.pages[0], provider.pages[1])
+			provider.mu.Unlock()
+			out, err := runCLI(t, "search", "SCANNEEDLE")
+			require.NoError(t, err)
+			require.Contains(t, out, "scan.pdf")
+		})
+	}
+}
+
+func addReaderPDF(t *testing.T, data []byte, name string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	_, err := runCLI(t, "add", path, "--dest", "/scans")
+	require.NoError(t, err)
+}
+
+func TestPDFReaderBacklogAppearsInSearchHints(t *testing.T) {
+	provider := newReaderServer(t, imageReaderKey, "unused")
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	defer stop()
+	addReaderPDF(t, mediatest.PDFScanPages(1), "first.pdf")
+	addReaderPDF(t, mediatest.PDFScanPages(2), "second.pdf")
+	settleDaemon(t)
+	plan, err := daemon.API().PlanPDFReader(t.Context())
+	require.NoError(t, err)
+	provider.down.Store(true)
+	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+	require.NoError(t, err)
+	wakeDaemon(t)
+	settleDaemon(t)
+	out, err := runCLI(t, "search", "ZZZMISSING", "--json")
+	require.NoError(t, err)
+	require.Contains(t, out, "indexing_pending")
+}
+
 func TestImageReaderSkipsANameThePersonAlreadyUses(t *testing.T) {
 	managed := newReaderServer(t, imageReaderKey, "RECEIPT")
 	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
@@ -332,4 +498,77 @@ func TestImageReaderRejectsMultilineCredential(t *testing.T) {
 	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
 	defer stop()
 	require.Nil(t, planImageReader(t, daemon).Enabled)
+}
+
+func startRetryingPDFReader(t *testing.T, failures int64) (*readerServer, string, string, func()) {
+	t.Helper()
+	previous := renditionWorkerClock
+	renditionWorkerClock = recordtime.Now
+	t.Cleanup(func() { renditionWorkerClock = previous; recordtime.Start(time.Time{}) })
+	provider := newReaderServer(t, imageReaderKey, "RETRYNEEDLE")
+	provider.failPages.Store(failures)
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+	root := t.TempDir()
+	stop, daemon := startImageReaderDaemonAt(t, root, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	t.Cleanup(func() { stop() })
+	addReaderPDF(t, mediatest.PDFScanPages(2), "candidate.pdf")
+	settleDaemon(t)
+	plan, err := daemon.API().PlanPDFReader(t.Context())
+	require.NoError(t, err)
+	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+	require.NoError(t, err)
+	wakeDaemon(t)
+	settleDaemon(t)
+	return provider, root, plan.ProfileFingerprint, stop
+}
+
+func advancePDFRetry(t *testing.T, delta time.Duration) {
+	t.Helper()
+	recordtime.Start(recordtime.Now().Add(delta))
+	wakeDaemon(t)
+	settleDaemon(t)
+}
+
+func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
+	// Each job attempt makes up to three requests for the first page.
+	provider, root, fingerprint, stop := startRetryingPDFReader(t, 6)
+	advancePDFRetry(t, 10*time.Second)
+	require.EqualValues(t, 6, provider.photos.Load())
+	advancePDFRetry(t, 10*time.Second)
+	require.EqualValues(t, 8, provider.photos.Load())
+	stop()
+	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	var attempts int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT j.provider_attempts FROM rendition_jobs j JOIN rendition_job_waiters w ON w.job_id=j.job_id WHERE w.profile_fingerprint=?`, fingerprint).Scan(&attempts))
+	require.Equal(t, 3, attempts)
+}
+
+func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
+	provider, root, fingerprint, stop := startRetryingPDFReader(t, 9)
+	advancePDFRetry(t, 10*time.Second)
+	advancePDFRetry(t, 10*time.Second)
+	require.EqualValues(t, 9, provider.photos.Load())
+	advancePDFRetry(t, time.Minute)
+	require.EqualValues(t, 9, provider.photos.Load())
+	stop()
+	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
+	require.NoError(t, err)
+	var state string
+	var attempts, heads int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT j.state, j.provider_attempts FROM rendition_jobs j JOIN rendition_job_waiters w ON w.job_id=j.job_id WHERE w.profile_fingerprint=?`, fingerprint).Scan(&state, &attempts))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM rendition_heads WHERE profile_fingerprint=?`, fingerprint).Scan(&heads))
+	require.Equal(t, "failed", state)
+	require.Equal(t, 3, attempts)
+	require.Zero(t, heads)
+	require.NoError(t, db.Close())
+	stop = startServe(t)
+	defer stop()
+	waitForDaemon(t, root)
+	settleDaemon(t)
+	require.EqualValues(t, 9, provider.photos.Load(), "restart leaves an exhausted PDF terminal")
+	wakeDaemon(t)
+	settleDaemon(t)
+	require.EqualValues(t, 9, provider.photos.Load())
 }

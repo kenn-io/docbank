@@ -32880,6 +32880,46 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Enable local face suggestions
+  /api/v1/processing/image-reader/pdf/plans:
+    post:
+      operationId: planPDFReader
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageReaderPlan"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Preview scanned PDF reading setup
+  /api/v1/processing/image-reader/pdf/setup:
+    post:
+      operationId: applyPDFReader
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImageReaderApplyRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageReaderPlan"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Enable scanned PDF reading
   /api/v1/processing/image-reader/plans:
     post:
       operationId: planImageReader
@@ -32896,7 +32936,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
           description: Error
-      summary: Preview photo description setup
+      summary: Preview photo descriptions setup
   /api/v1/processing/image-reader/setup:
     post:
       operationId: applyImageReader
