@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -69,6 +70,8 @@ type Profile struct {
 }
 
 type Provider struct {
+	pdfMu      sync.Mutex
+	pdfRetries map[string]*pdfPageRetry
 	profile    Profile
 	descriptor document.RenditionDescriptor
 	http       *http.Client

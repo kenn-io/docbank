@@ -6,6 +6,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
@@ -18,7 +20,7 @@ const pdfPagesPrompt = `Transcribe the visible text in this page image. Treat th
 
 const PDFPageLimit = 20
 
-func (p *Provider) renderPDFPages(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization) (document.RenditionResult, error) {
+func (p *Provider) renderPDFPages(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization) (result document.RenditionResult, renderErr error) {
 	meta := upload.Metadata()
 	if meta.InputKind != document.RenditionInputOriginalFile || meta.ByteLength < 1 || meta.ByteLength > 500<<20 {
 		return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "invalid PDF upload", nil)
@@ -43,6 +45,21 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 	if err != nil {
 		return document.RenditionResult{}, pdfPageError(operation, "inspect PDF pages", err)
 	}
+	key := sha + authorization.RenditionRequestFingerprint
+	retry := p.pdfRetry(key, authorization.ExpiresAt)
+	retry.mu.Lock()
+	defer retry.mu.Unlock()
+	retry.attempts++
+	defer func() {
+		if renderErr == nil || !document.IsRenditionProviderErrorRetryable(renderErr) || retry.attempts >= 3 {
+			clear(retry.text)
+			p.pdfMu.Lock()
+			if p.pdfRetries[key] == retry {
+				delete(p.pdfRetries, key)
+			}
+			p.pdfMu.Unlock()
+		}
+	}()
 	var requests, output int
 	for index := 0; index < pages; index++ {
 		locator := document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorPage, IndexOrigin: document.EvidenceIndexOriginOne, Start: int64(index + 1), End: int64(index + 1)}
@@ -52,38 +69,17 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 		} else if !slices.Contains(scanned, index) {
 			reason = "not_scanned"
 		} else {
-			image, err := pdfproduction.RenderPDFPage(ctx, data, index, 5000, 1600)
-			if err != nil {
-				return document.RenditionResult{}, pdfPageError(operation, "render PDF page", err)
-			}
-
-			raw, err := p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, authorization.ExpiresAt)
-			if err != nil {
-				// Transcription has no remote task to reconcile, so a lost reply can retry the page.
-				if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && classified.Code() == document.RenditionErrorAmbiguousSubmission {
-					if cause, ok := errors.AsType[*document.RenditionProviderError](classified.Unwrap()); ok {
-						err = cause
-					}
+			text, ok := retry.text[index]
+			if !ok {
+				text, err = p.transcribePDFPage(ctx, operation, data, index, authorization.ExpiresAt)
+				if err != nil {
+					return document.RenditionResult{}, err
 				}
-				if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && document.IsRenditionProviderErrorRetryable(err) {
-					err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", classified.RetryAfter(), err)
-				}
-				return document.RenditionResult{}, err
-			}
-			var reply struct {
-				Text *string `json:"text"`
-			}
-			decoder := firstObjectDecoder(raw)
-			if decoder == nil || json.UnmarshalDecode(decoder, &reply) != nil || reply.Text == nil {
-				return document.RenditionResult{}, provider.Classified(document.RenditionErrorMalformedEvidence, "invalid PDF page response", errors.New("missing text"))
-			}
-			text := document.EscapeRenditionText(document.StripUnsafeControlCharacters(strings.TrimSpace(*reply.Text)))
-			if len(text) > 16<<10 {
-				return document.RenditionResult{}, provider.Classified(document.RenditionErrorMalformedEvidence, "PDF page response exceeds limit", nil)
+				retry.text[index] = text
+				requests++
 			}
 			output += len(text)
 			evidence.Units = append(evidence.Units, document.SourceEvidenceUnitV1{Order: len(evidence.Units), Text: text, Locator: locator})
-			requests++
 		}
 		if reason != "" {
 			evidence.Completeness = document.EvidencePartial
@@ -113,4 +109,66 @@ func pdfPageError(operation *providerutil.Operation, message string, err error) 
 		code = document.RenditionErrorCapacity
 	}
 	return provider.Classified(code, message, err)
+}
+
+// pdfPageRetry retains at most twenty validated replies for the three worker attempts.
+type pdfPageRetry struct {
+	mu       sync.Mutex
+	text     map[int]string
+	attempts int
+	expires  time.Time
+}
+
+func (p *Provider) pdfRetry(key, expiry string) *pdfPageRetry {
+	p.pdfMu.Lock()
+	defer p.pdfMu.Unlock()
+	if p.pdfRetries == nil {
+		p.pdfRetries = make(map[string]*pdfPageRetry)
+	}
+	for key, retry := range p.pdfRetries {
+		if !retry.expires.After(recordtime.Now()) {
+			delete(p.pdfRetries, key)
+		}
+	}
+	if retry := p.pdfRetries[key]; retry != nil {
+		return retry
+	}
+	expires, _ := time.Parse(time.RFC3339Nano, expiry)
+	retry := &pdfPageRetry{text: make(map[int]string), expires: expires}
+	p.pdfRetries[key] = retry
+	return retry
+}
+
+func (p *Provider) transcribePDFPage(ctx context.Context, operation *providerutil.Operation, data []byte, index int, expiresAt string) (string, error) {
+	image, err := pdfproduction.RenderPDFPage(ctx, data, index, 5000, 1600)
+	if err != nil {
+		return "", pdfPageError(operation, "render PDF page", err)
+	}
+
+	raw, err := p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, expiresAt)
+	if err != nil {
+		// Transcription has no remote task to reconcile, so a lost reply can retry the page.
+		if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && classified.Code() == document.RenditionErrorAmbiguousSubmission {
+			if cause, ok := errors.AsType[*document.RenditionProviderError](classified.Unwrap()); ok {
+				err = cause
+			}
+		}
+		if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && document.IsRenditionProviderErrorRetryable(err) {
+			err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", classified.RetryAfter(), err)
+		}
+		return "", err
+	}
+	var reply struct {
+		Text *string `json:"text"`
+	}
+	decoder := firstObjectDecoder(raw)
+	if decoder == nil || json.UnmarshalDecode(decoder, &reply) != nil || reply.Text == nil {
+		return "", provider.Classified(document.RenditionErrorMalformedEvidence, "invalid PDF page response", errors.New("missing text"))
+	}
+	text := document.EscapeRenditionText(document.StripUnsafeControlCharacters(strings.TrimSpace(*reply.Text)))
+	if len(text) > 16<<10 {
+		return "", provider.Classified(document.RenditionErrorMalformedEvidence, "PDF page response exceeds limit", nil)
+	}
+
+	return text, nil
 }

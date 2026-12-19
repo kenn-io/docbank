@@ -82,11 +82,3 @@ func (s *Store) PDFTextCandidates(ctx context.Context, versions []string, profil
 func pdfWaitingSQL(version, profile string) string {
 	return `EXISTS(SELECT 1 FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id WHERE w.content_version_id=` + version + ` AND w.profile_fingerprint=` + profile + ` AND w.state='waiting' AND j.state IN ('queued','running','retry_wait'))`
 }
-
-// RetryExhaustedPDFJobs permits fresh admission after the runner restarts or its passwords change.
-func (s *Store) RetryExhaustedPDFJobs(ctx context.Context, profile string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE rendition_jobs SET failure_code='provider_task_failed',provider_attempts=0
-		WHERE state='failed' AND phase='provider' AND failure_code='retry_exhausted'
-		AND job_id IN (SELECT job_id FROM rendition_job_waiters WHERE profile_fingerprint=$1)`, profile)
-	return err
-}

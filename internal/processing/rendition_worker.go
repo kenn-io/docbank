@@ -918,9 +918,6 @@ func (worker *RenditionWorker) classifyProviderError(
 		if (work.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID || work.ExecutionIdentity.Authorization.ProviderID == vision.UnderstandingProviderID ||
 			work.ExecutionIdentity.Authorization.ProviderID == vision.ProviderID || work.ExecutionIdentity.Authorization.ProviderID == document.FaceDetectionProviderID) &&
 			providerError.Code() == document.RenditionErrorTransient && providerAttempt >= 3 {
-			if work.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID {
-				return worker.markFailed(ctx, claim, store.RenditionFailureRetryExhausted, worker.clock().UTC())
-			}
 			return worker.endProvider(ctx, claim, work, err, false)
 		}
 		now := worker.clock().UTC()

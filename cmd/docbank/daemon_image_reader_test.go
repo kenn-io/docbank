@@ -529,12 +529,11 @@ func TestImageReaderRejectsMultilineCredential(t *testing.T) {
 
 func TestPDFReaderPublicationAndRetries(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		failures       int64
-		digital        bool
-		passwordChange bool
+		name     string
+		failures int64
+		digital  bool
 	}{
-		{"omission only", 0, true, false}, {"retry succeeds", 2, false, false}, {"retry exhausted", 3, false, false}, {"password change", 3, false, true},
+		{"omission only", 0, true}, {"retry succeeds", 2, false}, {"retry exhausted", 3, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			previous := renditionWorkerClock
@@ -584,12 +583,6 @@ func TestPDFReaderPublicationAndRetries(t *testing.T) {
 			wakeDaemon(t)
 			settleDaemon(t)
 			require.Equal(t, want, provider.photos.Load(), "finished sources leave the runner's candidates")
-			if tc.passwordChange {
-				require.NoError(t, os.WriteFile(cfg.Media.PDFPasswordsFile, []byte("second-password\n"), 0600))
-				wakeDaemon(t)
-				settleDaemon(t)
-				require.Equal(t, want+2, provider.photos.Load(), "changing passwords gives an exhausted PDF a fresh budget")
-			}
 			stop()
 			db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
 			require.NoError(t, err)
@@ -597,7 +590,7 @@ func TestPDFReaderPublicationAndRetries(t *testing.T) {
 			var attempts, heads int
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT j.state, j.provider_attempts FROM rendition_jobs j JOIN rendition_job_waiters w ON w.job_id=j.job_id WHERE w.profile_fingerprint=?`, plan.ProfileFingerprint).Scan(&state, &attempts))
 			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM rendition_heads WHERE profile_fingerprint=?`, plan.ProfileFingerprint).Scan(&heads))
-			if tc.failures == 3 && !tc.passwordChange {
+			if tc.failures == 3 {
 				require.Equal(t, "failed", state)
 				require.Equal(t, 3, attempts)
 				require.Zero(t, heads)
@@ -617,14 +610,14 @@ func TestPDFReaderPublicationAndRetries(t *testing.T) {
 				require.Zero(t, units)
 			}
 			require.NoError(t, db.Close())
-			if tc.failures == 3 && !tc.passwordChange {
+			if tc.failures == 3 {
 				stop = startServe(t)
 				waitForDaemon(t, root)
 				settleDaemon(t)
-				require.Equal(t, want+2, provider.photos.Load(), "restart gives an exhausted PDF a fresh attempt budget")
+				require.Equal(t, want, provider.photos.Load(), "restart leaves an exhausted PDF terminal")
 				wakeDaemon(t)
 				settleDaemon(t)
-				require.Equal(t, want+2, provider.photos.Load(), "the published PDF is not retried again")
+				require.Equal(t, want, provider.photos.Load(), "the exhausted PDF is not retried again")
 			}
 		})
 	}

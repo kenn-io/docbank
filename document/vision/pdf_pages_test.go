@@ -179,3 +179,33 @@ func TestPDFPagesMalformedInputIsTerminal(t *testing.T) {
 	require.ErrorAs(t, err, &classified)
 	require.Equal(t, document.RenditionErrorUnsupportedInput, classified.Code())
 }
+
+func TestPDFPagesRetryKeepsCompletedPages(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls >= 20 && calls <= 21 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(mediatest.VisionCompletion(`{"text":"completed page"}`))
+	}))
+	defer server.Close()
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+	require.NoError(t, err)
+	data := mediatest.PDFScanPages(20)
+	for attempt := 0; attempt < 3; attempt++ {
+		upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "retry.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+		result, err := document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+		if attempt < 2 {
+			require.Error(t, err)
+			require.Empty(t, result.Evidence.Units)
+		} else {
+			require.NoError(t, err)
+			require.Len(t, result.Evidence.Units, 20)
+		}
+	}
+	require.Equal(t, 22, calls)
+	require.Empty(t, p.pdfRetries, "a completed build releases its page text")
+}

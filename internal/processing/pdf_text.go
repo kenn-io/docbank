@@ -172,8 +172,6 @@ type PDFTextRunner struct {
 	passwordFile     os.FileInfo
 	passwordFileErr  string
 	passwordRevision uint64
-	retryRevision    uint64
-	retryInitialized bool
 }
 
 func (r *PDFTextRunner) profileName() string {
@@ -218,17 +216,8 @@ func (r *PDFTextRunner) listTargets(ctx context.Context, after string, limit int
 	if err != nil || !active {
 		return nil, err
 	}
-	revision := r.checkPasswordFile()
+	r.checkPasswordFile()
 	p := r.Service.profiles[r.profileName()]
-	r.mu.Lock()
-	if !r.retryInitialized || r.retryRevision != revision {
-		if err := r.Service.catalog.RetryExhaustedPDFJobs(ctx, p.record.Fingerprint); err != nil {
-			r.mu.Unlock()
-			return nil, err
-		}
-		r.retryInitialized, r.retryRevision = true, revision
-	}
-	r.mu.Unlock()
 	var out []store.DocumentSummary
 	for len(out) < limit {
 		const pageSize = 1000
