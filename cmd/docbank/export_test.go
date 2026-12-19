@@ -229,7 +229,7 @@ func TestPhotoExportPreviewDescribesDeliveredCopies(t *testing.T) {
 }
 
 func TestPhotoExportCLIHiddenAuthentication(t *testing.T) {
-	setupVaultHome(t)
+	setupVaultHome(t, "[server]\napi_key = 'synthetic-key-012345678901234567890123456789'\n[web]\nenabled = true\npublic_origin = 'https://archive.example.invalid'\n")
 	file := writeSourceFile(t, "synthetic-hidden.jpg", string(mediatest.JPEG(3, 2, color.White)))
 	_, err := runCLI(t, "add", file, "--dest", "/")
 	require.NoError(t, err)
@@ -264,4 +264,45 @@ func TestPhotoExportCLIHiddenAuthentication(t *testing.T) {
 		_, _, err = connection.PhotoHidden(t.Context(), "lock", "", "")
 		require.NoError(t, err)
 	}
+	t.Run("OKF unlock retry", func(t *testing.T) {
+		// A locked exact-member OKF preview retries with an unlock cookie before
+		// the deliberately absent rendition is reported.
+		node, err = connection.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/synthetic-hidden.jpg"}})
+		require.NoError(t, err)
+		hash := strings.Repeat("a", 64)
+		r := exportPreviewRequest{SourceOperationID: uuid.New().String(), PlanOperationID: uuid.New().String(), Members: []bundle.Member{{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: node.Size, Revision: node.Revision}}, OKF: &bundle.OKFExport{ProfileFingerprint: hash, AttachmentID: hash, BuildID: hash}}
+		encoded, err := json.Marshal(r)
+		require.NoError(t, err)
+		input := writeSourceFile(t, "hidden-okf.json", string(encoded))
+		passcode := strings.NewReader("synthetic-passcode\n")
+		exportPreviewCmd.SetIn(passcode)
+		_, err = runCLI(t, "export", "preview", "--request", input, "--json")
+		require.ErrorContains(t, err, "rendition selection is stale")
+		require.Zero(t, passcode.Len(), "OKF hidden retry must request a passcode")
+	})
+}
+
+func TestOKFExportRequest(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	request := exportPreviewRequest{SourceOperationID: uuid.New().String(), PlanOperationID: uuid.New().String(), Members: []bundle.Member{{NodeID: 1, VersionID: uuid.New().String(), SHA256: hash, Size: 1, Revision: 1}}, OKF: &bundle.OKFExport{ProfileFingerprint: hash, AttachmentID: hash, BuildID: hash}}
+	require.NoError(t, validateExportRequest(request))
+	request.Members[0].Revision = 0
+	require.ErrorContains(t, validateExportRequest(request), "okf requires one revision-pinned member")
+}
+
+func TestOKFExportPreview(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	request := exportPreviewRequest{OKF: &bundle.OKFExport{ProfileFingerprint: hash, AttachmentID: hash, BuildID: hash}}
+	var out bytes.Buffer
+	require.NoError(t, writeExportPreview(&out, bundle.Plan{OKF: request.OKF, Total: 1}))
+	require.Contains(t, out.String(), "1 OKF concept")
+	require.Contains(t, out.String(), "header source SHA-256 disclosed: no")
+}
+
+func TestOKFNullPreviewDoesNotSelectOriginal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "request.json")
+	raw := fmt.Sprintf(`{"source_operation_id":%q,"plan_operation_id":%q,"members":[{"node_id":1,"version_id":%q,"sha256":%q,"size":1}],"okf":null}`, uuid.New().String(), uuid.New().String(), uuid.New().String(), strings.Repeat("a", 64))
+	require.NoError(t, os.WriteFile(path, []byte(raw), 0600))
+	_, err := readExportRequest(path)
+	require.ErrorContains(t, err, "okf must not be null")
 }

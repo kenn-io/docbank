@@ -72,7 +72,7 @@ Email, media, photos, people:
 
 Exports and productions:
   bates  Plan and reserve Bates labels for exported PDFs
-  export  Export originals or rendered photos as verified ZIP bundles
+  export  Export originals, rendered photos, or OKF Markdown as verified ZIP bundles
   labels  Look up package-scoped received and assigned labels
   package  Inspect and exchange load-file packages
   redaction  Review and redact retained PDFs

@@ -26,9 +26,9 @@ var (
 
 var exportCmd = &cobra.Command{
 	Example: `  docbank export preview --request sel.json --json`,
-	Long: `Export exact original versions or rendered photos in a verified ZIP. Get
-version identities from stat --json. Save sel.json with this shape (use your own
-UUIDv4s and receipt):
+	Long: `Export originals, rendered photos, or one rendition as OKF Markdown in a
+verified ZIP. Get version identities from stat --json. Save sel.json with this
+shape (use your own UUIDv4s and receipt):
 {"source_operation_id":"<uuid>","plan_operation_id":"<uuid>","members":[
   {"node_id":12,"version_id":"<version-uuid>","sha256":"<sha256>","size":0}]}
 For originals, members contains 1 to 1,000 entries; revision is optional.
@@ -36,20 +36,28 @@ For rendered photos, add photo_render with format (jpeg or png), JPEG quality
 (1 to 100), long_edge (0 keeps original size), include_metadata, and remove_gps.
 Choose up to 16 exact members or replace members with photos containing query,
 hidden, and optional asset_ids for selected photos.
+For one retained rendition, select one member with revision and add okf with
+profile_fingerprint, attachment_id, and build_id. Optionally set
+include_source_sha256.
 Typical flow: preview --request sel.json (plan ID and fingerprint) ->
 start <plan-id> --fingerprint F --operation-id <new-uuidv4> -> status <job-id>
 -> download <job-id> out.zip -> release <job-id>.
 Output: --json prints plans, jobs and verified download receipts.`,
 	GroupID: groupProductions,
 	Use:     "export",
-	Short:   "Export originals or rendered photos as verified ZIP bundles",
+	Short:   "Export originals, rendered photos, or OKF Markdown as verified ZIP bundles",
 }
 
 var exportPreviewCmd = &cobra.Command{
 	Example: `  docbank export preview --request sel.json --json`,
 	Use:     "preview --request selection.json",
-	Short:   "Review up to 1,000 original versions or 16 rendered photos",
-	Args:    cobra.NoArgs,
+	Short:   "Review up to 1,000 original versions, 16 rendered photos, or one OKF rendition",
+	Long: `Review original versions, rendered photos, or one OKF Markdown rendition.
+For OKF, include one member with its revision and add a top-level okf object
+with profile_fingerprint, attachment_id, and build_id from the rendition text
+receipt. The daemon needs [web] public_origin for the version link. Run
+docbank export --help for the request format.`,
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		request, err := readExportRequest(exportRequestPath)
 		if err != nil {
@@ -62,6 +70,8 @@ var exportPreviewCmd = &cobra.Command{
 		role := "original"
 		if request.PhotoRender != nil {
 			role = "photo_rendered"
+		} else if request.OKF != nil {
+			role = "okf_markdown"
 		}
 		connection, err := daemonconn.Ensure(cmd.Context())
 		if err != nil {
@@ -96,10 +106,10 @@ var exportPreviewCmd = &cobra.Command{
 		}
 		planRequest := &apiclient.CreateExportPlanRequestOptions{Body: &bundle.PlanRequest{
 			OperationID: request.PlanOperationID, SourceID: source.ID,
-			MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: role}}, PhotoRender: request.PhotoRender,
+			MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: role}}, PhotoRender: request.PhotoRender, OKF: request.OKF,
 		}}
 		plan, err := connection.API().CreateExportPlan(cmd.Context(), planRequest, withCookie)
-		if request.PhotoRender != nil && cookie == "" && errors.Is(err, store.ErrHiddenLocked) {
+		if (request.PhotoRender != nil || request.OKF != nil) && cookie == "" && errors.Is(err, store.ErrHiddenLocked) {
 			if err := unlock(); err != nil {
 				return err
 			}
@@ -118,7 +128,14 @@ var exportPreviewCmd = &cobra.Command{
 func writeExportPreview(w io.Writer, plan bundle.Plan) error {
 	note := "Original contents are included without redaction or sanitization."
 	byteLabel, memberLabel := "original bytes", "document versions"
-	if p := plan.PhotoRender; p != nil {
+	if plan.OKF != nil {
+		byteLabel, memberLabel = "output bytes", "OKF concept (reference.md)"
+		disclosure := "no"
+		if plan.OKF.IncludeSourceSHA256 {
+			disclosure = "yes"
+		}
+		note = fmt.Sprintf("header source SHA-256 disclosed: %s; body copied unchanged\nZIP manifest and metadata disclose the original identity, name, path, and SHA-256", disclosure)
+	} else if p := plan.PhotoRender; p != nil {
 		byteLabel, memberLabel = "output bytes", "photos"
 		quality := ""
 		if p.Format == "jpeg" {
