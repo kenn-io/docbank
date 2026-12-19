@@ -298,15 +298,30 @@ func registerRenditionTextRoutes(api huma.API, d Deps) {
 		})
 }
 
-// pdfSearchTextCoverage supplies the built-in profile and retained evidence reader.
-func pdfSearchTextCoverage(d Deps) (string, func(context.Context, string) ([]int, error)) {
+// pdfSearchTextCoverage supplies the built-in and scanned reader profiles and retained evidence reader.
+func pdfSearchTextCoverage(d Deps) (string, string, func(context.Context, string) ([]int, error)) {
 	if d.Processing == nil {
-		return "", nil
+		return "", "", nil
 	}
+	builtin := processingProfileFingerprint(d, processing.PDFTextProfileName)
+	if builtin == "" {
+		return "", "", nil
+	}
+	return builtin, scannedPDFProfileFingerprint(d), d.Processing.PDFPagesWithoutText
+}
+
+func scannedPDFProfileFingerprint(d Deps) string {
+	if d.PDFReader == nil {
+		return ""
+	}
+	return processingProfileFingerprint(d, d.PDFReader.Profile)
+}
+
+func processingProfileFingerprint(d Deps, name string) string {
 	for _, summary := range d.Processing.Profiles() {
-		if summary.Name == processing.PDFTextProfileName {
-			return summary.Fingerprint, d.Processing.PDFPagesWithoutText
+		if summary.Name == name {
+			return summary.Fingerprint
 		}
 	}
-	return "", nil
+	return ""
 }

@@ -22,7 +22,7 @@ type SearchTextCoverage struct {
 	PDFPageCoveragePartial     bool
 }
 
-func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfProfile string, noTextLayer func(context.Context, string) ([]int, error), unqueuedPDF func(string, int64) bool) (out SearchTextCoverage, err error) {
+func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfProfile, scannedProfile string, noTextLayer func(context.Context, string) ([]int, error), unqueuedPDF func(string, int64) bool) (out SearchTextCoverage, err error) {
 	opts, err = s.NormalizeSearchOptions(ctx, opts)
 	if err != nil {
 		return out, err
@@ -44,19 +44,19 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 	families := make(map[string]bool)
 	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) (retErr error) {
 		d := metadataJSONDialect{s.postgresSchema != ""}
-		scope, args := liveSearchScopeSQL(searchFilterSQL(opts, d.postgres, 7))
-		args = append([]any{pdfProfile, pdfProfile, generation.ID, generation.ID, unqueuedPDF != nil, pdfProfile, pdfProfile}, args...)
+		scope, args := liveSearchScopeSQL(searchFilterSQL(opts, d.postgres, 8))
+		args = append([]any{pdfProfile, scannedProfile, pdfProfile, generation.ID, generation.ID, unqueuedPDF != nil, pdfProfile, pdfProfile}, args...)
 		mediaType := "COALESCE(cv.mime_type, '')"
 		if d.postgres {
 			mediaType = "COALESCE(" + mimeBaseSQL(true, "cv.mime_type") + ",'')"
 		}
 		rows, err := q.QueryContext(ctx, `WITH coverage AS (
 		 SELECT `+mediaType+` AS mime_type,
- `+pdfWaitingSQL("cv.version_id", "$1")+` pdf_waiting,
+ `+pdfWaitingSQL("cv.version_id", "$1", "$2")+` pdf_waiting,
  COALESCE((SELECT b.build_id FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
  JOIN rendition_builds b ON b.build_id=a.build_id
  JOIN rendition_lexical_generation_builds gb ON gb.build_id=b.build_id
- WHERE h.content_version_id=cv.version_id AND h.profile_fingerprint=$2 AND gb.generation_id=$3
+ WHERE h.content_version_id=cv.version_id AND h.profile_fingerprint=$3 AND gb.generation_id=$4
  AND `+pdfOmissionCandidateSQL(d, "b")+`
  LIMIT 1),'') pdf_evidence,
 		 EXISTS(SELECT 1 FROM text_searchable_versions sv WHERE sv.version_id=cv.version_id) native,
@@ -66,10 +66,10 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 		 JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
 		  AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
 		 JOIN rendition_lexical_generation_builds gb ON gb.build_id=a.build_id
-		 WHERE h.content_version_id=cv.version_id AND gb.generation_id=$4 AND `+renditionHasSearchableTextSQL("a.build_id", d.postgres)+`) serving,
-		 CASE WHEN $5 AND `+mediaType+` LIKE 'application/pdf%'
-		 AND NOT EXISTS(SELECT 1 FROM rendition_heads h WHERE h.content_version_id=cv.version_id AND h.profile_fingerprint=$6)
-		 AND NOT EXISTS(SELECT 1 FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id WHERE w.content_version_id=cv.version_id AND w.profile_fingerprint=$7 AND (w.state='rejected' OR j.state IN ('failed','operator_required')))
+		 WHERE h.content_version_id=cv.version_id AND gb.generation_id=$5 AND `+renditionHasSearchableTextSQL("a.build_id", d.postgres)+`) serving,
+		 CASE WHEN $6 AND `+mediaType+` LIKE 'application/pdf%'
+		 AND NOT EXISTS(SELECT 1 FROM rendition_heads h WHERE h.content_version_id=cv.version_id AND h.profile_fingerprint=$7)
+		 AND NOT EXISTS(SELECT 1 FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id WHERE w.content_version_id=cv.version_id AND w.profile_fingerprint=$8 AND (w.state='rejected' OR j.state IN ('failed','operator_required')))
 		 THEN cv.version_id ELSE '' END pdf_unqueued,
 		 cv.size source_size
 
