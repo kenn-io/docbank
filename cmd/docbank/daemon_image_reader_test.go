@@ -530,11 +530,12 @@ func advancePDFRetry(t *testing.T, delta time.Duration) {
 }
 
 func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
-	provider, root, fingerprint, stop := startRetryingPDFReader(t, 2)
+	// Each job attempt makes up to three requests for the first page.
+	provider, root, fingerprint, stop := startRetryingPDFReader(t, 6)
 	advancePDFRetry(t, 10*time.Second)
-	require.EqualValues(t, 2, provider.photos.Load())
+	require.EqualValues(t, 6, provider.photos.Load())
 	advancePDFRetry(t, 10*time.Second)
-	require.EqualValues(t, 4, provider.photos.Load())
+	require.EqualValues(t, 8, provider.photos.Load())
 	stop()
 	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
@@ -545,12 +546,12 @@ func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
 }
 
 func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
-	provider, root, fingerprint, stop := startRetryingPDFReader(t, 3)
+	provider, root, fingerprint, stop := startRetryingPDFReader(t, 9)
 	advancePDFRetry(t, 10*time.Second)
 	advancePDFRetry(t, 10*time.Second)
-	require.EqualValues(t, 3, provider.photos.Load())
+	require.EqualValues(t, 9, provider.photos.Load())
 	advancePDFRetry(t, time.Minute)
-	require.EqualValues(t, 3, provider.photos.Load())
+	require.EqualValues(t, 9, provider.photos.Load())
 	stop()
 	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
 	require.NoError(t, err)
@@ -566,8 +567,8 @@ func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
 	defer stop()
 	waitForDaemon(t, root)
 	settleDaemon(t)
-	require.EqualValues(t, 3, provider.photos.Load(), "restart leaves an exhausted PDF terminal")
+	require.EqualValues(t, 9, provider.photos.Load(), "restart leaves an exhausted PDF terminal")
 	wakeDaemon(t)
 	settleDaemon(t)
-	require.EqualValues(t, 3, provider.photos.Load())
+	require.EqualValues(t, 9, provider.photos.Load())
 }
