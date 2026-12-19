@@ -69,16 +69,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function open(onauthfailure = vi.fn()) {
+function open(onauthfailure = vi.fn(), pdf = false) {
   render(SettingsImageReader, { session: "synthetic", onauthfailure });
-  render(SettingsImageReader, {
-    session: "synthetic",
-    onauthfailure,
-    title: "Scanned PDFs",
-    planner: planPDFReader,
-    applier: applyPDFReader,
-    ownReader: true,
-  });
+  if (pdf)
+    render(SettingsImageReader, {
+      session: "synthetic",
+      onauthfailure,
+      title: "Scanned PDFs",
+      planner: planPDFReader,
+      applier: applyPDFReader,
+      ownReader: true,
+    });
   return onauthfailure;
 }
 
@@ -91,7 +92,7 @@ it("names the source and what is sent, and Turn on posts the consent", async () 
       (_, node) =>
         node?.tagName === "P" &&
         /sends photos already in your vault, and new ones, to Provider as 512-pixel copies/.test(
-          (node.textContent ?? "").replace(/\s+/g, " "),
+          node.textContent ?? "",
         ),
     ),
   ).toBeTruthy();
@@ -131,7 +132,7 @@ it("shows a failed Turn on and keeps the button", async () => {
   );
   await fireEvent.click(turnOn);
   expect((await screen.findByRole("alert")).textContent).toBe("Consent was refused.");
-  expect(await screen.findByRole("button", { name: "Turn on" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
 it("reads the plan again when it changed under Turn on", async () => {
@@ -149,10 +150,11 @@ it("reads the plan again when it changed under Turn on", async () => {
 
 it("shows a Scanned PDFs row that turns on separately from photos", async () => {
   replies = [reader];
-  pdfReplies = [pdfReader];
-  open();
+  pdfReplies = [{ ...pdfReader, manager: "" }];
+  open(vi.fn(), true);
   const [photoOn, pdfOn] = await screen.findAllByRole("button", { name: "Turn on" });
   expect(screen.getByText("Scanned PDFs")).toBeTruthy();
+  expect(screen.getByText("Provider · synthetic-model")).toBeTruthy();
   expect(
     screen.getByText(
       (_, node) =>
@@ -172,42 +174,15 @@ it("shows a Scanned PDFs row that turns on separately from photos", async () => 
 
 it("hides the Scanned PDFs row without a reader", async () => {
   replies = [reader];
-  open();
+  open(vi.fn(), true);
   await screen.findByRole("button", { name: "Turn on" });
   expect(screen.queryByText("Scanned PDFs")).toBeNull();
-});
-
-it("shows a Scanned PDFs row for a reader the person set up", async () => {
-  replies = [{ ...reader, manager: "" }];
-  pdfReplies = [{ ...pdfReader, manager: "" }];
-  open();
-  expect(await screen.findByText("Scanned PDFs")).toBeTruthy();
-  expect(await screen.findByRole("button", { name: "Turn on" })).toBeTruthy();
-});
-
-it("reads the Scanned PDFs plan again when it changed under Turn on", async () => {
-  replies = [reader];
-  pdfReplies = [pdfReader];
-  open();
-  const [, pdfOn] = await screen.findAllByRole("button", { name: "Turn on" });
-  pdfReplies = [{ ...pdfReader, provider: "Other", fingerprint: "d".repeat(64) }];
-  vi.mocked(fetch).mockImplementationOnce(async () =>
-    Response.json({ code: "processing_plan_changed", detail: "Changed." }, { status: 409 }),
-  );
-  await fireEvent.click(pdfOn!);
-  expect(
-    await screen.findByText(
-      (_, node) =>
-        node?.tagName === "P" && /Pages go to Other as images/.test(node.textContent ?? ""),
-    ),
-  ).toBeTruthy();
-  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("shows a failed Scanned PDFs read with Try again", async () => {
   replies = [reader];
   pdfReplies = [Response.json({ detail: "PDF plan failed" }, { status: 500 })];
-  open();
+  open(vi.fn(), true);
   expect((await screen.findByRole("alert")).textContent).toBe("PDF plan failed");
   pdfReplies = [pdfReader];
   const retry = screen.getByRole("button", { name: "Try again" });

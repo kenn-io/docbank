@@ -114,24 +114,21 @@ func writeImageReaderTOML(t *testing.T, root, body string) {
 }
 
 func TestWithPDFReader(t *testing.T) {
-	cfg, err := Default().WithImageReader(imageReader())
-	require.NoError(t, err)
-	derived, err := cfg.WithPDFReader(ImageReaderProfile)
-	require.NoError(t, err)
-	require.NoError(t, derived.Validate())
-	name := ImageReaderProfile + "-pdf-pages"
-	require.Equal(t, cfg.RenditionProfiles[ImageReaderProfile].CredentialBinding, derived.RenditionProfiles[name].CredentialBinding)
-	require.NotEqual(t, cfg.ProcessingProfiles[ImageReaderProfile].ConsentFingerprint, derived.ProcessingProfiles[name].ConsentFingerprint)
-	require.Equal(t, 524288, derived.ProcessingProfiles[name].MaxDocumentChars)
-	_, err = derived.WithPDFReader(ImageReaderProfile)
-	require.ErrorContains(t, err, "already defined")
-}
-
-func TestWithPDFReaderPreservesLongTimeout(t *testing.T) {
-	cfg, err := Default().WithImageReader(imageReader())
-	require.NoError(t, err)
-	cfg.RenditionProfiles[ImageReaderProfile].Runtime.RequestTimeout = Duration(2 * time.Minute)
-	derived, err := cfg.WithPDFReader(ImageReaderProfile)
-	require.NoError(t, err)
-	require.Equal(t, Duration(2*time.Minute), derived.RenditionProfiles[ImageReaderProfile+"-pdf-pages"].Runtime.RequestTimeout)
+	for _, timeout := range []Duration{Duration(time.Second), Duration(2 * time.Minute)} {
+		t.Run(time.Duration(timeout).String(), func(t *testing.T) {
+			cfg, err := Default().WithImageReader(imageReader())
+			require.NoError(t, err)
+			cfg.RenditionProfiles[ImageReaderProfile].Runtime.RequestTimeout = timeout
+			derived, err := cfg.WithPDFReader(ImageReaderProfile)
+			require.NoError(t, err)
+			require.Equal(t, max(timeout, Duration(25*time.Second)), derived.RenditionProfiles[ImageReaderProfile+"-pdf-pages"].Runtime.RequestTimeout)
+			require.NoError(t, derived.Validate())
+			name := ImageReaderProfile + "-pdf-pages"
+			require.Equal(t, cfg.RenditionProfiles[ImageReaderProfile].CredentialBinding, derived.RenditionProfiles[name].CredentialBinding)
+			require.NotEqual(t, cfg.ProcessingProfiles[ImageReaderProfile].ConsentFingerprint, derived.ProcessingProfiles[name].ConsentFingerprint)
+			require.Equal(t, 524288, derived.ProcessingProfiles[name].MaxDocumentChars)
+			_, err = derived.WithPDFReader(ImageReaderProfile)
+			require.ErrorContains(t, err, "already defined")
+		})
+	}
 }

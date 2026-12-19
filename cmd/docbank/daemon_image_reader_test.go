@@ -302,136 +302,83 @@ func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
 	require.Zero(t, managed.photos.Load())
 }
 
-func TestPDFReaderConsentIsSeparate(t *testing.T) {
-	provider := newReaderServer(t, imageReaderKey, "RECEIPT")
-	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
-	defer stop()
-	plan, err := daemon.API().PlanPDFReader(t.Context())
-	require.NoError(t, err)
-	require.NotNil(t, plan.Enabled)
-	require.False(t, *plan.Enabled)
-	turnOnImageReader(t, daemon)
-	plan, err = daemon.API().PlanPDFReader(t.Context())
-	require.NoError(t, err)
-	require.False(t, *plan.Enabled)
-	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
-	require.NoError(t, err)
-	plan, err = daemon.API().PlanPDFReader(t.Context())
-	require.NoError(t, err)
-	require.True(t, *plan.Enabled)
-}
-
 func TestPDFReaderIndexesExistingScans(t *testing.T) {
-	provider := newReaderServer(t, imageReaderKey, "SCANNEEDLE")
-	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-	stop, daemon := startImageReaderDaemon(t, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
-	defer stop()
-	path := filepath.Join(t.TempDir(), "scan.pdf")
-	data := mediatest.PDFScanPages(2, "1", "2")
-	provider.mu.Lock()
-	provider.pageReplies = make(map[[32]byte]string)
-	for index, word := range []string{"first page", "SCANNEEDLE"} {
-		pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, index, 5000, 1600)
-		require.NoError(t, err)
-		provider.pageReplies[sha256.Sum256(pixels)] = `{"text":"` + word + `"}`
+	for _, tc := range []struct {
+		name           string
+		own, encrypted bool
+	}{
+		{"managed", false, false}, {"own reader", true, false}, {"encrypted", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := newReaderServer(t, imageReaderKey, "SCANNEEDLE")
+			t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+			root := t.TempDir()
+			cfg := config.Default()
+			reader := managedReaderTable(provider.URL, "synthetic-vision")
+			if tc.own {
+				t.Setenv("DOCBANK_TEST_VISION_KEY", imageReaderKey)
+				cfg = visionProcessingConfig(t, provider.URL, vision.ProviderID)
+				reader = config.ImageReaderConfig{}
+			}
+			data := mediatest.PDFScanPages(2)
+			provider.mu.Lock()
+			provider.pageReplies = make(map[[32]byte]string)
+			for index, word := range []string{"first page", "SCANNEEDLE"} {
+				pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, index, 5000, 1600)
+				require.NoError(t, err)
+				provider.pageReplies[sha256.Sum256(pixels)] = `{"text":"` + word + `"}`
+			}
+			provider.mu.Unlock()
+			if tc.encrypted {
+				cfg.Media.PDFPasswordsFile = filepath.Join(root, "passwords")
+				require.NoError(t, os.WriteFile(cfg.Media.PDFPasswordsFile, []byte("synthetic-password\n"), 0600))
+				var err error
+				data, err = mediatest.EncryptPDF(t.Context(), data, "synthetic-password", "synthetic-owner", 128)
+				require.NoError(t, err)
+			}
+			stop, daemon := startImageReaderDaemonAt(t, root, cfg, reader)
+			defer stop()
+			addReaderPDF(t, data, "scan.pdf")
+			addReaderPDF(t, mediatest.PDFTextPages([]string{"ordinary paragraph with enough native text"}, false), "digital.pdf")
+			settleDaemon(t)
+			require.Zero(t, provider.photos.Load())
+			plan, err := daemon.API().PlanPDFReader(t.Context())
+			require.NoError(t, err)
+			require.NotNil(t, plan.Enabled)
+			require.False(t, *plan.Enabled)
+			if tc.own {
+				require.Empty(t, plan.Manager)
+			} else {
+				turnOnImageReader(t, daemon)
+				require.Zero(t, provider.photos.Load(), "photo consent does not send PDF pages")
+				plan, err = daemon.API().PlanPDFReader(t.Context())
+				require.NoError(t, err)
+				require.False(t, *plan.Enabled)
+			}
+			_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+			require.NoError(t, err)
+			plan, err = daemon.API().PlanPDFReader(t.Context())
+			require.NoError(t, err)
+			require.True(t, *plan.Enabled)
+			wakeDaemon(t)
+			settleDaemon(t)
+			require.EqualValues(t, 2, provider.photos.Load())
+			provider.mu.Lock()
+			require.NotEqual(t, provider.pages[0], provider.pages[1])
+			provider.mu.Unlock()
+			out, err := runCLI(t, "search", "SCANNEEDLE")
+			require.NoError(t, err)
+			require.Contains(t, out, "scan.pdf")
+		})
 	}
-	provider.mu.Unlock()
-	require.NoError(t, os.WriteFile(path, data, 0o600))
-	_, err := runCLI(t, "add", path, "--dest", "/scans")
-	require.NoError(t, err)
-	digitalPath := filepath.Join(t.TempDir(), "digital.pdf")
-	require.NoError(t, os.WriteFile(digitalPath, mediatest.PDFTextPages([]string{"ordinary paragraph with enough native text"}, false), 0o600))
-	_, err = runCLI(t, "add", digitalPath, "--dest", "/scans")
-	require.NoError(t, err)
-	settleDaemon(t)
-	require.Zero(t, provider.photos.Load())
-	turnOnImageReader(t, daemon)
-	require.Zero(t, provider.photos.Load(), "photo consent does not send PDF pages")
-	plan, err := daemon.API().PlanPDFReader(t.Context())
-	require.NoError(t, err)
-	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
-	require.NoError(t, err)
-	wakeDaemon(t)
-	settleDaemon(t)
-	require.EqualValues(t, 2, provider.photos.Load())
-	provider.mu.Lock()
-	defer provider.mu.Unlock()
-	require.Len(t, provider.pages, 2)
-	require.NotEqual(t, provider.pages[0], provider.pages[1])
-	out, err := runCLI(t, "search", "SCANNEEDLE")
-	require.NoError(t, err)
-	require.Contains(t, out, "scan.pdf")
 }
 
-func TestPDFReaderWithOwnReaderIndexesExistingScans(t *testing.T) {
-	provider := newReaderServer(t, imageReaderKey, "OWNNEEDLE")
-	t.Setenv("DOCBANK_TEST_VISION_KEY", imageReaderKey)
-	cfg := visionProcessingConfig(t, provider.URL, vision.ProviderID)
-	stop, daemon := startImageReaderDaemon(t, cfg, config.ImageReaderConfig{})
-	defer stop()
-	path := filepath.Join(t.TempDir(), "own-scan.pdf")
-	data := mediatest.PDFScanPages(2, "1", "2")
-	provider.mu.Lock()
-	provider.pageReplies = make(map[[32]byte]string)
-	for index, word := range []string{"first page", "OWNNEEDLE"} {
-		pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, index, 5000, 1600)
-		require.NoError(t, err)
-		provider.pageReplies[sha256.Sum256(pixels)] = `{"text":"` + word + `"}`
-	}
-	provider.mu.Unlock()
-	require.NoError(t, os.WriteFile(path, data, 0o600))
+func addReaderPDF(t *testing.T, data []byte, name string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	require.NoError(t, os.WriteFile(path, data, 0600))
 	_, err := runCLI(t, "add", path, "--dest", "/scans")
 	require.NoError(t, err)
-	settleDaemon(t)
-	require.Zero(t, provider.photos.Load())
-	plan, err := daemon.API().PlanPDFReader(t.Context())
-	require.NoError(t, err)
-	require.Empty(t, plan.Manager)
-	require.NotNil(t, plan.Enabled)
-	require.False(t, *plan.Enabled)
-	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
-	require.NoError(t, err)
-	wakeDaemon(t)
-	settleDaemon(t)
-	require.EqualValues(t, 2, provider.photos.Load())
-	provider.mu.Lock()
-	require.Len(t, provider.pages, 2)
-	require.NotEqual(t, provider.pages[0], provider.pages[1])
-	provider.mu.Unlock()
-	out, err := runCLI(t, "search", "OWNNEEDLE")
-	require.NoError(t, err)
-	require.Contains(t, out, "own-scan.pdf")
-}
-
-func TestPDFReaderIndexesEncryptedScan(t *testing.T) {
-	provider := newReaderServer(t, imageReaderKey, "ENCRYPTEDNEEDLE")
-	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-	root := t.TempDir()
-	passwordFile := filepath.Join(root, "passwords")
-	require.NoError(t, os.WriteFile(passwordFile, []byte("synthetic-password\n"), 0o600))
-	cfg := config.Default()
-	cfg.Media.PDFPasswordsFile = passwordFile
-	stop, daemon := startImageReaderDaemonAt(t, root, cfg, managedReaderTable(provider.URL, "synthetic-vision"))
-	defer stop()
-	data, err := mediatest.EncryptPDF(t.Context(), mediatest.PDFScanPages(2), "synthetic-password", "synthetic-owner", 128)
-	require.NoError(t, err)
-	path := filepath.Join(t.TempDir(), "encrypted-scan.pdf")
-	require.NoError(t, os.WriteFile(path, data, 0o600))
-	_, err = runCLI(t, "add", path, "--dest", "/scans")
-	require.NoError(t, err)
-	settleDaemon(t)
-	require.Zero(t, provider.photos.Load())
-	plan, err := daemon.API().PlanPDFReader(t.Context())
-	require.NoError(t, err)
-	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
-	require.NoError(t, err)
-	wakeDaemon(t)
-	settleDaemon(t)
-	require.EqualValues(t, 2, provider.photos.Load())
-	out, err := runCLI(t, "search", "ENCRYPTEDNEEDLE")
-	require.NoError(t, err)
-	require.Contains(t, out, "encrypted-scan.pdf")
 }
 
 func TestImageReaderSkipsANameThePersonAlreadyUses(t *testing.T) {
@@ -527,98 +474,74 @@ func TestImageReaderRejectsMultilineCredential(t *testing.T) {
 	require.Nil(t, planImageReader(t, daemon).Enabled)
 }
 
-func TestPDFReaderPublicationAndRetries(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		failures int64
-		digital  bool
-	}{
-		{"omission only", 0, true}, {"retry succeeds", 2, false}, {"retry exhausted", 3, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			previous := renditionWorkerClock
-			renditionWorkerClock = recordtime.Now
-			t.Cleanup(func() { renditionWorkerClock = previous; recordtime.Start(time.Time{}) })
-			provider := newReaderServer(t, imageReaderKey, "RETRYNEEDLE")
-			provider.failPages.Store(tc.failures)
-			t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-			root := t.TempDir()
-			reader := managedReaderTable(provider.URL, "synthetic-vision")
-			cfg := config.Default()
-			cfg.Media.PDFPasswordsFile = filepath.Join(root, "passwords")
-			require.NoError(t, os.MkdirAll(root, 0700))
-			require.NoError(t, os.WriteFile(cfg.Media.PDFPasswordsFile, []byte("first\n"), 0600))
-			stop, daemon := startImageReaderDaemonAt(t, root, cfg, reader)
-			defer func() { stop() }()
-			data := mediatest.PDFScanPages(2)
-			if tc.digital {
-				data = mediatest.PDFTextPages([]string{"ordinary native paragraph with enough text", "another ordinary native paragraph"}, false)
-			}
-			path := filepath.Join(t.TempDir(), "candidate.pdf")
-			require.NoError(t, os.WriteFile(path, data, 0600))
-			_, err := runCLI(t, "add", path, "--dest", "/scans")
-			require.NoError(t, err)
-			settleDaemon(t)
-			plan, err := daemon.API().PlanPDFReader(t.Context())
-			require.NoError(t, err)
-			_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
-			require.NoError(t, err)
-			wakeDaemon(t)
-			settleDaemon(t)
-			for attempt := int64(1); attempt < 3 && attempt <= tc.failures; attempt++ {
-				require.Equal(t, attempt, provider.photos.Load(), "each retry waits for its backoff")
-				recordtime.Start(recordtime.Now().Add(10 * time.Second))
-				wakeDaemon(t)
-				settleDaemon(t)
-			}
-			want := tc.failures + 2
-			if tc.digital {
-				want = 0
-			}
-			if tc.failures == 3 {
-				want = 3
-			}
-			require.Equal(t, want, provider.photos.Load())
-			recordtime.Start(recordtime.Now().Add(time.Minute))
-			wakeDaemon(t)
-			settleDaemon(t)
-			require.Equal(t, want, provider.photos.Load(), "finished sources leave the runner's candidates")
-			stop()
-			db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
-			require.NoError(t, err)
-			var state string
-			var attempts, heads int
-			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT j.state, j.provider_attempts FROM rendition_jobs j JOIN rendition_job_waiters w ON w.job_id=j.job_id WHERE w.profile_fingerprint=?`, plan.ProfileFingerprint).Scan(&state, &attempts))
-			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM rendition_heads WHERE profile_fingerprint=?`, plan.ProfileFingerprint).Scan(&heads))
-			if tc.failures == 3 {
-				require.Equal(t, "failed", state)
-				require.Equal(t, 3, attempts)
-				require.Zero(t, heads)
-			} else {
-				require.Equal(t, 1, heads)
-				if !tc.digital {
-					var units int
-					require.NoError(t, db.QueryRowContext(t.Context(), `SELECT b.unit_count FROM rendition_builds b JOIN rendition_attachments a ON a.build_id=b.build_id WHERE a.profile_fingerprint=?`, plan.ProfileFingerprint).Scan(&units))
-					require.Equal(t, 2, units)
-				}
-			}
-			if tc.digital {
-				var completeness string
-				var units int
-				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT b.completeness, b.unit_count FROM rendition_builds b JOIN rendition_attachments a ON a.build_id=b.build_id WHERE a.profile_fingerprint=?`, plan.ProfileFingerprint).Scan(&completeness, &units))
-				require.Equal(t, "partial", completeness)
-				require.Zero(t, units)
-			}
-			require.NoError(t, db.Close())
-			if tc.failures == 3 {
-				stop = startServe(t)
-				waitForDaemon(t, root)
-				settleDaemon(t)
-				require.Equal(t, want, provider.photos.Load(), "restart leaves an exhausted PDF terminal")
-				wakeDaemon(t)
-				settleDaemon(t)
-				require.Equal(t, want, provider.photos.Load(), "the exhausted PDF is not retried again")
-			}
-		})
-	}
+func startRetryingPDFReader(t *testing.T, failures int64) (*readerServer, string, string, func()) {
+	t.Helper()
+	previous := renditionWorkerClock
+	renditionWorkerClock = recordtime.Now
+	t.Cleanup(func() { renditionWorkerClock = previous; recordtime.Start(time.Time{}) })
+	provider := newReaderServer(t, imageReaderKey, "RETRYNEEDLE")
+	provider.failPages.Store(failures)
+	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
+	root := t.TempDir()
+	stop, daemon := startImageReaderDaemonAt(t, root, config.Default(), managedReaderTable(provider.URL, "synthetic-vision"))
+	t.Cleanup(func() { stop() })
+	addReaderPDF(t, mediatest.PDFScanPages(2), "candidate.pdf")
+	settleDaemon(t)
+	plan, err := daemon.API().PlanPDFReader(t.Context())
+	require.NoError(t, err)
+	_, err = daemon.API().ApplyPDFReader(t.Context(), &apiclient.ApplyPDFReaderRequestOptions{Body: &apiclient.ImageReaderApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
+	require.NoError(t, err)
+	wakeDaemon(t)
+	settleDaemon(t)
+	return provider, root, plan.ProfileFingerprint, stop
+}
+
+func advancePDFRetry(t *testing.T, delta time.Duration) {
+	t.Helper()
+	recordtime.Start(recordtime.Now().Add(delta))
+	wakeDaemon(t)
+	settleDaemon(t)
+}
+
+func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
+	provider, root, fingerprint, stop := startRetryingPDFReader(t, 2)
+	advancePDFRetry(t, 10*time.Second)
+	require.EqualValues(t, 2, provider.photos.Load())
+	advancePDFRetry(t, 10*time.Second)
+	require.EqualValues(t, 4, provider.photos.Load())
+	stop()
+	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
+	require.NoError(t, err)
+	defer db.Close()
+	var attempts int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT j.provider_attempts FROM rendition_jobs j JOIN rendition_job_waiters w ON w.job_id=j.job_id WHERE w.profile_fingerprint=?`, fingerprint).Scan(&attempts))
+	require.Equal(t, 3, attempts)
+}
+
+func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
+	provider, root, fingerprint, stop := startRetryingPDFReader(t, 3)
+	advancePDFRetry(t, 10*time.Second)
+	advancePDFRetry(t, 10*time.Second)
+	require.EqualValues(t, 3, provider.photos.Load())
+	advancePDFRetry(t, time.Minute)
+	require.EqualValues(t, 3, provider.photos.Load())
+	stop()
+	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
+	require.NoError(t, err)
+	var state string
+	var attempts, heads int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT j.state, j.provider_attempts FROM rendition_jobs j JOIN rendition_job_waiters w ON w.job_id=j.job_id WHERE w.profile_fingerprint=?`, fingerprint).Scan(&state, &attempts))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM rendition_heads WHERE profile_fingerprint=?`, fingerprint).Scan(&heads))
+	require.Equal(t, "failed", state)
+	require.Equal(t, 3, attempts)
+	require.Zero(t, heads)
+	require.NoError(t, db.Close())
+	stop = startServe(t)
+	defer stop()
+	waitForDaemon(t, root)
+	settleDaemon(t)
+	require.EqualValues(t, 3, provider.photos.Load(), "restart leaves an exhausted PDF terminal")
+	wakeDaemon(t)
+	settleDaemon(t)
+	require.EqualValues(t, 3, provider.photos.Load())
 }

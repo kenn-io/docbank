@@ -187,9 +187,8 @@ func (f *photoDescriptionFixture) newVisionServiceWith(t *testing.T, models map[
 				p.Rendition.AdapterContract = document.PDFPagesAdapterContract
 			}
 		}).CanonicalProfile, &profile))
-		profile.Rendition.AdapterContract = vision.AdapterContract
-		if task == document.PDFPagesProviderID {
-			profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
+		if task != document.PDFPagesProviderID {
+			profile.Rendition.AdapterContract = vision.AdapterContract
 		}
 		profile.Rendition.TrustBoundary = string(document.RenditionTrustOperatorNetwork)
 		profile.RetentionDisclosure.TrustBoundary = string(document.RenditionTrustOperatorNetwork)

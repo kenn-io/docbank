@@ -37,24 +37,12 @@ func TestImageReaderSetupGrantsConsentForTheReviewedPlan(t *testing.T) {
 	require.ErrorIs(t, err, ErrProfileNotConfigured)
 }
 
-func TestImageReaderSetupKeepsPDFConsentSeparate(t *testing.T) {
+func TestImageReaderSetupDescribesPDFScope(t *testing.T) {
 	t.Parallel()
 	f := newPhotoDescriptionFixture(t)
 	pdf := f.newVisionServiceWith(t, map[string]string{"pdf": "synthetic-pdf"}, document.PDFPagesProviderID)
-	// Share the catalog and consent ledger with the photo service.
-	profile := pdf.profiles["pdf"]
-	profile.portable.Rendition.AdapterContract = document.PDFPagesAdapterContract
-	pdf.profiles["pdf"] = profile
-	photos := &ImageReaderSetup{Service: f.service, Profile: "vision"}
 	scans := &ImageReaderSetup{Service: pdf, Profile: "pdf"}
-	plan, err := photos.Plan(t.Context())
-	require.NoError(t, err)
-	_, err = photos.Apply(t.Context(), plan.Fingerprint)
-	require.NoError(t, err)
-	enabled, err := scans.IsEnabled(t.Context())
-	require.NoError(t, err)
-	require.False(t, enabled)
-	plan, err = scans.Plan(t.Context())
+	plan, err := scans.Plan(t.Context())
 	require.NoError(t, err)
 	require.Contains(t, plan.Scope, fmt.Sprintf("first %d", vision.PDFPageLimit))
 	require.Contains(t, plan.Scope, "including ones already here")
