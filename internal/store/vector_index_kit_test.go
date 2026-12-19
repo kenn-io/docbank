@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/search/sqlquery"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store/pgschema"
@@ -1064,12 +1063,10 @@ func checkVectorIndexSearchRowsAndSimilarRowsExactPostgres(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	setup, owner, login := newTemplateDatabase(t)
-	// Cap HNSW iterative scan to a single tuple and disable seqscan/sort on
-	// this test's isolated database (never altering the shared template role)
-	// and index 80 rows (comfortably past Kit's ef_search=40 initial scan) so
-	// both the negative control and the public SearchRows/SearchSimilarRows
-	// calls run under the same planner settings where an HNSW-backed scan
-	// cannot reach rank 80.
+	// Keep approximate scans constrained while exact row searches must score
+	// all 80 rows, beyond the initial HNSW search size of 40. The scan limit
+	// does not guarantee any particular row is absent: pgvector can still
+	// return candidates it discovered before reaching the limit.
 	var dbName string
 	require.NoError(t, setup.QueryRowContext(ctx, `SELECT current_database()`).Scan(&dbName))
 	quotedDB := pgx.Identifier{dbName}.Sanitize()
@@ -1096,40 +1093,14 @@ func checkVectorIndexSearchRowsAndSimilarRowsExactPostgres(t *testing.T) {
 	_, err = view.Search(ctx, vectorIndexQuery(1, 0), 0)
 	require.ErrorContains(t, err, "must be at least 1")
 
-	// Negative control: under the database's enable_seqscan=off,
-	// enable_sort=off, and hnsw.max_scan_tuples=1 settings, an HNSW-driven
-	// predicate query misses the farthest row (rank 80, beyond Kit's
-	// ef_search=40 initial scan), proving this fixture genuinely distinguishes
-	// exact chunk scoring from bounded HNSW iterative scans.
-	var farthestSetKey int64
-	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT set_key FROM vector_index_sets WHERE generation_id=$1 AND vector_set_id=$2`,
-		gen.ID, d.rows[len(d.rows)-1].SetID).Scan(&farthestSetKey))
-	var approxHits int
-	require.NoError(t, d.s.withReadTx(ctx, func(tx *sql.Tx) error {
-		var maxScanTuples, enableSeqscan, enableSort string
-		if err := tx.QueryRowContext(ctx, `SELECT current_setting('hnsw.max_scan_tuples'), current_setting('enable_seqscan'), current_setting('enable_sort')`).Scan(&maxScanTuples, &enableSeqscan, &enableSort); err != nil {
-			return err
-		}
-		require.Equal(t, "1", maxScanTuples)
-		require.Equal(t, "off", enableSeqscan)
-		require.Equal(t, "off", enableSort)
-		h, qErr := view.backend.pg.QueryGenerationWithPredicateTx(ctx, tx, gen.ID, vectorIndexQuery(1, 0), 1,
-			sqlquery.Predicate{
-				SQL:  "d.set_key + 0 = ?",
-				Args: []any{farthestSetKey},
-			})
-		if qErr != nil {
-			return fmt.Errorf("negative control query: %w", qErr)
-		}
-		approxHits = len(h)
-		return nil
-	}))
-	assert.Zero(t, approxHits, "negative control: bounded HNSW iterative scan must miss the farthest row under hnsw.max_scan_tuples=1")
+	// A whole-generation search with one result selects the nearest row.
+	// Scoping to the farthest row must instead score that row directly,
+	// rather than filtering a limited whole-generation result afterward.
+	nearest, err := view.Search(ctx, vectorIndexQuery(1, 0), 1)
+	require.NoError(t, err)
+	require.Len(t, nearest, 1)
+	assert.Equal(t, d.rows[0], nearest[0].RowIdentity)
 
-	// Matching the negative control's single-row candidate set (where an
-	// HNSW-backed query would keep ef_search=40 and miss rank 80), both
-	// SearchRows and SearchSimilarRows must return the farthest row with its
-	// exact half-precision cosine score.
 	farthest := d.rows[len(d.rows)-1]
 	farthestAngle := float64(len(d.rows)-1) * (math.Pi / float64(len(d.rows)))
 	wantFarthestScore := math.Cos(farthestAngle)
@@ -1148,11 +1119,21 @@ func checkVectorIndexSearchRowsAndSimilarRowsExactPostgres(t *testing.T) {
 	hits, err := view.SearchRows(ctx, vectorIndexQuery(1, 0), d.rows)
 	require.NoError(t, err)
 	require.Len(t, hits, len(d.rows), "SearchRows must score every selected row regardless of hnsw.max_scan_tuples")
-	assert.Equal(t, d.rows[0], hits[0].RowIdentity)
+	for i, hit := range hits {
+		assert.Equal(t, d.rows[i], hit.RowIdentity)
+		wantScore := math.Cos(float64(i) * math.Pi / float64(len(d.rows)))
+		assert.InDelta(t, wantScore, hit.Score, 1e-2)
+	}
 
 	similar, err := view.SearchSimilarRows(ctx, d.rows[:2], d.rows[2:])
 	require.NoError(t, err)
 	require.Len(t, similar, len(d.rows)-2, "SearchSimilarRows must score every candidate row exactly")
+	// Of the two source rows, row 1 is closer to every candidate on the arc.
+	for i, hit := range similar {
+		assert.Equal(t, d.rows[i+2], hit.RowIdentity)
+		wantScore := math.Cos(float64(i+1) * math.Pi / float64(len(d.rows)))
+		assert.InDelta(t, wantScore, hit.Score, 1e-2)
+	}
 }
 
 // checkVectorIndexOrphanKitReclaimPostgres verifies that PostgreSQL's
