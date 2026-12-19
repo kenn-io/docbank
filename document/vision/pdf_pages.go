@@ -44,7 +44,8 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 	if err != nil {
 		return document.RenditionResult{}, pdfPageError(operation, "inspect PDF pages", err)
 	}
-	var requests, output int
+	var usage document.RenditionUsage
+	var output int
 	for index := range pages {
 		locator := document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorPage, IndexOrigin: document.EvidenceIndexOriginOne, Start: int64(index + 1), End: int64(index + 1)}
 		reason := ""
@@ -53,11 +54,10 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 		} else if !slices.Contains(scanned, index) {
 			reason = "not_scanned"
 		} else {
-			text, err := p.transcribePDFPage(ctx, operation, data, index, authorization.ExpiresAt)
+			text, err := p.transcribePDFPage(ctx, operation, data, index, authorization.ExpiresAt, &usage)
 			if err != nil {
 				return document.RenditionResult{}, err
 			}
-			requests++
 			if text == "" {
 				reason = "no_readable_text"
 			} else {
@@ -74,7 +74,7 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 	if err != nil || exceeded {
 		return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "PDF evidence exceeds output limit", err)
 	}
-	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: authorization.SourceSHA256, UploadSHA256: sha, OperationID: "pdf-pages-" + authorization.RenditionRequestFingerprint, StartedAt: started, CompletedAt: recordtime.Now().UTC(), Usage: document.RenditionUsage{Requests: int64(requests), InputBytes: meta.ByteLength, OutputBytes: int64(output), Units: int64(pages)}})
+	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: authorization.SourceSHA256, UploadSHA256: sha, OperationID: "pdf-pages-" + authorization.RenditionRequestFingerprint, StartedAt: started, CompletedAt: recordtime.Now().UTC(), Usage: document.RenditionUsage{Requests: usage.Requests, Retries: usage.Retries, InputBytes: meta.ByteLength, OutputBytes: int64(output), Units: int64(pages)}})
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
@@ -95,17 +95,17 @@ func pdfPageError(operation *providerutil.Operation, message string, err error) 
 	return provider.Classified(code, message, err)
 }
 
-func (p *Provider) transcribePDFPage(ctx context.Context, operation *providerutil.Operation, data []byte, index int, expiresAt string) (string, error) {
+func (p *Provider) transcribePDFPage(ctx context.Context, operation *providerutil.Operation, data []byte, index int, expiresAt string, usage *document.RenditionUsage) (string, error) {
 	image, err := pdfproduction.RenderPDFPage(ctx, data, index, 5000, 1600)
 	if err != nil {
 		return "", pdfPageError(operation, "render PDF page", err)
 	}
-
 	var raw []byte
 	for attempt := range 3 {
 		if err := operation.Check(); err != nil {
 			return "", err
 		}
+		usage.Requests++
 		raw, err = p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, expiresAt)
 		if err == nil {
 			break
@@ -126,6 +126,7 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 				if waitErr := operation.Wait(delay); waitErr != nil {
 					return "", waitErr
 				}
+				usage.Retries++
 				continue
 			}
 		}
@@ -142,6 +143,5 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 	if len(text) > 16<<10 {
 		return "", provider.Classified(document.RenditionErrorMalformedEvidence, "PDF page response exceeds limit", nil)
 	}
-
 	return text, nil
 }
