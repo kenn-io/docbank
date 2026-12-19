@@ -141,7 +141,7 @@
           title="Scanned PDFs"
           planner={planPDFReader}
           applier={applyPDFReader}
-          ownReader
+          hideReaderNote
         />
       {:else if id === "watched-folders"}
         <SettingsWatchedFolders {session} {tags} {onauthfailure} {restart} />

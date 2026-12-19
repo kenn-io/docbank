@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"image/jpeg"
 	"math"
-	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -31,15 +30,11 @@ type PDFTextPage struct {
 // ReadPDFTextPage opens verified bytes in a fresh bounded runtime. Waiting for
 // another job's lease uses the caller's context; execution gets the page deadline.
 func ReadPDFTextPage(ctx context.Context, data []byte, index int, maxPages int64, maxBytes int) (result PDFTextPage, resultErr error) {
-	e, err := newPDFium(QualifiedRecipe(), readProcessRSS)
+	e, err := openPageSession(ctx)
 	if err != nil {
 		return result, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, e.Close()) }()
-	e.session, err = wasmBacking.acquire(ctx, uint64(e.recipe.WASMMemoryBytes)) //nolint:gosec // Qualified recipe has a positive, bounded memory limit.
-	if err != nil {
-		return result, err
-	}
 	err = e.withInstanceContext(ctx, func(_ context.Context, instance pdfium.Pdfium) error {
 		doc, pages, err := openPDF(instance, data, maxPages)
 		if err != nil {
@@ -66,15 +61,11 @@ func normalizePDFText(text string) string {
 
 // RenderPDFPage renders any page in a bounded PDFium session.
 func RenderPDFPage(ctx context.Context, data []byte, index int, maxPages int64, maxEdge int) (jpegData []byte, resultErr error) {
-	e, err := newPDFium(QualifiedRecipe(), readProcessRSS)
+	e, err := openPageSession(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, e.Close()) }()
-	e.session, err = wasmBacking.acquire(ctx, uint64(e.recipe.WASMMemoryBytes)) //nolint:gosec // The qualified recipe has a bounded positive limit.
-	if err != nil {
-		return nil, err
-	}
 	err = e.withInstanceContext(ctx, func(_ context.Context, instance pdfium.Pdfium) error {
 		doc, pages, err := openPDF(instance, data, maxPages)
 		if err != nil {
@@ -103,6 +94,18 @@ func RenderPDFPage(ctx context.Context, data []byte, index int, maxPages int64, 
 		return nil
 	})
 	return jpegData, err
+}
+
+func openPageSession(ctx context.Context) (*pdfiumEngine, error) {
+	e, err := newPDFium(QualifiedRecipe(), readProcessRSS)
+	if err != nil {
+		return nil, err
+	}
+	e.session, err = wasmBacking.acquire(ctx, uint64(e.recipe.WASMMemoryBytes)) //nolint:gosec // The qualified recipe has a bounded positive limit.
+	if err != nil {
+		return nil, errors.Join(err, e.Close())
+	}
+	return e, nil
 }
 
 func openPDF(instance pdfium.Pdfium, data []byte, maxPages int64) (references.FPDF_DOCUMENT, int, error) {
@@ -149,15 +152,11 @@ func pageText(instance pdfium.Pdfium, doc references.FPDF_DOCUMENT, index, maxBy
 
 // ScannedPDFPages inspects candidate pages without rendering or disclosing them.
 func ScannedPDFPages(ctx context.Context, data []byte, maxPages int64, limit int) (pages int, scanned []int, resultErr error) {
-	e, err := newPDFium(QualifiedRecipe(), readProcessRSS)
+	e, err := openPageSession(ctx)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, e.Close()) }()
-	e.session, err = wasmBacking.acquire(ctx, uint64(e.recipe.WASMMemoryBytes)) //nolint:gosec // Qualified recipe has a positive bounded limit.
-	if err != nil {
-		return 0, nil, err
-	}
 	err = e.withInstanceContext(ctx, func(_ context.Context, instance pdfium.Pdfium) error {
 		doc, count, err := openPDF(instance, data, maxPages)
 		if err != nil {
@@ -169,32 +168,28 @@ func ScannedPDFPages(ctx context.Context, data []byte, maxPages int64, limit int
 			if err != nil {
 				return err
 			}
-			readable := strings.TrimSpace(text.Text)
-			if readable == "" {
+			if utf8.RuneCountInString(strings.TrimSpace(text.Text)) < 20 {
 				scanned = append(scanned, index)
 				continue
 			}
 			page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: index}}
-			size, err := instance.GetPageSize(&requests.GetPageSize{Page: page})
-			if err != nil {
-				return fmt.Errorf("read PDF page dimensions: %w", err)
-			}
 			count, err := instance.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: page})
 			if err != nil {
 				return fmt.Errorf("count PDF page objects: %w", err)
 			}
-			var boxes []imageBox
 			for i := range count.Count {
 				object, err := instance.FPDFPage_GetObject(&requests.FPDFPage_GetObject{Page: page, Index: i})
 				if err != nil {
 					return fmt.Errorf("read PDF page object: %w", err)
 				}
-				if err := collectImageBoxes(instance, object.PageObject, [6]float64{1, 0, 0, 1, 0, 0}, &boxes); err != nil {
+				found, err := hasImage(instance, object.PageObject)
+				if err != nil {
 					return err
 				}
-			}
-			if len(boxes) > 0 && (utf8.RuneCountInString(readable) < 20 || imageUnionArea(boxes, size.Width, size.Height) >= size.Width*size.Height/2) {
-				scanned = append(scanned, index)
+				if found {
+					scanned = append(scanned, index)
+					break
+				}
 			}
 		}
 		return nil
@@ -202,78 +197,30 @@ func ScannedPDFPages(ctx context.Context, data []byte, maxPages int64, limit int
 	return pages, scanned, err
 }
 
-type imageBox struct{ left, bottom, right, top float64 }
-
-func collectImageBoxes(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, transform [6]float64, boxes *[]imageBox) error {
+func hasImage(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT) (bool, error) {
 	kind, err := instance.FPDFPageObj_GetType(&requests.FPDFPageObj_GetType{PageObject: object})
 	if err != nil {
-		return fmt.Errorf("read PDF object type: %w", err)
+		return false, fmt.Errorf("read PDF object type: %w", err)
 	}
-	switch kind.Type {
-	case enums.FPDF_PAGEOBJ_UNKNOWN, enums.FPDF_PAGEOBJ_TEXT, enums.FPDF_PAGEOBJ_PATH, enums.FPDF_PAGEOBJ_SHADING:
-		return nil
-	case enums.FPDF_PAGEOBJ_FORM:
-		matrix, err := instance.FPDFPageObj_GetMatrix(&requests.FPDFPageObj_GetMatrix{PageObject: object})
+	if kind.Type == enums.FPDF_PAGEOBJ_IMAGE {
+		return true, nil
+	}
+	if kind.Type != enums.FPDF_PAGEOBJ_FORM {
+		return false, nil
+	}
+	count, err := instance.FPDFFormObj_CountObjects(&requests.FPDFFormObj_CountObjects{PageObject: object})
+	if err != nil {
+		return false, fmt.Errorf("count PDF form objects: %w", err)
+	}
+	for i := range count.Count {
+		child, err := instance.FPDFFormObj_GetObject(&requests.FPDFFormObj_GetObject{PageObject: object, Index: uint64(i)})
 		if err != nil {
-			return fmt.Errorf("read PDF form matrix: %w", err)
+			return false, fmt.Errorf("read PDF form object: %w", err)
 		}
-		m := matrix.Matrix
-		a, b, c, d, e, f := float64(m.A), float64(m.B), float64(m.C), float64(m.D), float64(m.E), float64(m.F)
-		t := transform
-		next := [6]float64{t[0]*a + t[2]*b, t[1]*a + t[3]*b, t[0]*c + t[2]*d, t[1]*c + t[3]*d, t[0]*e + t[2]*f + t[4], t[1]*e + t[3]*f + t[5]}
-		count, err := instance.FPDFFormObj_CountObjects(&requests.FPDFFormObj_CountObjects{PageObject: object})
-		if err != nil {
-			return fmt.Errorf("count PDF form objects: %w", err)
+		found, err := hasImage(instance, child.PageObject)
+		if err != nil || found {
+			return found, err
 		}
-		for i := range count.Count {
-			child, err := instance.FPDFFormObj_GetObject(&requests.FPDFFormObj_GetObject{PageObject: object, Index: uint64(i)})
-			if err != nil {
-				return fmt.Errorf("read PDF form object: %w", err)
-			}
-			if err := collectImageBoxes(instance, child.PageObject, next, boxes); err != nil {
-				return err
-			}
-		}
-	case enums.FPDF_PAGEOBJ_IMAGE:
-		bounds, err := instance.FPDFPageObj_GetBounds(&requests.FPDFPageObj_GetBounds{PageObject: object})
-		if err != nil {
-			return fmt.Errorf("read PDF image bounds: %w", err)
-		}
-		box := imageBox{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
-		for _, x := range []float64{float64(bounds.Left), float64(bounds.Right)} {
-			for _, y := range []float64{float64(bounds.Bottom), float64(bounds.Top)} {
-				px, py := transform[0]*x+transform[2]*y+transform[4], transform[1]*x+transform[3]*y+transform[5]
-				box.left, box.right = math.Min(box.left, px), math.Max(box.right, px)
-				box.bottom, box.top = math.Min(box.bottom, py), math.Max(box.top, py)
-			}
-		}
-		*boxes = append(*boxes, box)
 	}
-	return nil
-}
-
-func imageUnionArea(boxes []imageBox, width, height float64) float64 {
-	var xs []float64
-	for i, box := range boxes {
-		boxes[i] = imageBox{max(0, box.left), max(0, box.bottom), min(width, box.right), min(height, box.top)}
-		xs = append(xs, boxes[i].left, boxes[i].right)
-	}
-	sort.Float64s(xs)
-	var area float64
-	for i := 1; i < len(xs); i++ {
-		var spans []imageBox
-		for _, box := range boxes {
-			if box.left < xs[i] && box.right > xs[i-1] && box.top > box.bottom {
-				spans = append(spans, box)
-			}
-		}
-		sort.Slice(spans, func(i, j int) bool { return spans[i].bottom < spans[j].bottom })
-		end, covered := 0.0, 0.0
-		for _, box := range spans {
-			covered += max(0, box.top-max(end, box.bottom))
-			end = max(end, box.top)
-		}
-		area += (xs[i] - xs[i-1]) * covered
-	}
-	return area
+	return false, nil
 }

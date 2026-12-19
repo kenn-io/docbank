@@ -11,14 +11,14 @@
     title = "Photo descriptions",
     planner = planImageReader,
     applier = applyImageReader,
-    ownReader = false,
+    hideReaderNote = false,
   }: {
     session: string;
     onauthfailure: (cause: unknown) => void;
     title?: string;
     planner?: typeof planImageReader;
     applier?: typeof applyImageReader;
-    ownReader?: boolean;
+    hideReaderNote?: boolean;
   } = $props();
 
   let plan = $state.raw<ImageReaderPlan>();
@@ -82,12 +82,12 @@
   });
 </script>
 
-{#if !ownReader || loading || readError || plan?.provider}
+{#if !hideReaderNote || loading || readError || plan?.provider}
   <SettingsSection {title}>
     <div class="reader">
       {#if loading && !plan}
         <p class="loading"><Spinner size={16} /> Reading {title.toLowerCase()} settings…</p>
-      {:else if plan && !managed && !ownReader}
+      {:else if plan && !managed && !hideReaderNote}
         <p>
           No app-managed photo reader is available. If an app set one up, the Docbank log says why
           it isn't used.
@@ -110,7 +110,7 @@
         </div>
         {#if !plan.enabled}
           <p class="note">
-            {#if ownReader}{plan.scope} Pages go to {plan.provider} as images.
+            {#if hideReaderNote}{plan.scope} Pages go to {plan.provider} as images.
             {:else}Turning this on sends photos already in your vault, and new ones, to {plan.provider}
               as
               <span class="nowrap">512-pixel</span> copies.{/if}

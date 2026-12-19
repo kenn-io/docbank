@@ -3,6 +3,7 @@ package vision
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,19 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 )
+
+func textOnlyPDF(pages []string) []byte {
+	objects := []string{"<< /Type /Catalog /Pages 2 0 R >>", ""}
+	var kids []string
+	for _, text := range pages {
+		id := len(objects) + 1
+		kids = append(kids, fmt.Sprintf("%d 0 R", id))
+		content := "BT /F1 12 Tf 72 720 Td (" + text + ") Tj ET"
+		objects = append(objects, fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents %d 0 R >>", id+1), fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content))
+	}
+	objects[1] = fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), len(pages))
+	return mediatest.PDFObjects("text only", objects)
+}
 
 func TestPDFPagesMixed(t *testing.T) {
 	for _, tc := range []struct {
@@ -34,7 +48,7 @@ func TestPDFPagesMixed(t *testing.T) {
 			defer server.Close()
 			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
 			require.NoError(t, err)
-			data := mediatest.PDFTextPages(tc.pages, false)
+			data := textOnlyPDF(tc.pages)
 			upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
 			auth := mediatest.Authorization(p.Descriptor(), upload.Metadata())
 			result, err := document.RenderRendition(t.Context(), p, upload, auth)

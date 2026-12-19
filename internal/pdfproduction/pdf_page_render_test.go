@@ -39,7 +39,7 @@ func TestScannedPDFPages(t *testing.T) {
 	}{
 		{"page numbers over scans", mediatest.PDFScanPages(2, "1", "2"), []int{0, 1}},
 		{"small receipt with page number", mediatest.PDFTextPages([]string{"1"}, false), []int{0}},
-		{"small logo with paragraph", mediatest.PDFTextPages([]string{"a paragraph with sufficient native text"}, false), nil},
+		{"small logo with paragraph", mediatest.PDFTextPages([]string{"a paragraph with sufficient native text"}, false), []int{0}},
 		{"whitespace overlay", mediatest.PDFTextPages([]string{"   "}, false), []int{0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,18 +50,14 @@ func TestScannedPDFPages(t *testing.T) {
 	}
 }
 
-func TestImageUnionArea(t *testing.T) {
-	require.InDelta(t, 40.0, imageUnionArea([]imageBox{{-2, 0, 4, 10}, {0, 0, 4, 10}}, 10, 10), 1e-9)
-	require.InDelta(t, 60.0, imageUnionArea([]imageBox{{0, 0, 4, 10}, {2, 0, 6, 10}}, 10, 10), 1e-9)
-}
-
 func TestScannedPDFImageObjects(t *testing.T) {
 	for _, tc := range []struct {
 		name, objects, drawing string
 		scanned                bool
 	}{
 		{"image in transformed form", "/XObject << /Art 6 0 R >>", "q 2 0 0 2 0 0 cm /Art Do Q", true},
-		{"overlapping images below half", "/XObject << /Photo 5 0 R >>", "q 40 0 0 100 0 0 cm /Photo Do Q q 40 0 0 100 0 0 cm /Photo Do Q", false},
+		{"text without image", "", "", false},
+		{"small image under header", "/XObject << /Photo 5 0 R >>", "q 10 0 0 10 0 0 cm /Photo Do Q", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			content := "BT /F1 8 Tf 1 90 Td (native paragraph with enough readable characters) Tj ET " + tc.drawing

@@ -78,7 +78,7 @@ function open(onauthfailure = vi.fn(), pdf = false) {
       title: "Scanned PDFs",
       planner: planPDFReader,
       applier: applyPDFReader,
-      ownReader: true,
+      hideReaderNote: true,
     });
   return onauthfailure;
 }

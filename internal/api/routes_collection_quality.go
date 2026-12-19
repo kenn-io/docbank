@@ -68,9 +68,8 @@ func selectCollectionProfile(d Deps, name string, builtin bool) (collectionProfi
 func defaultCollectionProfiles(cfg config.Config, names []string) []string {
 	defaults := make([]string, 0, len(names))
 	for _, name := range names {
-		_, hasPhoto := cfg.ProcessingProfiles[strings.TrimSuffix(name, "-pdf-pages")]
 		renderer := cfg.RenditionProfiles[cfg.ProcessingProfiles[name].Rendition]
-		if hasPhoto && strings.HasSuffix(name, "-pdf-pages") && renderer.AdapterContract == document.PDFPagesAdapterContract {
+		if renderer.AdapterContract == document.PDFPagesAdapterContract {
 			continue
 		}
 		defaults = append(defaults, name)

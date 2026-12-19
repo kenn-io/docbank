@@ -905,9 +905,7 @@ written.
 
 ## OCR
 
-Scanned pages have no readable text, an image with fewer than 20 text characters,
-or images covering at least half the page. OCR can read scanned
-text. If an image reader is available, turn on Scanned PDFs in Settings to read
+OCR can read text from pages with fewer than 20 readable characters or any image. If an image reader is available, turn on Scanned PDFs in Settings to read
 scanned pages among the first 20 pages of PDFs, including existing
 PDFs in the vault. This sends those pages as images to the reader and requires
 consent separate from photo descriptions.

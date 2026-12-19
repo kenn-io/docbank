@@ -332,16 +332,19 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 			}
 			provider.mu.Unlock()
 			if tc.encrypted {
-				cfg.Media.PDFPasswordsFile = filepath.Join(root, "passwords")
-				require.NoError(t, os.WriteFile(cfg.Media.PDFPasswordsFile, []byte("synthetic-password\n"), 0600))
-				var err error
+				cfg.Media.PDFPasswordsFile = filepath.Join(t.TempDir(), "passwords")
+				require.NoError(t, os.Chmod(filepath.Dir(cfg.Media.PDFPasswordsFile), 0o700))
+				file, err := safefileio.CreatePrivateFile(cfg.Media.PDFPasswordsFile)
+				require.NoError(t, err)
+				_, err = file.WriteString("synthetic-password\n")
+				require.NoError(t, err)
+				require.NoError(t, file.Close())
 				data, err = mediatest.EncryptPDF(t.Context(), data, "synthetic-password", "synthetic-owner", 128)
 				require.NoError(t, err)
 			}
 			stop, daemon := startImageReaderDaemonAt(t, root, cfg, reader)
 			defer stop()
 			addReaderPDF(t, data, "scan.pdf")
-			addReaderPDF(t, mediatest.PDFTextPages([]string{"ordinary paragraph with enough native text"}, false), "digital.pdf")
 			settleDaemon(t)
 			require.Zero(t, provider.photos.Load())
 			plan, err := daemon.API().PlanPDFReader(t.Context())
