@@ -22,7 +22,7 @@ const PDFPageLimit = 20
 
 func (p *Provider) renderPDFPages(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization) (result document.RenditionResult, renderErr error) {
 	meta := upload.Metadata()
-	if meta.InputKind != document.RenditionInputOriginalFile || meta.ByteLength < 1 || meta.ByteLength > 500<<20 {
+	if meta.ByteLength < 1 || meta.ByteLength > 500<<20 {
 		return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "invalid PDF upload", nil)
 	}
 	operation, err := providerutil.NewOperation(ctx, provider, authorization.ExpiresAt, 0)

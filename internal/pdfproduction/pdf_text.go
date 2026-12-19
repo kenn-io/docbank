@@ -66,9 +66,6 @@ func normalizePDFText(text string) string {
 
 // RenderPDFPage renders any page in a bounded PDFium session.
 func RenderPDFPage(ctx context.Context, data []byte, index int, maxPages int64, maxEdge int) (jpegData []byte, resultErr error) {
-	if maxEdge <= 0 || maxEdge > 1600 {
-		return nil, errors.New("invalid PDF render edge")
-	}
 	e, err := newPDFium(QualifiedRecipe(), readProcessRSS)
 	if err != nil {
 		return nil, err
@@ -90,9 +87,6 @@ func RenderPDFPage(ctx context.Context, data []byte, index int, maxPages int64, 
 		size, err := instance.GetPageSize(&requests.GetPageSize{Page: page})
 		if err != nil {
 			return fmt.Errorf("read PDF page dimensions: %w", err)
-		}
-		if size.Width <= 0 || size.Height <= 0 || math.IsNaN(size.Width) || math.IsNaN(size.Height) || math.IsInf(size.Width, 0) || math.IsInf(size.Height, 0) {
-			return errors.New("invalid PDF page dimensions")
 		}
 		scale := float64(maxEdge) / math.Max(size.Width, size.Height)
 		w, h := max(1, int(math.Round(size.Width*scale))), max(1, int(math.Round(size.Height*scale)))
@@ -164,16 +158,13 @@ func ScannedPDFPages(ctx context.Context, data []byte, maxPages int64, limit int
 	if err != nil {
 		return 0, nil, err
 	}
-	err = e.withInstanceContext(ctx, func(ctx context.Context, instance pdfium.Pdfium) error {
+	err = e.withInstanceContext(ctx, func(_ context.Context, instance pdfium.Pdfium) error {
 		doc, count, err := openPDF(instance, data, maxPages)
 		if err != nil {
 			return err
 		}
 		pages = count
 		for index := 0; index < min(count, limit); index++ {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
 			text, err := pageText(instance, doc, index, 16<<20)
 			if err != nil {
 				return err
@@ -198,7 +189,7 @@ func ScannedPDFPages(ctx context.Context, data []byte, maxPages int64, limit int
 				if err != nil {
 					return err
 				}
-				if err := collectImageBoxes(ctx, instance, object.PageObject, [6]float64{1, 0, 0, 1, 0, 0}, &boxes); err != nil {
+				if err := collectImageBoxes(instance, object.PageObject, [6]float64{1, 0, 0, 1, 0, 0}, &boxes); err != nil {
 					return err
 				}
 			}
@@ -213,10 +204,7 @@ func ScannedPDFPages(ctx context.Context, data []byte, maxPages int64, limit int
 
 type imageBox struct{ left, bottom, right, top float64 }
 
-func collectImageBoxes(ctx context.Context, instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, transform [6]float64, boxes *[]imageBox) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+func collectImageBoxes(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT, transform [6]float64, boxes *[]imageBox) error {
 	kind, err := instance.FPDFPageObj_GetType(&requests.FPDFPageObj_GetType{PageObject: object})
 	if err != nil {
 		return err
@@ -239,7 +227,7 @@ func collectImageBoxes(ctx context.Context, instance pdfium.Pdfium, object refer
 			if err != nil {
 				return err
 			}
-			if err := collectImageBoxes(ctx, instance, child.PageObject, next, boxes); err != nil {
+			if err := collectImageBoxes(instance, child.PageObject, next, boxes); err != nil {
 				return err
 			}
 		}
