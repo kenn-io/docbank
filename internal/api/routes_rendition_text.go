@@ -142,33 +142,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		}
 		selection.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: request.Observed.ProfileFingerprint}
 	} else {
-		name := request.Profile
-		if name == "" && request.Observed == nil && sourceView.Version.MimeType == "application/pdf" {
-			var found string
-			for candidate, configured := range d.Cfg.ProcessingProfiles {
-				if d.Cfg.RenditionProfiles[configured.Rendition].AdapterContract != document.PDFPagesAdapterContract {
-					continue
-				}
-				fingerprint, fingerprintErr := configuredProfileFingerprint(d.Cfg, candidate)
-				if fingerprintErr != nil {
-					return renditionTextReceipt{}, fingerprintErr
-				}
-				_, lookupErr := d.Store.ResolveRenditionText(ctx, store.RenditionTextBinding{
-					NodeID: request.NodeID, NodeRevision: request.Revision, ContentVersionID: request.VersionID,
-					SourceSHA256: request.BlobHash, SourceSize: request.Size, ProfileFingerprint: fingerprint,
-				})
-				if lookupErr == nil {
-					if found != "" {
-						return renditionTextReceipt{State: "profile_required", Source: renditionTextSource{NodeID: sourceView.Node.ID, Revision: sourceView.Node.Revision, VersionID: sourceView.Version.ID, BlobHash: sourceView.Version.BlobHash, Size: sourceView.Version.Size, MediaType: sourceView.Version.MimeType}, Profile: renditionTextProfile{Configuration: "profile_required"}}, nil
-					}
-					found = candidate
-				} else if !errors.Is(lookupErr, store.ErrNotFound) && !errors.Is(lookupErr, store.ErrRenditionTextUnavailable) && !errors.Is(lookupErr, store.ErrRenditionTextFailed) {
-					return renditionTextReceipt{}, FromStoreError(lookupErr)
-				}
-			}
-			name = found
-		}
-		selection, err = selectCollectionProfile(d, name, true)
+		selection, err = selectCollectionProfile(d, request.Profile, true)
 		if err != nil {
 			return renditionTextReceipt{}, err
 		}

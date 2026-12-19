@@ -208,40 +208,6 @@ func TestRenditionTextHTTPResolvesAndStreamsOneVerifiedExactArtifact(t *testing.
 	assert.Equal(t, http.StatusConflict, badResp.StatusCode, badBody)
 }
 
-func TestRenditionTextDefaultsToPublishedPDFReader(t *testing.T) {
-	var cfg config.Config
-	ts, s := newTestServer(t, func(d *api.Deps) {
-		var err error
-		d.Cfg, err = d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "test", Provider: "test", Model: "test", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "TEST_KEY"})
-		require.NoError(t, err)
-		d.Cfg, err = d.Cfg.WithPDFReader(config.ImageReaderProfile)
-		require.NoError(t, err)
-		name := config.ImageReaderProfile + "-pdf-pages"
-		d.Cfg.ProcessingProfiles["archive"] = d.Cfg.ProcessingProfiles[name]
-		delete(d.Cfg.ProcessingProfiles, name)
-		cfg = d.Cfg
-	})
-	hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("%PDF-1.4 synthetic source"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "scan.pdf", hash, size, "application/pdf")
-	require.NoError(t, err)
-	fixture := publishRenditionTextFixture(t, s, cfg, node)
-	resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, map[string]any{
-		"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID,
-		"blob_hash": node.BlobHash, "size": node.Size,
-	})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var receipt struct {
-		State    string `json:"state"`
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(body), &receipt))
-	require.Equal(t, "ready", receipt.State)
-	require.Equal(t, fixture.artifact, receipt.Artifact.ID)
-}
-
 func TestRenditionTextHTTPExactRendition(t *testing.T) {
 	t.Parallel()
 	var cfg config.Config
