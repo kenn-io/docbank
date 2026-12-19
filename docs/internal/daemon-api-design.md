@@ -2,7 +2,7 @@
 type: Guide
 title: Daemon and API design
 description: Describe daemon ownership and API design.
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 # Daemon and API design
 

@@ -1,8 +1,8 @@
 ---
+type: Explanation
 title: How Docbank works
 description: A guided model of vaults, document identity, immutable content, storage, deletion, and recovery.
-type: Explanation
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # How Docbank works

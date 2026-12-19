@@ -1,8 +1,8 @@
 ---
+type: Guide
 title: Multi-store storage
 description: Keep document bytes local first, add filesystem or S3-compatible stores, and move verified content between them.
-type: Guide
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Multi-store storage

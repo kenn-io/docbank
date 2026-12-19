@@ -1,8 +1,8 @@
 ---
+type: Guide
 title: Interactive terminal browser
 description: Browse documents, inspect their details, storage, backups, and permanent history, and move documents to or from trash in the terminal.
-type: Guide
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Interactive terminal browser

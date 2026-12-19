@@ -1,8 +1,8 @@
 ---
+type: Explanation
 title: Visual previews
 description: How Docbank identifies and stores canonical visual derivatives.
-type: Explanation
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Visual previews

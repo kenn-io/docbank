@@ -1,9 +1,8 @@
 ---
-last_edited: 2026-12-14
+type: Guide
 title: Roadmap
 description: What Docbank does today, what it does not do yet, and what is planned.
-type: Guide
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Roadmap

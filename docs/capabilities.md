@@ -1,8 +1,8 @@
 ---
+type: Reference
 title: Capabilities
 description: What Docbank can do today, grouped by task, with links to the guide for each.
-type: Reference
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Capabilities

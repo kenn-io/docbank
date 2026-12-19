@@ -2,7 +2,7 @@
 type: Guide
 title: Follow one document through Docbank
 description: Follow a document through import, organization, search, and backup.
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:22Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 # Follow one document through Docbank
 

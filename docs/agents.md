@@ -1,9 +1,8 @@
 ---
-last_edited: 2026-11-13
+type: Guide
 title: Docbank for agents
 description: Why agents use Docbank, which interface to choose, and how it keeps document automation safe.
-type: Guide
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Docbank for agents

@@ -1,9 +1,8 @@
 ---
-last_edited: 2026-11-29
+type: Guide
 title: Embed in Go
 description: Run Docbank vaults inside a Go application with SQLite or PostgreSQL metadata.
-type: Guide
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Embed in Go

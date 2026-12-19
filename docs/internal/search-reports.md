@@ -2,7 +2,7 @@
 type: Guide
 title: Search reports and evidence inspection
 description: Describe search reports and evidence inspection.
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 # Search reports and evidence inspection
 

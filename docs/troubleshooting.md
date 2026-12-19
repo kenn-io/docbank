@@ -1,8 +1,8 @@
 ---
+type: Guide
 title: Troubleshooting
 description: Diagnose Docbank startup, daemon, import, integrity, update, and HTTP API failures without risking the vault.
-type: Guide
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Troubleshooting

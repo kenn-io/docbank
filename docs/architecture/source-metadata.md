@@ -1,8 +1,8 @@
 ---
+type: Explanation
 title: Source metadata
 description: How Docbank records a limited set of facts found inside original files.
-type: Explanation
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Source metadata

@@ -1,8 +1,8 @@
 ---
+type: Explanation
 title: Audited history
 description: The permanent, tamper-evident history model for protected directory scopes, content versions, backup, agents, and future interactive clients.
-type: Explanation
-generated: {by: codex/gpt-6, at: "2026-12-19T08:29:21Z"}
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T08:37:03Z" }
 ---
 
 # Audited history
