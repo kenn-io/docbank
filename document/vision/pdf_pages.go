@@ -41,7 +41,7 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 	evidence := document.SourceEvidenceV1{ContractVersion: document.SourceEvidenceContractV1, Family: "pdf", UnitKind: document.EvidenceUnitPage, Completeness: document.EvidenceComplete}
 	pages, scanned, err := pdfproduction.ScannedPDFPages(ctx, data, 5000, PDFPageLimit)
 	if err != nil {
-		return document.RenditionResult{}, provider.Classified(document.RenditionErrorTransient, "inspect PDF pages", err)
+		return document.RenditionResult{}, pdfPageError(operation, "inspect PDF pages", err)
 	}
 	var requests, output int
 	for index := 0; index < pages; index++ {
@@ -54,7 +54,7 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 		} else {
 			image, err := pdfproduction.RenderPDFPage(ctx, data, index, 5000, 1600)
 			if err != nil {
-				return document.RenditionResult{}, provider.Classified(document.RenditionErrorTransient, "render PDF page", err)
+				return document.RenditionResult{}, pdfPageError(operation, "render PDF page", err)
 			}
 
 			raw, err := p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, authorization.ExpiresAt)
@@ -102,4 +102,15 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 		return document.RenditionResult{}, err
 	}
 	return document.RenditionResult{Evidence: evidence, Receipt: receipt}, nil
+}
+
+func pdfPageError(operation *providerutil.Operation, message string, err error) error {
+	if operationErr := operation.Check(); operationErr != nil {
+		return operationErr
+	}
+	code := document.RenditionErrorUnsupportedInput
+	if _, ok := errors.AsType[*pdfproduction.RSSLimitError](err); ok || errors.Is(err, context.DeadlineExceeded) {
+		code = document.RenditionErrorCapacity
+	}
+	return provider.Classified(code, message, err)
 }

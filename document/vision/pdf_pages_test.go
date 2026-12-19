@@ -169,3 +169,13 @@ func TestPDFPagesTimeoutDiscardsEarlierPages(t *testing.T) {
 	require.Empty(t, result.Evidence.Units)
 	require.Equal(t, 2, transport.calls)
 }
+
+func TestPDFPagesMalformedInputIsTerminal(t *testing.T) {
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, http.DefaultClient)
+	require.NoError(t, err)
+	upload := mediatest.NewUpload([]byte("%PDF-1.7\ncorrupt"), document.AuthorizedUploadMetadata{Filename: "bad.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+	_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+	var classified *document.RenditionProviderError
+	require.ErrorAs(t, err, &classified)
+	require.Equal(t, document.RenditionErrorUnsupportedInput, classified.Code())
+}

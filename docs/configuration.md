@@ -745,6 +745,7 @@ again. The managing app should keep the forwarder's port fixed across restarts.
 
 Settings also offers Scanned PDFs when an image reader is available. Its consent
 is separate from photo descriptions and includes existing PDFs in the vault.
+Changing the image reader reprocesses every PDF.
 Docbank sends scanned pages among the first 20 pages as images.
 
 A consented explicit build under another provider fingerprint can refresh

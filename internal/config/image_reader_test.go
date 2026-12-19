@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -124,4 +125,13 @@ func TestWithPDFReader(t *testing.T) {
 	require.Equal(t, 524288, derived.ProcessingProfiles[name].MaxDocumentChars)
 	_, err = derived.WithPDFReader(ImageReaderProfile)
 	require.ErrorContains(t, err, "already defined")
+}
+
+func TestWithPDFReaderPreservesLongTimeout(t *testing.T) {
+	cfg, err := Default().WithImageReader(imageReader())
+	require.NoError(t, err)
+	cfg.RenditionProfiles[ImageReaderProfile].Runtime.RequestTimeout = Duration(2 * time.Minute)
+	derived, err := cfg.WithPDFReader(ImageReaderProfile)
+	require.NoError(t, err)
+	require.Equal(t, Duration(2*time.Minute), derived.RenditionProfiles[ImageReaderProfile+"-pdf-pages"].Runtime.RequestTimeout)
 }

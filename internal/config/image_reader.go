@@ -150,7 +150,7 @@ func (c Config) WithPDFReader(photoProfile string) (Config, error) {
 	photo.UploadOptionsFingerprint = h(photo.UploadOptionsFingerprint)
 	photo.MaxDocumentBytes, photo.MaxUnits, photo.MaxResponseBytes = 500<<20, 5000, 1<<20
 	runtime := *photo.Runtime
-	runtime.RequestTimeout = Duration(25 * time.Second)
+	runtime.RequestTimeout = max(runtime.RequestTimeout, Duration(25*time.Second))
 	photo.Runtime = &runtime
 	processing.Rendition, processing.Retrieval = name, name
 	processing.AttachmentPolicyFingerprint = h(processing.AttachmentPolicyFingerprint)

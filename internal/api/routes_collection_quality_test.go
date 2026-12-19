@@ -113,3 +113,29 @@ func TestCollectionQualityKeepsAutomaticPDFProfileUnconfigured(t *testing.T) {
 	require.Empty(t, quality.Collection.Coverage.Profile)
 	require.Nil(t, quality.Collection.Coverage.Counts)
 }
+
+func TestCollectionQualityDefaultsToPhotoReaderWithPDFReader(t *testing.T) {
+	ts, _ := newTestServer(t, func(d *api.Deps) {
+		cfg, err := d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
+		require.NoError(t, err)
+		d.Cfg, err = cfg.WithPDFReader(config.ImageReaderProfile)
+		require.NoError(t, err)
+	})
+	imported := importCollection(t, ts.URL, ts.Client(), "manual.txt", "synthetic manual", nil)
+	for _, query := range []string{"", "?profile=" + config.ImageReaderProfile + "-pdf-pages"} {
+		resp, body := get(t, ts, "/api/v1/collections/"+imported.IngestID+"/quality"+query, nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		var quality struct {
+			Collection struct {
+				Coverage api.ProcessingCoverage `json:"coverage"`
+			} `json:"collection"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(body), &quality))
+		require.Equal(t, "configured", quality.Collection.Coverage.Configuration)
+		want := config.ImageReaderProfile
+		if query != "" {
+			want += "-pdf-pages"
+		}
+		require.Equal(t, want, quality.Collection.Coverage.Profile)
+	}
+}

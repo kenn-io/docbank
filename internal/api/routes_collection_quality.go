@@ -43,11 +43,11 @@ func selectCollectionProfile(d Deps, name string, builtin bool) (collectionProfi
 		}
 	}
 	if name == "" {
-		switch len(selected.Names) {
+		switch names := defaultCollectionProfiles(cfg, selected.Names); len(names) {
 		case 0:
 			return selected, nil
 		case 1:
-			name = selected.Names[0]
+			name = names[0]
 		default:
 			selected.Coverage.Configuration = "profile_required"
 			return selected, nil
@@ -63,6 +63,19 @@ func selectCollectionProfile(d Deps, name string, builtin bool) (collectionProfi
 	selected.Name = name
 	selected.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: fingerprint}
 	return selected, nil
+}
+
+func defaultCollectionProfiles(cfg config.Config, names []string) []string {
+	defaults := make([]string, 0, len(names))
+	for _, name := range names {
+		_, hasPhoto := cfg.ProcessingProfiles[strings.TrimSuffix(name, "-pdf-pages")]
+		renderer := cfg.RenditionProfiles[cfg.ProcessingProfiles[name].Rendition]
+		if hasPhoto && strings.HasSuffix(name, "-pdf-pages") && renderer.AdapterContract == document.PDFPagesAdapterContract {
+			continue
+		}
+		defaults = append(defaults, name)
+	}
+	return defaults
 }
 
 func configuredProfileFingerprint(cfg config.Config, name string) (string, error) {
