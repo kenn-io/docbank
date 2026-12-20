@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/cohere"
 	"go.kenn.io/docbank/document/gemini"
+	"go.kenn.io/docbank/document/openai"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
@@ -1716,7 +1717,7 @@ func (worker *EmbeddingWorker) providerSeesOnlyRenderedInput(descriptor document
 		return false
 	}
 	switch runtime.provider.(type) {
-	case *openaicompat.Client, *document.LocalPhotoProvider, *cohere.Client, *gemini.Client:
+	case *openaicompat.Client, *openai.Client, *document.LocalPhotoProvider, *cohere.Client, *gemini.Client:
 		return true
 	default:
 		return false

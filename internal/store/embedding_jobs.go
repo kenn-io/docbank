@@ -889,6 +889,7 @@ func (s *Store) FailEmbeddingWork(ctx context.Context, claim EmbeddingJobClaim, 
 	if code == EmbeddingFailureProviderUnavailable {
 		state, available = "retry_wait", at.UTC().Add(embeddingRetryDelay(claims))
 	}
+	receipt.ReusedRows = 0 // a failed attempt publishes no rows
 	return s.finishEmbeddingWork(ctx, claim, work, state, code, receipt, at, available)
 }
 
