@@ -312,6 +312,7 @@ func checkAutomaticVideoEmbeddingReconciliation(t *testing.T, open func(*testing
 }
 
 func TestEmbeddingReusableInputs(t *testing.T) {
+	t.Parallel()
 	a := []EmbeddingInputReference{{ID: "a", RenderedChecksum: "first"}, {ID: "b", RenderedChecksum: "second"}}
 	b := []EmbeddingInputReference{{ID: "c", RenderedChecksum: "first"}, {ID: "d", RenderedChecksum: "second"}}
 	require.True(t, reusableEmbeddingInputs(a, b, false))
@@ -325,7 +326,7 @@ func TestEmbeddingReusableCandidateIndex(t *testing.T) {
 	s := newTestStore(t)
 	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+reusableEmbeddingCandidatesSQL, "checksum", "vault", "binding", "kind", "", "fingerprint", 0, "checksum", 1, "original_file", "")
 	require.NoError(t, err)
-	defer rows.Close()
+	defer func() { require.NoError(t, rows.Close()) }()
 	var details []string
 	for rows.Next() {
 		var id, parent, unused int

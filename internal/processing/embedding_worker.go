@@ -1016,13 +1016,13 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 	leaseCtx, stopLease := worker.keepEmbeddingLease(ctx, claim)
 	unlock, lockErr := worker.holds.lockBuild(leaseCtx, work)
 	if lockErr != nil {
-		stopLease()
+		leaseErr := stopLease()
 		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if err := worker.gate.MutateContext(releaseCtx, func() error { return worker.catalog.ReleaseEmbeddingWork(releaseCtx, claim, worker.clock().UTC()) }); err != nil {
 			return ErrEmbeddingPersistence
 		}
-		return lockErr
+		return errors.Join(lockErr, leaseErr)
 	}
 	defer unlock()
 	started := worker.clock().UTC()

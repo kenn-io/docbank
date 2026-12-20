@@ -829,6 +829,7 @@ func TestEmbeddingReuseLockSerializesIdenticalInputs(t *testing.T) {
 }
 
 func TestEmbeddingReuseInputMetadata(t *testing.T) {
+	t.Parallel()
 	a := []document.EmbeddingInput{{HeadingPath: []string{"one"}, SourceSpans: []document.ChunkSpan{{UnitIndex: 0, CharStart: 0, CharEnd: 4}}}}
 	b := []document.EmbeddingInput{{HeadingPath: []string{"one"}, SourceSpans: []document.ChunkSpan{{UnitIndex: 0, CharStart: 0, CharEnd: 4}}}}
 	require.True(t, sameEmbeddingInputMetadata(a, b))
