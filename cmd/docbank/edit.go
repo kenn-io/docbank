@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/kit/safefileio"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/filepublish"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -99,10 +99,15 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 		}
 		conflict := changedBytes && errors.Is(retErr, store.ErrStaleRevision)
 		if conflict && recoverPath != "" {
-			if err := saveRecovery(stagePath, recoverPath); err != nil {
+			published, err := saveRecovery(stagePath, recoverPath)
+			if !published {
+				retErr = errors.Join(retErr, staging.close())
 				retErr = errors.Join(retErr, fmt.Errorf("saving local edits to %q: %w", recoverPath, err))
 				retErr = withHint(retErr, fmt.Sprintf("Local edits could not be saved to %q. The full draft is at %q. Remove it after copying it.", recoverPath, stagePath))
 				return
+			}
+			if err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("saving local edits to %q: %w", recoverPath, err))
 			}
 			retErr = withHint(retErr, fmt.Sprintf("Local edits were saved to %q. Reopen the current vault version and reapply them.", recoverPath))
 		}
@@ -236,27 +241,27 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 	return nil
 }
 
-func saveRecovery(stagePath, recoverPath string) error {
+func saveRecovery(stagePath, recoverPath string) (published bool, retErr error) {
 	source, err := os.Open(stagePath)
 	if err != nil {
-		return err
+		return false, err
 	}
-	dir, err := os.MkdirTemp(filepath.Dir(recoverPath), ".docbank-recovery-*")
+	defer func() { retErr = errors.Join(retErr, source.Close()) }()
+	stage, err := filepublish.CreateStage(filepath.Dir(recoverPath), "docbank-recovery-")
 	if err != nil {
-		return errors.Join(err, source.Close())
+		return false, err
 	}
-	defer os.RemoveAll(dir)
-	tempPath := filepath.Join(dir, "draft")
-	destination, err := safefileio.CreatePrivateFile(tempPath)
-	if err != nil {
-		return errors.Join(err, source.Close())
+	defer func() { retErr = errors.Join(retErr, stage.Cleanup()) }()
+	if _, err = io.Copy(stage.File, source); err != nil {
+		return false, err
 	}
-	_, copyErr := io.Copy(destination, source)
-	err = errors.Join(copyErr, destination.Close(), source.Close())
-	if err == nil {
-		err = os.Link(tempPath, recoverPath)
+	if err = stage.File.Sync(); err != nil {
+		return false, err
 	}
-	return err
+	if err = stage.File.Close(); err != nil {
+		return false, err
+	}
+	return filepublish.Publish(stage.Path(), recoverPath, false)
 }
 
 func editorStderrWriter(stderr io.Writer) io.Writer {

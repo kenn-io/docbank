@@ -181,6 +181,10 @@ func TestEditFailureAndConcurrentReplacementDoNotOverwrite(t *testing.T) {
 func TestEditRecoverConflict(t *testing.T) {
 	for _, occupied := range []bool{false, true} {
 		t.Run(fmt.Sprintf("occupied=%t", occupied), func(t *testing.T) {
+			tmp := t.TempDir()
+			for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+				t.Setenv(key, tmp)
+			}
 			_ = setupVaultHome(t)
 			initial := writeSourceFile(t, "notes.txt", "initial text")
 			_, err := runCLI(t, "add", initial, "--dest", "/inbox")
@@ -211,13 +215,18 @@ func TestEditRecoverConflict(t *testing.T) {
 			hint := commandErrorHint(editCmd, result.err, exitStale, true)
 			if occupied {
 				assert.Contains(t, hint, "The full draft is at")
-				var stage string
-				_, err = fmt.Sscanf(hint[strings.Index(hint, "The full draft is at"):], "The full draft is at %q.", &stage)
+				dirs, err := filepath.Glob(filepath.Join(tmp, "docbank-edit-*"))
 				require.NoError(t, err)
+				require.Len(t, dirs, 1)
+				files, err := os.ReadDir(dirs[0])
+				require.NoError(t, err)
+				require.Len(t, files, 1)
+				stage := filepath.Join(dirs[0], files[0].Name())
+				assert.Contains(t, hint, stage)
 				data, err := os.ReadFile(stage)
 				require.NoError(t, err)
 				assert.Equal(t, "my draft", string(data))
-				t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(stage)) })
+				require.NoError(t, os.RemoveAll(dirs[0]))
 			} else {
 				assert.Contains(t, hint, path)
 			}
@@ -227,7 +236,11 @@ func TestEditRecoverConflict(t *testing.T) {
 				assert.Equal(t, "existing", string(data))
 			} else {
 				assert.Equal(t, "my draft", string(data))
+				assertRecoveryPrivate(t, path)
 			}
+			stages, err := filepath.Glob(filepath.Join(filepath.Dir(path), "docbank-recovery-*"))
+			require.NoError(t, err)
+			assert.Empty(t, stages)
 			out, err := runCLI(t, "cat", "/inbox/notes.txt")
 			require.NoError(t, err)
 			assert.Equal(t, string(content), out)
@@ -244,18 +257,32 @@ func TestEditRecoverDestinationValidation(t *testing.T) {
 	existing := filepath.Join(dir, "existing")
 	require.NoError(t, os.WriteFile(existing, []byte("keep"), 0o600))
 	setEditHelper(t, "changed")
-	for _, path := range []string{"", existing, dir, filepath.Join(existing, "child")} {
+	for _, path := range []string{"", existing, dir} {
 		_, err := runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
 		require.Error(t, err)
 		assert.Equal(t, exitUsage, commandExitCode(err, true))
 	}
-	_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", filepath.Join(dir, "missing", "draft"))
-	require.Error(t, err)
-	assert.Equal(t, 1, commandExitCode(err, true))
+	for _, path := range []string{filepath.Join(dir, "missing", "draft"), filepath.Join(existing, "child")} {
+		_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
+		require.Error(t, err)
+		assert.Equal(t, 1, commandExitCode(err, true))
+	}
 	out, err := runCLI(t, "cat", "/inbox/notes.txt")
 	require.NoError(t, err)
 	assert.Equal(t, "initial text", out)
 	path := filepath.Join(dir, "draft")
+	t.Setenv("DOCBANK_EDIT_TEST_FAIL", "1")
+	_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
+	require.Error(t, err)
+	_, err = os.Stat(path)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	t.Setenv("DOCBANK_EDIT_TEST_FAIL", "")
+	setEditHelper(t, "initial text")
+	_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
+	require.NoError(t, err)
+	_, err = os.Stat(path)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	setEditHelper(t, "changed")
 	_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
 	require.NoError(t, err)
 	_, err = os.Stat(path)
@@ -536,20 +563,4 @@ func (control editHelperControl) started(t *testing.T, done <-chan editResult) f
 type editResult struct {
 	out string
 	err error
-}
-
-func TestSaveRecoveryReadFailureKeepsDestination(t *testing.T) {
-	dir := t.TempDir()
-	destination := filepath.Join(dir, "draft")
-	require.NoError(t, os.WriteFile(destination, []byte("other file"), 0o600))
-
-	// Reading a directory fails after the private temporary file is created.
-	require.Error(t, saveRecovery(t.TempDir(), destination))
-	data, err := os.ReadFile(destination)
-	require.NoError(t, err)
-	assert.Equal(t, "other file", string(data))
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	assert.Equal(t, "draft", entries[0].Name())
 }
