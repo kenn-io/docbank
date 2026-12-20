@@ -211,9 +211,10 @@ func TestEditRecoverConflict(t *testing.T) {
 			sum := sha256.Sum256(content)
 			_, err = c.ReplaceContent(t.Context(), node.ID, node.Revision, node.MimeType, hex.EncodeToString(sum[:]), int64(len(content)), bytes.NewReader(content))
 			require.NoError(t, err)
-			if failure == "occupied" {
+			switch failure {
+			case "occupied":
 				require.NoError(t, os.WriteFile(path, []byte("existing"), 0o600))
-			} else if failure == "missing-parent" {
+			case "missing-parent":
 				require.NoError(t, os.Remove(parent))
 			}
 			release()
@@ -239,12 +240,13 @@ func TestEditRecoverConflict(t *testing.T) {
 				assert.Contains(t, hint, "Local edits were saved to "+strconv.Quote(path))
 			}
 			data, err := os.ReadFile(path)
-			if failure == "missing-parent" {
+			switch failure {
+			case "missing-parent":
 				require.ErrorIs(t, err, os.ErrNotExist)
-			} else if failure == "occupied" {
+			case "occupied":
 				require.NoError(t, err)
 				assert.Equal(t, "existing", string(data))
-			} else {
+			default:
 				require.NoError(t, err)
 				assert.Equal(t, "my draft", string(data))
 				assertRecoveryPrivate(t, path)
