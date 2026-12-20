@@ -613,6 +613,7 @@ func TestAdaptersCombinedExifCapture(t *testing.T) {
 	record, _, err := DeriveDocumentEvents(documentEventInput("image/jpeg", []document.SourceMetadataFieldV1{field}))
 	require.NoError(t, err)
 	event := requireEventKind(t, record.Events, "captured")
+	require.Equal(t, "2024-06-02T00:30:00.25", event.DateValue)
 	require.Equal(t, 2, event.FractionDigits)
 	require.Equal(t, "+02:00", event.ZoneText)
 	require.NotNil(t, event.OffsetSeconds)

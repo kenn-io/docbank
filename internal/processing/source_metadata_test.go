@@ -1813,12 +1813,11 @@ func TestSourceMetadataExifCaptureCompanionsInPhotos(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tiff := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00"), tiffASCII(0x9291, tc.fraction), tiffASCII(0x9011, tc.offset)})
-			segment := append([]byte("Exif\x00\x00"), tiff...)
-			app1 := []byte{0xff, 0xe1, 0, 0}
-			binary.BigEndian.PutUint16(app1[2:], uint16(len(segment)+2))
-			base := mediatest.JPEG(40, 30, color.Black)
-			jpeg := append(append(append(append([]byte{}, base[:2]...), app1...), segment...), base[2:]...)
-			for _, data := range [][]byte{tiff, jpeg} {
+			inputs := [][]byte{tiff}
+			if tc.name == "both" {
+				inputs = append(inputs, jpegWithExif(tiff))
+			}
+			for _, data := range inputs {
 				metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
 				require.NoError(t, err)
 				stamp, ok := sourceMetadataTimestamp(metadata, "created")
@@ -1933,6 +1932,8 @@ func TestSourceMetadataExifLongCompanions(t *testing.T) {
 			}
 			if n == 70000 {
 				require.Contains(t, sourceMetadataWarningCodes(metadata), "value_too_large")
+			} else {
+				require.Empty(t, metadata.Warnings)
 			}
 		})
 	}
@@ -1964,26 +1965,19 @@ func TestSourceMetadataExifCompanionWithExistingZoneOrFraction(t *testing.T) {
 	for _, date := range []string{"2024-06-02T00:30:00Z", "2024-06-02T00:30:00.123", "2024-06-02T00:30:00.123+02:00"} {
 		t.Run(date, func(t *testing.T) {
 			tiff := syntheticTIFF(42, []syntheticTIFFEntry{tiffASCII(0x010f, "Camera")}, []syntheticTIFFEntry{tiffASCII(0x9003, date), tiffASCII(0x9291, "25")})
-			payload := append([]byte("Exif\x00\x00"), tiff...)
-			header := []byte{0xff, 0xe1, 0, 0}
-			binary.BigEndian.PutUint16(header[2:], uint16(len(payload)+2))
-			base := mediatest.JPEG(40, 30, color.Black)
-			jpeg := append(append(append(append([]byte{}, base[:2]...), header...), payload...), base[2:]...)
-			for _, data := range [][]byte{tiff, jpeg} {
-				metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
-				require.NoError(t, err)
-				stamp, ok := sourceMetadataTimestamp(metadata, "created")
-				require.True(t, ok)
-				require.Equal(t, date, stamp.Normalized)
-				cameraMake, ok := sourceMetadataString(metadata, "image.exif.camera_make")
-				require.True(t, ok)
-				require.Equal(t, "Camera", cameraMake)
-				_, ok = sourceMetadataString(metadata, "image.exif.subsec_time_original")
-				require.False(t, ok)
-				require.Len(t, metadata.Warnings, 1)
-				require.Equal(t, "unparseable_metadata", metadata.Warnings[0].Code)
-				require.Equal(t, "SubSecTimeOriginal", metadata.Warnings[0].SourceField)
-			}
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), tiff)
+			require.NoError(t, err)
+			stamp, ok := sourceMetadataTimestamp(metadata, "created")
+			require.True(t, ok)
+			require.Equal(t, date, stamp.Normalized)
+			cameraMake, ok := sourceMetadataString(metadata, "image.exif.camera_make")
+			require.True(t, ok)
+			require.Equal(t, "Camera", cameraMake)
+			_, ok = sourceMetadataString(metadata, "image.exif.subsec_time_original")
+			require.False(t, ok)
+			require.Len(t, metadata.Warnings, 1)
+			require.Equal(t, "unparseable_metadata", metadata.Warnings[0].Code)
+			require.Equal(t, "SubSecTimeOriginal", metadata.Warnings[0].SourceField)
 		})
 	}
 }
