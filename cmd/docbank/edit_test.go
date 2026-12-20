@@ -178,6 +178,90 @@ func TestEditFailureAndConcurrentReplacementDoNotOverwrite(t *testing.T) {
 	assert.Equal(t, string(concurrent), out)
 }
 
+func TestEditRecoverConflict(t *testing.T) {
+	for _, occupied := range []bool{false, true} {
+		t.Run(fmt.Sprintf("occupied=%t", occupied), func(t *testing.T) {
+			_ = setupVaultHome(t)
+			initial := writeSourceFile(t, "notes.txt", "initial text")
+			_, err := runCLI(t, "add", initial, "--dest", "/inbox")
+			require.NoError(t, err)
+			path := filepath.Join(t.TempDir(), "draft.txt")
+			setEditHelper(t, "my draft")
+			editor := holdEditHelper(t)
+			done := make(chan editResult, 1)
+			go func() {
+				out, err := runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
+				done <- editResult{out, err}
+			}()
+			release := editor.started(t, done)
+			c, err := daemonconn.Ensure(t.Context())
+			require.NoError(t, err)
+			node, err := c.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/inbox/notes.txt"}})
+			require.NoError(t, err)
+			content := []byte("other writer")
+			sum := sha256.Sum256(content)
+			_, err = c.ReplaceContent(t.Context(), node.ID, node.Revision, node.MimeType, hex.EncodeToString(sum[:]), int64(len(content)), bytes.NewReader(content))
+			require.NoError(t, err)
+			if occupied {
+				require.NoError(t, os.WriteFile(path, []byte("existing"), 0o600))
+			}
+			release()
+			result := <-done
+			require.Equal(t, exitStale, commandExitCode(result.err, true))
+			hint := commandErrorHint(editCmd, result.err, exitStale, true)
+			if occupied {
+				assert.Contains(t, hint, "The full draft is at")
+				var stage string
+				_, err = fmt.Sscanf(hint[strings.Index(hint, "The full draft is at"):], "The full draft is at %q.", &stage)
+				require.NoError(t, err)
+				data, err := os.ReadFile(stage)
+				require.NoError(t, err)
+				assert.Equal(t, "my draft", string(data))
+				t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(stage)) })
+			} else {
+				assert.Contains(t, hint, path)
+			}
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			if occupied {
+				assert.Equal(t, "existing", string(data))
+			} else {
+				assert.Equal(t, "my draft", string(data))
+			}
+			out, err := runCLI(t, "cat", "/inbox/notes.txt")
+			require.NoError(t, err)
+			assert.Equal(t, string(content), out)
+		})
+	}
+}
+
+func TestEditRecoverDestinationValidation(t *testing.T) {
+	_ = setupVaultHome(t)
+	initial := writeSourceFile(t, "notes.txt", "initial text")
+	_, err := runCLI(t, "add", initial, "--dest", "/inbox")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "existing")
+	require.NoError(t, os.WriteFile(existing, []byte("keep"), 0o600))
+	setEditHelper(t, "changed")
+	for _, path := range []string{"", existing, dir, filepath.Join(existing, "child")} {
+		_, err := runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
+		require.Error(t, err)
+		assert.Equal(t, exitUsage, commandExitCode(err, true))
+	}
+	_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", filepath.Join(dir, "missing", "draft"))
+	require.Error(t, err)
+	assert.Equal(t, 1, commandExitCode(err, true))
+	out, err := runCLI(t, "cat", "/inbox/notes.txt")
+	require.NoError(t, err)
+	assert.Equal(t, "initial text", out)
+	path := filepath.Join(dir, "draft")
+	_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
+	require.NoError(t, err)
+	_, err = os.Stat(path)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
 func TestEditDoesNotWaitForEditorChildInheritingStderr(t *testing.T) {
 	_ = setupVaultHome(t)
 	initial := writeSourceFile(t, "notes.txt", "initial text")

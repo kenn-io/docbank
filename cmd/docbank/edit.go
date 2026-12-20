@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/safefileio"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
@@ -23,9 +24,10 @@ import (
 )
 
 var (
-	editEditor   string
-	editMIMEType string
-	editProgress string
+	editEditor    string
+	editMIMEType  string
+	editProgress  string
+	editRecoverTo string
 )
 
 var editCmd = &cobra.Command{
@@ -59,6 +61,20 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 	if err != nil {
 		return err
 	}
+	var recoverPath string
+	if cmd.Flags().Changed("recover-to") {
+		if editRecoverTo == "" {
+			return usageError(errors.New("recovery destination is empty"))
+		}
+		recoverPath, err = prepareNewDestination("recovery destination", editRecoverTo)
+		if err != nil {
+			parent, statErr := os.Stat(filepath.Dir(editRecoverTo))
+			if statErr == nil && !parent.IsDir() {
+				return usageError(fmt.Errorf("recovery destination parent is not a directory: %q", filepath.Dir(editRecoverTo)))
+			}
+			return err
+		}
+	}
 	renderer := newBackupProgressRenderer(cmd.ErrOrStderr(), progressMode)
 	defer renderer.finish()
 
@@ -80,19 +96,29 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 	}
 	stageRemoved := false
 	changedBytes := false
+	var stagePath string
 	defer func() {
 		if stageRemoved {
 			return
+		}
+		conflict := changedBytes && errors.Is(retErr, store.ErrStaleRevision)
+		if conflict && recoverPath != "" {
+			if err := saveRecovery(stagePath, recoverPath); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("saving local edits to %q: %w", recoverPath, err))
+				retErr = withHint(retErr, fmt.Sprintf("Local edits could not be saved to %q. The full draft is at %q.", recoverPath, stagePath))
+				return
+			}
+			retErr = withHint(retErr, fmt.Sprintf("Local edits were saved to %q. Reopen the current vault version and reapply them.", recoverPath))
 		}
 		if cleanupErr := staging.removeAll(); cleanupErr != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("removing private edit staging: %w", cleanupErr))
 			return
 		}
-		if changedBytes && errors.Is(retErr, store.ErrStaleRevision) {
+		if conflict && recoverPath == "" {
 			retErr = withHint(retErr, "Local edits were discarded. Reopen the current vault version before editing again.")
 		}
 	}()
-	stagePath, err := stageCurrentVersion(cmd.Context(), c, node, staging, renderer)
+	stagePath, err = stageCurrentVersion(cmd.Context(), c, node, staging, renderer)
 	if err != nil {
 		return fmt.Errorf("staging %q: %w", vaultPath, err)
 	}
@@ -212,6 +238,25 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 		return fmt.Errorf("writing edit result: %w", err)
 	}
 	return nil
+}
+
+func saveRecovery(stagePath, recoverPath string) error {
+	source, err := os.Open(stagePath)
+	if err != nil {
+		return err
+	}
+	destination, err := safefileio.CreatePrivateFile(recoverPath)
+	if err != nil {
+		return errors.Join(err, source.Close())
+	}
+	_, copyErr := io.Copy(destination, source)
+	err = errors.Join(copyErr, destination.Close(), source.Close())
+	if err != nil {
+		if removeErr := os.Remove(recoverPath); removeErr != nil {
+			err = errors.Join(err, removeErr)
+		}
+	}
+	return err
 }
 
 func editorStderrWriter(stderr io.Writer) io.Writer {
@@ -384,5 +429,7 @@ func init() {
 		"set the media type on the new version instead of preserving the current type")
 	editCmd.Flags().StringVar(&editProgress, "progress", "auto",
 		"progress output mode: auto, bar, or plain")
+	editCmd.Flags().StringVar(&editRecoverTo, "recover-to", "",
+		"save changed edits here if the document changes while editing; the file must not exist")
 	registerGroupedCommand(documentCmd, editCmd, "edit")
 }

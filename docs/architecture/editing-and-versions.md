@@ -135,6 +135,8 @@ command-line parsing so quoted executable paths and backslashes stay intact.
 Docbank does not invoke a shell, and the editor must wait until you close the
 file.
 
+With `--recover-to`, a revision conflict saves changed edits privately to a new local file.
+
 After the editor exits successfully, Docbank hashes the result. If the bytes and
 media type did not change, Docbank creates no version. If something changed,
 Docbank uploads the file through the same verified replacement contract as

@@ -953,7 +953,7 @@ versioned operation while sharing the existing blob.
 ## docbank document edit
 
 ```text
-docbank document edit <path-or-id> [--editor <command>] [--mime-type <type>] [--progress auto|bar|plain]
+docbank document edit <path-or-id> [--editor <command>] [--mime-type <type>] [--progress auto|bar|plain] [--recover-to <local-file>]
 ```
 
 Download the current immutable version into a private temporary directory,
@@ -963,6 +963,8 @@ file in a blocking editor. `--editor` takes precedence over `VISUAL`, then
 commands use shell-style quoting on Unix and native Windows command-line
 parsing on Windows, and run directly without a shell. Configure GUI editors to
 wait, such as `VISUAL='code --wait'`.
+
+Use `--recover-to <local-file>` to save changed edits privately if a revision conflict occurs. The destination must not exist and is never overwritten. The command still exits 4. If saving fails, the error identifies the staged draft.
 
 After the editor exits cleanly, Docbank hashes the staged file. If its bytes
 and media type did not change, Docbank reports the existing version without
