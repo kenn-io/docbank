@@ -18073,6 +18073,7 @@ components:
         phase:
           type: string
         provider_calls:
+          description: Embedding provider invocations (batches), not HTTP requests.
           format: int64
           minimum: 0
           type: integer

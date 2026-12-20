@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/docbank/document/cohere"
 	"go.kenn.io/docbank/document/gemini"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/openai"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
@@ -784,6 +785,7 @@ func TestEmbeddingReuseProviderInputKeys(t *testing.T) {
 	}{
 		{&embeddingWorkerProvider{descriptor: descriptor}, false},
 		{&openaicompat.Client{}, true},
+		{&openai.Client{}, true},
 		{&document.LocalPhotoProvider{}, true},
 		{&cohere.Client{}, true},
 		{&gemini.Client{}, true},

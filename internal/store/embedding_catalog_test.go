@@ -242,7 +242,7 @@ func TestEmbeddingJobCatalogClaimsRetriesAndResumesDurably(t *testing.T) {
 			ProviderCalls: 3, ReusedRows: 1, Retries: 2, Elapsed: time.Second, FailureCode: string(EmbeddingFailureProviderUnavailable)}, at.Add(time.Minute)))
 	status, err := s.EmbeddingJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
-	assert.Equal(t, 1, status.ReusedRows)
+	assert.Zero(t, status.ReusedRows, "failed attempts did not publish reused rows")
 	assert.Equal(t, 3, status.ProviderCalls)
 
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "worker-b", at.Add(time.Minute), 5*time.Minute, []string{record.VectorSpace.Descriptor.Fingerprint})
@@ -264,7 +264,7 @@ func TestEmbeddingJobCatalogClaimsRetriesAndResumesDurably(t *testing.T) {
 	status, err = restored.EmbeddingJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, 3, status.ProviderCalls)
-	assert.Equal(t, 2, status.ReusedRows)
+	assert.Zero(t, status.ReusedRows, "failed attempts did not publish reused rows")
 }
 
 func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*testing.T) *Store) {
