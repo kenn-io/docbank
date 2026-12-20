@@ -1,5 +1,5 @@
 ---
-type: Guide
+type: Explanation
 title: Daemon and API design
 description: Contributor contracts for vault ownership, daemon discovery, and the HTTP API.
 generated: { by: human:rodboev, at: "2026-12-16T13:48:43Z" }

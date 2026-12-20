@@ -1,5 +1,5 @@
 ---
-type: Guide
+type: Explanation
 title: Search reports and evidence inspection
 description: How search reports capture dated counts, frozen evidence, and verification receipts.
 generated: { by: human:rodboev, at: "2026-11-13T03:05:13Z" }

@@ -1,5 +1,5 @@
 ---
-type: Guide
+type: Reference
 title: Roadmap
 description: What Docbank does today, what it does not do yet, and what is planned.
 generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-14T18:24:32Z" }

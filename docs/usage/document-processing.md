@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: Document processing
-description: Preview, consent to, and run document processing without changing original versions.
+description: Preview, consent to, and run document processing. The original version is never changed.
 generated: { by: human:rodboev, at: "2026-12-19T04:03:15Z" }
 ---
 
