@@ -81,8 +81,10 @@ func enumSchema(values ...string) schema { return schema{"type": "string", "enum
 
 func booleanSchema() schema { return schema{"type": "boolean"} }
 
+const minField = "minimum"
+
 func integerSchema(minimum, maximum int64) schema {
-	result := schema{"type": "integer", "minimum": minimum}
+	result := schema{"type": "integer", minField: minimum}
 	if maximum > 0 {
 		result["maximum"] = maximum
 	}
@@ -926,7 +928,7 @@ func getProcessingStatusSchemas() (schema, schema) {
 	output := rootObjectSchema(withPrivateCache(schema{
 		schemaJobIDField: sha256Schema(), "content_version_id": uuidSchema(), schemaStateField: stringSchema(64), "phase": stringSchema(64),
 		"failure_code": stringSchema(64), "embedding_job_ids": arraySchema(sha256Schema(), 64),
-		"completed_bindings": integerSchema(0, 64), "reused_rows": integerSchema(0, 0), "provider_calls": schema{"type": "integer", "minimum": 0, "description": "Embedding provider invocations (batches), not HTTP requests."},
+		"completed_bindings": integerSchema(0, 64), "reused_rows": integerSchema(0, 0), "provider_calls": schema{"type": "integer", minField: 0, "description": "Embedding provider invocations (batches), not HTTP requests."},
 	}), cacheRequired(schemaJobIDField, schemaStateField, "phase", "embedding_job_ids", "completed_bindings", "reused_rows", "provider_calls")...)
 	return input, output
 }

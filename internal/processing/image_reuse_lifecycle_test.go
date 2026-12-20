@@ -29,6 +29,7 @@ func (b *imageReuseBackend) Encode(_ context.Context, _ int, inputs []embedclien
 }
 
 func TestImageEmbeddingReuseLifecycle(t *testing.T) {
+	t.Parallel()
 	f := newPhotoDescriptionFixture(t)
 	profile, descriptor, err := config.LocalPhotos()
 	require.NoError(t, err)
