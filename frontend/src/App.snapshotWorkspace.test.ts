@@ -106,7 +106,17 @@ function snapshot(
   };
 }
 
-it.each(["step", "expired", "page error", "denied", "exhausted", "closed", "locked"] as const)(
+it.each([
+  "step",
+  "expired",
+  "page error",
+  "denied",
+  "exhausted",
+  "closed",
+  "locked",
+  "denied after page error",
+  "step after page error",
+] as const)(
   "keeps the frozen reader and its list in sync when the next step is %s",
   async (outcome) => {
     history.replaceState(
@@ -166,7 +176,7 @@ it.each(["step", "expired", "page error", "denied", "exhausted", "closed", "lock
       if (url.endsWith("/pages")) {
         const { cursor } = JSON.parse(String(init?.body));
         cursors.push(cursor);
-        if (outcome === "expired" || outcome === "page error")
+        if (outcome === "expired" || outcome.includes("page error"))
           return Response.json(
             { detail: "Page unavailable" },
             { status: outcome === "expired" ? 410 : 500 },
@@ -181,6 +191,8 @@ it.each(["step", "expired", "page error", "denied", "exhausted", "closed", "lock
       }
       const id = Number(/^\/api\/v1\/nodes\/(\d+)$/.exec(url)?.[1]);
       if (id) {
+        if (id === 49 && outcome === "denied after page error")
+          return Response.json({ detail: "File unavailable" }, { status: 403 });
         if (id === 101 && outcome === "denied")
           return Response.json({ detail: "File unavailable" }, { status: 403 });
         if (id === 101 && outcome === "locked") {
@@ -227,7 +239,7 @@ it.each(["step", "expired", "page error", "denied", "exhausted", "closed", "lock
     await fireEvent.click(next);
     if (outcome === "closed" || outcome === "locked") {
       await waitFor(() => expect(release).toBeTypeOf("function"));
-      expect(next.disabled).toBe(true);
+      expect(next.disabled).toBe(false);
       await fireEvent.click(next);
       expect(cursors).toEqual(outcome === "closed" ? ["middle"] : ["middle", "last"]);
       await fireEvent.click(
@@ -267,6 +279,20 @@ it.each(["step", "expired", "page error", "denied", "exhausted", "closed", "lock
       );
       return;
     }
+    if (outcome === "denied after page error" || outcome === "step after page error") {
+      await within(dialog).findByText("Page unavailable");
+      await act(() => new Promise((resolve) => setTimeout(resolve)));
+      await fireEvent.click(previous);
+      if (outcome === "step after page error") {
+        await within(dialog).findByText("Document 49 of 101");
+        expect(within(dialog).queryByText("Page unavailable")).toBeNull();
+      } else {
+        await within(dialog).findByText("File unavailable");
+        expect(within(dialog).queryByText("Page unavailable")).toBeNull();
+        expect(nav.getByText("Document 50 of 101")).toBeTruthy();
+      }
+      return;
+    }
     if (outcome === "expired") {
       await within(dialog).findByText("These results expired. Run the query again to continue.");
       expect(previous.disabled).toBe(true);
@@ -276,8 +302,7 @@ it.each(["step", "expired", "page error", "denied", "exhausted", "closed", "lock
       await fireEvent.click(next);
       expect(cursors).toEqual(["middle", "last"]);
     } else {
-      await waitFor(() => expect(next.disabled).toBe(false));
-      if (outcome === "page error") await within(dialog).findByRole("alert");
+      await within(dialog).findByRole("alert");
       expect(cursors).toEqual(outcome === "page error" ? ["middle"] : ["middle", "last"]);
     }
     expect(nav.getByText("Document 50 of 101")).toBeTruthy();

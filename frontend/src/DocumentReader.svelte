@@ -47,7 +47,6 @@
       canNext: boolean;
       expired: boolean;
       error: string;
-      pending: boolean;
     };
     onstep?: (direction: "previous" | "next") => void | Promise<void>;
   } = $props();
@@ -115,14 +114,14 @@
           <Button
             size="sm"
             surface="soft"
-            disabled={!navigation.canPrevious || navigation.expired || navigation.pending}
+            disabled={!navigation.canPrevious || navigation.expired}
             onclick={() => void onstep?.("previous")}>Previous</Button
           >
           <span aria-live="polite">Document {navigation.position + 1} of {navigation.total}</span>
           <Button
             size="sm"
             surface="soft"
-            disabled={!navigation.canNext || navigation.expired || navigation.pending}
+            disabled={!navigation.canNext || navigation.expired}
             onclick={() => void onstep?.("next")}>Next</Button
           >
         </nav>

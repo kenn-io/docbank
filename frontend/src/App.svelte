@@ -1513,6 +1513,8 @@
   let reader = $state<{ source: SelectedSource; revision: number }>();
   let readerRequest = 0;
   let readerStep = $state<AbortController>();
+  // The page error that predates the reader's latest step, which that step's result replaces.
+  let readerStaleError = $state<unknown>();
   let loading = $state(false);
   let searchPending = $state(false);
   // The search to run again: the pending one, else the one shown. The box may hold an unsent draft.
@@ -2000,7 +2002,6 @@
   const readerNavigation = $derived.by(() => {
     const source = reader?.source;
     if (!source || source.key !== selectedSource?.key) return;
-    const pending = readerStep !== undefined;
     if (source.kind === "snapshot" && snapshotPage && selectedSnapshotPosition !== undefined) {
       return {
         position: selectedSnapshotPosition,
@@ -2008,8 +2009,10 @@
         canPrevious: snapshot.canNavigate("previous", rowHasReader),
         canNext: snapshot.canNavigate("next", rowHasReader),
         expired: snapshot.state.status === "expired",
-        error: snapshot.state.error?.message || error,
-        pending,
+        error:
+          error ||
+          (snapshot.state.error === readerStaleError ? "" : snapshot.state.error?.message) ||
+          "",
       };
     }
     if (source.kind === "live" && !snapshotActive && readerLiveIndex >= 0) {
@@ -2020,7 +2023,6 @@
         canNext: !!liveReaderTarget("next"),
         expired: false,
         error,
-        pending,
       };
     }
   });
@@ -3633,6 +3635,7 @@
   ): Promise<void> {
     if (!source || !hasDocumentReader(source)) return;
     const request = ++readerRequest;
+    readerStaleError = undefined;
     const session = webSession;
     try {
       const authorizedRevision =
@@ -3648,6 +3651,7 @@
     readerRequest++;
     readerStep?.abort();
     readerStep = undefined;
+    readerStaleError = undefined;
     reader = undefined;
   }
 
@@ -3664,6 +3668,7 @@
     if (!from || !readerNavigation || readerStep) return;
     const operation = new AbortController();
     readerStep = operation;
+    readerStaleError = snapshot.state.error;
     error = "";
     const request = ++readerRequest;
     const session = webSession;
