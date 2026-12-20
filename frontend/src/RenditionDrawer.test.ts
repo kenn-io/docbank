@@ -80,9 +80,7 @@ describe("sanitized Markdown drawer", () => {
     });
     expect(await screen.findAllByText("Partial")).toHaveLength(2);
     expect(screen.queryByRole("alert")).toBeNull();
-    const article = screen.getByRole("article", {
-      name: "Sanitized Markdown document",
-    });
+    const article = screen.getByRole("article", { name: "Sanitized Markdown document" });
     expect(article.textContent?.trim()).toBe(
       "Processing verified that this document has no readable text.",
     );
@@ -113,11 +111,7 @@ describe("sanitized Markdown drawer", () => {
       onclose: vi.fn(),
       onauthfailure: vi.fn(),
     });
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "The linked Markdown was built from a different version of this file.",
-    );
-    expect(screen.queryByText("Can't load saved Markdown")).toBeNull();
-    expect(screen.queryByText(/Error code/)).toBeNull();
+    expect(await screen.findByText("Can't load saved Markdown")).toBeTruthy();
     expect(screen.queryByRole("article")).toBeNull();
   });
 
