@@ -97,7 +97,7 @@ checks liveness; see [Probe liveness and readiness](#probe-liveness-and-readines
 
 ## Probe liveness and readiness
 
-Use `/health`, or no probe, for restart decisions. The image's built-in health check waits for the vault upgrade to finish and the full handler to serve requests. It doesn't check database health. Compose can wait for it before starting a dependent service:
+Use an external HTTP probe of `/health`, or no probe, for restart decisions. The image's built-in health check waits for the vault upgrade to finish and the full handler to serve requests. It doesn't check database health. Compose can wait for it before starting a dependent service:
 
 ```yaml
 services:
@@ -116,7 +116,16 @@ services:
       start_period: 30m
 ```
 
-Orchestrators that restart unhealthy containers should allow enough time for the upgrade.
+For an orchestrator that restarts unhealthy containers, disable the image health check to prevent a long upgrade from triggering a restart. In Compose:
+
+```yaml
+services:
+  docbank:
+    healthcheck:
+      disable: true
+```
+
+With `docker run`, pass `--no-healthcheck`. Once disabled, the image health check can't signal readiness to dependents.
 
 ## Keep ownership and backups coherent
 
