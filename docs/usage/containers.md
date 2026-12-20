@@ -107,7 +107,16 @@ services:
         condition: service_healthy
 ```
 
-Run `docbank daemon status --ready` for the same check. It prints `ready` and exits 0 when ready, `vault upgrading` and exits 5 during an upgrade, or `daemon not running` or `not ready` and exits 1 otherwise. Orchestrators that restart unhealthy containers should increase the health check's start period for long upgrades.
+Run `docbank daemon status --ready` for the same check. It prints `ready` and exits 0 when ready, `vault upgrading` and exits 5 during an upgrade, or `daemon not running` or `not ready` and exits 1 otherwise. The image's start period is 10 minutes. A longer upgrade can outlast it and cause the container to be marked unhealthy. Compose can override it for longer upgrades:
+
+```yaml
+services:
+  docbank:
+    healthcheck:
+      start_period: 30m
+```
+
+Orchestrators that restart unhealthy containers should allow enough time for the upgrade.
 
 ## Keep ownership and backups coherent
 
