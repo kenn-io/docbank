@@ -249,13 +249,24 @@ func runEditor(cmd *cobra.Command, editor []string, stagePath, originalHash stri
 		return nil
 	}
 	err = fmt.Errorf("editor %q failed: %w", editor[0], err)
-	if data, readErr := os.ReadFile(stagePath); readErr == nil {
-		sum := sha256.Sum256(data)
-		if hex.EncodeToString(sum[:]) != originalHash {
-			err = withHint(err, "The editor failed after changing the draft. Local edits were discarded. Rerun the edit and save again.")
-		}
+	if hash, hashErr := hashFile(stagePath); hashErr == nil && hash != originalHash {
+		err = withHint(err, "The editor failed after changing the draft. Local edits were discarded. Rerun the edit and save again.")
 	}
 	return err
+}
+
+// hashFile returns the hex SHA-256 of the file, reading it in bounded chunks.
+func hashFile(path string) (hash string, retErr error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { retErr = errors.Join(retErr, file.Close()) }()
+	digest := sha256.New()
+	if _, err = io.Copy(digest, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 func saveRecovery(stagePath, recoverPath string) (published bool, retErr error) {
