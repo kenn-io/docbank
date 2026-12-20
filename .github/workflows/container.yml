@@ -174,8 +174,8 @@ jobs:
           test "$(status -H 'Host: docbank.localhost' -H "Authorization: Bearer $key")" = 200
           test "$(status -H 'Host: unlisted.example' -H "Authorization: Bearer $key")" = 403
           # workflowretry: allow Wait for the local HTTPS proxy.
-          curl -k --retry 30 --retry-delay 1 --retry-connrefused --fail --resolve docbank.localhost:443:127.0.0.1 \
-            -H "Authorization: Bearer $key" https://docbank.localhost/api/v1/info > /dev/null
+          test "$(curl -k --retry 30 --retry-delay 1 --retry-connrefused --fail --resolve docbank.localhost:443:127.0.0.1 \
+            -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" https://docbank.localhost/api/v1/info)" = 200
           docker compose exec -T docbank sed -i 's/docbank.localhost/docbank2.localhost/' /data/config.toml
           docker compose exec -T docbank touch /var/lib/docbank-locks/.persist-check
           docker compose exec -T docbank docbank document list /Inbox > "$RUNNER_TEMP/list-before"
