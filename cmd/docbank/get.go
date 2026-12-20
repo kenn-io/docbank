@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -227,6 +228,8 @@ func prepareDestination(label, raw string, overwrite bool, existsHint string) (s
 				"%s %s already exists; %s",
 				label, strconv.Quote(abs), existsHint))
 		}
+	} else if errors.Is(err, syscall.ENOTDIR) {
+		return "", usageError(fmt.Errorf("%s parent is not a directory: %s", label, strconv.Quote(filepath.Dir(abs))))
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("checking %s %s: %w", label, strconv.Quote(abs), err)
 	}

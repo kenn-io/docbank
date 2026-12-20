@@ -537,3 +537,19 @@ type editResult struct {
 	out string
 	err error
 }
+
+func TestSaveRecoveryReadFailureKeepsDestination(t *testing.T) {
+	dir := t.TempDir()
+	destination := filepath.Join(dir, "draft")
+	require.NoError(t, os.WriteFile(destination, []byte("other file"), 0o600))
+
+	// Reading a directory fails after the private temporary file is created.
+	require.Error(t, saveRecovery(t.TempDir(), destination))
+	data, err := os.ReadFile(destination)
+	require.NoError(t, err)
+	assert.Equal(t, "other file", string(data))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "draft", entries[0].Name())
+}

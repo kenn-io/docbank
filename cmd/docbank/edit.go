@@ -68,10 +68,6 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 		}
 		recoverPath, err = prepareNewDestination("recovery destination", editRecoverTo)
 		if err != nil {
-			parent, statErr := os.Stat(filepath.Dir(editRecoverTo))
-			if statErr == nil && !parent.IsDir() {
-				return usageError(fmt.Errorf("recovery destination parent is not a directory: %q", filepath.Dir(editRecoverTo)))
-			}
 			return err
 		}
 	}
@@ -105,7 +101,7 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 		if conflict && recoverPath != "" {
 			if err := saveRecovery(stagePath, recoverPath); err != nil {
 				retErr = errors.Join(retErr, fmt.Errorf("saving local edits to %q: %w", recoverPath, err))
-				retErr = withHint(retErr, fmt.Sprintf("Local edits could not be saved to %q. The full draft is at %q.", recoverPath, stagePath))
+				retErr = withHint(retErr, fmt.Sprintf("Local edits could not be saved to %q. The full draft is at %q. Remove it after copying it.", recoverPath, stagePath))
 				return
 			}
 			retErr = withHint(retErr, fmt.Sprintf("Local edits were saved to %q. Reopen the current vault version and reapply them.", recoverPath))
@@ -245,16 +241,20 @@ func saveRecovery(stagePath, recoverPath string) error {
 	if err != nil {
 		return err
 	}
-	destination, err := safefileio.CreatePrivateFile(recoverPath)
+	dir, err := os.MkdirTemp(filepath.Dir(recoverPath), ".docbank-recovery-*")
+	if err != nil {
+		return errors.Join(err, source.Close())
+	}
+	defer os.RemoveAll(dir)
+	tempPath := filepath.Join(dir, "draft")
+	destination, err := safefileio.CreatePrivateFile(tempPath)
 	if err != nil {
 		return errors.Join(err, source.Close())
 	}
 	_, copyErr := io.Copy(destination, source)
 	err = errors.Join(copyErr, destination.Close(), source.Close())
-	if err != nil {
-		if removeErr := os.Remove(recoverPath); removeErr != nil {
-			err = errors.Join(err, removeErr)
-		}
+	if err == nil {
+		err = os.Link(tempPath, recoverPath)
 	}
 	return err
 }

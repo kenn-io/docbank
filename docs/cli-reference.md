@@ -964,7 +964,7 @@ commands use shell-style quoting on Unix and native Windows command-line
 parsing on Windows, and run directly without a shell. Configure GUI editors to
 wait, such as `VISUAL='code --wait'`.
 
-Use `--recover-to <local-file>` to save changed edits privately if a revision conflict occurs. The destination must not exist and is never overwritten. The command still exits 4. If saving fails, the error identifies the staged draft.
+Use `--recover-to <local-file>` to save changed edits privately if a revision conflict occurs. The destination must not exist and is never overwritten. The command still exits 4. If saving fails, the error identifies the staged draft; remove it after copying it. Other failures do not recover the draft.
 
 After the editor exits cleanly, Docbank hashes the staged file. If its bytes
 and media type did not change, Docbank reports the existing version without
