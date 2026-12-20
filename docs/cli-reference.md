@@ -2197,9 +2197,15 @@ mode. See [Backup and restore](usage/backup.md) for the procedure.
 ```
 docbank daemon run
 docbank daemon start
-docbank daemon status [--json | --ready]
+docbank daemon status [--json]
 docbank daemon restart
 docbank daemon stop
+```
+
+Not in the latest release yet
+
+```sh
+docbank daemon status --ready
 ```
 
 | Command | Behavior |
