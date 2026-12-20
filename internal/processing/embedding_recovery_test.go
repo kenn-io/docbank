@@ -24,7 +24,6 @@ import (
 	"go.kenn.io/docbank/document/gemini"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/openaicompat"
-	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/embedclient"
@@ -342,7 +341,7 @@ func TestEmbeddingReuseAcrossVersions(t *testing.T) {
 	t.Parallel()
 	t.Run("identical input", func(t *testing.T) {
 		f := newEmbeddingRecoveryFixture(t)
-		provider := newRecoveryProvider(t, f.request.Descriptor)
+		provider := f.provider
 		service := f.service(t, provider.Descriptor(), provider)
 		original, err := f.catalog.ContentVersionByID(t.Context(), f.versions[0])
 		require.NoError(t, err)
@@ -373,7 +372,7 @@ func TestEmbeddingReuseAcrossVersions(t *testing.T) {
 	})
 	t.Run("changed input", func(t *testing.T) {
 		f := newEmbeddingRecoveryFixture(t)
-		provider := newRecoveryProvider(t, f.request.Descriptor)
+		provider := f.provider
 		service := f.service(t, provider.Descriptor(), provider)
 		data := append(mediatest.PDF(), []byte("\n% different synthetic content")...)
 		receipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
@@ -385,6 +384,25 @@ func TestEmbeddingReuseAcrossVersions(t *testing.T) {
 		require.NoError(t, err)
 		_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 		require.NoError(t, err)
+		require.Positive(t, provider.documents.Load())
+	})
+	t.Run("changed policy", func(t *testing.T) {
+		f := newEmbeddingRecoveryFixture(t)
+		provider := newRecoveryProvider(t, f.request.Descriptor)
+		service := f.service(t, provider.Descriptor(), provider)
+		data := append(mediatest.PDF(), []byte("\n% synthetic document 0")...)
+		receipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "policy-changed.pdf", receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		selector := Selector{Profile: "current", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+		plan, err := service.Plan(t.Context(), selector)
+		require.NoError(t, err)
+		job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		require.NoError(t, err)
+		status, err := f.catalog.EmbeddingJobByID(t.Context(), job.EmbeddingJobIDs[0])
+		require.NoError(t, err)
+		require.Zero(t, status.ReusedRows)
 		require.Positive(t, provider.documents.Load())
 	})
 }

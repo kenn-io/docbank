@@ -1881,6 +1881,9 @@ func (s *Store) FindReusableEmbeddingSet(ctx context.Context, work EmbeddingJobW
 						compatible = candidate.VectorSpace.Descriptor.Fingerprint == work.Descriptor.Fingerprint
 					}
 				}
+				if candidate.ContentVersionID != work.ContentVersionID && candidate.VectorSpace.Descriptor.PolicyFingerprint != work.Descriptor.PolicyFingerprint {
+					continue
+				}
 				if !compatible || candidate.EmbeddingInputFingerprint != work.EmbeddingInputFingerprint || !reusableEmbeddingInputs(candidate.InputGeneration.Inputs, work.InputGeneration.Inputs, matchIDs) ||
 					validateEmbeddingVectorSet(candidate.VectorSet, candidate.VectorSpace, candidate.InputGeneration) != nil {
 					continue

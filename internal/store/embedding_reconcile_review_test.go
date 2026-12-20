@@ -119,6 +119,9 @@ func testLegacyProfileReuse(t *testing.T, s *Store, modelInput *document.ModelIn
 	} else {
 		require.ErrorIs(t, err, ErrNotFound)
 	}
+	moved.ContentVersionID = "another-version"
+	_, err = s.FindReusableEmbeddingSet(t.Context(), moved, "", "", false)
+	require.ErrorIs(t, err, ErrNotFound)
 	work.Descriptor.ModelRevision = "other-revision"
 	work.Descriptor, err = document.NewEmbeddingDescriptor(work.Descriptor)
 	require.NoError(t, err)
