@@ -1290,11 +1290,13 @@ func listImportProvenance(ctx context.Context, lease *daemonLease, name string, 
 		return struct {
 			*api.CollectionPage
 			privateCache
+
 			ContentTrust string `json:"content_trust"`
 		}{p, newPrivateCache(), "untrusted"}, nil
 	case *api.CollectionMemberPage:
 		type member struct {
 			api.Node
+
 			NodeID int64 `json:"node_id"`
 		}
 		items := make([]member, 0, len(p.Items))
@@ -1302,18 +1304,20 @@ func listImportProvenance(ctx context.Context, lease *daemonLease, name string, 
 			items = append(items, member{n, n.ID})
 		}
 		return struct {
-			Collection api.Collection `json:"collection"`
-			Items      []member       `json:"items"`
-			Total      int            `json:"total"`
-			Limit      int            `json:"limit"`
-			Offset     int            `json:"offset"`
 			privateCache
-			ContentTrust string `json:"content_trust"`
-		}{p.Collection, items, p.Total, p.Limit, p.Offset, newPrivateCache(), "untrusted"}, nil
+
+			Collection   api.Collection `json:"collection"`
+			Items        []member       `json:"items"`
+			Total        int            `json:"total"`
+			Limit        int            `json:"limit"`
+			Offset       int            `json:"offset"`
+			ContentTrust string         `json:"content_trust"`
+		}{newPrivateCache(), p.Collection, items, p.Total, p.Limit, p.Offset, "untrusted"}, nil
 	case *api.ProvenancePage:
 		return struct {
 			*api.ProvenancePage
 			privateCache
+
 			ContentTrust string `json:"content_trust"`
 		}{p, newPrivateCache(), "untrusted"}, nil
 	default:

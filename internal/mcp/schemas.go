@@ -1209,14 +1209,23 @@ func resolveRenditionSchemas() (schema, schema) {
 	return input, rootObjectSchema(withPrivateCache(schema{"items": arraySchema(item, 100), "next_after_node_id": integerSchema(1, 0)}), cacheRequired("items")...)
 }
 
-func importNodeSchema() schema {
-	return objectSchema(schema{
-		"id": integerSchema(1, 0), "parent_id": integerSchema(1, 0), "name": stringSchema(0), "kind": stringSchema(0),
-		"current_version_id": uuidSchema(), "blob_hash": sha256Schema(), "md5": stringSchema(0), "size": integerSchema(0, 0),
+const importNameField = "name"
+const importBlobHashField = "blob_hash"
+
+func importNodeSchema(member bool) schema {
+	properties := schema{
+		"id": integerSchema(1, 0), "parent_id": integerSchema(1, 0), importNameField: stringSchema(0), conflictKindField: stringSchema(0),
+		"current_version_id": uuidSchema(), importBlobHashField: sha256Schema(), "md5": stringSchema(0), "size": integerSchema(0, 0),
 		"mime_type": stringSchema(0), "revision": integerSchema(0, 0), "created_at": stringSchema(0), "modified_at": stringSchema(0),
 		"trashed_at": stringSchema(0), "path": stringSchema(0), "photo_asset_id": stringSchema(0), "photo_file_count": integerSchema(0, 0),
 		"source_metadata": schema{"type": "object"},
-	}, "id", "name", "kind", "size", "revision", "created_at", "modified_at")
+	}
+	required := []string{"id", importNameField, conflictKindField, "size", "revision", "created_at", "modified_at"}
+	if member {
+		properties["node_id"] = integerSchema(1, 0)
+		required = append(required, "node_id")
+	}
+	return objectSchema(properties, required...)
 }
 
 func importURLFetchSchema() schema {
@@ -1251,15 +1260,13 @@ func importPageSchemas(id string) (schema, schema) {
 	if id == "collection_id" {
 		properties[id] = uuidSchema()
 		required = append(required, id)
-		item = importNodeSchema()
-		item["properties"].(schema)["node_id"] = integerSchema(1, 0)
-		item["required"] = append(item["required"].([]string), "node_id")
+		item = importNodeSchema(true)
 	}
 	input := rootObjectSchema(properties, required...)
-	outputProperties := schema{"items": arraySchema(item, 250), "total": integerSchema(0, 0), schemaLimitField: integerSchema(1, 250), schemaOffsetField: integerSchema(0, 1_000_000)}
-	outputRequired := []string{"items", "total", schemaLimitField, schemaOffsetField}
+	outputProperties := schema{"items": arraySchema(item, 250), schemaTotalField: integerSchema(0, 0), schemaLimitField: integerSchema(1, 250), schemaOffsetField: integerSchema(0, 1_000_000)}
+	outputRequired := []string{"items", schemaTotalField, schemaLimitField, schemaOffsetField}
 	if id == "node_id" {
-		outputProperties["node"] = importNodeSchema()
+		outputProperties["node"] = importNodeSchema(false)
 		outputRequired = append(outputRequired, "node")
 	}
 	if id == "collection_id" {

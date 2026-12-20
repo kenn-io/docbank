@@ -1247,18 +1247,21 @@ func TestImportReadTools(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, "untrusted", output["content_trust"])
 			assert.Equal(t, "private", output["cacheScope"])
+			items, ok := output["items"].([]any)
+			require.True(t, ok)
+			require.Len(t, items, 1)
+			item, ok := items[0].(map[string]any)
+			require.True(t, ok)
 			if tc.name == "list_collection_members" {
-				item := output["items"].([]any)[0].(map[string]any)
 				assert.EqualValues(t, 7, item["node_id"])
 				assert.Equal(t, testVersionID, item["current_version_id"])
 				assert.EqualValues(t, 42, item["size"])
 				assert.Equal(t, "text/plain", item["mime_type"])
 				assert.Equal(t, strings.Repeat("a", 64), item["blob_hash"])
 			}
-			assert.EqualValues(t, 1, len(output["items"].([]any)))
 			if tc.name == "list_document_provenance" {
 				assert.NotContains(t, output["node"], "path")
-				assert.Equal(t, "/source/synthetic.txt", output["items"].([]any)[0].(map[string]any)["original_path"])
+				assert.Equal(t, "/source/synthetic.txt", item["original_path"])
 			}
 		})
 	}
@@ -1303,7 +1306,7 @@ func TestImportReadActionableErrors(t *testing.T) {
 	}{
 		{"directory", "list_document_provenance", map[string]any{"node_id": 7}, func(w http.ResponseWriter) {
 			w.Header().Set("Content-Type", "application/problem+json")
-			w.WriteHeader(422)
+			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = io.WriteString(w, `{"status":422,"code":"not_file","detail":"private details"}`)
 		}, "not_file", "folder"},
 		{"large page", "list_collections", map[string]any{}, func(w http.ResponseWriter) {
