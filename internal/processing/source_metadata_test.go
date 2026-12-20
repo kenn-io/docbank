@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1908,8 +1909,9 @@ func TestSourceMetadataExifOversizedDateKeepsGPS(t *testing.T) {
 }
 
 func TestSourceMetadataExifLongCompanions(t *testing.T) {
+	t.Parallel()
 	for _, n := range []int{10, 70000, 1100000} {
-		t.Run(fmt.Sprint(n), func(t *testing.T) {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			fraction := strings.Repeat("1", n)
 			data := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00"), tiffASCII(0x9291, fraction)})
 			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
@@ -1937,6 +1939,7 @@ func TestSourceMetadataExifLongCompanions(t *testing.T) {
 }
 
 func TestSourceMetadataExifDuplicateJPEGSegments(t *testing.T) {
+	t.Parallel()
 	segment := func(date string) []byte {
 		tiff := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, date)})
 		payload := append([]byte("Exif\x00\x00"), tiff...)
@@ -1957,6 +1960,7 @@ func TestSourceMetadataExifDuplicateJPEGSegments(t *testing.T) {
 }
 
 func TestSourceMetadataExifCompanionWithExistingZoneOrFraction(t *testing.T) {
+	t.Parallel()
 	for _, date := range []string{"2024-06-02T00:30:00Z", "2024-06-02T00:30:00.123", "2024-06-02T00:30:00.123+02:00"} {
 		t.Run(date, func(t *testing.T) {
 			tiff := syntheticTIFF(42, []syntheticTIFFEntry{tiffASCII(0x010f, "Camera")}, []syntheticTIFFEntry{tiffASCII(0x9003, date), tiffASCII(0x9291, "25")})
@@ -1985,6 +1989,7 @@ func TestSourceMetadataExifCompanionWithExistingZoneOrFraction(t *testing.T) {
 }
 
 func TestSourceMetadataExifRejectsNonASCIICompanions(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, value, normalized string
 		tag                     uint16
@@ -2009,6 +2014,7 @@ func TestSourceMetadataExifRejectsNonASCIICompanions(t *testing.T) {
 }
 
 func TestSourceMetadataExifRejectsNonASCIIDate(t *testing.T) {
+	t.Parallel()
 	entry := tiffASCII(0x9003, "2024:06:02 00:30:00")
 	entry.kind = 1
 	data := syntheticTIFF(42, nil, []syntheticTIFFEntry{entry})

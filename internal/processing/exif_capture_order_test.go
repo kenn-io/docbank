@@ -60,6 +60,7 @@ func TestExifCapturePhotoOrdering(t *testing.T) {
 }
 
 func TestExifCapturePhotoProjectionSQLite(t *testing.T) {
+	t.Parallel()
 	catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
@@ -67,6 +68,7 @@ func TestExifCapturePhotoProjectionSQLite(t *testing.T) {
 }
 
 func TestExifCapturePhotoProjectionPostgres(t *testing.T) {
+	t.Parallel()
 	catalog := postgresProcessingStore(t)
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
 	checkExifCapturePhotoProjection(t, catalog)
@@ -115,6 +117,7 @@ func checkExifCapturePhotoProjection(t *testing.T, catalog *store.Store) {
 }
 
 func TestExifCaptureLargeJPEGCompanion(t *testing.T) {
+	t.Parallel()
 	fraction := strings.Repeat("1", 65000)
 	tiff := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00"), tiffASCII(0x9291, fraction)})
 	payload := append([]byte("Exif\x00\x00"), tiff...)
