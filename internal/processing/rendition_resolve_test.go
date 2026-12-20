@@ -189,7 +189,7 @@ func TestResolveRenditionsRevokedInput(t *testing.T) {
 	require.Len(t, page.Items, 1)
 	require.NotNil(t, page.Items[0].Reference)
 	ref := *page.Items[0].Reference
-	_, err = f.captions.DeclareMediaOccurrence(ctx, uuid.New().String(), f.remote.SourceID, MediaOccurrenceInput{Ref: "still-visible", Revision: "1"})
+	visible, err := f.captions.DeclareMediaOccurrence(ctx, uuid.New().String(), f.remote.SourceID, MediaOccurrenceInput{Ref: "still-visible", Revision: "1"})
 	require.NoError(t, err)
 	_, err = f.captions.RevokeMediaOccurrence(ctx, uuid.New().String(), f.remote.OccurrenceID, "1")
 	require.NoError(t, err)
@@ -199,4 +199,14 @@ func TestResolveRenditionsRevokedInput(t *testing.T) {
 	require.Equal(t, "missing", page.Items[0].State)
 	_, err = f.captions.ReadEvidenceWindow(ctx, ref)
 	require.ErrorIs(t, err, ErrEvidenceUnavailable)
+	replacement := f.caption(t, visible.OccurrenceID, "replacement caption")
+	page, err = f.captions.ResolveRenditions(ctx, q)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, "processing", page.Items[0].State)
+	require.Nil(t, page.Items[0].Reference)
+	runLoomRenditionJob(t, f.captions, replacement.JobID)
+	page, err = f.captions.ResolveRenditions(ctx, q)
+	require.NoError(t, err)
+	require.Equal(t, "ready", page.Items[0].State)
 }
