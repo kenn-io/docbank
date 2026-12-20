@@ -149,6 +149,20 @@ func TestMCPOriginalContentSelection(t *testing.T) {
 			}
 		})
 	}
+	node, err := f.catalog.NodeByID(t.Context(), selected.NodeID)
+	require.NoError(t, err)
+	_, _, err = f.catalog.Trash(t.Context(), node.ID, node.Revision)
+	require.NoError(t, err)
+	for name, versionID := range map[string]string{"foreign": other.VersionID, "missing": testVersionID} {
+		t.Run("trashed/"+name, func(t *testing.T) {
+			changed := maps.Clone(args)
+			changed["content_version_id"] = versionID
+			raw := exchangeRaw(t, server, requestFor("tools/call", map[string]any{
+				"name": "read_document_content", "arguments": changed,
+			}))
+			requireSelectionError(t, raw, "not_found")
+		})
+	}
 }
 
 func TestMCPOriginalContentBoundsAndTrash(t *testing.T) {

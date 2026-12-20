@@ -102,9 +102,6 @@ func (in originalContentInput) checkSelection(ctx context.Context, c *daemonconn
 	if err != nil {
 		return err
 	}
-	if node.Path == "" {
-		return errOriginalSelectionStale
-	}
 	version, err := c.API().GetContentVersion(ctx, &apiclient.GetContentVersionRequestOptions{
 		PathParams: &apiclient.GetContentVersionPath{VersionID: in.ContentVersionID.String()},
 	})
@@ -113,6 +110,9 @@ func (in originalContentInput) checkSelection(ctx context.Context, c *daemonconn
 	}
 	if version.NodeID != in.NodeID {
 		return errOriginalVersionNotFound
+	}
+	if node.Path == "" {
+		return errOriginalSelectionStale
 	}
 	selection := api.OriginalDownloadSelection{VaultID: in.VaultID.String(), NodeID: in.NodeID, BlobHash: in.BlobHash, Size: in.Size}
 	if !selection.Matches(info.VaultID, in.ContentVersionID.String(), *node, *version) {
