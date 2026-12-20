@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -265,7 +266,7 @@ func TestEditRecoverUploadConflict(t *testing.T) {
 		case "GET /api/v1/versions/" + version + "/content":
 			w.Header().Set(api.ContentVersionHeader, version)
 			w.Header().Set(api.BlobHashHeader, node.BlobHash)
-			w.Header().Set(api.BlobSizeHeader, fmt.Sprint(len(content)))
+			w.Header().Set(api.BlobSizeHeader, strconv.Itoa(len(content)))
 			w.Header().Set("Trailer", "Content-Digest")
 			_, _ = w.Write(content)
 			w.Header().Set("Content-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(sum[:])+":")
@@ -310,7 +311,7 @@ func TestEditRecoverDestinationValidation(t *testing.T) {
 	_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
 	require.Error(t, err)
 	_, err = os.Stat(path)
-	assert.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorIs(t, err, os.ErrNotExist)
 	t.Setenv("DOCBANK_EDIT_TEST_FAIL", "")
 	setEditHelper(t, "changed")
 	_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
@@ -438,7 +439,7 @@ func TestEditUnchangedRejectsConcurrentReplacement(t *testing.T) {
 	finished := <-done
 	require.ErrorContains(t, finished.err, "revision mismatch", finished.out)
 	_, err = os.Stat(path)
-	assert.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorIs(t, err, os.ErrNotExist)
 	assert.NotContains(t, finished.out, "unchanged /inbox/notes.txt")
 	out, err := runCLI(t, "cat", "/inbox/notes.txt")
 	require.NoError(t, err)
