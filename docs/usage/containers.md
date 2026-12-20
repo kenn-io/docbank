@@ -81,10 +81,10 @@ From `deploy/compose`, create a private `.env` without overwriting an existing
 one. Replace the inbox path with an absolute path outside the repository.
 
 ```bash
-(umask 077 && set -C && printf 'DOCBANK_INBOX=%s\nDOCBANK_API_KEY=%s\n' '/absolute/path' "$(openssl rand -hex 32)" > .env)
+(umask 077 && set -C && printf "DOCBANK_INBOX='%s'\nDOCBANK_API_KEY=%s\n" '/absolute/path' "$(openssl rand -hex 32)" > .env)
 ```
 
-If the inbox path contains `$`, write each `$` as `$$` in `.env`.
+The inbox path cannot contain a single quote.
 The container UID 1000 must also be able to read `deploy/compose/config.toml`.
 
 The daemon runs as UID 1000 and must be able to read the inbox. With rootful
@@ -116,8 +116,8 @@ If the inbox was unreadable when Docbank started, grant access and run
 
 Compose supplies the key as a root-owned `0444` file at `/run/secrets/api-key`;
 Docbank accepts this under its [secret file rule](../configuration.md#secret-files).
-After editing `.env`, run `docker compose --profile proxy up -d --force-recreate`;
-a restart keeps the old values.
+After editing `.env`, rerun the command you started with, adding
+`--force-recreate`; a restart keeps the old values.
 
 The inbox is mounted read-only, so Docbank cannot change the originals. Each nested
 mount needs its own watch; see [watched inboxes](../configuration.md#watched-inboxes).

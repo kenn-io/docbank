@@ -134,7 +134,7 @@ jobs:
         run: |
           cd deploy/compose
           export COMPOSE_PROJECT_NAME=docbank-compose-smoke
-          inbox="$RUNNER_TEMP/compose:inbox"
+          inbox="$RUNNER_TEMP/compose:in # box"'$x'
           cleanup() {
             docker compose --profile proxy logs || true
             docker compose --profile proxy down -v || true
@@ -145,7 +145,7 @@ jobs:
           printf 'synthetic inbox document\n' > "$inbox/example.txt"
           chmod 0644 "$inbox/example.txt"
           key="$(openssl rand -hex 32)"
-          (umask 077 && set -C && printf 'DOCBANK_INBOX=%s\nDOCBANK_API_KEY=%s\n' "$inbox" "$key" > .env)
+          (umask 077 && set -C && printf "DOCBANK_INBOX='%s'\nDOCBANK_API_KEY=%s\n" "$inbox" "$key" > .env)
           docker compose config -q
           docker compose --profile proxy config -q
           test "$(docker compose config --format json | jq '.services.docbank.ports // [] | length')" = 0
