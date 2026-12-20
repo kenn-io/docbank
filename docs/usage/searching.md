@@ -619,7 +619,7 @@ filename, use `name:(alpha NEAR/0 beta)`.
 | Field | Meaning |
 | --- | --- |
 | `name` | Filename text, including phrases and prefixes |
-| `id` | One live document by node ID (`id:12`) or current content version UUID (`id:550e8400-e29b-41d4-a716-446655440000`). A previous version fails as an unknown reference. |
+| `id` | One live document by node ID without leading zeros (`id:12`) or current lowercase version UUIDv4 (`id:550e8400-e29b-41d4-a716-446655440000`). For several documents, write `id:12 OR id:13`. A previous version fails as an unknown reference. |
 | `path` | Exact case-sensitive virtual path or its descendants; quote paths containing spaces |
 | `tag`, `collection`, `saved` | Exact name or stable UUID; grouped Boolean choices are supported, prefixes and NEAR are not |
 | `mime`, `extension`, `media_family` | Current MIME essence, filename extension, or shared media family |

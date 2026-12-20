@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"slices"
@@ -31,6 +32,7 @@ func checkQueryDocumentIDs(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	_, err = s.CreateFile(ctx, s.RootID(), "copy.txt", fakeHash("report"), 3, "text/plain")
 	require.NoError(t, err)
+	checkDocumentVersionLookupPlan(t, s, file.CurrentVersionID)
 	nodeID := fmt.Sprint(file.ID)
 	for _, id := range []string{nodeID, file.CurrentVersionID} {
 		result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "id:"+id)})
@@ -57,6 +59,39 @@ func checkQueryDocumentIDs(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	unknown(nodeID)
 	unknown(updated.CurrentVersionID)
+}
+
+func checkDocumentVersionLookupPlan(t *testing.T, s *Store, version string) {
+	t.Helper()
+	expr, err := query.ParseExpression("id:"+version, "advanced")
+	require.NoError(t, err)
+	predicate, err := (queryCompiler{}).compileExpressionLeaf(&query.ResolvedExpression{Syntax: expr.Children[0]}, "id")
+	require.NoError(t, err)
+	statement := documentExistsSQL(predicate)
+	if s.postgresSchema == "" {
+		plan := explainQueryPlan(t, s, statement, predicate.args...)
+		require.Contains(t, plan, "SEARCH n USING INTEGER PRIMARY KEY")
+		require.Contains(t, plan, "SEARCH content_versions")
+		return
+	}
+	ctx := t.Context()
+	require.NoError(t, s.withReadTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "SET LOCAL enable_seqscan=off")
+		require.NoError(t, err)
+		rows, err := tx.QueryContext(ctx, "EXPLAIN (COSTS OFF) "+bindCompiledRead(statement, true), predicate.args...)
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		var lines []string
+		for rows.Next() {
+			var line string
+			require.NoError(t, rows.Scan(&line))
+			lines = append(lines, line)
+		}
+		plan := strings.Join(lines, "\n")
+		require.Regexp(t, `Index Cond: .*\(id =`, plan)
+		require.Contains(t, plan, "Index Cond: (version_id =")
+		return rows.Err()
+	}))
 }
 
 func checkQueryPathReferences(t *testing.T, s *Store) {

@@ -558,8 +558,10 @@ func (parser *expressionParser) parseField(name expressionToken, depth int) (*Ex
 		return nil, err
 	}
 	if name.value == "id" {
-		if _, err := ParseDocumentIDOperand(child); err != nil {
-			return nil, err
+		id, err := strconv.ParseUint(child.Value, 10, 63)
+		validNode := err == nil && id > 0 && child.Value[0] != '0'
+		if child.Prefix || (!validNode && !validUUIDv4(child.Value)) {
+			return nil, expressionError(child.Start, child.End, "id requires a positive node ID without leading zeros or a lowercase version UUIDv4")
 		}
 	}
 	return parser.node(&Expression{

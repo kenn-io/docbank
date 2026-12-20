@@ -100,6 +100,10 @@ type queryCompiler struct {
 	eventState           DocumentEventState
 }
 
+func documentExistsSQL(predicate compiledQueryFragment) string {
+	return `SELECT EXISTS (SELECT 1 FROM nodes n WHERE n.kind='file' AND n.trashed_at IS NULL AND ` + predicate.sql + `)`
+}
+
 func (c queryCompiler) compile(
 	ctx context.Context, value query.Query, resolver query.Resolver,
 ) (CompiledQuery, error) {
@@ -113,7 +117,7 @@ func (c queryCompiler) compile(
 		c.checkPath = func(path string) error { return r.checkPath(ctx, path) }
 		c.documentExists = func(predicate compiledQueryFragment) (bool, error) {
 			var found bool
-			statement := `SELECT EXISTS (SELECT 1 FROM nodes n WHERE n.kind='file' AND n.trashed_at IS NULL AND ` + predicate.sql + `)`
+			statement := documentExistsSQL(predicate)
 			err := r.q.QueryRowContext(ctx, bindCompiledRead(statement, r.postgres), predicate.args...).Scan(&found)
 			return found, err
 		}
@@ -362,15 +366,11 @@ func (c queryCompiler) compileExpressionLeaf(expression *query.ResolvedExpressio
 		}
 		return c.compileLexicalPredicate(quoteFTSOperand(syntax.Value, syntax.Prefix), field == ""), nil
 	case field == "id":
-		id, err := query.ParseDocumentIDOperand(syntax)
-		if err != nil {
-			return compiledQueryFragment{}, err
+		predicate := compiledQueryFragment{sql: "n.id=?", args: []any{syntax.Value}}
+		if strings.Contains(syntax.Value, "-") {
+			predicate.sql = "(n.id=(SELECT node_id FROM content_versions WHERE version_id=?) AND n.current_version_id=?)"
+			predicate.args = append(predicate.args, syntax.Value)
 		}
-		column := "n.id"
-		if _, version := id.(string); version {
-			column = "n.current_version_id"
-		}
-		predicate := compiledQueryFragment{sql: column + "=?", args: []any{id}}
 		if c.documentExists != nil {
 			found, err := c.documentExists(predicate)
 			if err != nil {

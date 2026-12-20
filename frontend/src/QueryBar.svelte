@@ -287,9 +287,10 @@
                 PDF evidence: <code>pdf_embedded_file_count_min:1 OR pdf_has_javascript:true</code>.
               </p>
               <p>
-                References: <code>id:</code>, <code>tag:</code>, <code>collection:</code>,
-                <code>saved:</code>.
+                Documents: <code>id:12 OR id:13</code>. Each <code>id:</code> takes one node ID or the
+                current version’s lowercase UUIDv4.
               </p>
+              <p>References: <code>tag:</code>, <code>collection:</code>, <code>saved:</code>.</p>
               <p>
                 People by role: <code>author:</code>, <code>from:</code>, <code>to:</code>,
                 <code>cc:</code>, <code>custodian:</code>, <code>participant:</code>,

@@ -41,19 +41,6 @@ func ValidateTextOperand(field, value string) error {
 	return nil
 }
 
-// ParseDocumentIDOperand returns an int64 node ID or a canonical version UUID.
-func ParseDocumentIDOperand(operand *Expression) (any, error) {
-	if !operand.Prefix {
-		if id, err := strconv.ParseUint(operand.Value, 10, 63); err == nil && id > 0 {
-			return int64(id), nil
-		}
-		if validUUIDv4(operand.Value) {
-			return operand.Value, nil
-		}
-	}
-	return nil, expressionError(operand.Start, operand.End, "id requires a positive node ID or a content version UUID")
-}
-
 // ParseSizeOperand reads a decimal operand within the QueryV1 size bounds.
 func ParseSizeOperand(value string) (int64, error) {
 	if value == "" || strings.IndexFunc(value, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
