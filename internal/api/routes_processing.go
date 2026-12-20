@@ -34,6 +34,7 @@ func registerProcessingRoutes(api huma.API, d Deps) {
 	registerRedactionPreparationRoute(api, d)
 	registerTextNavigationRoutes(api, d)
 	registerEvidenceWindowRoute(api, d)
+	registerResolveRenditionsRoute(api, d)
 	type sourceFenceInput struct {
 		Body DocumentSourceFenceResolveRequest
 	}
@@ -530,11 +531,7 @@ func registerEvidenceWindowRoute(api huma.API, d Deps) {
 		if d.Processing == nil {
 			return nil, processingUnavailable()
 		}
-		window, err := d.Processing.ReadEvidenceWindow(ctx, processing.EvidenceWindowRequest{
-			VaultUID: request.VaultUID, NodeID: request.NodeID, ContentVersionID: request.ContentVersionID, ContentSHA256: request.ContentSHA256,
-			RenditionAttachmentID: request.RenditionAttachmentID, BuildID: request.BuildID, RenditionSHA256: request.RenditionSHA256,
-			Offset: request.Offset, MaxChars: request.MaxChars,
-		})
+		window, err := d.Processing.ReadEvidenceWindow(ctx, request)
 		if err != nil {
 			return nil, fromEvidenceWindowError(err)
 		}
@@ -971,4 +968,32 @@ func searchFilterOptions(filters *DocumentSourceFenceFilters) store.SearchOption
 	return store.SearchOptions{SourcePresent: filters.SourcePresent, TagID: filters.TagID,
 		MIMEType: filters.MIMEType, UnderNodeID: filters.UnderNodeID, UnderPath: filters.UnderPath,
 		ModifiedSince: filters.ModifiedSince, ModifiedBefore: filters.ModifiedBefore}
+}
+
+func registerResolveRenditionsRoute(api huma.API, d Deps) {
+	type output struct {
+		CacheControl string `header:"Cache-Control"`
+		Body         RenditionResolutionPage
+	}
+	huma.Register(api, huma.Operation{OperationID: "resolveRenditions", Method: http.MethodPost, Path: "/api/v1/renditions/resolve", Summary: "Find existing Markdown for an exact version or content hash and size", MaxBodyBytes: 16 << 10, Errors: []int{400, 401, 404, 413, 422, 500, 503}}, func(ctx context.Context, input *struct{ Body ResolveRenditionsRequest }) (*output, error) {
+		if d.Processing == nil {
+			return nil, processingUnavailable()
+		}
+		page, err := d.Processing.ResolveRenditions(ctx, input.Body)
+		if errors.Is(err, processing.ErrInvalidResolution) {
+			return nil, NewError(http.StatusBadRequest, "invalid_resolution", err.Error())
+		}
+		if err != nil {
+			return nil, fromProcessingError(err)
+		}
+		if base := webLaunchURL(d.Cfg.Web.PublicOrigin, d.Cfg.Web.BasePath); base != "" {
+			for i := range page.Items {
+				item := &page.Items[i]
+				if item.Reference != nil {
+					item.Link = fmt.Sprintf("%s#node=%d&version=%s", base, item.NodeID, item.ContentVersionID)
+				}
+			}
+		}
+		return &output{CacheControl: "no-store", Body: page}, nil
+	})
 }

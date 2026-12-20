@@ -409,6 +409,8 @@ func TestReadToolMapsSanitizedDaemonDomainErrors(t *testing.T) {
 			arguments: map[string]any{}},
 		{name: "locked hidden asset", tool: "get_photo_asset", code: "hidden_locked", status: http.StatusForbidden,
 			arguments: map[string]any{"asset_id": "00000000-0000-4000-8000-000000000001"}},
+		{name: "unavailable evidence", tool: "read_evidence_window", code: "evidence_unavailable", status: http.StatusNotFound,
+			arguments: map[string]any{"vault_uid": testVaultID, "node_id": 7, "content_version_id": testVersionID, "content_sha256": strings.Repeat("a", 64), "rendition_attachment_id": testAttachmentID, "build_id": testBuildID, "rendition_sha256": strings.Repeat("d", 64)}},
 		{name: "invalid window", tool: "read_rendition_text", code: "invalid_rendition_window",
 			status: http.StatusRequestedRangeNotSatisfiable, arguments: map[string]any{
 				"vault_id": testVaultID, "node_id": 7, "content_version_id": testVersionID,
@@ -974,6 +976,11 @@ func newReadToolDaemon(t *testing.T) *httptest.Server {
 					Rank: 1, Score: 1, Path: "/synthetic.md", Excerpt: "synthetic", LexicalRank: 1,
 					Evidence: []api.DocumentEvidenceReference{{Kind: "node_name"}},
 				}}})
+		case "/api/v1/renditions/resolve":
+			ref := api.EvidenceWindowRequest{VaultUID: testVaultID, NodeID: 7, ContentVersionID: testVersionID, ContentSHA256: strings.Repeat("a", 64), RenditionAttachmentID: testAttachmentID, BuildID: testBuildID, RenditionSHA256: strings.Repeat("d", 64)}
+			writeDaemonJSON(t, response, api.RenditionResolutionPage{Limit: 20, Total: 1, Items: []api.RenditionResolution{{NodeID: 7, ContentVersionID: testVersionID, ContentSHA256: ref.ContentSHA256, State: "ready", Reference: &ref, Completeness: "complete"}}})
+		case "/api/v1/evidence/windows":
+			writeDaemonJSON(t, response, api.EvidenceWindow{VaultUID: testVaultID, NodeID: 7, ContentVersionID: testVersionID, ContentSHA256: strings.Repeat("a", 64), RenditionAttachmentID: testAttachmentID, BuildID: testBuildID, RenditionSHA256: strings.Repeat("d", 64), Text: "界", ResponseBytes: 3, ActualEnd: 1, NextOffset: 1, EOF: true, MediaType: "text/markdown"})
 		case "/api/v1/renditions/windows":
 			writeDaemonJSON(t, response, api.RenditionTextWindow{VaultID: testVaultID, NodeID: 7,
 				ContentVersionID: testVersionID, AttachmentID: testAttachmentID,
@@ -1184,4 +1191,27 @@ func TestSearchReadRerankOutputAndFalseBaseline(t *testing.T) {
 func writeReadToolProfiles(t *testing.T, response http.ResponseWriter) {
 	t.Helper()
 	writeDaemonJSON(t, response, []api.ProcessingProfileSummary{{Name: "local", Fingerprint: strings.Repeat("a", 64), EmbeddingBindings: []string{"query"}, QueryEmbeddingBindings: []string{"query"}, RerankingAvailable: true}})
+}
+
+func TestResolveRenditionReferenceFeedsEvidenceTool(t *testing.T) {
+	daemon := newReadToolDaemon(t)
+	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+		return daemonconn.New(daemon.URL, "synthetic-key"), nil
+	}, func(*daemonconn.Connection) error { return nil })
+	result, err := invokeReadTool(t.Context(), lease, "resolve_rendition", map[string]any{"node_id": 7, "content_version_id": testVersionID, "profile": "local"})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	page := structuredMap(t, result.StructuredContent)
+	items, ok := page["items"].([]any)
+	require.True(t, ok)
+	require.Len(t, items, 1)
+	item, ok := items[0].(map[string]any)
+	require.True(t, ok)
+	ref := objectField(t, item, "reference")
+	result, err = invokeReadTool(t.Context(), lease, "read_evidence_window", ref)
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	output := structuredMap(t, result.StructuredContent)
+	require.Equal(t, "界", output["text"])
+	require.EqualValues(t, 1, output["next_offset"])
 }

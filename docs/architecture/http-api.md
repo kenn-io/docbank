@@ -186,6 +186,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `POST /processing/jobs` · `GET /processing/jobs/{id}` | run a reviewed plan with streamed job identity / read aggregate status | Implemented |
 | `POST /processing/consent/grants` · `POST /processing/consent/revocations` | grant reviewed profile consent / revoke this operator's processing consent | Implemented |
 | `GET /renditions/{attachment_id}` · `POST /renditions/select` | stream retained sanitized Markdown by attachment or source selector | Implemented |
+| `POST /renditions/resolve` | find existing Markdown by version or hash and size | Implemented |
 | `POST /evidence/windows` | read bounded text from an exact current/live file and active rendition | Implemented |
 | `POST /text-citations/resolve` | reopen an exact quote from retained rendition text | Implemented |
 | `POST /text-citations/outline` | read headings and whole-section bounds from retained text | Implemented |
@@ -639,6 +640,15 @@ rendition, while the digest trailer covers only the returned range. Invalid or
 unsatisfiable ranges return `416 invalid_rendition_range`. For the envelope and
 body-relative navigation, see the
 [Markdown contract](document-derivatives.md#sanitized-markdown-contract).
+
+#### Resolve existing Markdown
+
+`POST /api/v1/renditions/resolve` accepts `profile` and either `node_id` with `content_version_id` or `sha256` with `size` in bytes, including zero.
+Use `offset` and `limit` (default 20, maximum 100) to page through visible current files. Hidden and absent files both yield no matches.
+A `ready` item includes a `reference` for `POST /api/v1/evidence/windows`, completeness, any warnings, and a version link when a public web origin is configured.
+A change to embedding settings alone preserves the Markdown. If a read becomes unavailable, resolve the same source again.
+For `processing`, check back later. For `missing`, review a processing plan before explicitly starting work.
+Check the caller's access in the source application separately from the vault API key.
 
 #### Exact evidence windows
 

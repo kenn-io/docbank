@@ -155,7 +155,7 @@ func TestDefaultToolCatalogIsFixedBoundedAndReadOnly(t *testing.T) {
 		"get_report_summary", "get_report_dates",
 		"get_export_status",
 		"get_vault_info", "list_changes", "list_documents", "answer_question", "search_documents", "find_conflicts", "get_document",
-		"list_document_versions", "find_documents_by_hash", "read_rendition_text", "get_processing_plan",
+		"list_document_versions", "find_documents_by_hash", "resolve_rendition", "read_evidence_window", "read_rendition_text", "get_processing_plan",
 		"get_processing_status", "get_processing_coverage", "get_package_import",
 		"get_package_preflight", "list_package_preflight_diagnostics",
 		"list_package_custodians", "find_people", "get_document_dates", "get_document_people", "get_person",
@@ -782,4 +782,20 @@ func callToolWire(t *testing.T, name string, arguments map[string]any) []byte {
 
 func daemonProblem(code string) error {
 	return &daemonBoundaryError{message: errors.New("daemon problem"), facts: daemonconn.ProblemFacts{Code: code}}
+}
+
+func TestRenditionReferenceSchemas(t *testing.T) {
+	tools := catalogMap(toolCatalog(ServerOptions{}))
+	resolve := tools["resolve_rendition"].InputSchema
+	hash := strings.Repeat("a", 64)
+	version := "22222222-2222-4222-8222-222222222222"
+	assertSchemaAccepts(t, resolve, map[string]any{"profile": "pdf", "sha256": hash, "size": 0})
+	assertSchemaAccepts(t, resolve, map[string]any{"profile": "pdf", "node_id": 1, "content_version_id": version})
+	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "sha256": hash})
+	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "sha256": hash, "size": 0, "node_id": 1})
+	read := tools["read_evidence_window"].InputSchema
+	ref := map[string]any{"vault_uid": testVaultID, "node_id": 1, "content_version_id": version, "content_sha256": hash, "rendition_attachment_id": hash, "build_id": hash, "rendition_sha256": hash, "max_chars": 16000}
+	assertSchemaAccepts(t, read, ref)
+	delete(ref, "build_id")
+	assertSchemaRejects(t, read, ref)
 }

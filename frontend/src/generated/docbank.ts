@@ -8416,6 +8416,36 @@ export interface RenameTagRequest {
   name: string;
 }
 
+export type RenditionResolutionState = typeof RenditionResolutionState[keyof typeof RenditionResolutionState];
+
+
+export const RenditionResolutionState = {
+  ready: 'ready',
+  processing: 'processing',
+  missing: 'missing',
+} as const;
+
+export interface RenditionResolution {
+  completeness?: string;
+  content_sha256: string;
+  content_version_id: string;
+  link?: string;
+  node_id: number;
+  reference?: EvidenceWindowRequest;
+  size: number;
+  state: RenditionResolutionState;
+  warnings?: string[];
+}
+
+export interface RenditionResolutionPage {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  items: RenditionResolution[];
+  limit: number;
+  offset: number;
+  total: number;
+}
+
 export interface RenditionSelectorRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -8658,6 +8688,33 @@ export interface Request {
   terms: Term[];
   timezone: string;
   version: number;
+}
+
+export interface ResolveRenditionsRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  content_version_id?: string;
+  /**
+     * @minimum 1
+     * @maximum 100
+     */
+  limit?: number;
+  /** @minimum 1 */
+  node_id?: number;
+  /** @minimum 0 */
+  offset?: number;
+  /**
+     * @minLength 1
+     * @maxLength 128
+     */
+  profile: string;
+  /** @pattern ^[0-9a-f]{64}$ */
+  sha256?: string;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  size?: number | null;
 }
 
 export interface ResolvedTextCitation {
@@ -21740,6 +21797,44 @@ return sessionJSON<RedactionReview>(getResolveNativePDFUrl(),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
     body: JSON.stringify(redactionResolveRequest)
+  }
+);}
+
+
+
+export const getResolveRenditionsUrl = () => {
+
+
+
+
+  return `/api/v1/renditions/resolve`
+}
+
+/**
+ * @summary Find existing Markdown for an exact version or content hash and size
+ */
+export const resolveRenditions = async (resolveRenditionsRequest: ResolveRenditionsRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<RenditionResolutionPage> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<RenditionResolutionPage>(getResolveRenditionsUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(resolveRenditionsRequest)
   }
 );}
 

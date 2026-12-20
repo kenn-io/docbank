@@ -1,5 +1,7 @@
 package api
 
+import "go.kenn.io/docbank/internal/processing"
+
 type DocumentSourceFenceFilters struct {
 	SourcePresent  bool   `json:"source_present,omitzero"`
 	TagID          string `json:"tag_id,omitzero" format:"uuid"`
@@ -58,17 +60,10 @@ type RenditionTextWindow struct {
 }
 
 // EvidenceWindowRequest requires exact current/live file and rendition identity.
-type EvidenceWindowRequest struct {
-	VaultUID              string `json:"vault_uid" format:"uuid"`
-	NodeID                int64  `json:"node_id" minimum:"1"`
-	ContentVersionID      string `json:"content_version_id" format:"uuid"`
-	ContentSHA256         string `json:"content_sha256" pattern:"^[0-9a-f]{64}$"`
-	RenditionAttachmentID string `json:"rendition_attachment_id" pattern:"^[0-9a-f]{64}$"`
-	BuildID               string `json:"build_id" pattern:"^[0-9a-f]{64}$"`
-	RenditionSHA256       string `json:"rendition_sha256" pattern:"^[0-9a-f]{64}$"`
-	Offset                int    `json:"offset,omitzero" minimum:"0"`
-	MaxChars              int    `json:"max_chars,omitzero" minimum:"0" maximum:"16000" default:"8000"`
-}
+type EvidenceWindowRequest = processing.EvidenceWindowRequest
+type ResolveRenditionsRequest = processing.ResolveRenditionsRequest
+type RenditionResolution = processing.RenditionResolution
+type RenditionResolutionPage = processing.RenditionResolutionPage
 
 // EvidenceWindow reports catalog identities and a bounded Unicode excerpt.
 type EvidenceWindow struct {

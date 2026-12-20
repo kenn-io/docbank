@@ -151,3 +151,26 @@ func TestRenditionTextWindowRejectsMismatchedOrOversizedResponses(t *testing.T) 
 		require.ErrorContains(t, err, "response is invalid")
 	})
 }
+
+func TestResolveAndReadEvidenceRejectMismatchedAuthority(t *testing.T) {
+	ref := api.EvidenceWindowRequest{VaultUID: "11111111-1111-4111-8111-111111111111", NodeID: 7, ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), BuildID: strings.Repeat("b", 64), RenditionSHA256: strings.Repeat("c", 64), RenditionAttachmentID: strings.Repeat("d", 64)}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/renditions/resolve":
+			wrong := ref
+			wrong.NodeID++
+			assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Limit: 20, Total: 1, Items: []api.RenditionResolution{{NodeID: 7, ContentVersionID: ref.ContentVersionID, ContentSHA256: ref.ContentSHA256, State: "ready", Reference: &wrong, Completeness: "complete"}}}))
+		case "/api/v1/evidence/windows":
+			assert.NoError(t, json.MarshalWrite(w, api.EvidenceWindow{VaultUID: ref.VaultUID, NodeID: 7, ContentVersionID: ref.ContentVersionID, ContentSHA256: ref.ContentSHA256, RenditionAttachmentID: ref.RenditionAttachmentID, BuildID: strings.Repeat("e", 64), RenditionSHA256: ref.RenditionSHA256, MediaType: "text/markdown", EOF: true}))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(server.Close)
+	c := New(server.URL, "synthetic-key")
+	_, err := c.ResolveRenditions(t.Context(), api.ResolveRenditionsRequest{Profile: "private", NodeID: 7, ContentVersionID: ref.ContentVersionID})
+	require.ErrorContains(t, err, "does not match")
+	_, err = c.EvidenceWindow(t.Context(), ref)
+	require.ErrorContains(t, err, "does not match")
+}

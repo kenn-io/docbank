@@ -94,6 +94,8 @@ var readToolDefinitions = []toolDefinition{
 	{name: "get_document", title: "Get document", description: "Read metadata for one exact current document identity.", schemas: getDocumentSchemas},
 	{name: "list_document_versions", title: "List document versions", description: "Page through immutable content versions for one stable document node.", schemas: listDocumentVersionsSchemas},
 	{name: "find_documents_by_hash", title: "Find documents by hash", description: "Find live current documents by SHA-256 and optional exact size.", schemas: findDocumentsByHashSchemas},
+	{name: "resolve_rendition", title: "Find existing Markdown", description: "Give a profile and either node_id and content_version_id or sha256 and size. Choose the matching source and pass its ready reference to read_evidence_window. Never starts processing.", schemas: resolveRenditionSchemas},
+	{name: "read_evidence_window", title: "Read cited Markdown", description: "Read a bounded Unicode passage using all identity fields from a ready reference. Resolve again if unavailable.", schemas: readEvidenceWindowSchemas},
 	{name: "read_rendition_text", title: "Read rendition text", description: "Read a bounded Unicode window from an active sanitized Markdown rendition.", schemas: readRenditionTextSchemas},
 	{name: "get_processing_plan", title: "Get processing plan", description: "Preview the exact provider disclosure and consent state for one document version.", schemas: getProcessingPlanSchemas},
 	{name: "get_processing_status", title: "Get processing status", description: "Read job status.", schemas: getProcessingStatusSchemas},
@@ -708,8 +710,8 @@ func stableDomainError(err error) (string, int) {
 		return "cursor_expired", 0
 	case "invalid_document_cursor":
 		return "invalid_document_cursor", 0
-	case "invalid_rendition_window":
-		return "invalid_rendition_window", 0
+	case "invalid_rendition_window", "evidence_unavailable", "invalid_evidence_request", "invalid_resolution":
+		return facts.Code, 0
 	case "invalid_rendition_encoding":
 		return "invalid_rendition_encoding", 0
 	case "bates_reservation_conflict", "bates_page_count_mismatch", "bates_overflow", "bates_page_limit",
@@ -899,6 +901,12 @@ func domainErrorMessage(code string) string {
 		return "The cursor expired; restart the listing from the first page."
 	case "invalid_document_cursor":
 		return "The document cursor is invalid for this listing."
+	case "evidence_unavailable":
+		return "The evidence is unavailable. Resolve the same source again."
+	case "invalid_evidence_request":
+		return "Pass all identity fields from a ready reference."
+	case "invalid_resolution":
+		return "Supply a node and version or a SHA-256 and byte size."
 	case "invalid_rendition_window":
 		return "The requested rendition text window is outside the supported range."
 	case "invalid_rendition_encoding":

@@ -2468,6 +2468,7 @@ var backendSuites = []backendSuite{
 		{"RenditionReplacementEmbeddings", nil, checkRenditionReplacementEmbeddingsPostgres},
 		{"RenditionSnapshots", nil, checkRenditionSnapshotsPostgres},
 		{"RenditionPublicationRollback", nil, checkRenditionPublicationRollbackPostgres},
+		{"CompatibleRenditions", func(t *testing.T) { t.Helper(); checkCompatibleRenditions(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkCompatibleRenditions(t, newPostgresQueryStore) }},
 		{"RenditionWorkerResume", func(t *testing.T) { t.Helper(); checkRenditionWorkerResume(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkRenditionWorkerResume(t, newPostgresQueryStore) }},
 		{"WorkerFailedTaskRetry", func(t *testing.T) { t.Helper(); checkWorkerFailedTaskRetry(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkWorkerFailedTaskRetry(t, newPostgresQueryStore) }},
 

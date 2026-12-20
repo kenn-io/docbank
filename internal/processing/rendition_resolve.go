@@ -1,0 +1,113 @@
+package processing
+
+import (
+	"context"
+	"errors"
+
+	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/packstore"
+)
+
+var ErrInvalidResolution = errors.New("provide a node and version or a SHA-256 and size, with a valid page")
+
+type ResolveRenditionsRequest struct {
+	Profile          string `json:"profile" minLength:"1" maxLength:"128"`
+	NodeID           int64  `json:"node_id,omitzero" minimum:"1"`
+	ContentVersionID string `json:"content_version_id,omitzero" format:"uuid"`
+	SHA256           string `json:"sha256,omitzero" pattern:"^[0-9a-f]{64}$"`
+	Size             *int64 `json:"size,omitzero" minimum:"0"`
+	Limit            int    `json:"limit,omitzero" minimum:"1" maximum:"100" default:"20"`
+	Offset           int    `json:"offset,omitzero" minimum:"0"`
+}
+
+type RenditionResolution struct {
+	NodeID           int64                  `json:"node_id"`
+	ContentVersionID string                 `json:"content_version_id"`
+	ContentSHA256    string                 `json:"content_sha256"`
+	Size             int64                  `json:"size"`
+	State            string                 `json:"state" enum:"ready,processing,missing"`
+	Reference        *EvidenceWindowRequest `json:"reference,omitzero"`
+	Completeness     string                 `json:"completeness,omitzero"`
+	Warnings         []string               `json:"warnings,omitzero"`
+	Link             string                 `json:"link,omitzero"`
+}
+
+type RenditionResolutionPage struct {
+	Items  []RenditionResolution `json:"items"`
+	Total  int                   `json:"total"`
+	Limit  int                   `json:"limit"`
+	Offset int                   `json:"offset"`
+}
+
+// ResolveRenditions reads catalog metadata without scheduling work or opening blobs.
+func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditionsRequest) (RenditionResolutionPage, error) {
+	if q.Limit == 0 {
+		q.Limit = 20
+	}
+	page := RenditionResolutionPage{Items: []RenditionResolution{}, Limit: q.Limit, Offset: q.Offset}
+	if q.Limit < 1 || q.Limit > 100 || q.Offset < 0 {
+		return page, ErrInvalidResolution
+	}
+	profile, ok := service.profiles[q.Profile]
+	if !ok || profile.hasFaces() || profile.portable.Rendition == nil || profileRenditionInput(profile) != document.RenditionInputOriginalFile {
+		return page, ErrProfileNotConfigured
+	}
+	var ids []string
+	if q.SHA256 != "" {
+		if _, err := packstore.ParseHash(q.SHA256); err != nil || q.Size == nil || *q.Size < 0 || q.NodeID != 0 || q.ContentVersionID != "" {
+			return page, ErrInvalidResolution
+		}
+		refs, total, err := service.catalog.ContentReferencesByHash(ctx, q.SHA256, q.Limit, q.Offset, store.ContentReferenceOptions{LiveCurrent: true, Size: q.Size, VisibleToPrincipal: service.principal})
+		if err != nil {
+			return page, err
+		}
+		page.Total = total
+		for _, ref := range refs {
+			ids = append(ids, ref.Version.ID)
+		}
+	} else {
+		if q.NodeID < 1 || q.ContentVersionID == "" || q.Size != nil {
+			return page, ErrInvalidResolution
+		}
+		ids = []string{q.ContentVersionID}
+	}
+	if len(ids) == 0 {
+		return page, nil
+	}
+	p := profile.record
+	matches, err := service.catalog.CompatibleRenditions(ctx, ids, service.principal, p.RenditionRequestFingerprint, p.EvidenceLexicalFingerprint, p.Fingerprint)
+	if err != nil {
+		return page, err
+	}
+	if q.SHA256 == "" {
+		if len(matches) == 0 || matches[0].NodeID != q.NodeID {
+			return page, nil
+		}
+		page.Total = 1
+		if q.Offset > 0 {
+			return page, nil
+		}
+	}
+	for _, m := range matches {
+		item := RenditionResolution{NodeID: m.NodeID, ContentVersionID: m.VersionID, ContentSHA256: m.ContentSHA256, Size: m.Size, State: "missing"}
+		if m.AttachmentID != "" {
+			err := service.checkRenditionInput(ctx, m.VersionID, m.BuildID)
+			if err == nil {
+				item.State = "ready"
+				item.Reference = &EvidenceWindowRequest{
+					VaultUID: service.catalog.VaultID(), NodeID: m.NodeID,
+					ContentVersionID: m.VersionID, ContentSHA256: m.ContentSHA256,
+					RenditionAttachmentID: m.AttachmentID, BuildID: m.BuildID, RenditionSHA256: m.MarkdownSHA256,
+				}
+				item.Completeness, item.Warnings = m.Completeness, m.Warnings
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return page, err
+			}
+		} else if m.Processing {
+			item.State = "processing"
+		}
+		page.Items = append(page.Items, item)
+	}
+	return page, nil
+}

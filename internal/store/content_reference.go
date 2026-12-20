@@ -20,8 +20,9 @@ type ContentReference struct {
 
 // ContentReferenceOptions narrows references before totals and paging.
 type ContentReferenceOptions struct {
-	LiveCurrent bool
-	Size        *int64
+	LiveCurrent        bool
+	VisibleToPrincipal string
+	Size               *int64
 }
 
 // ContentReferencesByHash returns one bounded, deterministic page of logical
@@ -41,15 +42,20 @@ func (s *Store) ContentReferencesByHash(
 		return nil, 0, errors.New("content-reference offset must not be negative")
 	}
 
-	where := "v.blob_hash = ?"
+	where := "v.blob_hash = $1"
 	args := []any{hash}
 	if filter.LiveCurrent {
 		where += " AND EXISTS (SELECT 1 FROM current_content_members m WHERE m.node_id = v.node_id AND m.version_id = v.version_id)"
 	}
+	if filter.VisibleToPrincipal != "" {
+		where += " AND " + visibleContentVersion("v.version_id", "$2")
+		args = append(args, storedString(s.postgresSchema != "", filter.VisibleToPrincipal))
+	}
 	if filter.Size != nil {
-		where += " AND v.size = ?"
+		where += fmt.Sprintf(" AND v.size = $%d", len(args)+1)
 		args = append(args, *filter.Size)
 	}
+	paging := fmt.Sprintf("LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	args = append(args, limit, offset)
 
 	// Totals and page are one statement so concurrent replacement, trash, or
@@ -67,7 +73,7 @@ func (s *Store) ContentReferencesByHash(
 		), selected AS (
 			SELECT * FROM matching
 			ORDER BY trashed_sort, historical_sort, node_id, node_revision DESC, version_id
-			LIMIT ? OFFSET ?
+			`+paging+`
 		), page AS (
 			SELECT v.version_id, v.node_id, v.blob_hash,
 			       COALESCE((SELECT md5 FROM blob_checksums WHERE blob_sha256=v.blob_hash), '') AS md5,
@@ -114,7 +120,7 @@ func (s *Store) ContentReferencesByHash(
 		       COALESCE(page.current_mime_type, ''), COALESCE(page.revision, 0),
 		       COALESCE(page.created_at, ''), COALESCE(page.modified_at, ''),
 		       page.trashed_at, COALESCE(paths.path, ''),
-		       COALESCE(page.historical_sort = 0, false)
+		       COALESCE(NOT page.historical_sort, false)
 		FROM totals LEFT JOIN page ON true
 		LEFT JOIN paths ON paths.version_id = page.version_id
 		ORDER BY page.trashed_sort, page.historical_sort, page.node_id,
@@ -149,4 +155,18 @@ func (s *Store) ContentReferencesByHash(
 		return nil, 0, fmt.Errorf("looking up content hash %s: %w", hash, err)
 	}
 	return references, total, nil
+}
+
+// A plain document has no occurrences. A media document needs at least
+// one visible occurrence belonging to the caller.
+func visibleContentVersion(version, principal string) string {
+	return `(SELECT COALESCE(MAX(CASE WHEN o.visible=1 AND o.caller_principal=` + principal + ` THEN 1 ELSE 0 END),1)
+		FROM media_source_versions mv JOIN media_occurrences o ON o.source_version_id=mv.source_version_id
+		WHERE mv.content_version_id=` + version + `)=1`
+}
+
+func (s *Store) ContentVersionVisible(ctx context.Context, version, principal string) (bool, error) {
+	var visible bool
+	err := s.db.QueryRowContext(ctx, "SELECT "+visibleContentVersion("$2", "$1"), storedString(s.postgresSchema != "", principal), version).Scan(&visible)
+	return visible, err
 }

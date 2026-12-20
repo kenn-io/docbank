@@ -295,3 +295,43 @@ func checkRenditionReplacementEmbeddingsPostgres(t *testing.T) {
 		checkRetentionMetadata(t, s)
 	}
 }
+
+func checkCompatibleRenditions(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	versions := seedRenditionCatalogVersions(t, s)
+	ctx := t.Context()
+	profile := catalogProcessingProfile(t, false)
+	request := renditionJobTestRequest(versions[0], profile)
+	grantRenditionJobConsent(t, s, request)
+	_, _, err := s.EnqueueRenditionJob(ctx, request)
+	require.NoError(t, err)
+	refs, total, err := s.ContentReferencesByHash(ctx, catalogSourceHash, 1, 0, ContentReferenceOptions{LiveCurrent: true, VisibleToPrincipal: "operator", Size: new(int64(20))})
+	require.NoError(t, err)
+	require.Equal(t, 2, total)
+	require.Len(t, refs, 1)
+	visible, err := s.ContentVersionVisible(ctx, versions[0], "operator")
+	require.NoError(t, err)
+	require.True(t, visible)
+	matches, err := s.CompatibleRenditions(ctx, versions, "operator", profile.RenditionRequestFingerprint, profile.EvidenceLexicalFingerprint, profile.Fingerprint)
+	require.NoError(t, err)
+	require.Len(t, matches, len(versions))
+	require.True(t, matches[0].Processing)
+	require.False(t, matches[1].Processing)
+
+	build := catalogRenditionBuild(s, profile)
+	require.NoError(t, s.StageRenditionBuild(ctx, build))
+	attachment := RenditionAttachmentRecord{ID: catalogAttachmentSecond, VaultID: s.VaultID(), ContentVersionID: versions[1], BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339()}
+	require.NoError(t, publishRenditionForTest(t, s, attachment, nowRFC3339(), fakeHash("c1")))
+	other := catalogProcessingProfile(t, true)
+	matches, err = s.CompatibleRenditions(ctx, versions, "operator", other.RenditionRequestFingerprint, other.EvidenceLexicalFingerprint, other.Fingerprint)
+	require.NoError(t, err)
+	require.Len(t, matches, 2)
+	require.False(t, matches[0].Processing)
+	require.Equal(t, attachment.ID, matches[1].AttachmentID)
+	require.Equal(t, catalogMarkdownBlobHash, matches[1].MarkdownSHA256)
+	var jobs, attachments int
+	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM rendition_jobs),(SELECT count(*) FROM rendition_attachments)").Scan(&jobs, &attachments))
+	require.Equal(t, 1, jobs)
+	require.Equal(t, 1, attachments)
+}

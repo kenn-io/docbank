@@ -145,7 +145,7 @@ func FuzzEvidenceWindowRequestBounds(f *testing.F) {
 	f.Add(0, 16001)
 	f.Fuzz(func(t *testing.T, offset, maxChars int) {
 		r := EvidenceWindowRequest{VaultUID: "11111111-1111-4111-8111-111111111111", NodeID: 1, ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), BuildID: strings.Repeat("b", 64), RenditionAttachmentID: strings.Repeat("c", 64), RenditionSHA256: strings.Repeat("d", 64), Offset: offset, MaxChars: maxChars}
-		err := validateEvidenceWindowRequest(r)
+		err := r.Validate()
 		if offset < 0 || maxChars < 0 || maxChars > 16000 {
 			assert.ErrorIs(t, err, ErrInvalidEvidenceRequest)
 		} else {

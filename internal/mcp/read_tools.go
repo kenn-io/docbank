@@ -89,6 +89,10 @@ func executeReadTool(
 		output, err = findDocumentsByHash(ctx, lease, raw)
 	case "list_document_versions":
 		output, err = listDocumentVersions(ctx, lease, raw)
+	case "resolve_rendition":
+		output, err = resolveRendition(ctx, lease, raw)
+	case "read_evidence_window":
+		output, err = readEvidenceWindow(ctx, lease, raw)
 	case "read_rendition_text":
 		output, err = readRenditionText(ctx, lease, raw)
 	case "get_processing_plan":
@@ -1235,4 +1239,38 @@ func findDocumentsByHash(ctx context.Context, lease *daemonLease, raw []byte) (f
 		}
 	}
 	return out, err
+}
+
+func resolveRendition(ctx context.Context, lease *daemonLease, raw []byte) (any, error) {
+	var q api.ResolveRenditionsRequest
+	if err := decodeReadArguments(raw, &q); err != nil {
+		return nil, err
+	}
+	page, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (api.RenditionResolutionPage, error) {
+		return c.ResolveRenditions(ctx, q)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		api.RenditionResolutionPage
+		privateCache
+	}{page, newPrivateCache()}, nil
+}
+
+func readEvidenceWindow(ctx context.Context, lease *daemonLease, raw []byte) (any, error) {
+	var q api.EvidenceWindowRequest
+	if err := decodeReadArguments(raw, &q); err != nil {
+		return nil, err
+	}
+	window, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (api.EvidenceWindow, error) {
+		return c.EvidenceWindow(ctx, q)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		api.EvidenceWindow
+		privateCache
+	}{window, newPrivateCache()}, nil
 }

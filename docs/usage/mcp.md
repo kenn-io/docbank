@@ -348,6 +348,8 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `get_kata_context` | Reads an issue's [Docbank evidence and current source states](kata-evidence.md). |
 | `get_text_outline` | Reads the headings and whole-section bounds of [retained text](#read-complete-retained-sections). |
 | `read_text_section` | Reads an exact page of a retained section, with explicit completion. |
+| `resolve_rendition` | Finds compatible Markdown for each visible match. |
+| `read_evidence_window` | Reads a Unicode window from a pinned reference. |
 | `read_rendition_text` | Reads the exact vault/node/version/attachment tuple described under [Resources](#resources-and-rendition-windows). |
 | `get_processing_plan` | Requires an exact node ID, content-version UUID, and 1–128-character processing profile name. Returns the complete provider, trust-boundary, retention, estimate, consent, and backup disclosure plus its fingerprint. |
 | `get_processing_status` | Reads one stable 64-hex-character job identity. A response contains at most 64 embedding job IDs. |
@@ -737,6 +739,14 @@ document, returns the tool error `download_selection_stale`; refresh the
 document and select its version again. A missing node or a version owned by
 another node returns `not_found`. Renaming a document does not invalidate its
 selected original.
+
+## Find existing Markdown
+
+Call `resolve_rendition` with `profile` and either `node_id` and `content_version_id` or `sha256` and `size` in bytes.
+Several files can share bytes. Select the source you can access in the original app, even when the same vault key can read them all.
+For a `ready` file, pass the fields of `reference` directly to `read_evidence_window`. Use `next_offset` as `offset` until `eof`.
+If the reference becomes unavailable, resolve that file again. For `processing`, wait for the existing job.
+For `missing`, review `get_processing_plan` before calling `start_processing`. Lookup never starts a job.
 
 ## Resources and rendition windows
 
