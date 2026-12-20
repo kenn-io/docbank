@@ -86,7 +86,7 @@ it.each([false, true])(
         mime_type: replaced ? "application/pdf" : "text/markdown",
       },
     ];
-    api((url) => {
+    const fetched = api((url) => {
       if (url === "/api/v1/pages/runtime") return Response.json({ runtime_available: true });
       if (url.includes("/children"))
         return Response.json({
@@ -113,7 +113,13 @@ it.each([false, true])(
     expect(await screen.findByRole("dialog", { name: `Read ${name}` })).toBe(dialog);
     expect(nav.getByText("Document 3 of 3")).toBeTruthy();
     expect((nav.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+    const urls = fetched.mock.calls.map(([input]) => String(input));
+    expect(urls.includes("/api/v1/nodes/12")).toBe(true);
     if (replaced) {
+      const downloads = fetched.mock.calls
+        .filter(([input]) => String(input) === "/api/daemon/web-download")
+        .map(([, init]) => JSON.parse(String(init?.body)));
+      expect(downloads.at(-1)).toMatchObject({ node_id: 12, revision: 1002 });
       const redact = await within(dialog).findByRole<HTMLButtonElement>("button", {
         name: "Redact PDF",
       });

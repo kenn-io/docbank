@@ -2008,6 +2008,7 @@
         canPrevious: snapshot.canNavigate("previous", rowHasReader),
         canNext: snapshot.canNavigate("next", rowHasReader),
         expired: snapshot.state.status === "expired",
+        error: snapshot.state.error?.message || error,
         pending,
       };
     }
@@ -2018,6 +2019,7 @@
         canPrevious: !!liveReaderTarget("previous"),
         canNext: !!liveReaderTarget("next"),
         expired: false,
+        error,
         pending,
       };
     }
@@ -3662,6 +3664,7 @@
     if (!from || !readerNavigation || readerStep) return;
     const operation = new AbortController();
     readerStep = operation;
+    error = "";
     const request = ++readerRequest;
     const session = webSession;
     const current = () => request === readerRequest && session === webSession && reader === from;
@@ -3670,8 +3673,13 @@
         const target = liveReaderTarget(direction);
         if (!target) return;
         const source = selectedSourceFromNode(target.node, target.path);
+        const { revision } = await generated.getNode(source.nodeID, {
+          session,
+          signal: operation.signal,
+        });
+        if (!current()) return;
         openDocument(target.node.id);
-        void openReader(source, target.node.revision);
+        reader = { source, revision };
       } else if (from.source.kind === "snapshot") {
         const step = await snapshot.stepDocument(direction, rowHasReader, operation.signal);
         if (!step || !current()) return;

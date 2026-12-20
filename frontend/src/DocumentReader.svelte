@@ -46,6 +46,7 @@
       canPrevious: boolean;
       canNext: boolean;
       expired: boolean;
+      error: string;
       pending: boolean;
     };
     onstep?: (direction: "previous" | "next") => void | Promise<void>;
@@ -128,6 +129,7 @@
         {#if navigation.expired}<p class="expired" role="status">
             These results expired. Run the query again to continue.
           </p>{/if}
+        {#if navigation.error}<p class="expired" role="alert">{navigation.error}</p>{/if}
       </div>
     {/if}
     <DownloadButton

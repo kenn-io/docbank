@@ -277,6 +277,7 @@ it.each(["step", "expired", "page error", "denied", "exhausted", "closed", "lock
       expect(cursors).toEqual(["middle", "last"]);
     } else {
       await waitFor(() => expect(next.disabled).toBe(false));
+      if (outcome === "page error") await within(dialog).findByRole("alert");
       expect(cursors).toEqual(outcome === "page error" ? ["middle"] : ["middle", "last"]);
     }
     expect(nav.getByText("Document 50 of 101")).toBeTruthy();
