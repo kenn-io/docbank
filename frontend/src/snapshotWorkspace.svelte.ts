@@ -18,6 +18,21 @@ export interface SnapshotActionChoice {
   assign: boolean;
 }
 
+function findDocument(
+  rows: SnapshotRow[],
+  direction: "previous" | "next",
+  accept: (row: SnapshotRow) => boolean,
+  index = direction === "next" ? -1 : rows.length,
+): SnapshotRow | undefined {
+  const step = direction === "next" ? 1 : -1;
+  for (let i = index + step; i >= 0 && i < rows.length; i += step) {
+    const row = rows[i];
+    if (row && accept(row)) return row;
+  }
+}
+
+const acceptAnyDocument = () => true;
+
 export class SnapshotWorkspace {
   state = $state<Readonly<SnapshotState>>({ status: "idle", offset: 0 });
   private controller: SnapshotSession | undefined;
@@ -156,21 +171,17 @@ export class SnapshotWorkspace {
   }
 
   async navigateDocument(direction: "previous" | "next"): Promise<void> {
-    const page = this.state.page;
-    const index = page?.rows.findIndex((row) => row.node_id === this.selectedID) ?? -1;
-    if (!page || index < 0 || this.state.status !== "ready") return;
-    const target = direction === "next" ? index + 1 : index - 1;
-    if (target >= 0 && target < page.rows.length) {
-      this.selectedID = page.rows[target]?.node_id;
+    const step = this.documentStep(direction, acceptAnyDocument);
+    if (!step) return;
+    if (step.row) {
+      this.selectedID = step.row.node_id;
       return;
     }
-    const acceptedSnapshot = page.snapshot_id;
     if (!(await this.controller?.page(direction))) return;
     const nextPage = this.state.page;
-    if (!nextPage || nextPage.snapshot_id !== acceptedSnapshot || nextPage.rows.length === 0)
-      return;
-    this.selectedID =
-      direction === "next" ? nextPage.rows[0]?.node_id : nextPage.rows.at(-1)?.node_id;
+    if (!nextPage || nextPage.snapshot_id !== step.page.snapshot_id) return;
+    const row = findDocument(nextPage.rows, direction, acceptAnyDocument);
+    if (row) this.selectedID = row.node_id;
   }
 
   private documentStep(direction: "previous" | "next", accept: (row: SnapshotRow) => boolean) {
@@ -178,11 +189,8 @@ export class SnapshotWorkspace {
     if (!page || status !== "ready") return;
     const index = page.rows.findIndex((row) => row.node_id === this.selectedID);
     if (index < 0) return;
-    const next = direction === "next";
-    const row = next
-      ? page.rows.slice(index + 1).find(accept)
-      : page.rows.slice(0, index).findLast(accept);
-    const cursor = next ? page.next_cursor : page.previous_cursor;
+    const row = findDocument(page.rows, direction, accept, index);
+    const cursor = direction === "next" ? page.next_cursor : page.previous_cursor;
     const key = cursor === undefined ? undefined : `${page.snapshot_id}|${direction}|${cursor}`;
     return { page, row, key };
   }
@@ -214,7 +222,7 @@ export class SnapshotWorkspace {
         return;
       }
       probe = result;
-      row = direction === "next" ? probe.page.rows.find(accept) : probe.page.rows.findLast(accept);
+      row = findDocument(probe.page.rows, direction, accept);
     }
     if (!row) return;
     const target = row;

@@ -132,53 +132,9 @@ export class SnapshotSession {
     }
   }
 
-  async page(direction: "previous" | "next"): Promise<boolean> {
-    const accepted = this.state;
-    const acceptedPage = accepted.page;
-    const firstPage = accepted.firstPage;
-    const query = accepted.query;
-    const options = accepted.options;
-    if (
-      this.disposed ||
-      accepted.status !== "ready" ||
-      acceptedPage === undefined ||
-      firstPage === undefined ||
-      query === undefined ||
-      options === undefined
-    )
-      return false;
-    const cursor = direction === "next" ? acceptedPage.next_cursor : acceptedPage.previous_cursor;
-    if (cursor === undefined) return false;
-    this.request?.abort();
-    const request = new AbortController();
-    this.request = request;
-    const epoch = ++this.epoch;
-    this.emit({ ...accepted, status: "loading", error: undefined });
-    try {
-      const page = await readSnapshotPage(this.session, acceptedPage, cursor, request.signal);
-      if (!this.current(epoch)) return false;
-      const offset = pageOffset(direction, accepted.offset, acceptedPage, page);
-      this.emit({
-        status: "ready",
-        firstPage,
-        page,
-        query,
-        options,
-        offset,
-      });
-      return true;
-    } catch (error) {
-      const status = error instanceof APIError && error.status === 410 ? "expired" : "ready";
-      this.fail(epoch, error, {
-        status,
-        firstPage,
-        page: acceptedPage,
-        query,
-        options,
-        offset: accepted.offset,
-      });
-      return false;
-    }
+  async page(direction: Direction): Promise<boolean> {
+    const result = await this.readPages(direction);
+    return result !== undefined && result !== "none";
   }
 
   async probe(
@@ -186,30 +142,51 @@ export class SnapshotSession {
     accept: (page: SnapshotPage) => boolean,
     signal: AbortSignal,
   ): Promise<PageProbe | "none" | undefined> {
+    return this.readPages(direction, { accept, signal });
+  }
+
+  private async readPages(
+    direction: Direction,
+    probe?: { accept: (page: SnapshotPage) => boolean; signal: AbortSignal },
+  ): Promise<PageProbe | "none" | undefined> {
     const from = this.state;
     let page = from.page;
     let offset = from.offset;
-    if (this.disposed || from.status !== "ready" || !page || signal.aborted) return;
+    if (this.disposed || from.status !== "ready" || !page || probe?.signal.aborted) return;
+    let cursor = direction === "next" ? page.next_cursor : page.previous_cursor;
+    if (cursor === undefined) return "none";
     this.request?.abort();
     const request = new AbortController();
     this.request = request;
     const epoch = ++this.epoch;
-    const combined = AbortSignal.any([request.signal, signal]);
+    const signal = probe ? AbortSignal.any([request.signal, probe.signal]) : request.signal;
+    if (!probe) this.emit({ ...from, status: "loading", error: undefined });
     try {
-      for (;;) {
-        const cursor = direction === "next" ? page.next_cursor : page.previous_cursor;
-        if (cursor === undefined) return "none";
-        if (direction === "previous" && offset === 0) {
+      while (cursor !== undefined) {
+        if (probe && direction === "previous" && offset === 0) {
           throw new Error("Malformed snapshot receipt: first page has a previous cursor.");
         }
-        const next = await readSnapshotPage(this.session, page, cursor, combined);
-        if (!this.current(epoch) || combined.aborted) return;
+        const next = await readSnapshotPage(this.session, page, cursor, signal);
+        if (!this.current(epoch) || signal.aborted) return;
         offset = pageOffset(direction, offset, page, next);
         page = next;
-        if (accept(page)) return { from, page, offset };
+        if (!probe) {
+          this.emit({
+            status: "ready",
+            firstPage: from.firstPage,
+            page,
+            query: from.query,
+            options: from.options,
+            offset,
+          });
+          return { from, page, offset };
+        }
+        if (probe.accept(page)) return { from, page, offset };
+        cursor = direction === "next" ? page.next_cursor : page.previous_cursor;
       }
+      return "none";
     } catch (error) {
-      if (combined.aborted) return;
+      if (signal.aborted) return;
       const status = error instanceof APIError && error.status === 410 ? "expired" : "ready";
       this.fail(epoch, error, { ...from, status });
     }
