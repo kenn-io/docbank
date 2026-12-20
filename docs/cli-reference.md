@@ -952,6 +952,8 @@ versioned operation while sharing the existing blob.
 
 ## docbank document edit
 
+Not in the latest release yet
+
 ```text
 docbank document edit <path-or-id> [--editor <command>] [--mime-type <type>] [--progress auto|bar|plain] [--recover-to <local-file>]
 ```
