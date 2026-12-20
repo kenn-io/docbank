@@ -323,7 +323,7 @@ func TestEmbeddingReusableInputs(t *testing.T) {
 func TestEmbeddingReusableCandidateIndex(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+reusableEmbeddingCandidatesSQL, "checksum", "vault", "binding", "kind", "", "fingerprint", 0, "checksum", 1)
+	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+reusableEmbeddingCandidatesSQL, "checksum", "vault", "binding", "kind", "", "fingerprint", 0, "checksum", 1, "original_file", "")
 	require.NoError(t, err)
 	defer rows.Close()
 	var details []string

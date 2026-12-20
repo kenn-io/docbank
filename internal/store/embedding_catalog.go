@@ -1849,6 +1849,7 @@ const reusableEmbeddingCandidatesSQL = `SELECT s.embedding_set_id
 			WHERE g.rendered_checksum=$1 AND g.input_order=0 AND s.input_generation_id=g.generation_id AND s.vault_uid=$2 AND s.binding_id=$3 AND s.input_kind=$4 AND s.embedding_set_id>$5 AND s.embedding_input_fingerprint=$6
 			AND EXISTS (SELECT 1 FROM embedding_generation_inputs last WHERE last.generation_id=s.input_generation_id AND last.input_order=$7 AND last.rendered_checksum=$8)
 			AND gen.input_count=$9
+			AND (s.input_kind<>$10 OR EXISTS (SELECT 1 FROM content_versions v WHERE v.version_id=s.content_version_id AND COALESCE(v.mime_type,'')=$11))
 			ORDER BY s.embedding_set_id LIMIT 64`
 
 // FindReusableEmbeddingSet finds retained values with exactly the same ordered
@@ -1864,7 +1865,7 @@ func (s *Store) FindReusableEmbeddingSet(ctx context.Context, work EmbeddingJobW
 			return ErrNotFound
 		}
 		for {
-			ids, err := stringColumnTx(ctx, tx, "reusable embedding sets", reusableEmbeddingCandidatesSQL, work.InputGeneration.Inputs[0].RenderedChecksum, work.VaultID, work.Binding.Name, work.Binding.InputKind, after, work.EmbeddingInputFingerprint, len(work.InputGeneration.Inputs)-1, work.InputGeneration.Inputs[len(work.InputGeneration.Inputs)-1].RenderedChecksum, len(work.InputGeneration.Inputs))
+			ids, err := stringColumnTx(ctx, tx, "reusable embedding sets", reusableEmbeddingCandidatesSQL, work.InputGeneration.Inputs[0].RenderedChecksum, work.VaultID, work.Binding.Name, work.Binding.InputKind, after, work.EmbeddingInputFingerprint, len(work.InputGeneration.Inputs)-1, work.InputGeneration.Inputs[len(work.InputGeneration.Inputs)-1].RenderedChecksum, len(work.InputGeneration.Inputs), string(document.EmbeddingInputOriginalFile), work.SourceMediaType)
 			if err != nil {
 				return err
 			}
