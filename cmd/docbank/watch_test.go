@@ -64,3 +64,20 @@ func TestWriteWatchedInboxesDisplaysActivity(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteWatchedInboxesAccessStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		job  api.Job
+		want string
+	}{
+		{name: "checking", job: api.Job{Status: "running", Checking: true}, want: `inbox\s+checking\s`},
+		{name: "denied", job: api.Job{Status: "failed", Error: "permission denied. Allow access, then restart Docbank."}, want: `permission denied\. Allow access, then restart Docbank\.`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			require.NoError(t, writeWatchedInboxes(&out, []api.WatchedInbox{{Name: "inbox", Job: &tc.job}}))
+			assert.Regexp(t, tc.want, out.String())
+		})
+	}
+}

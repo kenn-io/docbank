@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
+import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import * as api from "../src/generated/docbank.js";
@@ -11,7 +11,7 @@ test.skip(!output, "DOCBANK_PEOPLE_SCREENSHOT_DIR enables synthetic People proof
 
 test("People cards, rename, merge, and Library navigation", async ({ page }) => {
   test.setTimeout(300_000);
-  const fixture = photoFixture(await mkdtemp(path.join(tmpdir(), "docbank-people-proof-")));
+  const fixture = photoFixture(await fixedTempDir(path.join(tmpdir(), "docbank-people-proof-")));
   try {
     await fixture.seed(3);
     const ada = JSON.parse(await fixture.run("people", "create", "Ada"));

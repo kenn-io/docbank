@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/sv
 import HiddenPhotos from "./HiddenPhotos.svelte";
 import { HiddenAccess } from "./hiddenAccess.svelte.js";
 import { photo, storage } from "./photo-test-fixtures.js";
+import { problem } from "./test-response.js";
 
 afterEach(() => {
   cleanup();
@@ -31,8 +32,6 @@ const prepare = () => {
 const props = (onauthfailure = vi.fn()) => ({
   access: new HiddenAccess("synthetic", onauthfailure),
 });
-const problem = (status: number, detail: string, code = "") =>
-  new Response(JSON.stringify({ detail, code }), { status });
 
 it("waits for a held leave lock before redisplaying on return", async () => {
   prepare();

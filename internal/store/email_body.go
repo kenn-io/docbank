@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json/jsontext"
 	"errors"
@@ -11,6 +12,8 @@ import (
 
 	"go.kenn.io/docbank/document"
 )
+
+const emailRootPath = "1"
 
 // StageEmailBodyBuild preserves the first completion time of a shared body build.
 func (s *Store) StageEmailBodyBuild(ctx context.Context, record RenditionBuildRecord) error {
@@ -49,7 +52,7 @@ func emailSelectedBody(v document.EmailV1) (*string, *document.EmailArtifactRefV
 		return nil, nil
 	}
 	for _, m := range v.Inventory.Messages {
-		if m.Path != "1" || m.SelectedBodyPath == nil {
+		if m.Path != emailRootPath || m.SelectedBodyPath == nil {
 			continue
 		}
 		for _, p := range v.Inventory.Parts {
@@ -59,6 +62,16 @@ func emailSelectedBody(v document.EmailV1) (*string, *document.EmailArtifactRefV
 		}
 	}
 	return nil, nil
+}
+
+// EmailBodyAuthority names the part, digest, and size an email body build binds
+// to: the selected body when it has text authority, else the root part with an
+// empty body, so a message is searchable by its sender and subject alone.
+func EmailBodyAuthority(v document.EmailV1) (string, string, int64) {
+	if path, body := emailSelectedBody(v); path != nil && body != nil {
+		return *path, body.SHA256, body.Size
+	}
+	return emailRootPath, fmt.Sprintf("%x", sha256.Sum256(nil)), 0
 }
 func loadEmailBodyResult(ctx context.Context, q metadataQuerier, id string) (metadataEmailBodyResult, error) {
 	var r metadataEmailBodyResult
@@ -96,7 +109,8 @@ func validateEmailBodyShape(v EmailMetadataView, r metadataEmailBodyResult) erro
 	selected, body := emailSelectedBody(v.Evidence)
 	switch r.State {
 	case "available":
-		if selected == nil || body == nil || r.PartPath == nil || *r.PartPath != *selected || r.RenditionAttachmentID == nil || r.Reason != nil {
+		path, _, _ := EmailBodyAuthority(v.Evidence)
+		if v.Evidence.Inventory == nil || r.PartPath == nil || *r.PartPath != path || r.RenditionAttachmentID == nil || r.Reason != nil {
 			return fmt.Errorf("%w: available body selection", ErrEmailCorrupt)
 		}
 	case "unavailable":
@@ -267,12 +281,12 @@ func validateEmailBodyBuild(v EmailMetadataView, build RenditionBuildRecord) err
 	if err != nil {
 		return fmt.Errorf("%w: body receipt: %w", ErrEmailCorrupt, err)
 	}
-	path, body := emailSelectedBody(v.Evidence)
+	path, bodySHA256, bodySize := EmailBodyAuthority(v.Evidence)
 	recipe, err := document.EmailBodyRecipeFingerprint(v.Evidence.Recipe)
 	if err != nil {
 		return err
 	}
-	if path == nil || body == nil || receipt.SourceSHA256 != v.Version.BlobHash || receipt.SourceSize != v.Version.Size || build.SourceSHA256 != v.Version.BlobHash || receipt.EmailGenerationID != v.Generation.ID || receipt.EmailChecksum != v.Generation.Checksum || receipt.PartPath != *path || receipt.BodySHA256 != body.SHA256 || receipt.BodySize != body.Size || receipt.BodyRecipeFingerprint != recipe || receipt.EvidenceChecksum != build.EvidenceChecksum || receipt.RenditionChecksum != build.RenditionChecksum || receipt.MarkdownChecksum != build.MarkdownChecksum {
+	if v.Evidence.Inventory == nil || receipt.SourceSHA256 != v.Version.BlobHash || receipt.SourceSize != v.Version.Size || build.SourceSHA256 != v.Version.BlobHash || receipt.EmailGenerationID != v.Generation.ID || receipt.EmailChecksum != v.Generation.Checksum || receipt.PartPath != path || receipt.BodySHA256 != bodySHA256 || receipt.BodySize != bodySize || receipt.BodyRecipeFingerprint != recipe || receipt.EvidenceChecksum != build.EvidenceChecksum || receipt.RenditionChecksum != build.RenditionChecksum || receipt.MarkdownChecksum != build.MarkdownChecksum {
 		return fmt.Errorf("%w: body receipt differs from selected MIME or rendition authority", ErrEmailCorrupt)
 	}
 	id, err := document.EmailBodyBuildID(receipt)

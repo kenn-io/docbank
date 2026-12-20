@@ -319,6 +319,7 @@ export class Photos {
   query = $state.raw<Query>(photoQuery);
   // The active jump's month stays pending while pages load. Clearing it cancels the jump.
   seek = $state("");
+  from = $state("");
   personFilter = $state<{ id: string; name: string }>();
   // queryResets counts accepted resetQuery calls; the search box remounts on it.
   queryResets = $state(0);
@@ -463,27 +464,51 @@ export class Photos {
     );
   }
 
-  // Dates line up in Captured, newest first order. The grid pages to the month in place.
   get canJump() {
     return !this.refusesChange(false) && capturedNewest(this.query.sort);
   }
 
-  jumpTo(month: string) {
+  jumpTo(month: string, hasMonth: boolean) {
+    if (hasMonth && (!this.from || month < this.from)) {
+      this.seek = month;
+      return;
+    }
+    if (this.refusesChange()) return false;
+    this.resolveTargets(this.selectedIDs);
+    const newest = this.timeline?.values.reduce(
+      (latest, day) => (day.key.slice(0, 7) > latest ? day.key.slice(0, 7) : latest),
+      "",
+    );
+    this.from = month === newest ? "" : month;
     this.seek = month;
+    return this.restart();
+  }
+
+  showNewer(month: string) {
+    if (this.refusesChange()) return;
+    this.resolveTargets(this.selectedIDs);
+    this.seek = month || this.from;
+    this.from = "";
+    return this.restart();
   }
 
   setSort(sort: QuerySort) {
     if (sort.field === "relevance" && !this.relevanceAvailable) return;
     if (this.refusesChange()) return;
     this.seek = "";
-    // Timeline counts ignore sort, so only photo paging restarts.
     if (rankedOrder({ ...this.query, sort }).sort !== sort) return;
+    this.query = { ...this.query, sort };
+    this.from = "";
+    this.clearSelection();
+    return this.restart();
+  }
+
+  private restart() {
     this.controller.abort();
     this.controller = new AbortController();
     this.loading = false;
     this.backgroundRefresh = false;
     this.staged = undefined;
-    this.query = { ...this.query, sort };
     this.items = [];
     this.total = 0;
     this.cursor = undefined;
@@ -492,7 +517,7 @@ export class Photos {
     this.expired = false;
     this.replacement = undefined;
     this.error = "";
-    this.clearSelection();
+    if (this.authored.concealed) void this.revalidateAuthored(() => true);
     return this.loadMore();
   }
 
@@ -654,6 +679,7 @@ export class Photos {
     cursor?: string,
     snapshotID = cursor ? this.snapshotID : "",
     fallbackReason = this.fallbackReason,
+    jumpMonth = "",
   ) {
     if (fallbackReason && !snapshotID) query = { ...query, mode: "lexical" };
     const page = await listPhotoAssets(
@@ -665,6 +691,7 @@ export class Photos {
         facets: [],
         page_size: this.projection ? 1000 : 250,
         ...(cursor ? { cursor } : {}),
+        ...(!cursor && jumpMonth ? { jump_month: jumpMonth } : {}),
         ...(snapshotID ? { snapshot_id: snapshotID } : {}),
       },
       { session: this.session, signal },
@@ -748,8 +775,7 @@ export class Photos {
     }
   }
 
-  // setQuery replaces the search, filter, or album scope. It clears the pending jump
-  // and the timeline counts, which describe the previous scope.
+  // setQuery replaces the search, filter, or album scope and its timeline counts.
   setQuery(query: Query, onrejected?: (cause: unknown) => void) {
     if (this.refusesChange()) return;
     this.cancelPending();
@@ -763,6 +789,7 @@ export class Photos {
       return;
     }
     this.query = next;
+    this.from = "";
     this.seek = "";
     this.snapshotID = "";
     this.fallbackReason = "";
@@ -829,7 +856,14 @@ export class Photos {
         signal = this.projection
           ? AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)])
           : controller.signal;
-        const page = await this.page(this.query, signal, this.cursor);
+        const page = await this.page(
+          this.query,
+          signal,
+          this.cursor,
+          undefined,
+          undefined,
+          this.from,
+        );
         if (signal.aborted) throw signal.reason;
         this.snapshotID = page.snapshot_id ?? "";
         if (page.snapshot_id) {
@@ -1386,6 +1420,7 @@ export class Photos {
           cursor,
           staged.snapshotID,
           cursor ? staged.fallbackReason : "",
+          this.from,
         );
         staged.snapshotID = page.snapshot_id ?? "";
         staged.fallbackReason = page.fallback_reason ?? "";

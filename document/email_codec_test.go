@@ -92,6 +92,27 @@ func TestEmailBodyProfileIsCanonicalAndRecipeBound(t *testing.T) {
 	_, otherFingerprints, err = CanonicalProfile(other)
 	require.NoError(t, err)
 	assert.NotEqual(t, fingerprints.Profile, otherFingerprints.Profile)
+	recipe := testEmailRecipe()
+	for revision := 1; revision <= 4; revision++ {
+		recipe.ImplementationRevision = revision
+		profile, err := EmailBodyProfileV1(recipe)
+		require.NoError(t, err)
+		require.Equal(t, 17, profile.Rendition.MaxUnits)
+	}
+	old, err := EmailBodyProfileV1(recipe)
+	require.NoError(t, err)
+	_, fingerprints, err = CanonicalProfile(old)
+	require.NoError(t, err)
+	require.Equal(t, "b63648193bc070aeeee60b641eb396208f9a99095ebd5a92a3b739ef17cb9534", fingerprints.Profile)
+	recipe.ImplementationRevision = 5
+	current, err := EmailBodyProfileV1(recipe)
+	require.NoError(t, err)
+	require.Equal(t, 18, current.Rendition.MaxUnits)
+	for _, revision := range []int{-1, 0, 6} {
+		recipe.ImplementationRevision = revision
+		_, err = EmailBodyProfileV1(recipe)
+		require.ErrorContains(t, err, "unsupported")
+	}
 }
 
 func validDecodedEmail() EmailV1 {

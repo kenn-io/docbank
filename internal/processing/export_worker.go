@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/safefileio"
@@ -172,7 +173,7 @@ func (w *ExportWorker) RunOne(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, fmt.Errorf("export execution deadline: %w", err)
 	}
-	timed, stopDeadline := context.WithDeadline(ctx, deadline)
+	timed, stopDeadline := context.WithDeadline(ctx, recordtime.RuntimeDeadline(deadline))
 	defer stopDeadline()
 	work, stopWork := context.WithCancelCause(timed)
 	cancel := func() { stopWork(context.Canceled) }

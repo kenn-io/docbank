@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 // ErrTotalTimeout is the cancellation cause of an operation that exhausted
@@ -56,7 +57,7 @@ func newOperation(
 	operationCtx := bounded
 	cancelExpiry := context.CancelFunc(func() {})
 	if enforceExpiry {
-		operationCtx, cancelExpiry = context.WithDeadline(bounded, expiresAt)
+		operationCtx, cancelExpiry = context.WithDeadline(bounded, recordtime.RuntimeDeadline(expiresAt))
 	}
 	return &Operation{
 		provider: provider, caller: ctx, ctx: operationCtx, expiresAt: expiresAt, enforceExpiry: enforceExpiry,
@@ -83,7 +84,7 @@ func (operation *Operation) Check() error {
 	if err := operation.caller.Err(); err != nil {
 		return operation.provider.Canceled(err)
 	}
-	if operation.enforceExpiry && !time.Now().Before(operation.expiresAt) {
+	if operation.enforceExpiry && !recordtime.Now().Before(operation.expiresAt) {
 		return operation.provider.Expired()
 	}
 	if errors.Is(context.Cause(operation.ctx), ErrTotalTimeout) {

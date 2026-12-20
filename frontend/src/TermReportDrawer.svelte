@@ -60,6 +60,13 @@
     const today = new Date().toISOString().slice(0, 10);
     return { number, expression, syntax: "simple", dates: { start: "2000-01-01", end: today } };
   }
+  const uniqueRanges = (terms: Term[]) => [
+    ...new Map(terms.map(({ dates }) => [`${dates.start} to ${dates.end}`, dates])).values(),
+  ];
+  const rangeText = (terms: Term[]) =>
+    uniqueRanges(terms)
+      .map(({ start, end }) => `${start} to ${end}`)
+      .join(", ");
   function newDraft(): Request {
     return {
       version: 1,
@@ -169,7 +176,7 @@
     untrack(() => void loadCollections(currentSession, true));
   });
 
-  function fail(cause: unknown): void {
+  function fail(cause: unknown, revisedReport = ""): void {
     if (cause instanceof APIError && cause.status === 401) {
       onauthfailure(cause);
       onclose();
@@ -183,6 +190,12 @@
       selectionConflict = true;
       selectionResult = null;
       error = "";
+      return;
+    }
+    if (cause instanceof APIError && cause.code === "incomplete_coverage") {
+      error = revisedReport
+        ? `This report can't be revised because some documents have no searchable text or incomplete relationships. In Recent reports, choose Use as draft on the ${revisedReport}, open Options, choose Count available text, and create a new report. You'll review the dates again.`
+        : "The report didn't run because some documents have no searchable text or incomplete relationships. Open Options and choose Count available text to run it with those gaps shown in the coverage counts.";
       return;
     }
     error = cause instanceof Error ? cause.message : String(cause);
@@ -549,6 +562,7 @@
   async function revise(): Promise<void> {
     if (!active || busy) return;
     const id = active.id;
+    const observed = `${rangeText(active.terms)} report run ${formatDate(active.observed_at)}`;
     const epoch = generation;
     const selected = Object.values(choices);
     if (!selected.length || selected.some((choice) => !choice.reason.trim())) {
@@ -577,7 +591,7 @@
       notice = null;
       await loadHistory(session, true);
     } catch (cause) {
-      fail(cause);
+      fail(cause, observed);
     } finally {
       busy = false;
     }
@@ -603,6 +617,9 @@
 </script>
 
 {#snippet reportBody()}
+  {#snippet errorText()}{#each error.split(/(\d{4}-\d{2}-\d{2})/) as part, index}{#if index % 2}<span
+          class="tool-row-date">{part}</span
+        >{:else}{part}{/if}{/each}{/snippet}
   {#snippet reportForm()}
     <section class="tool-section" aria-label="Report terms">
       <div class="terms" role="table" aria-label="Terms">
@@ -772,7 +789,7 @@
           title="Selected documents changed"
           message="The report didn't run. Some selected documents have a different version or are no longer available."
         />
-        {#if error}<p class="tool-error" role="alert">{error}</p>{/if}
+        {#if error}<p class="tool-error" role="alert">{@render errorText()}</p>{/if}
         {#if selectionResult}
           <div class="selection-list-frame" bind:this={selectionListFrame}>
             <ul
@@ -826,7 +843,7 @@
           </div>
         {/if}
       </section>
-    {:else if error}<p class="tool-error" role="alert">{error}</p>{/if}
+    {:else if error}<p class="tool-error" role="alert">{@render errorText()}</p>{/if}
     {#if notice?.title}<Notice tone="success" title={notice.title} message={notice.message} />
     {:else if notice}<p role="status">{notice.message}</p>{/if}
 
@@ -1034,10 +1051,16 @@
             <li>
               <div class="tool-row-main">
                 <strong>{item.request.terms.map((term) => term.expression).join(" · ")}</strong>
-                <span
-                  >{formatDate(item.summary.observed_at)} · {item.summary.state === "complete"
+                <span class="tool-row-wrap"
+                  >{#each uniqueRanges(item.request.terms) as dates}<span class="tool-row-date"
+                      >{dates.start}</span
+                    >
+                    to
+                    <span class="tool-row-date">{dates.end}</span>&nbsp;·&nbsp;{/each}{formatDate(
+                    item.summary.observed_at,
+                  )}&nbsp;·&nbsp;{item.summary.state === "complete"
                     ? "Counts ready"
-                    : "Dates need review"} · {item.request.selected_documents
+                    : "Dates need review"}&nbsp;·&nbsp;{item.request.selected_documents
                     ? `Selected documents (${item.request.selected_documents.documents?.length ?? 0})`
                     : item.request.all_documents
                       ? "All documents"

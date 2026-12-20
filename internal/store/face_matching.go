@@ -90,7 +90,11 @@ func (s *Store) faceRankingInputsTx(ctx context.Context, tx *sql.Tx, faceID, can
 
 // FaceMatchingVectors reads exact immutable vectors for the current operation.
 // Hidden membership is projected after the caller's source authorization.
-func (s *Store) FaceMatchingVectors(ctx context.Context, reader RenditionBlobReader, snapshot FaceMatchingSnapshot, includeHidden bool, indexes []*vectorindex.Generation) ([]FaceVector, error) {
+func (s *Store) FaceMatchingVectors(ctx context.Context, reader RenditionBlobReader, snapshot FaceMatchingSnapshot, includeHidden bool, indexes []*VectorIndexView) ([]FaceVector, error) {
+	return s.faceMatchingVectorsTx(ctx, s.db, reader, snapshot, includeHidden, indexes)
+}
+
+func (s *Store) faceMatchingVectorsTx(ctx context.Context, q metadataQuerier, reader RenditionBlobReader, snapshot FaceMatchingSnapshot, includeHidden bool, indexes []*VectorIndexView) ([]FaceVector, error) {
 	var vectors []FaceVector
 	var unavailable error
 	seen := map[string]bool{}
@@ -101,7 +105,7 @@ func (s *Store) FaceMatchingVectors(ctx context.Context, reader RenditionBlobRea
 		if !includeHidden && len(item.Faces) > 0 && item.Faces[0].Hidden {
 			continue
 		}
-		decoded, err := s.faceVectorSet(ctx, reader, item.Set, indexes)
+		decoded, err := s.faceVectorSet(ctx, q, reader, item.Set, indexes)
 		if errors.Is(err, ErrVectorSetUnavailable) {
 			unavailable = errors.Join(unavailable, err)
 			continue
@@ -125,16 +129,21 @@ func (s *Store) FaceMatchingVectors(ctx context.Context, reader RenditionBlobRea
 	return vectors, unavailable
 }
 
-func (s *Store) faceVectorSet(ctx context.Context, reader RenditionBlobReader, set EmbeddingSetRecord, indexes []*vectorindex.Generation) (document.VectorSetV1, error) {
+func (s *Store) faceVectorSet(ctx context.Context, q metadataQuerier, reader RenditionBlobReader, set EmbeddingSetRecord, indexes []*VectorIndexView) (document.VectorSetV1, error) {
 	for _, index := range indexes {
-		if index.VectorSpaceID() != set.VectorSpace.ID {
+		// Face matching compares exact distances, so it reads half-precision
+		// PostgreSQL rows from the canonical payload instead.
+		if index.VectorSpaceID() != set.VectorSpace.ID || !index.ExactVectors() {
 			continue
 		}
 		identities := make([]vectorindex.RowIdentity, len(set.VectorSet.rows))
 		for i, row := range set.VectorSet.rows {
 			identities[i] = vectorindex.RowIdentity{SetID: set.VectorSet.ID, InputKey: row.InputID, InputChecksum: row.Checksum}
 		}
-		rows := index.RowVectors(identities)
+		rows, err := index.RowVectorsTx(ctx, q, identities)
+		if err != nil {
+			return document.VectorSetV1{}, err
+		}
 		if len(rows) == len(identities) {
 			result := document.VectorSetV1{}
 			for _, identity := range identities {
@@ -264,9 +273,13 @@ func (s *Store) authorizedFaceCandidatesTx(ctx context.Context, tx *sql.Tx, read
 	if err != nil {
 		return nil, err
 	}
-	vectors, err := s.FaceMatchingVectors(ctx, reader, FaceMatchingSnapshot{Sets: sets}, false, indexes.indexes)
+	vectors, err := s.faceMatchingVectorsTx(ctx, tx, reader, FaceMatchingSnapshot{Sets: sets}, false, indexes.indexes)
+	closeErr := indexes.Close(ctx)
 	if err != nil && !errors.Is(err, ErrVectorSetUnavailable) {
-		return nil, err
+		return nil, errors.Join(err, closeErr)
+	}
+	if closeErr != nil {
+		return nil, closeErr
 	}
 	byFace := map[string][]FaceVector{}
 	present := map[string]bool{}

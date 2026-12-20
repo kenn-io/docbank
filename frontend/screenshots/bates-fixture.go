@@ -10,12 +10,13 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/go-pdf/fpdf"
-	"github.com/google/uuid"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -37,6 +38,9 @@ func main() {
 	ctx := context.Background()
 	layout := home.Layout{Root: os.Args[1]}
 	check(layout.Ensure())
+	// Record the same fixed start as the daemon, so fixture timestamps repeat.
+	_, epochErr := recordtime.StartFixedEpochFromEnv()
+	check(epochErr)
 	s, err := store.Open(ctx, layout.DBPath())
 	check(err)
 	defer func() { check(s.Close()) }()
@@ -45,6 +49,10 @@ func main() {
 	defer func() { check(blobs.Close()) }()
 
 	pdf := fpdf.NewCustom(&fpdf.InitType{UnitStr: "pt", Size: fpdf.SizeType{Wd: 612, Ht: 792}})
+	created := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+	pdf.SetCreationDate(created)
+	pdf.SetModificationDate(created)
+	pdf.SetCatalogSort(true)
 	for page := 1; page <= 8; page++ {
 		pdf.AddPage()
 		pdf.SetFont("Helvetica", "", 12)
@@ -61,7 +69,7 @@ func main() {
 		NodeID: node.ID, Revision: node.Revision, Source: source, Pages: []int{3, 6}, DPI: 144,
 		RuntimeFingerprint: digest("synthetic renderer"),
 	}
-	job, err := s.QueuePageJob(ctx, uuid.NewString(), request)
+	job, err := s.QueuePageJob(ctx, "10000000-0000-4000-8000-000000000001", request)
 	check(err)
 	claim, err := s.ClaimPageJob(ctx)
 	check(err)
@@ -73,7 +81,7 @@ func main() {
 	check(s.PublishPageFrames(ctx, claim, frames))
 	check(s.CancelPageJob(ctx, job.ID, request.Binding()))
 
-	snapshotID := uuid.NewString()
+	snapshotID := "10000000-0000-4000-8000-000000000002"
 	occurrence := strings.Repeat("a", 32)
 	_, err = s.SealCollectionSnapshot(ctx, store.SnapshotSealRequest{SnapshotID: snapshotID, Members: []store.CollectionSnapshotMember{{
 		Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
@@ -90,7 +98,7 @@ func main() {
 	check(err)
 	emptyJSONHash := digest("{}")
 	_, err = s.CreatePackage(ctx, store.PackageRequest{
-		PackageID: uuid.NewString(), SnapshotID: snapshotID, Direction: "produced",
+		PackageID: "10000000-0000-4000-8000-000000000003", SnapshotID: snapshotID, Direction: "produced",
 		PackageName: "Synthetic-Bates-production", PartyLabel: "Synthetic recipient",
 		ProfileJSON: "{}", ProfileSHA256: emptyJSONHash, MappingJSON: "{}", MappingSHA256: emptyJSONHash,
 		ManifestSHA256: digest("synthetic Bates logical manifest"), ManifestBlobSHA256: manifestHash,

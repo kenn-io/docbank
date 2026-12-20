@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { captureThemes } from "./capture-themes.js";
 import { photoFixture, repository } from "./photo-fixture.js";
@@ -10,7 +10,9 @@ test.skip(!output, "DOCBANK_STACKS_SCREENSHOT_DIR enables synthetic burst proof"
 test("stacks a burst whose camera details are stale beside current ones", async ({ page }) => {
   test.setTimeout(300_000);
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "partial-stack-proof-"));
+  const workspace = await fixedTempDir(
+    path.join(repository, ".superpowers", "partial-stack-proof-"),
+  );
   const fixture = photoFixture(workspace);
   try {
     await fixture.seed(12, "-bursts", "-current-metadata", "-stale-burst-member");
@@ -55,7 +57,7 @@ test("stacks a burst whose camera details are stale beside current ones", async 
 test("collapses bursts, selects members, changes the gap and culls stacks", async ({ page }) => {
   test.setTimeout(300_000);
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "stack-proof-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "stack-proof-"));
   const fixture = photoFixture(workspace);
   try {
     await fixture.seed(12, "-bursts", "-current-metadata");

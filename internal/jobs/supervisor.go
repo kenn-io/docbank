@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 var (
@@ -35,6 +37,7 @@ type Snapshot struct {
 	Name         string
 	Status       Status
 	Busy         bool
+	Checking     bool
 	StartedAt    time.Time
 	FinishedAt   *time.Time
 	Error        string
@@ -59,6 +62,7 @@ type state struct {
 
 type reportErrorKey struct{}
 type reportBusyKey struct{}
+type reportCheckingKey struct{}
 type idleKey struct{}
 type reportFoundKey struct{}
 type reportRetryKey struct{}
@@ -123,6 +127,27 @@ func Park(ctx context.Context, found bool) (settle <-chan struct{}, resume func(
 func ReportBusy(ctx context.Context, busy bool) {
 	if report, ok := ctx.Value(reportBusyKey{}).(func(bool, bool)); ok {
 		report(busy, true)
+	}
+}
+
+// SummaryError carries a browser-safe description of an error.
+type SummaryError struct {
+	Err     error
+	Summary string
+}
+
+func (e *SummaryError) Error() string { return e.Err.Error() }
+func (e *SummaryError) Unwrap() error { return e.Err }
+
+// WithSummary attaches a browser-safe description to an error.
+func WithSummary(err error, summary string) error {
+	return &SummaryError{Err: err, Summary: summary}
+}
+
+// ReportChecking records whether a job is waiting to read its source folder.
+func ReportChecking(ctx context.Context, checking bool) {
+	if report, ok := ctx.Value(reportCheckingKey{}).(func(bool)); ok {
+		report(checking)
 	}
 }
 
@@ -216,7 +241,7 @@ func (s *Supervisor) start(name string, run func(context.Context) error, transie
 		return fmt.Errorf("job %q: %w", name, ErrDuplicate)
 	}
 	job := &state{
-		Name: name, Status: StatusRunning, Busy: true, StartedAt: time.Now().UTC(),
+		Name: name, Status: StatusRunning, Busy: true, StartedAt: recordtime.Now().UTC(),
 		transient: transient, worker: worker}
 	s.jobs[name] = job
 	s.active++
@@ -251,6 +276,11 @@ func (s *Supervisor) run(job *state, run func(context.Context) error) {
 			s.lastWork = time.Now()
 		}
 		job.working = busy
+	})
+	ctx = context.WithValue(ctx, reportCheckingKey{}, func(checking bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		job.Checking = checking
 	})
 	if job.worker {
 		ctx = context.WithValue(ctx, idleKey{}, func(found bool) (<-chan struct{}, func()) {
@@ -395,11 +425,12 @@ func (s *Supervisor) Settle(ctx context.Context) error {
 }
 
 func (s *Supervisor) finish(job *state, runErr error) {
-	now := time.Now().UTC()
+	now := recordtime.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	job.FinishedAt = &now
 	job.Busy = false
+	job.Checking = false
 	switch {
 	case runErr == nil && s.ctx.Err() == nil:
 		job.Status = StatusCompleted
@@ -409,6 +440,9 @@ func (s *Supervisor) finish(job *state, runErr error) {
 		job.Status = StatusFailed
 		job.Error = boundedError(runErr)
 		job.ErrorSummary = ""
+		if summary, ok := errors.AsType[*SummaryError](runErr); ok {
+			job.ErrorSummary = summary.Summary
+		}
 		s.logger.Error("background job failed", "job", job.Name, "error", runErr)
 	}
 	if job.transient {

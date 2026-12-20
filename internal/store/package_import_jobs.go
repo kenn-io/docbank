@@ -310,7 +310,7 @@ func (s *Store) ClaimPackageImportJob(ctx context.Context, worker string, lease 
 		if err != nil {
 			return err
 		}
-		until := time.Now().UTC().Add(lease).Format(timestampLayout)
+		until := Now().UTC().Add(lease).Format(timestampLayout)
 		update, err := tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='running',
 			claim_owner=$1,lease_expires_at=$2,epoch=epoch+1,token=$3,updated_at=$4
 			WHERE id=$5 AND state=$6 AND epoch=$7`, storedString(s.postgresSchema != "", worker), until, token, now, id, previous.State, previous.Epoch)
@@ -351,7 +351,7 @@ func (s *Store) RenewPackageImportJob(ctx context.Context, id string, epoch int6
 		if _, err := packageImportLeaseHeld(ctx, tx, id, epoch, token); err != nil {
 			return err
 		}
-		until := time.Now().UTC().Add(lease).Format(timestampLayout)
+		until := Now().UTC().Add(lease).Format(timestampLayout)
 		_, err := tx.ExecContext(ctx, `UPDATE package_import_jobs SET lease_expires_at=$1,updated_at=$2 WHERE id=$3`, until, nowRFC3339(), id)
 		if err != nil {
 			return err

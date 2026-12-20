@@ -16,7 +16,13 @@ afterEach(() => {
 
 const report = contract.similar_report as DocumentSimilarReport;
 
-function setup(scope: string[] = [versionID], bindings = ["semantic"], failFirstProfile = false) {
+function setup(
+  scope: string[] = [versionID],
+  bindings = ["semantic"],
+  failFirstProfile = false,
+  mimeType = "text/plain",
+  skipping: string[] = [],
+) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === "/api/v1/processing/profiles")
@@ -25,6 +31,7 @@ function setup(scope: string[] = [versionID], bindings = ["semantic"], failFirst
           name,
           fingerprint: "a".repeat(64),
           rendition: true,
+          ...(skipping.length > 0 && { pdf_skipping_bindings: skipping }),
           embedding_bindings: bindings,
           query_embedding_bindings: [],
         })),
@@ -44,6 +51,7 @@ function setup(scope: string[] = [versionID], bindings = ["semantic"], failFirst
       name: "report.txt",
       kind: "file" as const,
       current_version_id: versionID,
+      mime_type: mimeType,
       size: 64,
       revision: 1,
       created_at: "",
@@ -101,17 +109,18 @@ describe("similar documents drawer", () => {
     expect(action).toHaveBeenCalledExactlyOnceWith("short-lived", "semantic", false);
   });
 
-  it("stays silent when the file has no vectors yet", async () => {
+  it.each([
+    [["semantic"], "PDFs aren't covered by search by meaning yet."],
+    [[], "This file has no search vectors yet. Process it first."],
+  ])("explains an unavailable PDF when %j skips PDFs", async (skipping, message) => {
     const action = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
     vi.spyOn(processingAPI, "documentSimilar").mockResolvedValue({
       ...report,
       state: "unavailable",
       results: [],
     });
-    setup();
-    expect(
-      await screen.findByText("This file has no search vectors yet. Process it first."),
-    ).toBeTruthy();
+    setup([versionID], ["semantic"], false, "application/pdf", skipping);
+    expect(await screen.findByText(message)).toBeTruthy();
     expect(action).not.toHaveBeenCalled();
   });
 

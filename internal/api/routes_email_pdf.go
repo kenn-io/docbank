@@ -17,7 +17,14 @@ type emailPDFJobState struct {
 	State string `json:"state"`
 }
 
+type EmailPDFRuntimeResponse struct {
+	Configured bool `json:"configured"`
+}
+
 func registerEmailPDFRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
+	huma.Register(api, huma.Operation{OperationID: "emailPDFRuntime", Method: http.MethodGet, Path: "/api/v1/email-pdf/runtime", Summary: "Report whether email PDF rendering is configured"}, func(_ context.Context, _ *struct{}) (*struct{ Body EmailPDFRuntimeResponse }, error) {
+		return &struct{ Body EmailPDFRuntimeResponse }{Body: EmailPDFRuntimeResponse{Configured: d.Cfg.EmailPDF != nil}}, nil
+	})
 	mux.HandleFunc("GET /api/v1/email-pdfs/{version_id}", func(w http.ResponseWriter, r *http.Request) {
 		receipts, err := d.Store.EmailPDFReceipts(r.Context(), r.PathValue("version_id"))
 		if err != nil {

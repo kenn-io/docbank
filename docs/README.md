@@ -219,18 +219,18 @@ vault or publish a partial set.
 
 ## How do I deploy documentation?
 
-Link the Vercel project once from the repository root with `make docs-link`.
-Edit the documentation, then deploy the files in your working directory:
+Production documentation deploys run through the external publishing pipeline.
+It builds the static site in `site/` with `make docs-install`,
+`make docs-subpath-test`, and `node scripts/docs/build.mjs`, then publishes that
+prebuilt directory with the runtime serving settings in `vercel.json`. This
+repository holds no deploy credentials and has no automatic deploy trigger.
 
-```bash
-make docs-deploy
-```
+Every build fetches the current `docs-assets` tip, so the site shows the last
+accepted screenshot set. Accepting a new set needs a new deploy without a
+source change.
 
-Uncommitted edits are included. Do not add release-tag, commit-SHA, ancestry,
-clean-worktree, or changed-path requirements to `make docs-deploy`.
 Documentation patches can be deployed independently of software releases. Keep
-published claims accurate for the version they describe. A maintainer must
-authorize each deployment.
+published claims accurate for the version they describe.
 
 A software release's own changelog entry is added after the tag and GitHub
 release exist, in a documentation-only follow-up pull request using the final
@@ -239,25 +239,9 @@ then deployed from `main`. That post-tag commit need not be inside the software
 tag and does not require a patch release as long as it does not advertise
 behavior absent from the released binary.
 
-The command checks Vercel's upload report against the public file allowlist and
-10 MiB limit used in CI. An extra file or failed dry run stops deployment before
-upload. It then runs `vercel deploy --prod --yes`; Vercel builds the site and
-publishes the successful deployment. Deployment does not generate
-screenshots, build the product, run Docker, or install frontend dependencies.
-
 Vercel's project settings redirect `docbank.ai` to `www.docbank.ai`. Keep domain
 redirects there; a reverse redirect in `vercel.json` makes asset requests loop
 between the two domains.
-
-The protected `Deploy documentation` workflow deploys the branch or tag selected
-when you run it. It has no automatic push, pull-request, tag, or release trigger.
-
-CI checks local files selected by `.vercelignore` against the upload allowlist
-and 10 MiB limit. This check runs on pull requests and `main` without Vercel
-credentials or API calls. The production wrapper checks Vercel's actual dry-run
-report before upload. Production deployment requires
-the `VERCEL_TOKEN`, `VERCEL_ORG_ID`, and `VERCEL_PROJECT_ID` secrets on the
-protected `production` environment.
 
 ## Documentation boundary
 

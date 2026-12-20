@@ -101,6 +101,29 @@ func TestPackageImportAdmitsFrozenPreflightAndReplaysOperation(t *testing.T) {
 		PreflightID: preview.PreflightID, Into: "/", Name: "synthetic-package",
 		OperationID: uuid.NewString(), IndexSuppliedText: true,
 	}
+	// Invalid requests must leave the original operation available for admission.
+	createFileWithChecksum(t, catalog, "destination.txt", "not a folder")
+	for _, tc := range []struct {
+		name, into, operation string
+		status                int
+		code                  string
+	}{
+		{"relative path", "relative", request.OperationID, http.StatusUnprocessableEntity, "validation"},
+		{"file", "/destination.txt", request.OperationID, http.StatusUnprocessableEntity, "validation"},
+		{"bad operation", "/", "not-a-uuid", http.StatusUnprocessableEntity, "validation"},
+		{"missing", "/missing", request.OperationID, http.StatusNotFound, "not_found"},
+		{"invalid name", "/./", request.OperationID, http.StatusUnprocessableEntity, "invalid_name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := request
+			invalid.Into, invalid.OperationID = tc.into, tc.operation
+			response := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, invalid), nil)
+			require.Equal(t, tc.status, response.Code, response.Body.String())
+			var problem api.Error
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &problem))
+			require.Equal(t, tc.code, problem.Code)
+		})
+	}
 	first := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
 	require.Equal(t, http.StatusAccepted, first.Code, first.Body.String())
 	var job api.PackageImportJob

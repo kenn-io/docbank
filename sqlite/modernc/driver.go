@@ -16,6 +16,10 @@ import (
 	"time"
 
 	modernsqlite "modernc.org/sqlite"
+	// The vector index keeps sqlite-vec vec0 tables in the vault database.
+	// The package registers sqlite-vec as an auto extension, so it also loads
+	// on the private Driver's connections.
+	_ "modernc.org/sqlite/vec"
 
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/sqlitetest"

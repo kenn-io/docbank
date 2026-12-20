@@ -552,3 +552,26 @@ func TestYearFacetCountsFileModifiedTimeYears(t *testing.T) {
 	require.Len(t, page.Facets, 1)
 	require.Equal(t, map[string]int64{"2023": 2, "2025": 1}, facetCounts(page.Facets[0]))
 }
+
+func TestRaisePhotoScanPageCacheRestoresConnection(t *testing.T) {
+	t.Parallel()
+	for _, driverCase := range walkTestDrivers() {
+		t.Run(driverCase.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestStoreWithDriver(t, driverCase.driver)
+			conn, err := s.db.Conn(t.Context())
+			require.NoError(t, err)
+			defer func() { require.NoError(t, conn.Close()) }()
+			cacheSize := func() int64 {
+				var size int64
+				require.NoError(t, conn.QueryRowContext(t.Context(), `PRAGMA cache_size`).Scan(&size))
+				return size
+			}
+			before := cacheSize()
+			restore := raisePhotoScanPageCache(t.Context(), conn, false)
+			require.EqualValues(t, -photoScanPageCacheKiB, cacheSize())
+			restore()
+			require.Equal(t, before, cacheSize())
+		})
+	}
+}

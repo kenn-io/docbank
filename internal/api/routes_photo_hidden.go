@@ -40,7 +40,7 @@ type photoHiddenOutput struct {
 }
 
 func hiddenCookie(host, token string, expires time.Time) string {
-	cookie := &http.Cookie{Name: photoHiddenCookie(host), Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: max(1, int(math.Ceil(time.Until(expires).Seconds()))), Expires: expires} //nolint:gosec // The daemon serves loopback HTTP, which cannot deliver Secure cookies.
+	cookie := &http.Cookie{Name: photoHiddenCookie(host), Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: max(1, int(math.Ceil(expires.Sub(store.Now()).Seconds()))), Expires: expires} //nolint:gosec // The daemon serves loopback HTTP, which cannot deliver Secure cookies.
 	if token == "" {
 		cookie.MaxAge = -1
 	}
@@ -52,7 +52,7 @@ func hiddenError(err error) error {
 		return err
 	}
 	if lockout, ok := errors.AsType[*store.HiddenLockoutError](err); ok {
-		return fmt.Errorf("hidden photos access: %w", huma.ErrorWithHeaders(NewError(http.StatusTooManyRequests, "hidden_lockout", lockout.Error()), http.Header{"Retry-After": {strconv.Itoa(max(1, int(time.Until(lockout.Until).Seconds())))}}))
+		return fmt.Errorf("hidden photos access: %w", huma.ErrorWithHeaders(NewError(http.StatusTooManyRequests, "hidden_lockout", lockout.Error()), http.Header{"Retry-After": {strconv.Itoa(max(1, int(lockout.Until.Sub(store.Now()).Seconds())))}}))
 	}
 	return FromStoreError(err)
 }

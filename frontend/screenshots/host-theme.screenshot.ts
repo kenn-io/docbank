@@ -1,11 +1,13 @@
-import { expect, test } from "@playwright/test";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
 
 test("uses the host theme and preserves standalone colors", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const fixture = photoFixture(await mkdtemp(path.join(repository, ".superpowers", "host-theme-")));
+  const fixture = photoFixture(
+    await fixedTempDir(path.join(repository, ".superpowers", "host-theme-")),
+  );
   try {
     const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     const textColor = () => page.evaluate(() => getComputedStyle(document.body).color);
@@ -134,7 +136,9 @@ test("uses the host theme and preserves standalone colors", async ({ page }) => 
 
 test("wrapped command uses the mono font token", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const fixture = photoFixture(await mkdtemp(path.join(repository, ".superpowers", "cmd-font-")));
+  const fixture = photoFixture(
+    await fixedTempDir(path.join(repository, ".superpowers", "cmd-font-")),
+  );
   try {
     await page.goto(await fixture.run("web", "--no-browser"));
     await page.setViewportSize({ width: 390, height: 960 });
@@ -157,7 +161,7 @@ test("wrapped command uses the mono font token", async ({ page }) => {
 test("file table has no side borders or shadow", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
-    await mkdtemp(path.join(repository, ".superpowers", "table-edges-")),
+    await fixedTempDir(path.join(repository, ".superpowers", "table-edges-")),
   );
   try {
     await fixture.seed(1);
@@ -178,7 +182,9 @@ test("file table has no side borders or shadow", async ({ page }) => {
 
 test("inspector divider aligns with the table and panel", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const fixture = photoFixture(await mkdtemp(path.join(repository, ".superpowers", "divider-")));
+  const fixture = photoFixture(
+    await fixedTempDir(path.join(repository, ".superpowers", "divider-")),
+  );
   try {
     await fixture.seed(1);
     await page.goto(await fixture.run("web", "--no-browser"));
@@ -207,7 +213,7 @@ test("inspector divider aligns with the table and panel", async ({ page }) => {
 test("hosted vault tables have no outline in quiet dark", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
-    await mkdtemp(path.join(repository, ".superpowers", "hosted-theme-")),
+    await fixedTempDir(path.join(repository, ".superpowers", "hosted-theme-")),
   );
   const vaultID = "22222222-2222-4222-8222-abcdef012345";
   const revision = "a".repeat(64);

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"strings"
 )
 
 // mimeBaseSQL preserves SQLite substring behavior when NUL precedes a parameter.
@@ -79,6 +80,6 @@ func (s *Store) PDFTextCandidates(ctx context.Context, versions []string, profil
 	return builds, rows.Err()
 }
 
-func pdfWaitingSQL(version, profile string) string {
-	return `EXISTS(SELECT 1 FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id WHERE w.content_version_id=` + version + ` AND w.profile_fingerprint=` + profile + ` AND w.state='waiting' AND j.state IN ('queued','running','retry_wait'))`
+func pdfWaitingSQL(version string, profiles ...string) string {
+	return `EXISTS(SELECT 1 FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id WHERE w.content_version_id=` + version + ` AND w.profile_fingerprint IN (` + strings.Join(profiles, ",") + `) AND w.state='waiting' AND j.state IN ('queued','running','retry_wait'))`
 }

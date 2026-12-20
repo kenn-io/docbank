@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -11,7 +11,7 @@ const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 const screenshots = process.env.DOCBANK_SCREENSHOT_DIR!;
 
 test("saved queries and literal highlight management", async ({ page }) => {
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-saved-query-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-saved-query-"));
   const vault = path.join(workspace, "vault");
   const run = async (...args: string[]) =>
     (
@@ -96,7 +96,7 @@ test("saved queries and literal highlight management", async ({ page }) => {
     await drawer.getByLabel("Complete query JSON").evaluate((editor) => {
       editor.scrollTop = 0;
     });
-    await page.screenshot({ path: path.join(screenshots, "web-saved-queries.png") });
+    await screenshot(page, { path: path.join(screenshots, "web-saved-queries.png") });
 
     await drawer.getByRole("button", { name: "New highlight list" }).click();
     await drawer.getByLabel("Definition name").fill("Proposal terms");
@@ -107,7 +107,8 @@ test("saved queries and literal highlight management", async ({ page }) => {
     await drawer.getByRole("button", { name: "Save as new", exact: true }).click();
     await expect(drawer.getByText("Saved Proposal terms.", { exact: true })).toBeVisible();
     await expect(drawer.getByRole("button", { name: "Run Proposal terms" })).toHaveCount(0);
-    await page.screenshot({ path: path.join(screenshots, "web-highlight-sets.png") });
+    await expect(drawer.getByRole("button", { name: "Save changes", exact: true })).toBeEnabled();
+    await screenshot(page, { path: path.join(screenshots, "web-highlight-sets.png") });
     await drawer.getByRole("button", { name: "Delete Proposal terms", exact: true }).click();
     await drawer.getByRole("button", { name: "Confirm deletion" }).click();
     await expect(drawer.getByText("Deleted Proposal terms.", { exact: true })).toBeVisible();

@@ -66,6 +66,32 @@ it.each([false, true])(
   },
 );
 
+it.each([true, false])("seeks a %s loaded month while a page is loading", async (loaded) => {
+  const rows = [photo(1, "2025-07-01T12:00:00Z"), photo(2, "2024-05-01T12:00:00Z")];
+  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const onloadmore = vi.fn();
+  const view = render(PhotoGrid, {
+    groups: groupPhotos(rows, "months"),
+    loadedItems: rows,
+    cache,
+    selectedIDs: new Set<string>(),
+    targetRowHeight: 200,
+    loading: false,
+    more: true,
+    onselect: vi.fn(),
+    oncheck: vi.fn(),
+    onopen: vi.fn(),
+    onloadmore,
+  });
+  await waitFor(() => expect(onloadmore).toHaveBeenCalled());
+  onloadmore.mockClear();
+  await view.rerender({ loading: true, seek: loaded ? "2024-05" : "2023-05" });
+  if (loaded) expect(view.getByTestId("photo-scroll").scrollTop).toBeGreaterThan(0);
+  else expect(view.getByTestId("photo-scroll").scrollTop).toBe(0);
+  expect(onloadmore).not.toHaveBeenCalled();
+  await cache.dispose();
+});
+
 it("keeps a pending date jump aligned after density changes while loading", async () => {
   const rows = [photo(1, "2025-07-01T12:00:00Z"), photo(2, "2025-05-01T12:00:00Z")];
   const grouper = createPhotoGrouper();

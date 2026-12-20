@@ -48,29 +48,19 @@ func BenchmarkSemanticSearchCoverage(b *testing.B) {
 				}))
 				records = append(records, next)
 			}
-			var sets []document.VectorSetV1
-			var setIDs []string
+			vectors := make(map[string][][]float32, len(records))
 			for _, embedded := range records {
 				set, _, err := document.DecodeVectorSetV1(embedded.VectorSet.Payload, document.VectorBounds{
 					MaxRows: 100, MaxDimension: embedded.VectorSpace.Descriptor.Dimension,
 					MaxBytes: len(embedded.VectorSet.Payload),
 				})
 				require.NoError(b, err)
-				sets = append(sets, set)
-				setIDs = append(setIDs, embedded.VectorSet.ID)
+				vectors[embedded.VectorSet.ID] = set.Vectors
 			}
-			manifest, err := vectorindex.NewManifest(setIDs)
-			require.NoError(b, err)
-			generation, err := vectorindex.BuildGeneration(manifest, sets, vectorindex.Options{})
-			require.NoError(b, err)
 			source, err := s.CaptureVectorIndexSource(ctx, record.VectorSpace.ID)
 			require.NoError(b, err)
 			require.Len(b, source.Members, files/10)
-			require.NoError(b, putVectorIndexGenerationForTest(b, s, VectorIndexGenerationRecord{
-				ID: hashVectorIndexTest("semantic-coverage-benchmark"), VectorSpaceID: record.VectorSpace.ID,
-				SourceManifestChecksum: source.ManifestChecksum, IndexManifestChecksum: generation.Metadata().Manifest.Checksum,
-				Bytes: generation.Bytes(), RowCount: generation.Metadata().RowCount, BuiltAt: embeddingCatalogTime,
-			}))
+			publishVectorIndexForTest(b, s, record.VectorSpace.ID, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
 			neighbors := []vectorindex.Neighbor{{SetID: record.VectorSet.ID,
 				InputKey:      record.InputGeneration.Inputs[0].ID,
 				InputChecksum: record.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.9}}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 )
 
 func TestPhotoSearchRevalidationCompilesAfterPublication(t *testing.T) {
@@ -166,4 +167,46 @@ func (c photoSearchBeginConn) BeginTx(ctx context.Context, opts driver.TxOptions
 	case <-c.release:
 		return c.photoSearchDriverConn.BeginTx(ctx, opts)
 	}
+}
+
+func TestPhotoSemanticCoverage(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}
+	check := func(want int) {
+		t.Helper()
+		count, err := s.PhotoSearchScopeCount(t.Context(), SearchOptions{PhotoScope: &request})
+		require.NoError(t, err)
+		require.Equal(t, want, count)
+	}
+	browsePhotoNode(t, s, "clip.mp4", browseHash("clip"), "video/mp4")
+	check(0)
+	err := s.withSearchOptionsTx(t.Context(), SearchOptions{PhotoScope: &request}, func(tx *sql.Tx, opts SearchOptions) error {
+		required, _, err := s.semanticSearchCoverageTx(t.Context(), tx, "profile", "binding", document.EmbeddingInputImage, "space", opts)
+		require.NoError(t, err)
+		require.Zero(t, required)
+		return nil
+	})
+	require.NoError(t, err)
+	grid, err := document.BuiltInVisualPreviewRecipe("grid")
+	require.NoError(t, err)
+	heic := browsePhotoNode(t, s, "photo.heic", browseHash("heic"), "image/heic")
+	check(1)
+	_, err = s.PublishVisualPreviewGeneration(t.Context(), heic.CurrentVersionID, terminalVisualPreviewWithRecipe(t, heic.BlobHash, grid, document.VisualPreviewUnsupported, "unsupported_media_type"), nil)
+	require.NoError(t, err)
+	check(0)
+	photo := browsePhotoNode(t, s, "photo.jpg", browseHash("supported"), "image/jpeg")
+	check(1)
+	_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, terminalVisualPreviewWithRecipe(t, photo.BlobHash, grid, document.VisualPreviewFailed, "decode_failed"), nil)
+	require.NoError(t, err)
+	check(0)
+	recipe := visualPreviewRecipe()
+	recipe.MaxEdgePixels++
+	_, err = s.PublishVisualPreviewGeneration(t.Context(), photo.CurrentVersionID, readyVisualPreviewWithRecipe(t, photo.BlobHash, browseHash("ready-output"), 9, recipe), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+	require.NoError(t, err)
+	check(0)
+	other := browsePhotoNode(t, s, "other.jpg", browseHash("other"), "image/jpeg")
+	_, err = s.PublishVisualPreviewGeneration(t.Context(), other.CurrentVersionID, terminalVisualPreviewWithRecipe(t, other.BlobHash, visualPreviewRecipe(), document.VisualPreviewFailed, "decode_failed"), nil)
+	require.NoError(t, err)
+	check(1)
 }

@@ -128,12 +128,21 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 	return choice, nil
 }
 
-func serverModelFamily(model string) string {
+func ollamaBaseName(model string) string {
+	model = strings.TrimPrefix(model, "ollama:")
+	model = strings.TrimPrefix(model, "registry.ollama.ai/")
+	model = strings.TrimPrefix(model, "hf.co/")
+	model = strings.TrimPrefix(model, "library/")
 	model, _, _ = strings.Cut(model, ":")
+	return model
+}
+
+func serverModelFamily(model string) string {
+	model = ollamaBaseName(model)
 	switch {
 	case strings.HasPrefix(model, "gemini-embedding-2"):
 		return "gemini"
-	case model == "embeddinggemma" || strings.HasPrefix(model, "embeddinggemma-2-text-") || strings.HasPrefix(model, "embeddinggemma2-text-"):
+	case model == "embeddinggemma" || model == "ggml-org/embeddinggemma-300M-GGUF" || strings.HasPrefix(model, "embeddinggemma-2-text-") || strings.HasPrefix(model, "embeddinggemma2-text-"):
 		return "embeddinggemma"
 	default:
 		return ""
@@ -375,10 +384,6 @@ func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, 
 	return "", fmt.Errorf("embedding binding %q cannot be created", binding)
 }
 
-// This selector names the text GGUF catalogued in Kenn Kit #528. It does
-// not select a vision projector or open a raw-file lane.
-const nemotron35TextModel = "maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M"
-
 func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTextTarget, direct bool, fallback string) (config.EmbeddingProfileConfig, error) {
 	identity := store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
 	compatibility := "server/" + store.LengthPrefixedSHA256(target.EmbeddingModel) + "/search/v1"
@@ -388,15 +393,33 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 		input.Document.Template = "title: none | text: {{content}}"
 		input.Query.Template = "task: search result | query: {{content}}"
 	}
-	if target.EmbeddingModel == nemotron35TextModel {
-		if direct || target.EmbeddingDimensions != 4096 {
-			return p, fmt.Errorf("embedding model %q requires text input and 4096 dimensions", target.EmbeddingModel)
-		}
+	model := ollamaBaseName(target.EmbeddingModel)
+	_, repo, ok := strings.Cut(model, "/")
+	_, nemotron8B, _ := strings.Cut(embedlocal.Nemotron35Embed8BModel, "/")
+	nemotron8B, _, _ = strings.Cut(nemotron8B, ":")
+	if repo == nemotron8B && (direct || target.EmbeddingDimensions != 4096) {
+		return p, fmt.Errorf("embedding model %q requires text input and 4096 dimensions", target.EmbeddingModel)
+	}
+	if ok && strings.HasPrefix(repo, "Nemotron-3.5-Embed-") {
 		input.Document.Template = "passage: {{content}}"
 		input.Query.Template = "query: {{content}}"
 	}
-	model, _, _ := strings.Cut(target.EmbeddingModel, ":")
-	if model == "nomic-embed-text" {
+	info, catalogued := embedlocal.TextInfoFor(target.EmbeddingModel)
+	if catalogued {
+		input.Document.Template = info.DocumentPrefix + "{{content}}"
+		input.Query.Template = info.QueryPrefix + "{{content}}"
+		if !direct && p.InputKind == string(document.EmbeddingInputRenditionChunk) && info.MaxTokens > 2 {
+			limit := info.MaxTokens - 2
+			if p.Chunk.MaxTokens > limit {
+				p.Chunk.MaxTokens = limit
+				p.Chunk.OverlapTokens = min(p.Chunk.OverlapTokens, limit-1)
+			}
+			if p.MaxInputTokens > limit {
+				p.MaxInputTokens = limit
+			}
+		}
+	}
+	if model == "nomic-embed-text" || catalogued && info.Name == embedlocal.TextModel {
 		input = config.EmbeddingModelInputConfig{Profile: string(document.ModelInputProfileNomic)}
 		compatibility = "nomic/search/v1"
 	}
@@ -407,7 +430,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	p.CredentialBinding, p.TrustBoundary = "credential:embedding-server", string(document.EmbeddingTrustOperatorNetwork)
 	p.MaxBatchItems = 0
 	p.Embedder = &embedconfig.Embedder{API: embedconfig.APIKit, BaseURL: target.EmbeddingServer, Model: target.EmbeddingModel, Dims: target.EmbeddingDimensions, FingerprintSalt: identity, TimeoutSeconds: 120, TrustPrivateNetwork: true}
-	if target.EmbeddingModel == nemotron35TextModel {
+	if repo == nemotron8B {
 		p.Embedder.BatchSize = 8
 	}
 	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: openAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,

@@ -22,7 +22,7 @@ type SearchTextCoverage struct {
 	PDFPageCoveragePartial     bool
 }
 
-func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfProfile string, noTextLayer func(context.Context, string) ([]int, error), unqueuedPDF func(string, int64) bool) (out SearchTextCoverage, err error) {
+func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfProfile, scannedProfile string, noTextLayer func(context.Context, string) ([]int, error), unqueuedPDF, unqueuedScanned func(string, int64) bool) (out SearchTextCoverage, err error) {
 	opts, err = s.NormalizeSearchOptions(ctx, opts)
 	if err != nil {
 		return out, err
@@ -44,19 +44,19 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 	families := make(map[string]bool)
 	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) (retErr error) {
 		d := metadataJSONDialect{s.postgresSchema != ""}
-		scope, args := liveSearchScopeSQL(searchFilterSQL(opts, d.postgres, 7))
-		args = append([]any{pdfProfile, pdfProfile, generation.ID, generation.ID, unqueuedPDF != nil, pdfProfile, pdfProfile}, args...)
+		scope, args := liveSearchScopeSQL(searchFilterSQL(opts, d.postgres, 11))
+		args = append([]any{pdfProfile, scannedProfile, pdfProfile, generation.ID, generation.ID, unqueuedPDF != nil, pdfProfile, pdfProfile, unqueuedScanned != nil && scannedProfile != "", scannedProfile, scannedProfile}, args...)
 		mediaType := "COALESCE(cv.mime_type, '')"
 		if d.postgres {
 			mediaType = "COALESCE(" + mimeBaseSQL(true, "cv.mime_type") + ",'')"
 		}
 		rows, err := q.QueryContext(ctx, `WITH coverage AS (
 		 SELECT `+mediaType+` AS mime_type,
- `+pdfWaitingSQL("cv.version_id", "$1")+` pdf_waiting,
+ `+pdfWaitingSQL("cv.version_id", "$1", "$2")+` pdf_waiting,
  COALESCE((SELECT b.build_id FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
  JOIN rendition_builds b ON b.build_id=a.build_id
  JOIN rendition_lexical_generation_builds gb ON gb.build_id=b.build_id
- WHERE h.content_version_id=cv.version_id AND h.profile_fingerprint=$2 AND gb.generation_id=$3
+ WHERE h.content_version_id=cv.version_id AND h.profile_fingerprint=$3 AND gb.generation_id=$4
  AND `+pdfOmissionCandidateSQL(d, "b")+`
  LIMIT 1),'') pdf_evidence,
 		 EXISTS(SELECT 1 FROM text_searchable_versions sv WHERE sv.version_id=cv.version_id) native,
@@ -66,16 +66,13 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 		 JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
 		  AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
 		 JOIN rendition_lexical_generation_builds gb ON gb.build_id=a.build_id
-		 WHERE h.content_version_id=cv.version_id AND gb.generation_id=$4 AND `+renditionHasSearchableTextSQL("a.build_id", d.postgres)+`) serving,
-		 CASE WHEN $5 AND `+mediaType+` LIKE 'application/pdf%'
-		 AND NOT EXISTS(SELECT 1 FROM rendition_heads h WHERE h.content_version_id=cv.version_id AND h.profile_fingerprint=$6)
-		 AND NOT EXISTS(SELECT 1 FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id WHERE w.content_version_id=cv.version_id AND w.profile_fingerprint=$7 AND (w.state='rejected' OR j.state IN ('failed','operator_required')))
-		 THEN cv.version_id ELSE '' END pdf_unqueued,
+		 WHERE h.content_version_id=cv.version_id AND gb.generation_id=$5 AND `+renditionHasSearchableTextSQL("a.build_id", d.postgres)+`) serving,
+		 `+pdfUnqueuedSQL(mediaType, 6, 7, 8)+` pdf_unqueued, `+pdfUnqueuedSQL(mediaType, 9, 10, 11)+` pdf_scanned_unqueued,
 		 cv.size source_size
 
 		 `+scope+`)
-		 SELECT mime_type,native,pending,extracted,serving,pdf_evidence,pdf_waiting,pdf_unqueued,MAX(source_size),COUNT(*) FROM coverage
-		 GROUP BY mime_type,native,pending,extracted,serving,pdf_evidence,pdf_waiting,pdf_unqueued
+		 SELECT mime_type,native,pending,extracted,serving,pdf_evidence,pdf_waiting,pdf_unqueued,pdf_scanned_unqueued,MAX(source_size),COUNT(*) FROM coverage
+		 GROUP BY mime_type,native,pending,extracted,serving,pdf_evidence,pdf_waiting,pdf_unqueued,pdf_scanned_unqueued
 		 ORDER BY pdf_evidence`, args...)
 		if err != nil {
 			return fmt.Errorf("counting search text coverage: %w", err)
@@ -88,11 +85,11 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 		}
 		var checks []evidenceCheck
 		for rows.Next() {
-			var mediaType, pdfEvidence, pdfUnqueued string
+			var mediaType, pdfEvidence, pdfUnqueued, scannedUnqueued string
 			var sourceSize int64
 			var native, pending, extracted, serving, waiting bool
 			var count int
-			if err := rows.Scan(&mediaType, &native, &pending, &extracted, &serving, &pdfEvidence, &waiting, &pdfUnqueued, &sourceSize, &count); err != nil {
+			if err := rows.Scan(&mediaType, &native, &pending, &extracted, &serving, &pdfEvidence, &waiting, &pdfUnqueued, &scannedUnqueued, &sourceSize, &count); err != nil {
 				return err
 			}
 			if native && pending && !serving && (generation.ID != "" || !extracted) {
@@ -103,7 +100,7 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 				continue
 			}
 			if mediaType == "application/pdf" {
-				if !serving && !waiting && !native && pdfUnqueued != "" && unqueuedPDF != nil && unqueuedPDF(pdfUnqueued, sourceSize) {
+				if !serving && !waiting && !native && (unqueuedAt(unqueuedPDF, pdfUnqueued, sourceSize) || unqueuedAt(unqueuedScanned, scannedUnqueued, sourceSize)) {
 					out.Pending += count
 					continue
 				}
@@ -160,4 +157,16 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 	})
 	out.Families = slices.DeleteFunc([]string{"pdf", "office", "other"}, func(family string) bool { return !families[family] })
 	return out, err
+}
+
+// pdfUnqueuedSQL selects a PDF version that a lane has yet to queue; enabled, head, and failed number its parameters.
+func pdfUnqueuedSQL(mediaType string, enabled, head, failed int) string {
+	return fmt.Sprintf(`CASE WHEN $%d AND %s LIKE 'application/pdf%%'
+		 AND NOT EXISTS(SELECT 1 FROM rendition_heads h WHERE h.content_version_id=cv.version_id AND h.profile_fingerprint=$%d)
+		 AND NOT EXISTS(SELECT 1 FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id WHERE w.content_version_id=cv.version_id AND w.profile_fingerprint=$%d AND (w.state='rejected' OR j.state IN ('failed','operator_required')))
+		 THEN cv.version_id ELSE '' END`, enabled, mediaType, head, failed)
+}
+
+func unqueuedAt(unqueued func(string, int64) bool, version string, size int64) bool {
+	return version != "" && unqueued != nil && unqueued(version, size)
 }

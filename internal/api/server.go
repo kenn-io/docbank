@@ -61,6 +61,9 @@ type Deps struct {
 	RestartForSettings    func(ctx context.Context, openWindow bool) (string, error)
 	LocalText             *processing.LocalTextSetup
 	Faces                 *processing.FaceSetup
+	ImageReader           *processing.ImageReaderSetup
+	PDFReader             *processing.ImageReaderSetup
+	ImageReaderSource     ImageReaderSource
 	FaceDownloadBytes     func(context.Context) (int64, error)
 	MissLog               *MissLogService
 	Store                 *store.Store
@@ -85,6 +88,7 @@ type Deps struct {
 	PhotoGroupBodyBytes   int64            // 0 → the 16 MiB bound that fits a full Cull run
 	Processing            *processing.Service
 	PDFText               *processing.PDFTextRunner
+	ScannedPDF            *processing.PDFTextRunner // nil without a scanned PDF reader
 	RequestEmailPDF       func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error)
 	PublishEmailDocuments PublishEmailDocumentsFunc
 
@@ -244,7 +248,7 @@ func NewServer(d Deps) *Server {
 	}
 	if d.Store != nil {
 		s.reportBudget = report.NewBudget(report.DefaultBudgetBytes)
-		s.termReports = store.NewReportCache(time.Now, s.reportBudget)
+		s.termReports = store.NewReportCache(store.Now, s.reportBudget)
 	}
 	g := d.Gate
 	if g == nil {

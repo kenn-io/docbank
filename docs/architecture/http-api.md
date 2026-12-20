@@ -1079,6 +1079,7 @@ envelope. Common processing codes include:
 | 412 | `processing_consent_expired`, `processing_consent_revoked` | Existing consent cannot authorize this operation |
 | 409 | `processing_plan_changed` | Preview the changed source or profile again |
 | 409 | `index_unavailable` | The selected vector index has no active generation |
+| 409 | `vector_backend_unavailable` | The database server does not have the vector index backend (such as PostgreSQL without `pgvector`) |
 | 409 | `stale_index` | The vector index source changed and the index is stale |
 | 409 | `rendition_operator_required` | Processing needs operator intervention; an unreadable PDF passwords file returns the fixed detail `PDF passwords file can't be read; check media.pdf_passwords_file` without its path |
 | 422 | `processing_profile_unavailable`, `foreign_vault`, `version_node_mismatch` | Profile or source identity does not match |
@@ -2251,7 +2252,7 @@ trashed, excluded, and deleted assets).
 [photo asset browsing](../usage/photos.md#browse-photo-assets-over-http). It
 accepts strict `query`, optional `coverage`, `page_size` from 1 through 250
 (default 50, or up to 1,000 with `projection: "map"`; larger pages fail
-validation), `facets`, `cursor`, `snapshot_id`, `stacks`, and `hidden` (default
+validation), `facets`, `jump_month`, `cursor`, `snapshot_id`, `stacks`, and `hidden` (default
 false; true lists only hidden assets and validates the unlock on every
 request). It returns one item per eligible matching asset, the full `total`,
 `relevance_available`, and any requested `camera`, `lens`, `year`, `location`,
@@ -2259,6 +2260,7 @@ request). It returns one item per eligible matching asset, the full `total`,
 distinct assets across the whole scope while omitting their own root filter.
 Camera and lens group Unicode-folded make/model identities and emit original
 spellings as keys; one asset can count under both make and model.
+For `jump_month` requirements and continuation, see [photo asset browsing](../usage/photos.md#browse-photo-assets-over-http).
 
 Supported sort fields are `relevance`, `capture_time`, `import_time`,
 `added_time`, `name`, `modified_at`, `size`, and `media_type`, defaulting to

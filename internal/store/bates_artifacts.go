@@ -126,7 +126,7 @@ func (s *Store) PublishBatesArtifact(ctx context.Context, publication BatesArtif
 		if err := s.EnsureBlobTx(ctx, tx, publication.BlobSHA256, publication.Size, physical); err != nil {
 			return err
 		}
-		createdAt := nowRFC3339()
+		createdAt := catalogTimestamp()
 		if _, err := tx.ExecContext(ctx, `INSERT INTO bates_artifacts(artifact_id,allocation_id,blob_hash,size,media_type,page_count,recipe_json,manifest_sha256,state,created_at)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, publication.ArtifactID, publication.AllocationID, publication.BlobSHA256,
 			publication.Size, batesArtifactMediaTypePDF, publication.PageCount, []byte(publication.RecipeJSON), manifestSHA, batesArtifactStateVerified, createdAt); err != nil {

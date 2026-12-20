@@ -294,11 +294,7 @@
         </p>
       </Disclosure>{/if}
     <Button size="sm" surface="soft" onclick={onattachments}>Inspect attachment documents</Button>
-    {#if node}<p class="hint">
-        New PDF rendering requires a configured, pinned Chromium bundle and fonts on a Linux daemon
-        with systemd isolation. Retained PDFs remain downloadable without a renderer.
-      </p>
-      <EmailPDFButton {session} {node} version={metadata.version} {onauthfailure} />{/if}
+    {#if node}<EmailPDFButton {session} {node} version={metadata.version} {onauthfailure} />{/if}
   {/if}
 </section>
 
@@ -307,6 +303,7 @@
     display: grid;
     gap: var(--space-3);
     min-width: 0;
+    padding-bottom: var(--space-5);
     font-size: var(--font-size-sm);
   }
   .heading {

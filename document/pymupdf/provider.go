@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/formatdetect"
 	"go.kenn.io/docbank/document/internal/providerutil"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -149,7 +150,7 @@ func (provider *Provider) Render(
 		return document.RenditionResult{}, providerError(document.RenditionErrorPolicyRejected,
 			"PyMuPDF authorization is invalid", err)
 	}
-	startedAt := time.Now().UTC()
+	startedAt := recordtime.Now().UTC()
 	timeoutAt := startedAt.Add(provider.timeout)
 	deadline := timeoutAt
 	expiryDeadline := false
@@ -157,7 +158,7 @@ func (provider *Provider) Render(
 		deadline = expiresAt
 		expiryDeadline = true
 	}
-	operationCtx, cancel := provider.withDeadline(ctx, deadline)
+	operationCtx, cancel := provider.withDeadline(ctx, recordtime.RuntimeDeadline(deadline))
 	defer cancel()
 	if err := operationCtx.Err(); err != nil {
 		return document.RenditionResult{}, provider.contextError(ctx, expiryDeadline, err)
@@ -266,7 +267,7 @@ func (provider *Provider) Render(
 	if err := provider.postProcessError(ctx, operationCtx, deadline, expiryDeadline); err != nil {
 		return document.RenditionResult{}, err
 	}
-	completedAt := time.Now().UTC()
+	completedAt := recordtime.Now().UTC()
 	authorizationFingerprint, err := authorization.Fingerprint()
 	if err != nil {
 		return document.RenditionResult{}, providerError(document.RenditionErrorPolicyRejected,
@@ -373,7 +374,7 @@ func (provider *Provider) postProcessError(
 	if operationErr := operation.Err(); operationErr != nil {
 		return provider.contextError(parent, expiry, operationErr)
 	}
-	if !time.Now().UTC().Before(deadline) {
+	if !recordtime.Now().UTC().Before(deadline) {
 		return provider.contextError(parent, expiry, context.DeadlineExceeded)
 	}
 	return nil

@@ -81,14 +81,13 @@ func (searcher *Searcher) Similar(ctx context.Context, query SimilarQuery) (_ Si
 		return SimilarReport{}, errors.New("similar authority lacks source-fenced ANN rows")
 	}
 	stored := authority.Lease.Generation
-	generation := authority.Opened
+	generation := leasedSemanticIndex(backend, authority.SemanticSearchAuthority)
 	if generation == nil {
 		return SimilarReport{}, errors.New("similar authority lacks opened generation")
 	}
-	metadata, descriptor := generation.Metadata(), authority.VectorSpace.Descriptor
-	if metadata.VectorSpaceID != authority.VectorSpace.ID || metadata.Dimension != descriptor.Dimension ||
-		metadata.Metric != descriptor.Metric || metadata.Normalization != descriptor.Normalization ||
-		metadata.Manifest.Checksum != stored.IndexManifestChecksum || metadata.RowCount != stored.RowCount {
+	descriptor := authority.VectorSpace.Descriptor
+	if generation.VectorSpaceID() != authority.VectorSpace.ID || generation.GenerationID() != stored.ID ||
+		generation.Metric() != descriptor.Metric || generation.RowCount() != stored.RowCount {
 		return SimilarReport{}, errors.New("leased vector generation is incompatible with similar authority")
 	}
 	if err := ctx.Err(); err != nil {
@@ -98,7 +97,7 @@ func (searcher *Searcher) Similar(ctx context.Context, query SimilarQuery) (_ Si
 	if err != nil {
 		return SimilarReport{}, err
 	}
-	if metadata.Metric == document.VectorMetricL2 {
+	if descriptor.Metric == document.VectorMetricL2 {
 		for i := range neighbors {
 			neighbors[i].Score = -neighbors[i].Distance
 		}

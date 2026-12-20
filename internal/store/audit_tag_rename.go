@@ -26,7 +26,7 @@ func (s *Store) renameAuditedTagTx(
 	if err != nil {
 		return Tag{}, fmt.Errorf("allocating audited tag-rename operation: %w", err)
 	}
-	recordedAt := nowRFC3339()
+	recordedAt := catalogTimestamp()
 	renamed, err := s.renameTagDefinitionTx(ctx, tx, current, name)
 	if err != nil {
 		return Tag{}, err

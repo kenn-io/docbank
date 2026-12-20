@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,16 @@ const staging = path.join(workspaceRoot, ".screenshots.next");
 const captures = path.join(workspaceRoot, ".screenshots.capture");
 const manifestPath = path.join(repositoryRoot, "scripts", "docs-assets.txt");
 
-const build = spawnSync("make", ["build"], {
+// Some screens show the absolute path of a seeded import folder. The default
+// temporary directory on macOS is per-user (/var/folders/...), so captures
+// use a directory under /tmp instead. Its name is fixed so the paths in the
+// screenshots are the same on every run, which also means two captures on one
+// machine must not run at the same time. Claim it before building or clearing
+// earlier results, so a run that finds it occupied changes nothing.
+const scratch = path.join(process.platform === "win32" ? tmpdir() : "/tmp", "docbank-screenshots");
+await mkdir(scratch, { mode: 0o700 });
+
+const build = spawnSync("make", ["build", "BUILD_TAGS=fts5 screenshots"], {
   cwd: repositoryRoot,
   stdio: "inherit",
 });
@@ -26,12 +35,9 @@ await rm(staging, { recursive: true, force: true });
 await rm(captures, { recursive: true, force: true });
 await mkdir(staging, { recursive: true, mode: 0o700 });
 await mkdir(captures, { recursive: true, mode: 0o700 });
-// Some screens show the absolute path of a seeded import folder. The default
-// temporary directory on macOS is per-user (/var/folders/...), so captures
-// use a fresh directory under /tmp instead.
-const scratch = await mkdtemp(
-  path.join(process.platform === "win32" ? tmpdir() : "/tmp", "docbank-screenshots-"),
-);
+// Screens show when demo files were added and changed. The daemons these runs
+// start record those times from this fixed start, so they repeat between runs.
+const fixedEpoch = "2026-01-15T10:00:00Z";
 
 const playwrightCLI = path.join(frontendRoot, "node_modules", "@playwright", "test", "cli.js");
 const playwright = (args, env) =>
@@ -49,13 +55,22 @@ const playwright = (args, env) =>
     {
       cwd: frontendRoot,
       stdio: "inherit",
-      env: { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch, ...env },
+      env: {
+        ...process.env,
+        TMPDIR: scratch,
+        TMP: scratch,
+        TEMP: scratch,
+        DOCBANK_FIXED_EPOCH: fixedEpoch,
+        DOCBANK_SCREENSHOT_SEED: "daemon",
+        TZ: "UTC",
+        ...env,
+      },
     },
   );
 const check = async (result) => {
   if (result.error) throw result.error;
   if (result.status === 0) return;
-  await rm(scratch, { recursive: true, force: true });
+  console.error(`Capture failed. Retained ${scratch} in case a daemon is still running.`);
   await rm(staging, { recursive: true, force: true });
   process.exit(result.status ?? 1);
 };
@@ -82,10 +97,14 @@ const mapBinary = path.join(
   process.platform === "win32" ? "docbank-map.exe" : "docbank-map",
 );
 await check(
-  spawnSync("go", ["build", "-tags", "fts5 screenshot_tiles", "-o", mapBinary, "./cmd/docbank"], {
-    cwd: repositoryRoot,
-    stdio: "inherit",
-  }),
+  spawnSync(
+    "go",
+    ["build", "-tags", "fts5 screenshot_tiles screenshots", "-o", mapBinary, "./cmd/docbank"],
+    {
+      cwd: repositoryRoot,
+      stdio: "inherit",
+    },
+  ),
 );
 await check(
   playwright(["photo-map.screenshot.ts"], {
@@ -93,8 +112,6 @@ await check(
     DOCBANK_MAP_PROOF_DIR: captures,
   }),
 );
-await rm(scratch, { recursive: true, force: true });
-
 const names = (await readFile(manifestPath, "utf8")).split("\n").filter((line) => line !== "");
 // Proof runs also write receipts and alternate viewport captures. Only the
 // complete public image manifest enters the atomically published set.
@@ -103,3 +120,6 @@ for (const name of names) {
 }
 await publishScreenshots({ output, staging, names });
 await rm(captures, { recursive: true, force: true });
+// Release the workspace claim last, so another run cannot clear the shared
+// directories while this one is still copying or publishing.
+await rm(scratch, { recursive: true, force: true });

@@ -420,7 +420,7 @@ export function chunkAt(chunks: PhotoChunk[], top: number): number {
   return boundary(chunks.length, (i) => chunks[i].offset + chunks[i].layout.intrinsicHeight < top);
 }
 
-const photoMonth = (item?: PhotoGridRow) => (item && photoDate(item)?.slice(0, 7)) ?? "";
+export const photoMonth = (item?: PhotoGridRow) => (item && photoDate(item)?.slice(0, 7)) ?? "";
 
 // layoutRow is the chunk's layout row holding the photo at index, if any.
 export function layoutRow(chunk: PhotoChunk, index: number): Row | undefined {

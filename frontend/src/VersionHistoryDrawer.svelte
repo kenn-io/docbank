@@ -356,6 +356,10 @@
     width: 100%;
     min-width: 0;
   }
+  /* The last button needs as much room below it as the section has above. */
+  .details :global(.email-pdf) {
+    margin-bottom: var(--space-4);
+  }
   .details :global(.inspector-details) {
     grid-template-columns: 8rem minmax(0, 1fr);
   }

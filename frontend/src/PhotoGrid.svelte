@@ -6,6 +6,7 @@
     chunkAt,
     layoutRow,
     monthAt,
+    photoMonth,
     type PhotoGridRow,
     rowTop,
     createPhotoSeek,
@@ -59,7 +60,7 @@
     timelineHint?: string;
     onretrytimeline?: () => void;
     // Without onjump the grid shows no timeline.
-    onjump?: (month: string) => void;
+    onjump?: (month: string, hasMonth: boolean) => unknown;
     more?: boolean;
     // The month a timeline choice is scrolling to. It stays set while pages load, and any
     // scroll the grid did not make clears it.
@@ -109,8 +110,17 @@
   // The chosen year stays open until a scroll the grid did not make.
   let chosenYear = $state(untrack(() => seek.slice(0, 4)));
   const current = $derived(monthAt(chunks, scrollTop));
+  export function currentMonth() {
+    return current;
+  }
   function choose(month: string) {
-    onjump?.(month);
+    if (
+      onjump?.(
+        month,
+        loadedItems.some((item) => photoMonth(item) === month),
+      ) === false
+    )
+      return;
     chosenYear = month.slice(0, 4);
   }
   // Every scroll the grid makes goes through here and records where the browser actually put it,
@@ -179,17 +189,21 @@
     seekStart = Math.min(seekStart, layout.changedFrom);
   });
   $effect(() => {
-    if (!initialized || loading) return;
+    if (!initialized) return;
     if (seek) {
       const offset = seekOffset(chunks, seek, !more, loadedItems, appendedFrom, seekStart);
       seekStart = Infinity;
+      // A loaded month scrolls now, even while a page is loading or after paging failed.
+      if (loading) {
+        if (offset !== undefined) place(Math.ceil(offset));
+        return;
+      }
       // Done once the month can sit at the top of the view, or the list ends.
       const done = !more || (offset !== undefined && offset + viewport <= totalHeight);
-      // A loaded month scrolls now, so it still works when paging has failed.
       if (offset !== undefined || done) place(Math.ceil(offset ?? totalHeight));
       if (done) seek = "";
       else untrack(onloadmore);
-    } else {
+    } else if (!loading) {
       seekOffset = createPhotoSeek();
       if (totalHeight < scrollTop + viewport + 800) untrack(onloadmore);
     }

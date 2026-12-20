@@ -20,7 +20,7 @@ Rely on linters and hooks (`prek`, `make lint`, `make docs-build`) for mechanica
 | SQLite schema changes, v0.9.0+ compatibility & fixtures | [Change schema](docs/internal/development.md#change-schema), [Storage design](docs/internal/storage-design.md) |
 | PostgreSQL support, migrations, UTF-8/NUL `BYTEA`, opaque JSON projections, backend parity | [Backend checks](docs/internal/development.md#backend-support-and-drift-checks), [PostgreSQL lifecycle](docs/internal/development.md#postgresql-schema-lifecycle) |
 | Daemon ownership, HTTP API, auth, protocol revisions | [Daemon and API design](docs/internal/daemon-api-design.md) |
-| Public/internal docs, writing rules, screenshots, Vercel deploy, post-tag changelogs | [docs/README.md](docs/README.md), [docs/internal/README.md](docs/internal/README.md) |
+| Public/internal docs, writing rules, screenshots, docs deploys, post-tag changelogs | [docs/README.md](docs/README.md), [docs/internal/README.md](docs/internal/README.md) |
 | Timing rules (`testing/synctest`) | [Timing checks](docs/internal/development.md#timing-checks) |
 
 ## Build and Test
@@ -30,6 +30,7 @@ Rely on linters and hooks (`prek`, `make lint`, `make docs-build`) for mechanica
 - **Trimmed builds & cross-platform**: Linux, macOS, and Windows (amd64/arm64) are supported; do not replace platform behavior with compile-only stubs. Because builds use `-trimpath`, never locate files via `runtime.Caller` or stack traces (use package-relative paths), and import `time/tzdata` in `_test.go` whenever a test loads a named time zone.
 - **PostgreSQL**: `DOCBANK_TEST_POSTGRES_DSN=<dsn> make test-pg` against a disposable server (`make backend-coverage` prints the contract inventory).
 - **Frontend** (Node 24+, locked in `frontend/package-lock.json`): `npm --prefix frontend test -- <files>`, `npm --prefix frontend run fmt`, and `make frontend-test`.
+- **Tool lookup**: Run checks and retries with the inherited `PATH`. If a tool is missing, tell the user which command needs it. Do not locate another executable or change `PATH` to run the check.
 - **Lint & docs**: `make lint`, `make docs-build` (strict; fix every warning), and `make docs-serve`.
 
 ## Code Conventions

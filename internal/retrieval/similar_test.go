@@ -66,13 +66,8 @@ func TestSimilarStoredMetricsNoEncoderAndLeaseCleanup(t *testing.T) {
 				InputKeys: []string{"source", "near", "far"}, InputChecksums: []string{strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64)}, Vectors: [][]float32{{1, 0}, {1, 1}, {-1, 0}}}
 			_, id, err := document.EncodeVectorSetV1(set)
 			require.NoError(t, err)
-			manifest, err := vectorindex.NewManifest([]string{id})
-			require.NoError(t, err)
-			generation, err := vectorindex.BuildGeneration(manifest, []document.VectorSetV1{set}, vectorindex.Options{})
-			require.NoError(t, err)
+			backend.index = newMemoryIndex(backend.index.VectorSpaceID(), backend.index.GenerationID(), set)
 			backend.authority.VectorSpace.Descriptor = descriptor
-			backend.authority.Opened = generation
-			backend.authority.Lease.Generation.IndexManifestChecksum = manifest.Checksum
 			backend.authority.ANNRows = []vectorindex.RowIdentity{{SetID: id, InputKey: "near", InputChecksum: set.InputChecksums[1]}, {SetID: id, InputKey: "far", InputChecksum: set.InputChecksums[2]}}
 			b := &similarBackendStub{retrievalBackendStub: backend, sources: []vectorindex.RowIdentity{{SetID: id, InputKey: "source", InputChecksum: set.InputChecksums[0]}}}
 			searcher.backend, searcher.encoders = b, forbiddenSimilarEncoder{t: t}
@@ -90,8 +85,9 @@ func TestSimilarStoredMetricsNoEncoderAndLeaseCleanup(t *testing.T) {
 				b.scores = nil
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				// One precheck, six selection checks, then one check per source row.
-				scoring := &scoringContext{Context: ctx, remaining: 8, scoring: make(chan struct{})}
+				// The searcher checks once before scoring; the index then checks
+				// before each source row.
+				scoring := &scoringContext{Context: ctx, remaining: 2, scoring: make(chan struct{})}
 				done := make(chan error, 1)
 				go func() {
 					_, err := searcher.Similar(scoring, query)

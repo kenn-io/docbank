@@ -14,6 +14,7 @@ import (
 	"time"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/kit/packstore/s3store"
 	"go.kenn.io/kit/safefileio"
@@ -562,7 +563,7 @@ func (r *Registry) retireBackendLocked(id packstore.StoreID) {
 
 func (r *Registry) observe(id packstore.StoreID, state StoreState, detail string, priority int) {
 	r.observations[id] = StoreObservation{
-		State: state, Detail: detail, Priority: priority, ObservedAt: time.Now().UTC(),
+		State: state, Detail: detail, Priority: priority, ObservedAt: recordtime.Now().UTC(),
 	}
 }
 

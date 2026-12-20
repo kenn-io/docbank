@@ -2,6 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import TermReportDrawer from "./TermReportDrawer.svelte";
 import { drawerPage } from "./drawerNavigation.js";
+import { problem } from "./test-response.js";
+import { formatDate } from "./format.js";
+import { readFileSync } from "node:fs";
 
 beforeEach(() => {
   localStorage.clear();
@@ -65,12 +68,126 @@ const collection = {
 const json = (value: unknown) =>
   new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
 
+const coverageMessage =
+  "The report didn't run because some documents have no searchable text or incomplete relationships. Open Options and choose Count available text to run it with those gaps shown in the coverage counts.";
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   document.querySelector('meta[name="docbank-base-path"]')?.remove();
+});
+
+it("explains incomplete coverage on creation", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) =>
+    String(url).startsWith("/api/v1/collections?")
+      ? json({ items: [], total: 0, offset: 0, limit: 100 })
+      : init?.method === "GET"
+        ? json({ items: [], total: 0 })
+        : problem(422, "Server detail", "incomplete_coverage"),
+  );
+  render(TermReportDrawer, {
+    session: "session",
+    initialExpression: "billing",
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", coverageMessage);
+});
+
+it("preserves the detail of other report errors", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) =>
+    String(url).startsWith("/api/v1/collections?")
+      ? json({ items: [], total: 0, offset: 0, limit: 100 })
+      : init?.method === "GET"
+        ? json({ items: [], total: 0 })
+        : problem(422, "Other detail", "other_error"),
+  );
+  render(TermReportDrawer, {
+    session: "session",
+    initialExpression: "billing",
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Other detail");
+});
+
+it.each([false, true])("explains revision coverage (open=%s)", async (formOpen) => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const document = { node_id: 1, version_id: "v1", sha256: "a".repeat(64) };
+  const candidate = {
+    id: "date-1",
+    document,
+    role: "document_date",
+    raw: "2026-01-15",
+    source_class: "content",
+    locator: { evidence_sha256: "b".repeat(64), start_byte: 0, end_byte: 10 },
+  };
+  const requests: Record<string, unknown>[] = [];
+  const terms = [original.terms[0], { ...original.terms[0], number: 2, expression: "beta" }];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path.startsWith("/api/v1/collections?"))
+      return json({ items: [], total: 0, offset: 0, limit: 100 });
+    if (init?.method === "GET") return json({ items: [], total: 0 });
+    if (path.endsWith("/dates"))
+      return json({
+        members: [{ document, selection: {}, candidates_complete: true, candidates: [candidate] }],
+      });
+    if (path.endsWith("/revisions")) return problem(422, "Server detail", "incomplete_coverage");
+    requests.push(JSON.parse(String(init?.body)));
+    return json({ ...oldSummary, terms, state: "needs_review", unresolved_dates: 1 });
+  });
+  render(TermReportDrawer, {
+    props: {
+      session: "session",
+      initialExpression: "billing",
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    },
+    context: new Map([[drawerPage, true]]),
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Run report" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+  const review = await screen.findByRole("button", { name: "Review dates" });
+  await waitFor(() => expect(review.hasAttribute("disabled")).toBe(false));
+  if (!formOpen) await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await fireEvent.click(review);
+  await fireEvent.click(await screen.findByRole("radio", { name: /2026-01-15/ }));
+  await fireEvent.input(screen.getByRole("textbox", { name: "Reason" }), {
+    target: { value: "Checked the source" },
+  });
+  await fireEvent.click(
+    screen.getByRole("button", { name: "Create report with these date choices" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveProperty(
+    "textContent",
+    `This report can't be revised because some documents have no searchable text or incomplete relationships. In Recent reports, choose Use as draft on the 2024-01-01 to 2026-12-31 report run ${formatDate(oldSummary.observed_at)}, open Options, choose Count available text, and create a new report. You'll review the dates again.`,
+  );
+  expect(screen.getByRole("radio", { name: /2026-01-15/ })).toHaveProperty("checked", true);
+  expect(screen.getByRole("textbox", { name: "Reason" })).toHaveProperty(
+    "value",
+    "Checked the source",
+  );
+  if (formOpen) {
+    await fireEvent.click(screen.getByText("Options", { exact: true }));
+    await fireEvent.click(screen.getByRole("combobox", { name: /^Missing information:/ }));
+    await fireEvent.click(screen.getByRole("option", { name: "Count available text" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]).toMatchObject({ coverage_mode: "available_only" });
+    expect(requests[1]).toMatchObject({ date_choices: [] });
+  }
 });
 
 it.each(["", "/archive"])("downloads report CSV and bundles under mount %s", async (basePath) => {
@@ -336,6 +453,51 @@ it.each([false, true])(
     expect(revisions[1].choices[0]).not.toHaveProperty("reviewed_role");
   },
 );
+
+it("distinguishes recent reports with the same expression by their date ranges", async () => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync("src/toolForm.css", "utf8");
+  document.head.append(style);
+  try {
+    const earlier = { ...original.terms[0], dates: { start: "2023-01-01", end: "2023-12-31" } };
+    const terms = [
+      original.terms[0],
+      { ...original.terms[0], number: 2, expression: "beta" },
+      { ...earlier, number: 3, expression: "gamma" },
+    ];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+      String(url).startsWith("/api/v1/collections?")
+        ? json({ items: [], total: 0 })
+        : json({
+            items: [
+              { request: { ...original, terms }, summary: { ...oldSummary, terms } },
+              {
+                request: { ...original, terms: [earlier] },
+                summary: { ...oldSummary, id: "b".repeat(48), terms: [earlier] },
+              },
+            ],
+            total: 2,
+          }),
+    );
+    render(TermReportDrawer, {
+      session: "session",
+      initialExpression: "",
+      onclose: vi.fn(),
+      onauthfailure: vi.fn(),
+    });
+    const history = screen.getByRole("region", { name: "Recent reports" });
+    const rows = await within(history).findAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("2024-01-01 to 2026-12-31");
+    expect(rows[0].textContent).toContain("2023-01-01 to 2023-12-31");
+    expect(rows[0].textContent!.match(/2024-01-01 to 2026-12-31/g)).toHaveLength(1);
+    expect(rows[1].textContent).toContain("2023-01-01 to 2023-12-31");
+    const details = rows[0].querySelector(".tool-row-wrap")!;
+    expect(getComputedStyle(details).whiteSpace).not.toBe("nowrap");
+  } finally {
+    style.remove();
+  }
+});
 
 it("loads a prior request, changes its source, and sends a fresh run without old review choices", async () => {
   vi.stubGlobal(

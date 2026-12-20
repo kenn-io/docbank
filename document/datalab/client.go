@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/document/providerhttp"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -183,7 +184,7 @@ func (client *Client) Render(
 		operation: operation, metadata: metadata, authorization: authorization, source: source,
 		versions:        versionState{expected: client.expectedVersionsFingerprint},
 		includeMarkdown: client.descriptor.ReturnsMarkdown && authorization.MaxProviderMarkdownBytes > 0,
-		started:         time.Now().UTC(),
+		started:         recordtime.Now().UTC(),
 	}
 	requestID, err := client.submit(run)
 	if err != nil {
@@ -344,7 +345,7 @@ func (client *Client) buildResult(
 	}
 	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{
 		Descriptor: client.descriptor, Authorization: run.authorization, SourceSHA256: run.metadata.SHA256,
-		OperationID: "datalab-" + requestID, StartedAt: run.started, CompletedAt: time.Now().UTC(),
+		OperationID: "datalab-" + requestID, StartedAt: run.started, CompletedAt: recordtime.Now().UTC(),
 		Usage: run.usage.Rendition(int64(len(run.source)), int64(len(evidence.Units))),
 	})
 	if err != nil {

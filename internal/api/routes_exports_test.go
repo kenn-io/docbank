@@ -261,6 +261,18 @@ func TestExportAPIWorkerVerifiedTicketPreservesRetainedArchive(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
+func TestExportOversizedSourceStillReturnsLimit(t *testing.T) {
+	t.Parallel()
+	ts, _ := newTestServer(t, nil)
+	response, body := do(t, ts, http.MethodPost, "/api/v1/exports/sources", nil, bundle.SourceRequest{
+		OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{
+			NodeID: 1, VersionID: uuid.New().String(), SHA256: strings.Repeat("a", 64), Size: bundle.MaxRoleBytes + 1,
+		}},
+	})
+	require.Equal(t, http.StatusRequestEntityTooLarge, response.StatusCode, body)
+	require.Equal(t, "export_limit", decodeProblem(t, body).Code)
+}
+
 func TestExportRejectsSavedPhotoSnapshot(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)

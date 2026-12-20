@@ -5,10 +5,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"strings"
-	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 // UnderstandingAdapterContract publishes image interpretations through the
@@ -79,7 +79,7 @@ func (value understanding) evidence(model string) document.SourceEvidenceV1 {
 }
 
 func (p *Provider) renderUnderstanding(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization) (document.RenditionResult, error) {
-	started := time.Now().UTC()
+	started := recordtime.Now().UTC()
 	meta := upload.Metadata()
 	if meta.ByteLength > document.MaxImageUnderstandingBytes {
 		return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "image understanding requires an image at most 16 MiB", nil)
@@ -106,7 +106,7 @@ func (p *Provider) renderUnderstanding(ctx context.Context, upload document.Auth
 	}
 	checksum := providerutil.SHA256Hex(payload)
 	evidence.Artifacts = []document.SourceEvidenceArtifactV1{{ProviderID: "understanding", Pointer: "understanding.json", Role: document.EvidenceArtifactStructured, SHA256: checksum}}
-	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: authorization.SourceSHA256, UploadSHA256: meta.SHA256, OperationID: "understand-" + authorization.RenditionRequestFingerprint, StartedAt: started, CompletedAt: time.Now().UTC(), Warnings: []string{"degraded_provenance", "machine_generated_interpretation"}, Usage: document.RenditionUsage{Requests: 1, InputBytes: meta.ByteLength, OutputBytes: int64(len(raw)), Units: int64(len(evidence.Units))}})
+	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: authorization.SourceSHA256, UploadSHA256: meta.SHA256, OperationID: "understand-" + authorization.RenditionRequestFingerprint, StartedAt: started, CompletedAt: recordtime.Now().UTC(), Warnings: []string{"degraded_provenance", "machine_generated_interpretation"}, Usage: document.RenditionUsage{Requests: 1, InputBytes: meta.ByteLength, OutputBytes: int64(len(raw)), Units: int64(len(evidence.Units))}})
 	if err != nil {
 		return document.RenditionResult{}, err
 	}

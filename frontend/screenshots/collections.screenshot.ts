@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -12,7 +12,7 @@ const screenshots = process.env.DOCBANK_SCREENSHOT_DIR;
 if (!screenshots) throw new Error("DOCBANK_SCREENSHOT_DIR is required");
 
 test("import collections, label conflicts and stable document navigation", async ({ page }) => {
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-collections-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-collections-"));
   const vault = path.join(workspace, "vault");
   const run = async (...args: string[]) =>
     (
@@ -99,7 +99,7 @@ test("import collections, label conflicts and stable document navigation", async
     await drawer.getByRole("button", { name: "Save label", exact: true }).click();
     await expect(drawer.getByRole("heading", { name: "Proposal review", level: 3 })).toBeVisible();
     expect(new URL(page.url()).hash).not.toContain("web_session");
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots, "web-collections.png"),
       animations: "disabled",
     });
@@ -122,7 +122,7 @@ test("import collections, label conflicts and stable document navigation", async
     await expect(drawer.getByRole("textbox", { name: "Import label", exact: true })).toHaveValue(
       "Keep this draft",
     );
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots, "web-collection-label-conflict.png"),
       animations: "disabled",
     });
@@ -135,7 +135,7 @@ test("import collections, label conflicts and stable document navigation", async
     await expect(quality.getByText("Processing is not configured.")).toBeVisible();
     await expect(quality.getByText(/Zero-byte documents: 0/)).toBeVisible();
     await quality.scrollIntoViewIfNeeded();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots, "web-collection-quality.png"),
       animations: "disabled",
     });
@@ -150,7 +150,7 @@ test("import collections, label conflicts and stable document navigation", async
     );
     await expect(editor.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
     await expect(editor.getByRole("status", { name: "Query valid" })).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots, "web-collection-quality-suggestion.png"),
       animations: "disabled",
     });

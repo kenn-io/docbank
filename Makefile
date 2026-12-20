@@ -39,10 +39,6 @@ gotestsum = mkdir -p gotestsum && scripts/with-test-tmpdir.sh go tool gotestsum 
 # Output directory for make homebrew.
 BINDIR ?= bin
 
-DEFAULT_GOLANGCI_LINT_CACHE := $(shell git rev-parse --path-format=absolute --git-path golangci-lint-cache)
-GOLANGCI_LINT_CACHE ?= $(DEFAULT_GOLANGCI_LINT_CACHE)
-export GOLANGCI_LINT_CACHE
-
 # golangci-lint built with kit's kennlint plugin; rebuilt when its pins change.
 CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
 
@@ -59,7 +55,7 @@ override GOFLAGS += -trimpath
 endif
 export GOFLAGS
 
-.PHONY: build homebrew install clean test test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test theme-contrast-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci check-timing-suppressions tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve docs-link docs-deploy help
+.PHONY: build homebrew install clean test test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test theme-contrast-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci check-timing-suppressions tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve help
 
 build: frontend
 	CGO_ENABLED=1 go build -tags "$(BUILD_TAGS)" -ldflags="$(LDFLAGS)" -o bin/ ./cmd/docbank
@@ -178,6 +174,10 @@ photo-map-browser-test: frontend
 watched-folders-browser-test: build
 	DOCBANK_WATCHED_FOLDERS_TEST=1 node frontend/node_modules/@playwright/test/cli.js test watched-folders.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium
 
+.PHONY: email-search-browser-test
+email-search-browser-test: build
+	DOCBANK_PLAYWRIGHT_SUITE=email-search node frontend/node_modules/@playwright/test/cli.js test email-search.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium
+
 photo-tabs-browser-test: frontend
 	go build -tags "$(BUILD_TAGS)" -o bin/docbank-tabs$(if $(filter Windows_NT,$(OS)),.exe) ./cmd/docbank
 	DOCBANK_PLAYWRIGHT_SUITE=photo-tabs DOCBANK_SCREENSHOT_BINARY="$(CURDIR)/bin/docbank-tabs$(if $(filter Windows_NT,$(OS)),.exe)" DOCBANK_PHOTOS_SCREENSHOT_DIR="$${DOCBANK_PHOTOS_SCREENSHOT_DIR:-$(CURDIR)/bin/photo-tabs-proof}" node frontend/node_modules/@playwright/test/cli.js test photo-tabs.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium
@@ -204,6 +204,13 @@ $(CUSTOM_GCL): .custom-gcl.yml
 		exit 1; \
 	fi
 	golangci-lint custom --destination "$(CURDIR)/.cache/golangci-lint" --name custom-gcl
+
+# Lint with absolute source paths. cgo writes each source file's absolute path
+# into its generated code, but -trimpath leaves the directory out of the Go
+# build cache key, so every worktree reuses the first worktree's cgo output.
+# Analyzers that reopen source files then follow paths into other worktrees and
+# fail once one is deleted.
+lint lint-ci: override GOFLAGS := $(filter-out -trimpath -trimpath=%,$(GOFLAGS)) -trimpath=false
 
 lint: $(CUSTOM_GCL) check-timing-suppressions
 	"$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
@@ -246,24 +253,8 @@ docs-build: bridge-contract docs-subpath-test
 docs-serve:
 	node scripts/docs/serve.mjs
 
-# Deploys use the operator's installed Vercel CLI; install it with
-# `npm install -g vercel` or from https://vercel.com/docs/cli.
-docs-link:
-	@if ! command -v vercel >/dev/null 2>&1; then \
-		echo "vercel CLI not found. Install: https://vercel.com/docs/cli" >&2; \
-		exit 1; \
-	fi
-	vercel link
-	@test -f .vercel/project.json || { \
-		echo "Vercel did not create .vercel/project.json at the repository root." >&2; \
-		exit 1; \
-	}
-
-docs-deploy:
-	./scripts/deploy-docs.sh
-
 help:
-	@echo "Targets: build homebrew install clean test test-pg backend-coverage test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test redaction-review-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve docs-link docs-deploy"
+	@echo "Targets: build homebrew install clean test test-pg backend-coverage test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test redaction-review-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve"
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:

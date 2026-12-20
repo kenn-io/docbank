@@ -161,7 +161,7 @@ func configureRenditionProviders(cfg config.Config) (
 			provider, err = pdftext.New(pdftext.Profile{MaxDocumentBytes: configured.MaxDocumentBytes, MaxPages: int64(configured.MaxUnits)})
 		case epubRenditionAdapter:
 			provider, err = epub.New(epub.Profile{MaxDocumentBytes: configured.MaxDocumentBytes, MaxUnits: int64(configured.MaxUnits)})
-		case vision.AdapterContract, vision.UnderstandingAdapterContract:
+		case vision.AdapterContract, vision.UnderstandingAdapterContract, document.PDFPagesAdapterContract:
 			provider, disclosures[name], err = configureVision(cfg, name, registered)
 		case config.DoclingASRAdapterContract, config.DoclingASRM4AAdapterContract, config.DoclingASRVideoAdapterContract, config.DoclingASRQuickTimeAdapterContract, config.DoclingDocumentAdapterContract, config.MistralOCRAdapterContract, document.WorkerDocumentAdapter, document.WorkerASRAdapter:
 			provider, disclosures[name], err = configureExternalRendition(cfg, name, registered)
@@ -174,7 +174,7 @@ func configureRenditionProviders(cfg config.Config) (
 		if provider == nil {
 			continue
 		}
-		if configured.AdapterContract == pdftext.AdapterContract {
+		if configured.AdapterContract == pdftext.AdapterContract || configured.AdapterContract == document.PDFPagesAdapterContract {
 			provider = &pdfTextPasswordsProvider{RenditionProvider: provider, passwordFile: cfg.Media.PDFPasswordsFile}
 		}
 		if configured.AdapterContract == plaintextRenditionAdapter || configured.AdapterContract == epubRenditionAdapter || configured.AdapterContract == pdftext.AdapterContract {
@@ -193,6 +193,12 @@ func renditionProviderClient(cfg config.Config, egress config.ProviderEgressConf
 	secrets := environmentCredentialSecrets{variables: make(map[string]string)}
 	for name, binding := range cfg.CredentialBindings {
 		secrets.variables[name] = binding.EnvironmentVariable
+		if binding.File != "" {
+			if secrets.files == nil {
+				secrets.files = make(map[string]string)
+			}
+			secrets.files[name] = binding.File
+		}
 	}
 	transport, err := providerhttp.NewTransport(providerEgressPolicy(egress), nil)
 	return secrets, &http.Client{Transport: transport}, err

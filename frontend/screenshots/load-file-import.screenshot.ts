@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -68,7 +68,7 @@ test.describe("load-file import screenshot", () => {
     ).stdout.trim();
   }
   test.beforeAll(async () => {
-    workspace = await mkdtemp(path.join(tmpdir(), "docbank-loadfile-screenshot-"));
+    workspace = await fixedTempDir(path.join(tmpdir(), "docbank-loadfile-screenshot-"));
     vault = path.join(workspace, "vault");
     zipPath = path.join(workspace, "Synthetic production.zip");
     await mkdir(output, { recursive: true, mode: 0o700 });
@@ -114,7 +114,8 @@ test.describe("load-file import screenshot", () => {
     await expect(page.getByText("Package preview", { exact: true })).toBeVisible();
     await expect(page.getByText("Ready", { exact: true })).toBeVisible();
     await expect(page.getByText("1", { exact: true }).first()).toBeVisible();
-    await page.screenshot({ path: path.join(output, "web-load-file-import.png"), fullPage: true });
+    await expect(page.getByRole("button", { name: "Refresh preview" })).toBeEnabled();
+    await screenshot(page, { path: path.join(output, "web-load-file-import.png"), fullPage: true });
     await page.getByRole("button", { name: "Import package", exact: true }).click();
     await expect(page.getByText("Import complete", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Close load-file import" }).click();
@@ -122,6 +123,6 @@ test.describe("load-file import screenshot", () => {
     const productions = page.getByRole("main", { name: "Productions" });
     await productions.locator("summary", { hasText: "Synthetic-production" }).click();
     await expect(productions.getByText("Imported", { exact: true })).toBeVisible();
-    await page.screenshot({ path: path.join(output, "productions-imported.png"), fullPage: true });
+    await screenshot(page, { path: path.join(output, "productions-imported.png"), fullPage: true });
   });
 });

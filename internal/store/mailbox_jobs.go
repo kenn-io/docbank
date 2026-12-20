@@ -317,11 +317,11 @@ func (s *Store) BeginMailboxJob(ctx context.Context, owner string, r MailboxJobR
 		if err = mailboxJobQuota(ctx, tx, owner, s.postgresSchema != ""); err != nil {
 			return err
 		}
-		collection, err := newUUIDv4()
+		collection, err := newDisplayUUID("mailbox")
 		if err != nil {
 			return err
 		}
-		j = MailboxJob{MailboxJobRequest: r, Owner: owner, State: mailboxJobQueued, CollectionID: collection, StartedAt: nowRFC3339()}
+		j = MailboxJob{MailboxJobRequest: r, Owner: owner, State: mailboxJobQueued, CollectionID: collection, StartedAt: catalogTimestamp()}
 		return saveMailboxJob(ctx, tx, j, true, s.postgresSchema != "")
 	})
 	return j, err

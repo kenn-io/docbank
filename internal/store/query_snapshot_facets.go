@@ -213,6 +213,7 @@ func materializeCaptureDayFacet(
 	ctx context.Context, q metadataQuerier, compiled CompiledQuery, generation string,
 	coverage CoverageSelection, dayLimit, maxBytes int64, read *photoSearchRead,
 ) (SnapshotFacet, error) {
+	defer raisePhotoScanPageCache(ctx, q, compiled.postgres)()
 	// The counts below cover Library photos only, so duplicate eligibility must too.
 	compiled.photoHidden = false
 	match, err := photoBrowseMatch(compiled, generation, coverage)

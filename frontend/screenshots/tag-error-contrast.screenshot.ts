@@ -1,12 +1,12 @@
-import { expect, test } from "@playwright/test";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
 import { expectReadableTones } from "./tone-contrast.js";
 
 test("tag trigger border matches the field edge token", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "tag-border-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "tag-border-"));
   const fixture = photoFixture(workspace);
   try {
     const source = path.join(workspace, "synthetic.txt");
@@ -33,7 +33,7 @@ test("tag trigger border matches the field edge token", async ({ page }) => {
 
 test("keeps tag errors readable in both themes", async ({ page }) => {
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "tag-error-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "tag-error-"));
   const fixture = photoFixture(workspace);
   try {
     const source = path.join(workspace, "synthetic.txt");

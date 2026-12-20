@@ -182,7 +182,7 @@ func defaultSnapshotMaterializeOptions() snapshotMaterializeOptions {
 		FacetMemberLimit:        querySnapshotFacetMembers,
 		PhotoLexicalFallbackCap: querySnapshotPhotoLexicalCap,
 		BuildTimeout:            querySnapshotBuildTimeout, FacetTimeout: querySnapshotFacetTimeout,
-		Now:    time.Now,
+		Now:    Now,
 		Charge: func(int64, int64) error { return nil },
 	}
 }

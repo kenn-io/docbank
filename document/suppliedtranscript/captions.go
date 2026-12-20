@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/document/mediatranscript"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -172,11 +173,11 @@ func (provider *CaptionProvider) Render(
 		return document.RenditionResult{}, captionProvider.Classified(
 			document.RenditionErrorMalformedEvidence, "supplied caption artifact exceeds its limit", nil)
 	}
-	startedAt := time.Now().UTC()
+	startedAt := recordtime.Now().UTC()
 	receipt, err := providerutil.NewReceipt(captionProvider, providerutil.Receipt{
 		Descriptor: provider.descriptor, Authorization: authorization, SourceSHA256: metadata.SHA256,
 		OperationID: "supplied-captions-" + authorization.RenditionRequestFingerprint,
-		StartedAt:   startedAt, CompletedAt: time.Now().UTC(),
+		StartedAt:   startedAt, CompletedAt: recordtime.Now().UTC(),
 		Usage: document.RenditionUsage{
 			Requests: 1, InputBytes: metadata.ByteLength, OutputBytes: int64(len(retained.Payload)), Units: 1,
 		},

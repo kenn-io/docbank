@@ -17,6 +17,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/jackc/pgx/v5"
 
+	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store/pgschema"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -53,9 +54,8 @@ type Store struct {
 	tagTrashMemos            map[string]tagTrashMemo
 	vectorSourceMu           sync.Mutex
 	vectorSourceMemos        map[string]vectorSourceMemo
-	photoStackVectorsMu      sync.Mutex
-	vectorCacheVersion       map[string]uint64
-	photoStackVectors        map[string]photoStackOpenedGeneration
+	vectorBackend            vectorStoreState
+	activeWriteTxs           sync.Map // *sql.Tx -> struct{}, active storageTx handles holding the single-writer lock.
 	photoHiddenNow           func() time.Time
 	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu    sync.Mutex
@@ -80,7 +80,7 @@ type Store struct {
 // by this binary. It is intentionally independent of metadata JSONL's logical
 // format version: physical schema changes can rebuild through the same logical
 // format without changing that portable contract.
-const currentStorageSchemaVersion = 50
+const currentStorageSchemaVersion = 51
 const auditEventSequenceStorageSchemaVersion = 46
 const supersessionStorageSchemaVersion = 49
 const photoSuggestionsStorageSchemaVersion = 43
@@ -240,6 +240,13 @@ func openCurrentStoreOnce(
 		_ = s.Close()
 		return nil, err
 	}
+	// Initialize Kit's SQLite vector store outside any caller write transaction
+	// so a cold write path (such as DecidePersonCandidate) cannot deadlock
+	// waiting on s.writeDB's single connection.
+	if _, err := s.vectorStore(ctx); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -355,7 +362,7 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessing
 			if hasNodes {
 				return errors.New("opening database: vault has data but no vault_metadata identity row; restore it from a backup")
 			}
-			vaultID, idErr := newUUIDv4()
+			vaultID, idErr := newDisplayUUID("vault")
 			if idErr != nil {
 				return fmt.Errorf("creating vault identity: %w", idErr)
 			}
@@ -431,9 +438,6 @@ func (s *Store) Close() error {
 	if s.writeDB != nil {
 		err = errors.Join(err, s.writeDB.Close())
 	}
-	s.photoStackVectorsMu.Lock()
-	s.photoStackVectors = nil
-	s.photoStackVectorsMu.Unlock()
 	return err
 }
 
@@ -549,9 +553,23 @@ func (s *Store) withStorageTx(ctx context.Context, fn func(tx *sql.Tx) error) er
 	return s.storageTx(ctx, true, true, fn)
 }
 
-// withBookkeepingTx keeps search reader leases from waking embedding discovery.
+// isStorageWriterTx reports whether q is an active *sql.Tx created by
+// storageTx (which already holds the store's single-writer lock: s.writeDB on
+// SQLite or pg_advisory_xact_lock on PostgreSQL). Helpers inside such a
+// transaction must not open a nested storageTx/withBookkeepingTx.
+func (s *Store) isStorageWriterTx(q metadataQuerier) bool {
+	tx, ok := q.(*sql.Tx)
+	if !ok || tx == nil {
+		return false
+	}
+	_, held := s.activeWriteTxs.Load(tx)
+	return held
+}
+
+// withBookkeepingTx keeps vector-index reader leases and maintenance
+// bookkeeping from waking embedding discovery or photo event subscribers.
 func (s *Store) withBookkeepingTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	return s.storageTx(ctx, false, true, fn)
+	return s.storageTx(ctx, false, false, fn)
 }
 
 // withSerializedReadTx runs a read-only check serialized with storage writers
@@ -644,6 +662,8 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 			return err
 		}
 	}
+	s.activeWriteTxs.Store(tx, struct{}{})
+	defer s.activeWriteTxs.Delete(tx)
 	if err := fn(tx); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
 			return fmt.Errorf("%w (rollback also failed: %w)", err, rbErr)
@@ -743,6 +763,16 @@ func requireLogicalMutationSupported(ctx context.Context, q metadataQuerier) err
 
 const timestampLayout = pgschema.TimestampLayout
 
+// Now returns the clock used by the vault for recorded times and expiries.
+func Now() time.Time { return recordtime.Now() }
+
+// Synthetic documents, their history and the export manifest all belong to
+// the same fixture instant, even when bulk ingestion takes several minutes.
+// Keep leases, retry eligibility and expiry checks on the advancing clock.
+var catalogTime = Now
+
+func catalogTimestamp() string { return catalogTime().UTC().Format(timestampLayout) }
+
 func nowRFC3339() string {
-	return time.Now().UTC().Format(timestampLayout)
+	return Now().UTC().Format(timestampLayout)
 }

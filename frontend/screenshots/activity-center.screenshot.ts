@@ -1,11 +1,12 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, prepareContext, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createSyntheticCameraFiles } from "./camera-fixture";
+import { emulateColorScheme } from "./color-scheme";
 import { expectReadableTone } from "./tone-contrast";
 
 const exec = promisify(execFile);
@@ -17,9 +18,10 @@ const output = process.env.DOCBANK_SCREENSHOT_DIR!;
 
 test("activity lanes and controls use the real daemon", async ({ browser }) => {
   test.setTimeout(240_000);
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-activity-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-activity-"));
   const env = {
     ...process.env,
+    DOCBANK_SCREENSHOT_IMPORT_CHECKPOINT: process.env.DOCBANK_FIXED_EPOCH ? "2" : undefined,
     DOCBANK_HOME: path.join(workspace, "vault"),
     DOCBANK_LOCK_DIR: path.join(workspace, "locks"),
   };
@@ -30,14 +32,15 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     deviceScaleFactor: Number(process.env.DOCBANK_SCREENSHOT_SCALE ?? 1),
     colorScheme: "dark",
   });
+  await prepareContext(context);
   const page = await context.newPage();
   try {
     await mkdir(output, { recursive: true });
     const source = path.join(workspace, "camera");
     await createSyntheticCameraFiles(source, 1);
-    // A larger second import keeps running long enough to report a known total.
+    // The screenshot build stops at the second group until paused or cancelled.
     const bulk = path.join(workspace, "camera-bulk");
-    await createSyntheticCameraFiles(bulk, 1500, 2);
+    await createSyntheticCameraFiles(bulk, process.env.DOCBANK_FIXED_EPOCH ? 8 : 1500, 2);
     const url = await run("web", "--no-browser");
     await run("jobs", "pause", "photo_import");
     await run("jobs", "pause", "place");
@@ -71,6 +74,12 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     await page.getByRole("button", { name: "System", exact: true }).click();
     await page.getByRole("tab", { name: "Running now", exact: true }).click();
     const drawer = page.getByRole("dialog", { name: "System" });
+    // In the wide layout the pointer leaves the drawer and its scrollbar fades.
+    // The narrow drawer fills the viewport and stays hovered at (0, 0).
+    const waitForWideScroll = async () => {
+      await page.mouse.move(0, 0);
+      await expect(drawer.locator('.kit-scrollbar[data-visible="true"]')).toHaveCount(0);
+    };
     const importing = page.getByRole("region", { name: "Importing photos" });
     const pausedImport = page.getByRole("table", { name: "All workers" }).getByRole("row", {
       name: /^Importing photos Paused/,
@@ -80,22 +89,26 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     await expect(page.getByRole("button", { name: /^Cancel Importing photos/ })).toHaveCount(2);
     await expect(page.getByRole("button", { name: "Resume Moving stored files" })).toBeVisible();
     await page.getByRole("button", { name: "Resume Importing photos" }).click();
-    await expect
-      .poll(async () => (await bulkImport())?.completed_objects ?? 0, { timeout: 60_000 })
-      .toBeGreaterThan(0);
+    const processed = expect.poll(async () => (await bulkImport())?.completed_objects ?? 0, {
+      timeout: 60_000,
+    });
+    if (env.DOCBANK_SCREENSHOT_IMPORT_CHECKPOINT) await processed.toBe(2);
+    else await processed.toBeGreaterThan(0);
     await expect(importing).toBeVisible();
     await expect(importing.getByText(/^\d+ of \d+ groups$/)).toBeVisible();
     await page.getByRole("button", { name: "Pause Importing photos" }).click();
     await expect(page.getByRole("button", { name: "Resume Importing photos" })).toBeVisible();
     await expect.poll(async () => (await bulkImport())?.status, { timeout: 30_000 }).toBe("queued");
     await expect(pausedImport).toBeVisible();
+    await expect(page.getByText("Nothing running", { exact: true })).toBeVisible();
     await pausedImport.evaluate((element) =>
       element.scrollIntoView({ block: "start", behavior: "instant" }),
     );
+    await waitForWideScroll();
     for (const theme of ["dark", "light"] as const) {
-      await page.emulateMedia({ colorScheme: theme });
+      await emulateColorScheme(page, theme);
       await expectReadableTone(pausedImport.getByText("Paused", { exact: true }), theme, "warning");
-      await drawer.screenshot({
+      await screenshot(drawer, {
         path: path.join(output, `activity-after-${theme}.png`),
         animations: "disabled",
       });
@@ -105,8 +118,8 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
       element.scrollIntoView({ block: "start", behavior: "instant" }),
     );
     for (const theme of ["dark", "light"] as const) {
-      await page.emulateMedia({ colorScheme: theme });
-      await page.screenshot({
+      await emulateColorScheme(page, theme);
+      await screenshot(page, {
         path: path.join(output, `activity-after-narrow-${theme}.png`),
         animations: "disabled",
       });
@@ -116,8 +129,8 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     await previewWorkers.first().scrollIntoViewIfNeeded();
     await expect(previewWorkers.first()).toBeInViewport();
     for (const theme of ["dark", "light"] as const) {
-      await page.emulateMedia({ colorScheme: theme });
-      await page.screenshot({
+      await emulateColorScheme(page, theme);
+      await screenshot(page, {
         path: path.join(output, `activity-after-narrow-previews-${theme}.png`),
         animations: "disabled",
       });
@@ -125,12 +138,13 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
     await page.setViewportSize({ width: 1440, height: 960 });
     await page.getByRole("button", { name: "Resume Moving stored files" }).click();
     await expect(page.getByRole("button", { name: "Pause Moving stored files" })).toBeVisible();
-    await page.getByRole("button", { name: "Resume Importing photos" }).click();
-    await expect(page.getByRole("button", { name: "Pause Importing photos" })).toBeVisible();
+    // Cancel while the lane is paused so the remaining groups cannot finish first.
     await page.getByRole("button", { name: `Cancel Importing photos ${bulkID}` }).click();
     await expect
       .poll(async () => (await bulkImport())?.status, { timeout: 30_000 })
       .toBe("cancelled");
+    await page.getByRole("button", { name: "Resume Importing photos" }).click();
+    await expect(page.getByRole("button", { name: "Pause Importing photos" })).toBeVisible();
     await expect
       .poll(async () => (await completedImport())?.status, { timeout: 60_000 })
       .toBe("completed");
@@ -142,7 +156,8 @@ test("activity lanes and controls use the real daemon", async ({ browser }) => {
       await writeFile(controlsPath, "{");
       await page.getByRole("button", { name: "Refresh background jobs" }).click();
       await expect(page.getByRole("alert")).toBeVisible();
-      await page.screenshot({
+      await waitForWideScroll();
+      await screenshot(page, {
         path: path.join(output, "activity-controls-unavailable.png"),
         animations: "disabled",
       });

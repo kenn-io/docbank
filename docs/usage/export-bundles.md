@@ -296,10 +296,13 @@ make that page readable.
 
 ## Free a finished job slot
 
-All CLI calls and other API-key clients share two retained job slots. Once two
-completed exports occupy those slots, starting another returns `export_limit`
-until you release a job or wait for it to expire and be cleaned up. Without an
-explicit release, completed jobs stay retained for 24 hours.
+All CLI calls and other API-key clients share two retained job slots. If no
+retained job slot is available, starting a new export returns
+`409 export_capacity` without creating a job. Reducing the export size does
+not free a slot. For a job ID you already know, check
+`docbank export status <job-id>`. Release only an unneeded finished job you
+own, or wait for an expired job to be cleaned up. Without explicit release,
+completed jobs stay retained for 24 hours.
 
 After you save an archive or decide you no longer need it, run
 `docbank export release <job-id>`, or call `DELETE /api/v1/exports/jobs/{id}`

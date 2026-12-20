@@ -42,6 +42,14 @@ func TestPackagePreflightCLIUsesDaemonAndReturnsTypedResult(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &result))
 	assert.Equal(t, 1, result.Records)
 	assert.False(t, result.Blocking)
+	resetFlags(rootCmd)
+	var stdout, stderr strings.Builder
+	code := runProcess([]string{"package", "import", result.PreflightID, "--name", "synthetic-package",
+		"--into", "relative", "--json"}, &stdout, &stderr)
+	require.Equal(t, exitUsage, code, stderr.String())
+	require.Contains(t, stderr.String(), "package import --help")
+	require.NotContains(t, stderr.String(), "daemon status")
+
 	operation := uuid.NewString()
 	out, err = runCLI(t, "package", "import", result.PreflightID, "--name", "synthetic-package",
 		"--operation-id", operation, "--index-supplied-text", "--json")

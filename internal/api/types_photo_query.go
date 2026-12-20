@@ -12,6 +12,7 @@ import (
 
 // PhotoBrowseRequest carries strict QueryV1 JSON and live-page options.
 type PhotoBrowseRequest struct {
+	JumpMonth  string                 `json:"jump_month,omitempty" pattern:"^[0-9]{4}-(0[1-9]|1[0-2])$" doc:"Start a Captured, newest first list at this month."`
 	SnapshotID string                 `json:"snapshot_id,omitempty"`
 	Stacks     bool                   `json:"stacks,omitempty" doc:"Group capture-time pages into whole bursts, extending page_size by up to 499 frames. Relevance groups only returned matches, placing each burst at its best-ranked member. Other sorts keep individual rows."`
 	Projection string                 `json:"projection,omitempty" enum:"map"`

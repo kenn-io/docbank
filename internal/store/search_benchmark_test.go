@@ -280,8 +280,7 @@ func BenchmarkSemanticMemberships(b *testing.B) {
 			defer func() { require.NoError(b, tx.Rollback()) }()
 			b.Run("unscoped-acquisition", func(b *testing.B) {
 				now := time.Now().UTC()
-				generation := vectorIndexGenerationFixture("benchmark", source, []byte("index"), now)
-				require.NoError(b, putVectorIndexGenerationForTest(b, s, generation))
+				publishVectorIndexForTest(b, s, source.VectorSpaceID, now, vectorIndexPublish{})
 				acquire := func() {
 					lease, err := s.AcquireVectorIndexGeneration(ctx, record.VectorSpace.ID, "benchmark", now, time.Minute)
 					if err != nil {

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-31
+last_edited: 2026-12-15
 title: Search exports
 description: Export search counts for a date range as CSV, review date evidence, and verify the frozen evidence ZIP.
 ---
@@ -38,6 +38,10 @@ original files or complete retained text instead, use
    date and a source timezone. When you finish, select
    **Create report with these date choices**.
 6. Once counts are ready, download `search-export.csv` or `search-export.zip`.
+
+If you close an unfinished report form before running it, reopening it from the
+same search restores the terms you typed with fresh dates. The draft clears once
+the report runs or you choose **Cancel**.
 
 The vault automatically keeps the latest 100 requests and their compact
 outcomes under **Recent reports**. You can select **Use as draft** to copy an

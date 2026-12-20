@@ -457,8 +457,6 @@ A locked Hidden photo returns HTTP 404; these commands do not unlock Hidden.
 
 ## docbank cards check
 
-Not in the latest release yet.
-
 ```text
 docbank cards check [--root /answer-cards] [--deep] [--run] [--json]
 ```
@@ -539,8 +537,6 @@ like ordinary documents and is not independent evidence for its own answer.
 
 ## docbank cards approve
 
-Not in the latest release yet.
-
 ```text
 docbank cards approve <path-or-id> [--root /answer-cards] [--rebind] [--yes]
 ```
@@ -568,8 +564,6 @@ are shown for approval and saved together only after the ordinary source and
 card revision checks pass. A refusal leaves the card unchanged.
 
 ## docbank cards match
-
-Not in the latest release yet.
 
 ```text
 docbank cards match <question...> [--root /answer-cards] [--limit 3] [--json]
@@ -1871,14 +1865,21 @@ read-only HTTP hosting in the daemon process, see
 ### docbank agent setup
 
 ```text
-docbank agent setup [--agent claude|codex] [--check] [--json] [--print]
+docbank agent setup [--agent claude|codex] [--check] [--json] [--print] [--replace]
 ```
 
 Register the selected vault with installed Claude Code and Codex clients. Pass
 `--check` to report readiness without installing, or `--print` to print manual
 commands. Setup enables Codex's MCP feature, which causes an under-development
-feature notice each session. Re-running setup registers the read-only tools and
-replaces extra arguments, including `--allow-*`; to configure write tools, use
+feature notice each session.
+
+Setup leaves an existing `docbank` MCP entry it identifies as foreign unchanged.
+The report, including with `--check`, shows `foreign` and names the manager if
+the entry declares one. `--replace` takes over every foreign `docbank` entry in
+the run. To limit the change to one client, use `--agent claude` or
+`--agent codex` with `--replace`.
+
+Setup registers the read-only server. To configure write tools, use
 `docbank mcp config`.
 
 ### docbank mcp config
@@ -2485,8 +2486,6 @@ background-spawned daemons, and `docbank mcp` diagnostics.
 Enable recording with `[miss_log] enabled = true` in `config.toml` and run
 `docbank daemon restart`. Submitted empty searches from the CLI, web app, TUI,
 and daemon-backed MCP are stored as private receipts under `miss-log/`.
-
-Not in the latest release yet.
 
 ```sh
 docbank miss-log list --limit 20

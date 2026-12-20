@@ -40,9 +40,22 @@ func recoverEmbeddingRuntimeSpool(ctx context.Context, spoolDirectory string) er
 	return err
 }
 
-type environmentCredentialSecrets struct{ variables map[string]string }
+type environmentCredentialSecrets struct {
+	variables map[string]string
+	files     map[string]string
+}
 
 func (resolver environmentCredentialSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
+	if path := resolver.files[name]; path != "" {
+		value, err := config.ReadSecretFile(path)
+		if err != nil {
+			return "", err
+		}
+		if !config.ValidSecret(value) {
+			return "", errors.New("credential must contain 1-4096 bytes without whitespace or control bytes")
+		}
+		return value, nil
+	}
 	variable, ok := resolver.variables[name]
 	if !ok {
 		return "", errors.New("credential binding is unavailable")
@@ -50,6 +63,9 @@ func (resolver environmentCredentialSecrets) ResolveSecret(_ context.Context, na
 	value, ok := os.LookupEnv(variable)
 	if !ok || value == "" {
 		return "", errors.New("credential environment variable is unavailable")
+	}
+	if name == config.ImageReaderProfile && !config.ValidSecret(value) {
+		return "", errors.New("credential must contain 1-4096 bytes without whitespace or control bytes")
 	}
 	return value, nil
 }

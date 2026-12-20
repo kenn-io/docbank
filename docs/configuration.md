@@ -522,8 +522,8 @@ a profile with an original-file rendition. Only the matching family's rendition
 is queued, and unmapped families get baseline extraction only. The Docbank
 Docling document adapter accepts PDF, PPTX, XLSX, plain text, Markdown, PNG, and
 JPEG; other files in those families are ineligible. Docbank's Docling ASR v1
-adapter accepts MP3 and WAV, v2 adds M4A, and v3 adds MP4 sound tracks; MOV
-files in `audio_video` remain ineligible. Photo descriptions and image embeddings continue to use vault-wide
+adapter accepts MP3 and WAV, v2 adds M4A, v3 adds MP4 sound tracks, and v4 adds
+QuickTime (`.mov`) movies; other files in `audio_video` remain ineligible. Photo descriptions and image embeddings continue to use vault-wide
 consent, independently of watches.
 
 The rendition stage requires current consent for that profile configuration.
@@ -584,7 +584,9 @@ Watchers run as jobs named `watch:<name>`. `docbank watch list` and
 destination, tags, capture mode (`settled` or `prompt`), settle window, minimum
 source age, scan interval, and exclusion policy. JSON output reports
 `capture_on_change` as a boolean. `docbank watch list` shows a waiting watcher
-as `idle` and an ingesting watcher as `running`. `EXCLUDES` counts both literal
+as `idle` and an ingesting watcher as `running`. While a watcher waits to read
+its folder, it shows `checking`. If access is refused, the failure explains how
+to allow access and restart Docbank. `EXCLUDES` counts both literal
 and glob rules, including the default patterns unless `default_excludes = false`.
 When an agent needs the separate `exclude` and `exclude_patterns` lists, pass
 `--json`. `docbank jobs` and `GET /api/v1/jobs` remain the all-task view. A
@@ -710,6 +712,41 @@ whose provider passes its probe. If the probe for the smallest name fails, the
 next consented profile receives the photos. Docbank checks readiness on demand
 when a description starts, and status output does not list it. Automatic work
 leaves settled descriptions alone.
+
+#### Image reader from a managing app
+
+An app that manages Docbank can supply one image model without a terminal setup.
+It writes an `[image_reader]` table and supplies the credential in an environment
+variable or a private file, then restarts Docbank:
+
+```toml
+[image_reader]
+manager = "Example"
+provider = "Provider"
+model = "vision-model"
+endpoint = "http://127.0.0.1:4100"
+credential_env = "DOCBANK_IMAGE_READER_KEY"
+```
+
+Alternatively, replace `credential_env` with `credential_file = "/absolute/path/to/token"`.
+The file must be owner-only, its parent directories must meet the secret file rules,
+and it must contain one bearer token on one line. Docbank
+reads it for each request, so the app can rotate the token. The file can appear
+after Docbank starts; requests fail until a valid token is available.
+
+The endpoint is the app's forwarder on this computer: `http` on `localhost`, in
+`127.0.0.0/8`, or `::1`. The variable holds the app's own access, never the
+provider's key. Docbank leaves the reader out, and logs why, when the environment
+credential is unavailable, a vision rendition profile exists, or a profile or credential
+binding named `docbank-image-reader` exists in `config.toml`. Settings, Photo
+descriptions shows the reader and asks once before photos go to it. Consent
+requires the same endpoint, so changing it, including its port, asks for consent
+again. The managing app should keep the forwarder's port fixed across restarts.
+
+Settings also offers Scanned PDFs when an image reader is available. Its consent
+is separate from photo descriptions and includes existing PDFs in the vault.
+Changing the image reader reprocesses every PDF.
+Docbank sends pages with fewer than 20 readable characters or any image among the first 20 pages as images.
 
 A consented explicit build under another provider fingerprint can refresh
 rotation even when the photo already has a description. Pending and accepted
@@ -1675,7 +1712,13 @@ input.
 
 #### Image/text retrieval
 
-For Photos Meaning and Hybrid search, use `docbank-standard-embedding-bridge/v2`
+With search by meaning enabled, Photos Meaning and Hybrid search use local photo
+models unless an image service is configured. The first image search downloads
+about 650 MB once. Results use photo details while models download and until
+photos are indexed. New Kata image attachments join Photos unless audit mode is
+active.
+
+To use a configured image service, use `docbank-standard-embedding-bridge/v2`
 with `input_kind = "image"`. The bridge receives verified, stripped JPEG grid
 previews and text queries in the same vector space while originals and filenames
 stay local. Configure the bridge endpoint origin, pinned `model_revision`,
@@ -2081,7 +2124,7 @@ results. Name and folder matches count as results. Errors, refreshes, saved
 searches, hidden photo searches, bare API calls, and embedded library calls
 create no record.
 
-Not in the latest release yet: manage and export retained receipts with
+Manage and export retained receipts with
 `docbank miss-log list`, `label <id>`, `export <file>`, `delete <id>`, and
 `purge`. Management requires the master API credential and stays available when
 recording is disabled. Browser sessions can only submit misses, and MCP has no

@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { mkdir, mkdtemp, readdir, utimes, writeFile } from "node:fs/promises";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
+import { mkdir, readdir, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
 import { createSyntheticCameraFiles } from "./camera-fixture.js";
@@ -13,7 +13,7 @@ test("a change in one photo tab shows up in the other through one shared stream"
   test.setTimeout(180_000);
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
   const fixture = photoFixture(
-    await mkdtemp(path.join(repository, ".superpowers", "live-tabs-proof-")),
+    await fixedTempDir(path.join(repository, ".superpowers", "live-tabs-proof-")),
   );
   let streams = 0;
   context.on("request", (request) => {
@@ -96,7 +96,7 @@ test("measure loaded-prefix refresh during a 10,000-photo CLI import", async ({ 
   );
   test.setTimeout(1_200_000);
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "live-import-proof-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "live-import-proof-"));
   const fixture = photoFixture(workspace);
   try {
     await mkdir(output!, { recursive: true });

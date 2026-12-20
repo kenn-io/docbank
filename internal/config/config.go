@@ -419,6 +419,7 @@ type RenditionRuntimeConfig struct {
 }
 
 type CredentialBindingConfig struct {
+	File                string `toml:"-"`
 	EnvironmentVariable string `toml:"environment_variable"`
 }
 
@@ -545,6 +546,7 @@ type Config struct {
 	Media              MediaConfig                        `toml:"media"`
 	PageRuntime        *pagerender.Profile                `toml:"page_runtime"`
 	EmailPDF           *EmailPDFConfig                    `toml:"email_pdf"`
+	ImageReader        *ImageReaderConfig                 `toml:"image_reader"`
 	Server             ServerConfig                       `toml:"server"`
 	Web                WebConfig                          `toml:"web"`
 	MCP                MCPConfig                          `toml:"mcp"`
@@ -956,7 +958,7 @@ func (c Config) Validate() error {
 	if c.Server.APIPort < 0 || c.Server.APIPort > 65535 {
 		return errors.New("[server] api_port must be from 0 through 65535")
 	}
-	if c.Server.APIKey != "" && !validSecret(c.Server.APIKey) {
+	if c.Server.APIKey != "" && !ValidSecret(c.Server.APIKey) {
 		return errors.New("[server] api_key must contain 1-4096 bytes without whitespace or control bytes")
 	}
 	if err := ValidateAllowedHosts(c.Server.AllowedHosts); err != nil {
@@ -1271,8 +1273,8 @@ func validateRenditionProfileConfig(profile RenditionProfileConfig, prefix strin
 			return fmt.Errorf("%s worker requires operator_network, source <=100 MiB, result <=128 MiB and document units <=200", prefix)
 		}
 	}
-	if profile.Model != "" && profile.AdapterContract != vision.AdapterContract && profile.AdapterContract != vision.UnderstandingAdapterContract {
-		return fmt.Errorf("%s model is only supported for %s or %s", prefix, vision.AdapterContract, vision.UnderstandingAdapterContract)
+	if profile.Model != "" && profile.AdapterContract != vision.AdapterContract && profile.AdapterContract != vision.UnderstandingAdapterContract && profile.AdapterContract != document.PDFPagesAdapterContract {
+		return fmt.Errorf("%s model is only supported for %s, %s, or %s", prefix, vision.AdapterContract, vision.UnderstandingAdapterContract, document.PDFPagesAdapterContract)
 	}
 
 	if profile.MaxUnits <= 0 || profile.MaxUnits > 1_000_000 {
@@ -1302,8 +1304,8 @@ func validateRenditionProfileConfig(profile RenditionProfileConfig, prefix strin
 
 func validateRenditionRuntimeConfig(profile RenditionProfileConfig, prefix string) error {
 	runtime := profile.Runtime
-	if profile.AdapterContract != DoclingASRAdapterContract && profile.AdapterContract != DoclingASRM4AAdapterContract && profile.AdapterContract != DoclingASRVideoAdapterContract && profile.AdapterContract != DoclingASRQuickTimeAdapterContract && profile.AdapterContract != DoclingDocumentAdapterContract && profile.AdapterContract != MistralOCRAdapterContract && profile.AdapterContract != vision.AdapterContract && profile.AdapterContract != vision.UnderstandingAdapterContract && profile.AdapterContract != document.WorkerDocumentAdapter && profile.AdapterContract != document.WorkerASRAdapter {
-		return fmt.Errorf("%s runtime is supported only for %s, %s, %s, %s, %s, %s, %s, %s, %s, or %s", prefix, DoclingASRAdapterContract, DoclingASRM4AAdapterContract, DoclingASRVideoAdapterContract, DoclingASRQuickTimeAdapterContract, DoclingDocumentAdapterContract, MistralOCRAdapterContract, vision.AdapterContract, vision.UnderstandingAdapterContract, document.WorkerDocumentAdapter, document.WorkerASRAdapter)
+	if profile.AdapterContract != DoclingASRAdapterContract && profile.AdapterContract != DoclingASRM4AAdapterContract && profile.AdapterContract != DoclingASRVideoAdapterContract && profile.AdapterContract != DoclingASRQuickTimeAdapterContract && profile.AdapterContract != DoclingDocumentAdapterContract && profile.AdapterContract != MistralOCRAdapterContract && profile.AdapterContract != vision.AdapterContract && profile.AdapterContract != vision.UnderstandingAdapterContract && profile.AdapterContract != document.PDFPagesAdapterContract && profile.AdapterContract != document.WorkerDocumentAdapter && profile.AdapterContract != document.WorkerASRAdapter {
+		return fmt.Errorf("%s runtime is supported only for %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, or %s", prefix, DoclingASRAdapterContract, DoclingASRM4AAdapterContract, DoclingASRVideoAdapterContract, DoclingASRQuickTimeAdapterContract, DoclingDocumentAdapterContract, MistralOCRAdapterContract, vision.AdapterContract, vision.UnderstandingAdapterContract, document.PDFPagesAdapterContract, document.WorkerDocumentAdapter, document.WorkerASRAdapter)
 	}
 	if profile.AdapterContract == MistralOCRAdapterContract {
 		return validateMistralRuntime(profile, prefix)
@@ -1316,12 +1318,15 @@ func validateRenditionRuntimeConfig(profile RenditionProfileConfig, prefix strin
 		return fmt.Errorf("%s runtime trust_boundary must be operator_network or hosted_provider", prefix)
 	}
 	switch profile.AdapterContract {
-	case vision.AdapterContract, vision.UnderstandingAdapterContract:
+	case vision.AdapterContract, vision.UnderstandingAdapterContract, document.PDFPagesAdapterContract:
 		if runtime.RequestTimeout.Std() <= 0 || runtime.RequestTimeout.Std() > vision.MaxRequestTimeout {
 			return fmt.Errorf("%s runtime request_timeout must be positive and at most 10m", prefix)
 		}
 		if _, err := vision.Descriptor(profile.DescriptorID, profile.Model, document.RenditionTrustBoundary(profile.TrustBoundary)); err != nil {
 			return fmt.Errorf("%s: %w", prefix, err)
+		}
+		if (profile.AdapterContract == document.PDFPagesAdapterContract) != (profile.DescriptorID == document.PDFPagesProviderID) {
+			return fmt.Errorf("%s PDF pages requires its own task and adapter", prefix)
 		}
 		if (profile.AdapterContract == vision.UnderstandingAdapterContract) != (profile.DescriptorID == vision.UnderstandingProviderID) {
 			return fmt.Errorf("%s image understanding requires its own task and adapter", prefix)
@@ -1363,7 +1368,7 @@ func validateRenditionRuntimeConfig(profile RenditionProfileConfig, prefix strin
 	if err := validateRenditionOrigin(parsed, document.RenditionTrustBoundary(profile.TrustBoundary)); err != nil {
 		return fmt.Errorf("%s: %w", prefix, err)
 	}
-	if profile.AdapterContract != vision.AdapterContract && profile.AdapterContract != vision.UnderstandingAdapterContract && (runtime.RequestTimeout.Std() <= 0 || runtime.RequestTimeout.Std() > 24*time.Hour ||
+	if profile.AdapterContract != vision.AdapterContract && profile.AdapterContract != vision.UnderstandingAdapterContract && profile.AdapterContract != document.PDFPagesAdapterContract && (runtime.RequestTimeout.Std() <= 0 || runtime.RequestTimeout.Std() > 24*time.Hour ||
 		runtime.TotalTimeout.Std() <= 0 || runtime.TotalTimeout.Std() > 24*time.Hour ||
 		runtime.PollInterval.Std() <= 0 || runtime.PollInterval.Std() > runtime.TotalTimeout.Std() ||
 		runtime.MaxPollAttempts <= 0 || runtime.MaxPollAttempts > 10_000) {

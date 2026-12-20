@@ -24,7 +24,6 @@ internal/web/dist/*
 /.site.next.*/
 /.site.previous/
 /.vercel/
-/.vercel-tools/
 docs/.venv/
 docs/site/
 /docs/zensical-site.*/

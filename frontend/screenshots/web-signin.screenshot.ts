@@ -1,10 +1,12 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+
+import { ensureEmailMetadata } from "../src/generated/docbank.js";
 
 const run = promisify(execFile);
 const repository = path.resolve(import.meta.dirname, "../..");
@@ -30,6 +32,9 @@ function envFor(vault: string): NodeJS.ProcessEnv {
     "SystemRoot",
     "USERPROFILE",
     "LOCALAPPDATA",
+    "DOCBANK_FIXED_EPOCH",
+    "DOCBANK_SCREENSHOT_START",
+    "DOCBANK_SCREENSHOT_SEED",
   ]) {
     if (process.env[name]) env[name] = process.env[name];
   }
@@ -76,7 +81,7 @@ for (const basePath of ["", "/archive", "/assets"]) {
     page,
   }) => {
     page.setDefaultTimeout(15_000);
-    const workspace = await mkdtemp(path.join(tmpdir(), "docbank-web-signin-"));
+    const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-web-signin-"));
     const vault = path.join(workspace, "vault");
     const otherVault = path.join(workspace, "other-vault");
     const apiKey = "synthetic-api-key-0123456789abcdef";
@@ -107,6 +112,31 @@ for (const basePath of ["", "/archive", "/assets"]) {
         ].join("\r\n"),
       );
       await cli(vault, "add", email, "--dest", "/");
+      // A background worker decodes added email, and the Email tab shows
+      // "decoding is pending" without retrying when it opens first. Decode it
+      // now so a slow host cannot lose that race.
+      const added = JSON.parse(await cli(vault, "stat", "/archived-note.eml", "--json")) as {
+        current_version_id: string;
+      };
+      const fetcher = globalThis.fetch;
+      globalThis.fetch = (input, init) => {
+        const headers = new Headers(init?.headers);
+        headers.set("Host", new URL(origin).host);
+        return fetcher(`http://127.0.0.1:${firstPort}${basePath}${String(input)}`, {
+          ...init,
+          headers,
+        });
+      };
+      try {
+        const decoded = await ensureEmailMetadata(
+          added.current_version_id,
+          {},
+          { headers: { "X-Api-Key": apiKey }, signal: AbortSignal.timeout(60_000) },
+        );
+        expect(decoded.version.id).toBe(added.current_version_id);
+      } finally {
+        globalThis.fetch = fetcher;
+      }
 
       await page.goto(origin);
       const browserCrypto = await page.evaluate(() => ({
@@ -130,7 +160,7 @@ for (const basePath of ["", "/archive", "/assets"]) {
       const captures = process.env.DOCBANK_SIGNIN_SCREENSHOT_DIR;
       if (captures) {
         await mkdir(captures, { recursive: true, mode: 0o700 });
-        await page.screenshot({
+        await screenshot(page, {
           path: path.join(captures, basePath ? "web-signin-subpath.png" : "web-signin.png"),
         });
       }
@@ -219,7 +249,7 @@ for (const basePath of ["", "/archive", "/assets"]) {
       ).toBeFocused();
       if (captures && basePath) {
         await page.evaluate(() => document.fonts.ready);
-        await page.screenshot({ path: path.join(captures, "web-subpath-library.png") });
+        await screenshot(page, { path: path.join(captures, "web-subpath-library.png") });
       }
 
       await cli(vault, "tag", "assign", "tax", "/web-signin-session-expiry.txt");

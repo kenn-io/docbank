@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.kenn.io/docbank/document"
@@ -322,6 +323,7 @@ type EmbeddingWorker struct {
 	reconcileTextDone, reconcileImageDone          bool
 	imageAfter                                     store.ImageReconcilePosition
 	reconcileAt                                    time.Time
+	reconcileRequested                             atomic.Bool
 	reconcile                                      embeddingReconcileState
 	imageRejections                                map[store.ImagePreparationRejectionKey]struct{}
 	maxImageRejections                             int
@@ -329,6 +331,11 @@ type EmbeddingWorker struct {
 
 	// injectedWait makes wait replace the idle wait between scans too.
 	injectedWait bool
+}
+
+// RequestReconciliation schedules a fresh discovery pass on the next scan.
+func (worker *EmbeddingWorker) RequestReconciliation() {
+	worker.reconcileRequested.Store(true)
 }
 
 const embeddingRejectedKeyRetry = time.Hour
@@ -625,7 +632,7 @@ func NewEmbeddingWorker(config EmbeddingWorkerConfig) (*EmbeddingWorker, error) 
 		return nil, errors.New("embedding worker requires executable descriptor fingerprints")
 	}
 	if config.Clock == nil {
-		config.Clock = func() time.Time { return time.Now().UTC() }
+		config.Clock = func() time.Time { return store.Now().UTC() }
 	}
 	injectedWait := config.Wait != nil
 	if !injectedWait {
@@ -737,6 +744,10 @@ func (worker *EmbeddingWorker) ScanOnce(ctx context.Context) (int, error) {
 		found := false
 
 		now := worker.clock()
+		if !reconciled && worker.reconcileRequested.Swap(false) {
+			worker.reconcileAt = time.Time{}
+			worker.reconcile.settled = false
+		}
 		nextRetry := worker.holds.nextRetry(time.Time{}, time.Time{})
 		worker.reconcileAt = worker.holds.nextRetry(now, worker.reconcileAt)
 		if !reconciled && !now.Before(worker.reconcileAt) && worker.reconcile.settled &&
