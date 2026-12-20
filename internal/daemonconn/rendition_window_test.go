@@ -174,3 +174,17 @@ func TestResolveAndReadEvidenceRejectMismatchedAuthority(t *testing.T) {
 	_, err = c.EvidenceWindow(t.Context(), ref)
 	require.ErrorContains(t, err, "does not match")
 }
+
+func TestResolveRenditionsAcceptsShortPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Limit: 20, Total: 1, Items: []api.RenditionResolution{}}))
+	}))
+	t.Cleanup(server.Close)
+	c := New(server.URL, "synthetic-key")
+	size := int64(10)
+	page, err := c.ResolveRenditions(t.Context(), api.ResolveRenditionsRequest{Profile: "private", SHA256: strings.Repeat("a", 64), Size: &size})
+	require.NoError(t, err)
+	require.Empty(t, page.Items)
+	require.Equal(t, 1, page.Total)
+}

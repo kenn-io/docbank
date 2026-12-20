@@ -1441,7 +1441,7 @@ type CompatibleRendition struct {
 
 // CompatibleRenditions only considers heads already attached to each source.
 // A shared job publishes to this version only if it has its own waiter.
-func (s *Store) CompatibleRenditions(ctx context.Context, ids []string, principal, requestFP, lexicalFP, profileFP string) ([]CompatibleRendition, error) {
+func (s *Store) CompatibleRenditions(ctx context.Context, ids []string, principal, requestFP, lexicalFP string) ([]CompatibleRendition, error) {
 	encoded, err := json.Marshal(ids)
 	if err != nil {
 		return nil, err
@@ -1452,7 +1452,7 @@ func (s *Store) CompatibleRenditions(ctx context.Context, ids []string, principa
 			COALESCE(a.attachment_id,''),COALESCE(a.build_id,''),COALESCE(r.blob_hash,''),
 			COALESCE(b.completeness,''),COALESCE(b.warnings_json,'[]'),
 			EXISTS(SELECT 1 FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id
-			WHERE w.content_version_id=cv.version_id AND w.profile_fingerprint=$1 AND w.state='waiting'
+			WHERE w.content_version_id=cv.version_id AND j.rendition_request_fingerprint=$1 AND j.evidence_lexical_fingerprint=$2 AND w.state='waiting'
 			AND `+d.originalFileWaiter()+` AND j.state IN ('queued','running','retry_wait'))
 		FROM content_versions cv JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
 		LEFT JOIN rendition_attachments a ON a.attachment_id=(
@@ -1460,14 +1460,14 @@ func (s *Store) CompatibleRenditions(ctx context.Context, ids []string, principa
 			JOIN rendition_attachments ra ON ra.attachment_id=h.attachment_id
 			JOIN rendition_builds rb ON rb.build_id=ra.build_id
 			JOIN rendition_artifacts art ON art.build_id=rb.build_id AND art.role='sanitized_markdown'
-			WHERE h.content_version_id=cv.version_id AND rb.rendition_request_fingerprint=$2
-			AND rb.evidence_lexical_fingerprint=$3 ORDER BY h.attachment_id LIMIT 1)
+			WHERE h.content_version_id=cv.version_id AND rb.rendition_request_fingerprint=$1
+			AND rb.evidence_lexical_fingerprint=$2 ORDER BY h.attachment_id LIMIT 1)
 		LEFT JOIN rendition_builds b ON b.build_id=a.build_id
 		LEFT JOIN rendition_artifacts r ON r.build_id=b.build_id AND r.role='sanitized_markdown'
 		WHERE n.trashed_at IS NULL AND n.kind='file'
-			AND cv.version_id IN (SELECT value FROM `+d.arrayValues("$4")+`)
-			AND `+visibleContentVersion("cv.version_id", "$5")+` ORDER BY cv.node_id`,
-		profileFP, requestFP, lexicalFP, string(encoded), storedString(d.postgres, principal))
+			AND cv.version_id IN (SELECT value FROM `+d.arrayValues("$3")+`)
+			AND `+visibleContentVersion("cv.version_id", "$4")+` ORDER BY cv.node_id`,
+		requestFP, lexicalFP, string(encoded), storedString(d.postgres, principal))
 	if err != nil {
 		return nil, err
 	}

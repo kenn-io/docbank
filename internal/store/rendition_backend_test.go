@@ -313,7 +313,7 @@ func checkCompatibleRenditions(t *testing.T, open func(*testing.T) *Store) {
 	visible, err := s.ContentVersionVisible(ctx, versions[0], "operator")
 	require.NoError(t, err)
 	require.True(t, visible)
-	matches, err := s.CompatibleRenditions(ctx, versions, "operator", profile.RenditionRequestFingerprint, profile.EvidenceLexicalFingerprint, profile.Fingerprint)
+	matches, err := s.CompatibleRenditions(ctx, versions, "operator", profile.RenditionRequestFingerprint, profile.EvidenceLexicalFingerprint)
 	require.NoError(t, err)
 	require.Len(t, matches, len(versions))
 	require.True(t, matches[0].Processing)
@@ -324,10 +324,10 @@ func checkCompatibleRenditions(t *testing.T, open func(*testing.T) *Store) {
 	attachment := RenditionAttachmentRecord{ID: catalogAttachmentSecond, VaultID: s.VaultID(), ContentVersionID: versions[1], BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339()}
 	require.NoError(t, publishRenditionForTest(t, s, attachment, nowRFC3339(), fakeHash("c1")))
 	other := catalogProcessingProfile(t, true)
-	matches, err = s.CompatibleRenditions(ctx, versions, "operator", other.RenditionRequestFingerprint, other.EvidenceLexicalFingerprint, other.Fingerprint)
+	matches, err = s.CompatibleRenditions(ctx, versions, "operator", other.RenditionRequestFingerprint, other.EvidenceLexicalFingerprint)
 	require.NoError(t, err)
 	require.Len(t, matches, 2)
-	require.False(t, matches[0].Processing)
+	require.True(t, matches[0].Processing)
 	require.Equal(t, attachment.ID, matches[1].AttachmentID)
 	require.Equal(t, catalogMarkdownBlobHash, matches[1].MarkdownSHA256)
 	var jobs, attachments int

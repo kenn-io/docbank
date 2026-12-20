@@ -2090,7 +2090,7 @@ func TestResolveRenditionsLink(t *testing.T) {
 		require.NotNil(t, item.Reference)
 		require.Equal(t, job.AttachmentID, item.Reference.RenditionAttachmentID)
 		if origin == "" {
-			require.Empty(t, item.Link)
+			require.Equal(t, fmt.Sprintf("%svault/#node=%d&version=%s", testWebURL, node.ID, node.CurrentVersionID), item.Link)
 		} else {
 			require.Equal(t, fmt.Sprintf("%s/vault/#node=%d&version=%s", origin, node.ID, node.CurrentVersionID), item.Link)
 		}

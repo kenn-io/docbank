@@ -986,7 +986,11 @@ func registerResolveRenditionsRoute(api huma.API, d Deps) {
 		if err != nil {
 			return nil, fromProcessingError(err)
 		}
-		if base := webLaunchURL(d.Cfg.Web.PublicOrigin, d.Cfg.Web.BasePath); base != "" {
+		origin := d.Cfg.Web.PublicOrigin
+		if origin == "" {
+			origin = d.WebURL
+		}
+		if base := webLaunchURL(origin, d.Cfg.Web.BasePath); base != "" {
 			for i := range page.Items {
 				item := &page.Items[i]
 				if item.Reference != nil {

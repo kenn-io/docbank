@@ -76,7 +76,7 @@ func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditio
 		return page, nil
 	}
 	p := profile.record
-	matches, err := service.catalog.CompatibleRenditions(ctx, ids, service.principal, p.RenditionRequestFingerprint, p.EvidenceLexicalFingerprint, p.Fingerprint)
+	matches, err := service.catalog.CompatibleRenditions(ctx, ids, service.principal, p.RenditionRequestFingerprint, p.EvidenceLexicalFingerprint)
 	if err != nil {
 		return page, err
 	}
