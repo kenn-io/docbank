@@ -143,8 +143,9 @@
     {#if redactionAction}
       <span bind:this={reviewTrigger}>
         <AppTooltip text={redactionDisabled}>
-          <Button disabled={!!redactionDisabled || navigation?.stepping} onclick={() => (redacting = true)}
-            >Redact PDF</Button
+          <Button
+            disabled={!!redactionDisabled || navigation?.stepping}
+            onclick={() => (redacting = true)}>Redact PDF</Button
           >
         </AppTooltip>
       </span>
