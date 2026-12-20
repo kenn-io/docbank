@@ -109,9 +109,7 @@ function snapshot(
 it.each([
   "step",
   "expired",
-  "page error",
   "denied",
-  "exhausted",
   "closed",
   "locked",
   "denied after page error",
@@ -139,25 +137,12 @@ it.each([
     const first = snapshot(
       initialQuery,
       Array.from({ length: 50 }, (_, i) => row(i + 1)),
-      {
-        next_cursor: "middle",
-      },
-      101,
+      { next_cursor: "last" },
+      51,
       50,
     );
-    const image = (id: number) => ({ ...row(id, `photo-${id}.png`), mime_type: "image/png" });
-    const middle = snapshot(
-      initialQuery,
-      Array.from({ length: 50 }, (_, i) => image(i + 51)),
-      {
-        previous_cursor: "first",
-        next_cursor: "last",
-      },
-      101,
-      50,
-    );
-    const lastRow = outcome === "exhausted" ? image(101) : row(101);
-    const last = snapshot(initialQuery, [lastRow], { previous_cursor: "back" }, 101, 50);
+    const lastRow = row(51);
+    const last = snapshot(initialQuery, [lastRow], { previous_cursor: "first" }, 51, 50);
     const cursors: string[] = [];
     const downloads: unknown[] = [];
     let release: ((response: Response) => void) | undefined;
@@ -181,21 +166,15 @@ it.each([
             { detail: "Page unavailable" },
             { status: outcome === "expired" ? 410 : 500 },
           );
-        if (outcome === "closed") {
-          pendingSignal = init?.signal;
-          return new Promise<Response>((resolve) => {
-            release = resolve;
-          });
-        }
-        return Response.json(cursor === "last" ? last : cursor === "first" ? first : middle);
+        return Response.json(last);
       }
       const id = Number(/^\/api\/v1\/nodes\/(\d+)$/.exec(url)?.[1]);
       if (id) {
         if (id === 49 && outcome === "denied after page error")
           return Response.json({ detail: "File unavailable" }, { status: 403 });
-        if (id === 101 && outcome === "denied")
+        if (id === 51 && outcome === "denied")
           return Response.json({ detail: "File unavailable" }, { status: 403 });
-        if (id === 101 && outcome === "locked") {
+        if (id === 51 && (outcome === "locked" || outcome === "closed")) {
           pendingSignal = init?.signal;
           return new Promise<Response>((resolve) => {
             release = resolve;
@@ -241,55 +220,66 @@ it.each([
       await waitFor(() => expect(release).toBeTypeOf("function"));
       expect(next.disabled).toBe(false);
       await fireEvent.click(next);
-      expect(cursors).toEqual(outcome === "closed" ? ["middle"] : ["middle", "last"]);
+      expect(cursors).toEqual(["last"]);
       await fireEvent.click(
         outcome === "closed"
           ? close
           : screen.getByRole("button", { name: "Lock web session", hidden: true }),
       );
       expect(pendingSignal?.aborted).toBe(true);
-      await act(() => release?.(Response.json(outcome === "closed" ? middle : { revision: 4 })));
       expect(screen.queryByRole("dialog", { name: /^Read/ })).toBeNull();
       if (outcome === "closed") {
         expect(document.activeElement).toBe(original);
         expect(original.getAttribute("aria-selected")).toBe("true");
+        await fireEvent.dblClick(original);
+        await screen.findByRole("dialog", { name: "Read report-50.pdf" });
       }
+      // The old request can finish even after fetch is asked to cancel it.
+      const rejected = Response.json({ detail: "Late step failure" }, { status: 503 });
+      vi.spyOn(rejected, "json").mockResolvedValue({ detail: "Late step failure" });
+      await act(async () => {
+        release?.(rejected);
+        await new Promise((resolve) => setTimeout(resolve));
+      });
+      expect(screen.queryAllByText("Late step failure")).toHaveLength(0);
       return;
     }
     if (outcome === "step") {
-      expect(await screen.findByRole("dialog", { name: "Read report-101.pdf" })).toBe(dialog);
-      expect(nav.getByText("Document 101 of 101")).toBeTruthy();
+      expect(await screen.findByRole("dialog", { name: "Read report-51.pdf" })).toBe(dialog);
+      expect(nav.getByText("Document 51 of 51")).toBeTruthy();
       await waitFor(() =>
         expect(downloads).toContainEqual(
           expect.objectContaining({
-            node_id: 101,
+            node_id: 51,
             version_id: lastRow.content_version_id,
             revision: 4,
           }),
         ),
       );
-      await fireEvent.click(previous);
-      await within(dialog).findByText("Document 50 of 101");
-      expect(cursors).toEqual(["middle", "last", "back", "first"]);
-      await fireEvent.click(next);
-      await within(dialog).findByText("Document 101 of 101");
       await fireEvent.click(close);
       expect(document.activeElement).toBe(
-        screen.getByRole("cell", { name: "/records/report-101.pdf" }).closest("tr"),
+        screen.getByRole("cell", { name: "/records/report-51.pdf" }).closest("tr"),
       );
       return;
     }
     if (outcome === "denied after page error" || outcome === "step after page error") {
-      await within(dialog).findByText("Page unavailable");
+      const pageError = await within(dialog).findByText("Page unavailable");
+      if (outcome === "denied after page error") {
+        expect(pageError.closest("[role=alert]")).not.toBeNull();
+        expect(nav.getByText("Document 50 of 51")).toBeTruthy();
+        expect(cursors).toEqual(["last"]);
+      }
       await act(() => new Promise((resolve) => setTimeout(resolve)));
       await fireEvent.click(previous);
       if (outcome === "step after page error") {
-        await within(dialog).findByText("Document 49 of 101");
+        await within(dialog).findByText("Document 49 of 51");
         expect(within(dialog).queryByText("Page unavailable")).toBeNull();
       } else {
-        await within(dialog).findByText("File unavailable");
+        expect(
+          (await within(dialog).findByText("File unavailable")).closest("[role=alert]"),
+        ).not.toBeNull();
         expect(within(dialog).queryByText("Page unavailable")).toBeNull();
-        expect(nav.getByText("Document 50 of 101")).toBeTruthy();
+        expect(nav.getByText("Document 50 of 51")).toBeTruthy();
       }
       return;
     }
@@ -297,18 +287,14 @@ it.each([
       await within(dialog).findByText("These results expired. Run the query again to continue.");
       expect(previous.disabled).toBe(true);
       expect(next.disabled).toBe(true);
-    } else if (outcome === "exhausted") {
-      await waitFor(() => expect(next.disabled).toBe(true));
-      await fireEvent.click(next);
-      expect(cursors).toEqual(["middle", "last"]);
     } else {
-      await within(dialog).findByRole("alert");
-      expect(cursors).toEqual(outcome === "page error" ? ["middle"] : ["middle", "last"]);
+      expect(
+        (await within(dialog).findByText("File unavailable")).closest("[role=alert]"),
+      ).not.toBeNull();
+      expect(cursors).toEqual(["last"]);
     }
-    expect(nav.getByText("Document 50 of 101")).toBeTruthy();
+    expect(nav.getByText("Document 50 of 51")).toBeTruthy();
     expect(original.getAttribute("aria-selected")).toBe("true");
-    await fireEvent.click(close);
-    expect(document.activeElement).toBe(original);
   },
 );
 

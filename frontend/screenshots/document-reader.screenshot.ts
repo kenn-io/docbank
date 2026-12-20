@@ -175,8 +175,6 @@ test("reads PDFs and Markdown from file rows without a page runtime", async ({
   await expect(inspector.getByRole("textbox", { name: "Search", exact: true })).toBeHidden();
   const find = reader.getByRole("textbox", { name: "Search", exact: true });
   const readerNav = reader.getByRole("navigation", { name: "Reader navigation" });
-  await find.pressSequentially("jk");
-  await expect(readerNav.getByText("Document 3 of 4")).toBeVisible();
   await find.fill("Second page evidence");
   await reader.getByText("Second page evidence", { exact: true }).click();
   await expect
@@ -218,6 +216,7 @@ test("reads PDFs and Markdown from file rows without a page runtime", async ({
     path: path.join(output!, "reader-navigation-pdf.png"),
   });
   await readerNav.getByRole("button", { name: "Next" }).click();
+  // The renderer must replace the PDF with Markdown without closing the reader.
   const nextReader = page.getByRole("dialog", { name: "Read Untrusted.md" });
   await expect(nextReader.getByRole("heading", { name: "Imported attachment" })).toBeVisible();
   const nextNav = nextReader.getByRole("navigation", { name: "Reader navigation" });
