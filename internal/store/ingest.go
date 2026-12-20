@@ -364,6 +364,14 @@ func resolveIngestNameTx(
 	}
 }
 
+func uploadVersionBoundTx(ctx context.Context, tx *sql.Tx, nodeID int64, versionID string) (bool, error) {
+	var bound bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM provenance_version_bindings b
+ JOIN provenance p ON p.identity=b.provenance_identity JOIN ingests i ON i.id=p.ingest_id
+ WHERE b.content_version_id=$1 AND p.node_id=$2 AND i.source_kind='upload')`, versionID, nodeID).Scan(&bound)
+	return bound, err
+}
+
 // FindUploadedFile finds an existing upload without changing vault authority.
 func (s *Store) FindUploadedFile(ctx context.Context, parentID int64, name, hash string, size int64) (Node, bool, error) {
 	name, err := NormalizeName(name)
@@ -553,7 +561,15 @@ func (s *Store) ingestFileTx(
 			if err != nil {
 				return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("reading idempotent ingest node %d: %w", existingID, err)
 			}
-			if options.observeMembership {
+			observeUpload := false
+			if run.record.SourceKind == "upload" && !options.observeMembership {
+				bound, err := uploadVersionBoundTx(ctx, tx, receipt.Node.ID, receipt.Node.CurrentVersionID)
+				if err != nil {
+					return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("checking upload provenance: %w", err)
+				}
+				observeUpload = !bound
+			}
+			if options.observeMembership || observeUpload {
 				if run.initialLabel == nil {
 					match, err := s.latestIngestObservationMatchesTx(ctx, tx, receipt.Node.ID, run, originalPath, originalMtime, receipt.Node.CurrentVersionID)
 					if err != nil {

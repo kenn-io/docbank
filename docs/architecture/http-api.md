@@ -1843,7 +1843,8 @@ a role, recipients, or a list of other thread participants.
 1. Send the upload receipt's `node_id`, `content_version_id` and `blob_hash`,
    plus the archive's `archive_id` and a stable opaque `message_ref`. The hash,
    archive and message keys are 64 lowercase hex digits. Leave out `sender`.
-   The node must still point to this uploaded version and hash.
+   The node must still point to this uploaded version and hash. A verified
+   skipped upload also records an upload binding if that version lacks one.
 2. Check the response for `protocol: "msgvault-sender/v1"`, the same
    `content_version_id` and `message_ref`, and a nonnegative `revision` (zero
    when absent). Do not send an identity if this probe fails.
@@ -1856,7 +1857,10 @@ a role, recipients, or a list of other thread participants.
 
 The version, archive and message identify one occurrence. An identical retry is
 a no-op. A stale replacement returns 412. Recheck the receipt and reread the
-message before retrying. A forwarded file can have several senders.
+message before retrying. Withdrawing an occurrence that has no sender creates a
+revision 1 tombstone; a delayed revision 0 claim is stale. A later claim can
+replace the tombstone using its observed revision. A forwarded file can have
+several senders.
 
 After the normal People rebuild, `get_document_people` shows the `sender` role,
 `source_asserted` basis and `msgvault_sender` evidence for linked identities.

@@ -1,7 +1,10 @@
 package api_test
 
 import (
+	"bytes"
 	"encoding/json/v2"
+	"image"
+	"image/png"
 	"net/http"
 	"strings"
 	"testing"
@@ -17,14 +20,18 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	ts, s := newTestServer(t, nil)
-	content := []byte("synthetic receipt")
+	var photo bytes.Buffer
+	require.NoError(t, png.Encode(&photo, image.NewRGBA(image.Rect(0, 0, 4, 4))))
+	content := photo.Bytes()
 	resp, raw := sendUpload(t, ts.URL, ts.Client(), s.RootID(), uploadRequest{
-		name: "receipt.txt", content: content, expectedHash: uploadIdentity(content), expectedSize: int64(len(content)),
+		name: "photo.png", mimeType: "image/png", content: content, expectedHash: uploadIdentity(content), expectedSize: int64(len(content)),
 	})
 	require.Equal(t, http.StatusCreated, resp.StatusCode, raw)
 	var upload api.UploadReceipt
 	require.NoError(t, json.Unmarshal([]byte(raw), &upload))
 	version := upload.Node.CurrentVersionID
+	_, err := s.PhotoAssetForNode(ctx, upload.Node.ID)
+	require.NoError(t, err)
 	archive := strings.Repeat("a", 64)
 	params := api.MsgvaultSenderRequest{NodeID: upload.Node.ID, VersionID: version, BlobHash: upload.Node.BlobHash,
 		ArchiveID: archive, MessageRef: strings.Repeat("b", 64)}
@@ -160,7 +167,9 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	secondOccurrence.Sender = &api.MsgvaultSender{Kind: "email", Value: "second@example.test"}
 	require.EqualValues(t, 1, send(firstOccurrence, master, http.StatusOK))
 	require.EqualValues(t, 1, send(secondOccurrence, master, http.StatusOK))
-	require.Len(t, facts().Edges, 2)
+	photoPeople := facts()
+	require.Len(t, photoPeople.Edges, 2)
+	require.ElementsMatch(t, []string{p.PersonID, second.PersonID}, []string{photoPeople.Edges[0].PersonID, photoPeople.Edges[1].PersonID})
 	require.Equal(t, 1, search("Synthetic Vendor"))
 	require.Equal(t, 1, search("Synthetic Second"))
 	firstOccurrence.Sender = &api.MsgvaultSender{Kind: "withdrawn", Revision: 1}
@@ -178,4 +187,62 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	require.Len(t, people.Assertions, 1)
 	require.Equal(t, "suppress", people.Assertions[0].Action)
 	require.Zero(t, search("Synthetic Vendor"))
+}
+
+func TestMsgvaultSenderWithdrawBeforeArrival(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	content := []byte("synthetic delayed attachment")
+	response, body := sendUpload(t, ts.URL, ts.Client(), s.RootID(), uploadRequest{
+		name: "delayed.txt", content: content, expectedHash: uploadIdentity(content), expectedSize: int64(len(content)),
+	})
+	require.Equal(t, http.StatusCreated, response.StatusCode, body)
+	var upload api.UploadReceipt
+	require.NoError(t, json.Unmarshal([]byte(body), &upload))
+	request := api.MsgvaultSenderRequest{NodeID: upload.Node.ID, VersionID: upload.Node.CurrentVersionID, BlobHash: upload.Node.BlobHash,
+		ArchiveID: strings.Repeat("a", 64), MessageRef: strings.Repeat("b", 64)}
+	send := func(status int) int64 {
+		t.Helper()
+		payload, err := json.Marshal(request)
+		require.NoError(t, err)
+		r, b := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/people/msgvault-sender", map[string]string{"X-Api-Key": testAPIKey}, string(payload))
+		require.Equal(t, status, r.StatusCode, b)
+		if status != http.StatusOK {
+			return -1
+		}
+		var receipt api.MsgvaultSenderReceipt
+		require.NoError(t, json.Unmarshal([]byte(b), &receipt))
+		return receipt.Revision
+	}
+	request.Sender = &api.MsgvaultSender{Kind: "withdrawn", Revision: 0}
+	require.EqualValues(t, 1, send(http.StatusOK))
+	require.EqualValues(t, 1, send(http.StatusOK))
+	request.Sender = nil
+	require.EqualValues(t, 1, send(http.StatusOK))
+	request.Sender = &api.MsgvaultSender{Kind: "email", Value: "sender@example.test", Revision: 0}
+	send(http.StatusPreconditionFailed)
+	request.Sender.Revision = 1
+	require.EqualValues(t, 2, send(http.StatusOK))
+}
+
+func TestMsgvaultSenderOnSkippedUploadWithoutProvenance(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	content := []byte("synthetic previously created file")
+	node, err := s.CreateFile(t.Context(), s.RootID(), "existing.txt", uploadIdentity(content), int64(len(content)), "text/plain")
+	require.NoError(t, err)
+	response, body := sendUpload(t, ts.URL, ts.Client(), s.RootID(), uploadRequest{
+		name: "existing.txt", content: content, expectedHash: uploadIdentity(content), expectedSize: int64(len(content)),
+	})
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	var upload api.UploadReceipt
+	require.NoError(t, json.Unmarshal([]byte(body), &upload))
+	require.Equal(t, "skipped", upload.Status)
+	require.Equal(t, node.ID, upload.Node.ID)
+	request := api.MsgvaultSenderRequest{NodeID: node.ID, VersionID: node.CurrentVersionID, BlobHash: node.BlobHash,
+		ArchiveID: strings.Repeat("a", 64), MessageRef: strings.Repeat("b", 64), Sender: &api.MsgvaultSender{Kind: "email", Value: "sender@example.test"}}
+	payload, err := json.Marshal(request)
+	require.NoError(t, err)
+	r, b := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/people/msgvault-sender", map[string]string{"X-Api-Key": testAPIKey}, string(payload))
+	require.Equal(t, http.StatusOK, r.StatusCode, b)
 }

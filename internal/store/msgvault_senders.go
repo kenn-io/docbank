@@ -109,10 +109,8 @@ func (s *Store) MsgvaultSenderRevision(ctx context.Context, o MsgvaultOccurrence
 		if node.CurrentVersionID != o.VersionID || node.BlobHash != o.BlobHash {
 			return ErrStaleRevision
 		}
-		var uploaded bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM provenance_version_bindings b
-   JOIN provenance p ON p.identity=b.provenance_identity JOIN ingests i ON i.id=p.ingest_id
-   WHERE b.content_version_id=$1 AND p.node_id=$2 AND i.source_kind='upload')`, o.VersionID, o.NodeID).Scan(&uploaded); err != nil {
+		uploaded, err := uploadVersionBoundTx(ctx, tx, o.NodeID, o.VersionID)
+		if err != nil {
 			return err
 		}
 		if !uploaded {
@@ -137,7 +135,7 @@ func (s *Store) MsgvaultSenderRevision(ctx context.Context, o MsgvaultOccurrence
 		if sender.Revision < 0 {
 			return ErrInvalidPerson
 		}
-		if (previous.Kind == sender.Kind && previous.Value == sender.Value && previous.SentAt == sender.SentAt) || (rev == 0 && sender.Kind == "withdrawn") {
+		if previous.Kind == sender.Kind && previous.Value == sender.Value && previous.SentAt == sender.SentAt {
 			return nil
 		}
 		if sender.Revision != rev {
