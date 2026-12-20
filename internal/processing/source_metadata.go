@@ -458,16 +458,16 @@ func extractCR3SourceMetadata(reader io.ReaderAt, size int64) (document.SourceMe
 	widthSource, heightSource := "ImageWidth", "ImageLength"
 
 	if cmt2, found := directories["CMT2"]; found {
-		exifReader, exif, valid := sourceMetadataTIFFRoot(cmt2)
+		exifReader, exif, valid := sourceMetadataTIFFRootEntries(cmt2)
 		if !valid || len(exif) == 0 {
 			collector.warn("unparseable_metadata", "image.exif", "CMT2", "CR3 EXIF metadata is malformed")
 		} else {
 			collector.extractExifDetails(exifReader, exif)
-			if exifWidth, found := exifUnsigned(exifReader, exif[0xa002]); found && exifWidth > 0 {
+			if exifWidth, found := exifUnsigned(exifReader, exif[0xa002].value); found && exifWidth > 0 {
 				width, widthFound = exifWidth, true
 				widthSource = "PixelXDimension"
 			}
-			if exifHeight, found := exifUnsigned(exifReader, exif[0xa003]); found && exifHeight > 0 {
+			if exifHeight, found := exifUnsigned(exifReader, exif[0xa003].value); found && exifHeight > 0 {
 				height, heightFound = exifHeight, true
 				heightSource = "PixelYDimension"
 			}
@@ -2028,6 +2028,13 @@ func (r exifReader) readTypedEntries(offset uint32, export bool, tags ...uint16)
 	}
 	return result, true
 }
+func exifASCIITag(entry exifEntry) string {
+	if entry.kind != 2 {
+		return ""
+	}
+	return exifASCII(entry.value)
+}
+
 func exifASCII(value []byte) string {
 	return strings.TrimSpace(strings.TrimRight(string(value), "\x00"))
 }
@@ -2075,7 +2082,8 @@ func (c *metadataCollector) extractExifTIFF(data []byte) {
 	isoFound := false
 	if raw := root[0x8769]; len(raw) >= 4 {
 		offset := reader.order.Uint32(raw)
-		isoFound = c.extractExifDetails(reader, reader.entries(offset))
+		details, _ := reader.typedEntries(offset)
+		isoFound = c.extractExifDetails(reader, details)
 	}
 	if !isoFound && reader.format == "rw2" {
 		if iso, found := exifUnsigned(reader, root[0x0017]); found && iso > 0 {
@@ -2113,15 +2121,18 @@ func (c *metadataCollector) extractExifRoot(reader exifReader, root map[uint16][
 	}
 }
 
-func (c *metadataCollector) extractExifDetails(reader exifReader, exif map[uint16][]byte) bool {
+func (c *metadataCollector) extractExifCapture(exif map[uint16]exifEntry) {
 	const key, ns, source = "created", "image.exif", "DateTimeOriginal"
-	raw := exifASCII(exif[0x9003])
+	raw := exifASCIITag(exif[0x9003])
 	if raw != "" && c.timestampAllowed(key, ns, source, raw) {
 		stamp, ok := parseSourceTimestamp(raw)
 		if !ok {
 			c.warn("unparseable_timestamp", ns, source, "embedded timestamp was not coerced")
 		} else {
-			fraction := exifASCII(exif[0x9291])
+			fraction := exifASCIITag(exif[0x9291])
+			if fraction == "" && exif[0x9291].kind != 0 && exif[0x9291].kind != 2 {
+				fraction = "x"
+			}
 			validFraction := fraction != "" && strings.IndexFunc(fraction, func(r rune) bool { return r < '0' || r > '9' }) < 0
 			if validFraction {
 				candidate := stamp
@@ -2136,7 +2147,10 @@ func (c *metadataCollector) extractExifDetails(reader exifReader, exif map[uint1
 			if fraction != "" && !validFraction {
 				c.warn("unparseable_metadata", ns, "SubSecTimeOriginal", "EXIF subsecond value was omitted")
 			}
-			offset := exifASCII(exif[0x9011])
+			offset := exifASCIITag(exif[0x9011])
+			if offset == "" && exif[0x9011].kind != 0 && exif[0x9011].kind != 2 {
+				offset = "x"
+			}
 			validOffset := false
 			if offset != "" && offset != ":" {
 				candidate := stamp
@@ -2159,6 +2173,14 @@ func (c *metadataCollector) extractExifDetails(reader exifReader, exif map[uint1
 				}
 			}
 		}
+	}
+}
+
+func (c *metadataCollector) extractExifDetails(reader exifReader, typed map[uint16]exifEntry) bool {
+	c.extractExifCapture(typed)
+	exif := make(map[uint16][]byte, len(typed))
+	for tag, entry := range typed {
+		exif[tag] = entry.value
 	}
 	isoFound := false
 	if iso, found := exifUnsigned(reader, exif[0x8827]); found && iso > 0 {
