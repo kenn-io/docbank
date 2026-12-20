@@ -352,6 +352,32 @@ func TestMediaInputArtifactBytesBelongToBackupAuthority(t *testing.T) {
 	require.Equal(t, 1, count)
 }
 
+func TestRevokedCaptionIsHiddenFromRenditionResolution(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	caption, err := s.CreateFile(ctx, s.RootID(), "caption.vtt", fakeHash("b2"), 20, "text/vtt")
+	require.NoError(t, err)
+	stamp := nowRFC3339()
+	_, err = s.db.ExecContext(ctx, `INSERT INTO media_sources VALUES('source','remote_recording','cap.cloud','app',?,?)`, strings.Repeat("c", 64), stamp)
+	require.NoError(t, err)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO media_occurrences VALUES('occurrence','source',NULL,'operator','ref','1','','','','{}',0,?,?)`, stamp, stamp)
+	require.NoError(t, err)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO media_input_artifacts VALUES('input','occurrence','source',NULL,?,'caption','supplied','cap.cloud','en',?,?)`, caption.CurrentVersionID, caption.BlobHash, stamp)
+	require.NoError(t, err)
+	t.Run("exact", func(t *testing.T) {
+		matches, err := s.CompatibleRenditions(ctx, []string{caption.CurrentVersionID}, "operator", "request", "lexical")
+		require.NoError(t, err)
+		require.Empty(t, matches)
+	})
+	t.Run("hash", func(t *testing.T) {
+		refs, total, err := s.ContentReferencesByHash(ctx, caption.BlobHash, 20, 0, ContentReferenceOptions{LiveCurrent: true, VisibleToPrincipal: "operator", Size: &caption.Size})
+		require.NoError(t, err)
+		require.Zero(t, total)
+		require.Empty(t, refs)
+	})
+}
+
 func TestMediaMetadataImportRequiresPristineMediaTables(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)

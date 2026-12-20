@@ -207,6 +207,23 @@ func TestResolveRenditionsVisibility(t *testing.T) {
 	require.Equal(t, 1, page.Total)
 }
 
+func TestResolveRenditionsReportsReplacedVersion(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newMediaStateFixture(t)
+	q := ResolveRenditionsRequest{Profile: "speech", NodeID: f.selector.NodeID, ContentVersionID: f.version.ID}
+	node, err := f.catalog.NodeByID(ctx, q.NodeID)
+	require.NoError(t, err)
+	_, _, err = f.catalog.ReplaceContent(ctx, node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType)
+	require.NoError(t, err)
+	page, err := f.service.ResolveRenditions(ctx, q)
+	require.NoError(t, err)
+	require.Equal(t, 1, page.Total)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, "stale", page.Items[0].State)
+	require.Nil(t, page.Items[0].Reference)
+}
+
 func TestResolveRenditionsRevokedInput(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
