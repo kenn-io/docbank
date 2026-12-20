@@ -20,6 +20,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/cohere"
+	"go.kenn.io/docbank/document/gemini"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/blob"
@@ -917,4 +919,14 @@ func TestEmbeddingReuseAfterStoreReopen(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "completed", status.State)
 	require.Zero(t, provider.documents.Load())
+}
+
+func TestEmbeddingReuseDirectFileProviders(t *testing.T) {
+	t.Parallel()
+	for _, provider := range []document.EmbeddingProvider{&cohere.Client{}, &gemini.Client{}} {
+		t.Run(fmt.Sprintf("%T", provider), func(t *testing.T) {
+			worker := &EmbeddingWorker{runtime: &ProviderEmbeddingRuntime{provider: provider}}
+			require.True(t, worker.providerSeesOnlyRenderedInput(provider.Descriptor()), "provider must allow identical original files with different version IDs to reuse")
+		})
+	}
 }
