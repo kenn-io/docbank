@@ -111,7 +111,11 @@ describe("sanitized Markdown drawer", () => {
       onclose: vi.fn(),
       onauthfailure: vi.fn(),
     });
-    expect(await screen.findByText("Can't load saved Markdown")).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The linked Markdown was built from a different version of this file.",
+    );
+    expect(screen.queryByText("Can't load saved Markdown")).toBeNull();
+    expect(screen.queryByText(/Error code/)).toBeNull();
     expect(screen.queryByRole("article")).toBeNull();
   });
 
