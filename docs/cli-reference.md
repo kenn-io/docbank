@@ -2197,7 +2197,7 @@ mode. See [Backup and restore](usage/backup.md) for the procedure.
 ```
 docbank daemon run
 docbank daemon start
-docbank daemon status [--json]
+docbank daemon status [--json | --ready]
 docbank daemon restart
 docbank daemon stop
 ```
@@ -2206,9 +2206,11 @@ docbank daemon stop
 |---------|----------|
 | `daemon run` | Run in the foreground until signaled or stopped; log to stderr |
 | `daemon start` | Reuse a compatible daemon unchanged, or start detached until stopped; write JSON logs to `$DOCBANK_HOME/logs/` |
-| `daemon status` | Report pid, address, version, and uptime without starting a daemon |
+| `daemon status` | Report pid, address, version, and uptime without starting a daemon; `--ready` checks whether the vault is serving |
 | `daemon restart` | Stop a running daemon, then start it; also works when none is running |
 | `daemon stop` | Stop gracefully, or print `no daemon running`; never start a daemon |
+
+`status --ready` prints `ready` and exits 0 when the full vault handler serves requests. It prints `vault upgrading` and exits 5 during an upgrade, or `daemon not running` or `not ready` and exits 1 otherwise. It doesn't start a daemon or check database health.
 
 `status --json` emits `{"running": bool, "pid", "address", "version",
 "started_at"}`. Running daemons also report `explicit_start` as a boolean when

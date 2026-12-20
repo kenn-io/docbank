@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -105,6 +106,18 @@ func TestDaemonRealReleasedSchemaUpgradeDoesNotBlockReadiness(t *testing.T) {
 	startServe(t)
 	<-upgradeStarted
 	rec := waitForDaemon(t, dir)
+	out, readyErr := runCLI(t, "daemon", "status", "--ready")
+	assert.Equal(t, "vault upgrading\n", out)
+	assert.Equal(t, exitBusy, commandExitCode(readyErr, false))
+	assert.NotContains(t, out, wantVaultID)
+	cmd := exec.CommandContext(t.Context(), buildDocbank(t), "daemon", "status", "--ready")
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	readyErr = cmd.Run()
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, readyErr, &exitErr)
+	assert.Equal(t, exitBusy, exitErr.ExitCode())
+	assert.Equal(t, "vault upgrading\n", stdout.String())
 
 	// Discovery (ping + ownership challenge) must succeed while cutover runs.
 	foundRec, ping, ok, err := daemonconn.Find(t.Context(), dir)
@@ -153,6 +166,10 @@ func TestDaemonRealReleasedSchemaUpgradeDoesNotBlockReadiness(t *testing.T) {
 	// Release real cutover and confirm the daemon swaps atomically to the upgraded vault.
 	close(releaseUpgrade)
 	settleDaemon(t)
+	out, readyErr = runCLI(t, "daemon", "status", "--ready")
+	require.NoError(t, readyErr)
+	assert.Equal(t, "ready\n", out)
+	assert.NotContains(t, out, wantVaultID)
 
 	info, err := client.API().VaultInfo(t.Context())
 	require.NoError(t, err)
@@ -195,6 +212,9 @@ func TestDaemonReleasedSchemaUpgradeFailureExitsNonZero(t *testing.T) {
 	defer cancel()
 	err := serveDaemon(ctx, nil)
 	require.ErrorContains(t, err, "synthetic cutover failure")
+	out, statusErr := runCLI(t, "daemon", "status", "--ready")
+	assert.Equal(t, "daemon not running\n", out)
+	assert.Equal(t, exitGeneral, commandExitCode(statusErr, true))
 
 	// Runtime record must be removed and the vault lock released.
 	recs, listErr := daemonconn.RuntimeStore(dir).List()
