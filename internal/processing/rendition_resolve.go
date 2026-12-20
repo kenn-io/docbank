@@ -40,6 +40,24 @@ type RenditionResolutionPage struct {
 	Offset int                   `json:"offset"`
 }
 
+// Providers emit at most 64 warning codes of 63 bytes, so a page of 100 items
+// stays far below the 1 MiB client limit. Imported builds may carry more or longer
+// entries; the resolver reports only the ones a provider could have emitted.
+const (
+	maxResolutionWarnings     = 64
+	maxResolutionWarningBytes = 63
+)
+
+func resolutionWarnings(warnings []string) []string {
+	var kept []string
+	for _, warning := range warnings {
+		if len(warning) <= maxResolutionWarningBytes && len(kept) < maxResolutionWarnings {
+			kept = append(kept, warning)
+		}
+	}
+	return kept
+}
+
 // ResolveRenditions reads catalog metadata without scheduling work or opening blobs.
 func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditionsRequest) (RenditionResolutionPage, error) {
 	if q.Limit == 0 {
@@ -100,7 +118,7 @@ func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditio
 					ContentVersionID: m.VersionID, ContentSHA256: m.ContentSHA256,
 					RenditionAttachmentID: m.AttachmentID, BuildID: m.BuildID, RenditionSHA256: m.MarkdownSHA256,
 				}
-				item.Completeness, item.Warnings = m.Completeness, m.Warnings
+				item.Completeness, item.Warnings = m.Completeness, resolutionWarnings(m.Warnings)
 			} else if !errors.Is(err, store.ErrNotFound) {
 				return page, err
 			}
