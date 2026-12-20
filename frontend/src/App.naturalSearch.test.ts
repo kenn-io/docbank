@@ -136,6 +136,7 @@ interface HarnessOptions {
   files: (ReturnType<typeof node> | Node)[];
   baseReport: unknown;
   baseSearchStatus?: number;
+  baseSearchProblem?: unknown;
   legacySearchStatus?: number;
   legacyFailureAfter?: number;
   legacyFailurePending?: boolean;
@@ -322,6 +323,11 @@ function installHarness(options: HarnessOptions) {
     if (url === "/api/v1/search" && method === "POST") {
       const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
       postBodies.push(body);
+      if (options.baseSearchProblem)
+        return Response.json(options.baseSearchProblem, {
+          status: 409,
+          headers: { "Content-Type": "application/problem+json" },
+        });
       if (options.baseSearchStatus)
         return new Response("search failure", { status: options.baseSearchStatus });
       if (body.rerank) {
@@ -2610,4 +2616,61 @@ it("keeps a Sort by change run as a ranked search from the search box", async ()
   expect(screen.getByRole("columnheader", { name: /Size/ }).getAttribute("aria-sort")).toBe(
     "descending",
   );
+});
+
+const uncoveredPDFs = "PDFs aren't covered by search by meaning yet.";
+const unbuiltIndex = {
+  title: "Conflict",
+  status: 409,
+  detail: "The search index needs building.",
+  code: "index_unavailable",
+};
+
+it.each([
+  [true, undefined],
+  [true, unbuiltIndex],
+  [false, unbuiltIndex],
+])("says when the matcher search queries skips PDFs (%j, %j)", async (skips, problem) => {
+  const file = node(2, "report.txt", baseVersion);
+  const harness = installHarness({
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        ...(skips && { pdf_skipping_bindings: ["e"] }),
+        embedding_bindings: ["direct", "e"],
+        query_embedding_bindings: ["e"],
+      },
+    ],
+    files: [file],
+    baseReport: report("hybrid", [result(file, 1, "needle excerpt")]),
+    baseSearchProblem: problem,
+  });
+  const unbuilt = skips
+    ? "Natural-language search unavailable: No active meaning search index. Showing names and text."
+    : "Natural-language search unavailable: The search index needs building.. Showing names and text.";
+  const notes = () => {
+    expect(screen.queryAllByText(uncoveredPDFs)).toHaveLength(skips ? 1 : 0);
+    expect(screen.queryAllByText(unbuilt)).toHaveLength(problem ? 1 : 0);
+    // Both sentences share one notice.
+    if (skips && problem) {
+      expect(screen.getByText(unbuilt).closest('[role="status"]')).toBe(
+        screen.getByText(uncoveredPDFs).closest('[role="status"]'),
+      );
+    }
+  };
+  render(App);
+  await screen.findByRole("searchbox", { name: "Search documents" });
+  await waitFor(() =>
+    expect(harness.fetchMock).toHaveBeenCalledWith(
+      "/api/v1/processing/profiles",
+      expect.anything(),
+    ),
+  );
+  await submitSearch("needle");
+  await waitFor(() => expect(harness.postBodies.length).toBe(1));
+  if (problem) await waitFor(() => expect(harness.legacyCalls()).toBe(1));
+  else await screen.findByText("needle excerpt");
+  await waitFor(notes);
 });

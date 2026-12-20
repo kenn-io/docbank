@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { expect, test, type Locator } from "@playwright/test";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { fixedTempDir, prepareContext, expect, test, type Locator } from "./fixed-inputs";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
 const output =
@@ -17,7 +17,7 @@ test("best shots stay separate from authored flags and settle across refresh", a
 }) => {
   test.setTimeout(300_000);
   await mkdir(output, { recursive: true });
-  const workspace = await mkdtemp(path.join(repository, ".superpowers/best-shots-vault-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers/best-shots-vault-"));
   const fixture = photoFixture(workspace);
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
@@ -27,6 +27,7 @@ test("best shots stay separate from authored flags and settle across refresh", a
       ? {}
       : { recordVideo: { dir: path.join(output, "video"), size: { width: 1280, height: 800 } } }),
   });
+  await prepareContext(context);
   if (!before)
     await context.addInitScript(() => {
       document.addEventListener("DOMContentLoaded", () => {

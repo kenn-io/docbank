@@ -45,6 +45,11 @@ export default defineConfig({
     deviceScaleFactor: Number(process.env.DOCBANK_SCREENSHOT_SCALE ?? 1),
     colorScheme: "dark",
     trace: "off",
+    timezoneId: "UTC",
+    reducedMotion: "reduce",
+    launchOptions: {
+      args: ["--disable-gpu", "--disable-partial-raster", "--num-raster-threads=1"],
+    },
   },
   projects: [
     {

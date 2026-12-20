@@ -139,7 +139,7 @@
         {#if stores.length === 0}
           <p class="empty">No storage locations</p>
         {:else}
-          <Table bare unsorted ariaLabel="Storage locations">
+          <Table bare unsorted aria-label="Storage locations">
             <thead>
               <tr>
                 <th scope="col">Name</th>

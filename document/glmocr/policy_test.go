@@ -32,7 +32,7 @@ func TestDeploymentIdentityPinsCurrentDeployFiles(t *testing.T) {
 	identity := glmocr.DefaultDeploymentIdentity()
 	assert.Len(t, identity.ModelFiles, 11)
 	assert.Len(t, identity.LayoutFiles, 6)
-	assert.Len(t, identity.EngineCommand, 21)
+	assert.Len(t, identity.EngineCommand, 23)
 	for file, want := range map[string]string{
 		"safe_server.py":     identity.AdapterSHA256,
 		"engine_identity.py": identity.EngineAdapterSHA256,

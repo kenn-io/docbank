@@ -509,12 +509,13 @@ func searchDocuments(
 			attempt.value, err = run(selected.Name, input.BindingID, mode)
 		}
 		if err != nil {
-			facts, _ := toolProblemFacts(err)
-			if !retry(facts.Code) {
+			code := searchFailureCode(err)
+			if code == "vector_backend_unavailable" && mode != "semantic" {
+				attempt.failure = code
+			} else if !retry(code) {
 				return documentSearchResponse{}, err
-			}
-			if mode == "semantic" {
-				if code, _ := stableDomainError(err); code == "consent_required" {
+			} else if mode == "semantic" {
+				if stable, _ := stableDomainError(err); stable == "consent_required" {
 					return documentSearchResponse{}, err
 				}
 				guidance := semanticSearchGuidance(selected.Name, profiles, attempt.failure, input.Rerank)
@@ -1111,6 +1112,8 @@ func searchFailureGuidance(code string) string {
 		return "Document search failed; check the daemon log and provider configuration before retrying."
 	case "semantic_unavailable":
 		return "Ask the operator to configure a text-query embedding binding for this profile."
+	case "vector_backend_unavailable":
+		return answerErrorMessages[code]
 	case "processing_consent_required", "processing_consent_expired", "processing_consent_revoked":
 		guidance = domainErrorMessage("consent_required")
 	case "index_unavailable", "stale_index":

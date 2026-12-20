@@ -1,7 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,7 +69,7 @@ test("real Takeout exports verified PDFs and explicit attachment occurrences thr
     "requires the explicit synthetic pinned-renderer proof environment",
   );
   test.setTimeout(900_000);
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-email-batch-proof-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-email-batch-proof-"));
   const vault = path.join(workspace, "vault");
   const run = async (...args: string[]) =>
     (
@@ -83,6 +83,8 @@ test("real Takeout exports verified PDFs and explicit attachment occurrences thr
             LANG: "C.UTF-8",
             DOCBANK_HOME: vault,
             DOCBANK_TELEMETRY_ENABLED: "0",
+            DOCBANK_FIXED_EPOCH: process.env.DOCBANK_FIXED_EPOCH,
+            DOCBANK_SCREENSHOT_START: process.env.DOCBANK_SCREENSHOT_START,
             XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
             DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
           },

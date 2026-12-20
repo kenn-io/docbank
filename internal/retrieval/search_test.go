@@ -1,11 +1,12 @@
 package retrieval
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,19 +75,14 @@ func TestSearcherLexicalModePreservesStoreOrderAndStableEvidence(t *testing.T) {
 func TestSearcherSemanticUsesExactDescriptorAndExhaustsLeasedGeneration(t *testing.T) {
 	t.Parallel()
 	descriptor, generation := retrievalVectorFixture(t)
-	backend := &retrievalBackendStub{vaultID: "vault", authority: store.SemanticSearchAuthority{
-		Opened: generation, VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.Metadata().VectorSpaceID, Descriptor: descriptor},
-		Lease: store.VectorIndexReaderLease{ID: "lease", FencingToken: 4,
-			Generation: store.VectorIndexGenerationRecord{ID: strings.Repeat("1", 64),
-				VectorSpaceID:          generation.Metadata().VectorSpaceID,
-				SourceManifestChecksum: strings.Repeat("c", 64),
-				IndexManifestChecksum:  generation.Metadata().Manifest.Checksum,
-				RowCount:               generation.Metadata().RowCount}},
-		InputKind: document.EmbeddingInputOriginalFile, BindingRequired: true,
+	backend := &retrievalBackendStub{vaultID: "vault", index: generation, authority: store.SemanticSearchAuthority{
+		VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.VectorSpaceID(), Descriptor: descriptor},
+		Lease:       retrievalLease(generation, 4),
+		InputKind:   document.EmbeddingInputOriginalFile, BindingRequired: true,
 		ANNRows: retrievalANNRows(t, generation),
 	}, semantic: []store.SemanticSearchCandidate{{VaultID: "vault", NodeID: 8,
 		ContentVersionID: "version-semantic", Path: "/semantic.pdf",
-		VectorSpaceID: generation.Metadata().VectorSpaceID, EmbeddingSetID: "set",
+		VectorSpaceID: generation.VectorSpaceID(), EmbeddingSetID: "set",
 		InputGenerationID: "generation", InputID: "input",
 		InputKind: document.EmbeddingInputOriginalFile, Score: 0.9}}}
 	provider := &retrievalProvider{descriptor: descriptor, vector: []float32{1, 0}}
@@ -106,7 +102,7 @@ func TestSearcherSemanticUsesExactDescriptorAndExhaustsLeasedGeneration(t *testi
 	assert.Equal(t, descriptor, resolver.requested)
 	assert.Equal(t, descriptor.ModelInput.EncodeQuery("semantic query"), provider.rendered)
 	assert.Equal(t, backend.authority.Lease.Generation.SourceManifestChecksum, backend.sourceManifest)
-	assert.Equal(t, generation.Metadata().RowCount, backend.neighborCount)
+	assert.Equal(t, generation.RowCount(), backend.neighborCount)
 	assert.True(t, backend.releasedAt.After(backend.acquiredAt))
 	assert.Equal(t, ModeSemantic, report.ActualMode)
 	require.Len(t, report.Results, 1)
@@ -118,7 +114,7 @@ func TestSearcherSemanticUsesExactDescriptorAndExhaustsLeasedGeneration(t *testi
 		Limit: 1, ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 		Authorization: retrievalAuthorization(descriptor)})
 	require.NoError(t, err)
-	assert.Equal(t, generation.Metadata().RowCount, backend.neighborCount)
+	assert.Equal(t, generation.RowCount(), backend.neighborCount)
 }
 
 func TestSearcherRejectsChangedQueryModelInputBeforeProviderOrIndex(t *testing.T) {
@@ -134,15 +130,10 @@ func TestSearcherRejectsChangedQueryModelInputBeforeProviderOrIndex(t *testing.T
 	changed.ModelInput, changed.Fingerprint = changedContract, ""
 	changed, err = document.NewEmbeddingDescriptor(changed)
 	require.NoError(t, err)
-	backend := &retrievalBackendStub{vaultID: "vault", authority: store.SemanticSearchAuthority{
-		Opened: generation, VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.Metadata().VectorSpaceID, Descriptor: persisted},
-		Lease: store.VectorIndexReaderLease{ID: "lease", FencingToken: 1,
-			Generation: store.VectorIndexGenerationRecord{ID: strings.Repeat("4", 64),
-				VectorSpaceID:          generation.Metadata().VectorSpaceID,
-				SourceManifestChecksum: strings.Repeat("c", 64),
-				IndexManifestChecksum:  generation.Metadata().Manifest.Checksum,
-				RowCount:               generation.Metadata().RowCount}},
-		ANNRows: retrievalANNRows(t, generation)}}
+	backend := &retrievalBackendStub{vaultID: "vault", index: generation, authority: store.SemanticSearchAuthority{
+		VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.VectorSpaceID(), Descriptor: persisted},
+		Lease:       retrievalLease(generation, 1),
+		ANNRows:     retrievalANNRows(t, generation)}}
 	provider := &retrievalProvider{descriptor: changed, vector: []float32{1, 0}}
 	searcher, err := NewSearcher(SearcherConfig{Backend: backend,
 		Encoders: &retrievalResolver{provider: provider}, Owner: "retrieval-test",
@@ -285,17 +276,25 @@ func TestSearcherReleasesLeaseAfterCallerCancellation(t *testing.T) {
 	assert.NoError(t, backend.releaseContextErr)
 }
 
-func TestSearcherRejectsWrongStoredIndexManifestBeforeSearch(t *testing.T) {
+func TestSearcherRejectsLeaseForAnotherGenerationBeforeSearch(t *testing.T) {
 	t.Parallel()
-	searcher, backend, _, descriptor := retrievalSearcherFixture(t, true, 1)
-	backend.authority.Lease.Generation.IndexManifestChecksum = strings.Repeat("d", 64)
+	for name, change := range map[string]func(*store.VectorIndexGenerationRecord){
+		"generation": func(g *store.VectorIndexGenerationRecord) { g.ID = strings.Repeat("d", 64) },
+		"row count":  func(g *store.VectorIndexGenerationRecord) { g.RowCount++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			searcher, backend, _, descriptor := retrievalSearcherFixture(t, true, 1)
+			change(&backend.authority.Lease.Generation)
 
-	_, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 3,
-		ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
-		Authorization: retrievalAuthorization(descriptor)})
+			_, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 3,
+				ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
+				Authorization: retrievalAuthorization(descriptor)})
 
-	require.ErrorContains(t, err, "leased vector generation is incompatible")
-	assert.Zero(t, backend.neighborCount)
+			require.ErrorContains(t, err, "leased vector generation is incompatible")
+			assert.Zero(t, backend.neighborCount)
+			assert.Empty(t, backend.index.searchLimits)
+		})
+	}
 }
 
 func TestSearcherSemanticReportsAbsentAuthority(t *testing.T) {
@@ -319,20 +318,15 @@ func retrievalSearcherFixture(t *testing.T, required bool, scoped int) (
 ) {
 	t.Helper()
 	descriptor, generation := retrievalVectorFixture(t)
-	backend := &retrievalBackendStub{vaultID: "vault", authority: store.SemanticSearchAuthority{
-		Opened: generation, VectorSpace: store.EmbeddingVectorSpaceRecord{ID: generation.Metadata().VectorSpaceID, Descriptor: descriptor},
-		Lease: store.VectorIndexReaderLease{ID: "lease", FencingToken: 1,
-			Generation: store.VectorIndexGenerationRecord{ID: strings.Repeat("5", 64),
-				VectorSpaceID:          generation.Metadata().VectorSpaceID,
-				SourceManifestChecksum: strings.Repeat("c", 64),
-				IndexManifestChecksum:  generation.Metadata().Manifest.Checksum,
-				RowCount:               generation.Metadata().RowCount}},
+	backend := &retrievalBackendStub{vaultID: "vault", index: generation, authority: store.SemanticSearchAuthority{
+		VectorSpace:     store.EmbeddingVectorSpaceRecord{ID: generation.VectorSpaceID(), Descriptor: descriptor},
+		Lease:           retrievalLease(generation, 1),
 		BindingRequired: required,
 		ANNRows:         retrievalANNRows(t, generation),
 	}, revalidationCoverage: &store.SearchCoverageSnapshot{ScopedDocuments: scoped, CompleteDocuments: 1},
 		semantic: []store.SemanticSearchCandidate{{VaultID: "vault", NodeID: 8,
 			ContentVersionID: "version-semantic", Path: "/semantic.pdf",
-			VectorSpaceID: generation.Metadata().VectorSpaceID, EmbeddingSetID: "set",
+			VectorSpaceID: generation.VectorSpaceID(), EmbeddingSetID: "set",
 			InputGenerationID: "generation", InputID: "input",
 			InputKind: document.EmbeddingInputOriginalFile, Score: 999}}}
 	provider := &retrievalProvider{descriptor: descriptor, vector: []float32{1, 0}}
@@ -353,16 +347,17 @@ func TestSearcherRejectsMissingSourceFenceBeforeEmbedding(t *testing.T) {
 	assert.False(t, backend.releasedAt.IsZero())
 }
 
-func retrievalANNRows(t *testing.T, generation *vectorindex.Generation) []vectorindex.RowIdentity {
+func retrievalANNRows(t *testing.T, generation *memoryIndex) []vectorindex.RowIdentity {
 	t.Helper()
-	metadata := generation.Metadata()
-	neighbors, err := generation.Search([]float32{1, 0}, metadata.RowCount)
-	require.NoError(t, err)
-	rows := make([]vectorindex.RowIdentity, len(neighbors))
-	for index, neighbor := range neighbors {
-		rows[index] = neighbor.RowIdentity
-	}
-	return rows
+	return slices.Clone(generation.rows)
+}
+
+// retrievalLease leases generation with a fixed source manifest.
+func retrievalLease(generation *memoryIndex, token int64) store.VectorIndexReaderLease {
+	return store.VectorIndexReaderLease{ID: "lease", FencingToken: token,
+		Generation: store.VectorIndexGenerationRecord{ID: generation.GenerationID(),
+			VectorSpaceID: generation.VectorSpaceID(), SourceManifestChecksum: strings.Repeat("c", 64),
+			RowCount: generation.RowCount()}}
 }
 
 func TestSearcherDetectsSelectedEmbeddingsRemovedBeforeEncoding(t *testing.T) {
@@ -377,6 +372,9 @@ func TestSearcherDetectsSelectedEmbeddingsRemovedBeforeEncoding(t *testing.T) {
 }
 
 type retrievalBackendStub struct {
+	index                *memoryIndex
+	resolve              func(neighbors []vectorindex.Neighbor, limit int) store.SemanticSearchResolution
+	resolvedNeighbors    [][]vectorindex.Neighbor
 	revalidated          []store.SearchCandidateIdentity
 	lexicalTruncated     bool
 	semanticTruncated    bool
@@ -406,6 +404,13 @@ func (backend *retrievalBackendStub) AcquireSemanticSearchAuthority(_ context.Co
 	return backend.authority, backend.acquireErr
 }
 
+func (backend *retrievalBackendStub) LeasedSemanticIndex(store.SemanticSearchAuthority) SemanticIndex {
+	if backend.index == nil {
+		return nil
+	}
+	return backend.index
+}
+
 func (backend *retrievalBackendStub) ResolveSemanticCandidates(_ context.Context, _, _ string,
 	_ document.EmbeddingInputKind, _, sourceManifest string, neighbors []vectorindex.Neighbor,
 	limit int, _ store.SearchOptions, excludedNodes map[int64]struct{},
@@ -414,6 +419,12 @@ func (backend *retrievalBackendStub) ResolveSemanticCandidates(_ context.Context
 	backend.excludedNodes = maps.Clone(excludedNodes)
 	backend.neighborCount = len(neighbors)
 	backend.sourceManifest = sourceManifest
+	backend.resolvedNeighbors = append(backend.resolvedNeighbors, slices.Clone(neighbors))
+	if backend.resolve != nil {
+		resolution := backend.resolve(neighbors, limit)
+		resolution.SourceManifestChecksum = sourceManifest
+		return resolution, nil
+	}
 	if len(backend.semanticPages) != 0 {
 		page := backend.semanticPages[0]
 		backend.semanticPages = backend.semanticPages[1:]
@@ -507,7 +518,7 @@ func retrievalAuthorization(descriptor document.EmbeddingDescriptor) document.Em
 		MaxBatchItems: 1, MaxInputBytes: 1 << 20, MaxResponseBytes: 1 << 20}
 }
 
-func retrievalVectorFixture(t *testing.T) (document.EmbeddingDescriptor, *vectorindex.Generation) {
+func retrievalVectorFixture(t *testing.T) (document.EmbeddingDescriptor, *memoryIndex) {
 	t.Helper()
 	contract, err := document.NewModelInputContract(document.ModelInputContractConfig{
 		Profile: document.ModelInputProfileCustom, CompatibilityID: "retrieval-test-space",
@@ -532,15 +543,7 @@ func retrievalVectorFixture(t *testing.T) (document.EmbeddingDescriptor, *vector
 		InputKeys:      []string{"one", "two", "three"},
 		InputChecksums: []string{strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64)},
 		Vectors:        [][]float32{{1, 0}, {0, 1}, {-1, 0}}}
-	_, setID, err := document.EncodeVectorSetV1(set)
-	require.NoError(t, err)
-	manifest, err := vectorindex.NewManifest([]string{setID})
-	require.NoError(t, err)
-	generation, err := vectorindex.BuildGeneration(manifest, []document.VectorSetV1{set}, vectorindex.Options{})
-	require.NoError(t, err)
-	opened, err := vectorindex.OpenGeneration(bytes.NewReader(generation.Bytes()), int64(len(generation.Bytes())))
-	require.NoError(t, err)
-	return descriptor, opened
+	return descriptor, newMemoryIndex(space, strings.Repeat("5", 64), set)
 }
 
 func (backend *retrievalBackendStub) VaultID() string { return backend.vaultID }
@@ -683,4 +686,165 @@ func TestFuseReciprocalRankRejectsMixedSemanticVectorSpaces(t *testing.T) {
 
 func (backend *retrievalBackendStub) NormalizeSearchOptions(_ context.Context, options store.SearchOptions) (store.SearchOptions, error) {
 	return options, nil
+}
+
+// widenedSearchFixture indexes 100 unit rows. Row i sits i/100 radians from
+// the query (1, 0), so row i is the (i+1)th nearest neighbor.
+func widenedSearchFixture(t *testing.T) (*Searcher, *retrievalBackendStub, document.EmbeddingDescriptor) {
+	t.Helper()
+	searcher, backend, _, descriptor := retrievalSearcherFixture(t, true, 1)
+	set := document.VectorSetV1{VectorSpaceFingerprint: backend.index.VectorSpaceID(), Metric: descriptor.Metric,
+		Normalization: descriptor.Normalization, Dimension: 2}
+	for i := range 100 {
+		angle := float64(i) / 100
+		set.InputKeys = append(set.InputKeys, fmt.Sprintf("row-%03d", i))
+		set.InputChecksums = append(set.InputChecksums, strings.Repeat(fmt.Sprintf("%02x", i), 32))
+		set.Vectors = append(set.Vectors, []float32{float32(math.Cos(angle)), float32(math.Sin(angle))})
+	}
+	backend.index = newMemoryIndex(backend.index.VectorSpaceID(), backend.index.GenerationID(), set)
+	backend.authority.Lease = retrievalLease(backend.index, 1)
+	backend.authority.ANNRows, backend.authority.WholeSpace = nil, true
+	return searcher, backend, descriptor
+}
+
+func TestSearcherWholeSpaceWidensPastFilteredNeighbors(t *testing.T) {
+	t.Parallel()
+	searcher, backend, descriptor := widenedSearchFixture(t)
+	// Scope filtering leaves only row 70 eligible, beyond the first window.
+	backend.resolve = func(neighbors []vectorindex.Neighbor, _ int) store.SemanticSearchResolution {
+		resolution := store.SemanticSearchResolution{NextNeighbor: len(neighbors)}
+		for _, neighbor := range neighbors {
+			if neighbor.InputKey == "row-070" {
+				candidate := backend.semantic[0]
+				candidate.InputID = neighbor.InputKey
+				resolution.Candidates = append(resolution.Candidates, candidate)
+			}
+		}
+		return resolution
+	}
+
+	report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+		ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
+		Authorization: retrievalAuthorization(descriptor)})
+
+	require.NoError(t, err)
+	assert.Equal(t, []int{64, 100}, backend.index.searchLimits, "the first window holds max(4×limit, 64) rows and then doubles, capped at the row count")
+	require.Len(t, backend.resolvedNeighbors, 2)
+	require.Len(t, backend.resolvedNeighbors[1], 36, "the widened page skips the rows already resolved")
+	assert.Equal(t, "row-064", backend.resolvedNeighbors[1][0].InputKey)
+	require.Len(t, report.Results, 1)
+	assert.Equal(t, "row-070", report.Results[0].Evidence[0].InputID)
+}
+
+func TestSearcherWholeSpaceStopsWideningBelowMinimumScore(t *testing.T) {
+	t.Parallel()
+	searcher, backend, descriptor := widenedSearchFixture(t)
+	backend.resolve = func(neighbors []vectorindex.Neighbor, _ int) store.SemanticSearchResolution {
+		return store.SemanticSearchResolution{NextNeighbor: len(neighbors)}
+	}
+	minimum := math.Cos(0.505)
+
+	report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+		MinVectorScore: &minimum, ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
+		Authorization: retrievalAuthorization(descriptor)})
+
+	require.NoError(t, err)
+	assert.Equal(t, []int{64}, backend.index.searchLimits, "rows below the minimum end the search without widening")
+	require.Len(t, backend.resolvedNeighbors, 1)
+	assert.Len(t, backend.resolvedNeighbors[0], 51, "only rows 0 through 50 reach the minimum score")
+	assert.Empty(t, report.Results)
+}
+
+func TestSearcherWholeSpaceReportsTruncationAtSearchLimit(t *testing.T) {
+	t.Parallel()
+	searcher, backend, descriptor := widenedSearchFixture(t)
+	// The index returns at most 70 rows per search, and resolution never
+	// finds an eligible row.
+	backend.index.maxSearch = 70
+	backend.resolve = func(neighbors []vectorindex.Neighbor, _ int) store.SemanticSearchResolution {
+		return store.SemanticSearchResolution{NextNeighbor: len(neighbors)}
+	}
+
+	report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+		ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
+		Authorization: retrievalAuthorization(descriptor)})
+
+	require.NoError(t, err)
+	assert.Equal(t, []int{64, 70}, backend.index.searchLimits, "widening stops at the index's search limit")
+	require.Len(t, backend.resolvedNeighbors, 2)
+	assert.Len(t, backend.resolvedNeighbors[1], 6, "the capped window still skips resolved rows")
+	assert.Empty(t, report.Results)
+	assert.True(t, report.Truncated, "rows past the search limit were never scored")
+}
+
+func TestSearcherWholeSpaceReportsTruncationWhenOneDocumentFillsFirstWindow(t *testing.T) {
+	t.Parallel()
+	t.Run("another eligible document sits past the first window", func(t *testing.T) {
+		t.Parallel()
+		searcher, backend, descriptor := widenedSearchFixture(t)
+		doc1 := backend.semantic[0]
+		doc2 := doc1
+		doc2.NodeID = doc1.NodeID + 1
+		doc2.ContentVersionID = "ver-doc-2"
+		doc2.Path = "/doc-2.txt"
+		// Rows 0..63 all belong to doc1; row 64 belongs to doc2.
+		backend.resolve = func(neighbors []vectorindex.Neighbor, limit int) store.SemanticSearchResolution {
+			resolution := store.SemanticSearchResolution{NextNeighbor: len(neighbors)}
+			seen := make(map[int64]bool)
+			for _, neighbor := range neighbors {
+				candidate := doc1
+				if neighbor.InputKey >= "row-064" {
+					candidate = doc2
+				}
+				candidate.InputID = neighbor.InputKey
+				candidate.Score = neighbor.Score
+				if seen[candidate.NodeID] {
+					continue
+				}
+				seen[candidate.NodeID] = true
+				resolution.Candidates = append(resolution.Candidates, candidate)
+				if len(resolution.Candidates) > limit {
+					resolution.Candidates = resolution.Candidates[:limit]
+					resolution.Truncated = true
+					break
+				}
+			}
+			return resolution
+		}
+
+		report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+			ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
+			Authorization: retrievalAuthorization(descriptor)})
+
+		require.NoError(t, err)
+		require.Len(t, report.Results, 1)
+		assert.Equal(t, doc1.NodeID, report.Results[0].Document.NodeID)
+		assert.True(t, report.Truncated, "doc2 at row 64 must mark the 1-document page truncated")
+	})
+
+	t.Run("no other document exists past the first window", func(t *testing.T) {
+		t.Parallel()
+		searcher, backend, descriptor := widenedSearchFixture(t)
+		doc1 := backend.semantic[0]
+		// All 100 rows belong to doc1, so the 1-document page is complete.
+		backend.resolve = func(neighbors []vectorindex.Neighbor, _ int) store.SemanticSearchResolution {
+			resolution := store.SemanticSearchResolution{NextNeighbor: len(neighbors)}
+			if len(neighbors) > 0 && neighbors[0].InputKey == "row-000" {
+				candidate := doc1
+				candidate.InputID = neighbors[0].InputKey
+				candidate.Score = neighbors[0].Score
+				resolution.Candidates = []store.SemanticSearchCandidate{candidate}
+			}
+			return resolution
+		}
+
+		report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+			ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
+			Authorization: retrievalAuthorization(descriptor)})
+
+		require.NoError(t, err)
+		require.Len(t, report.Results, 1)
+		assert.Equal(t, doc1.NodeID, report.Results[0].Document.NodeID)
+		assert.False(t, report.Truncated, "exhausting all rows for the only document must report complete")
+	})
 }

@@ -26,19 +26,19 @@ const (
 	DefaultLayoutModel          = "PaddlePaddle/PP-DocLayoutV3_safetensors"
 	DefaultLayoutRevision       = "97d101e6db2642e162a1d05392d1b0231c91033e"
 	DefaultLayoutSHA256         = "5ea422c6cc5fe759a47e1357c35639b58173508e025a3131cbe4b6ac59e2b85e"
-	DefaultEngineImage          = "vllm/vllm-openai@sha256:4f986370d7737abacc70ac17f86695acd1dc7892a02ad89ac132639d5afee0d0"
+	DefaultEngineImage          = "vllm/vllm-openai:v0.19.0-ubuntu2404@sha256:69234fc31ff1d5e1687b2f06bba39e0f8c58dd4755f0508dbe0595cd3692b851"
 	DefaultPipelineSHA256       = "f299e93f6f928640d4aa7faceb79ed24c978f71ca33195a36dd8bc9f4855c5b0"
 	DefaultPyMuPDFVersion       = "1.27.2.3"
 	DefaultMuPDFVersion         = "1.27.2"
 	DefaultVLLMVersion          = "0.19.0"
 	DefaultEngineAdapterSHA256  = "a2d7233c75ba1d1e73d8a60702afb3b26ecfc3ff0c05e508794fcf6ad77277c6"
 	DefaultAdapterSHA256        = "8d9f2beb16235df29395842ce585db477af11884a4681365cfb49fa5b19a258a"
-	DefaultImageRecipeSHA256    = "ca09d1fcfa508d8d292e09039683cb9ed533df4b0fb70b428e0d8ebeea04e944"
-	DefaultDependencyLockSHA256 = "cbd3827baa03f29b929a5c635da2a2bbea43b5170fad5f3e3b9a6aee8146bd6d"
+	DefaultImageRecipeSHA256    = "5ec4af8625ea3ecab3fef32ee37658f4aa35d50a09769654d978f3a1e40f5dc1"
+	DefaultDependencyLockSHA256 = "e52d48a79f807873d8536f6697bf4a0e9624ca46e4977e617ee2c620e3e19515"
 
 	// DefaultDeploymentFingerprint identifies the complete validated local
 	// inference deployment described by DefaultDeploymentIdentity.
-	DefaultDeploymentFingerprint = "8b8f214e1837e3d864da3d45fb6547ec5c9c78c53ac43424dce5d0d37aa215eb"
+	DefaultDeploymentFingerprint = "ef1d6a22b4e82b60877c60d9ab76b31c8f063e00eaa0ae05a31b993fb7f19b20"
 
 	MaxDocumentBytes = int64(64 << 20)
 	MaxResponseBytes = int64(512 << 20)
@@ -65,14 +65,16 @@ type RuntimeDependency struct {
 
 // EngineEnvironment pins output-affecting and model-loading engine settings.
 type EngineEnvironment struct {
-	FlashInferWorkspace   string `json:"FLASHINFER_WORKSPACE_DIR"`
-	HuggingFaceOffline    string `json:"HF_HUB_OFFLINE"`
-	TransformersOffline   string `json:"TRANSFORMERS_OFFLINE"`
-	TritonCache           string `json:"TRITON_CACHE_DIR"`
-	VLLMCache             string `json:"VLLM_CACHE_ROOT"`
-	VLLMCUDACompatibility string `json:"VLLM_ENABLE_CUDA_COMPATIBILITY"`
-	VLLMNoUsageStats      string `json:"VLLM_NO_USAGE_STATS"`
-	VLLMUsageSource       string `json:"VLLM_USAGE_SOURCE"`
+	FlashInferWorkspace       string `json:"FLASHINFER_WORKSPACE_DIR"`
+	HuggingFaceOffline        string `json:"HF_HUB_OFFLINE"`
+	TransformersOffline       string `json:"TRANSFORMERS_OFFLINE"`
+	TritonCacheAutotuning     string `json:"TRITON_CACHE_AUTOTUNING"`
+	TritonCache               string `json:"TRITON_CACHE_DIR"`
+	VLLMCache                 string `json:"VLLM_CACHE_ROOT"`
+	VLLMCUDACompatibility     string `json:"VLLM_ENABLE_CUDA_COMPATIBILITY"`
+	VLLMNoUsageStats          string `json:"VLLM_NO_USAGE_STATS"`
+	VLLMUsageSource           string `json:"VLLM_USAGE_SOURCE"`
+	VLLMWorkerMultiprocMethod string `json:"VLLM_WORKER_MULTIPROC_METHOD"`
 }
 
 // DeploymentIdentity contains every pinned artifact and configuration input
@@ -133,14 +135,14 @@ func DefaultDeploymentIdentity() DeploymentIdentity {
 		EngineCommand: []string{
 			"python3", "-m", "vllm.entrypoints.cli.main", "serve", "/models/glm-ocr",
 			"--host", "0.0.0.0", "--port", "30005", "--served-model-name", "glm-ocr",
-			"--max-model-len", "8192", "--max-num-seqs", "4", "--gpu-memory-utilization", "0.12",
+			"--max-model-len", "8192", "--max-num-seqs", "4", "--gpu-memory-utilization", "0.12", "--kv-cache-memory-bytes", "2684354560",
 			"--speculative-config", `{"method":"mtp","num_speculative_tokens":3}`,
 			"--middleware", "engine_identity.deployment_identity",
 		},
 		EngineEnvironment: EngineEnvironment{
 			FlashInferWorkspace: "/root/.cache/flashinfer", HuggingFaceOffline: "1",
-			TransformersOffline: "1", TritonCache: "/root/.cache/triton", VLLMCache: "/root/.cache/vllm",
-			VLLMCUDACompatibility: "0", VLLMNoUsageStats: "1", VLLMUsageSource: "production-docker-image",
+			TransformersOffline: "1", TritonCacheAutotuning: "1", TritonCache: "/root/.cache/triton", VLLMCache: "/root/.cache/vllm",
+			VLLMCUDACompatibility: "0", VLLMNoUsageStats: "1", VLLMUsageSource: "production-docker-image", VLLMWorkerMultiprocMethod: "spawn",
 		},
 		AdapterSHA256:     DefaultAdapterSHA256,
 		ImageRecipeSHA256: DefaultImageRecipeSHA256, DependencyLockSHA256: DefaultDependencyLockSHA256,
@@ -224,7 +226,7 @@ func NewPolicy(config PolicyConfig) (Policy, error) {
 	if config.LayoutRevision == "" {
 		config.LayoutRevision = DefaultLayoutRevision
 	}
-	if err := validateEndpoint(config.Endpoint); err != nil {
+	if err := validateEndpoint(config.Endpoint, "/glmocr/parse"); err != nil {
 		return Policy{}, err
 	}
 	if config.Model != DefaultModel || config.ServedModel != DefaultServedModel ||
@@ -282,11 +284,14 @@ func NewPolicy(config PolicyConfig) (Policy, error) {
 	}, nil
 }
 
-func validateEndpoint(raw string) error {
+func validateEndpoint(raw, path string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme != "http" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" ||
-		parsed.Path != "/glmocr/parse" || parsed.Port() == "" {
-		return errors.New("GLM-OCR endpoint must be an explicit loopback HTTP /glmocr/parse URL")
+		parsed.Path != path || parsed.Port() == "" {
+		if path == "" {
+			return errors.New("GLM-OCR endpoint must be an explicit loopback HTTP URL with no path")
+		}
+		return fmt.Errorf("GLM-OCR endpoint must be an explicit loopback HTTP URL with path %q", path)
 	}
 	host := parsed.Hostname()
 	if host != "localhost" {

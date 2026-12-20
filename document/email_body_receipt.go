@@ -31,7 +31,7 @@ func validateEmailBodyReceipt(v EmailBodyReceiptV1) error {
 	if v.ContractVersion != EmailBodyReceiptContractV1 {
 		return errors.New("invalid email body receipt contract")
 	}
-	if v.SourceSize < 1 || v.SourceSize > 128<<20 || v.BodySize < 1 || v.BodySize > 16<<20 {
+	if v.SourceSize < 1 || v.SourceSize > 128<<20 || v.BodySize < 0 || v.BodySize > 16<<20 {
 		return errors.New("email body receipt size outside available body bounds")
 	}
 	for _, digest := range []string{v.SourceSHA256, v.EmailGenerationID, v.EmailChecksum, v.BodySHA256, v.BodyRecipeFingerprint, v.EvidenceChecksum, v.RenditionChecksum, v.MarkdownChecksum} {

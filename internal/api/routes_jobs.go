@@ -19,7 +19,7 @@ import (
 func observableJob(snapshot jobs.Snapshot) Job {
 	job := Job{
 		Name: snapshot.Name, Lane: snapshot.Name, Status: string(snapshot.Status),
-		Busy:      snapshot.Busy,
+		Busy: snapshot.Busy, Checking: snapshot.Checking,
 		StartedAt: snapshot.StartedAt.Format(time.RFC3339Nano), Error: snapshot.Error,
 	}
 	if strings.HasPrefix(snapshot.Name, "process:browser:") {

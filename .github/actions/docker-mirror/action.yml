@@ -1,0 +1,15 @@
+name: Configure Docker Hub mirror
+description: Use Google's Docker Hub cache with Docker Hub fallback
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo mkdir -p /etc/docker
+        if [ -f /etc/docker/daemon.json ]; then
+          sudo cat /etc/docker/daemon.json | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' > "$RUNNER_TEMP/daemon.json"
+        else
+          echo '{"registry-mirrors":["https://mirror.gcr.io"]}' > "$RUNNER_TEMP/daemon.json"
+        fi
+        sudo install -m 0644 "$RUNNER_TEMP/daemon.json" /etc/docker/daemon.json
+        sudo systemctl restart docker

@@ -7,11 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -122,7 +122,7 @@ func (p *SuppliedTextProvider) Render(ctx context.Context, upload document.Autho
 	if err := ctx.Err(); err != nil {
 		return document.RenditionResult{}, suppliedTextProvider.Canceled(err)
 	}
-	startedAt := time.Now().UTC()
+	startedAt := recordtime.Now().UTC()
 	text, err := p.source.SuppliedText(ctx, metadata.SHA256)
 	if err != nil {
 		if contextErr := ctx.Err(); contextErr != nil {
@@ -144,7 +144,7 @@ func (p *SuppliedTextProvider) Render(ctx context.Context, upload document.Autho
 	receipt, err := providerutil.NewReceipt(suppliedTextProvider, providerutil.Receipt{
 		Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: metadata.SHA256,
 		OperationID: "supplied-text-" + authorization.RenditionRequestFingerprint,
-		StartedAt:   startedAt, CompletedAt: time.Now().UTC(), Warnings: []string{"degraded_provenance"},
+		StartedAt:   startedAt, CompletedAt: recordtime.Now().UTC(), Warnings: []string{"degraded_provenance"},
 		Usage: document.RenditionUsage{Requests: 1, InputBytes: metadata.ByteLength, OutputBytes: int64(len(artifact.Payload)), Units: 1},
 	})
 	if err != nil {

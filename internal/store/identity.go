@@ -15,6 +15,10 @@ func newUUIDv4() (string, error) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", fmt.Errorf("generating UUIDv4: %w", err)
 	}
+	return formatUUIDv4(raw), nil
+}
+
+func formatUUIDv4(raw [16]byte) string {
 	raw[6] = (raw[6] & 0x0f) | 0x40
 	raw[8] = (raw[8] & 0x3f) | 0x80
 	var encoded [36]byte
@@ -27,9 +31,21 @@ func newUUIDv4() (string, error) {
 	hex.Encode(encoded[19:23], raw[8:10])
 	encoded[23] = '-'
 	hex.Encode(encoded[24:36], raw[10:16])
-	return string(encoded[:]), nil
+	return string(encoded[:])
 }
 
 func validateUUIDv4(value string) error {
 	return canonical.ValidateUUIDv4(value)
+}
+
+// Separate sequences keep background work from changing visible fixture IDs.
+// Only the screenshot build can supply a generator. Tokens, keys and claims
+// never use this path.
+var screenshotID func(string) string
+
+func newDisplayUUID(kind string) (string, error) {
+	if screenshotID != nil {
+		return screenshotID(kind), nil
+	}
+	return newUUIDv4()
 }

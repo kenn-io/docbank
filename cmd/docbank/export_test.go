@@ -138,7 +138,11 @@ func TestExportCLIHistoricalVersionsAndExplicitRelease(t *testing.T) {
 		waitCLIExport(t, id)
 	}
 	_, err = start(third)
-	require.ErrorContains(t, err, "export_limit")
+	require.ErrorContains(t, err, "export_capacity")
+	hint := commandErrorHint(exportStartCmd, err, commandExitCode(err, true), true)
+	require.Contains(t, hint, "docbank export status <job-id>")
+	require.Contains(t, hint, "docbank export release <job-id>")
+	require.NotContains(t, hint, "daemon status")
 	_, err = start(first)
 	require.NoError(t, err)
 	destination := filepath.Join(t.TempDir(), "native.zip")

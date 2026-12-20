@@ -27,7 +27,7 @@ var exportWriteToolDefinitions = []toolDefinition{
 			"Original contents are exported without redaction or sanitization."},
 	{name: "start_export", title: "Start export", schemas: startExportSchemas, write: true,
 		description: "Start a reviewed export plan using caller-owned operation and plan identities. " +
-			"If export_limit means the two shared job slots are full, release unneeded terminal jobs. " +
+			"On export_capacity, check known job IDs and release only unneeded terminal jobs you own. " +
 			"On export_expired, preview again with new IDs. On export_timeout, export_canceled, or " +
 			"export_failed, inspect get_export_status with the operation ID before retrying."},
 	{name: "cancel_export", title: "Cancel export", schemas: cancelExportSchemas,

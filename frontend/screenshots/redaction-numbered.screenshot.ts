@@ -1,8 +1,8 @@
-import { test, expect } from "@playwright/test";
+import { fixedTempDir, test, expect } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type {
@@ -22,7 +22,7 @@ test("downloads recipient ZIPs for completed reviews and imports their numbers",
   page.setDefaultTimeout(20000);
   const binary = process.env.DOCBANK_SCREENSHOT_BINARY!,
     inspector = process.env.DOCBANK_REDACTION_REVIEW_INSPECTOR!;
-  const scratch = await mkdtemp(path.join(tmpdir(), "docbank-numbered-browser-"));
+  const scratch = await fixedTempDir(path.join(tmpdir(), "docbank-numbered-browser-"));
   const env = {
     ...process.env,
     DOCBANK_HOME: path.join(scratch, "vault"),

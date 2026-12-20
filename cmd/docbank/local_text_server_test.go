@@ -89,7 +89,7 @@ func TestLocalTextServerNemotronRenditionChunks(t *testing.T) {
 	source := cfg.EmbeddingProfiles["semantic"]
 	target := processing.LocalTextTarget{
 		EmbeddingServer:     "http://127.0.0.1:12346/v1",
-		EmbeddingModel:      nemotron35TextModel,
+		EmbeddingModel:      embedlocal.Nemotron35Embed8BModel,
 		EmbeddingDimensions: 4096,
 	}
 
@@ -111,6 +111,30 @@ func TestLocalTextServerNemotronRenditionChunks(t *testing.T) {
 	target.EmbeddingDimensions = 384
 	_, err = serverEmbedding(source, target, false, "")
 	require.ErrorContains(t, err, "requires text input and 4096 dimensions")
+	for _, model := range []string{"maternion/Nemotron-3.5-Embed-8B-GGUF:Q8_0", "W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M", "hf.co/W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M"} {
+		t.Run(model, func(t *testing.T) {
+			target := target
+			target.EmbeddingModel = model
+			target.EmbeddingDimensions = 384
+			_, err := serverEmbedding(source, target, false, "")
+			require.ErrorContains(t, err, "requires text input and 4096 dimensions")
+			target.EmbeddingDimensions = 4096
+			profile, err := serverEmbedding(source, target, false, "")
+			require.NoError(t, err)
+			require.Equal(t, 8, profile.Embedder.BatchSize)
+		})
+	}
+}
+
+func TestLocalTextServerModelInputGraniteTokenLimit(t *testing.T) {
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	target := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: embedlocal.Granite30MModel, EmbeddingDimensions: 384}
+	candidate, _, err := localTextServerCandidateWithBindings(cfg, target, "archive", nil)
+	require.NoError(t, err)
+	profile, err := candidate.EmbeddingProfile("semantic")
+	require.NoError(t, err)
+	assert.Equal(t, 510, profile.Chunk.MaxTokens)
+	assert.Equal(t, 510, profile.MaxInputTokens)
 }
 
 func TestLocalTextServerRetainsContextualText(t *testing.T) {
@@ -475,9 +499,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, connection.Close())
 	stopInProcess()
 	start()
-	textServer := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{nemotron35TextModel}))
+	textServer := httptest.NewServer(embedserver.Handler(serverTestBackend{}, []string{embedlocal.Nemotron35Embed8BModel}))
 	defer textServer.Close()
-	output, err = exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", textServer.URL, "--embedding-model", nemotron35TextModel, "--embedding-dimensions", "4096").CombinedOutput()
+	output, err = exec.CommandContext(t.Context(), bin, "processing", "local", "--embedding-server", textServer.URL, "--embedding-model", embedlocal.Nemotron35Embed8BModel, "--embedding-dimensions", "4096").CombinedOutput()
 	require.NoError(t, err, string(output))
 	stop()
 	stopAfterSwitch := startServe(t)
@@ -546,10 +570,24 @@ func TestLocalTextServerModelInput(t *testing.T) {
 	ids := map[string]bool{}
 	for _, tc := range []struct{ model, document, query string }{
 		{"embeddinggemma:latest", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
+		{"ollama:embeddinggemma:latest", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
+		{"library/embeddinggemma:latest", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
+		{"registry.ollama.ai/library/embeddinggemma:latest", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"embeddinggemma-2-text-r914f7f8", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"embeddinggemma2-text-f32-768-v1", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
+		{"ggml-org/embeddinggemma-300M-GGUF:Q8_0", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
+		{"ollama:hf.co/ggml-org/embeddinggemma-300M-GGUF:Q8_0", "title: none | text: synthetic passage", "task: search result | query: synthetic question"},
 		{"nomic-embed-text:v1.5", "search_document: synthetic passage", "search_query: synthetic question"},
-		{nemotron35TextModel, "passage: synthetic passage", "query: synthetic question"},
+		{"ollama:nomic-embed-text", "search_document: synthetic passage", "search_query: synthetic question"},
+		{"library/nomic-embed-text:v1.5", "search_document: synthetic passage", "search_query: synthetic question"},
+		{"registry.ollama.ai/library/nomic-embed-text:v1.5", "search_document: synthetic passage", "search_query: synthetic question"},
+		{"nomic-ai/nomic-embed-text-v1.5-GGUF:F16", "search_document: synthetic passage", "search_query: synthetic question"},
+		{embedlocal.Nemotron35Embed8BModel, "passage: synthetic passage", "query: synthetic question"},
+		{"W4D/Nemotron-3.5-Embed-1B-GGUF:Q4_K_M", "passage: synthetic passage", "query: synthetic question"},
+		{"W4D/Nemotron-3.5-Embed-1B-GGUF:Q8_0", "passage: synthetic passage", "query: synthetic question"},
+		{"W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M", "passage: synthetic passage", "query: synthetic question"},
+		{"hf.co/W4D/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M", "passage: synthetic passage", "query: synthetic question"},
+		{"bartowski/granite-embedding-30m-english-GGUF:F16", "synthetic passage", "synthetic question"},
 		{"Example@V2", "synthetic passage", "synthetic question"},
 		{strings.Repeat("m", 200), "synthetic passage", "synthetic question"},
 	} {
@@ -572,7 +610,7 @@ func TestLocalTextServerModelInput(t *testing.T) {
 			}))
 			defer server.Close()
 			dims := 2
-			if tc.model == nemotron35TextModel {
+			if tc.model == embedlocal.Nemotron35Embed8BModel || strings.Contains(tc.model, "Nemotron-3.5-Embed-8B-GGUF") {
 				dims = 4096
 			}
 			target := processing.LocalTextTarget{EmbeddingServer: server.URL, EmbeddingModel: tc.model, EmbeddingDimensions: dims}
@@ -580,7 +618,7 @@ func TestLocalTextServerModelInput(t *testing.T) {
 			require.NoError(t, err)
 			profile := candidate.EmbeddingProfiles["semantic"]
 			require.Equal(t, tc.model, profile.Embedder.Model)
-			if tc.model != "nomic-embed-text:v1.5" {
+			if !strings.Contains(tc.model, "nomic") {
 				require.False(t, ids[profile.CompatibilityID])
 				ids[profile.CompatibilityID] = true
 				require.Equal(t, "server/"+store.LengthPrefixedSHA256(tc.model)+"/search/v1", profile.CompatibilityID)

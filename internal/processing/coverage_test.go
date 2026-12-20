@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/coverage"
-	"go.kenn.io/docbank/internal/emailmime"
 )
 
 var updateFormatCoverage = flag.Bool("update", false, "update the pinned format coverage fixture")
@@ -26,7 +25,7 @@ func TestMetadataQualificationSurvivesToolchainChanges(t *testing.T) {
 	} {
 		t.Run(test.version, func(t *testing.T) {
 			t.Parallel()
-			recipe := emailmime.Recipe()
+			recipe := sourceMetadataEmailRecipe()
 			recipe.GoVersion = test.version
 			assert.Equal(t, test.fingerprint,
 				fingerprintSourceMetadataExtractor(sourceMetadataExtractorDescriptor, recipe),
@@ -46,7 +45,7 @@ func TestMetadataQualificationRejectsParserChanges(t *testing.T) {
 	for _, change := range []string{"local parsers", "email decoder"} {
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
-			descriptor, recipe := sourceMetadataExtractorDescriptor, emailmime.Recipe()
+			descriptor, recipe := sourceMetadataExtractorDescriptor, sourceMetadataEmailRecipe()
 			if change == "local parsers" {
 				descriptor += "-changed"
 			} else {

@@ -21,7 +21,20 @@
     {/if}
   </p>
 {/if}
-{#if status.fallback_reason}
+{#if status.fallback_reason === "models_downloading"}
+  <p class="photo-search-limit" role="status">
+    Downloading photo models (about 650 MB). Showing matches based on photo details. Search again
+    once ready.
+  </p>
+{:else if status.fallback_reason === "index_building"}
+  <p class="photo-search-limit" role="status">
+    Indexing photos. Showing matches based on photo details. Search again once ready.
+  </p>
+{:else if status.fallback_reason === "models_starting"}
+  <p class="photo-search-limit" role="status">
+    Setting up photo search. Showing matches based on photo details. Search again once ready.
+  </p>
+{:else if status.fallback_reason}
   <p class="photo-search-limit" role="status">
     {(
       {

@@ -1,12 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { expect, test, type Page } from "@playwright/test";
+import {
+  fixedTempDir,
+  screenshot,
+  seedOperationIDs,
+  expect,
+  test,
+  type Page,
+} from "./fixed-inputs";
 import type { SnapshotPage as QuerySnapshotPage } from "../src/snapshots.js";
 import { expectReadableTones } from "./tone-contrast.js";
 
@@ -210,7 +217,7 @@ async function resumeRetained(page: Page): Promise<void> {
 }
 
 test("retries an interrupted send from an already-open recovery tab", async ({ page, context }) => {
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-snapshot-workspace-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-snapshot-workspace-"));
   const vault = path.join(workspace, "vault");
   const source = path.join(workspace, "synthetic.txt");
   const run = async (...args: string[]) =>
@@ -304,7 +311,7 @@ test("retries an interrupted send from an already-open recovery tab", async ({ p
 
 for (const outcome of ["success", "response loss"] as const) {
   test(`keeps an action stale across tabs after a late ${outcome}`, async ({ page, context }) => {
-    const workspace = await mkdtemp(path.join(tmpdir(), "docbank-snapshot-workspace-"));
+    const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-snapshot-workspace-"));
     const vault = path.join(workspace, "vault");
     const source = path.join(workspace, "synthetic");
     const checkpoint = path.join(workspace, "action.json");
@@ -473,7 +480,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
   context,
 }) => {
   test.setTimeout(900_000);
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-snapshot-workspace-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-snapshot-workspace-"));
   const vault = path.join(workspace, "vault");
   const source = path.join(workspace, "synthetic", "Workspace review");
   const run = async (...args: string[]) =>
@@ -507,6 +514,31 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     const rawURL = await run("web", "--no-browser");
     const originalURL = queryURL(rawURL, untaggedQuery);
     const api = sessionAPI(originalURL);
+    // Facets freeze with the query. People evidence can finish after text extraction.
+    const waitForIndex = (query: Query) =>
+      expect
+        .poll(
+          async () => {
+            const snapshot = await api.json<QuerySnapshotPage>("/api/v1/workspace/queries", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                query,
+                page_size: 50,
+                facets: ["text_coverage", "person_role"],
+              }),
+            });
+            const text = snapshot.facets.find((facet) => facet.dimension === "text_coverage");
+            const people = snapshot.facets.find((facet) => facet.dimension === "person_role");
+            return {
+              indexed: text?.values.find((value) => value.key === "complete")?.count,
+              people: people?.available,
+            };
+          },
+          { timeout: 120_000 },
+        )
+        .toEqual({ indexed: 1001, people: true });
+    await waitForIndex(untaggedQuery);
     const tags = await api.json<{ items: Tag[] }>("/api/v1/tags?limit=1000&offset=0");
     const reviewTag = tags.items.find((tag) => tag.name === "Review checkpoint");
     const fenceTag = tags.items.find((tag) => tag.name === "Fence marker");
@@ -535,6 +567,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     expect(((await expired.json()) as { code?: unknown }).code).toBe("snapshot_gone");
 
     await page.addInitScript(() => localStorage.setItem("docbank-theme", "dark"));
+    await seedOperationIDs(page);
     await page.goto(originalURL);
     await runSnapshot(page);
     await expect(rangeText("1–100 of 1,001")).toBeVisible();
@@ -571,7 +604,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     await page.getByRole("button", { name: "Previous page", exact: true }).click();
     await expect(rangeText("1–100 of 1,001")).toBeVisible();
     await page.getByRole("region", { name: "Frozen query results" }).scrollIntoViewIfNeeded();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots!, "web-snapshot-workspace.png"),
       animations: "disabled",
     });
@@ -637,7 +670,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     await expect(recovery.getByText("Adds “Review checkpoint” to 1,001 documents.")).toBeVisible();
     await recovery.getByRole("button", { name: "Apply", exact: true }).click();
     await expect(recovery.getByText(/The last request's result is unknown/)).toBeVisible();
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots!, "web-snapshot-action-recovery.png"),
       animations: "disabled",
     });
@@ -705,6 +738,8 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
 
     // A later revision fences a new exact run. It is never refreshed to make
     // the original request apply to changed documents.
+    // Tagging changes revisions and starts another indexing pass.
+    await waitForIndex(reviewQuery);
     await page.goto(queryURL(rawURL, reviewQuery));
     await runSnapshot(page);
     await expect(rangeText("1–100 of 1,001")).toBeVisible();
@@ -729,7 +764,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     await expect(staleRecovery.getByRole("button", { name: /^(Apply|Retry|Resume)$/ })).toHaveCount(
       0,
     );
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots!, "web-snapshot-action-stale.png"),
       animations: "disabled",
     });
@@ -750,7 +785,7 @@ test("snapshot workspace recovers exact real-daemon actions without changing fro
     await expect(
       staleRecovery.getByRole("table", { name: "Documents in this run" }).getByRole("row"),
     ).toHaveCount(2);
-    await page.screenshot({
+    await screenshot(page, {
       path: path.join(screenshots!, "web-snapshot-exact-targets.png"),
       animations: "disabled",
     });

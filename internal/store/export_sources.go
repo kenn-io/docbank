@@ -28,10 +28,10 @@ func ExportMemberHash(members []bundle.Member) string {
 }
 
 func exportTime(t time.Time) string         { return t.UTC().Format(timestampLayout) }
-func exportDeadline(d time.Duration) string { return exportTime(time.Now().Add(d)) }
+func exportDeadline(d time.Duration) string { return exportTime(Now().Add(d)) }
 func exportExpired(value string) bool {
 	t, err := time.Parse(timestampLayout, value)
-	return err != nil || !time.Now().Before(t)
+	return err != nil || !Now().Before(t)
 }
 
 func validateExportSource(r bundle.SourceRequest) error {

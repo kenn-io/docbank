@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, prepareContext, expect, test } from "./fixed-inputs";
 
 const exec = promisify(execFile);
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -58,7 +58,7 @@ function mixedPDF(): Uint8Array {
 
 test("DB19 real pages retain physical alignment across zoom and DPR", async ({ browser }) => {
   test.setTimeout(300000);
-  const scratch = await mkdtemp(path.join(tmpdir(), "docbank-page-browser-"));
+  const scratch = await fixedTempDir(path.join(tmpdir(), "docbank-page-browser-"));
   const vault = path.join(scratch, "vault"),
     inspector = path.join(scratch, "page-inspect");
   const run = async (...args: string[]) =>
@@ -107,6 +107,7 @@ test("DB19 real pages retain physical alignment across zoom and DPR", async ({ b
         deviceScaleFactor: dpr,
         colorScheme: "dark",
       });
+      await prepareContext(context);
       try {
         const page = await context.newPage();
         page.setDefaultTimeout(30000);

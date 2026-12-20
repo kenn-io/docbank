@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/emailpdf"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -28,6 +31,37 @@ func TestEmailPDFUnavailableDoesNotQueueOrFabricateOutput(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
 	require.Contains(t, body, "email_pdf_unavailable")
 	require.Contains(t, body, reason)
+}
+
+func TestEmailPDFRuntimeReportsConfiguration(t *testing.T) {
+	t.Parallel()
+	for _, configured := range []bool{false, true} {
+		t.Run(strconv.FormatBool(configured), func(t *testing.T) {
+			var ready atomic.Bool
+			submit := func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error) {
+				return document.EmailPDFJob{}, nil
+			}
+			ts, _ := newTestServer(t, func(d *api.Deps) {
+				if configured {
+					d.Cfg.EmailPDF = &config.EmailPDFConfig{}
+				}
+				d.EmailPDFStatus = func() (func(context.Context, document.EmailPDFRequest) (document.EmailPDFJob, error), string) {
+					if ready.Load() {
+						return submit, ""
+					}
+					return nil, "renderer unavailable"
+				}
+			})
+			for _, available := range []bool{false, true, false} {
+				ready.Store(available)
+				response, body := do(t, ts, http.MethodGet, "/api/v1/email-pdf/runtime", nil, nil)
+				require.Equal(t, http.StatusOK, response.StatusCode, body)
+				var got api.EmailPDFRuntimeResponse
+				require.NoError(t, json.Unmarshal([]byte(body), &got))
+				require.Equal(t, configured, got.Configured)
+			}
+		})
+	}
 }
 
 type emailPDFTestRenderer []byte

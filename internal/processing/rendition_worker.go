@@ -309,7 +309,7 @@ func NewRenditionWorker(config RenditionWorkerConfig) (*RenditionWorker, error) 
 		return nil, errors.New("rendition worker idle delay must be positive and at most one minute")
 	}
 	if config.Clock == nil {
-		config.Clock = func() time.Time { return time.Now().UTC() }
+		config.Clock = func() time.Time { return store.Now().UTC() }
 	}
 	return &RenditionWorker{
 		catalog: config.Catalog, blobs: config.Blobs, runtime: config.Runtime,
@@ -915,7 +915,7 @@ func (worker *RenditionWorker) classifyProviderError(
 		return worker.endProvider(ctx, claim, work, err, true)
 	}
 	if document.IsRenditionProviderErrorRetryable(err) {
-		if (work.ExecutionIdentity.Authorization.ProviderID == vision.UnderstandingProviderID ||
+		if (work.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID || work.ExecutionIdentity.Authorization.ProviderID == vision.UnderstandingProviderID ||
 			work.ExecutionIdentity.Authorization.ProviderID == vision.ProviderID || work.ExecutionIdentity.Authorization.ProviderID == document.FaceDetectionProviderID) &&
 			providerError.Code() == document.RenditionErrorTransient && providerAttempt >= 3 {
 			return worker.endProvider(ctx, claim, work, err, false)

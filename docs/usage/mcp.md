@@ -57,10 +57,10 @@ docbank agent setup
 docbank agent setup --check
 ```
 
-Setup enables Codex's `mcp_2026_07_28` feature, and Codex then shows an
-under-development feature notice each session. Re-running setup registers the
-read-only tools and replaces extra arguments, including `--allow-*`. To
-configure write tools, use `docbank mcp config`.
+Setup registers the read-only server. It also enables Codex's
+`mcp_2026_07_28` feature, which causes an under-development feature notice each
+session. For how setup handles an existing entry, see
+[`docbank agent setup`](../cli-reference.md#docbank-agent-setup).
 
 For manual setup, print the configuration for your client:
 
@@ -430,6 +430,11 @@ save that checkpoint, scan the vault, and replay after the checkpoint. If you
 receive `changes_cursor_expired`, call `list_changes` without a cursor, save the
 new checkpoint, rescan the vault, and resume with that cursor. See
 [event kinds and retention](../agents/integration.md#react-to-vault-changes).
+
+A watched file can disappear or return unchanged without a `list_changes`
+event. If you cache `list_documents` results with `source_present` set to
+`true`, repeat the filtered scan from the first page periodically or before
+relying on the list. Do this even with a valid cursor and an empty replay.
 
 `list_documents` uses live keyset pagination rather than a snapshot, and a
 mutation between pages can change later membership or order. Each opaque cursor
@@ -1405,8 +1410,11 @@ destination too, because the file might already be saved. After a release error,
 not found confirms removal.
 
 MCP shares the API-key owner with the CLI. Completed jobs still occupy the two
-shared job slots until released or expired, and release does not delete
-originals or local downloads. `export_retained` means a download ticket or lease
+shared job slots until released or cleaned up, and release does not delete
+originals or local downloads. `export_capacity` means no job slot is available
+and no new job was created. Use `get_export_status` for known jobs. Release only
+an unneeded finished job you own, or wait for cleanup. `export_retained`
+means a download ticket or lease
 still holds the archive; retry release after it closes. Retained source and plan
 records share one combined global limit of 32, separate from the job slots. See
 [export limits and recovery](export-bundles.md).

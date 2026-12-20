@@ -1326,6 +1326,16 @@ func TestDaemonStatusRunningProviderNeedsRestart(t *testing.T) {
 }
 
 func TestDaemonStatusMeaningWireValues(t *testing.T) {
+	t.Run("photo setup", func(t *testing.T) {
+		setupFakeDaemon(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"state":"on","active":true,"provider":"local","download_bytes":0,"restart_required":false,"photo_setup":"models_downloading"}`)
+		})
+		require.Equal(t, "models_downloading", readDaemonMeaning(t).PhotoSetup)
+		out, err := runCLI(t, "daemon", "status")
+		require.NoError(t, err)
+		require.Contains(t, out, "Downloading photo models")
+	})
 	t.Run("stopped", func(t *testing.T) {
 		dir := t.TempDir()
 		t.Setenv("DOCBANK_HOME", dir)

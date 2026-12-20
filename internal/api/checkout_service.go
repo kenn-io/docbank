@@ -463,7 +463,7 @@ func observeCheckoutFile(ctx context.Context, root *os.Root, entry store.PhotoCh
 	return err == nil && size == entry.Size && hex.EncodeToString(digest.Sum(nil)) == entry.Hash, err
 }
 func (s PhotoCheckoutService) finish(ctx context.Context, c store.PhotoCheckout, state store.StorageOperationState, failure string) error {
-	return s.Store.FinishPhotoCheckout(ctx, c.ID, c.OperationID, state, "{}", failure, time.Now().Add(30*24*time.Hour))
+	return s.Store.FinishPhotoCheckout(ctx, c.ID, c.OperationID, state, "{}", failure, store.Now().Add(30*24*time.Hour))
 }
 
 func (s PhotoCheckoutService) Run(ctx context.Context, c store.PhotoCheckout, root *os.Root) error {

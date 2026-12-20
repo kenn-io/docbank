@@ -1061,3 +1061,44 @@ func TestPhotoRankedCursorRequiresSnapshotOrUsesHiddenFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestPhotoJumpRejectsIncompatibleRequests(t *testing.T) {
+	t.Parallel()
+	ts, catalog := newTestServer(t, nil)
+	for i := range 2 {
+		name := fmt.Sprintf("jump-guard-%d.jpg", i)
+		_, err := catalog.CreateFile(t.Context(), catalog.RootID(), name, testHash(name), 10, "image/jpeg")
+		require.NoError(t, err)
+	}
+	query := api.QueryPayload(`{"sort":{"field":"capture_time","direction":"desc"}}`)
+	semantic := api.QueryPayload(`{"mode":"semantic","text":"photo","sort":{"field":"capture_time","direction":"desc"}}`)
+	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: query, PageSize: 1})
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	var page api.PhotoBrowsePage
+	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	require.NotEmpty(t, page.NextCursor)
+	cursor := page.NextCursor
+	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: semantic, PageSize: 1})
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	require.NotEmpty(t, page.SnapshotID)
+	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: query, JumpMonth: "2024-12"})
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	for name, tc := range map[string]struct {
+		request api.PhotoBrowseRequest
+		reason  string
+	}{
+		"cursor":    {api.PhotoBrowseRequest{Query: query, JumpMonth: "2024-12", Cursor: cursor}, "jump_month can't be combined with cursor, snapshot_id, or projection"},
+		"snapshot":  {api.PhotoBrowseRequest{Query: semantic, JumpMonth: "2024-12", SnapshotID: page.SnapshotID, PageSize: 1}, "jump_month can't be combined with cursor, snapshot_id, or projection"},
+		"map":       {api.PhotoBrowseRequest{Query: query, JumpMonth: "2024-12", Projection: "map"}, "jump_month can't be combined with cursor, snapshot_id, or projection"},
+		"ascending": {api.PhotoBrowseRequest{Query: api.QueryPayload(`{"sort":{"field":"capture_time","direction":"asc"}}`), JumpMonth: "2024-12"}, "jump_month requires sort capture_time descending"},
+		"semantic":  {api.PhotoBrowseRequest{Query: semantic, JumpMonth: "2024-12"}, "jump_month needs a lexical query"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, tc.request)
+			require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
+			require.Contains(t, body, tc.reason)
+		})
+	}
+}

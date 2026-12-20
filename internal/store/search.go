@@ -827,12 +827,12 @@ type SemanticSearchResolution struct {
 }
 
 // SemanticSearchAuthority pins the exact persisted vector-space descriptor and
-// one active local index generation for a query. WholeSpace permits scoring the
+// one published index generation for a query. WholeSpace permits searching the
 // entire generation; otherwise ANNRows limits scoring to the source-fenced scope.
-// Lease.Generation.Bytes is empty; Opened contains the validated index.
+// Opened reads the leased generation.
 type SemanticSearchAuthority struct {
 	VectorSpace     EmbeddingVectorSpaceRecord
-	Opened          *vectorindex.Generation
+	Opened          *VectorIndexView
 	Lease           VectorIndexReaderLease
 	InputKind       document.EmbeddingInputKind
 	BindingRequired bool
@@ -854,6 +854,11 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 	normalized, err := s.NormalizeSearchOptions(ctx, opts)
 	if err != nil {
 		return SemanticSearchAuthority{}, err
+	}
+	if available, err := s.VectorIndexAvailable(ctx); err != nil {
+		return SemanticSearchAuthority{}, err
+	} else if !available {
+		return SemanticSearchAuthority{}, ErrVectorIndexBackendUnavailable
 	}
 	binding, fingerprints, err := embeddingProfileBindingAuthority(ctx, s.db, profileFingerprint, bindingID)
 	if errors.Is(err, ErrNotFound) && fingerprints.Profile == "" {
@@ -889,12 +894,7 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 		space.QueryFormatter != binding.QueryFormatter || space.ModelInputFingerprint != binding.ModelInput.Fingerprint {
 		return SemanticSearchAuthority{}, errors.New("semantic search vector space does not match profile binding authority")
 	}
-	var opened photoStackOpenedGeneration
-	lease, err := s.acquireVectorIndexGeneration(ctx, vectorSpaceID, owner, at, duration, func(ctx context.Context, q metadataQuerier, id string) (VectorIndexGenerationRecord, error) {
-		var err error
-		opened, err = s.openVectorGeneration(ctx, q, vectorSpaceID, id)
-		return opened.record, err
-	})
+	lease, err := s.AcquireVectorIndexGeneration(ctx, vectorSpaceID, owner, at, duration)
 	if errors.Is(err, ErrNotFound) {
 		return SemanticSearchAuthority{}, ErrVectorIndexUnavailable
 	}
@@ -903,6 +903,11 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 	}
 	release := func() {
 		_ = s.ReleaseVectorIndexGeneration(context.WithoutCancel(ctx), lease.ID, lease.FencingToken, at)
+	}
+	opened, err := s.OpenVectorIndexView(ctx, lease.Generation)
+	if err != nil {
+		release()
+		return SemanticSearchAuthority{}, err
 	}
 	current, annRows, wholeSpace, err := s.semanticSearchAuthorityFence(ctx,
 		profileFingerprint, bindingID, binding.InputKind, vectorSpaceID, normalized, similar)
@@ -921,7 +926,7 @@ func (s *Store) acquireSemanticSearchAuthority(ctx context.Context, profileFinge
 		}
 		space.Descriptor = descriptor
 	}
-	return SemanticSearchAuthority{VectorSpace: space, Opened: opened.index, Lease: lease, InputKind: binding.InputKind,
+	return SemanticSearchAuthority{VectorSpace: space, Opened: opened, Lease: lease, InputKind: binding.InputKind,
 		BindingRequired: binding.Activation == document.EmbeddingRequired,
 		ANNRows:         annRows, WholeSpace: wholeSpace}, nil
 }
@@ -1156,7 +1161,12 @@ func (s *Store) selectedSemanticCompleteVersionsTx(ctx context.Context, tx metad
 func (s *Store) semanticSearchCoverageTx(ctx context.Context, tx metadataQuerier, profileFingerprint, bindingID string,
 	inputKind document.EmbeddingInputKind, vectorSpaceID string, opts SearchOptions,
 ) (required, complete int, retErr error) {
-	required, err := s.liveSearchScopeCount(ctx, tx, opts)
+	var err error
+	if opts.PhotoScope != nil && inputKind == document.EmbeddingInputImage {
+		required, err = s.photoSearchScopeCountTx(ctx, tx, opts)
+	} else {
+		required, err = s.liveSearchScopeCount(ctx, tx, opts)
+	}
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1167,6 +1177,36 @@ func (s *Store) semanticSearchCoverageTx(ctx context.Context, tx metadataQuerier
 		AND eh.profile_fingerprint=$1 AND eh.binding_id=$2 AND eh.input_kind=$3 AND eh.vector_space_id=$4 `+filterSQL,
 		args...).Scan(&complete)
 	return required, complete, err
+}
+
+func (s *Store) photoSearchScopeCountTx(ctx context.Context, tx metadataQuerier, opts SearchOptions) (int, error) {
+	scopeSQL, args := liveSearchScopeSQL(searchFilterSQL(opts, s.postgresSchema != "", 0))
+	quality, err := document.CurrentPhotoQualityFingerprints()
+	if err != nil {
+		return 0, err
+	}
+	args = append(args, quality.GridRecipe)
+	var count int
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) `+scopeSQL+`
+		AND EXISTS (SELECT 1 FROM photo_files f JOIN photo_assets a ON a.display_file_id=f.file_id WHERE f.node_id=n.id AND a.kind='photo' AND a.hidden_at IS NULL)
+		AND NOT EXISTS (SELECT 1 FROM visual_preview_generations g WHERE g.content_version_id=n.current_version_id AND g.recipe_fingerprint=`+fmt.Sprintf("$%d", len(args))+` AND g.state IN ('unsupported','failed'))`, args...).Scan(&count)
+	return count, err
+}
+
+// PhotoSearchScopeCount counts the indexable photos in a search scope, even
+// before a vector index exists.
+func (s *Store) PhotoSearchScopeCount(ctx context.Context, opts SearchOptions) (int, error) {
+	normalized, err := s.NormalizeSearchOptions(ctx, opts)
+	if err != nil {
+		return 0, err
+	}
+	var count int
+	err = s.withSearchOptionsTx(ctx, normalized, func(tx *sql.Tx, normalized SearchOptions) error {
+		var err error
+		count, err = s.photoSearchScopeCountTx(ctx, tx, normalized)
+		return err
+	})
+	return count, err
 }
 
 // ResolveSemanticCandidates applies current-version, live-head, and operator
@@ -2443,19 +2483,8 @@ func (s *Store) withLexicalGenerationReadLease(
 	if s.photoSearchTest != nil && s.photoSearchTest.beforeLexicalReadHook != nil {
 		s.photoSearchTest.beforeLexicalReadHook()
 	}
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
-		return nil, false, fmt.Errorf("acquiring lexical generation connection: %w", err)
-	}
-	active := false
 	var lease *LexicalGenerationLease
 	defer func() {
-		if active {
-			// Roll back even when ctx is canceled so the pooled connection is clean.
-			_, err := conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-			retErr = errors.Join(retErr, err)
-		}
-		retErr = errors.Join(retErr, conn.Close())
 		if lease != nil && (retLease == nil || retErr != nil) {
 			retErr = errors.Join(retErr, lease.Release())
 			retLease = nil
@@ -2467,44 +2496,35 @@ func (s *Store) withLexicalGenerationReadLease(
 	if retainLease {
 		activeBefore, seqBefore = s.lexicalCollectionState()
 	}
-	begin := "BEGIN DEFERRED"
-	if s.postgresSchema != "" {
-		begin = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-	}
-	if _, err := conn.ExecContext(ctx, begin); err != nil {
-		return nil, false, fmt.Errorf("starting lexical generation read: %w", err)
-	}
-	active = true
-	generation, err := readActiveLexicalGeneration(ctx, conn)
-	if errors.Is(err, ErrNotFound) {
-		generationID, generationErr := collectionGenerationTx(ctx, conn)
-		if generationErr != nil {
-			return nil, false, generationErr
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		generation, err := readActiveLexicalGeneration(ctx, tx)
+		if errors.Is(err, ErrNotFound) {
+			generationID, generationErr := collectionGenerationTx(ctx, tx)
+			if generationErr != nil {
+				return generationErr
+			}
+			if generationID != "" {
+				return errors.New("lexical generation changed inside one read snapshot")
+			}
+		} else if err != nil {
+			return err
+		} else {
+			if retainLease && s.beforeLexicalPinHook != nil {
+				s.beforeLexicalPinHook()
+			}
+			var activeAfter bool
+			var seqAfter uint64
+			lease, activeAfter, seqAfter = s.pinLexicalGeneration(generation, retainLease)
+			needsConfirm = retainLease && (activeBefore || activeAfter || seqBefore != seqAfter)
 		}
-		if generationID != "" {
-			return nil, false, errors.New("lexical generation changed inside one read snapshot")
+		if s.photoSearchTest != nil && s.photoSearchTest.afterLexicalPinHook != nil {
+			s.photoSearchTest.afterLexicalPinHook()
 		}
-	} else if err != nil {
-		return nil, false, err
-	} else {
-		if retainLease && s.beforeLexicalPinHook != nil {
-			s.beforeLexicalPinHook()
-		}
-		var activeAfter bool
-		var seqAfter uint64
-		lease, activeAfter, seqAfter = s.pinLexicalGeneration(generation, retainLease)
-		needsConfirm = retainLease && (activeBefore || activeAfter || seqBefore != seqAfter)
-	}
-	if s.photoSearchTest != nil && s.photoSearchTest.afterLexicalPinHook != nil {
-		s.photoSearchTest.afterLexicalPinHook()
-	}
-	if err := fn(conn, generation); err != nil {
+		return fn(tx, generation)
+	})
+	if err != nil {
 		return nil, false, err
 	}
-	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return nil, false, fmt.Errorf("committing lexical generation read: %w", err)
-	}
-	active = false
 	if retainLease {
 		retLease = lease
 	}
@@ -2939,7 +2959,7 @@ func (s *Store) authorizeRenditionPublicationTx(
 		return errors.New("processing consent retained artifact classes do not match rendition build artifacts")
 	}
 	if _, err := s.authorizeProviderOperationTx(
-		ctx, tx, authorization.consent, time.Now().UTC(),
+		ctx, tx, authorization.consent, Now().UTC(),
 	); err != nil {
 		return fmt.Errorf("authorizing rendition publication: %w", err)
 	}

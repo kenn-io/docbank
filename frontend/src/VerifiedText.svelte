@@ -16,7 +16,8 @@
   import { APIError } from "./api-transport.js";
   import { isMarkdown } from "./documentReader.js";
   import { previewEligibility, readVerifiedPreview } from "./download.js";
-  import type { HighlightTerm } from "./query.js";
+  import { meaningSkipsPDFsNote, pdfTextProfile } from "./naturalSearch.js";
+  import { parseMediaType, type HighlightTerm } from "./query.js";
   import {
     resolveRenditionText,
     readVerifiedRenditionText,
@@ -35,6 +36,8 @@
     processingRevision = 0,
     profileName = "",
     observed,
+    textSkipsPDFs = false,
+    meaningSkipsPDFs = false,
     searchContext = false,
     queryKey = "",
     fallback,
@@ -53,6 +56,8 @@
     processingRevision?: number;
     profileName?: string;
     observed?: RenditionObservation;
+    textSkipsPDFs?: boolean;
+    meaningSkipsPDFs?: boolean;
     searchContext?: boolean;
     queryKey?: string;
     fallback?: Snippet;
@@ -77,12 +82,18 @@
   let textBox: HTMLElement | undefined = $state();
   let textFrame = $state<HTMLDivElement>();
   let searchToolbar = $state<HTMLDivElement>();
+  const isPDF = $derived(parseMediaType(source.mimeType) === "application/pdf");
+  // A live PDF under a reader that can't read it gets the PDF reader's text.
+  // A saved result keeps what it recorded, including no text.
+  const requestProfile = $derived(
+    isPDF && textSkipsPDFs && !observed ? pdfTextProfile : profileName,
+  );
   const loadKey = $derived(
     [
       session,
       source.key,
       authorizationRevision,
-      profileName,
+      requestProfile,
       observed?.configuration ?? "",
       observed?.profileFingerprint ?? "",
       observed?.generationID ?? "",
@@ -111,7 +122,7 @@
       session,
       source,
       authorizationRevision,
-      profileName,
+      requestProfile,
       observed,
     }));
     if (!inputs.active) return;
@@ -129,7 +140,7 @@
       inputs.session,
       inputs.source,
       inputs.authorizationRevision,
-      inputs.profileName,
+      inputs.requestProfile,
       inputs.observed,
       controller.signal,
     )
@@ -424,6 +435,7 @@
       >
     </div>
   {/if}
+  {#if meaningSkipsPDFs && isPDF && !searchContext}<p class="setup">{meaningSkipsPDFsNote}</p>{/if}
   {#if queryHighlightError}<p class="notice" class:search-note={searchContext} role="status">
       Query highlights unavailable: {queryHighlightError}
     </p>{/if}
@@ -488,6 +500,7 @@
 <style>
   .verified-text {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-5);
   }
   /* Search context fills Preview, and its text scrolls within the remaining height. */

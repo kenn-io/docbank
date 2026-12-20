@@ -8,11 +8,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -125,7 +125,7 @@ func (p *Provider) Render(
 	if err := ctx.Err(); err != nil {
 		return document.RenditionResult{}, provider.Canceled(err)
 	}
-	startedAt := time.Now().UTC()
+	startedAt := recordtime.Now().UTC()
 	var transcript document.SuppliedTranscript
 	var err error
 	if metadata.InputBinding != "" {
@@ -160,7 +160,7 @@ func (p *Provider) Render(
 	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{
 		Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: metadata.SHA256,
 		OperationID: "supplied-transcript-" + authorization.RenditionRequestFingerprint,
-		StartedAt:   startedAt, CompletedAt: time.Now().UTC(), Warnings: []string{"degraded_provenance"},
+		StartedAt:   startedAt, CompletedAt: recordtime.Now().UTC(), Warnings: []string{"degraded_provenance"},
 		Usage: document.RenditionUsage{
 			Requests: 1, InputBytes: metadata.ByteLength, OutputBytes: int64(len(artifact.Payload)), Units: 1,
 		},

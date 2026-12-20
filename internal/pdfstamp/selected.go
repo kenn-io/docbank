@@ -115,6 +115,10 @@ func StampSelected(ctx context.Context, source io.ReadSeeker, labels []PageLabel
 	return SelectedResult{SHA256: result.SHA256, Size: result.Size, PageCount: result.PageCount, PageMap: selection.PageMap}, nil
 }
 
+// The screenshot build specifies reproducible PDF trailer metadata before
+// verification, hashing and publication.
+var fixtureMetadata func(context.Context, *bytes.Buffer) error
+
 // CombineStamped merges independently stamped source groups in order and
 // verifies the combined page count and exact visible Bates labels before any
 // bytes reach output.
@@ -140,6 +144,11 @@ func CombineStamped(ctx context.Context, groups [][]byte, labels []PageLabel, ou
 	}
 	if err := ctx.Err(); err != nil {
 		return zero, err
+	}
+	if fixtureMetadata != nil {
+		if err := fixtureMetadata(ctx, &staged); err != nil {
+			return zero, err
+		}
 	}
 	pageCount, err := api.PageCount(ctx, bytes.NewReader(staged.Bytes()), stampConfiguration())
 	if err != nil || pageCount != len(labels) {

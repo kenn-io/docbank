@@ -175,7 +175,7 @@ func (s *Store) prepareAuditedMove(
 	}
 	snapshot = auditedMoveSnapshot{
 		authority: authority, scope: scopes[0], nodeSequence: nodeSequence,
-		operationID: operationID, recordedAt: nowRFC3339(),
+		operationID: operationID, recordedAt: catalogTimestamp(),
 		priorNodes: priorNodes, priorSubtree: priorSubtree,
 		priorPaths: priorPaths, subtreeIDs: subtreeIDs,
 	}

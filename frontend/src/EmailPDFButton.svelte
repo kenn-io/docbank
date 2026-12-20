@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from "svelte";
   import { Button, SelectDropdown } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
-  import type { Node, ContentVersion } from "./generated/docbank.js";
+  import { emailPDFRuntime, type Node, type ContentVersion } from "./generated/docbank.js";
   import { retainedEmailPDFs, renderEmailPDF, type EmailPDFReceipt } from "./email-pdf.js";
   import { offerPreparedDownload, prepareEmailPDFDownload } from "./download.js";
 
@@ -21,8 +21,14 @@
   let busy = $state(false);
   let message = $state("");
   let receipts = $state<EmailPDFReceipt[]>([]);
+  let renderable = $state(false);
+  let checking = $state(false);
+  let checkError = $state("");
   const controller = new AbortController();
-  const selected = $derived(receipts.filter((r) => r.binding.recipe.paper === paper));
+  // Without a renderer there's no paper to choose, so every saved PDF is listed.
+  const selected = $derived(
+    renderable ? receipts.filter((r) => r.binding.recipe.paper === paper) : receipts,
+  );
   onDestroy(() => controller.abort());
   onMount(() => {
     void retainedEmailPDFs(session, version.id, controller.signal)
@@ -30,11 +36,30 @@
         receipts = found;
       })
       .catch(report);
+    void checkRuntime();
   });
+  async function checkRuntime(): Promise<void> {
+    checking = true;
+    try {
+      renderable = (await emailPDFRuntime({ session, signal: controller.signal })).configured;
+      checkError = "";
+    } catch (cause) {
+      checkError = failure(cause);
+    } finally {
+      checking = false;
+    }
+  }
+  /** The message to show, or nothing when the panel closed or the session ended. */
+  function failure(cause: unknown): string {
+    if (controller.signal.aborted) return "";
+    if (cause instanceof APIError && cause.status === 401) {
+      onauthfailure(cause);
+      return "";
+    }
+    return cause instanceof Error ? cause.message : String(cause);
+  }
   function report(cause: unknown): void {
-    if (controller.signal.aborted) return;
-    if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
-    else message = cause instanceof Error ? cause.message : String(cause);
+    message = failure(cause) || message;
   }
   async function download(receipt: EmailPDFReceipt): Promise<void> {
     busy = true;
@@ -72,43 +97,80 @@
   }
 </script>
 
-<section aria-label="Exact email PDF" class="email-pdf">
-  <strong>Email PDF</strong>
-  <p>
-    Complete body and quoted text, verified inline images, and attachment inventory. Original EML
-    stays unchanged.
-  </p>
-  <SelectDropdown
-    title="PDF paper"
-    value={paper}
-    options={[
-      { value: "A4", label: "A4 portrait" },
-      { value: "Letter", label: "US Letter portrait" },
-    ]}
-    disabled={busy}
-    onchange={(value) => {
-      paper = value;
-    }}
-  />
-  {#each selected as receipt (receipt.attachment_id)}
-    <Button size="sm" disabled={busy} onclick={() => void download(receipt)}
-      >Download retained PDF · {receipt.output.pages} pages · {receipt.profile_fingerprint.slice(
-        0,
-        8,
-      )}</Button
-    >
-  {/each}
-  <Button size="sm" disabled={busy} onclick={() => void render()}
-    >Render PDF with configured recipe</Button
-  >
-  <p role="status">{message}</p>
-</section>
+{#if renderable || receipts.length || message || checkError}
+  <section aria-label="Exact email PDF" class="email-pdf">
+    <strong>Email PDF</strong>
+    <p>
+      Complete body and quoted text, verified inline images, and attachment inventory. Original EML
+      stays unchanged.
+    </p>
+    {#if renderable}
+      <SelectDropdown
+        title="PDF paper"
+        value={paper}
+        options={[
+          { value: "A4", label: "A4 portrait" },
+          { value: "Letter", label: "US Letter portrait" },
+        ]}
+        disabled={busy}
+        onchange={(value) => {
+          paper = value;
+        }}
+      />
+    {/if}
+    {#each selected as receipt (receipt.attachment_id)}
+      <Button class="retained" size="sm" disabled={busy} onclick={() => void download(receipt)}
+        ><span
+          >Download retained PDF <span class="separator">·</span>
+          <span class="facts"
+            >{renderable ? "" : `${receipt.binding.recipe.paper} · `}{receipt.output
+              .pages}&nbsp;pages&nbsp;·&nbsp;{receipt.profile_fingerprint.slice(0, 8)}</span
+          ></span
+        ></Button
+      >
+    {/each}
+    {#if renderable}
+      <Button size="sm" disabled={busy} onclick={() => void render()}
+        >Render PDF with configured recipe</Button
+      >
+    {/if}
+    <p role="status">{message || checkError}</p>
+    {#if checkError}
+      <Button size="sm" disabled={checking} onclick={() => void checkRuntime()}>Retry</Button>
+    {/if}
+  </section>
+{/if}
 
 <style>
   .email-pdf {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.65rem;
     margin-top: 1rem;
+  }
+  /* A phone is too narrow for the saved PDF's label on one line. */
+  .email-pdf :global(.kit-button__children) {
+    block-size: auto;
+  }
+  .email-pdf :global(.kit-button__children-text) {
+    white-space: normal;
+  }
+  @media (max-width: 640px) {
+    /* The label takes two lines here. Outranks the app's small button padding. */
+    .email-pdf :global(.kit-button.retained) {
+      padding-block: 9px;
+    }
+    /* Break between the action and the PDF's details, not after a separator. */
+    .separator {
+      display: none;
+    }
+    .facts {
+      display: block;
+    }
+  }
+  /* An empty status stays announced to screen readers without taking a gap. */
+  p:empty {
+    position: absolute;
   }
   p {
     margin: 0;

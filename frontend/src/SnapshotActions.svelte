@@ -275,7 +275,7 @@
     {#if results && tag}
       <Disclosure variant="plain" title="Review documents">
         <div class="target-list" {@attach overlayScrollbars({ axis: "both" })}>
-          <Table unsorted ariaLabel="Tag results" class="target-table" zebra={false} scroll="page">
+          <Table unsorted aria-label="Tag results" class="target-table" zebra={false} scroll="page">
             {#snippet header()}<th scope="col">Document</th><th scope="col">Status</th>{/snippet}
             {#snippet children()}
               {#each (results ?? []).slice(offset, offset + 50) as row (row.node_id)}

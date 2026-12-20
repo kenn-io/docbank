@@ -365,7 +365,7 @@
             onclick={() => void editor.refreshXMP()}>Refresh XMP status</Button
           >{/if}
         {#if xmp?.conflict_id}
-          <Table ariaLabel="XMP conflicts" bare unsorted>
+          <Table aria-label="XMP conflicts" bare unsorted>
             <thead
               ><tr>
                 <TableHeaderCell label="Field" /><TableHeaderCell label="Catalog" /><TableHeaderCell

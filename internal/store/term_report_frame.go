@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/report"
@@ -20,6 +19,8 @@ var ErrReportSelectionChanged = errors.New("report selection changed")
 var ErrUnknownReportCollection = errors.New("unknown report collection")
 
 const termReportSearchMissing = "missing"
+
+var reportObservationTime = Now
 
 type termReportVersion struct {
 	identity           report.Identity
@@ -61,7 +62,7 @@ func (s *Store) MaterializeTermReportFrame(
 				return err
 			}
 		}
-		frame = report.Frame{VaultID: s.VaultID(), Request: request, ObservedAt: time.Now().UTC(),
+		frame = report.Frame{VaultID: s.VaultID(), Request: request, ObservedAt: reportObservationTime().UTC(),
 			GenerationKind: "native", CoverageSelection: selection}
 		if generation.ID != "" {
 			frame.GenerationKind = "rendition"

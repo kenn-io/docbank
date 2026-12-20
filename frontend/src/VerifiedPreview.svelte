@@ -32,6 +32,8 @@
     processingRevision = 0,
     profileName = "",
     observed,
+    textSkipsPDFs = false,
+    meaningSkipsPDFs = false,
     activeTab = $bindable("preview"),
     searchContext = false,
     queryKey = "",
@@ -59,6 +61,8 @@
     profileName?: string;
     activeTab?: "preview" | "text" | "duplicates" | "attachments" | "email";
     observed?: RenditionObservation;
+    textSkipsPDFs?: boolean;
+    meaningSkipsPDFs?: boolean;
     searchContext?: boolean;
     queryKey?: string;
     queryTerms?: string[];
@@ -359,6 +363,8 @@
                       authorizationRevision={displayedRevision}
                       {profileName}
                       observed={displayedObservation}
+                      {textSkipsPDFs}
+                      {meaningSkipsPDFs}
                       {queryKey}
                       {queryTerms}
                       {queryHighlightError}
@@ -416,6 +422,8 @@
                       authorizationRevision={displayedRevision}
                       {profileName}
                       observed={displayedObservation}
+                      {textSkipsPDFs}
+                      {meaningSkipsPDFs}
                       {queryKey}
                       {queryTerms}
                       {queryHighlightError}

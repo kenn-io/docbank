@@ -29,6 +29,7 @@ import (
 func registerProcessingRoutes(api huma.API, d Deps) {
 	registerLocalTextRoutes(api, d)
 	registerFaceSetupRoutes(api, d)
+	registerImageReaderRoutes(api, d)
 	registerTextCitationRoute(api, d)
 	registerRedactionPreparationRoute(api, d)
 	registerTextNavigationRoutes(api, d)
@@ -871,6 +872,7 @@ func fromProcessingError(err error) error {
 		{processing.ErrRerankingUnavailable, http.StatusUnprocessableEntity, "reranking_unavailable", "reranking is not configured"},
 		{retrieval.ErrRerankingFailed, http.StatusBadGateway, "reranking_failed", "document reranking failed"},
 		{store.ErrVectorIndexSourceStale, http.StatusConflict, "stale_index", "vector index source changed"},
+		{store.ErrVectorIndexBackendUnavailable, http.StatusConflict, "vector_backend_unavailable", "Semantic search requires pgvector 0.8.0 or later in PostgreSQL. Install pgvector, grant the application login USAGE on the pgvector extension schema if it is in a custom schema, and rerun owner setup and runtime grants."},
 		{store.ErrVectorIndexUnavailable, http.StatusConflict, "index_unavailable", "The search index needs building."},
 		{store.ErrInvalidSupersession, http.StatusUnprocessableEntity, "invalid_supersession", "document validity input or authority is invalid"},
 		{store.ErrInvalidProcessingSourceFence, http.StatusUnprocessableEntity, "validation", "source fence request is invalid"},

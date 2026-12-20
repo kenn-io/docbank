@@ -18,7 +18,8 @@ node node_modules/@playwright/test/cli.js install chromium
 ```
 
 Linux hosts also need Chromium's system dependencies. Terminal captures require
-`tmux`. Run the complete generation from the repository root:
+`tmux`. Install `qpdf` for reproducible Bates exports. Run the complete generation
+from the repository root:
 
 ```sh
 make docs-screenshots
@@ -27,6 +28,11 @@ make docs-screenshots
 The command builds the frontend and Docbank binary in `bin/`, seeds owner-private
 synthetic vaults, captures the real interfaces, stops its daemons, and removes
 the vaults.
+The runner builds with the `screenshots` tag and seeds synthetic identifiers,
+catalog dates, and the import progress checkpoint. The browser and daemon
+share a clock that advances from the same start, including across restarts.
+Run one capture at a time. The runner refuses to reuse an occupied temporary
+directory so it cannot overwrite a retained preview.
 Do not run another build while a capture is using the binary or embedded assets.
 
 With `DOCS_SCREENSHOTS_OUTPUT` set, `make docs-screenshots` runs the same
@@ -59,7 +65,8 @@ Publish through Kennel's managed captures, as described in
    including its filename and embedded metadata.
 2. Accept the reviewed attempt. Kennel publishes exactly that set as one orphan
    `docs-assets` commit whose tree contains the PNG files in the manifest.
-3. Deploy the documentation. Builds read the current `docs-assets` tip.
+3. [Deploy the documentation](../../docs/README.md#how-do-i-deploy-documentation).
+   Builds read the current `docs-assets` tip.
 
 Generated images do not belong on a source branch. Documentation builds never
 generate screenshots.

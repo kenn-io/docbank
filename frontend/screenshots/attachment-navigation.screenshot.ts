@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixed-inputs";
 import type { AttachmentIdentity } from "../src/attachments.js";
 import type { SnapshotPage } from "../src/snapshots.js";
 

@@ -411,7 +411,7 @@ func (s *Store) insertPhotoFileTx(ctx context.Context, tx *sql.Tx, member PhotoF
 	} else if count != 0 {
 		return s.refreshPhotoMemberTx(ctx, tx, member)
 	}
-	fileID, err := newUUIDv4()
+	fileID, err := newDisplayUUID("photo-file")
 	if err != nil {
 		return fmt.Errorf("allocating photo file ID: %w", err)
 	}
@@ -529,7 +529,7 @@ func (s *Store) photoAssetCreateTx(ctx context.Context, tx *sql.Tx, nodeID int64
 // role, and kind the caller has already settled.
 func (s *Store) insertPhotoAssetTx(ctx context.Context, tx *sql.Tx, nodeID int64, role, kind string) (PhotoAsset, error) {
 	now := nowRFC3339()
-	assetID, err := newUUIDv4()
+	assetID, err := newDisplayUUID("photo")
 	if err != nil {
 		return PhotoAsset{}, fmt.Errorf("allocating photo asset ID: %w", err)
 	}

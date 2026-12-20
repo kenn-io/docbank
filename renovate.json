@@ -79,6 +79,14 @@
       "enabled": false
     },
     {
+      "description": [
+        "GLM-OCR freezes the vLLM base image, vLLM version, Dockerfile hash, and deployment fingerprint together across deploy/glmocr and document/glmocr. Update them manually after requalification."
+      ],
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["deploy/glmocr/Dockerfile"],
+      "enabled": false
+    },
+    {
       "matchManagers": ["pep621"],
       "groupName": "Python dependencies",
       "groupSlug": "python-dependencies"
@@ -87,11 +95,6 @@
       "matchDepNames": ["golangci-lint", "golangci/golangci-lint"],
       "groupName": "golangci-lint",
       "groupSlug": "golangci-lint"
-    },
-    {
-      "matchDepNames": ["vercel"],
-      "groupName": "JavaScript dependencies",
-      "groupSlug": "javascript-dependencies"
     },
     {
       "description": ["Group kenn-io releases. The shared release-age preset lets them skip the wait and the weekly window."],
@@ -111,23 +114,13 @@
       "versioningTemplate": "semver"
     },
     {
-      "customType": "regex",
-      "managerFilePatterns": ["/(^|/)\\.github/workflows/deploy-docs\\.yml$/"],
-      "matchStrings": [
-        "npm install --global vercel@(?<currentValue>\\d+\\.\\d+\\.\\d+)"
-      ],
-      "datasourceTemplate": "npm",
-      "depNameTemplate": "vercel",
-      "versioningTemplate": "semver"
-    },
-    {
       "description": [
-        "The PostgreSQL job picks its service image from a matrix include, which the github-actions manager does not read."
+        "Track the PostgreSQL matrix images and the image used without pgvector, which the github-actions manager does not read."
       ],
       "customType": "regex",
       "managerFilePatterns": ["/(^|/)\\.github/workflows/ci\\.yml$/"],
       "matchStrings": [
-        "- version: \\d+\\n\\s+image: (?<depName>[^\\s:@]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+        "image: (?<depName>[^\\s:@]+):(?<currentValue>[^\\s@]+)(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?"
       ],
       "datasourceTemplate": "docker"
     }

@@ -1,6 +1,6 @@
-import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { fixedTempDir, expect, test, type Locator, type Page, type TestInfo } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { inspect, promisify } from "node:util";
@@ -220,7 +220,7 @@ test("finds documents by sender with role chips and a People facet", async ({ pa
     throw new Error("DOCBANK_SCREENSHOT_BINARY must name an absolute branch binary");
   }
   await access(binary);
-  const scratch = await mkdtemp(path.join(tmpdir(), "docbank-role-search-"));
+  const scratch = await fixedTempDir(path.join(tmpdir(), "docbank-role-search-"));
   const vault = path.join(scratch, "vault");
   const run = async (...args: string[]) =>
     (
