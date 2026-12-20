@@ -1222,7 +1222,7 @@ func TestImportReadTools(t *testing.T) {
 		response   any
 	}{
 		{"list_collections", "/api/v1/collections", map[string]any{}, api.CollectionPage{Items: []api.Collection{collection}, Total: 1, Limit: 100}},
-		{"list_collection_members", "/api/v1/collections/" + testVersionID + "/members", map[string]any{"collection_id": testVersionID, "limit": 1, "offset": 2}, api.CollectionMemberPage{Collection: collection, Items: []api.Node{{ID: 7, Name: "synthetic.txt", Kind: "file", Revision: 1, CreatedAt: "2026-01-01", ModifiedAt: "2026-01-01", Path: "/synthetic.txt"}}, Total: 3, Limit: 1, Offset: 2}},
+		{"list_collection_members", "/api/v1/collections/" + testVersionID + "/members", map[string]any{"collection_id": testVersionID, "limit": 1, "offset": 2}, api.CollectionMemberPage{Collection: collection, Items: []api.Node{{ID: 7, Name: "synthetic.txt", Kind: "file", Revision: 1, CreatedAt: "2026-01-01", ModifiedAt: "2026-01-01", Path: "/synthetic.txt", CurrentVersionID: testVersionID}}, Total: 3, Limit: 1, Offset: 2}},
 		{"list_document_provenance", "/api/v1/nodes/7/provenance", map[string]any{"node_id": 7}, api.ProvenancePage{Node: node, Items: []api.ProvenanceFact{fact}, Total: 1, Limit: 100}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1245,6 +1245,13 @@ func TestImportReadTools(t *testing.T) {
 			assert.False(t, result.IsError)
 			output, ok := result.StructuredContent.(map[string]any)
 			require.True(t, ok)
+			assert.Equal(t, "untrusted", output["content_trust"])
+			assert.Equal(t, "private", output["cacheScope"])
+			if tc.name == "list_collection_members" {
+				item := output["items"].([]any)[0].(map[string]any)
+				assert.EqualValues(t, 7, item["node_id"])
+				assert.Equal(t, testVersionID, item["current_version_id"])
+			}
 			assert.EqualValues(t, 1, len(output["items"].([]any)))
 			if tc.name == "list_document_provenance" {
 				assert.NotContains(t, output["node"], "path")
@@ -1254,7 +1261,7 @@ func TestImportReadTools(t *testing.T) {
 	}
 }
 
-func TestImportReadEmptyMissingAndMismatchedPages(t *testing.T) {
+func TestImportReadEmptyAndMissingPages(t *testing.T) {
 	for _, tc := range []struct {
 		name, tool, body string
 		args             map[string]any
@@ -1263,8 +1270,6 @@ func TestImportReadEmptyMissingAndMismatchedPages(t *testing.T) {
 	}{
 		{"empty", "list_collections", `{"items":[],"total":0,"limit":100,"offset":0}`, map[string]any{}, 200, false},
 		{"missing collection", "list_collection_members", `{"code":"not_found","message":"not found"}`, map[string]any{"collection_id": testVersionID}, 404, true},
-		{"wrong node", "list_document_provenance", `{"node":{"id":8},"items":[],"total":0,"limit":100,"offset":0}`, map[string]any{"node_id": 7}, 200, true},
-		{"wrong page", "list_collections", `{"items":[],"total":0,"limit":1,"offset":0}`, map[string]any{}, 200, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

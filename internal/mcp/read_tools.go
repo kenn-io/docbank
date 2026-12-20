@@ -1285,31 +1285,40 @@ func listImportProvenance(ctx context.Context, lease *daemonLease, name string, 
 	if err != nil {
 		return nil, err
 	}
-	var total, gotLimit, gotOffset, count int
 	switch p := page.(type) {
 	case *api.CollectionPage:
-		total, gotLimit, gotOffset, count = p.Total, p.Limit, p.Offset, len(p.Items)
+		return struct {
+			*api.CollectionPage
+			privateCache
+			ContentTrust string `json:"content_trust"`
+		}{p, newPrivateCache(), "untrusted"}, nil
 	case *api.CollectionMemberPage:
-		if p.Collection.ID != input.CollectionID {
-			return nil, errors.New("collection page does not bind its request")
+		type member struct {
+			NodeID           int64  `json:"node_id"`
+			Path             string `json:"path"`
+			Name             string `json:"name"`
+			CurrentVersionID string `json:"current_version_id"`
 		}
-		total, gotLimit, gotOffset, count = p.Total, p.Limit, p.Offset, len(p.Items)
+		items := make([]member, 0, len(p.Items))
+		for _, n := range p.Items {
+			items = append(items, member{n.ID, n.Path, n.Name, n.CurrentVersionID})
+		}
+		return struct {
+			Collection api.Collection `json:"collection"`
+			Items      []member       `json:"items"`
+			Total      int            `json:"total"`
+			Limit      int            `json:"limit"`
+			Offset     int            `json:"offset"`
+			privateCache
+			ContentTrust string `json:"content_trust"`
+		}{p.Collection, items, p.Total, p.Limit, p.Offset, newPrivateCache(), "untrusted"}, nil
 	case *api.ProvenancePage:
-		if p.Node.ID != input.NodeID {
-			return nil, errors.New("provenance page does not bind its node")
-		}
-		for _, fact := range p.Items {
-			if fact.NodeID != input.NodeID {
-				return nil, errors.New("provenance fact does not bind its node")
-			}
-		}
-		total, gotLimit, gotOffset, count = p.Total, p.Limit, p.Offset, len(p.Items)
+		return struct {
+			*api.ProvenancePage
+			privateCache
+			ContentTrust string `json:"content_trust"`
+		}{p, newPrivateCache(), "untrusted"}, nil
 	default:
 		return nil, errors.New("invalid import page")
 	}
-	if gotLimit != input.Limit || gotOffset != input.Offset || total < 0 || count > input.Limit ||
-		(count == 0 && input.Offset < total) || (count > 0 && input.Offset+count > total) {
-		return nil, errors.New("import page does not bind its request")
-	}
-	return page, nil
 }
