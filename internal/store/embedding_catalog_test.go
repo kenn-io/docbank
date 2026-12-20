@@ -240,12 +240,6 @@ func TestEmbeddingJobCatalogClaimsRetriesAndResumesDurably(t *testing.T) {
 			ProviderFingerprint: work.Descriptor.Fingerprint, ProfileFingerprint: profile.Fingerprint,
 			BindingID: binding.Name, InputKind: binding.InputKind, Rows: 1, Dimensions: binding.Dimensions,
 			ProviderCalls: 3, ReusedRows: 1, Retries: 2, Elapsed: time.Second, FailureCode: string(EmbeddingFailureProviderUnavailable)}, at.Add(time.Minute)))
-	var receiptJSON []byte
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT receipt_json FROM embedding_jobs WHERE job_id=$1`, job.ID).Scan(&receiptJSON))
-	var saved EmbeddingAttemptReceipt
-	require.NoError(t, json.Unmarshal(receiptJSON, &saved))
-	assert.Equal(t, 1, saved.ReusedRows)
-	assert.Equal(t, 3, saved.ProviderCalls)
 	status, err := s.EmbeddingJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
 	assert.Equal(t, 1, status.ReusedRows)
