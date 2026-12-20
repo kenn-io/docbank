@@ -1,3 +1,4 @@
+import { expect, type Locator } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { rm } from "node:fs/promises";
 import path from "node:path";
@@ -13,27 +14,36 @@ export function photoFixture(workspace: string, binaryOverride?: string) {
     process.env.DOCBANK_SCREENSHOT_BINARY ??
     path.join(repository, "bin", process.platform === "win32" ? "docbank.exe" : "docbank");
   const vault = path.join(workspace, "vault");
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     DOCBANK_HOME: vault,
     DOCBANK_LOCK_DIR: path.join(workspace, "locks"),
     DOCBANK_TELEMETRY_ENABLED: "0",
   };
-  const run = async (...args: string[]) =>
-    (await exec(binary, args, { cwd: repository, env, timeout: 60_000 })).stdout.trim();
+  const run = async (...args: string[]) => {
+    const result = await exec(binary, args, { cwd: repository, env, timeout: 60_000 });
+    // A resumed import must not allocate IDs used by the first daemon.
+    if (args[0] === "daemon" && args[1] === "stop" && env.DOCBANK_SCREENSHOT_SEED)
+      env.DOCBANK_SCREENSHOT_SEED += "-restart";
+    return result.stdout.trim();
+  };
   const seed = (count = 10_000, ...flags: string[]) =>
     exec(
       "go",
       [
         "run",
         "-tags",
-        "fts5",
+        "fts5 screenshots",
         "./frontend/screenshots/photos-fixture.go",
         ...flags,
         vault,
         String(count),
       ],
-      { cwd: repository, env, timeout: 480_000 },
+      {
+        cwd: repository,
+        env: { ...env, DOCBANK_SCREENSHOT_SEED: process.env.DOCBANK_SCREENSHOT_SEED && "photos" },
+        timeout: 480_000,
+      },
     );
   const dispose = async () => {
     try {
@@ -43,6 +53,17 @@ export function photoFixture(workspace: string, binaryOverride?: string) {
     }
   };
   return { run, seed, dispose };
+}
+
+// A grid thumbnail can appear before the larger fit preview is ready.
+export async function waitForPreviews(images: Locator) {
+  await expect
+    .poll(() =>
+      images.evaluateAll((elements) =>
+        elements.every((image) => (image as HTMLImageElement).naturalWidth > 512),
+      ),
+    )
+    .toBe(true);
 }
 
 export async function withPhotoAPI<T>(url: URL, run: () => Promise<T>): Promise<T> {

@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { photoFixture, repository } from "./photo-fixture.js";
+import { fixedTempDir } from "./fixed-inputs";
 
 export const output = process.env.DOCBANK_PHOTOS_SCREENSHOT_DIR;
 export async function withPhotoFixture(
@@ -10,7 +11,7 @@ export async function withPhotoFixture(
   rejects = false,
   flags: string[] = [],
 ) {
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "photos-proof-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "photos-proof-"));
   const { run, seed, dispose } = photoFixture(workspace);
   try {
     await mkdir(output!, { recursive: true });

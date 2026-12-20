@@ -1,5 +1,5 @@
-import { chromium, expect, test } from "@playwright/test";
-import { mkdir, mkdtemp, readFile, writeFile, stat, utimes } from "node:fs/promises";
+import { fixedTempDir, prepareContext, chromium, expect, test } from "./fixed-inputs";
+import { mkdir, readFile, writeFile, stat, utimes } from "node:fs/promises";
 import path from "node:path";
 import type { PhotoBrowsePage } from "../src/generated/docbank.js";
 import { photoFixture, repository } from "./photo-fixture.js";
@@ -7,10 +7,11 @@ import { photoFixture, repository } from "./photo-fixture.js";
 test("resumes the complete selection and source after a daemon and browser restart", async () => {
   test.setTimeout(180_000);
   await mkdir(path.join(repository, ".superpowers"), { recursive: true });
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "import-resume-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "import-resume-"));
   const fixture = photoFixture(workspace);
   const profile = path.join(workspace, "browser");
   let browser = await chromium.launchPersistentContext(profile);
+  await prepareContext(browser);
   try {
     const files: string[] = [];
     const canvasPage = await browser.newPage();
@@ -127,6 +128,7 @@ test("resumes the complete selection and source after a daemon and browser resta
     await browser.close();
     await fixture.run("daemon", "stop");
     browser = await chromium.launchPersistentContext(profile);
+    await prepareContext(browser);
     const resumed = await open();
     expect(resumed.url.origin).not.toBe(first.url.origin);
     const recovery = resumed.page.getByRole("region", { name: "Interrupted import found" });

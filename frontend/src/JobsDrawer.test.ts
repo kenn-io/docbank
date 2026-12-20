@@ -500,6 +500,27 @@ describe("background jobs drawer", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it("shows a watch reading its folder as checking, even beside a warning", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      jobsResponse([
+        {
+          name: "watch:scans",
+          lane: "watch:scans",
+          status: "running",
+          busy: false,
+          checking: true,
+          error: "earlier scan was slow",
+          started_at: "2026-07-23T12:00:00Z",
+        },
+      ]),
+    );
+    render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
+
+    const warned = within(await screen.findByRole("row", { name: /Watching scans/ }));
+    expect(warned.getByText("Checking")).toBeTruthy();
+    expect(warned.getByText("earlier scan was slow")).toBeTruthy();
+  });
+
   it("shows durable job progress and cancels through the shared Jobs route", async () => {
     const id = "f6730699-23b5-458a-b6d9-11b140ac1f92";
     const placeId = "0b9d8f43-6f0e-4b4a-9d55-2f1c5b2b7c11";

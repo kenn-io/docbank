@@ -514,6 +514,81 @@ var backendSuites = []backendSuite{
 		{"VectorReaderInvalidationRollback", nil, checkVectorReaderInvalidationRollbackPostgres},
 		{"VectorIndexPublicationRollback", nil, checkVectorIndexPublicationRollbackPostgres},
 		{"VectorIndexGenerationSnapshot", nil, checkVectorIndexGenerationSnapshotPostgres},
+		{"VectorIndexViewOrdersEqualScoresByIdentity", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexViewOrdersEqualScoresByIdentity(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexViewOrdersEqualScoresByIdentity(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexUpdatesPublishedGenerationInPlace", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexUpdatesPublishedGenerationInPlace(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexUpdatesPublishedGenerationInPlace(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexRebuildKeepsLeasedGenerationSearchable", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexRebuildKeepsLeasedGenerationSearchable(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexRebuildKeepsLeasedGenerationSearchable(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexConcurrencyAndIsolation", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexConcurrencyAndIsolation(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexConcurrencyAndIsolation(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexLifecycleConform", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexLifecycleConform(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexLifecycleConform(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexPurgeFencesLeasedReader", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexPurgeFencesLeasedReader(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexPurgeFencesLeasedReader(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexSearchRowsAndSimilarRowsExactPostgres", nil, checkVectorIndexSearchRowsAndSimilarRowsExactPostgres},
+		{"VectorIndexHalfvecOverflowPostgres", nil, checkVectorIndexHalfvecOverflowPostgres},
+		{"VectorIndexBrowseSnapshotConsistency", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexBrowseSnapshotConsistency(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexBrowseSnapshotConsistency(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexPhotoReaderSurvivesReclaim", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexPhotoReaderSurvivesReclaim(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexPhotoReaderSurvivesReclaim(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexIncrementalUpdateReplacesMissingStorage", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexIncrementalUpdateReplacesMissingStorage(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexIncrementalUpdateReplacesMissingStorage(t, newPostgresQueryStore)
+		}},
+		{"VectorIndexResumeRejectsPartialStorageLoss", func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexResumeRejectsPartialStorageLoss(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkVectorIndexResumeRejectsPartialStorageLoss(t, newPostgresQueryStore)
+		}},
+		{"DecidePersonCandidatePublishedFaceIndexPostgres", nil, checkDecidePersonCandidatePublishedFaceIndexPostgres},
+		{"VectorIndexOrphanKitReclaimPostgres", nil, checkVectorIndexOrphanKitReclaimPostgres},
+		{"VectorIndexWithoutPgvector", nil, checkVectorIndexWithoutPgvectorPostgres},
 	}},
 
 	{name: "metadata-import", postgres: "native operations", scope: "Owner-only logical import into fresh PostgreSQL, SQLite round trips and derived-state recovery; excludes blob-byte verification, physical pack recovery and public opening.", scenarios: []backendScenario{

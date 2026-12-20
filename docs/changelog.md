@@ -10,15 +10,103 @@ pre-1.0, so public interfaces may still evolve, but vaults created by v0.9.0 and
 later are within the
 [storage compatibility boundary](architecture/storage.md#released-upgrades).
 
-## Unreleased
+## [v0.21.0](https://github.com/kenn-io/docbank/releases/tag/v0.21.0) — 2026-12-14
+
+### Upgrading
+
+- Built-in search by meaning switches its default local model from Nomic to
+  Granite 30M (~87% less indexing CPU); stock Nomic setups migrate and rebuild
+  in the background on next start (using keywords until ready), while
+  customized setups keep their model.
+- Secret files (`DOCBANK_API_KEY_FILE`, `DOCBANK_MCP_HTTP_TOKEN_FILE`,
+  `docbank push --api-key-file`, `pdf_passwords_file`, and Kata `api_key_file`)
+  now share one [safety rule](configuration.md#secret-files), allowing mounted
+  Kubernetes and Docker Swarm secrets while rejecting looser permissions and
+  pipes.
+- Opt-in QuickTime (`.mov`) transcription (`docbank-docling-asr/v4`) and
+  automatic MP4 video embedding (`original_file_automatic`) each require fresh
+  consent; existing MP4 or explicit-only grants do not carry over.
+- In the web app, **Advanced** is renamed to **Filter**, and **Settings** moves
+  from the header gear icon to the sidebar.
+- `docbank document add ""` and `docbank search ... --under ""` now exit with
+  code 2 instead of targeting the working directory or whole vault; pass `.` to
+  import the current directory.
+- Building from source now requires Go 1.27.5 (including Go 1.27.5 and
+  `golang.org/x/net` v0.64.0 security fixes); no database migration is required.
 
 ### New features
 
-- Local MCP agents (over stdio or a direct loopback HTTP listener) can list,
-  search, browse, and read hosted vaults with `list_hosted_vaults`,
-  `search_hosted_vault`, `list_hosted_folder`, and `read_hosted_document`,
-  using this computer's approval. An approval request returns `approval_url`
-  for the person to open.
+- Read hosted vaults from local MCP agents (`list_hosted_vaults`,
+  `search_hosted_vault`, `list_hosted_folder`, `read_hosted_document`) using
+  this computer's approval.
+- Author, verify, approve, rebind, and match versioned Markdown
+  [answer cards](cli-reference.md#docbank-cards-check) with `docbank cards` and
+  MCP `match_answer_cards`.
+- Opt into a local
+  [private search miss log](configuration.md#private-search-miss-log)
+  (`[miss_log]` and `docbank miss-log`) to record, label, and export empty
+  searches.
+- Look up live current documents by SHA-256 hash (and optional byte size) via
+  `GET /api/v1/content-references?live_current=true` and MCP
+  `find_documents_by_hash`.
+- Pass up to eight key `terms` to MCP `answer_question` to retrieve passages
+  when a document uses different words than the question, and see the applied
+  reranker's `profile_id` on reranking receipts in `POST /api/v1/search`,
+  `docbank search --json`, MCP `search_documents`, and `answer_question`.
+- Transcribe QuickTime (`.mov`) movies through Docling with
+  `docbank-docling-asr/v4` (see
+  [Audio and video transcription](configuration.md#audio-and-video-transcription)).
+- Automatically embed eligible MP4 videos (up to 20,000,000 bytes / 20 MB)
+  across a vault with `auto_discover_video = true` on a Voyage `original_file`
+  binding (see
+  [Automatic MP4 embeddings](configuration.md#automatic-mp4-embeddings)).
+- Use Nemotron 3.5 Embed 8B on a shared Kennembed server for semantic text
+  search via `docbank processing local --embedding-server` (see
+  [Set up local text search](usage/document-processing.md#set-up-local-text-search)).
+- Configure photo maps (**Geoapify** or **USGS**) in
+  **Settings → Photos → Maps**, turn on built-in search by meaning directly from
+  the web search hint, and inspect search-by-meaning status (including withdrawn
+  consent) with `docbank daemon status --json`.
+- Reopen an unsent term-report, saved-query, or highlight-list form from the
+  same search in the web app to get back what you typed, with a warning when
+  saving would replace a newer version.
+- Mask individual words in native PDF redaction on pages with thin table or
+  horizontal rules, thin stroked rectangular or rounded frames, and invisible
+  opaque-white paths instead of requiring a whole-page mask.
+- Read Kata issue evidence across any visible project, and append citations to
+  additional projects listed in `[integrations.kata] allowed_projects` (see
+  [Cite documents in Kata](usage/kata-evidence.md)).
+
+### Improvements
+
+- Large photo libraries browse, filter, and search 3x–5x faster.
+- SQLite lexical searches fenced with `fence.content_version_ids` stay fast up
+  to 4,096 IDs instead of timing out on common terms.
+- Failed loads in folders, tags, searches, **Similar documents**, **Permanent
+  audit history**, **Collection quality**, and the search banner now offer
+  **Try again**, **Similar documents** links to **Set up search by meaning**,
+  and expired frozen photo results offer **Refresh results** while keeping your
+  album name.
+- Returning to the Docbank browser tab automatically refreshes the open folder
+  or tag and keeps the selected document when it is still present.
+
+### Bug fixes
+
+- PDFs with ordinary clickable links, such as receipts, invoices, and
+  statements, no longer fail processing with `external_reference`.
+- Opening a search result no longer fails with HTTP 409 while background
+  indexing runs.
+- PDFs without saved page images now display in **Preview** (up to 64 MiB)
+  instead of "Page runtime unavailable", the **Text** tab and search preview
+  show saved text without Markdown escape marks, the file list keeps your sort
+  order across folders, tags, and restarts, and **Redact PDF** appears only once
+  the page helper passes its startup check.
+- Watched folders accept quoted paths copied from Windows Explorer, and dated
+  search reports keep timestamps on the right local day across clock changes.
+- MCP `get_document` returns `stale_version` on replaced or trashed versions,
+  `list_documents` rejects `.` and `..` path segments as invalid arguments, and
+  multi-profile keyword fallback reports `keyword_only_across_profiles` instead
+  of naming an arbitrary profile.
 
 ## [v0.20.0](https://github.com/kenn-io/docbank/releases/tag/v0.20.0) — 2026-12-08
 

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-31
+last_edited: 2026-12-15
 title: Search exports
 description: Export search counts for a date range as CSV, review date evidence, and verify the frozen evidence ZIP.
 ---
@@ -38,6 +38,10 @@ original files or complete retained text instead, use
    date and a source timezone. When you finish, select
    **Create report with these date choices**.
 6. Once counts are ready, download `search-export.csv` or `search-export.zip`.
+
+If you close an unfinished report form before running it, reopening it from the
+same search restores the terms you typed with fresh dates. The draft clears once
+the report runs or you choose **Cancel**.
 
 The vault automatically keeps the latest 100 requests and their compact
 outcomes under **Recent reports**. You can select **Use as draft** to copy an
@@ -216,6 +220,17 @@ are the required fields and optional controls:
 | `coverage_mode` | `strict` (default) rejects incomplete search or family coverage in the date ranges. `available_only` retains the gaps in coverage totals. |
 | `terms` | 1–128 rows. Each has a unique positive `number`, nonempty `expression` of at most 8,192 Unicode characters, `syntax` (`simple` or `advanced`), and `dates.start` / `dates.end` in `YYYY-MM-DD` form. |
 | `date_choices` | Optional evidence-bound choices for captured documents. A reused history request omits these. |
+
+A timestamp with a source timezone that repeats a wall clock uses its first
+occurrence. For a skipped clock it uses the first real instant after the gap.
+For example, `2026-09-06T00:30` in `America/Santiago` resolves to 01:00 on
+September 6, not the previous evening. Date-only values keep their written
+date. A timestamp without a usable source zone stays unresolved unless a
+request or reviewed choice supplies one.
+
+Reports group exact timestamps by calendar-day intervals. If the clock rolls
+back across midnight after a new day starts, a timestamp in the repeated
+part of the previous evening still belongs to the new reporting day.
 
 To target specific documents, copy each current file's node ID, version ID, and
 content hash from the workspace or API, and replace the example request's

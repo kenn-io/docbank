@@ -7,6 +7,7 @@ export const settingsSections = [
   "date-search",
   "photos",
   "search-by-meaning",
+  "photo-descriptions",
   "protected-folders",
   "watched-folders",
 ] as const;

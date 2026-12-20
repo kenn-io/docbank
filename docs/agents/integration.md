@@ -627,6 +627,12 @@ display choices, and hide or unhide operations stay silent. Events carry node
 identity and revision, and an API key can observe file nodes belonging to hidden
 photos. Browser sessions cannot read this feed.
 
+The feed stays silent when only a watched file's presence changes. If the
+file disappears and returns unchanged, its archived document stays in the
+vault but can leave and rejoin a list filtered by `source_present`. Rerun
+the filtered scan periodically or before relying on the list, even with a
+valid cursor and an empty feed.
+
 Replacement declarations and effective-window edits stay silent. The feed
 cannot synchronize a validity cache. Read document validity again when you
 need a current answer. Trash and restore still publish their ordinary events.

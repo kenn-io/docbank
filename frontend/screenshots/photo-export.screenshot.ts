@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -18,7 +18,9 @@ test("selected JPEG and complete-scope PNG export through verified downloads", a
   test.setTimeout(480_000);
   page.setDefaultTimeout(15_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "photo-export-proof-"));
+  const workspace = await fixedTempDir(
+    path.join(repository, ".superpowers", "photo-export-proof-"),
+  );
   const vault = path.join(workspace, "vault");
   const env = {
     ...process.env,

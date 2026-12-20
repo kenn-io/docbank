@@ -118,7 +118,7 @@ func (r *EmailPDFRuntime) Request(ctx context.Context, versionID, generationID, 
 	if err != nil {
 		return store.RenditionJobRequest{}, err
 	}
-	identity, err := document.NewRenditionExecutionIdentityV1(m, pdfAuthorization(d, profile, m, time.Now()), e, rp)
+	identity, err := document.NewRenditionExecutionIdentityV1(m, pdfAuthorization(d, profile, m, store.Now()), e, rp)
 	if err != nil {
 		return store.RenditionJobRequest{}, err
 	}
@@ -183,7 +183,7 @@ type emailPDFProvider struct {
 
 func (p *emailPDFProvider) Descriptor() document.RenditionDescriptor { return p.descriptor }
 func (p *emailPDFProvider) Render(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization) (document.RenditionResult, error) {
-	started := time.Now().UTC()
+	started := store.Now().UTC()
 	fail := func(err error) (document.RenditionResult, error) {
 		e, _ := document.NewRenditionProviderError(document.RenditionErrorUnsupportedInput, 0, err)
 		return document.RenditionResult{}, e
@@ -256,7 +256,7 @@ func (p *emailPDFProvider) Render(ctx context.Context, upload document.Authorize
 			AuthorizationFingerprint:    af, SourceSHA256: p.view.Version.BlobHash,
 			OperationID: "email-pdf-" + authorization.RenditionRequestFingerprint[:24],
 			StartedAt:   started.Format(emailObservationTimeLayout),
-			CompletedAt: time.Now().UTC().Format(emailObservationTimeLayout),
+			CompletedAt: store.Now().UTC().Format(emailObservationTimeLayout),
 			EmailPDF:    &document.EmailPDFOutputV1{BodyPath: h.BodyPath, BodySHA256: h.BodySHA256, BodySize: h.BodySize, PDFSHA256: hash, PDFSize: int64(len(pdf)), Pages: pages},
 			Usage:       document.RenditionUsage{Requests: 1, InputBytes: p.view.Version.Size, OutputBytes: int64(len(pdf)), Units: int64(len(units))},
 		},

@@ -2571,6 +2571,13 @@ func TestEmbeddingWorkerSpacesReconciliationWithoutDelayingQueuedWork(t *testing
 		_, err = worker.ScanOnce(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, 2, passes)
+		worker.RequestReconciliation()
+		_, err = worker.ScanOnce(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 3, passes)
+		_, err = worker.ScanOnce(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 3, passes)
 	})
 }
 
@@ -2809,6 +2816,17 @@ func TestSearchPhotosRanksAndFiltersSupportedQueries(t *testing.T) {
 		require.Empty(t, ranked.FallbackReason)
 		require.True(t, ranked.CoverageIncomplete)
 		require.Len(t, ranked.Members, 4)
+	})
+	t.Run("unindexed scope", func(t *testing.T) {
+		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "unindexed-scope.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
+		require.NoError(t, err)
+		asset, err := f.catalog.PhotoAssetForNode(t.Context(), node.ID)
+		require.NoError(t, err)
+		result, err := service.SearchPhotos(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Filters: query.Filters{AssetIDs: []string{asset.ID}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
+		require.NoError(t, err)
+		require.Equal(t, "semantic", result.ActualMode)
+		require.Empty(t, result.FallbackReason)
+		require.True(t, result.CoverageIncomplete)
 	})
 }
 

@@ -1,7 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { inspect, promisify } from "node:util";
@@ -21,17 +21,18 @@ test("qualifies selected reports and original exports under a mount", async ({ p
     throw new Error("DOCBANK_SCREENSHOT_BINARY must name an absolute branch binary");
   }
   await access(binary);
-  const scratch = await mkdtemp(path.join(tmpdir(), "docbank-report-export-"));
+  const scratch = await fixedTempDir(path.join(tmpdir(), "docbank-report-export-"));
   const vault = path.join(scratch, "vault");
   const basePath = "/archive";
-  const run = async (...args: string[]) =>
+  const runAt = async (vaultPath: string, ...args: string[]) =>
     (
       await exec(binary, args, {
         cwd: repository,
-        env: { ...process.env, DOCBANK_HOME: vault },
+        env: { ...process.env, DOCBANK_HOME: vaultPath },
         timeout: 90_000,
       })
     ).stdout.trim();
+  const run = (...args: string[]) => runAt(vault, ...args);
   const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
   const history = async () => JSON.parse(await run("search-export", "history", "--json"));
   const post = (route: string) =>
@@ -72,6 +73,59 @@ test("qualifies selected reports and original exports under a mount", async ({ p
         return jobs.items.find((job) => job.name === "maintenance:legacy-plain-text")?.status;
       })
       .toBe("completed");
+    await test.step("explain incomplete coverage in a report from Searches", async () => {
+      const testVault = path.join(scratch, "coverage-vault");
+      try {
+        await runAt(testVault, "daemon", "start");
+        await expect
+          .poll(async () => {
+            const jobs: JobList = JSON.parse(await runAt(testVault, "jobs", "--json"));
+            return jobs.items.find((job) => job.name === "maintenance:legacy-plain-text")?.status;
+          })
+          .toBe("completed");
+        const source = path.join(scratch, "coverage.bin");
+        await writeFile(source, Buffer.from([0x00, 0xff, 0x00, 0xff]), { mode: 0o600 });
+        await runAt(testVault, "add", source, "--dest", "/");
+        await page.goto(await runAt(testVault, "web", "--no-browser"));
+        await page.getByRole("button", { name: "Searches", exact: true }).click();
+        const searches = page.getByRole("main", { name: "Searches" });
+        await searches.getByRole("button", { name: "Run report" }).click();
+        await searches.getByRole("textbox", { name: "Expression for term 1" }).fill("billing");
+        const creating = page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === "/api/v1/search-exports" &&
+            response.request().method() === "POST",
+        );
+        await searches.getByRole("button", { name: "Create report", exact: true }).click();
+        const response = await creating;
+        expect(response.status()).toBe(422);
+        expect(await response.json()).toMatchObject({ code: "incomplete_coverage" });
+        const alert = searches.getByRole("alert");
+        await expect(alert).toBeVisible();
+        await screenshot(page, { path: path.join(captures!, "coverage-refusal.png") });
+        await expect(alert).toContainText("Options");
+        await expect(alert).toContainText("Count available text");
+        await searches.getByText("Options", { exact: true }).click();
+        await expect(
+          searches.getByRole("combobox", { name: /^Missing information:/ }),
+        ).toHaveAccessibleName("Missing information: Stop report");
+        await searches.getByRole("combobox", { name: /^Missing information:/ }).click();
+        await page.getByRole("option", { name: "Count available text", exact: true }).click();
+        const retrying = page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === "/api/v1/search-exports" &&
+            response.request().method() === "POST",
+        );
+        await searches.getByRole("button", { name: "Create report", exact: true }).click();
+        const retry = await retrying;
+        expect(retry.status()).toBe(200);
+        await expect(
+          searches.locator("p.tool-muted").filter({ hasText: "1 missing text" }),
+        ).toContainText("0 with incomplete relationships");
+      } finally {
+        await runAt(testVault, "daemon", "stop");
+      }
+    });
     const sources = new Map([
       ["one.txt", Buffer.from("alpha. Document dated 2024-05-06.\n")],
       ["two.txt", Buffer.from("beta. Document dated 2024-05-06. Document dated 2024-06-07.\n")],
@@ -280,7 +334,7 @@ test("qualifies selected reports and original exports under a mount", async ({ p
       await exportDrawer
         .getByRole("button", { name: "Download ZIP", exact: true })
         .scrollIntoViewIfNeeded();
-      await page.screenshot({
+      await screenshot(page, {
         path: path.join(captures!, "export-ready.png"),
         animations: "disabled",
       });
@@ -363,7 +417,7 @@ test("qualifies selected reports and original exports under a mount", async ({ p
         reason: "Use the first stated document date.",
       };
       await review.scrollIntoViewIfNeeded();
-      await page.screenshot({
+      await screenshot(page, {
         path: path.join(captures!, "date-review.png"),
         animations: "disabled",
       });
@@ -430,7 +484,7 @@ test("qualifies selected reports and original exports under a mount", async ({ p
         "3 in date ranges · 2 searchable · 1 missing text · 0 with incomplete relationships · 1 dated from vault records · expires",
       );
       await table.scrollIntoViewIfNeeded();
-      await page.screenshot({
+      await screenshot(page, {
         path: path.join(captures!, "report-counts.png"),
         animations: "disabled",
       });
@@ -608,10 +662,10 @@ print('Verified report evidence, CSV and all three original byte streams')
       ).toContainText(
         "The report didn't run. Some selected documents have a different version or are no longer available.",
       );
-      await page.screenshot({ path: path.join(captures!, "selection-before.png") });
+      await screenshot(page, { path: path.join(captures!, "selection-before.png") });
       await drawer.getByRole("button", { name: "Refresh selection" }).click();
       await expect(drawer.getByText(/^Selected:/)).toBeVisible();
-      await page.screenshot({ path: path.join(captures!, "selection-after.png") });
+      await screenshot(page, { path: path.join(captures!, "selection-after.png") });
       const include = drawer.getByRole("checkbox", { name: "Include current version" });
       await expect(include).not.toBeChecked();
       await include.check();
@@ -619,7 +673,7 @@ print('Verified report evidence, CSV and all three original byte streams')
       await expect(
         drawer.getByRole("status").filter({ hasText: "Selection updated" }),
       ).toBeVisible();
-      await page.screenshot({ path: path.join(captures!, "selection-updated.png") });
+      await screenshot(page, { path: path.join(captures!, "selection-updated.png") });
       await expect(drawer.getByRole("table", { name: "Search report counts" })).toHaveCount(0);
       expect(await history()).toEqual(before);
     });

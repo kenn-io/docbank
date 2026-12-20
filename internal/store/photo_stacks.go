@@ -440,7 +440,6 @@ func (s *Store) PhotoStackGroups(ctx context.Context, ids []string, hidden bool,
 		}
 		position[id] = i
 	}
-	ctx = s.snapshotVectorCache(ctx)
 	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
 		if hidden {
 			if _, err := s.hiddenSession(ctx, tx); err != nil {
@@ -521,7 +520,7 @@ func checkPhotoStackTargetTx(ctx context.Context, tx *sql.Tx, wanted PhotoAuthor
 // DecidePhotoStack applies one decision to an observed stack in one
 // transaction. The submitted members must still form one stack under the
 // stored folder and capture keys, and every file must keep its observed revision.
-func (s *Store) DecidePhotoStack(ctx context.Context, request PhotoStackDecision) (PhotoAuthoredReceipt, error) {
+func (s *Store) DecidePhotoStack(ctx context.Context, request PhotoStackDecision) (receipt PhotoAuthoredReceipt, err error) {
 	if !slices.Contains(request.AssetIDs, request.CurrentID) {
 		return PhotoAuthoredReceipt{}, fmt.Errorf("%w: current_id must belong to asset_ids", ErrInvalidPhotoAsset)
 	}
@@ -534,8 +533,7 @@ func (s *Store) DecidePhotoStack(ctx context.Context, request PhotoStackDecision
 		}
 	}
 	var vectors *photoStackVectorReader
-	ctx = s.snapshotVectorCache(ctx)
-	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
 		var err error
 		vectors, err = s.newPhotoStackVectorReader(ctx, tx)
 		return err
@@ -543,21 +541,24 @@ func (s *Store) DecidePhotoStack(ctx context.Context, request PhotoStackDecision
 	if err != nil {
 		return PhotoAuthoredReceipt{}, err
 	}
+	defer func() { err = errors.Join(err, vectors.Close(ctx)) }()
 	return s.decidePhotoStack(ctx, request, vectors)
 }
 
 func (s *Store) decidePhotoStack(ctx context.Context, request PhotoStackDecision, vectors *photoStackVectorReader) (PhotoAuthoredReceipt, error) {
 	var result PhotoAuthoredReceipt
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) (txErr error) {
 		heads, err := vectorHeads(ctx, tx, "image")
 		if err != nil {
 			return err
 		}
 		if !maps.Equal(heads, vectors.heads) {
-			vectors, err = s.newPhotoStackVectorReader(ctx, tx)
+			reopened, err := s.newPhotoStackVectorReader(ctx, tx)
 			if err != nil {
 				return err
 			}
+			defer func() { txErr = errors.Join(txErr, reopened.Close(ctx)) }()
+			vectors = reopened
 		}
 		if request.Hidden {
 			if _, err := s.hiddenSession(ctx, tx); err != nil {
@@ -1191,45 +1192,43 @@ func (p *photoStackPager) fill(ctx context.Context, page *PhotoBrowsePage, group
 	return nil
 }
 
-// frontier fingerprints eligible stacks that could gain members across an
-// issued cursor. Future-only stacks stay outside this live paging boundary.
-func (p *photoStackPager) frontier(ctx context.Context, boundary *PhotoBrowsePosition) (fingerprint string, err error) {
-	hash := sha256.New()
+// crossing finds the eligible components that can affect a paging boundary.
+func (p *photoStackPager) crossing(ctx context.Context, boundary *PhotoBrowsePosition) (components [][]photoStackFrame, err error) {
 	if !boundary.Missing {
 		low, _ := photoStackReach(boundary.Key, p.reach, false)
 		high, _ := photoStackReach(boundary.Key, p.reach, true)
 		from, _, _ := photoBrowseOrderForBackend("capture_time", p.scope.postgres)
 		statement, args, err := p.scope.bind(`SELECT a.asset_id,pl.folder_key,pl.sort_key,`+photoStackCameraColumns+`,`+photoStackFileCount+`,COALESCE(mg.extractor_fingerprint,'') FROM `+from+p.scope.queue+` WHERE `+p.scope.where()+` AND a.kind='photo' AND pl.folder_key IS NOT NULL AND pl.sort_key>=? AND pl.sort_key<=?`, low, high)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		rows, err := p.q.QueryContext(ctx, statement, args...)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		defer func() { err = errors.Join(err, rows.Close()) }()
-		var seeds, members []photoStackFrame
+		var seeds []photoStackFrame
 		for rows.Next() {
 			var frame photoStackFrame
 			var actual string
 			if err := rows.Scan(&frame.AssetID, &frame.Folder, &frame.SortKey, &frame.CameraMake, &frame.CameraModel, &frame.BodySerialNumber, &frame.Files, &actual); err != nil {
-				return "", errors.Join(err, rows.Close())
+				return nil, errors.Join(err, rows.Close())
 			}
 			frame.applyMetadataFingerprint(actual, p.fingerprint)
 			seeds = append(seeds, frame)
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return "", err
+			return nil, err
 		}
 		if err := p.hydrateFrames(ctx, seeds); err != nil {
-			return "", err
+			return nil, err
 		}
 		seen := map[*photoStackComponent]bool{}
 		position := photoStackFrame{AssetID: boundary.AssetID, SortKey: boundary.Key}
 		for _, seed := range seeds {
 			component, err := p.component(ctx, seed)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			if seen[component] || !eligiblePhotoStack(component.frames) {
 				continue
@@ -1242,13 +1241,28 @@ func (p *photoStackPager) frontier(ctx context.Context, boundary *PhotoBrowsePos
 			edge, _ := photoStackReach(boundary.Key, p.gap, p.descending)
 			near := !p.descending && last.SortKey >= edge || p.descending && last.SortKey <= edge
 			if p.compare(first, position) <= 0 && near {
-				members = append(members, component.frames...)
+				components = append(components, component.frames)
 			}
 		}
-		slices.SortFunc(members, comparePhotoStackFrames)
-		for _, frame := range members {
-			_, _ = fmt.Fprintf(hash, "%q %q %q %q %q %q %d\n", frame.Folder, frame.CameraMake, frame.CameraModel, frame.BodySerialNumber, frame.AssetID, frame.SortKey, frame.Files)
-		}
+	}
+	return components, nil
+}
+
+// frontier fingerprints eligible stacks that could gain members across an
+// issued cursor. Future-only stacks stay outside this live paging boundary.
+func (p *photoStackPager) frontier(ctx context.Context, boundary *PhotoBrowsePosition) (string, error) {
+	components, err := p.crossing(ctx, boundary)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.New()
+	var members []photoStackFrame
+	for _, component := range components {
+		members = append(members, component...)
+	}
+	slices.SortFunc(members, comparePhotoStackFrames)
+	for _, frame := range members {
+		_, _ = fmt.Fprintf(hash, "%q %q %q %q %q %q %d\n", frame.Folder, frame.CameraMake, frame.CameraModel, frame.BodySerialNumber, frame.AssetID, frame.SortKey, frame.Files)
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
@@ -1264,17 +1278,47 @@ func (s *Store) listPhotoStackPage(
 	ctx context.Context, q metadataQuerier, scope photoBrowseScope, gap int, descending bool, size int,
 	boundary *PhotoBrowsePosition, identity string,
 	readRaw func(*PhotoBrowsePosition, int) ([]PhotoBrowseRow, error), page *PhotoBrowsePage, fingerprint string,
+	jump bool, sessionEdge func(*PhotoBrowsePosition) (*PhotoBrowsePosition, error),
 ) (err error) {
 	vectors, err := s.newPhotoStackVectorReader(ctx, q)
 	if err != nil {
 		return err
 	}
+	defer func() { err = errors.Join(err, vectors.Close(ctx)) }()
 	pager, err := newPhotoStackPager(ctx, q, scope, gap, descending, fingerprint, vectors)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, pager.Close()) }()
-	if boundary != nil {
+	if jump && boundary != nil {
+		for boundary != nil {
+			previous := boundary.Key
+			if sessionEdge != nil {
+				boundary, err = sessionEdge(boundary)
+				if err != nil || boundary == nil {
+					break
+				}
+			}
+			components, crossErr := pager.crossing(ctx, boundary)
+			if crossErr != nil {
+				return crossErr
+			}
+			for _, component := range components {
+				first := slices.MinFunc(component, pager.compare)
+				last := slices.MaxFunc(component, pager.compare)
+				if first.SortKey > boundary.Key && last.SortKey <= boundary.Key {
+					boundary.Key = first.SortKey
+				}
+			}
+			if boundary.Key == previous {
+				break
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if boundary != nil && !jump {
 		frontier, err := pager.frontier(ctx, boundary)
 		if err != nil {
 			return err

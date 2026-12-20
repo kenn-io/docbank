@@ -182,10 +182,10 @@ func TestPhotoEventsSignalWhatPhotosRead(t *testing.T) {
 		source.ManifestChecksum, "photo-events-worker", now, time.Minute)
 	require.NoError(t, err)
 	require.True(t, claimed)
-	generation := vectorIndexGenerationFixture("photo-events-publication", source, []byte("index"), now)
-	require.NoError(t, vectorStore.StageVectorIndexGeneration(t.Context(), claim, generation, now))
+	generation := stageVectorIndexForTest(t, vectorStore, claim, source, now, vectorIndexPublish{})
 	vectorEvents := watchPhotoChanges(t, vectorStore)
-	require.NoError(t, vectorStore.PublishVectorIndexGeneration(t.Context(), claim, generation.ID, now))
+	_, err = vectorStore.PublishVectorIndexGeneration(t.Context(), claim, generation.GenerationID, now)
+	require.NoError(t, err)
 	requirePhotoSignal(t, vectorEvents, "vector index publication")
 }
 
@@ -194,7 +194,7 @@ func TestPhotoEventsIgnoreBookkeeping(t *testing.T) {
 	s, _, source := newPublishedVectorIndexFixture(t)
 	now := time.Now().UTC()
 	node := browsePhotoNode(t, s, "portrait.jpg", catalogSourceHash, "image/jpeg")
-	require.NoError(t, putVectorIndexGenerationForTest(t, s, vectorIndexGenerationFixture("active", source, []byte("index"), now)))
+	publishVectorIndexForTest(t, s, source.VectorSpaceID, now, vectorIndexPublish{})
 	execStorageTx(t, s, `INSERT OR IGNORE INTO text_extraction_queue(blob_hash,next_attempt_at) SELECT hash,'2026-01-01T00:00:00Z' FROM blobs LIMIT 1`)
 	events := watchPhotoChanges(t, s)
 	for name, write := range map[string]func(){

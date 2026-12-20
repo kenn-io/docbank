@@ -60,7 +60,7 @@ type Backfill[T any] struct {
 	Mutate func(ctx context.Context, fn func() error) error
 	// Logger receives retry warnings. It may be nil.
 	Logger *slog.Logger
-	// Now supplies the clock; nil means time.Now.
+	// Now supplies the clock; nil means store.Now.
 	Now func() time.Time
 	// Control supplies pause and concurrency settings; nil means unpaused with
 	// concurrency 1.
@@ -296,7 +296,7 @@ func (b *Backfill[T]) mutate(ctx context.Context, fn func() error) error {
 
 func (b *Backfill[T]) now() time.Time {
 	if b.Now == nil {
-		return time.Now().UTC()
+		return store.Now().UTC()
 	}
 	return b.Now()
 }

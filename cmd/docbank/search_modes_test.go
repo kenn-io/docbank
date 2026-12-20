@@ -75,16 +75,8 @@ func TestSearchModesRequireExplicitBindingWhenProfileIsAmbiguous(t *testing.T) {
 }
 
 func TestSearchRerankFlagEntersProcessingSearch(t *testing.T) {
-	flag := searchCmd.Flags().Lookup("rerank")
-	require.NotNil(t, flag)
-	searchRerank = false
-	require.NoError(t, flag.Value.Set("false"))
-	flag.Changed = false
-	t.Cleanup(func() {
-		searchRerank = false
-		_ = flag.Value.Set("false")
-		flag.Changed = false
-	})
+	resetFlags(searchCmd)
+	t.Cleanup(func() { resetFlags(searchCmd) })
 	require.False(t, documentSearchFlagsChanged(searchCmd))
 	require.NoError(t, searchCmd.Flags().Set("rerank", "true"))
 	assert.True(t, documentSearchFlagsChanged(searchCmd))

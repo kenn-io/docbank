@@ -3252,6 +3252,12 @@ export interface EmailPDFRequest {
   version_id: string;
 }
 
+export interface EmailPDFRuntimeResponse {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  configured: boolean;
+}
+
 export interface EmailPending {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -3717,6 +3723,93 @@ export interface HighlightSetV1Schema {
   v?: HighlightSetV1SchemaV;
 }
 
+export interface ImageReaderApplyRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  consent: boolean;
+  /** @pattern ^[0-9a-f]{64}$ */
+  plan_fingerprint: string;
+}
+
+export interface ProcessingRuntimeDisclosure {
+  /**
+     * @minLength 1
+     * @maxLength 1024
+     */
+  deployment: string;
+  /**
+     * @minLength 1
+     * @maxLength 1024
+     */
+  endpoint: string;
+  /**
+     * @minLength 1
+     * @maxLength 1024
+     */
+  immediate_processor: string;
+  /** @maxItems 64 */
+  metadata_classes: string[];
+  /** @maxLength 1024 */
+  model?: string;
+  /** @maxLength 1024 */
+  model_revision?: string;
+  /** @maxItems 64 */
+  retained_artifact_roles: string[];
+  /**
+     * @minLength 1
+     * @maxLength 1024
+     */
+  ultimate_processor: string;
+  /** @maxLength 1024 */
+  vector_space?: string;
+}
+
+export interface ProcessingFlowHop {
+  capability: string;
+  disclose_filename: boolean;
+  filename?: string;
+  input_classes: string[];
+  provider_id: string;
+  runtime_disclosure: ProcessingRuntimeDisclosure;
+  trust_boundary: string;
+}
+
+export interface LocalTextProfilePlan {
+  fingerprint: string;
+  name: string;
+}
+
+export interface LocalTextTarget {
+  embedding_dimensions: number;
+  embedding_model: string;
+  embedding_server: string;
+  server: string;
+}
+
+export interface ImageReaderPlan {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  download_bytes?: number;
+  enabled?: boolean;
+  fingerprint: string;
+  flow: ProcessingFlowHop[];
+  managed: boolean;
+  manager: string;
+  model: string;
+  models: string[];
+  profile: string;
+  profile_fingerprint: string;
+  profiles?: LocalTextProfilePlan[];
+  provider: string;
+  retained?: string[];
+  retained_classes: string[];
+  scope: string;
+  server: string;
+  target?: LocalTextTarget;
+  vault_uid: string;
+  vector_effect: string;
+}
+
 export type IngestEventType = typeof IngestEventType[keyof typeof IngestEventType];
 
 
@@ -3900,6 +3993,8 @@ export interface Job {
   can_cancel?: boolean;
   can_set_concurrency: boolean;
   cancel_requested?: boolean;
+  /** Whether the job is checking its source folder. */
+  checking?: boolean;
   checkout_results?: JobCheckoutResults;
   completed_objects?: number;
   concurrency?: number;
@@ -3993,61 +4088,6 @@ export interface LocalTextApplyRequest {
   server: LocalTextApplyRequestServer;
 }
 
-export interface ProcessingRuntimeDisclosure {
-  /**
-     * @minLength 1
-     * @maxLength 1024
-     */
-  deployment: string;
-  /**
-     * @minLength 1
-     * @maxLength 1024
-     */
-  endpoint: string;
-  /**
-     * @minLength 1
-     * @maxLength 1024
-     */
-  immediate_processor: string;
-  /** @maxItems 64 */
-  metadata_classes: string[];
-  /** @maxLength 1024 */
-  model?: string;
-  /** @maxLength 1024 */
-  model_revision?: string;
-  /** @maxItems 64 */
-  retained_artifact_roles: string[];
-  /**
-     * @minLength 1
-     * @maxLength 1024
-     */
-  ultimate_processor: string;
-  /** @maxLength 1024 */
-  vector_space?: string;
-}
-
-export interface ProcessingFlowHop {
-  capability: string;
-  disclose_filename: boolean;
-  filename?: string;
-  input_classes: string[];
-  provider_id: string;
-  runtime_disclosure: ProcessingRuntimeDisclosure;
-  trust_boundary: string;
-}
-
-export interface LocalTextProfilePlan {
-  fingerprint: string;
-  name: string;
-}
-
-export interface LocalTextTarget {
-  embedding_dimensions: number;
-  embedding_model: string;
-  embedding_server: string;
-  server: string;
-}
-
 export interface LocalTextPlan {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -4086,6 +4126,16 @@ export interface LocalTextPlanRequest {
   server: LocalTextPlanRequestServer;
 }
 
+export type LocalTextStatusPhotoSetup = typeof LocalTextStatusPhotoSetup[keyof typeof LocalTextStatusPhotoSetup];
+
+
+export const LocalTextStatusPhotoSetup = {
+  '': '',
+  models_starting: 'models_starting',
+  models_downloading: 'models_downloading',
+  provider_unavailable: 'provider_unavailable',
+} as const;
+
 export type LocalTextStatusProvider = typeof LocalTextStatusProvider[keyof typeof LocalTextStatusProvider];
 
 
@@ -4096,15 +4146,38 @@ export const LocalTextStatusProvider = {
   configured: 'configured',
 } as const;
 
+export type LocalTextStatusReason = typeof LocalTextStatusReason[keyof typeof LocalTextStatusReason];
+
+
+export const LocalTextStatusReason = {
+  '': '',
+  consent_withdrawn: 'consent_withdrawn',
+} as const;
+
+export type LocalTextStatusState = typeof LocalTextStatusState[keyof typeof LocalTextStatusState];
+
+
+export const LocalTextStatusState = {
+  on: 'on',
+  off: 'off',
+  awaiting_restart: 'awaiting_restart',
+  starting: 'starting',
+  failed: 'failed',
+  unreadable: 'unreadable',
+} as const;
+
 export interface LocalTextStatus {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   active: boolean;
   download_bytes: number;
+  photo_setup?: LocalTextStatusPhotoSetup;
   provider: LocalTextStatusProvider;
+  reason?: LocalTextStatusReason;
   rebuilding?: boolean;
   restart_required: boolean;
   server?: string;
+  state?: LocalTextStatusState;
 }
 
 export interface LookupPhotoFlagsRequest {
@@ -7043,6 +7116,11 @@ export interface PhotoBrowseRequest {
   facets?: PhotoBrowseRequestFacetsItem[];
   hidden?: boolean;
   /**
+     * Start a Captured, newest first list at this month.
+     * @pattern ^[0-9]{4}-(0[1-9]|1[0-2])$
+     */
+  jump_month?: string;
+  /**
      * Maximum 1000 only with projection: "map"; 250 otherwise.
      * @minimum 1
      * @maximum 1000
@@ -8011,9 +8089,13 @@ export interface ProcessingProfileSummary {
   fingerprint: string;
   media_fallback_bindings?: ProcessingProfileSummaryMediaFallbackBindings;
   name: string;
+  /** Embedding bindings that never see a PDF */
+  pdf_skipping_bindings?: string[];
   query_embedding_bindings: string[];
   rendition: boolean;
   reranking_available?: boolean;
+  /** The profile has no text reader that can read PDFs */
+  text_skips_pdfs?: boolean;
 }
 
 export interface Profile {
@@ -13700,6 +13782,30 @@ export const getGetEmailPDFJobUrl = (jobId: string,) => {
 export const getEmailPDFJob = async (jobId: string, options?: Parameters<typeof sessionJSON>[1]): Promise<EmailPDFJobState> => {
 
   return sessionJSON<EmailPDFJobState>(getGetEmailPDFJobUrl(jobId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getEmailPDFRuntimeUrl = () => {
+
+
+
+
+  return `/api/v1/email-pdf/runtime`
+}
+
+/**
+ * @summary Report whether email PDF rendering is configured
+ */
+export const emailPDFRuntime = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<EmailPDFRuntimeResponse> => {
+
+  return sessionJSON<EmailPDFRuntimeResponse>(getEmailPDFRuntimeUrl(),
   {
     ...options,
     method: 'GET'
@@ -20642,6 +20748,130 @@ return sessionJSON<LocalTextPlan>(getApplyFacesUrl(),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
     body: JSON.stringify(faceSetupApplyRequest)
+  }
+);}
+
+
+
+export const getPlanPDFReaderUrl = () => {
+
+
+
+
+  return `/api/v1/processing/image-reader/pdf/plans`
+}
+
+/**
+ * @summary Preview scanned PDF reading setup
+ */
+export const planPDFReader = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<ImageReaderPlan> => {
+
+  return sessionJSON<ImageReaderPlan>(getPlanPDFReaderUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export const getApplyPDFReaderUrl = () => {
+
+
+
+
+  return `/api/v1/processing/image-reader/pdf/setup`
+}
+
+/**
+ * @summary Enable scanned PDF reading
+ */
+export const applyPDFReader = async (imageReaderApplyRequest: ImageReaderApplyRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<ImageReaderPlan> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<ImageReaderPlan>(getApplyPDFReaderUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(imageReaderApplyRequest)
+  }
+);}
+
+
+
+export const getPlanImageReaderUrl = () => {
+
+
+
+
+  return `/api/v1/processing/image-reader/plans`
+}
+
+/**
+ * @summary Preview photo descriptions setup
+ */
+export const planImageReader = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<ImageReaderPlan> => {
+
+  return sessionJSON<ImageReaderPlan>(getPlanImageReaderUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export const getApplyImageReaderUrl = () => {
+
+
+
+
+  return `/api/v1/processing/image-reader/setup`
+}
+
+/**
+ * @summary Enable photo descriptions
+ */
+export const applyImageReader = async (imageReaderApplyRequest: ImageReaderApplyRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<ImageReaderPlan> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<ImageReaderPlan>(getApplyImageReaderUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(imageReaderApplyRequest)
   }
 );}
 

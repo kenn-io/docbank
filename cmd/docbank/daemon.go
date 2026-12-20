@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/docbank/internal/recordtime"
 	kitdaemon "go.kenn.io/kit/daemon"
 	kitlogging "go.kenn.io/kit/logging"
 	"go.kenn.io/kit/packstore"
@@ -127,6 +128,13 @@ func startVectorIndexWorker(starter embeddingJobStarter,
 	return starter.StartWorker("process:vector-indexes", worker.Run)
 }
 
+// vectorIndexTransientError reports store errors that a later attempt fixes.
+// The index worker stops a scan on them instead of reporting one space, and
+// does not replace a generation because of them.
+func vectorIndexTransientError(isBusy func(error) bool) func(error) bool {
+	return processing.VectorIndexTransientError(isBusy)
+}
+
 func vectorIndexRetryPolicy() func(error) bool {
 	return func(err error) bool {
 		if errors.Is(err, packstore.ErrPhysicalCorrupt) || errors.Is(err, packstore.ErrStoreFenced) {
@@ -157,6 +165,10 @@ type serveReady struct {
 // A non-nil ready runs once the runtime record, listeners, and supervised jobs
 // are in place, just before the HTTP servers start.
 func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
+	fixedEpoch, err := recordtime.StartFixedEpochFromEnv()
+	if err != nil {
+		return err
+	}
 	layout, err := home.Resolve()
 	if err != nil {
 		return err
@@ -215,6 +227,9 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	logger, closeLogger, err := buildServeLogger(layout, background)
 	if err != nil {
 		return err
+	}
+	if !fixedEpoch.IsZero() {
+		logger.Info("recording timestamps from a fixed start", "start", fixedEpoch)
 	}
 	defer func() {
 		// Drain buffered stderr logs briefly without hanging shutdown on a wedged pipe.
@@ -744,6 +759,9 @@ func daemonRepackPage(
 // never becomes due while the test reads the recorded failure.
 var renditionWorkerClock func() time.Time
 
+// processingServiceClock lets in-process tests advance provider retry time.
+var processingServiceClock func() time.Time
+
 // startProcessingJobs registers the daemon jobs that derive data from stored
 // originals. The rendition worker starts only when a provider adapter is
 // bound, so `docbank jobs` never reports rendition work that cannot happen.
@@ -917,7 +935,7 @@ func startRetentionMaintenance(
 			var removed int64
 			if err := gate.MutateContext(ctx, func() error {
 				preflights, preflightErr := s.ExpirePackagePreflights(ctx, "")
-				storage, storageErr := s.PruneExpiredStorageOperations(ctx, time.Now())
+				storage, storageErr := s.PruneExpiredStorageOperations(ctx, store.Now())
 				removed = preflights + storage
 				return errors.Join(preflightErr, storageErr)
 			}); err != nil && !errors.Is(err, context.Canceled) {

@@ -1,6 +1,6 @@
-import { expect, test as base, type Page } from "@playwright/test";
+import { fixedTempDir, expect, test as base, type Page } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -51,7 +51,7 @@ function syntheticPDF(uri?: string): string {
 
 const test = base.extend<{ readerURL: string }>({
   readerURL: async ({ page }, use) => {
-    const workspace = await mkdtemp(path.join(tmpdir(), "docbank-reader-"));
+    const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-reader-"));
     const docbank = async (...args: string[]) =>
       (
         await run(binary, args, {

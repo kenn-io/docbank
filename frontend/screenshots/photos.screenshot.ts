@@ -1,7 +1,15 @@
 import { revokeWebSession } from "../src/generated/docbank.js";
-import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  fixedTempDir,
+  prepareContext,
+  captureNow,
+  expect,
+  test,
+  type Page,
+  type Route,
+} from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { listPhotoAssets } from "../src/generated/docbank.js";
@@ -58,7 +66,9 @@ test("paging keeps the bottom of the photo grid stable while loading", async ({ 
 
 test("photo inspector keeps Apply reachable at 400×480", async ({ page }) => {
   test.setTimeout(300_000);
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "metadata-search-proof-"));
+  const workspace = await fixedTempDir(
+    path.join(repository, ".superpowers", "metadata-search-proof-"),
+  );
   const fixture = photoFixture(workspace);
   try {
     await fixture.seed(12, "-pair");
@@ -310,11 +320,11 @@ test("Hidden photos lock, unlock, unhide, expire, and discard previews", async (
     await page.getByLabel("Passcode", { exact: true }).fill("synthetic-passcode");
     await page.getByRole("button", { name: "Unlock", exact: true }).click();
     await expect(page.locator(`[data-asset="${id}"] img`)).toBeVisible();
-    await page.clock.install();
+    if (!process.env.DOCBANK_FIXED_EPOCH) await page.clock.install();
     await page.clock.fastForward(301_000);
     await expect(page.getByRole("button", { name: "Unlock", exact: true })).toBeVisible();
     await expect(page.locator("[data-asset]")).toHaveCount(0);
-    await page.clock.setSystemTime(Date.now());
+    await page.clock.setSystemTime(captureNow());
     await page.getByLabel("Passcode", { exact: true }).fill("synthetic-passcode");
     await page.getByRole("button", { name: "Unlock", exact: true }).click();
     await expect(page.locator(`[data-asset="${id}"] img`)).toBeVisible();
@@ -391,38 +401,26 @@ test("timeline scrolls to an unloaded year without filtering", async ({ page }) 
     await expect(rail.getByRole("button", { name: /^2018, / })).toBeVisible();
     expect(await page.locator('[data-month^="2018"]').count()).toBe(0);
     await page.getByTestId("photo-scroll").evaluate((element) => (element.scrollTop = 2000));
-    // Hold the jump's first page so the wheel arrives while the jump is pending.
-    let holding!: () => void;
-    const held = new Promise<void>((resolve) => (holding = resolve));
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => (release = resolve));
-    let gated = false;
-    await page.route("**/api/v1/photos/assets/query", async (route) => {
-      const request = route.request().postDataJSON();
-      if (!gated && request.cursor && !request.facets?.length) {
-        gated = true;
-        holding();
-        await gate;
-      }
-      await route.continue();
-    });
+    const scroller = page.getByTestId("photo-scroll");
+    const gridHeight = async () => (await scroller.boundingBox())!.height;
     const chosen = rail.locator(".rail-group.open .rail-year", { hasText: "2018" });
-    await rail.getByRole("button", { name: /^2018, / }).click();
-    await held;
-    // The chosen year opens at once, while the top photo's month stays marked.
-    await expect(chosen).toHaveCount(1);
-    await expect(rail.locator("[aria-current]")).toHaveCount(1);
-    // Wheeling the grid takes the scroll over, which ends the pending jump.
-    await page.getByTestId("photo-scroll").hover({ position: { x: 300, y: 300 } });
-    await page.mouse.wheel(0, 400);
-    await expect(chosen).toHaveCount(0);
-    release();
-    expect(await page.locator('[data-month^="2018"]').count()).toBe(0);
     await rail.getByRole("button", { name: /^2018, / }).click();
     await expect(page.locator('[data-month^="2018"]').first()).toBeInViewport({ timeout: 90_000 });
     await expect(chosen).toHaveCount(1);
     await expect(rail.locator(".rail-month.active")).toBeVisible();
     await expect(page.locator(".toolbar-actions > span[title]")).toHaveText("10,000 photos");
+    // The skipped-photos notice floats over the grid, so the grid keeps its height and a screen of
+    // scrolling still covers a screen of photos.
+    const notice = page.getByText("Newer photos are skipped.");
+    await expect(notice).toBeVisible();
+    const withNotice = await gridHeight();
+    await page.locator(".photo-skipped").evaluate((element) => element.setAttribute("hidden", ""));
+    expect(await gridHeight()).toBe(withNotice);
+    await page.locator(".photo-skipped").evaluate((element) => element.removeAttribute("hidden"));
+    const results = (await page.locator(".photo-results").boundingBox())!;
+    const floating = (await notice.boundingBox())!;
+    expect(floating.y).toBeGreaterThanOrEqual(results.y);
+    expect(floating.y + floating.height).toBeLessThanOrEqual(results.y + results.height);
     for (const theme of ["light", "dark"]) {
       await page.evaluate(
         (value) => document.documentElement.classList.toggle("dark", value === "dark"),
@@ -546,6 +544,8 @@ test("a jump to the oldest year of 50,000 photos pages there and is timed", asyn
     });
     const seconds = (Date.now() - started) / 1000;
     console.log(`jump to ${year} of 50,000 photos: ${seconds.toFixed(1)}s, ${requests} pages`);
+    expect(requests).toBe(1);
+    await expect(page.getByText("Newer photos are skipped.")).toBeVisible();
     await expect(page.locator(".toolbar-actions > span[title]")).toHaveText("50,000 photos");
   });
 });
@@ -556,7 +556,7 @@ test("10,000 photos stay windowed, retain previews and selection, and remember d
   test.setTimeout(900_000);
   const workspace =
     process.env.DOCBANK_PHOTO_PROOF_WORKSPACE ??
-    (await mkdtemp(path.join(repository, ".superpowers", "photos-proof-")));
+    (await fixedTempDir(path.join(repository, ".superpowers", "photos-proof-")));
   const { run, seed, dispose } = photoFixture(workspace);
   const requests = new Map<string, number>();
   let listings = 0;
@@ -1049,7 +1049,7 @@ test("photo loupe keeps painted geometry and crop through delayed resolution upg
   page,
 }) => {
   test.setTimeout(300_000);
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "loupe-geometry-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "loupe-geometry-"));
   const env = {
     ...process.env,
     DOCBANK_HOME: path.join(workspace, "vault"),
@@ -1269,7 +1269,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
   browser,
 }) => {
   test.setTimeout(480_000);
-  const workspace = await mkdtemp(path.join(repository, ".superpowers", "loupe-proof-"));
+  const workspace = await fixedTempDir(path.join(repository, ".superpowers", "loupe-proof-"));
   const vault = path.join(workspace, "vault");
   const env = {
     ...process.env,
@@ -1956,6 +1956,7 @@ test("photo loupe opens, upgrades, navigates, restores focus and reloads a direc
       deviceScaleFactor: Number(process.env.DOCBANK_SCREENSHOT_SCALE ?? 1),
       colorScheme: "dark",
     });
+    await prepareContext(touchContext);
     let touch = await touchContext.newPage();
     touch.setDefaultTimeout(15_000);
     await silencePhotoEvents(touch);

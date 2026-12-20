@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -20,7 +20,7 @@ const output = process.env.DOCBANK_NATURAL_SEARCH_SCREENSHOT_DIR;
 test("natural-language search renders processing controls and live rows", async ({ page }) => {
   test.skip(!output, "DOCBANK_NATURAL_SEARCH_SCREENSHOT_DIR is required");
   test.setTimeout(180_000);
-  const workspace = await mkdtemp(path.join(tmpdir(), "docbank-natural-search-"));
+  const workspace = await fixedTempDir(path.join(tmpdir(), "docbank-natural-search-"));
   const vault = path.join(workspace, "vault");
   let calls = 0;
   let daemon: ChildProcess | undefined;
@@ -56,7 +56,9 @@ test("natural-language search renders processing controls and live rows", async 
   try {
     await mkdir(vault, { recursive: true, mode: 0o700 });
     await mkdir(output!, { recursive: true, mode: 0o700 });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) =>
+      server.listen(process.env.DOCBANK_FIXED_EPOCH ? 18765 : 0, "127.0.0.1", resolve),
+    );
     const embeddingOrigin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
     const identities = JSON.parse(
       (
@@ -265,10 +267,13 @@ trust_boundary = "local_process"
         for (const name of ["Recoverable trash", "System", "Searches"]) {
           await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
         }
-        await page.getByRole("button", { name: "Close navigation" }).click();
+        // The open panel covers the center of the full-screen backdrop.
+        const close = page.getByRole("button", { name: "Close navigation" });
+        await close.press("Enter");
+        await expect(close).toBeHidden();
       }
       await resultPath.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: path.join(output!, "web-natural-" + width + ".png") });
+      await screenshot(page, { path: path.join(output!, "web-natural-" + width + ".png") });
     }
     console.log(
       "natural search screenshot: syntax=Plain words,Query syntax rows=live excerpt=true evidence=true widths=1440,1280,768,400",
@@ -314,9 +319,11 @@ trust_boundary = "local_process"
         .poll(() => tmux(["capture-pane", "-p", "-t", "natural"]), { timeout: 20_000 })
         .toContain("source.txt");
       await tmux(["send-keys", "-t", "natural", "/", "solar maintenance", "Enter"]);
+      // The query shows in the input line as soon as it is typed; wait for the
+      // results view, with every result, before capturing it.
       await expect
         .poll(() => tmux(["capture-pane", "-p", "-t", "natural"]), { timeout: 20_000 })
-        .toContain("solar maintenance");
+        .toMatch(/Search "solar maintenance"[\s\S]*4 result\(s\)[\s\S]*"\/garden\.txt"/);
       const terminal = await tmux(["capture-pane", "-p", "-t", "natural"]);
       await writeFile(path.join(output!, "tui-natural-search.txt"), terminal);
       await page.setViewportSize({ width: 1440, height: 1100 });
@@ -326,7 +333,7 @@ trust_boundary = "local_process"
       await page.locator("pre").evaluate((element, text) => {
         element.textContent = text;
       }, terminal);
-      await page.screenshot({ path: path.join(output!, "tui-natural-search.png") });
+      await screenshot(page, { path: path.join(output!, "tui-natural-search.png") });
       console.log("natural TUI screenshot: mode=Auto excerpt=true evidence=true status=rendered");
     } catch (error) {
       console.log("manual-owner-proof blocker: TUI capture: " + String(error));

@@ -49,9 +49,6 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	send(params, nil, http.StatusUnauthorized)
 	send(params, map[string]string{api.WebSessionHeader: issueWebSession(t, ts)}, http.StatusForbidden)
 	require.Zero(t, send(params, master, http.StatusOK))
-	params.Sender = &api.MsgvaultSender{Kind: "email", Value: "unlinked@example.test", SentAt: "2026-01-02T03:04:05Z"}
-	require.EqualValues(t, 1, send(params, master, http.StatusOK))
-	require.EqualValues(t, 1, send(params, master, http.StatusOK))
 	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, store.DocumentEventsDeriverFingerprint))
 	targets, err := s.MissingDocumentEventTargetsAfter(ctx, store.DocumentEventsDeriverFingerprint, "", 100)
 	require.NoError(t, err)
@@ -65,6 +62,10 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.PublishDocumentEvents(ctx, target, store.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, eventJSON)
 	require.NoError(t, err)
+	require.NoError(t, processing.RebuildDocumentPeople(ctx, s.Store))
+	params.Sender = &api.MsgvaultSender{Kind: "email", Value: "unlinked@example.test", SentAt: "2026-01-02T03:04:05Z"}
+	require.EqualValues(t, 1, send(params, master, http.StatusOK))
+	require.EqualValues(t, 1, send(params, master, http.StatusOK))
 	facts := func() api.VersionPeople {
 		t.Helper()
 		require.NoError(t, processing.RebuildDocumentPeople(ctx, s.Store))
@@ -121,37 +122,60 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	}
 	_, body = get(t, ts, "/api/v1/versions/"+version+"/people?disclosure=full", nil)
 	require.Contains(t, body, "vendor-uid")
-	search := func() int {
+	search := func(name string) int {
 		t.Helper()
-		r, b := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries", master, `{"query":{"syntax":"advanced","text":"from:\"Synthetic Vendor\""}}`)
+		query, err := json.Marshal(map[string]any{"query": map[string]string{"syntax": "advanced", "text": `from:"` + name + `"`}})
+		require.NoError(t, err)
+		r, b := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries", master, string(query))
 		require.Equal(t, http.StatusOK, r.StatusCode, b)
 		var page api.WorkspaceQueryResponse
 		require.NoError(t, json.Unmarshal([]byte(b), &page))
 		return len(page.Rows)
 	}
-	require.Equal(t, 1, search())
+	require.Equal(t, 1, search("Synthetic Vendor"))
 
 	// A second message still supports the sender until both are withdrawn.
 	withdraw := params
 	withdraw.Sender = &api.MsgvaultSender{Kind: "withdrawn", Revision: 1}
 	require.EqualValues(t, 2, send(withdraw, master, http.StatusOK))
 	require.Len(t, facts().Edges, 1)
-	require.Equal(t, 1, search())
+	require.Equal(t, 1, search("Synthetic Vendor"))
 	withdraw.MessageRef = strings.Repeat("b", 64)
 	withdraw.Sender.Revision = 2
 	require.EqualValues(t, 3, send(withdraw, master, http.StatusOK))
 	people = facts()
 	require.Empty(t, people.Edges)
 	require.Empty(t, people.Unresolved)
-	require.Zero(t, search())
+	require.Zero(t, search("Synthetic Vendor"))
+
+	second, err := s.CreatePerson(ctx, "Synthetic Second", "operator")
+	require.NoError(t, err)
+	_, err = s.AddPersonIdentity(ctx, second.PersonID, second.Revision, store.PersonIdentity{Kind: "email", ValueDisplay: "second@example.test", Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: "synthetic-second", Confidence: "operator_asserted"})
+	require.NoError(t, err)
+	firstOccurrence := params
+	firstOccurrence.MessageRef = strings.Repeat("e", 64)
+	firstOccurrence.Sender = &api.MsgvaultSender{Kind: "email", Value: "unlinked@example.test"}
+	secondOccurrence := params
+	secondOccurrence.MessageRef = strings.Repeat("f", 64)
+	secondOccurrence.Sender = &api.MsgvaultSender{Kind: "email", Value: "second@example.test"}
+	require.EqualValues(t, 1, send(firstOccurrence, master, http.StatusOK))
+	require.EqualValues(t, 1, send(secondOccurrence, master, http.StatusOK))
+	require.Len(t, facts().Edges, 2)
+	require.Equal(t, 1, search("Synthetic Vendor"))
+	require.Equal(t, 1, search("Synthetic Second"))
+	firstOccurrence.Sender = &api.MsgvaultSender{Kind: "withdrawn", Revision: 1}
+	require.EqualValues(t, 2, send(firstOccurrence, master, http.StatusOK))
+	require.Len(t, facts().Edges, 1)
+	require.Zero(t, search("Synthetic Vendor"))
+	require.Equal(t, 1, search("Synthetic Second"))
 
 	_, err = s.AssertDocumentPerson(ctx, store.PersonDocumentAssertion{ContentVersionID: version, PersonID: p.PersonID, Role: "sender", Action: "suppress", Revision: 1})
 	require.NoError(t, err)
 	params.MessageRef = strings.Repeat("d", 64)
 	require.EqualValues(t, 1, send(params, master, http.StatusOK))
 	people = facts()
-	require.Empty(t, people.Edges)
+	require.Len(t, people.Edges, 1)
 	require.Len(t, people.Assertions, 1)
 	require.Equal(t, "suppress", people.Assertions[0].Action)
-	require.Zero(t, search())
+	require.Zero(t, search("Synthetic Vendor"))
 }

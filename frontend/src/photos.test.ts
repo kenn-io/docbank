@@ -3016,6 +3016,178 @@ it.each([
   },
 );
 
+it.each(["selection", "all results"] as const)(
+  "preserves %s through a jump and clears it on sort",
+  async (mode) => {
+    const fetcher = vi.fn(async (_url: string, init: RequestInit) =>
+      response(JSON.parse(init.body as string).jump_month ? [photo(2)] : [photo(1)]),
+    );
+    stubPhotoFetch(fetcher);
+    const photos = new Photos("scoped", vi.fn());
+    await photos.loadMore();
+    if (mode === "selection") photos.check("photo-1", true, false, ["photo-1"]);
+    else await photos.selectAllResults();
+    await photos.jumpTo("2024-02", false);
+    expect([...photos.selectedIDs]).toEqual(
+      mode === "selection" ? ["photo-1"] : ["photo-1", "photo-2"],
+    );
+    if (mode === "selection") {
+      expect(photos.trashTargets.map((item) => item.asset_id)).toEqual(["photo-1"]);
+      photos.check("photo-2", true, false, ["photo-2"]);
+    }
+    await photos.showNewer("2024-02");
+    expect([...photos.selectedIDs]).toEqual(["photo-1", "photo-2"]);
+    expect(photos.selectsAll).toBe(mode === "all results");
+    await photos.setSort({ field: "capture_time", direction: "asc" });
+    expect(photos.selectsAll).toBe(false);
+    expect([...photos.selectedIDs]).toEqual([]);
+    photos.dispose();
+  },
+);
+
+it("restarts at an unloaded month and restores newer photos", async () => {
+  const fetcher = vi.fn(async (_url: string, _init: RequestInit) => response([photo(1)]));
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  fetcher.mockClear();
+  await photos.jumpTo("2024-02", false);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).jump_month).toBe("2024-02");
+  expect(photos.from).toBe("2024-02");
+  fetcher.mockClear();
+  await photos.jumpTo("2024-01", true);
+  expect(fetcher).not.toHaveBeenCalled();
+  await photos.showNewer("2024-01");
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).jump_month).toBeUndefined();
+  expect(photos.seek).toBe("2024-01");
+  photos.dispose();
+});
+
+it("restarts for a month at the jump boundary", async () => {
+  const fetcher = vi.fn(async (_url: string, _init: RequestInit) =>
+    response([photo(1, "2025-01-01T00:00:00Z")]),
+  );
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  photos.from = "2025-01";
+  fetcher.mockClear();
+  await photos.jumpTo("2025-01", true);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(fetcher.mock.calls[0]![1].body as string).jump_month).toBe("2025-01");
+  photos.dispose();
+});
+
+it.each(["jump", "show newer"] as const)("refreshes after a failed %s", async (action) => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(response([photo(1)]))
+    .mockResolvedValueOnce(Response.json({ detail: "Unavailable" }, { status: 503 }))
+    .mockResolvedValueOnce(response([photo(2)]));
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  photos.from = "2025-01";
+  if (action === "jump") await photos.jumpTo("2024-02", false);
+  else await photos.showNewer("2025-01");
+  await photos.refresh();
+  expect(JSON.parse(fetcher.mock.calls[2]![1].body as string).jump_month).toBe(
+    action === "jump" ? "2024-02" : undefined,
+  );
+  expect(photos.from).toBe(action === "jump" ? "2024-02" : "");
+  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-2"]);
+  photos.dispose();
+});
+
+it.each(["jump", "show newer"] as const)(
+  "restores the metadata editor when %s interrupts a refresh",
+  async (action) => {
+    let finish!: (reply: Response) => void;
+    let initial = true;
+    const fetcher = vi.fn((_url: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string);
+      if (body.query.filters.asset_ids) return Promise.resolve(response([photo(1)]));
+      if (initial) {
+        initial = false;
+        return Promise.resolve(response([photo(1)]));
+      }
+      if (!finish) return new Promise<Response>((resolve) => (finish = resolve));
+      return Promise.resolve(response([photo(2)]));
+    });
+    stubPhotoFetch(fetcher);
+    const photos = new Photos("scoped", vi.fn());
+    await photos.loadMore();
+    photos.check("photo-1", true, false, ["photo-1"]);
+    photos.authored.targets = [preparedPhoto(1)];
+    const refresh = photos.refresh();
+    expect(photos.authored.concealed).toBe(true);
+    if (action === "jump") await photos.jumpTo("2024-02", false);
+    else await photos.showNewer("2025-01");
+    finish(response([photo(1)]));
+    await refresh;
+    await waitFor(() => expect(photos.authored.concealed).toBe(false));
+    expect(photos.authored.validating).toBe(false);
+    expect([...photos.selectedIDs]).toEqual(["photo-1"]);
+    photos.dispose();
+  },
+);
+
+it("keeps the last timeline jump when the first request is still pending", async () => {
+  let finish!: (response: Response) => void;
+  const fetcher = vi.fn((_url: string, init: RequestInit) => {
+    const month = JSON.parse(init.body as string).jump_month;
+    if (month === "2024-02") return new Promise<Response>((resolve) => (finish = resolve));
+    return Promise.resolve(response([photo(2)]));
+  });
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  const first = photos.jumpTo("2024-02", false);
+  await photos.jumpTo("2023-12", false);
+  finish(response([photo(1)]));
+  await first;
+  expect(photos.from).toBe("2023-12");
+  expect(photos.items.map((item) => item.asset_id)).toEqual(["photo-2"]);
+  photos.dispose();
+});
+
+it("retries an expired cursor from the jumped month and looks up newer photos", async () => {
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce(response([photo(1)], "expired"))
+    .mockResolvedValueOnce(Response.json({ code: "cursor_expired" }, { status: 422 }))
+    .mockResolvedValueOnce(response([photo(1)]))
+    .mockResolvedValueOnce(response([photo(2)]));
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.jumpTo("2024-02", false);
+  await photos.loadMore();
+  await photos.retry();
+  expect(JSON.parse(fetcher.mock.calls[2]![1].body as string).jump_month).toBe("2024-02");
+  const item = await photos.reload("photo-2", new AbortController().signal);
+  expect(item.asset_id).toBe("photo-2");
+  expect(JSON.parse(fetcher.mock.calls[3]![1].body as string).jump_month).toBeUndefined();
+  photos.dispose();
+});
+
+it("refuses an unloaded timeline jump while edits are unsaved", async () => {
+  const fetcher = vi.fn(async () => response([photo(1)]));
+  stubPhotoFetch(fetcher);
+  const photos = new Photos("scoped", vi.fn());
+  await photos.loadMore();
+  photos.select("photo-1", new MouseEvent("click"), ["photo-1"]);
+  photos.authored.stage({ caption: "Unapplied" });
+  fetcher.mockClear();
+  expect(photos.jumpTo("2024-02", false)).toBe(false);
+  expect(photos.authored.notice).toBe("Apply or clear your metadata edits before changing photos.");
+  await photos.showNewer("2024-02");
+  expect(photos.seek).toBe("");
+  expect(photos.from).toBe("");
+  expect([...photos.selectedIDs]).toEqual(["photo-1"]);
+  expect(fetcher).not.toHaveBeenCalled();
+  photos.dispose();
+});
+
 it("allows date navigation only in Captured newest order while idle", () => {
   const photos = new Photos("scoped", vi.fn());
   expect(photos.canJump).toBe(true);
@@ -3038,7 +3210,7 @@ it.each(["hiding", "trashing"] as const)("keeps the sort during %s", async (muta
   const photos = new Photos("scoped", vi.fn());
   await photos.loadMore();
   photos.selectLoaded();
-  photos.jumpTo("2024-02");
+  await photos.jumpTo("2024-02", true);
   const query = photos.query;
   fetcher.mockClear();
   photos[mutation] = true;
@@ -3056,7 +3228,7 @@ it.each(["query", "sort"] as const)(
     stubPhotoFetch(async () => response([photo(1)]));
     const photos = new Photos("scoped", vi.fn());
     await photos.loadTimeline();
-    await photos.jumpTo("2024-02");
+    await photos.jumpTo("2024-02", true);
     expect(photos.seek).toBe("2024-02");
     vi.spyOn(snapshots, "fetchPhotoTimeline").mockImplementation(() => new Promise(() => {}));
     if (change === "query") void photos.setQuery({ ...photos.query, text: "river" });

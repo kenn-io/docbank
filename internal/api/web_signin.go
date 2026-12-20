@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -145,7 +146,7 @@ func (r *webSessionRegistry) issueLogin() (*webTabSession, error) {
 		return nil, errors.New("browser key-login capacity reached")
 	}
 	state.login = true
-	state.createdAt = time.Now().UTC()
+	state.createdAt = recordtime.Now().UTC()
 	state.expiresAt = state.createdAt.Add(r.login.lifetime)
 	state.expires = time.AfterFunc(r.login.lifetime, func() { r.revokeDigest(digest) })
 	r.tokens[digest] = state
@@ -186,7 +187,7 @@ func (r *webSessionRegistry) authorizeBrowser(req *http.Request, token string) b
 		return true
 	}
 	mutation := req.Method != http.MethodGet && req.Method != http.MethodHead
-	if r.login == nil || !time.Now().Before(state.expiresAt) || !webSameOrigin(req, r.login, mutation) {
+	if r.login == nil || !recordtime.Now().Before(state.expiresAt) || !webSameOrigin(req, r.login, mutation) {
 		return false
 	}
 	cookies := req.CookiesNamed(webCookieName(r.login))
@@ -202,7 +203,7 @@ func (r *webSessionRegistry) loginRecords() []WebSignInRecord {
 	defer r.mu.Unlock()
 	records := []WebSignInRecord{}
 	for digest, state := range r.tokens {
-		if state.login && time.Now().Before(state.expiresAt) {
+		if state.login && recordtime.Now().Before(state.expiresAt) {
 			records = append(records, WebSignInRecord{
 				ID: hex.EncodeToString(digest[:]), CreatedAt: state.createdAt, ExpiresAt: state.expiresAt,
 			})

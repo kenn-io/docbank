@@ -1,7 +1,6 @@
 package processing
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -93,6 +92,7 @@ type consumerSource struct {
 
 	descriptor        document.EmbeddingDescriptor
 	authority         store.SemanticSearchAuthority
+	index             *consumerIndex
 	observed          []retrieval.DocumentIdentity
 	lexicalCandidates []retrieval.DocumentIdentity
 	annNeighborInputs []string
@@ -116,29 +116,26 @@ func newConsumerSource(t *testing.T, consumer externalConsumer, revoked retrieva
 		{document: revoked, name: "revoked.pdf", inputID: "synthetic-revoked"},
 	}
 	descriptor, generation := consumerVectorFixture(t, documents)
-	neighbors, err := generation.Search([]float32{1, 0}, len(documents))
-	require.NoError(t, err)
 	for index := range documents {
-		for _, neighbor := range neighbors {
-			if neighbor.InputKey == documents[index].inputID {
-				documents[index].annRow = neighbor.RowIdentity
-				break
-			}
-		}
+		documents[index].annRow = generation.rows[index]
 	}
 	return &consumerSource{consumer: consumer, revoked: revoked, documents: documents,
 		live:       map[string]bool{consumer.document.ContentVersionID: true, revoked.ContentVersionID: true},
-		descriptor: descriptor,
+		descriptor: descriptor, index: generation,
 		authority: store.SemanticSearchAuthority{VectorSpace: store.EmbeddingVectorSpaceRecord{
-			ID: generation.Metadata().VectorSpaceID, Descriptor: descriptor},
+			ID: generation.VectorSpaceID(), Descriptor: descriptor},
 			Lease: store.VectorIndexReaderLease{ID: "synthetic-lease", FencingToken: 1,
-				Generation: store.VectorIndexGenerationRecord{ID: strings.Repeat("5", 64),
-					VectorSpaceID:          generation.Metadata().VectorSpaceID,
+				Generation: store.VectorIndexGenerationRecord{ID: generation.GenerationID(),
+					VectorSpaceID:          generation.VectorSpaceID(),
 					SourceManifestChecksum: strings.Repeat("c", 64),
-					IndexManifestChecksum:  generation.Metadata().Manifest.Checksum,
-					RowCount:               generation.Metadata().RowCount}},
-			BindingRequired: true, Opened: generation},
+					RowCount:               generation.RowCount()}},
+			BindingRequired: true},
 	}
+}
+
+// LeasedSemanticIndex serves the in-memory corpus as the leased generation.
+func (source *consumerSource) LeasedSemanticIndex(store.SemanticSearchAuthority) retrieval.SemanticIndex {
+	return source.index
 }
 
 func (source *consumerSource) revoke(versionID string) { source.live[versionID] = false }
@@ -369,7 +366,7 @@ func consumerEmbeddingAuthorization(descriptor document.EmbeddingDescriptor) doc
 		MaxResponseBytes: 1 << 20}
 }
 
-func consumerVectorFixture(t *testing.T, documents []consumerCorpusDocument) (document.EmbeddingDescriptor, *vectorindex.Generation) {
+func consumerVectorFixture(t *testing.T, documents []consumerCorpusDocument) (document.EmbeddingDescriptor, *consumerIndex) {
 	t.Helper()
 	contract, err := document.NewModelInputContract(document.ModelInputContractConfig{
 		Profile: document.ModelInputProfileCustom, CompatibilityID: "synthetic-consumer-space",
@@ -399,11 +396,45 @@ func consumerVectorFixture(t *testing.T, documents []consumerCorpusDocument) (do
 		InputChecksums: inputChecksums, Vectors: vectors}
 	_, setID, err := document.EncodeVectorSetV1(set)
 	require.NoError(t, err)
-	manifest, err := vectorindex.NewManifest([]string{setID})
-	require.NoError(t, err)
-	built, err := vectorindex.BuildGeneration(manifest, []document.VectorSetV1{set}, vectorindex.Options{})
-	require.NoError(t, err)
-	generation, err := vectorindex.OpenGeneration(bytes.NewReader(built.Bytes()), int64(len(built.Bytes())))
-	require.NoError(t, err)
-	return descriptor, generation
+	index := &consumerIndex{space: set.VectorSpaceFingerprint, generation: strings.Repeat("5", 64)}
+	for row, key := range inputKeys {
+		index.rows = append(index.rows, vectorindex.RowIdentity{SetID: setID, InputKey: key, InputChecksum: inputChecksums[row]})
+		index.vectors = append(index.vectors, vectors[row])
+	}
+	return descriptor, index
+}
+
+// consumerIndex is an exact cosine index over the consumer corpus.
+type consumerIndex struct {
+	space, generation string
+	rows              []vectorindex.RowIdentity
+	vectors           [][]float32
+}
+
+func (index *consumerIndex) VectorSpaceID() string { return index.space }
+func (index *consumerIndex) GenerationID() string  { return index.generation }
+func (index *consumerIndex) Metric() string        { return document.VectorMetricCosine }
+func (index *consumerIndex) RowCount() int         { return len(index.rows) }
+func (index *consumerIndex) SearchLimit() int      { return 0 }
+
+func (index *consumerIndex) Search(ctx context.Context, query []float32, limit int) ([]vectorindex.Neighbor, error) {
+	neighbors, err := index.SearchRows(ctx, query, index.rows)
+	return neighbors[:min(limit, len(neighbors))], err
+}
+
+func (index *consumerIndex) SearchRows(_ context.Context, query []float32, rows []vectorindex.RowIdentity) ([]vectorindex.Neighbor, error) {
+	neighbors := make([]vectorindex.Neighbor, 0, len(rows))
+	for _, row := range rows {
+		position := slices.Index(index.rows, row)
+		if position < 0 {
+			return nil, errors.New("vector index selected row is absent from generation")
+		}
+		neighbors = append(neighbors, vectorindex.Neighbor{RowIdentity: row, Score: vectorindex.Cosine(query, index.vectors[position])})
+	}
+	vectorindex.SortNeighbors(document.VectorMetricCosine, neighbors)
+	return neighbors, nil
+}
+
+func (index *consumerIndex) SearchSimilarRows(context.Context, []vectorindex.RowIdentity, []vectorindex.RowIdentity) ([]vectorindex.Neighbor, error) {
+	return nil, errors.New("the consumer corpus has no similar search")
 }

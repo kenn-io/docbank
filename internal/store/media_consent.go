@@ -36,7 +36,7 @@ func (s *Store) GrantMediaAcquisitionConsent(
 	if err != nil {
 		return MediaConsentReceipt{}, err
 	}
-	issuedAt := time.Now().UTC()
+	issuedAt := Now().UTC()
 	var expiresRaw any
 	var expiresAt *time.Time
 	if request.ExpiresAt != nil {
@@ -81,7 +81,7 @@ func (s *Store) RevokeMediaAcquisitionConsent(
 	if err != nil {
 		return MediaConsentReceipt{}, err
 	}
-	revokedAt := time.Now().UTC()
+	revokedAt := Now().UTC()
 	revocation := ProcessingConsentRevocation{ID: id, VaultID: s.vaultID,
 		Principal: principal, Scope: scope, RevokedAt: revokedAt}
 	receiptRaw, err := s.withMediaOperation(ctx, op, func(tx *sql.Tx) (string, error) {

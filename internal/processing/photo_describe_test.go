@@ -182,8 +182,14 @@ func (f *photoDescriptionFixture) newVisionServiceWith(t *testing.T, models map[
 		provider, err := vision.New(vision.Profile{DescriptorID: task, Origin: f.server.URL, Model: model, TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, f.server.Client())
 		require.NoError(t, err)
 		var profile document.ProcessingProfileV1
-		require.NoError(t, json.Unmarshal(workerProcessingProfile(t, provider.Descriptor()).CanonicalProfile, &profile))
-		profile.Rendition.AdapterContract = vision.AdapterContract
+		require.NoError(t, json.Unmarshal(workerProcessingProfile(t, provider.Descriptor(), func(p *document.ProcessingProfileV1) {
+			if task == document.PDFPagesProviderID {
+				p.Rendition.AdapterContract = document.PDFPagesAdapterContract
+			}
+		}).CanonicalProfile, &profile))
+		if task != document.PDFPagesProviderID {
+			profile.Rendition.AdapterContract = vision.AdapterContract
+		}
 		profile.Rendition.TrustBoundary = string(document.RenditionTrustOperatorNetwork)
 		profile.RetentionDisclosure.TrustBoundary = string(document.RenditionTrustOperatorNetwork)
 		profile.RetentionDisclosure.RetainSanitizedMarkdown = false

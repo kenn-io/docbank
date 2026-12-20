@@ -103,7 +103,7 @@ func EnvironmentSecret(name string) (string, bool, error) {
 		}
 	}
 	selected := value != "" || path != ""
-	if selected && !validSecret(value) {
+	if selected && !ValidSecret(value) {
 		return "", true, fmt.Errorf("%s must contain 1-4096 bytes without whitespace or control bytes", name)
 	}
 	return value, selected, nil
@@ -127,7 +127,8 @@ func ReadSecretFile(path string) (string, error) {
 	return secret.Value, nil
 }
 
-func validSecret(value string) bool {
+// ValidSecret reports whether value is a valid bearer secret.
+func ValidSecret(value string) bool {
 	if value == "" || len(value) > maxSecretBytes {
 		return false
 	}

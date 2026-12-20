@@ -57,10 +57,10 @@ docbank agent setup
 docbank agent setup --check
 ```
 
-Setup enables Codex's `mcp_2026_07_28` feature, and Codex then shows an
-under-development feature notice each session. Re-running setup registers the
-read-only tools and replaces extra arguments, including `--allow-*`. To
-configure write tools, use `docbank mcp config`.
+Setup registers the read-only server. It also enables Codex's
+`mcp_2026_07_28` feature, which causes an under-development feature notice each
+session. For how setup handles an existing entry, see
+[`docbank agent setup`](../cli-reference.md#docbank-agent-setup).
 
 For manual setup, print the configuration for your client:
 
@@ -336,7 +336,7 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `list_documents` | Lists current, live files. `path_prefix` defaults to `/` and is capped at 16,384 Unicode characters and 16 KiB of UTF-8. Sorts are `path`, `name`, `modified_at`, `size`, and `media_type`, in `asc` or `desc` order. Page size defaults to 50 and is capped at 250. |
 | `answer_question` | Searches for evidence with a question and returns passages, leads, coverage, and a receipt. Optional caller key terms add separate lexical searches. Optional filters, including a daemon-resolved `under_path`, narrow the scope; profile, binding, reranking, and output limits can be selected explicitly. |
 | `match_answer_cards` | Matches a 1–300-character question to freshly verified approved cards. Optional `root` defaults to `/answer-cards`; `limit` defaults to 3 and is capped at 10. See [approved answers](#approved-answers). |
-| `search_documents` | Requires a 1–8,192-character query and exactly one source selector: 1–4,096 unique content-version IDs or metadata filters, including `under_path`, selecting every matching live file without a 4,096-file cap. `filters: {}` searches the whole vault. The optional profile name is 1–128 characters. Omitting it uses the same profile and binding retries as `answer_question`. Results include the profile used. Mode defaults to `auto` and may be `auto`, `lexical`, `semantic`, or `hybrid`; result limit defaults to 20 and is capped at 100. Optional `as_of` is a calendar `YYYY-MM-DD` date; omission uses the daemon's local date. Optional binding IDs are capped at 128 characters and require an explicit profile. Optional `rerank` is a boolean that requests the profile's configured reranker. |
+| `search_documents` | Requires a 1–8,192-character query and exactly one source selector: 1–4,096 unique content-version IDs or metadata filters, including `under_path`, selecting every matching live file without a 4,096-file cap. `filters: {}` searches the whole vault. The optional profile name is 1–128 characters. Omitting it uses the same profile and binding retries as `answer_question`. Results name the profile when one applies. Mode defaults to `auto` and may be `auto`, `lexical`, `semantic`, or `hybrid`; result limit defaults to 20 and is capped at 100. Optional `as_of` is a calendar `YYYY-MM-DD` date; omission uses the daemon's local date. Optional binding IDs are capped at 128 characters and require an explicit profile. Optional `rerank` is a boolean that requests the profile's configured reranker. |
 | `find_conflicts` | Requires a processing profile and uses the query, limit, and source selectors (including `under_path`) from `search_documents`. Retrieval is lexical only, with at most 20 hits. Compares money, percentages, and durations in whole source sentences and returns source dates and evidence IDs. |
 | `get_document` | Requires an exact positive node ID and current content-version UUID. A stale, trashed, moved-to-another-version, or mismatched identity is rejected. |
 | `get_original_download_url` | Returns a single-use URL for an exact original selection, without the 32 MiB read limit. The URL expires after two minutes. [Download originals](#download-originals). |
@@ -431,6 +431,11 @@ receive `changes_cursor_expired`, call `list_changes` without a cursor, save the
 new checkpoint, rescan the vault, and resume with that cursor. See
 [event kinds and retention](../agents/integration.md#react-to-vault-changes).
 
+A watched file can disappear or return unchanged without a `list_changes`
+event. If you cache `list_documents` results with `source_present` set to
+`true`, repeat the filtered scan from the first page periodically or before
+relying on the list. Do this even with a valid cursor and an empty replay.
+
 `list_documents` uses live keyset pagination rather than a snapshot, and a
 mutation between pages can change later membership or order. Each opaque cursor
 is at most 32 KiB of ASCII, expires after 15 minutes, and authenticates the
@@ -480,8 +485,11 @@ Without a profile, `auto` tries hybrid search through the same query bindings as
 provider under existing query-text consent and falls back to lexical results
 when search by meaning is unavailable. With an explicit profile, `auto`,
 including an omitted mode, uses lexical search without semantic setup guidance.
-Explicit `lexical` mode searches the first selected profile without querying an
-embedding provider.
+Explicit `lexical` mode does not query an embedding provider. If you omit
+`profile` and Docbank searches only by keyword across multiple profiles without
+reranking, `profile` is empty, `coverage` is omitted, and `skipped_reasons`
+includes `keyword_only_across_profiles`. The alphabetical order of the profiles
+does not tell you which one produced the matching text.
 
 An unknown profile returns `processing_profile_unavailable` along with the
 available names. When no query binding is attempted, `hybrid` and profile-free
@@ -674,7 +682,10 @@ includes its `cause` and adds `reranking_degraded` to `receipt.degradations`.
 Omit `profile` for automatic profile and binding retries, including when a
 vector index is stale or a query provider fails. If every binding fails, lexical
 search returns available passages with `semantic_unavailable` and
-`semantic_failure`. Reranking failures and errors from the lexical retry stop
+`semantic_failure`. For keyword-only searches across multiple profiles without
+an explicit profile or reranking, `receipt.degradations` includes
+`keyword_only_across_profiles` and the receipt omits `profile` and `coverage`.
+Reranking failures and errors from the lexical retry stop
 the search. With `rerank: true`, automatic selection and lexical fallback use
 only profiles that support reranking. An explicit `profile` uses its first query
 binding in name order unless `binding_id` selects another, and `binding_id`
@@ -1399,8 +1410,11 @@ destination too, because the file might already be saved. After a release error,
 not found confirms removal.
 
 MCP shares the API-key owner with the CLI. Completed jobs still occupy the two
-shared job slots until released or expired, and release does not delete
-originals or local downloads. `export_retained` means a download ticket or lease
+shared job slots until released or cleaned up, and release does not delete
+originals or local downloads. `export_capacity` means no job slot is available
+and no new job was created. Use `get_export_status` for known jobs. Release only
+an unneeded finished job you own, or wait for cleanup. `export_retained`
+means a download ticket or lease
 still holds the archive; retry release after it closes. Retained source and plan
 records share one combined global limit of 32, separate from the job slots. See
 [export limits and recovery](export-bundles.md).

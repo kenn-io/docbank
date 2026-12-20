@@ -39,7 +39,11 @@ func TestEmailBodyReceiptCanonicalAndIdentity(t *testing.T) {
 		_, _, err := DecodeEmailBodyReceiptV1(bad)
 		require.Error(t, err)
 	}
-	for _, mutate := range []func(*EmailBodyReceiptV1){func(r *EmailBodyReceiptV1) { r.SourceSize = 0 }, func(r *EmailBodyReceiptV1) { r.SourceSize = 128<<20 + 1 }, func(r *EmailBodyReceiptV1) { r.BodySize = 0 }, func(r *EmailBodyReceiptV1) { r.BodySize = 16<<20 + 1 }, func(r *EmailBodyReceiptV1) { r.EmailChecksum = "bad" }, func(r *EmailBodyReceiptV1) { r.PartPath = "01" }, func(r *EmailBodyReceiptV1) { r.ContractVersion = "unknown" }} {
+	empty := r
+	empty.BodySize = 0
+	_, _, err = MarshalEmailBodyReceiptV1(empty)
+	require.NoError(t, err)
+	for _, mutate := range []func(*EmailBodyReceiptV1){func(r *EmailBodyReceiptV1) { r.SourceSize = 0 }, func(r *EmailBodyReceiptV1) { r.SourceSize = 128<<20 + 1 }, func(r *EmailBodyReceiptV1) { r.BodySize = -1 }, func(r *EmailBodyReceiptV1) { r.BodySize = 16<<20 + 1 }, func(r *EmailBodyReceiptV1) { r.EmailChecksum = "bad" }, func(r *EmailBodyReceiptV1) { r.PartPath = "01" }, func(r *EmailBodyReceiptV1) { r.ContractVersion = "unknown" }} {
 		other := r
 		mutate(&other)
 		_, _, err := MarshalEmailBodyReceiptV1(other)

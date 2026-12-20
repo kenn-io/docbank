@@ -454,6 +454,9 @@ func validateProcessingProfile(profile ProcessingProfileV1) error {
 		if err := validateRenditionBinding(*profile.Rendition); err != nil {
 			return err
 		}
+		if (profile.Rendition.AdapterContract == PDFPagesAdapterContract) != (profile.Rendition.Descriptor.ID == PDFPagesProviderID) {
+			return errors.New("PDF pages requires its own task and adapter")
+		}
 		if (profile.Rendition.AdapterContract == ImageUnderstandingAdapterContract) != (profile.Rendition.Descriptor.ID == ImageUnderstandingProviderID) {
 			return errors.New("image understanding requires its own adapter and task")
 		}

@@ -167,7 +167,7 @@ func (s PhotoCheckoutService) scanWorking(ctx context.Context, c store.PhotoChec
 			return err
 		}
 		mtime := file.Info.ModTime().UTC().Format(time.RFC3339Nano)
-		now := time.Now().UTC()
+		now := store.Now().UTC()
 		since := now
 		if entry.ObservedIdentity == identity && entry.ObservedHash == hash && entry.ObservedSize == file.Info.Size() && entry.ObservedMtime == mtime {
 			if prior, err := time.Parse(time.RFC3339Nano, entry.ObservedSince); err == nil {
@@ -235,7 +235,7 @@ func (s PhotoCheckoutService) scanWorking(ctx context.Context, c store.PhotoChec
 			return nil
 		}
 		seen[entry.Path] = true
-		pending := store.PhotoCheckoutObservation{FileID: entry.FileID, Since: time.Now().UTC().Format(time.RFC3339Nano), State: "pending"}
+		pending := store.PhotoCheckoutObservation{FileID: entry.FileID, Since: store.Now().UTC().Format(time.RFC3339Nano), State: "pending"}
 		if i, ok := observationByID[entry.FileID]; ok {
 			observations[i] = pending
 		} else {

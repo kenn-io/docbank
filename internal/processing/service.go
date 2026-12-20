@@ -36,6 +36,7 @@ import (
 	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/document/upload"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
@@ -119,6 +120,8 @@ type ServiceConfig struct {
 	MediaOriginProbes  map[string]MediaOriginProbe
 	MediaTokenKey      [32]byte
 	WatchProfiles      []string
+	StartPhotoSetup    func(context.Context) string
+	PhotoSetupStatus   func() string
 }
 
 type configuredProfile struct {
@@ -155,6 +158,8 @@ type Service struct {
 	blobs               *blob.Store
 	gate                processingOperationGate
 	profiles            map[string]configuredProfile
+	startPhotoSetup     func(context.Context) string
+	photoSetupStatus    func() string
 	principal           string
 	scope               string
 	spoolDirectory      string
@@ -260,6 +265,8 @@ type ProfileSummary struct {
 	Name                   string
 	Fingerprint            string
 	Rendition              bool
+	TextSkipsPDFs          bool
+	PDFSkippingBindings    []string
 	EmbeddingBindings      []string
 	QueryEmbeddingBindings []string
 	MediaFallbackBindings  map[string]string
@@ -452,7 +459,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		return nil, errors.New("processing service spool directory must be absolute")
 	}
 	if config.Clock == nil {
-		config.Clock = func() time.Time { return time.Now().UTC() }
+		config.Clock = func() time.Time { return store.Now().UTC() }
 	}
 	if config.Lifecycle == nil {
 		config.Lifecycle = context.Background()
@@ -473,10 +480,12 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	maps.Copy(mediaOriginProbes, config.MediaOriginProbes)
 	service := &Service{navigationSlots: semaphore.NewWeighted(2), textParser: newTextSectionParser,
 		catalog: config.Catalog, blobs: config.Blobs, gate: config.Gate,
-		profiles:       make(map[string]configuredProfile, len(config.Profiles)),
-		principal:      config.Principal,
-		scope:          config.Scope,
-		spoolDirectory: config.SpoolDirectory, clock: config.Clock, lifecycle: config.Lifecycle,
+		profiles:         make(map[string]configuredProfile, len(config.Profiles)),
+		startPhotoSetup:  config.StartPhotoSetup,
+		photoSetupStatus: config.PhotoSetupStatus,
+		principal:        config.Principal,
+		scope:            config.Scope,
+		spoolDirectory:   config.SpoolDirectory, clock: config.Clock, lifecycle: config.Lifecycle,
 		renditions: renditionRuntimes, embeddings: NewEmbeddingRuntimeRegistry(), embeddingEndpoints: make(map[string]string),
 		mediaEvidence: retrieval.NewMediaEvidenceResolver(config.Blobs),
 		mediaMaxBytes: config.MediaMaxBytes,
@@ -778,13 +787,21 @@ func (service *Service) Building() bool {
 func (service *Service) Profiles() []ProfileSummary {
 	result := make([]ProfileSummary, 0, len(service.profiles))
 	for name, profile := range service.profiles {
-		if profile.hasFaces() {
+		if profile.hasFaces() || name == config.LocalPhotosProfile {
 			continue
 		}
+		textSkipsPDFs := profile.portable.Rendition == nil || !profile.provider.Descriptor().Supports(
+			document.RenditionFormatCapability{MediaFamily: "pdf", MediaType: "application/pdf",
+				InputKind: document.RenditionInputOriginalFile})
+		var pdfSkippingBindings []string
 		bindings := make([]string, 0, len(profile.portable.Embeddings))
 		queryBindings := make([]string, 0, len(profile.portable.Embeddings))
 		for _, binding := range profile.portable.Embeddings {
 			bindings = append(bindings, binding.Name)
+			// An original-file binding is sent the file, not the reader's text.
+			if textSkipsPDFs && binding.InputKind == document.EmbeddingInputRenditionChunk {
+				pdfSkippingBindings = append(pdfSkippingBindings, binding.Name)
+			}
 			if provider, ok := profile.embedders[binding.Name]; ok && binding.InputKind != document.EmbeddingInputImage && provider.Descriptor().SupportsTextQuery {
 				queryBindings = append(queryBindings, binding.Name)
 			}
@@ -793,6 +810,7 @@ func (service *Service) Profiles() []ProfileSummary {
 		sort.Strings(queryBindings)
 		result = append(result, ProfileSummary{Name: name, Fingerprint: profile.record.Fingerprint,
 			Rendition: profile.portable.Rendition != nil, EmbeddingBindings: bindings,
+			TextSkipsPDFs: textSkipsPDFs, PDFSkippingBindings: pdfSkippingBindings,
 			QueryEmbeddingBindings: queryBindings, MediaFallbackBindings: maps.Clone(profile.mediaFallbackBindings),
 			RerankingAvailable: profile.rerankingProvider != nil})
 	}
@@ -1923,6 +1941,15 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 	if request.MediaSources != nil {
 		return service.searchMediaSources(ctx, request, ids, prepared)
 	}
+	if semantic {
+		available, err := service.catalog.VectorIndexAvailable(ctx)
+		if err != nil {
+			return retrieval.Report{}, err
+		}
+		if !available {
+			return retrieval.Report{}, store.ErrVectorIndexBackendUnavailable
+		}
+	}
 	closeEgress, err := service.beginSearchEgress(ctx, profile, prepared)
 	if err != nil {
 		return retrieval.Report{}, err
@@ -1974,6 +2001,13 @@ func (service *Service) ValidateSearch(ctx context.Context, request SearchReques
 func (service *Service) beginSearchEgress(ctx context.Context, profile configuredProfile, prepared preparedSearch) (func(), error) {
 	if prepared.authorization.ProviderID == "" || (prepared.mode != retrieval.ModeSemantic && prepared.mode != retrieval.ModeHybrid) {
 		return func() {}, nil
+	}
+	available, err := service.catalog.VectorIndexAvailable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !available {
+		return nil, store.ErrVectorIndexBackendUnavailable
 	}
 	binding, err := selectDocumentSearchBinding(profile.portable, prepared.bindingID, prepared.mode)
 	if err != nil {
@@ -2317,19 +2351,23 @@ func kitMediaType(value string) bool {
 	return err == nil && (mediaType == "application/pdf" || strings.HasPrefix(mediaType, "image/") || strings.HasPrefix(mediaType, "video/"))
 }
 
-func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []string) error {
-	indexer, err := NewIndexWorker(IndexWorkerConfig{Catalog: service.catalog,
-		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
-			return service.catalog.ReadVectorIndexVectorSet(ctx, service.blobs, member)
-		},
-		Mutate: service.gate.MutateContext, Owner: "embedded-index-worker", BuildLease: 5 * time.Minute,
+func (service *Service) newVectorIndexWorker(readVectorSet func(context.Context, store.VectorIndexMember) ([]byte, error)) (*IndexWorker, error) {
+	return NewIndexWorker(IndexWorkerConfig{Catalog: service.catalog,
+		ReadVectorSet: readVectorSet,
+		Mutate:        service.gate.MutateContext, Owner: "embedded-index-worker", BuildLease: 5 * time.Minute,
 		ReaderLease: 5 * time.Minute, IdleDelay: time.Millisecond, Clock: service.clock})
+}
+
+func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []string) error {
+	indexer, err := service.newVectorIndexWorker(func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+		return service.catalog.ReadVectorIndexVectorSet(ctx, service.blobs, member)
+	})
 	if err != nil {
 		return err
 	}
 	for _, vectorSpace := range sortedUnique(vectorSpaces) {
 		for {
-			_, err := indexer.Rebuild(ctx, vectorSpace)
+			_, err := indexer.sync(ctx, vectorSpace)
 			if errors.Is(err, store.ErrVectorIndexBuildInProgress) || errors.Is(err, store.ErrVectorIndexBuildFenced) ||
 				errors.Is(err, store.ErrVectorIndexSourceStale) {
 				// Another request can publish embeddings while this index builds.
@@ -2338,7 +2376,8 @@ func (service *Service) rebuildVectorSpaces(ctx context.Context, vectorSpaces []
 				}
 				continue
 			}
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
+			// Without pgvector, semantic search is off for this vault.
+			if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrVectorIndexBackendUnavailable) {
 				return err
 			}
 			break

@@ -86,7 +86,11 @@ func TestAnswerQuestionQueryProviderOutageKeepsLexicalEvidence(t *testing.T) {
 	require.Contains(t, schemaMap(t, passages[0])["text"], "observatory")
 	require.Contains(t, output["coverage_reasons"], "semantic_unavailable")
 	require.Equal(t, "processing_failed", output["semantic_failure"])
-	require.Equal(t, "lexical", schemaMap(t, output["receipt"])["actual_mode"])
+	receipt := schemaMap(t, output["receipt"])
+	require.Equal(t, "lexical", receipt["actual_mode"])
+	require.NotContains(t, receipt, "profile")
+	require.NotContains(t, receipt, "coverage")
+	require.Contains(t, receipt["degradations"], "keyword_only_across_profiles")
 }
 
 type consentDeniedReranker struct{ t *testing.T }
@@ -266,7 +270,9 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 		{name: "provider outage tries healthy next binding", failures: map[string]string{"a": "processing_failed"},
 			wantAttempts: []string{"a:a:hybrid", "a:c:hybrid"}, wantProfile: "a", wantBinding: "c"},
 		{name: "exhaustion falls back lexically", exhaust: true, failures: map[string]string{"a": "index_unavailable", "c": "stale_index", "b": "stale_index"},
-			wantAttempts: []string{"a:a:hybrid", "a:c:hybrid", "z:b:hybrid", "a::lexical"}, wantProfile: "a", wantFailure: "index_unavailable"},
+			wantAttempts: []string{"a:a:hybrid", "a:c:hybrid", "z:b:hybrid", "a::lexical"}, wantFailure: "index_unavailable"},
+		{name: "vector backend unavailable falls back lexically without retrying other bindings", exhaust: true, failures: map[string]string{"a": "vector_backend_unavailable", "c": "vector_backend_unavailable", "b": "vector_backend_unavailable"},
+			wantAttempts: []string{"a:a:hybrid", "a::lexical"}, wantFailure: "vector_backend_unavailable"},
 		{name: "reranking fallback uses compatible profile", rerank: true, exhaust: true, failures: map[string]string{"b": "index_unavailable"},
 			wantAttempts: []string{"z:b:hybrid", "z::lexical"}, wantProfile: "z", wantFailure: "index_unavailable"},
 		{name: "reranking without bindings searches lexically", rerank: true, noBindings: true,
@@ -277,6 +283,8 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 			wantAttempts: []string{"a:c:hybrid"}, wantProfile: "a", wantBinding: "c"},
 		{name: "explicit profile failure stops", profile: "a", failures: map[string]string{"a": "stale_index"},
 			wantAttempts: []string{"a:a:hybrid"}, wantFailure: "stale_index"},
+		{name: "explicit profile vector backend unavailable stops", profile: "a", failures: map[string]string{"a": "vector_backend_unavailable"},
+			wantAttempts: []string{"a:a:hybrid"}, wantFailure: "vector_backend_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profiles := []api.ProcessingProfileSummary{
@@ -346,7 +354,7 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 			}
 			output := exportCall(t, server, "answer_question", args)
 			require.Equal(t, tc.wantAttempts, attempts)
-			if tc.wantProfile == "" {
+			if tc.wantProfile == "" && !tc.exhaust {
 				require.Equal(t, tc.wantFailure, output["code"])
 				require.Empty(t, misses)
 				return
@@ -354,10 +362,17 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 			require.Len(t, misses, 1)
 			require.Equal(t, tc.wantProfile, misses[0].Profile)
 			receipt := schemaMap(t, output["receipt"])
-			profile := schemaMap(t, receipt["profile"])
-			require.Equal(t, tc.wantProfile, profile["name"])
-			if tc.profile != "" {
-				require.Equal(t, strings.Repeat("a", 64), profile["fingerprint"])
+			if tc.wantProfile == "" {
+				require.NotContains(t, receipt, "profile")
+				require.NotContains(t, receipt, "coverage")
+				require.Contains(t, receipt["degradations"], "keyword_only_across_profiles")
+			} else {
+				profile := schemaMap(t, receipt["profile"])
+				require.Equal(t, tc.wantProfile, profile["name"])
+				require.Contains(t, receipt, "coverage")
+				if tc.profile != "" {
+					require.Equal(t, strings.Repeat("a", 64), profile["fingerprint"])
+				}
 			}
 			if tc.exhaust {
 				require.Equal(t, "INCOMPLETE_COVERAGE", output["status"])
@@ -371,6 +386,9 @@ func TestAnswerQuestionSearchSelectionTransport(t *testing.T) {
 			}
 			if tc.wantFailure != "" {
 				require.Equal(t, tc.wantFailure, output["semantic_failure"])
+				if tc.wantFailure == "vector_backend_unavailable" {
+					require.Contains(t, receipt["degradations"], "vector_backend_unavailable")
+				}
 			}
 		})
 	}

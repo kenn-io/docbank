@@ -21,7 +21,7 @@
   "dependencies": {
     "@embedpdf/pdfium": "2.15.1",
     "@embedpdf/svelte-pdf-viewer": "2.15.1",
-    "@kenn-io/kit-ui": "git+https://github.com/kenn-io/kit-ui.git#bf0526d4769e9d1a01310f915fd601432d6bca6b",
+    "@kenn-io/kit-ui": "git+https://github.com/kenn-io/kit-ui.git#303b4dbfa93ec43e7dd8fca4d226d13ae4687d46",
     "@lucide/svelte": "1.64.0",
     "@noble/hashes": "^2.2.0",
     "leaflet": "1.9.4",
@@ -38,7 +38,6 @@
     "@types/leaflet.markercluster": "1.5.6",
     "@types/node": "26.6.6",
     "fake-indexeddb": "6.2.7",
-    "ignore": "7.0.14",
     "jsdom": "31.0.0",
     "orval": "8.45.0",
     "svelte-check": "4.7.7",

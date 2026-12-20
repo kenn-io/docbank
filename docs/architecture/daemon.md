@@ -63,7 +63,7 @@ The other lifecycle commands control that process:
 - `docbank daemon stop` asks the running daemon to shut down.
 - `docbank daemon restart` stops the daemon, tolerating it not already running,
   and starts it again.
-- `docbank daemon status` reports whether the daemon is running.
+- `docbank daemon status` reports whether the daemon is running; its JSON output also reports search by meaning as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`.
 
 During graceful shutdown, the daemon:
 

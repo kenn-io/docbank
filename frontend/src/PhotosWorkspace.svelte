@@ -813,6 +813,7 @@
     } else photos.select(id, event, orderedIDs);
   }
   let grid = $state<{
+    currentMonth: () => string;
     preservePosition: () => () => Promise<void>;
     resize: () => Promise<void>;
   }>();
@@ -1539,6 +1540,16 @@
                           onclick={() => void respondBestShots("dismissed")}>Dismiss all</Button
                         >
                       </div>{/if}
+                    {#if photos.from && !mapMode}<div class="photo-skipped">
+                        <Notice
+                          variant="inline"
+                          message="Newer photos are skipped."
+                          actionLabel="Show newer photos"
+                          onaction={() => photos.showNewer(grid?.currentMonth() || photos.from)}
+                        >
+                          {#snippet icon()}<InfoIcon />{/snippet}
+                        </Notice>
+                      </div>{/if}
                     <PhotoGrid
                       bind:this={grid}
                       bind:scrollTop={photos.scrollTop}
@@ -1555,7 +1566,9 @@
                         ? ""
                         : `Sort by ${searchable ? "Capture date" : "Captured"}, newest first.`}
                       onretrytimeline={() => void photos.loadTimeline()}
-                      onjump={mapMode ? undefined : (month) => photos.jumpTo(month)}
+                      onjump={mapMode
+                        ? undefined
+                        : (month, hasMonth) => photos.jumpTo(month, hasMonth)}
                       more={!mapMode && (!photos.started || !!photos.cursor)}
                       bind:seek={photos.seek}
                       expandedStacks={photos.expandedStacks}
@@ -2132,6 +2145,20 @@
     transform: translateX(-50%);
     border-radius: 999px;
     z-index: 4;
+  }
+  /* The notice floats over the grid so it never changes the grid's height or a screen's scroll. It sits
+     above the loading pill. */
+  .photo-skipped {
+    position: absolute;
+    left: 50%;
+    bottom: calc(var(--space-5) + 48px);
+    transform: translateX(-50%);
+    z-index: 4;
+    width: max-content;
+    max-width: calc(100% - 2 * var(--space-5));
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    box-shadow: var(--shadow-lg);
   }
   .photo-bar {
     padding-left: var(--space-5);

@@ -41,7 +41,12 @@ func handlePackageImport(w http.ResponseWriter, r *http.Request, d Deps, g *gate
 	}
 	result, err := AdmitPackageImport(r.Context(), d, g, owner, request)
 	if err != nil {
-		writePackageError(w, err)
+		if problem, ok := errors.AsType[*Error](err); ok &&
+			problem.Status == http.StatusUnprocessableEntity && problem.Code == "validation" {
+			writeError(w, problem)
+		} else {
+			writePackageError(w, err)
+		}
 		return
 	}
 	writeJSON(w, http.StatusAccepted, result)

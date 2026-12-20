@@ -151,6 +151,10 @@ func TestKataDomainErrorsDoNotExposeDaemonDetails(t *testing.T) {
 			output := exportCall(t, server, tc.tool, arguments)
 			require.Equal(t, code, output["code"])
 			switch code {
+			case "invalid_kata_evidence":
+				require.Contains(t, output["message"], "exact bounded document passage")
+				require.Contains(t, output["message"], "For appends, the issue's project must be the configured default_project or listed in allowed_projects.")
+				require.Contains(t, output["message"], "Context reads need a valid issue reference visible to the Kata credential.")
 			case "kata_idempotency_deleted":
 				require.Contains(t, output["message"], "restore the issue or use a new idempotency key")
 			case "kata_token_invalid":

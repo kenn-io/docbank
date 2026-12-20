@@ -704,16 +704,16 @@ type contentVersionOperation struct {
 }
 
 func newContentVersionOperation() (contentVersionOperation, error) {
-	versionID, err := newUUIDv4()
+	versionID, err := newDisplayUUID("version")
 	if err != nil {
 		return contentVersionOperation{}, err
 	}
-	operationID, err := newUUIDv4()
+	operationID, err := newDisplayUUID("version-operation")
 	if err != nil {
 		return contentVersionOperation{}, err
 	}
 	return contentVersionOperation{
-		versionID: versionID, operationID: operationID, recordedAt: nowRFC3339(),
+		versionID: versionID, operationID: operationID, recordedAt: catalogTimestamp(),
 	}, nil
 }
 

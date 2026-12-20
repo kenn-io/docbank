@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -57,6 +58,7 @@ func (s *Store) LookupPhotoFlags(ctx context.Context, assetIDs []string) ([]Phot
 
 // PhotoBrowseRequest supplies query meaning and exact preview recipe identities.
 type PhotoBrowseRequest struct {
+	JumpMonth                 string
 	SourceMetadataFingerprint string
 	Stacks                    bool
 	Hidden                    bool
@@ -66,6 +68,8 @@ type PhotoBrowseRequest struct {
 	Recipes                   map[string]string
 	Facets                    []string
 	assetIDs                  []string
+	// sessionRows replaces photoJumpSessionRows in tests with small fixtures.
+	sessionRows int
 }
 
 // PhotoBrowsePosition is the selected SQL key bound to the resolved query.
@@ -149,7 +153,6 @@ func (s *Store) ListPhotoAssets(
 	dimensions, coverage := request.Facets, request.Coverage
 	postgres := s.postgresSchema != ""
 	var page PhotoBrowsePage
-	ctx = s.snapshotVectorCache(ctx)
 	revision, idle := s.writeStamp()
 	err = s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) error {
 		read := s.photoSearchRead(revision, idle)
@@ -200,6 +203,9 @@ func (s *Store) ListPhotoAssets(
 		scope, err := newPhotoBrowseScope(ctx, q, compiled, generation.ID, coverage, request.Hidden)
 		if err != nil {
 			return err
+		}
+		if boundary == nil {
+			defer raisePhotoScanPageCache(ctx, q, postgres)()
 		}
 		useSearch := read != nil && photoSearchEligible(compiled) && len(request.assetIDs) == 0
 		var searchKey [32]byte
@@ -279,9 +285,6 @@ func (s *Store) ListPhotoAssets(
 				return ErrInvalidPhotoCursor
 			}
 		}
-		if boundary == nil {
-			defer raisePhotoScanPageCache(ctx, q, postgres)()
-		}
 		if boundary == nil && len(dimensions) > 0 {
 			options := defaultSnapshotMaterializeOptions()
 			if useSearch {
@@ -316,6 +319,23 @@ func (s *Store) ListPhotoAssets(
 				break
 			}
 		}
+		// Reuse the current list's count after a timeline restart. The search memo
+		// invalidates it when a photo write changes the scoped results.
+		var countKey [32]byte
+		memoCount := !postgres && sortField == "capture_time" && compiled.Query.Sort.Direction == "desc" && read != nil
+		if memoCount {
+			countKey, err = photoSearchKey(struct{ Kind, Identity, Generation string }{"photo-jump-count", identity, generation.ID})
+			if err != nil {
+				return err
+			}
+			if boundary == nil && !counted {
+				if cached, found := read.lookup(countKey); found {
+					if total, parseErr := strconv.ParseInt(cached, 10, 64); parseErr == nil && total >= 0 {
+						page.Total, counted = total, true
+					}
+				}
+			}
+		}
 		// Stored-key sorts count here; relevance ranking counts the matches it ranks.
 		if boundary == nil && !counted && ok {
 			countScope := scope
@@ -339,6 +359,9 @@ func (s *Store) ListPhotoAssets(
 			}
 		} else if boundary != nil {
 			page.Total = boundary.Total
+		}
+		if memoCount && boundary == nil {
+			read.remember(countKey, strconv.FormatInt(page.Total, 10))
 		}
 		if sortField == "relevance" {
 			var population *compiledQueryFragment
@@ -443,8 +466,89 @@ func (s *Store) ListPhotoAssets(
 			}
 			return result, nil
 		}
+		jump := request.JumpMonth != "" && boundary == nil
+		if jump {
+			month, _ := time.Parse("2006-01", request.JumpMonth)
+			_, upper := captureKeyBounds("", month.AddDate(0, 1, 0).Format(time.DateOnly))
+			if upper != "" {
+				boundary = &PhotoBrowsePosition{Key: upper + "T00:00:00.000000000", QueryIdentity: identity, Total: page.Total}
+			}
+		}
+		// Keep the session that crosses the start whole; reaching the newest row
+		// means the list must start at the top. One click reads at most
+		// photoJumpSessionRows chained rows across every call; past that the
+		// list keeps the month-end start.
+		sessionRows, sessionBudget := 0, cmp.Or(request.sessionRows, photoJumpSessionRows)
+		sessionEdge := func(boundary *PhotoBrowsePosition) (*PhotoBrowsePosition, error) {
+			if boundary == nil {
+				return nil, nil //nolint:nilnil // A nil boundary starts the list at the top.
+			}
+			statement, args, err := scope.bind(`SELECT `+sortKey+` FROM `+from+` WHERE `+scope.where()+` AND `+sortKey+`>'' AND `+sortKey+`<=? ORDER BY `+sortKey+` DESC LIMIT 1`, boundary.Key)
+			if err != nil {
+				return nil, err
+			}
+			var last string
+			if err := q.QueryRowContext(ctx, statement, args...).Scan(&last); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return new(*boundary), nil
+				}
+				return nil, err
+			}
+			key, id := boundary.Key, ""
+			for sessionRows <= sessionBudget {
+				// One row past the budget tells a chain that ends exactly at the
+				// budget from one that goes on.
+				limit := min(photoJumpSessionBatch, sessionBudget-sessionRows+1)
+				statement, args, err := scope.bind(`SELECT `+sortKey+`,a.asset_id FROM `+from+` WHERE `+scope.where()+` AND `+sortKey+`>=? AND (`+sortKey+`>? OR (`+sortKey+`=? AND a.asset_id>?)) ORDER BY `+sortKey+` ASC,a.asset_id ASC LIMIT ?`, key, key, key, id, limit)
+				if err != nil {
+					return nil, err
+				}
+				rows, err := q.QueryContext(ctx, statement, args...)
+				if err != nil {
+					return nil, err
+				}
+				count := 0
+				for rows.Next() {
+					var next, asset string
+					if err := rows.Scan(&next, &asset); err != nil {
+						return nil, errors.Join(err, rows.Close()) //nolint:sqlclosecheck // Close before returning the scan error.
+					}
+					reach, ok := photoStackReach(last, 4*3600, true)
+					if !ok || next > reach {
+						if err := rows.Close(); err != nil {
+							return nil, err
+						}
+						result := *boundary
+						if last > result.Key {
+							result.Key = last
+						}
+						return &result, nil
+					}
+					last, key, id = next, next, asset
+					count++
+					sessionRows++
+					if sessionRows > sessionBudget {
+						break
+					}
+				}
+				if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+					return nil, err
+				}
+				if count < limit {
+					return nil, nil //nolint:nilnil // Reaching the newest row starts the list at the top.
+				}
+			}
+			result := *boundary
+			return &result, nil
+		}
+		if jump && boundary != nil && !stackSort {
+			boundary, err = sessionEdge(boundary)
+			if err != nil {
+				return err
+			}
+		}
 		if stackSort {
-			err = s.listPhotoStackPage(ctx, q, scope, settings.BurstGapSeconds, primary == "DESC", request.PageSize, boundary, identity, readRaw, &page, request.SourceMetadataFingerprint)
+			err = s.listPhotoStackPage(ctx, q, scope, settings.BurstGapSeconds, primary == "DESC", request.PageSize, boundary, identity, readRaw, &page, request.SourceMetadataFingerprint, jump, sessionEdge)
 		} else {
 			page.Items, err = readRaw(boundary, request.PageSize+1)
 			if len(page.Items) > request.PageSize {
@@ -463,6 +567,13 @@ func (s *Store) ListPhotoAssets(
 	})
 	return page, err
 }
+
+// photoJumpSessionRows bounds how far one jump walks chains of photos taken
+// less than four hours apart, photoJumpSessionBatch rows per query.
+const (
+	photoJumpSessionBatch = 256
+	photoJumpSessionRows  = 4 * photoJumpSessionBatch
+)
 
 // photoBrowseScopeFrom holds only the relations photoBrowseScope.where reads.
 const photoBrowseScopeFrom = `photo_assets a
@@ -1188,6 +1299,14 @@ func (s *Store) hydratePhotoPreviews(ctx context.Context, q metadataQuerier, req
 }
 
 func normalizePhotoBrowseRequest(request PhotoBrowseRequest) (PhotoBrowseRequest, error) {
+	if request.JumpMonth != "" {
+		if _, err := time.Parse("2006-01", request.JumpMonth); err != nil {
+			return request, fmt.Errorf("%w: jump_month must be YYYY-MM", ErrInvalidPhotoQuery)
+		}
+		if request.Query.Sort.Field != "capture_time" || request.Query.Sort.Direction != "desc" {
+			return request, fmt.Errorf("%w: jump_month requires sort capture_time descending", ErrInvalidPhotoQuery)
+		}
+	}
 	if request.PageSize == 0 {
 		request.PageSize = DefaultDocumentCatalogPageSize
 	}

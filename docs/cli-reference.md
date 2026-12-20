@@ -446,8 +446,6 @@ one identity, assertion, assignment, or external UID.
 
 ## docbank document dates and people
 
-Not in the latest release yet.
-
 ```sh
 docbank document dates <path-or-id> [--json] [--full]
 docbank document people <path-or-id> [--json] [--full]
@@ -458,8 +456,6 @@ Use `--full` to include sensitive claims and `--json` for structured output.
 A locked Hidden photo returns HTTP 404; these commands do not unlock Hidden.
 
 ## docbank cards check
-
-Not in the latest release yet.
 
 ```text
 docbank cards check [--root /answer-cards] [--deep] [--run] [--json]
@@ -541,8 +537,6 @@ like ordinary documents and is not independent evidence for its own answer.
 
 ## docbank cards approve
 
-Not in the latest release yet.
-
 ```text
 docbank cards approve <path-or-id> [--root /answer-cards] [--rebind] [--yes]
 ```
@@ -570,8 +564,6 @@ are shown for approval and saved together only after the ordinary source and
 card revision checks pass. A refusal leaves the card unchanged.
 
 ## docbank cards match
-
-Not in the latest release yet.
 
 ```text
 docbank cards match <question...> [--root /answer-cards] [--limit 3] [--json]
@@ -800,8 +792,6 @@ source identity, version retention, import collections, traversal limits, and
 switching from a daemon-owned watch without re-uploading unchanged files.
 
 ## docbank document validity
-
-Not in the latest release yet.
 
 ```text
 docbank document supersede <path-or-id> --replaces <path-or-id> [--note <text>] [--remove]
@@ -1481,8 +1471,6 @@ OK search count=1 query="renewal terms" mode=lexical degraded=false truncated=fa
 
 ### Processing search
 
-Not in the latest release yet: `--as-of`.
-
 ```
 docbank search <query> --mode <lexical|semantic|hybrid|auto> --profile <name> --source-version <uuid> [--source-version <uuid>...] [--binding <name>] [--limit <n>] [--rerank] [--as-of YYYY-MM-DD] [--explain] [--agent | --json]
 ```
@@ -1580,31 +1568,16 @@ the version 1 request format, date choices, counts, and retention limits.
 
 ```
 docbank processing vision-fingerprints [--task <descriptor-id>] --model <model> --trust-boundary <boundary> --endpoint <origin> --deployment-fingerprint <sha256>
-docbank processing local [--server auto|local]
-docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>
+docbank processing local [--server auto|local] [--dry-run --json]
+docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> [--dry-run --json]
 docbank processing faces
 docbank processing profiles [--json]
 docbank processing probe --profile <name> --seeds <dir> [--overwrite]
 docbank processing coverage <version-uuid> --profile <name> [--json]
 docbank processing plan <path-or-id> --profile <name> [--json]
 docbank processing build <path-or-id> --profile <name> --plan-fingerprint <sha256> --consent [--json | --ndjson]
-```
-
-Not in the latest release yet.
-
-```
 docbank processing consent-watch-embeddings <path-or-id> --profile <name> --plan-fingerprint <watch-sha256> --consent
-```
-
-```
 docbank processing status <job-id> [--json]
-```
-
-Not in the latest release yet
-
-```
-docbank processing local [--server auto|local] --dry-run --json
-docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> --dry-run --json
 ```
 
 `vision-fingerprints` prints the descriptor and disclosure fingerprints for a
@@ -1706,12 +1679,7 @@ docbank redaction reserve <preparation.json> <masks.json> <review.json>
 docbank redaction render <preparation.json> <masks.json> <review.json> <output.zip>
   [--allocation <uuid>] [--overwrite] [--json]
 docbank redaction verify <preparation.json> <masks.json> <review.json> <archive.zip> [--json]
-docbank redaction package <selection.json> <recipient.zip> [--json]
-```
-
-Not in the latest release yet:
-
-```
+docbank redaction package <selection.json> <recipient.zip> [--cover-sheet <path>] [--json]
 docbank redaction package verify <recipient.zip> [--selection <selection.json>] [--json]
 ```
 
@@ -1752,18 +1720,11 @@ for limits, exit codes, and recovery.
 
 `package` checks every selected review before downloading completed numbered
 PDFs, then saves their unchanged bytes, sanitized text, DAT, OPT, mapping, and
-receipt in one recipient ZIP. It never overwrites the destination. See
+receipt in one recipient ZIP. It never overwrites the destination. `--cover-sheet`
+writes a deterministic, recipient-safe Markdown delivery cover sheet beside the
+ZIP without overwriting an existing file. See
 [Package completed numbered PDFs](usage/document-processing.md#package-completed-numbered-pdfs-for-a-recipient)
 for the selection format, limits, and recipient import commands.
-
-Not in the latest release yet: `--cover-sheet <path>`.
-
-```
-docbank redaction package <selection.json> <recipient.zip> [--cover-sheet <path>] [--json]
-```
-
-`--cover-sheet` writes a deterministic, recipient-safe Markdown delivery cover
-sheet beside the ZIP without overwriting an existing file.
 
 ## docbank rendition
 
@@ -1811,12 +1772,6 @@ storage maintenance. See the
 capability boundary.
 
 ## docbank web
-
-```
-docbank web [--no-browser]
-```
-
-Not in the latest release yet:
 
 ```
 docbank web [--no-browser] [--provider <name> [--vault <id-or-name>]]
@@ -1910,14 +1865,21 @@ read-only HTTP hosting in the daemon process, see
 ### docbank agent setup
 
 ```text
-docbank agent setup [--agent claude|codex] [--check] [--json] [--print]
+docbank agent setup [--agent claude|codex] [--check] [--json] [--print] [--replace]
 ```
 
 Register the selected vault with installed Claude Code and Codex clients. Pass
 `--check` to report readiness without installing, or `--print` to print manual
 commands. Setup enables Codex's MCP feature, which causes an under-development
-feature notice each session. Re-running setup registers the read-only tools and
-replaces extra arguments, including `--allow-*`; to configure write tools, use
+feature notice each session.
+
+Setup leaves an existing `docbank` MCP entry it identifies as foreign unchanged.
+The report, including with `--check`, shows `foreign` and names the manager if
+the entry declares one. `--replace` takes over every foreign `docbank` entry in
+the run. To limit the change to one client, use `--agent claude` or
+`--agent codex` with `--replace`.
+
+Setup registers the read-only server. To configure write tools, use
 `docbank mcp config`.
 
 ### docbank mcp config
@@ -2254,6 +2216,7 @@ launch intent is recorded, and `idle_timeout` as the effective duration string
 when recorded, while older records omit unavailable fields. Foreground daemons
 report `explicit_start: false` without `idle_timeout`. Depending on the prior
 state, `restart` prints `restarted: ...` or `started (was not running): ...`.
+For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider, an `off` state may include `reason: "consent_withdrawn"`, and `restart_required` is included when a restart is needed. If a damaged runtime record leaves daemon ownership uncertain, the command returns an error rather than reporting that the daemon is stopped.
 
 Data commands start a daemon automatically when needed. Use `daemon start` for
 explicit control, such as inspecting logs before sending data commands. It
@@ -2523,8 +2486,6 @@ background-spawned daemons, and `docbank mcp` diagnostics.
 Enable recording with `[miss_log] enabled = true` in `config.toml` and run
 `docbank daemon restart`. Submitted empty searches from the CLI, web app, TUI,
 and daemon-backed MCP are stored as private receipts under `miss-log/`.
-
-Not in the latest release yet.
 
 ```sh
 docbank miss-log list --limit 20

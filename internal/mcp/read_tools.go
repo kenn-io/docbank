@@ -374,6 +374,9 @@ func listDocuments(
 	if err := decodeReadArguments(raw, &input); err != nil {
 		return listDocumentsOutput{}, nil, err
 	}
+	if _, err := store.NormalizeDocumentCatalogQuery(store.DocumentCatalogQuery{PathPrefix: input.PathPrefix}); errors.Is(err, store.ErrInvalidDocumentQuery) {
+		return listDocumentsOutput{}, nil, invalidToolArgumentsError()
+	}
 	type response struct {
 		page    api.DocumentPage
 		vaultID string
@@ -446,7 +449,7 @@ type searchDocumentsOutput struct {
 	Profile            string                              `json:"profile"`
 	RequestedMode      string                              `json:"requested_mode"`
 	ActualMode         string                              `json:"actual_mode"`
-	Coverage           searchCoverageOutput                `json:"coverage"`
+	Coverage           *searchCoverageOutput               `json:"coverage,omitempty"`
 	SkippedReasons     []string                            `json:"skipped_reasons"`
 	Results            []searchResultOutput                `json:"results"`
 	Truncated          bool                                `json:"truncated"`
@@ -506,12 +509,13 @@ func searchDocuments(
 			attempt.value, err = run(selected.Name, input.BindingID, mode)
 		}
 		if err != nil {
-			facts, _ := toolProblemFacts(err)
-			if !retry(facts.Code) {
+			code := searchFailureCode(err)
+			if code == "vector_backend_unavailable" && mode != "semantic" {
+				attempt.failure = code
+			} else if !retry(code) {
 				return documentSearchResponse{}, err
-			}
-			if mode == "semantic" {
-				if code, _ := stableDomainError(err); code == "consent_required" {
+			} else if mode == "semantic" {
+				if stable, _ := stableDomainError(err); stable == "consent_required" {
 					return documentSearchResponse{}, err
 				}
 				guidance := semanticSearchGuidance(selected.Name, profiles, attempt.failure, input.Rerank)
@@ -538,13 +542,18 @@ func searchDocuments(
 						result.report.Degradations = append(result.report.Degradations, guidance)
 					}
 				} else if len(selected.QueryEmbeddingBindings) == 0 {
-					result.report.Degradations = append(result.report.Degradations, semanticSearchGuidance(selected.Name, profiles, "", input.Rerank))
+					guidance := semanticSearchGuidance(selected.Name, profiles, "", input.Rerank)
+					if input.Profile == "" && !input.Rerank && len(profiles) > 1 {
+						guidance = "No profile can search by meaning. Run docbank processing local to add it."
+					}
+					result.report.Degradations = append(result.report.Degradations, guidance)
 				} else if nonQueryBinding {
 					result.report.Degradations = append(result.report.Degradations, fmt.Sprintf("Binding %q cannot search document text by meaning. Returned keyword results; try binding %q.", input.BindingID, selected.QueryEmbeddingBindings[0]))
 				}
 			}
 		}
-		result.report.RequestedMode, result.profile = input.Mode, attempt.profile.Name
+		result.report.RequestedMode = input.Mode
+		result.profile = attempt.reportedProfile(len(profiles), input.Profile, input.Rerank, &result.report).Name
 		if daemon, ok := c.(daemonDocumentClient); ok && len(result.report.Results) == 0 {
 			daemon.RecordMiss(ctx, api.MissLogRequest{
 				Query:            input.Query,
@@ -565,12 +574,14 @@ func searchDocuments(
 	}
 	output := searchDocumentsOutput{AsOf: result.report.AsOf, VaultID: result.vaultID, Profile: result.profile,
 		RequestedMode: result.report.RequestedMode, ActualMode: result.report.ActualMode,
-		Coverage: searchCoverageOutput{BindingRequired: result.report.Coverage.BindingRequired,
-			ScopedDocuments:   result.report.Coverage.ScopedDocuments,
-			CompleteDocuments: result.report.Coverage.CompleteDocuments, State: result.report.Coverage.State},
 		SkippedReasons: slices.Clone(result.report.Degradations),
 		Results:        make([]searchResultOutput, len(result.report.Results)), Truncated: result.report.Truncated,
 		Reranking: result.report.Reranking, privateCache: newPrivateCache()}
+	if result.profile != "" {
+		coverage := result.report.Coverage
+		output.Coverage = &searchCoverageOutput{BindingRequired: coverage.BindingRequired,
+			ScopedDocuments: coverage.ScopedDocuments, CompleteDocuments: coverage.CompleteDocuments, State: coverage.State}
+	}
 	if input.Filters == nil {
 		output.Fence = &sourceFenceOutput{VaultID: result.resolution.Fence.VaultUID,
 			ContentVersionIDs: slices.Clone(result.resolution.Fence.ContentVersionIDs)}
@@ -1101,6 +1112,8 @@ func searchFailureGuidance(code string) string {
 		return "Document search failed; check the daemon log and provider configuration before retrying."
 	case "semantic_unavailable":
 		return "Ask the operator to configure a text-query embedding binding for this profile."
+	case "vector_backend_unavailable":
+		return answerErrorMessages[code]
 	case "processing_consent_required", "processing_consent_expired", "processing_consent_revoked":
 		guidance = domainErrorMessage("consent_required")
 	case "index_unavailable", "stale_index":

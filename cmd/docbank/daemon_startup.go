@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 
+	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
@@ -298,12 +300,49 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("configuring embedding runtimes: %w", err)
 	}
+	// A managing app supplies a reader only when no reader is configured.
+	var ownReaders []string
+	for name, profile := range cfg.RenditionProfiles {
+		if profile.DescriptorID == vision.ProviderID {
+			ownReaders = append(ownReaders, name)
+		}
+	}
+	slices.Sort(ownReaders)
+	managedReader := ""
+	if reader := cfg.ImageReader; reader != nil && len(ownReaders) == 0 {
+		withReader, readerErr := cfg.WithImageReader(*reader)
+		if readerErr == nil && reader.CredentialEnv != "" && !config.ValidSecret(os.Getenv(reader.CredentialEnv)) {
+			readerErr = fmt.Errorf("environment variable %s must contain 1-4096 bytes without whitespace or control bytes", reader.CredentialEnv)
+		}
+		if readerErr != nil {
+			logger.Warn("image reader from the managing app is not used", "error", readerErr)
+		} else {
+			cfg, managedReader = withReader, config.ImageReaderProfile
+		}
+	}
+	photoReader := managedReader
+	pdfReaderName := ""
+	readers := ownReaders
+	if managedReader != "" {
+		readers = []string{managedReader}
+	}
+	for _, reader := range readers {
+		withPDF, readerErr := cfg.WithPDFReader(reader)
+		if readerErr != nil {
+			logger.Warn("scanned PDF reader is not used", "reader", reader, "error", readerErr)
+		} else {
+			cfg, photoReader, pdfReaderName = withPDF, reader, reader+"-pdf-pages"
+			break
+		}
+	}
 	processingProfiles, err := executableProcessingProfiles(cfg, embeddingRuntimes)
 	if err != nil {
 		return nil, fmt.Errorf("configuring executable processing profiles: %w", err)
 	}
 
+	configured := hasTextEmbedding(processingProfiles)
 	choice, err := readLocalText(layout.Root)
+	startupChoice := choice
 	if err != nil {
 		if choice.Targets != nil {
 			return nil, fmt.Errorf("read embedding server selection: %w", err)
@@ -404,6 +443,16 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, fmt.Errorf("configure local faces: %w", err)
 	}
 	processingProfiles[config.LocalFacesProfile] = faceProfile
+	var photoModels *photoSetup
+	var photoEmbeddingWorker atomic.Pointer[processing.EmbeddingWorker]
+	if (inherited || len(selectedProfiles) > 0 || hasTextEmbedding(processingProfiles)) && !hasImageQueryBinding(processingProfiles) {
+		photoProfile, err := localPhotoProfile()
+		if err != nil {
+			return nil, fmt.Errorf("configure local photos: %w", err)
+		}
+		processingProfiles[config.LocalPhotosProfile] = photoProfile
+		photoModels = &photoSetup{jobs: jobSupervisor}
+	}
 	captionName, captionProfile, err := processing.NewSuppliedCaptionProfile(s, blobs, "daemon:operator")
 	if err != nil {
 		return nil, fmt.Errorf("configuring supplied caption profile: %w", err)
@@ -423,19 +472,55 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	watchProfiles := watchProfileNames(cfg.Watches)
 	processingService, err := processing.NewService(sigCtx, processing.ServiceConfig{
 		Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: processingProfiles,
+		Clock:             processingServiceClock,
 		WatchProfiles:     watchProfiles,
 		RenditionRuntimes: runtimeRegistry,
 		Principal:         "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(),
 		Lifecycle:     sigCtx,
 		MediaMaxBytes: cfg.Media.MaxSourceBytes,
 		MediaOrigins:  mediaOrigins, MediaOriginProbes: mediaOriginProbes, MediaTokenKey: mediaTokenKey,
+		StartPhotoSetup: func(ctx context.Context) string {
+			return photoModels.start(ctx)
+		},
+		PhotoSetupStatus: photoModels.status,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configuring processing service: %w", err)
 	}
+	if photoModels != nil {
+		setup := &processing.LocalTextSetup{Service: processingService, Selected: config.LocalPhotosProfile, Startup: photoModels.startModels, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End, PhotoTextConsent: func(ctx context.Context) (bool, *time.Time, error) {
+			return hasConsentedTextQuery(ctx, s, processingProfiles)
+		}}
+		photoModels.eligible = setup.InheritedConsentEligible
+		photoModels.active = func(ctx context.Context) (bool, error) {
+			return processingService.ProfileConsentActive(ctx, config.LocalPhotosProfile)
+		}
+		photoModels.initialize = func(ctx context.Context) (bool, error) {
+			active, err := setup.InitializeInherited(ctx, true)
+			if active && err == nil {
+				if worker := photoEmbeddingWorker.Load(); worker != nil {
+					worker.RequestReconciliation()
+				}
+			}
+			return active, err
+		}
+		active, err := processingService.ProfileConsentActive(sigCtx, config.LocalPhotosProfile)
+		if err != nil {
+			return nil, err
+		}
+		if active {
+			photoModels.start(sigCtx)
+		}
+	}
 
-	var restartPending, inheritedReady atomic.Bool
-	inheritedReady.Store(saved)
+	var restartPending atomic.Bool
+	var phase atomic.Int32
+	if saved {
+		phase.Store(int32(phaseReady))
+	}
+	if inherited && choice.Profile == "" {
+		phase.Store(int32(phaseFailed))
+	}
 	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
 		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
 		Startup: localTextStartupWith(localEmbeddingOrigin, stopOldEmbeddingServer),
@@ -508,6 +593,24 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			}
 			return nil
 		},
+	}
+	imageReaderSource := api.ImageReaderSource{}
+	var imageReader *processing.ImageReaderSetup
+	var pdfReader *processing.ImageReaderSetup
+	var scannedPDF *processing.PDFTextRunner
+	if pdfReaderName != "" {
+		pdfReader = &processing.ImageReaderSetup{Service: processingService, Profile: pdfReaderName}
+		scannedPDF = &processing.PDFTextRunner{Service: processingService, Profile: pdfReaderName}
+		profile := cfg.RenditionProfiles[photoReader]
+		endpoint, _ := url.Parse(profile.Runtime.Endpoint)
+		if endpoint != nil {
+			imageReaderSource.Provider = endpoint.Hostname()
+		}
+		imageReaderSource.Model = profile.Model
+	}
+	if managedReader != "" {
+		imageReader = &processing.ImageReaderSetup{Service: processingService, Profile: managedReader}
+		imageReaderSource.Manager, imageReaderSource.Provider, imageReaderSource.Model = cfg.ImageReader.Manager, cfg.ImageReader.Provider, cfg.ImageReader.Model
 	}
 	facesEnabled, err := faces.IsEnabled(sigCtx)
 	if err != nil {
@@ -584,13 +687,12 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		BackupScheduleWake: backupScheduleWake,
 		Jobs:               jobSupervisor, Gate: operationGate, WebURL: p.webURL, BlobRegistry: blobRegistry,
 		WebLoginEnabled: p.webLoginEnabled, APIAddress: p.apiAddr,
-		Processing: processingService, LocalText: localText, PDFText: pdfText, Faces: faces,
+		Processing: processingService, LocalText: localText, PDFText: pdfText, ScannedPDF: scannedPDF, Faces: faces,
+		ImageReader: imageReader, PDFReader: pdfReader, ImageReaderSource: imageReaderSource,
 		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
-			var inheritedSetup *processing.LocalTextSetup
-			if inherited {
-				inheritedSetup = localText
-			}
-			return localTextStatus(ctx, processingProfiles, processingService, restartPending.Load(), inheritedSetup, inheritedReady.Load())
+			status, err := localTextStatus(ctx, processingProfiles, processingService, localText, layout.Root, startupChoice, restartPending.Load(), configured, inherited, inheritedPhase(phase.Load()))
+			status.PhotoSetup = photoModels.status()
+			return status, err
 		}, EnsureEmail: processing.EnsureEmailTarget,
 		PublishEmailDocuments: processing.PublishEmailDocuments,
 		PageRuntimeProvider:   pageRuntime.Wait,
@@ -619,6 +721,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			pending, err := pdfText.Pending(ctx)
 			if pending || err != nil {
 				return pending, err
+			}
+			if scannedPDF != nil {
+				if pending, err := scannedPDF.Pending(ctx); pending || err != nil {
+					return pending, err
+				}
 			}
 			return s.EmbeddingProviderRetryPending(ctx, embeddingRuntimeRegistry.Fingerprints())
 		},
@@ -653,6 +760,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	if err := jobSupervisor.StartWorker("text:pdf", func(ctx context.Context) error { return pdfText.Backfill(ctx, logger) }); err != nil {
 		return nil, err
+	}
+	if scannedPDF != nil {
+		if err := jobSupervisor.StartWorker("text:scanned-pdf", func(ctx context.Context) error { return scannedPDF.Backfill(ctx, logger) }); err != nil {
+			return nil, err
+		}
 	}
 	if err := startEmailPDFRuntime(
 		emailPDF, cfg, jobSupervisor, s, blobs, layout.BlobTmpDir(), layout.EmailPDFSpoolDir(),
@@ -714,6 +826,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			if workerErr != nil {
 				return nil, fmt.Errorf("configuring embedding worker: %w", workerErr)
 			}
+			photoEmbeddingWorker.Store(worker)
 			return worker, nil
 		}); err != nil {
 		return nil, err
@@ -722,6 +835,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		worker, workerErr := processing.NewIndexWorker(processing.IndexWorkerConfig{
 			Mutate:    operationGate.MutateContext,
 			Retryable: vectorIndexRetryPolicy(),
+			Transient: vectorIndexTransientError(s.SQLiteDriver().IsBusy),
 			ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 				return s.ReadVectorIndexVectorSet(ctx, blobs, member)
 			},
@@ -793,8 +907,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 				return atomicfile.WriteFile(filepath.Join(layout.Root, "local-text.covered"), []byte(fingerprint))
 			}
 		}
+		if inherited && !saved {
+			phase.Store(int32(phaseStarting))
+		}
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
-			return runLocalText(ctx, localText, inherited, saved, !inheritedServer, &inheritedReady, &restartPending, logger)
+			return runLocalText(ctx, localText, inherited, saved, !inheritedServer, &phase, &restartPending, logger)
 		}); err != nil {
 			return nil, err
 		}

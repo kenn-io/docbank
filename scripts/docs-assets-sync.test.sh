@@ -26,18 +26,6 @@ else
   checksum() { shasum -a 256 "$@"; }
 fi
 
-# The Vercel build image has these tools but no diff utility.
-sync_bin="$test_root/bin"
-mkdir -p "$sync_bin"
-for tool in awk bash basename dirname find git grep mkdir mktemp mv od rm sh sort tr uniq wc; do
-  ln -s "$(command -v "$tool")" "$sync_bin/$tool"
-done
-for tool in sha256sum shasum; do
-  if executable=$(command -v "$tool"); then
-    ln -s "$executable" "$sync_bin/$tool"
-  fi
-done
-
 fail() {
   printf 'docs asset sync test failed: %s\n' "$1" >&2
   exit 1
@@ -102,7 +90,6 @@ run_sync() {
   DOCBANK_DOCS_ASSETS_MANIFEST="$manifest" \
   DOCBANK_DOCS_ASSETS_CACHE="$cache" \
   DOWNLOAD_RETRY='' \
-  PATH="$sync_bin" \
     "$sync_script"
 }
 

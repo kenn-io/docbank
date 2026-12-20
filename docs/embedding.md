@@ -33,16 +33,28 @@ names, and a new vault directory under an existing parent. It installs the
 catalog if needed and publishes a private root with the matching primary
 ownership marker. Call `GrantPostgresRuntime(ctx, owner, catalog, runtimeRole)`
 with the embedded application's runtime login before opening. This grants the
-login access to read and write catalog data and execute its routines. Setup and
-restore retain control of the catalog identity and schema changes. Repeat the
-call after an upgrade to apply the grants to the current schema.
+login access to read and write catalog data and execute its routines. The
+metadata schema itself never grants `CREATE` to the runtime login: when
+pgvector 0.8.0 or later is available, setup creates a companion vector-chunk
+schema (`<schema>_vectors`, or a deterministic 57-byte hashed name when
+`<schema>` exceeds 55 bytes) — or adopts a pre-created empty one owned by the
+schema owner — where Kit's pgvector store adds one chunk table and HNSW index
+per embedding generation, and `GrantPostgresRuntime` grants `USAGE` and `CREATE`
+only on that companion schema plus `REFERENCES` on `<schema>.vector_index_sets`.
+Setup and restore retain control of the catalog identity and of every table
+they create. Repeat the call after an upgrade (or after enabling pgvector) to
+apply the grants to the current schema. When dropping a disposable vault
+schema, also drop its companion schema after verifying its owner and
+`obj_description(oid, 'pg_namespace') = 'docbank:vector_chunks:<schema>'`.
 
 The database operator provides the login and its database privileges. Docbank
 checks that the login has `TEMPORARY` for paged tree walks. If the database
 revokes that privilege from `PUBLIC`, grant it to the runtime login on the
-vault database before calling `GrantPostgresRuntime`. The operator also
-manages any additional privileges, including access inherited from other roles
-and from `PUBLIC`.
+vault database before calling `GrantPostgresRuntime`. If pgvector is installed
+in a custom schema other than `public`, also grant `USAGE` on that schema to
+the runtime login so it can use pgvector's types and operators. The operator
+also manages any additional privileges, including access inherited from other
+roles and from `PUBLIC`.
 
 Repeating initialization on the same bound and closed root returns its existing
 vault ID. An existing catalog must already be at the current schema version.
@@ -1429,8 +1441,10 @@ to resume each bounded pass.
 By default, Docbank chooses the SQLite adapter to preserve performance where
 CGO is available:
 
-- CGO builds use `github.com/mattn/go-sqlite3`.
-- `CGO_ENABLED=0` builds use `modernc.org/sqlite`.
+- CGO builds on Linux and macOS use `github.com/mattn/go-sqlite3`.
+- Windows and `CGO_ENABLED=0` builds use `modernc.org/sqlite`. On Windows,
+  the cgo sqlite-vec binding needs a system SQLite header that Windows
+  toolchains lack, while modernc includes sqlite-vec in pure Go.
 
 You can select either adapter explicitly when opening a vault:
 
@@ -1446,8 +1460,8 @@ vault, err := docbank.New(ctx, docbank.Config{
 })
 ```
 
-In a CGO build, pass `sqlite/mattn.Driver` to select the CGO adapter
-explicitly. Docbank selects the adapter when opening the vault, and query and
+In a CGO build on Linux or macOS, pass `sqlite/mattn.Driver` to select the
+CGO adapter explicitly. Docbank selects the adapter when opening the vault, and query and
 transaction operations run directly on that driver's `database/sql` pool.
 Standalone backup and restore paths use the same adapter boundary rather than
 silently switching SQLite implementations.
@@ -1458,8 +1472,15 @@ package-level `RegisterConnectionHook`, do not run on vault connections. The
 same applies to a `ConnectHook` on your own `github.com/mattn/go-sqlite3`
 driver.
 
-In a CGO build, the first vault opened through the mattn adapter, the default
-there, turns off SQLite memory statistics for the whole process, removing a
+The vector index keeps sqlite-vec tables in the vault database, so both
+adapters register sqlite-vec as a SQLite auto extension. That registration is
+process-wide. Connections your application opens through the same SQLite
+library also load the `vec0` module: with `modernc.org/sqlite` once Docbank's
+adapter is linked in, and with `github.com/mattn/go-sqlite3` after the first
+vault open.
+
+In a CGO build on Linux or macOS, the first vault opened through the mattn
+adapter, the default there, turns off SQLite memory statistics for the whole process, removing a
 global lock from every SQLite allocation. SQLite enforces
 `PRAGMA soft_heap_limit` and `hard_heap_limit` only while those statistics are
 on. If your application relies on a heap limit, open its own SQLite connection

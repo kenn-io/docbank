@@ -1,9 +1,9 @@
 import geometry from "../../internal/redactiontest/testdata/page-geometry.json" with { type: "json" };
 import { croppedReviewPDF } from "./redaction-review-fixture.js";
-import { expect, test, type Route, type Locator } from "@playwright/test";
+import { fixedTempDir, captureNow, expect, test, type Route, type Locator } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -37,7 +37,7 @@ test("reviews masks and downloads the exact verified PDF in the browser", async 
     throw new Error("Explicit branch binaries required");
   const scratch =
     process.env.DOCBANK_REDACTION_REVIEW_WORKSPACE ??
-    (await mkdtemp(path.join(tmpdir(), "docbank-redaction-browser-")));
+    (await fixedTempDir(path.join(tmpdir(), "docbank-redaction-browser-")));
   const env = {
     ...process.env,
     DOCBANK_HOME: path.join(scratch, "vault"),
@@ -700,7 +700,7 @@ test("reviews masks and downloads the exact verified PDF in the browser", async 
       }
     };
     // The daemon owns expiry; a fast browser clock must not forget a live preview.
-    await page.clock.setFixedTime(new Date(Date.now() + 60 * 60 * 1000));
+    await page.clock.setFixedTime(new Date(captureNow() + 60 * 60 * 1000));
     let preview = await createPreview();
     await drawer.getByRole("combobox", { name: /^Page:/ }).click();
     await drawer.getByRole("option", { name: "1 of 2", exact: true }).click();
@@ -1235,7 +1235,7 @@ test("waits for live details before offering redaction", async ({ page }) => {
   page.setDefaultTimeout(15_000);
   const binary = process.env.DOCBANK_SCREENSHOT_BINARY!,
     inspector = process.env.DOCBANK_REDACTION_REVIEW_INSPECTOR!;
-  const scratch = await mkdtemp(path.join(tmpdir(), "docbank-redaction-details-"));
+  const scratch = await fixedTempDir(path.join(tmpdir(), "docbank-redaction-details-"));
   const env = {
     ...process.env,
     DOCBANK_HOME: path.join(scratch, "vault"),

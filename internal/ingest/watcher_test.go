@@ -184,12 +184,14 @@ func TestWatcherAdmissionRetryCapAndHeldScanFailure(t *testing.T) {
 		require.Equal(t, jobs.StatusRunning, snapshot.Status)
 		require.Contains(t, snapshot.Error, "synthetic scan failure")
 		require.Contains(t, snapshot.Error, "queue unavailable")
+		require.Equal(t, watchAccessHint+" "+admissionSummary, snapshot.ErrorSummary)
 		fail, failScan = false, false
 		time.Sleep(35 * time.Second)
 		synctest.Wait()
 		require.Equal(t, atCap+2, attempts)
-		require.Equal(t, "scanning watch \"inbox\": observing entry \"report.txt\": synthetic scan failure\npermission denied", supervisor.Snapshot()[0].Error)
-		require.Empty(t, supervisor.Snapshot()[0].ErrorSummary)
+		require.Equal(t, "scanning watch \"inbox\": observing entry \"report.txt\": synthetic scan failure\npermission denied. "+watchAccessHint, supervisor.Snapshot()[0].Error)
+		// Draining the admission retains guidance for the held scan error.
+		require.Equal(t, watchAccessHint, supervisor.Snapshot()[0].ErrorSummary)
 		require.Empty(t, supervisor.PendingRetries())
 	})
 }
@@ -996,6 +998,7 @@ func TestWatcherCheckoutAdmission(t *testing.T) {
 					}
 					snapshot := supervisor.Snapshot()[0]
 					require.Equal(t, jobs.StatusRunning, snapshot.Status)
+					require.False(t, snapshot.Checking)
 					require.Contains(t, snapshot.Error, destination)
 					require.Contains(t, snapshot.Error, checkout.ID)
 					require.Contains(t, snapshot.Error, "clear or move")
@@ -1575,4 +1578,94 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, reader.Close())
 	assert.Equal(t, replacement, data)
+}
+
+func TestWatcherVaultPermissionDoesNotReportSourceAccess(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions cannot be restricted with chmod")
+	}
+	fixture := newTestIngesterFixture(t, blob.Options{})
+	source := writeTree(t, map[string]string{"report.txt": "report"})
+	watcher, err := NewWatcher(fixture.Ingester, t.TempDir(), config.WatchConfig{
+		Name: "inbox", Source: source, Destination: "/archive",
+		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+	}, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, watcher)
+	at := time.Unix(1_700_000_000, 0)
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
+	require.NoError(t, os.Chmod(fixture.staging, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(fixture.staging, 0o700) })
+	err = scanWatcherAt(t.Context(), watcher, root, at.Add(time.Second))
+	require.ErrorIs(t, err, fs.ErrPermission)
+	assert.Contains(t, err.Error(), "storing content")
+	assert.NotContains(t, err.Error(), watchAccessHint)
+}
+
+func TestWatcherMutationPermissionDoesNotReportSourceAccess(t *testing.T) {
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"a.txt": "first", "b.txt": "second"})
+	var mutations int
+	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+		Name: "inbox", Source: source, Destination: "/archive", CaptureOnChange: true,
+	}, func(_ context.Context, fn func() error) error {
+		mutations++
+		if mutations == 2 {
+			return fmt.Errorf("vault mutation: %w", fs.ErrPermission)
+		}
+		return fn()
+	}, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, watcher)
+	err = watcher.scan(t.Context(), root)
+	require.ErrorIs(t, err, fs.ErrPermission)
+	assert.NotContains(t, err.Error(), watchAccessHint)
+	_, err = ing.Store.NodeByPath(t.Context(), "/archive/a.txt")
+	require.NoError(t, err)
+}
+
+type deniedSourceReader struct{}
+
+func (deniedSourceReader) Read([]byte) (int, error) {
+	return 0, &SourceAccessError{Err: fs.ErrPermission}
+}
+
+func TestWatcherSourceReadPermissionDuringVaultWrite(t *testing.T) {
+	ing := newTestIngester(t)
+	reader := io.MultiReader(strings.NewReader("initial source bytes"), deniedSourceReader{})
+	_, err := ing.Blobs.WriteDetailedContext(t.Context(), reader)
+	require.ErrorIs(t, err, fs.ErrPermission)
+	watcher := &Watcher{}
+	err = watcher.ingestDenied(fmt.Errorf("storing content: %w", vaultWriteError{err}))
+	assert.Contains(t, err.Error(), watchAccessHint)
+}
+
+func TestWatcherCheckoutTraversalReportsSourceAccess(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permissions cannot be restricted with chmod")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := t.TempDir()
+		folder := filepath.Join(source, "restricted")
+		require.NoError(t, os.Mkdir(folder, 0o700))
+		require.NoError(t, os.Chmod(folder, 0))
+		t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+		node, err := ing.Store.CreateFile(t.Context(), ing.Store.RootID(), "photo.jpg", strings.Repeat("a", 64), 20, "image/jpeg")
+		require.NoError(t, err)
+		asset, err := ing.Store.PhotoAssetForNode(t.Context(), node.ID)
+		require.NoError(t, err)
+		_, _, _, err = ing.Store.CreatePhotoCheckout(t.Context(), store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), "", 0)
+		require.NoError(t, err)
+		watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{Name: "access", Source: source, Destination: "/archive"}, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(t, err)
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.Start("watch:access", watcher.Run))
+		synctest.Wait()
+		snapshot := s.Snapshot()[0]
+		assert.Equal(t, jobs.StatusFailed, snapshot.Status)
+		assert.Contains(t, snapshot.ErrorSummary, watchAccessHint)
+		assert.NotContains(t, snapshot.Error, "clear or move")
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
 }

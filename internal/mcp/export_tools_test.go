@@ -301,13 +301,27 @@ func TestNativeExportLifecycle(t *testing.T) {
 	processed, err = f.worker.RunOne(t.Context())
 	require.NoError(t, err)
 	require.True(t, processed)
-	require.Equal(t, "export_limit", exportCall(t, server, "start_export", bundle.JobRequest{
-		OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint,
-	})["code"])
+	blocked := bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint}
+	_, err = f.connection.API().CreateExportJob(t.Context(), &apiclient.CreateExportJobRequestOptions{Body: &blocked})
+	require.Error(t, err)
+	code, ok := daemonconn.ProblemCode(err)
+	require.True(t, ok)
+	require.Equal(t, "export_capacity", code)
+	httpStatus, ok := daemonconn.ResponseStatus(err)
+	require.True(t, ok)
+	require.Equal(t, http.StatusConflict, httpStatus)
+	require.NotContains(t, err.Error(), first)
+	require.NotContains(t, err.Error(), second.ID)
+	require.Equal(t, map[string]any{
+		"code": "export_capacity",
+		"message": "No export job slot is available. Check known jobs with get_export_status. " +
+			"Use release_export only for an unneeded finished job you own, or wait for cleanup.",
+	}, exportCall(t, server, "start_export", blocked))
 	require.Equal(t, true, exportCall(t, server, "release_export", idArgs)["released"])
 	require.Equal(t, "not_found", exportCall(t, server, "release_export", idArgs)["code"])
-	third := startNativeExport(t, server, plan)
-	thirdArgs := map[string]any{"job_id": third}
+	third := objectField(t, exportCall(t, server, "start_export", blocked), "job")
+	require.Equal(t, blocked.OperationID, third["id"], "the same admission succeeds once a slot is freed")
+	thirdArgs := map[string]any{"job_id": blocked.OperationID}
 	require.Equal(t, true, exportCall(t, server, "cancel_export", thirdArgs)["accepted"])
 	require.Equal(t, "canceled",
 		objectField(t, exportCall(t, server, "get_export_status", thirdArgs), "job")["state"])

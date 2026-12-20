@@ -207,7 +207,7 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 			return EmbeddingJob{}, fmt.Errorf("enqueueing embedding job: %w", err)
 		}
 	}
-	now := time.Now().UTC().Format(timestampLayout)
+	now := Now().UTC().Format(timestampLayout)
 	generationProjection := request.InputGeneration
 	generationProjection.GenerationJSON = nil
 	generationProjection.EvidenceJSON = nil
@@ -242,7 +242,7 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 			return err
 		}
 		authorization, err := authorizeProviderOperationTx(ctx, tx, s.vaultID,
-			request.Authorization, time.Now().UTC(), s.postgresSchema != "")
+			request.Authorization, Now().UTC(), s.postgresSchema != "")
 		if err != nil {
 			return err
 		}
@@ -817,7 +817,7 @@ func (s *Store) BeginEmbeddingProviderEgress(ctx context.Context, claim Embeddin
 			return ErrEmbeddingJobFenced
 		}
 		var err error
-		auth, err = authorizeProviderOperationTx(ctx, tx, s.vaultID, request, time.Now().UTC(), s.postgresSchema != "")
+		auth, err = authorizeProviderOperationTx(ctx, tx, s.vaultID, request, Now().UTC(), s.postgresSchema != "")
 		return err
 	})
 	if err != nil {

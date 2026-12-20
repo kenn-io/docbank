@@ -79,12 +79,17 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 		return fmt.Errorf("creating private edit staging: %w", err)
 	}
 	stageRemoved := false
+	changedBytes := false
 	defer func() {
 		if stageRemoved {
 			return
 		}
 		if cleanupErr := staging.removeAll(); cleanupErr != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("removing private edit staging: %w", cleanupErr))
+			return
+		}
+		if changedBytes && errors.Is(retErr, store.ErrStaleRevision) {
+			retErr = withHint(retErr, "Local edits were discarded. Reopen the current vault version before editing again.")
 		}
 	}()
 	stagePath, err := stageCurrentVersion(cmd.Context(), c, node, staging, renderer)
@@ -127,6 +132,7 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 	}
 	hashReader.finish()
 	editedHash := hex.EncodeToString(hash.Sum(nil))
+	changedBytes = editedHash != node.BlobHash || editedSize != node.Size
 	editedMIME := node.MimeType
 	if mimeOverride != "" {
 		editedMIME = mimeOverride
@@ -158,7 +164,7 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 	if displayPath == "" {
 		displayPath = vaultPath
 	}
-	if editedHash == node.BlobHash && editedSize == node.Size && editedMIME == node.MimeType {
+	if !changedBytes && editedMIME == node.MimeType {
 		if err := edited.Close(); err != nil {
 			return fmt.Errorf("closing unchanged edit: %w", err)
 		}

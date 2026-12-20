@@ -6,8 +6,9 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"slices"
 	"strings"
-	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
@@ -17,6 +18,55 @@ import (
 
 const emailBodyMaxBytes = 16 << 20
 const emailObservationTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+// emailBodyUnitBytes is the evidence unit size; a 16 MiB body takes at most 17.
+const emailBodyUnitBytes = 1 << 20
+
+// emailHeaderText omits fields with no stored text, including invalid UTF-8 and over-limit headers.
+func emailHeaderText(fields document.EmailFieldsV1) string {
+	var values []string
+	for _, field := range slices.Concat(fields.From, fields.Subject) {
+		if field.Text == nil {
+			continue
+		}
+		value := strings.TrimSpace(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, *field.Text))
+		if value != "" {
+			values = append(values, value)
+		}
+	}
+	return strings.Join(values, "\n")
+}
+
+// headerFirst joins short messages while preserving longer body segment boundaries.
+func headerFirst(ctx context.Context, header, body string, maxSegmentRunes int) ([]document.SourceEvidenceUnitV1, error) {
+	if header != "" {
+		joined := header
+		if body != "" {
+			joined += "\n\n" + body
+		}
+		if utf8.RuneCountInString(literalBlock(joined)) <= maxSegmentRunes {
+			return bodyUnitsSized(ctx, joined, max(emailBodyUnitBytes, len(joined)))
+		}
+	}
+	units, err := bodyUnits(ctx, body)
+	if err != nil || header == "" {
+		return units, err
+	}
+	headers, err := bodyUnitsSized(ctx, header, max(emailBodyUnitBytes, len(header)))
+	if err != nil {
+		return nil, err
+	}
+	units = append(headers, units...)
+	for i := range units {
+		units[i].Order = i
+	}
+	return units, nil
+}
 
 type emailBodyUnavailableError string
 
@@ -36,6 +86,10 @@ func literalBlock(s string) string {
 	return fence + "\n" + s + "\n" + fence
 }
 func bodyUnits(ctx context.Context, s string) ([]document.SourceEvidenceUnitV1, error) {
+	return bodyUnitsSized(ctx, s, emailBodyUnitBytes)
+}
+
+func bodyUnitsSized(ctx context.Context, s string, unitBytes int) ([]document.SourceEvidenceUnitV1, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -53,11 +107,11 @@ func bodyUnits(ctx context.Context, s string) ([]document.SourceEvidenceUnitV1, 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		end := min(len(s), 1<<20)
+		end := min(len(s), unitBytes)
 		for end < len(s) && !utf8.RuneStart(s[end]) {
 			end--
 		}
-		if end == 0 || len(units) >= 17 {
+		if end == 0 {
 			return nil, errors.New("email body unit boundary invariant failed")
 		}
 		block := literalBlock(s[:end])
@@ -190,9 +244,15 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 		return err
 	}
 	var selected *document.EmailAlternativeV1
+	var header string
 	if view.Evidence.Inventory != nil {
 		for _, message := range view.Evidence.Inventory.Messages {
-			if message.Path != "1" || message.SelectedBodyPath == nil {
+			if message.Path != "1" {
+				continue
+			}
+			// Mail whose body can't be indexed is still found by its sender and subject.
+			header = emailHeaderText(message.Fields)
+			if message.SelectedBodyPath == nil {
 				continue
 			}
 			for _, alternative := range message.Alternatives {
@@ -203,41 +263,38 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 			}
 		}
 	}
-	if selected == nil {
-		reason := "no_supported_body"
+	var text, reason string
+	var partPath *string
+	switch {
+	case selected == nil:
+		reason = "no_supported_body"
 		if view.Evidence.Inventory == nil {
 			reason = "inventory_unavailable"
 		}
-		return catalog.RecordEmailBodyUnavailable(ctx, view.Attachment.ID, recipe, nil, reason)
+	case selected.Display == nil:
+		if header == "" {
+			return errors.New("selected email body has no display authority")
+		}
+	default:
+		partPath = new(selected.PartPath)
+		text, err = readEmailBodyText(ctx, blobs, *selected)
+		if unavailable, ok := errors.AsType[emailBodyUnavailableError](err); ok {
+			text, reason = "", string(unavailable)
+		} else if err != nil {
+			return err
+		} else if strings.TrimSpace(text) == "" {
+			reason = "empty_body"
+		}
 	}
-	ref := selected.Display
-	if ref == nil {
-		return errors.New("selected email body has no display authority")
+	if reason != "" && header == "" {
+		return catalog.RecordEmailBodyUnavailable(ctx, view.Attachment.ID, recipe, partPath, reason)
 	}
-	stream, size, err := blobs.OpenStreamContext(ctx, ref.SHA256)
-	if err != nil {
-		return err
-	}
-	if size != ref.Size || size > emailBodyMaxBytes {
-		return errors.Join(errors.New("selected email body stream size differs from canonical reference"), stream.Close())
-	}
-	body, readErr := io.ReadAll(io.LimitReader(stream, ref.Size+1))
-	if err := errors.Join(readErr, stream.Close()); err != nil {
-		return err
-	}
-	if int64(len(body)) != ref.Size || renditionBytesSHA256(body) != ref.SHA256 {
-		return errors.New("selected email body bytes differ from canonical reference")
-	}
-	text, err := emailBodyText(ctx, selected.Kind, body)
-	if err == nil && strings.TrimSpace(text) == "" {
-		err = emailBodyUnavailableError("empty_body")
-	}
-	var staged StagedRendition
-	if err == nil {
-		staged, err = stageEmailBody(ctx, catalog, view, *selected, text)
-	}
+	staged, err := stageEmailBody(ctx, catalog, view, header, text)
 	if unavailable, ok := errors.AsType[emailBodyUnavailableError](err); ok {
-		return catalog.RecordEmailBodyUnavailable(ctx, view.Attachment.ID, recipe, new(selected.PartPath), string(unavailable))
+		if header == "" {
+			return catalog.RecordEmailBodyUnavailable(ctx, view.Attachment.ID, recipe, partPath, string(unavailable))
+		}
+		staged, err = stageEmailBody(ctx, catalog, view, header, "")
 	}
 	if err != nil {
 		return err
@@ -245,7 +302,8 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 	if _, err = catalog.MigrateLegacyPlainText(ctx); err != nil {
 		return err
 	}
-	adapter := emailRenditionCatalog{emailCatalog: catalog, attachmentID: view.Attachment.ID, partPath: selected.PartPath, recipe: recipe}
+	path, _, _ := store.EmailBodyAuthority(view.Evidence)
+	adapter := emailRenditionCatalog{emailCatalog: catalog, attachmentID: view.Attachment.ID, partPath: path, recipe: recipe}
 	publisher, err := NewArtifactPublisher(adapter, blobs)
 	if err != nil {
 		return err
@@ -253,7 +311,26 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 	_, err = publisher.PublishRendition(ctx, staged)
 	return err
 }
-func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailMetadataView, selected document.EmailAlternativeV1, text string) (StagedRendition, error) {
+func readEmailBodyText(ctx context.Context, blobs emailBlobs, selected document.EmailAlternativeV1) (string, error) {
+	ref := selected.Display
+	stream, size, err := blobs.OpenStreamContext(ctx, ref.SHA256)
+	if err != nil {
+		return "", err
+	}
+	if size != ref.Size || size > emailBodyMaxBytes {
+		return "", errors.Join(errors.New("selected email body stream size differs from canonical reference"), stream.Close())
+	}
+	body, readErr := io.ReadAll(io.LimitReader(stream, ref.Size+1))
+	if err := errors.Join(readErr, stream.Close()); err != nil {
+		return "", err
+	}
+	if int64(len(body)) != ref.Size || renditionBytesSHA256(body) != ref.SHA256 {
+		return "", errors.New("selected email body bytes differ from canonical reference")
+	}
+	return emailBodyText(ctx, selected.Kind, body)
+}
+
+func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailMetadataView, header, text string) (StagedRendition, error) {
 	profile, err := document.EmailBodyProfileV1(view.Evidence.Recipe)
 	if err != nil {
 		return StagedRendition{}, err
@@ -266,7 +343,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 	if err != nil {
 		return StagedRendition{}, err
 	}
-	units, err := bodyUnits(ctx, text)
+	units, err := headerFirst(ctx, header, text, profile.EvidenceLexical.MaxSegmentRunes)
 	if err != nil {
 		return StagedRendition{}, err
 	}
@@ -300,14 +377,15 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 	if err != nil {
 		return StagedRendition{}, err
 	}
+	partPath, bodySHA256, bodySize := store.EmailBodyAuthority(view.Evidence)
 	receipt := document.EmailBodyReceiptV1{ContractVersion: document.EmailBodyReceiptContractV1,
 		SourceSHA256:          view.Version.BlobHash,
 		SourceSize:            view.Version.Size,
 		EmailGenerationID:     view.Generation.ID,
 		EmailChecksum:         view.Generation.Checksum,
-		PartPath:              selected.PartPath,
-		BodySHA256:            selected.Display.SHA256,
-		BodySize:              selected.Display.Size,
+		PartPath:              partPath,
+		BodySHA256:            bodySHA256,
+		BodySize:              bodySize,
 		BodyRecipeFingerprint: recipe,
 		EvidenceChecksum:      evidenceHash,
 		RenditionChecksum:     rendition.Checksum,
@@ -343,7 +421,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		RenditionChecksum:                 rendition.Checksum,
 		MarkdownChecksum:                  rendition.MarkdownChecksum,
 		Completeness:                      rendition.Completeness,
-		CompletedAt:                       time.Now().UTC().Format(emailObservationTimeLayout),
+		CompletedAt:                       store.Now().UTC().Format(emailObservationTimeLayout),
 		DeclaredArtifactCount:             2}
 	var payloads []StagedArtifact
 	for _, a := range []struct {
@@ -397,7 +475,7 @@ func stageEmailBody(ctx context.Context, catalog emailCatalog, view store.EmailM
 		ContentVersionID: view.Version.ID,
 		BuildID:          buildID,
 		Profile:          record,
-		AttachedAt:       time.Now().UTC().Format(emailObservationTimeLayout)}
+		AttachedAt:       store.Now().UTC().Format(emailObservationTimeLayout)}
 	return StagedRendition{Rendition: rendition,
 			RenditionPolicy: rp,
 			Build:           build,

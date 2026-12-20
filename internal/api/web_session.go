@@ -421,6 +421,9 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		return method == http.MethodPost && r.URL.RawQuery == ""
 	}
 	if r.URL.RawQuery == "" {
+		if method == http.MethodGet && path == "/api/v1/email-pdf/runtime" {
+			return true
+		}
 		if method == http.MethodPost && path == "/api/v1/email-pdfs" {
 			return true
 		}
@@ -506,6 +509,8 @@ func webSessionRequestAllowed(r *http.Request) bool {
 		switch path {
 		case "/api/v1/processing/local/plans", "/api/v1/processing/local/setup",
 			"/api/v1/processing/faces/plans", "/api/v1/processing/faces/setup",
+			"/api/v1/processing/image-reader/plans", "/api/v1/processing/image-reader/setup",
+			"/api/v1/processing/image-reader/pdf/plans", "/api/v1/processing/image-reader/pdf/setup",
 			"/api/v1/processing/plans", "/api/v1/processing/jobs",
 			"/api/v1/processing/consent/grants", "/api/v1/processing/consent/revocations",
 			"/api/v1/processing/source-fences/resolve", "/api/v1/search", "/api/v1/search/similar":

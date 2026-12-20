@@ -317,7 +317,7 @@ func (s *Store) EnqueueRenditionJob(
 			return fmt.Errorf("rendition job has active derivative purge authority: %w",
 				ErrRenditionJobStaleAuthority)
 		}
-		nowTime := time.Now().UTC()
+		nowTime := Now().UTC()
 		now := nowTime.Format(timestampLayout)
 		admissionAuthorization, err := authorizeProviderOperationTx(
 			ctx, tx, s.vaultID, request.Authorization, nowTime, s.postgresSchema != "")

@@ -1,7 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { fixedTempDir, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -33,7 +33,7 @@ test("recovers a numbered PDF through Productions after a renderer-free restart"
   await access(inspector);
   const scratch =
     process.env.DOCBANK_BATES_RECOVERY_WORKSPACE ??
-    (await mkdtemp(path.join(tmpdir(), "docbank-bates-browser-")));
+    (await fixedTempDir(path.join(tmpdir(), "docbank-bates-browser-")));
   const vault = path.join(scratch, "vault");
   await mkdir(captures!, { recursive: true, mode: 0o700 });
   const env = { ...process.env, DOCBANK_HOME: vault, DOCBANK_TELEMETRY_ENABLED: "0" };

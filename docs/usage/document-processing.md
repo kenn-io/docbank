@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-31
+last_edited: 2026-12-14
 title: Document processing
 description: Preview, consent to, and run document processing. The original version is never changed.
 ---
@@ -69,6 +69,20 @@ can't reach files that stay with Voyage. A text-only model leaves
 media unchanged. The preview lists each moved profile and the providers retained
 within consented profiles, with reasons.
 If nothing can move, the command saves nothing and exits with an error.
+
+For opt-in Nemotron 3.5 Embed 8B on a shared Kennembed server, select the Q4_K_M
+text model and its native vector width:
+
+```bash
+docbank processing local --embedding-server http://127.0.0.1:8080/v1 --embedding-model maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M --embedding-dimensions 4096
+```
+
+The server must already serve that model. Docbank applies `passage: ` to extracted
+text chunks and `query: ` to searches. Eligible rendition bindings keep their
+chunking settings and use a new vector space. Try a small vault first: a
+4,096-value float32 vector takes 16 KiB per chunk before index overhead. PDFs, Office files and
+scans need a processing profile that already extracts or OCRs their text; this
+setting does not add an extractor or send original files to Nemotron.
 
 To see what setup would do before you run it, add `--dry-run --json` to either
 command. It lists each current or newly selected embedding lane, with its
@@ -144,6 +158,7 @@ embedding server and listed Docbank among the apps that use it, Docbank indexes
 through that server at its next launch instead, and **Search by meaning** shows
 the server's address. If setup fails, choose **Turn on** to try again. Existing
 configured providers keep their settings and win over both shared choices.
+`docbank daemon status --json` reports whether search by meaning is on, off, awaiting a restart, starting, failed, or unreadable.
 
 For other processing, configure a profile along with its referenced rendition,
 embedding, and retrieval profiles, then pick a name listed by
@@ -243,7 +258,7 @@ output PDF. Keep the complete envelope with its evidence and frames; the map
 alone is not an execution authorization. This command applies no masks and
 creates no retained job or output PDF.
 
-Not in the latest release yet: PDFs printed from a browser no longer report a
+PDFs printed from a browser no longer report a
 gap at every space whose box catches ink from the letter beside it, so you can
 mask a single word. Ligatures such as "ffi" that a browser draws as one glyph
 are accepted when the font's own text for the glyph spells the same letters.
@@ -257,8 +272,8 @@ stroke) no longer need
 a whole-page mask, so you can mask single words in LibreOffice and LaTeX
 documents with tables, in browser PDFs with tables, rounded cards, pills, or
 bordered callouts, and in
-email PDFs that Docbank renders (including warning banners and horizontal
-rules). Opaque-white
+email PDFs that Docbank renders (including warning banners, horizontal
+rules, and bulleted lists/attachment inventories). Opaque-white
 paths that change zero rendered pixels (such as browser table cells, rounded
 cards, pills, or white borders printed without background graphics, and white
 page fills) also no longer
@@ -727,14 +742,14 @@ represented in OPT.
 docbank redaction package selection.json recipient.zip --json
 ```
 
-Not in the latest release yet:
+To also write a deterministic, recipient-safe Markdown cover sheet beside the
+ZIP without replacing an existing file, add `--cover-sheet`:
 
 ```sh
 docbank redaction package selection.json recipient.zip --cover-sheet delivery-cover.md --json
 ```
 
-Passing `--cover-sheet` writes a deterministic, recipient-safe Markdown cover
-sheet beside the ZIP without replacing an existing file. It records the archive
+The cover sheet records the archive
 name, size, whole-archive SHA-256, `receipt.json` SHA-256, load-file and mapping
 hashes, each document's ordered Bates range and PDF/text hashes, and the
 verification boundary, with no private review paths or payloads. JSON output
@@ -860,8 +875,6 @@ Bates labels against `receipt.json` across every document in order
 (`masks_text_and_numbers`), and refuses mismatches or unsupported verifier
 versions without falling back.
 
-Not in the latest release yet:
-
 ```sh
 docbank redaction package verify recipient.zip
 docbank redaction package verify recipient.zip --selection selection.json --json
@@ -892,8 +905,12 @@ written.
 
 ## OCR
 
-Pages without a text layer may be scans or blank pages, and OCR can read scanned
-text. Configure a
+OCR can read text from pages with fewer than 20 readable characters or any image. If an image reader is available, turn on Scanned PDFs in Settings to read
+scanned pages among the first 20 pages of PDFs, including existing
+PDFs in the vault. This sends those pages as images to the reader and requires
+consent separate from photo descriptions.
+
+Alternatively, configure a
 [Docling profile](../configuration.md#document-conversion-with-docling) or a
 [Mistral OCR profile](../configuration.md#document-ocr-with-mistral), then run
 `processing plan` and `processing build` with consent. Neither profile runs

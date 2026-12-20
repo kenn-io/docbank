@@ -27,6 +27,37 @@ func cacheFixture(now time.Time, reads *int) *ReportService {
 	})}
 }
 
+// Screenshot builds show a fixed observation time that can lie far in the
+// past. A report's lifetime still counts from when the cache built it, and a
+// revision keeps the original expiry.
+func TestCacheLifetimeCountsFromBuildTime(t *testing.T) {
+	t.Parallel()
+	observed := time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)
+	clock := observed.Add(2 * time.Hour)
+	budget := report.NewBudget(16 << 20)
+	defer func() { _ = budget.Close() }()
+	cache := NewReportCache(func() time.Time { return clock }, budget)
+	defer cache.InvalidateAll()
+	reads := 0
+	service := cacheFixture(observed, &reads)
+	summary, err := cache.Create(context.Background(), "owner", service, testRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.ObservedAt.Equal(observed) || !summary.ExpiresAt.Equal(clock.Add(30*time.Minute)) {
+		t.Fatalf("observed=%v expires=%v, want observed %v and expiry 30 minutes after %v",
+			summary.ObservedAt, summary.ExpiresAt, observed, clock)
+	}
+	clock = clock.Add(10 * time.Minute)
+	revision, err := cache.Revise(context.Background(), "owner", summary.ID, service, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !revision.ExpiresAt.Equal(summary.ExpiresAt) {
+		t.Fatalf("revision expires %v, want the original %v", revision.ExpiresAt, summary.ExpiresAt)
+	}
+}
+
 func TestCacheReleasesCalculationBudget(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)

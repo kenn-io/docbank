@@ -119,7 +119,7 @@ func createStorageOperationTx(ctx context.Context, tx *sql.Tx, input StorageOper
 	var created StorageOperation
 	err = func() error {
 		if _, pruneErr := pruneExpiredStorageOperationsTx(
-			ctx, tx, time.Now().UTC(),
+			ctx, tx, Now().UTC(),
 		); pruneErr != nil {
 			return pruneErr
 		}

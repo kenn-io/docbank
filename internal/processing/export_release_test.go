@@ -64,7 +64,7 @@ func TestReleaseReclaimsCapacityWithoutRemovingLeasedArchives(t *testing.T) {
 	require.NoError(t, err)
 	request.OperationID = uuid.New().String()
 	_, err = s.QueueExportJob(t.Context(), "master", request)
-	require.ErrorIs(t, err, bundle.ErrLimit)
+	require.ErrorIs(t, err, store.ErrExportJobCapacity)
 
 	_, _, release, err := w.Lease(t.Context(), "master", first.ID)
 	require.NoError(t, err)

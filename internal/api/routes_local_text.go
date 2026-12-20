@@ -9,6 +9,8 @@ import (
 )
 
 type LocalTextStatus struct {
+	State    string `json:"state,omitempty" enum:"on,off,awaiting_restart,starting,failed,unreadable"`
+	Reason   string `json:"reason,omitempty" enum:",consent_withdrawn"`
 	Active   bool   `json:"active"`
 	Provider string `json:"provider" enum:",local,ollama,configured"`
 	// Server is the host and path of the embedding server a configured provider uses.
@@ -16,7 +18,8 @@ type LocalTextStatus struct {
 	DownloadBytes   int64  `json:"download_bytes"`
 	RestartRequired bool   `json:"restart_required"`
 	// Rebuilding reports an unfinished built-in index, so searches use keywords.
-	Rebuilding bool `json:"rebuilding,omitempty"`
+	Rebuilding bool   `json:"rebuilding,omitempty"`
+	PhotoSetup string `json:"photo_setup,omitempty" enum:",models_starting,models_downloading,provider_unavailable"`
 }
 
 type LocalTextPlanRequest struct {

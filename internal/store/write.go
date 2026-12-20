@@ -121,7 +121,7 @@ func (s *Store) mkdirNodeTx(
 		return Node{}, err
 	}
 	if !active {
-		return s.mkdirTx(ctx, tx, parentID, name, nowRFC3339())
+		return s.mkdirTx(ctx, tx, parentID, name, catalogTimestamp())
 	}
 	priorParent, err := liveDirTx(ctx, tx, parentID)
 	if err != nil {
@@ -135,7 +135,7 @@ func (s *Store) mkdirNodeTx(
 	if err != nil {
 		return Node{}, err
 	}
-	recordedAt := nowRFC3339()
+	recordedAt := catalogTimestamp()
 	created, err := s.mkdirTx(ctx, tx, parentID, name, recordedAt)
 	if err != nil {
 		return Node{}, err
@@ -679,7 +679,7 @@ func (s *Store) resolveMoveTargetTx(
 }
 
 func (s *Store) moveTx(ctx context.Context, tx *sql.Tx, id, newParentID int64, newName string, ifRev int64) (Node, error) {
-	return s.moveAtTx(ctx, tx, id, newParentID, newName, ifRev, nowRFC3339())
+	return s.moveAtTx(ctx, tx, id, newParentID, newName, ifRev, catalogTimestamp())
 }
 
 func (s *Store) moveAtTx(

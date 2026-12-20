@@ -53,7 +53,7 @@ type documentCursorRequest struct {
 func newDocumentQueryService(deps Deps) *documentQueryService {
 	service := &documentQueryService{store: deps.Store, now: deps.DocumentCursorNow}
 	if service.now == nil {
-		service.now = time.Now
+		service.now = store.Now
 	}
 	if len(deps.DocumentCursorKey) != 0 {
 		if len(deps.DocumentCursorKey) != documentCursorKeyBytes {

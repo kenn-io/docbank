@@ -15,9 +15,6 @@ func (s Service) Context(ctx context.Context, r ContextRequest) (Context, error)
 	if r.Offset < 0 || r.Offset > MaxContextOffset || r.Issue == "" {
 		return Context{}, ErrInvalid
 	}
-	if err := s.Kata.CheckProject(r.Issue); err != nil {
-		return Context{}, err
-	}
 	issue, err := s.Kata.Get(ctx, r.Issue)
 	if err != nil {
 		return Context{}, err

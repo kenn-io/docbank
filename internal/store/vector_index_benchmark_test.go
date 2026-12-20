@@ -21,7 +21,7 @@ func BenchmarkSemanticSearchIngestLatency(b *testing.B) {
 			source, err := s.CaptureVectorIndexSource(b.Context(), first.VectorSpace.ID)
 			require.NoError(b, err)
 			require.Len(b, source.Members, members)
-			require.NoError(b, putVectorIndexGenerationForTest(b, s, vectorIndexGenerationFixture("benchmark", source, make([]byte, members*1536), time.Now().UTC())))
+			publishVectorIndexForTest(b, s, source.VectorSpaceID, time.Now().UTC(), vectorIndexPublish{})
 			ctx, cancel := context.WithCancel(b.Context())
 			done := make(chan error, 1)
 			started := make(chan struct{})
@@ -104,13 +104,7 @@ func BenchmarkVectorIndexSourceSearch(b *testing.B) {
 			publishVectorIndexMembersForTest(b, s, first, heads)
 			source, err := s.CaptureVectorIndexSource(b.Context(), first.VectorSpace.ID)
 			require.NoError(b, err)
-			now := time.Now().UTC()
-			claim, claimed, err := s.ClaimVectorIndexBuild(b.Context(), source.VectorSpaceID, source.ManifestChecksum, "benchmark", now, time.Minute)
-			require.NoError(b, err)
-			require.True(b, claimed)
-			generation := vectorIndexGenerationFixture("benchmark", source, []byte("index"), now)
-			require.NoError(b, s.StageVectorIndexGeneration(b.Context(), claim, generation, now))
-			require.NoError(b, s.PublishVectorIndexGeneration(b.Context(), claim, generation.ID, now))
+			publishVectorIndexForTest(b, s, source.VectorSpaceID, time.Now().UTC(), vectorIndexPublish{})
 			for _, warm := range []bool{false, true} {
 				b.Run(fmt.Sprintf("warm=%t", warm), func(b *testing.B) {
 					for b.Loop() {

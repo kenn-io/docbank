@@ -6529,6 +6529,25 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/document
         name: document
+    EmailPDFRuntimeResponse:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/EmailPDFRuntimeResponse.json
+          format: uri
+          readOnly: true
+          type: string
+        configured:
+          type: boolean
+      required:
+        - configured
+      type: object
+      x-go-type: api.EmailPDFRuntimeResponse
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
     EmailPartV1:
       additionalProperties: false
       properties:
@@ -8193,6 +8212,108 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/report
         name: report
+    ImageReaderApplyRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/ImageReaderApplyRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        consent:
+          type: boolean
+        plan_fingerprint:
+          pattern: ^[0-9a-f]{64}$
+          type: string
+      required:
+        - plan_fingerprint
+        - consent
+      type: object
+      x-go-type: api.ImageReaderApplyRequest
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    ImageReaderPlan:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/ImageReaderPlan.json
+          format: uri
+          readOnly: true
+          type: string
+        download_bytes:
+          format: int64
+          type: integer
+        enabled:
+          type: boolean
+        fingerprint:
+          type: string
+        flow:
+          items:
+            $ref: "#/components/schemas/ProcessingFlowHop"
+          type: array
+        managed:
+          type: boolean
+        manager:
+          type: string
+        model:
+          type: string
+        models:
+          items:
+            type: string
+          type: array
+        profile:
+          type: string
+        profile_fingerprint:
+          type: string
+        profiles:
+          items:
+            $ref: "#/components/schemas/LocalTextProfilePlan"
+          type: array
+        provider:
+          type: string
+        retained:
+          items:
+            type: string
+          type: array
+        retained_classes:
+          items:
+            type: string
+          type: array
+        scope:
+          type: string
+        server:
+          type: string
+        target:
+          $ref: "#/components/schemas/LocalTextTarget"
+        vault_uid:
+          type: string
+        vector_effect:
+          type: string
+      required:
+        - manager
+        - provider
+        - model
+        - fingerprint
+        - vault_uid
+        - profile
+        - server
+        - profile_fingerprint
+        - models
+        - vector_effect
+        - managed
+        - flow
+        - retained_classes
+        - scope
+      type: object
+      x-go-type: api.ImageReaderPlan
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
     IngestEvent:
       additionalProperties: false
       properties:
@@ -8612,6 +8733,9 @@ components:
           type: boolean
         cancel_requested:
           type: boolean
+        checking:
+          description: Whether the job is checking its source folder.
+          type: boolean
         checkout_results:
           additionalProperties:
             format: int64
@@ -9001,6 +9125,13 @@ components:
         download_bytes:
           format: int64
           type: integer
+        photo_setup:
+          enum:
+            - ""
+            - models_starting
+            - models_downloading
+            - provider_unavailable
+          type: string
         provider:
           enum:
             - ""
@@ -9008,11 +9139,25 @@ components:
             - ollama
             - configured
           type: string
+        reason:
+          enum:
+            - ""
+            - consent_withdrawn
+          type: string
         rebuilding:
           type: boolean
         restart_required:
           type: boolean
         server:
+          type: string
+        state:
+          enum:
+            - "on"
+            - "off"
+            - awaiting_restart
+            - starting
+            - failed
+            - unreadable
           type: string
       required:
         - active
@@ -14872,6 +15017,10 @@ components:
           uniqueItems: true
         hidden:
           type: boolean
+        jump_month:
+          description: Start a Captured, newest first list at this month.
+          pattern: ^[0-9]{4}-(0[1-9]|1[0-2])$
+          type: string
         page_size:
           default: 50
           description: "Maximum 1000 only with projection: \"map\"; 250 otherwise."
@@ -17865,6 +18014,11 @@ components:
           type: object
         name:
           type: string
+        pdf_skipping_bindings:
+          description: Embedding bindings that never see a PDF
+          items:
+            type: string
+          type: array
         query_embedding_bindings:
           items:
             type: string
@@ -17872,6 +18026,9 @@ components:
         rendition:
           type: boolean
         reranking_available:
+          type: boolean
+        text_skips_pdfs:
+          description: The profile has no text reader that can read PDFs
           type: boolean
       required:
         - name
@@ -26421,6 +26578,23 @@ paths:
                 $ref: "#/components/schemas/EmailPDFJobState"
           description: Read retained PDF job state
       summary: Read retained PDF job state
+  /api/v1/email-pdf/runtime:
+    get:
+      operationId: emailPDFRuntime
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmailPDFRuntimeResponse"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Report whether email PDF rendering is configured
   /api/v1/email-pdfs:
     post:
       operationId: renderEmailPDF
@@ -32830,6 +33004,86 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Enable local face suggestions
+  /api/v1/processing/image-reader/pdf/plans:
+    post:
+      operationId: planPDFReader
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageReaderPlan"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Preview scanned PDF reading setup
+  /api/v1/processing/image-reader/pdf/setup:
+    post:
+      operationId: applyPDFReader
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImageReaderApplyRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageReaderPlan"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Enable scanned PDF reading
+  /api/v1/processing/image-reader/plans:
+    post:
+      operationId: planImageReader
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageReaderPlan"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Preview photo descriptions setup
+  /api/v1/processing/image-reader/setup:
+    post:
+      operationId: applyImageReader
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImageReaderApplyRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImageReaderPlan"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Enable photo descriptions
   /api/v1/processing/jobs:
     post:
       description: Returns exactly one job event followed by one terminal status or status-read error event as newline-delimited JSON.

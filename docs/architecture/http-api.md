@@ -164,7 +164,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET\|POST /versions/{version_id}/email` | read or synchronously ensure canonical email metadata for one immutable version | Implemented |
 | `GET /versions/{version_id}/email/generations/{generation_id}` | read one immutable email generation attached to that version | Implemented |
 | `GET /versions/{version_id}/email/generations/{generation_id}/parts/{part_path}/{role}` | stream one verified raw-header, decoded-payload, or UTF-8 body artifact | Implemented |
-| `GET /content-references?sha256=&limit=&offset=` | find every stable node/version pair retaining a content hash | Implemented |
+| `GET /content-references?sha256=&live_current=&size=&limit=&offset=` | find every stable node/version pair retaining a content hash, or filter to live current documents (`live_current=true`) and an optional exact byte `size` | Implemented |
 | `GET /duplicates?limit=&offset=` | list live current documents sharing content, with exact counts and bounded reference previews | Implemented |
 | `GET\|POST /tags` · `GET /tags/by-name` · `GET\|PATCH\|DELETE /tags/{tag_id}` | list, resolve, create, rename, or delete stable tag definitions | Implemented |
 | `GET /nodes/{id}/tags` · `GET /tags/{tag_id}/nodes` · `PUT\|DELETE /nodes/{id}/tags/{tag_id}` · `PUT\|DELETE /path/tags/{tag_id}` | inspect and change tag assignments | Implemented |
@@ -181,8 +181,9 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `POST /nodes/{id}/verify` | re-hash one file, bound to an inspected node revision | Implemented |
 | `GET /search?q=&tag_id=&mime_type=&under_node_id=&under_path=&modified_since=&modified_before=&fuzzy=&limit=` | bounded name and extracted-content search (FTS5), optionally restricted by stable tag identity, current base media type, descendants of a live directory, and current node modification time, with match source and `truncated` status; `fuzzy=true` appends bounded one-typo filename/path discovery with a coverage receipt | Implemented |
 | `GET /search/highlights` | return bounded literal highlight terms for a plain-words query using the live search analyzer | Implemented |
+| `GET\|POST\|DELETE /miss-log` · `PUT /miss-log/{id}/label` · `DELETE /miss-log/{id}` | record, list (`Cache-Control: no-store`), label, delete, or purge private empty-search receipts; browser sessions can only `POST /miss-log` (capped at 64 KiB) | Implemented |
 | `GET /processing/profiles` · `POST /processing/plans` | list executable profiles / preview one source version and its provider disclosures | Implemented |
-| `POST /processing/local/lanes` | report which text and media embedding lanes local setup would move or keep without changing the vault | Implemented |
+| `GET /processing/local/status` · `POST /processing/local/lanes` | read search-by-meaning status (`on`, `off`, `awaiting_restart`, `starting`, `failed`, `unreadable`, plus `provider`, `server`, `reason`, `restart_required`) / report which text and media embedding lanes local setup would move or keep without changing the vault | Implemented |
 | `POST /processing/jobs` · `GET /processing/jobs/{id}` | run a reviewed plan with streamed job identity / read aggregate status | Implemented |
 | `POST /processing/consent/grants` · `POST /processing/consent/revocations` | grant reviewed profile consent / revoke this operator's processing consent | Implemented |
 | `GET /renditions/{attachment_id}` · `POST /renditions/select` | stream retained sanitized Markdown by attachment or source selector | Implemented |
@@ -1079,6 +1080,7 @@ envelope. Common processing codes include:
 | 412 | `processing_consent_expired`, `processing_consent_revoked` | Existing consent cannot authorize this operation |
 | 409 | `processing_plan_changed` | Preview the changed source or profile again |
 | 409 | `index_unavailable` | The selected vector index has no active generation |
+| 409 | `vector_backend_unavailable` | The database server does not have the vector index backend (such as PostgreSQL without `pgvector`) |
 | 409 | `stale_index` | The vector index source changed and the index is stale |
 | 409 | `rendition_operator_required` | Processing needs operator intervention; an unreadable PDF passwords file returns the fixed detail `PDF passwords file can't be read; check media.pdf_passwords_file` without its path |
 | 422 | `processing_profile_unavailable`, `foreign_vault`, `version_node_mismatch` | Profile or source identity does not match |
@@ -2289,7 +2291,7 @@ trashed, excluded, and deleted assets).
 [photo asset browsing](../usage/photos.md#browse-photo-assets-over-http). It
 accepts strict `query`, optional `coverage`, `page_size` from 1 through 250
 (default 50, or up to 1,000 with `projection: "map"`; larger pages fail
-validation), `facets`, `cursor`, `snapshot_id`, `stacks`, and `hidden` (default
+validation), `facets`, `jump_month`, `cursor`, `snapshot_id`, `stacks`, and `hidden` (default
 false; true lists only hidden assets and validates the unlock on every
 request). It returns one item per eligible matching asset, the full `total`,
 `relevance_available`, and any requested `camera`, `lens`, `year`, `location`,
@@ -2297,6 +2299,7 @@ request). It returns one item per eligible matching asset, the full `total`,
 distinct assets across the whole scope while omitting their own root filter.
 Camera and lens group Unicode-folded make/model identities and emit original
 spellings as keys; one asset can count under both make and model.
+For `jump_month` requirements and continuation, see [photo asset browsing](../usage/photos.md#browse-photo-assets-over-http).
 
 Supported sort fields are `relevance`, `capture_time`, `import_time`,
 `added_time`, `name`, `modified_at`, `size`, and `media_type`, defaulting to

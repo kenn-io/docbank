@@ -6,6 +6,8 @@
   import DrawerShell from "./DrawerShell.svelte";
   import "./toolForm.css";
   import { APIError } from "./api-transport.js";
+  import { meaningSkipsPDFsNote } from "./naturalSearch.js";
+  import { parseMediaType } from "./query.js";
   import { documentSimilar } from "./receipts.js";
   import type {
     DocumentSimilarReport,
@@ -42,6 +44,14 @@
   let busy = $state(false);
   let error = $state("");
   let generation = 0;
+  // Similar documents queries the profile's first binding by name.
+  const uncoveredPDF = $derived.by(() => {
+    const profile = profiles.find((item) => item.name === profileName);
+    return (
+      parseMediaType(node.mime_type ?? "") === "application/pdf" &&
+      !!profile?.pdf_skipping_bindings?.includes(profile.embedding_bindings[0] ?? "")
+    );
+  });
 
   onMount(() => {
     void load();
@@ -160,7 +170,11 @@
       {:else if busy}
         <p class="muted"><Spinner size={14} /> Finding similar files…</p>
       {:else if report?.state === "unavailable"}
-        <p>This file has no search vectors yet. Process it first.</p>
+        <p>
+          {uncoveredPDF
+            ? meaningSkipsPDFsNote
+            : "This file has no search vectors yet. Process it first."}
+        </p>
       {:else if report}
         {#if report.coverage.complete_documents < report.coverage.scoped_documents}
           <p class="muted">

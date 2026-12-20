@@ -689,7 +689,7 @@
             {/if}
           </div>
         {:else}
-          <Table class="hosted-table" ariaLabel={`${vault.name} documents`} zebra={false} unsorted>
+          <Table class="hosted-table" aria-label={`${vault.name} documents`} zebra={false} unsorted>
             {#snippet header()}
               <TableHeaderCell
                 label="Name"

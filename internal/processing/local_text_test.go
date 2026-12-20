@@ -50,6 +50,22 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	service, err := NewService(t.Context(), config)
 	require.NoError(t, err)
 	defer service.Stop()
+	profile := service.profiles["local-text"]
+	binding := profile.portable.Embeddings[0]
+	requests := service.profileConsentRequests(profile)
+	require.Greater(t, len(requests), 1)
+	for _, request := range requests[:len(requests)-1] {
+		_, err = fixture.catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: request.ProfileFingerprint, DisclosureFingerprint: request.DisclosureFingerprint, InputClasses: request.InputClasses, RetainedArtifactClasses: request.RetainedArtifactClasses})
+		require.NoError(t, err)
+	}
+	full, err := service.ProfileConsentActive(t.Context(), "local-text")
+	require.NoError(t, err)
+	require.False(t, full)
+	query, err := service.ProfileQueryConsentActive(t.Context(), "local-text", binding.Name)
+	require.NoError(t, err)
+	require.True(t, query)
+	_, err = service.RevokeConsent(t.Context())
+	require.NoError(t, err)
 	setup := &LocalTextSetup{Service: service, Selected: "local-text"}
 	gateFailure := errors.New("synthetic grant failure")
 	saveFailure := errors.New("synthetic save failure")
@@ -106,6 +122,43 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
 	require.NoError(t, err)
 	require.Equal(t, "local-text", saved)
+}
+
+func TestProfilesReportWhatSkipsPDFs(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	plain, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+	require.NoError(t, err)
+	var portable, embeddings document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(workerProcessingProfile(t, plain.Descriptor()).CanonicalProfile, &portable))
+	portable.Rendition.TrustBoundary = string(plain.Descriptor().TrustBoundary)
+	embedder := &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
+	require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, embedder.descriptor).CanonicalProfile, &embeddings))
+	portable.Embeddings = embeddings.Embeddings // "chunk" reads the reader's text; "direct" is sent the file
+	pdfName, pdfProfile, err := NewPDFTextProfile()
+	require.NoError(t, err)
+	unread := portable // no text reader at all
+	unread.Rendition = nil
+	unread.RetentionDisclosure.RetainSanitizedMarkdown = false
+	unread.RetentionDisclosure.RetainProviderMarkdown = false
+	unread.Embeddings = slices.DeleteFunc(slices.Clone(portable.Embeddings), isChunkEmbedding)
+	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{
+			pdfName:  pdfProfile,
+			"unread": {Profile: unread, EmbeddingProviders: map[string]document.EmbeddingProvider{"direct": embedder}},
+			"text": {Profile: portable, RenditionProvider: plain,
+				EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": embedder, "direct": embedder},
+				Tokenizers:         map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}}},
+		}})
+	require.NoError(t, err)
+	t.Cleanup(service.Stop)
+	profiles := service.Profiles()
+	require.Len(t, profiles, 3)
+	require.False(t, profiles[0].TextSkipsPDFs)
+	require.True(t, profiles[1].TextSkipsPDFs)
+	require.Equal(t, []string{"chunk"}, profiles[1].PDFSkippingBindings)
+	require.True(t, profiles[2].TextSkipsPDFs)
+	require.Empty(t, profiles[2].PDFSkippingBindings)
 }
 
 func TestLocalTextSelection(t *testing.T) {
@@ -1342,5 +1395,85 @@ func TestLocalTextBuildingFinishes(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, jobs, 1)
 		require.Equal(t, "failed", jobs[0].State)
+	})
+}
+
+func TestPhotoConsentAfterTextSearchReenabled(t *testing.T) {
+	t.Parallel()
+	fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	service := original.Service
+	photo := service.profiles["pdf"]
+	photo.record.Fingerprint = workerHash("photo-profile")
+	service.profiles[config.LocalPhotosProfile] = photo
+	for _, profile := range service.Profiles() {
+		require.NotEqual(t, config.LocalPhotosProfile, profile.Name)
+	}
+	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[config.LocalPhotosProfile], nil))
+	_, err := service.RevokeConsent(t.Context())
+	require.NoError(t, err)
+	textGrant := store.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: workerHash("text-profile"), DisclosureFingerprint: workerHash("text-disclosure"), InputClasses: []string{"query_text"}}
+	_, err = fixture.catalog.GrantConsent(t.Context(), textGrant)
+	require.NoError(t, err)
+	setup := &LocalTextSetup{Service: service, Selected: config.LocalPhotosProfile, Startup: func(context.Context, bool, string) error { return nil }, PhotoTextConsent: func(ctx context.Context) (bool, *time.Time, error) {
+		authorization, err := fixture.catalog.AuthorizeProviderOperation(ctx, store.ProviderOperationAuthorizationRequest{Principal: textGrant.Principal, Scope: textGrant.Scope, ProfileFingerprint: textGrant.ProfileFingerprint, DisclosureFingerprint: textGrant.DisclosureFingerprint, InputClasses: textGrant.InputClasses})
+		if errors.Is(err, store.ErrProcessingConsentRevoked) || errors.Is(err, store.ErrProcessingConsentRequired) {
+			return false, nil, nil
+		}
+		return err == nil, authorization.ExpiresAt(), err
+	}}
+	eligible, err := setup.InheritedConsentEligible(t.Context())
+	require.NoError(t, err)
+	require.True(t, eligible)
+	active, err := setup.InitializeInherited(t.Context(), true)
+	require.NoError(t, err)
+	require.True(t, active)
+	_, err = service.RevokeConsent(t.Context())
+	require.NoError(t, err)
+	eligible, err = setup.InheritedConsentEligible(t.Context())
+	require.NoError(t, err)
+	require.False(t, eligible)
+}
+
+func TestPhotoConsentInheritsTextExpiryAndResumes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+		service := original.Service
+		photo := service.profiles["pdf"]
+		photo.record.Fingerprint = workerHash("photo-profile")
+		service.profiles[config.LocalPhotosProfile] = photo
+		expiry := time.Now().UTC().Add(time.Hour)
+		textGrant := store.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: workerHash("text-profile"), DisclosureFingerprint: workerHash("text-disclosure"), InputClasses: []string{"query_text"}, ExpiresAt: &expiry}
+		_, err := fixture.catalog.GrantConsent(t.Context(), textGrant)
+		require.NoError(t, err)
+		setup := &LocalTextSetup{Service: service, Selected: config.LocalPhotosProfile, Startup: func(context.Context, bool, string) error { return nil }, PhotoTextConsent: func(ctx context.Context) (bool, *time.Time, error) {
+			authorization, err := fixture.catalog.AuthorizeProviderOperation(ctx, store.ProviderOperationAuthorizationRequest{Principal: textGrant.Principal, Scope: textGrant.Scope, ProfileFingerprint: textGrant.ProfileFingerprint, DisclosureFingerprint: textGrant.DisclosureFingerprint, InputClasses: textGrant.InputClasses})
+			if errors.Is(err, store.ErrProcessingConsentExpired) || errors.Is(err, store.ErrProcessingConsentRequired) {
+				return false, nil, nil
+			}
+			return err == nil, authorization.ExpiresAt(), err
+		}}
+		active, err := setup.InitializeInherited(t.Context(), true)
+		require.NoError(t, err)
+		require.True(t, active)
+		for _, request := range service.profileConsentRequests(photo) {
+			authorization, err := fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
+			require.NoError(t, err)
+			require.NotNil(t, authorization.ExpiresAt())
+			require.True(t, expiry.Equal(*authorization.ExpiresAt()))
+		}
+		time.Sleep(time.Hour)
+		active, err = service.ProfileConsentActive(t.Context(), config.LocalPhotosProfile)
+		require.NoError(t, err)
+		require.False(t, active)
+		eligible, err := setup.InheritedConsentEligible(t.Context())
+		require.NoError(t, err)
+		require.False(t, eligible)
+		textGrant.ExpiresAt = nil
+		_, err = fixture.catalog.GrantConsent(t.Context(), textGrant)
+		require.NoError(t, err)
+		active, err = setup.InitializeInherited(t.Context(), true)
+		require.NoError(t, err)
+		require.True(t, active)
 	})
 }

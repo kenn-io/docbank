@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/providerhttp"
+	"go.kenn.io/docbank/internal/recordtime"
 )
 
 const (
@@ -243,7 +244,7 @@ func (client *Client) Render(ctx context.Context, upload document.AuthorizedUplo
 	if encodedLength > client.profile.MaxRequestBytes {
 		return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "Marker multipart request exceeds byte limit", nil)
 	}
-	started := time.Now().UTC()
+	started := recordtime.Now().UTC()
 	var usage providerutil.Usage
 	response, err := client.executor.Do(operation, &usage, providerutil.Request{
 		Stage: providerutil.StageResult, Method: http.MethodPost, Path: uploadPath, Upload: body,
@@ -268,7 +269,7 @@ func (client *Client) Render(ctx context.Context, upload document.AuthorizedUplo
 	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{
 		Descriptor: client.descriptor, Authorization: authorization, SourceSHA256: metadata.SHA256,
 		OperationID: "marker-" + authorization.RenditionRequestFingerprint,
-		StartedAt:   started, CompletedAt: time.Now().UTC(), Warnings: warnings,
+		StartedAt:   started, CompletedAt: recordtime.Now().UTC(), Warnings: warnings,
 		Usage: usage.Rendition(int64(len(source)), int64(len(result.evidence.Units))),
 	})
 	if err != nil {

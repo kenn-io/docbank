@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import VerifiedText from "./VerifiedText.svelte";
+import * as rendition from "./renditionText.js";
 import type { SelectedSource } from "./selectedSource.js";
 
 const source: SelectedSource = {
@@ -168,4 +170,108 @@ it("finds text, wraps navigation, and clears the find query", async () => {
   await fireEvent.input(input, { target: { value: "" } });
   expect(document.querySelectorAll("mark")).toHaveLength(0);
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+});
+
+const pdf: SelectedSource = {
+  ...source,
+  name: "receipt.pdf",
+  path: "/receipt.pdf",
+  mimeType: "application/pdf",
+};
+const sentence = "PDFs aren't covered by search by meaning yet.";
+const body = "Total due 42.";
+const bodyHash = createHash("sha256").update(body).digest("hex");
+
+// The daemon as it answers a PDF: only its own PDF reader has text.
+function stubPDFDaemon(current: SelectedSource) {
+  vi.spyOn(rendition, "readVerifiedRenditionText").mockResolvedValue(body);
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+    const request = JSON.parse(String(init?.body)) as {
+      profile?: string;
+      observed?: { profile_fingerprint: string };
+    };
+    const ready = request.profile === "docbank-pdf-text";
+    return Response.json({
+      state: ready
+        ? "ready"
+        : current.mimeType === "application/pdf"
+          ? "unprocessed"
+          : "verified_empty",
+      source: {
+        node_id: 7,
+        revision: 3,
+        version_id: current.versionID,
+        blob_hash: current.blobHash,
+        size: current.size,
+        media_type: current.mimeType,
+      },
+      profile: {
+        name: request.profile || "local-text",
+        configuration: "configured",
+        fingerprint: request.observed?.profile_fingerprint ?? "b".repeat(64),
+      },
+      generation_id: "",
+      attachment_id: ready ? "d".repeat(64) : "",
+      build_id: ready ? "e".repeat(64) : "",
+      ...(ready
+        ? {
+            artifact: {
+              id: "f".repeat(64),
+              sha256: bodyHash,
+              size: body.length,
+              media_type: "text/markdown; charset=utf-8",
+            },
+          }
+        : {}),
+    });
+  });
+}
+
+const props = {
+  session: "session",
+  authorizationRevision: 3,
+  onauthfailure: vi.fn(),
+};
+const uncovered = { ...props, textSkipsPDFs: true, meaningSkipsPDFs: true };
+
+function sent(fetchMock: ReturnType<typeof stubPDFDaemon>) {
+  return JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+    profile?: string;
+    observed?: { profile_fingerprint: string };
+  };
+}
+
+it.each([
+  ["says so", uncovered, "", 1],
+  ["leaves out the sentence", { ...props, textSkipsPDFs: true }, "files", 0],
+])("shows an uncovered PDF's text and %s", async (_, currentProps, profileName, sentences) => {
+  const fetchMock = stubPDFDaemon(pdf);
+  render(VerifiedText, { ...currentProps, source: pdf, profileName });
+  expect(await screen.findByText(body)).toBeTruthy();
+  expect(screen.queryAllByText(sentence)).toHaveLength(sentences);
+  expect(sent(fetchMock).profile).toBe("docbank-pdf-text");
+});
+
+const savedFingerprint = "c".repeat(64);
+const savedNoText = {
+  ...props,
+  textSkipsPDFs: true,
+  observed: {
+    configuration: "configured" as const,
+    profileFingerprint: savedFingerprint,
+    coverageState: "unprocessed" as const,
+  },
+};
+
+it.each([
+  ["a text file", { ...source, name: "notes.txt", mimeType: "text/plain" }, uncovered, undefined],
+  ["a PDF under a profile that reads PDFs", pdf, props, undefined],
+  ["a saved result that recorded no text", pdf, savedNoText, savedFingerprint],
+])("keeps the profile of %s", async (_, current, currentProps, fingerprint) => {
+  const fetchMock = stubPDFDaemon(current);
+  render(VerifiedText, { ...currentProps, source: current, profileName: "archive" });
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  expect(sent(fetchMock).profile).toBe("archive");
+  expect(sent(fetchMock).observed?.profile_fingerprint).toBe(fingerprint);
+  expect(screen.queryByText(sentence)).toBeNull();
 });
