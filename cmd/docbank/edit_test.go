@@ -225,13 +225,13 @@ func TestEditRecoverConflict(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, files, 1)
 				stage := filepath.Join(dirs[0], files[0].Name())
-				assert.Contains(t, hint, stage)
+				assert.Contains(t, hint, strconv.Quote(stage))
 				data, err := os.ReadFile(stage)
 				require.NoError(t, err)
 				assert.Equal(t, "my draft", string(data))
 				require.NoError(t, os.RemoveAll(dirs[0]))
 			} else {
-				assert.Contains(t, hint, "Local edits were saved to")
+				assert.Contains(t, hint, "Local edits were saved to "+strconv.Quote(path))
 			}
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
