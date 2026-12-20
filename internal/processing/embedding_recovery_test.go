@@ -409,6 +409,44 @@ func TestEmbeddingReuseAcrossVersions(t *testing.T) {
 	})
 }
 
+func TestEmbeddingReuseDeniedVersion(t *testing.T) {
+	t.Parallel()
+	f := newEmbeddingRecoveryFixture(t)
+	service := f.service(t, f.provider.Descriptor(), f.provider)
+	original, err := f.catalog.ContentVersionByID(t.Context(), f.versions[0])
+	require.NoError(t, err)
+	receipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(append(mediatest.PDF(), []byte("\n% synthetic document 0")...)))
+	require.NoError(t, err)
+	require.Equal(t, original.BlobHash, receipt.Hash)
+	createDuplicate := func(name string) Selector {
+		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), name, original.BlobHash, original.Size, original.MimeType, processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		return Selector{Profile: "current", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+	}
+	allowed := createDuplicate("allowed.pdf")
+	plan, err := service.Plan(t.Context(), allowed)
+	require.NoError(t, err)
+	job, err := service.Start(t.Context(), StartRequest{Selector: allowed, PlanFingerprint: plan.Fingerprint, Consent: true})
+	require.NoError(t, err)
+	require.Len(t, job.EmbeddingJobIDs, 1)
+	status, err := f.catalog.EmbeddingJobByID(t.Context(), job.EmbeddingJobIDs[0])
+	require.NoError(t, err)
+	require.Positive(t, status.ReusedRows)
+	require.Zero(t, status.ProviderCalls)
+
+	denied := createDuplicate("denied.pdf")
+	plan, err = service.Plan(t.Context(), denied)
+	require.NoError(t, err)
+	_, err = service.RevokeConsent(t.Context())
+	require.NoError(t, err)
+	_, err = service.Start(t.Context(), StartRequest{Selector: denied, PlanFingerprint: plan.Fingerprint})
+	require.ErrorIs(t, err, store.ErrProcessingConsentRevoked)
+	jobs, err := f.catalog.EmbeddingJobsForVersionProfile(t.Context(), denied.ContentVersionID, plan.ProfileFingerprint)
+	require.NoError(t, err)
+	require.Empty(t, jobs)
+	require.Zero(t, f.provider.documents.Load())
+}
+
 func TestEmbeddingBuildEmbedsWhenRetainedPayloadIsUnavailable(t *testing.T) {
 	t.Parallel()
 	f := newEmbeddingRecoveryFixture(t)
