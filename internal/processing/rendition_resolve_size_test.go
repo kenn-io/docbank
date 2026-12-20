@@ -123,7 +123,7 @@ func TestResolveRenditionsImportedWarningsFitResponse(t *testing.T) {
 		require.Equal(t, 1, changedRows)
 		restored, err := store.Open(ctx, filepath.Join(t.TempDir(), "restored.db"))
 		require.NoError(t, err)
-		defer restored.Close()
+		defer func() { require.NoError(t, restored.Close()) }()
 		require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(bytes.Join(lines, []byte("\n")))))
 		require.NoError(t, restored.ValidateMetadata(ctx))
 		s2, err := NewService(ctx, ServiceConfig{Catalog: restored, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"pdf": {Profile: profile, RenditionProvider: provider}}})
