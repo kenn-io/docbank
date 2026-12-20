@@ -176,6 +176,37 @@ func TestResolveRenditionsVisibility(t *testing.T) {
 	require.Equal(t, 1, page.Total)
 }
 
+func TestRenditionReadersRejectRevokedSource(t *testing.T) {
+	ctx := t.Context()
+	f := newMediaStateFixture(t)
+	receipt, err := f.service.SubmitSuppliedMedia(ctx, f.suppliedRequest(uuid.New().String(), nil))
+	require.NoError(t, err)
+	job := f.enqueue(t, f.selector)
+	require.NoError(t, f.run(t, job.ID))
+	page, err := f.service.ResolveRenditions(ctx, ResolveRenditionsRequest{Profile: "speech", NodeID: f.selector.NodeID, ContentVersionID: f.version.ID})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.NotNil(t, page.Items[0].Reference)
+	attachmentID := page.Items[0].Reference.RenditionAttachmentID
+	_, err = f.service.RevokeMediaOccurrence(ctx, uuid.New().String(), receipt.OccurrenceID, "1")
+	require.NoError(t, err)
+
+	t.Run("selector", func(t *testing.T) {
+		result, err := f.service.Rendition(ctx, f.selector, 0)
+		if err == nil {
+			_ = result.Reader.Close()
+		}
+		require.ErrorIs(t, err, store.ErrNotFound)
+	})
+	t.Run("attachment", func(t *testing.T) {
+		result, err := f.service.RenditionByAttachment(ctx, attachmentID, 0)
+		if err == nil {
+			_ = result.Reader.Close()
+		}
+		require.ErrorIs(t, err, store.ErrNotFound)
+	})
+}
+
 func TestResolveRenditionsRevokedInput(t *testing.T) {
 	ctx := t.Context()
 	f := newCaptionFixture(t, "caption-reference", newPublicationFixture(t))
