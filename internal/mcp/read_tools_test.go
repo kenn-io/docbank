@@ -1293,3 +1293,34 @@ func TestImportReadEmptyAndMissingPages(t *testing.T) {
 		})
 	}
 }
+
+func TestImportReadActionableErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool    string
+		args          map[string]any
+		respond       func(http.ResponseWriter)
+		code, message string
+	}{
+		{"directory", "list_document_provenance", map[string]any{"node_id": 7}, func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(422)
+			_, _ = io.WriteString(w, `{"status":422,"code":"not_file","detail":"private details"}`)
+		}, "not_file", "folder"},
+		{"large page", "list_collections", map[string]any{}, func(w http.ResponseWriter) {
+			writeDaemonJSON(t, w, api.CollectionPage{Items: []api.Collection{{ID: testVersionID, SourceKind: "file", SourceDescription: strings.Repeat("x", maxToolResponseBytes), LabelRevision: 1}}, Total: 1, Limit: 100})
+		}, "result_too_large", "limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { tc.respond(w) }))
+			t.Cleanup(daemon.Close)
+			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) { return daemonconn.New(daemon.URL, ""), nil }, func(*daemonconn.Connection) error { return nil })
+			server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
+			encoded := exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": tc.tool, "arguments": tc.args}))
+			result := decodeResult(t, encoded)
+			assert.Equal(t, true, result["isError"])
+			assert.Contains(t, string(encoded), `"code":"`+tc.code+`"`)
+			assert.Contains(t, string(encoded), tc.message)
+			assert.NotContains(t, string(encoded), "private details")
+		})
+	}
+}
