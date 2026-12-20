@@ -8423,6 +8423,7 @@ export const RenditionResolutionState = {
   ready: 'ready',
   processing: 'processing',
   missing: 'missing',
+  stale: 'stale',
 } as const;
 
 export interface RenditionResolution {

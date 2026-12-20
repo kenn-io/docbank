@@ -19552,6 +19552,7 @@ components:
             - ready
             - processing
             - missing
+            - stale
           type: string
         warnings:
           items:
