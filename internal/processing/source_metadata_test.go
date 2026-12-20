@@ -2007,13 +2007,36 @@ func TestSourceMetadataExifRejectsNonASCIICompanions(t *testing.T) {
 	}
 }
 
-func TestSourceMetadataExifRejectsNonASCIIDate(t *testing.T) {
+func TestSourceMetadataExifPreservesNonASCIIDate(t *testing.T) {
 	t.Parallel()
 	entry := tiffASCII(0x9003, "2024:06:02 00:30:00")
 	entry.kind = 1
 	data := syntheticTIFF(42, nil, []syntheticTIFFEntry{entry})
 	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
 	require.NoError(t, err)
-	_, ok := sourceMetadataTimestamp(metadata, "created")
-	require.False(t, ok)
+	stamp, ok := sourceMetadataTimestamp(metadata, "created")
+	require.True(t, ok)
+	require.Equal(t, "2024-06-02T00:30:00", stamp.Normalized)
+}
+
+func TestExifCR3PartialDirectoryKeepsCapture(t *testing.T) {
+	t.Parallel()
+	exif := syntheticTIFFRoot([]syntheticTIFFEntry{tiffASCII(0x9003, "2024:01:02 03:04:05"), tiffASCII(0x9003, "2025:01:02 03:04:05")})
+	data := syntheticCR3WithDirectories(syntheticBMFFBox("CMT1", syntheticCR3CMT1()), syntheticBMFFBox("CMT2", exif))
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	stamp, ok := sourceMetadataTimestamp(metadata, "created")
+	require.True(t, ok)
+	require.Equal(t, "2024-01-02T03:04:05", stamp.Normalized)
+}
+
+func TestExifFractionOnZonedDate(t *testing.T) {
+	t.Parallel()
+	data := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024-06-02T00:30:00Z"), tiffASCII(0x9291, "25")})
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	stamp, ok := sourceMetadataTimestamp(metadata, "created")
+	require.True(t, ok)
+	require.Equal(t, "2024-06-02T00:30:00.25Z", stamp.Normalized)
+	require.Empty(t, metadata.Warnings)
 }

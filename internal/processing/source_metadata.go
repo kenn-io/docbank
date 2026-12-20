@@ -516,8 +516,8 @@ func sourceMetadataTIFFRootEntries(data []byte) (exifReader, map[uint16]exifEntr
 	if rootOffset < 8 {
 		return exifReader{}, nil, false
 	}
-	entries, valid := reader.typedEntries(rootOffset)
-	return reader, entries, valid
+	entries, _ := reader.typedEntries(rootOffset)
+	return reader, entries, true
 }
 
 func readCR3MetadataDirectories(
@@ -2123,7 +2123,7 @@ func (c *metadataCollector) extractExifRoot(reader exifReader, root map[uint16][
 
 func (c *metadataCollector) extractExifCapture(exif map[uint16]exifEntry) {
 	const key, ns, source = "created", "image.exif", "DateTimeOriginal"
-	raw := exifASCIITag(exif[0x9003])
+	raw := exifASCII(exif[0x9003].value)
 	if raw != "" && c.timestampAllowed(key, ns, source, raw) {
 		stamp, ok := parseSourceTimestamp(raw)
 		if !ok {
