@@ -6471,7 +6471,14 @@
         {/if}
         {#if panel.kind === "versions"}
           {#if panel.fromLink}
-            {#if !panel.linked && (nodeVersionLoading || nodeVersionError)}
+            {@const renditionStale =
+              !!panel.linked &&
+              !!nodeVersionSelection &&
+              !("error" in nodeVersionSelection) &&
+              !!nodeVersionSelection.renditionId &&
+              nodeVersionSelection.versionId !== panel.linked.version.id &&
+              (nodeVersionLoading || !!nodeVersionError)}
+            {#if (!panel.linked && (nodeVersionLoading || nodeVersionError)) || renditionStale}
               <Modal title="Linked content version" onclose={closePanel(panel)}>
                 {#if nodeVersionError}<p role="alert">{nodeVersionError}</p>
                 {:else}<p><Spinner size={16} /> Loading linked version…</p>{/if}
@@ -6483,7 +6490,7 @@
                   ? nodeVersionSelection.renditionId
                   : undefined}
               {#if renditionID}
-                {#key renditionID}
+                {#key `${renditionID}:${panel.linked.version.id}`}
                   <RenditionDrawer
                     session={webSession}
                     attachmentID={renditionID}

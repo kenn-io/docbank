@@ -475,3 +475,53 @@ it("opens the linked Markdown rendition instead of version history", async () =>
   expect(location.hash).not.toContain("rendition");
   expect(location.hash).not.toContain("node=");
 });
+
+it("revalidates a rendition link for another version of the same node after delayed metadata", async () => {
+  const oldAttachment = "a".repeat(64);
+  const currentAttachment = "d".repeat(64);
+  const renditionResponse = (attachmentID: string, versionID: string) =>
+    new Response(emptyPDF, {
+      headers: {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "X-Docbank-Rendition-Attachment": attachmentID,
+        "X-Docbank-Rendition-Build": "b".repeat(64),
+        "X-Docbank-Rendition-Artifact": "c".repeat(64),
+        "X-Docbank-Content-Version": versionID,
+        "X-Docbank-Rendition-Profile": "e".repeat(64),
+        "X-Docbank-Rendition-Completeness": "partial",
+        "X-Docbank-Blob-Hash": bytesToHex(sha256(utf8ToBytes(emptyPDF))),
+        "X-Docbank-Blob-Size": String(utf8ToBytes(emptyPDF).length),
+      },
+    });
+  history.replaceState(null, "", `/#${credentials}${link().slice(1)}&rendition=${oldAttachment}`);
+  let releaseCurrent!: (response: Response) => void;
+  api((url) => {
+    if (url === `/api/v1/renditions/${oldAttachment}`)
+      return renditionResponse(oldAttachment, oldID);
+    if (url === `/api/v1/renditions/${currentAttachment}`)
+      return renditionResponse(currentAttachment, currentID);
+    if (url === `/api/v1/versions/${currentID}`)
+      return new Promise<Response>((resolve) => {
+        releaseCurrent = resolve;
+      });
+    return undefined;
+  });
+  render(App);
+  const first = await screen.findByRole("dialog", { name: "Sanitized Markdown rendition" });
+  expect(await within(first).findByText(/no readable text/)).toBeTruthy();
+
+  await act(() => {
+    history.pushState(
+      null,
+      "",
+      `/#${credentials}${link(currentID).slice(1)}&rendition=${currentAttachment}`,
+    );
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await waitFor(() => expect(releaseCurrent).toBeTypeOf("function"));
+  await act(() => releaseCurrent(Response.json(currentVersion)));
+
+  const second = await screen.findByRole("dialog", { name: "Sanitized Markdown rendition" });
+  expect(await within(second).findByText(/no readable text/)).toBeTruthy();
+  expect(screen.queryByText(/built from a different version/)).toBeNull();
+});
