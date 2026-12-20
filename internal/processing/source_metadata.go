@@ -2157,7 +2157,7 @@ func (c *metadataCollector) extractExifCapture(exif map[uint16]exifEntry) {
 				candidate.Normalized += offset
 				candidate.Offset = offset
 				candidate.Timezone = document.SourceMetadataTimezoneOffset
-				if document.ValidateSourceMetadataTimestamp(candidate) != nil {
+				if offset == "-00:00" || document.ValidateSourceMetadataTimestamp(candidate) != nil {
 					c.warn("unparseable_metadata", ns, "OffsetTimeOriginal", "EXIF offset was omitted")
 				} else {
 					stamp = candidate

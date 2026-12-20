@@ -1810,6 +1810,7 @@ func TestSourceMetadataExifCaptureCompanionsInPhotos(t *testing.T) {
 		{"bad offset text", "25", "ab:cd", "2024-06-02T00:30:00.25", "DateTimeOriginal", "OffsetTimeOriginal"},
 		{"bad digits", "12a", "+02:00", "2024-06-02T00:30:00+02:00", "DateTimeOriginal", "SubSecTimeOriginal"},
 		{"blank offset", "", "   :  ", "2024-06-02T00:30:00", "DateTimeOriginal", ""},
+		{"unknown offset", "", "-00:00", "2024-06-02T00:30:00", "DateTimeOriginal", "OffsetTimeOriginal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tiff := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00"), tiffASCII(0x9291, tc.fraction), tiffASCII(0x9011, tc.offset)})
@@ -2041,5 +2042,17 @@ func TestExifFractionOnZonedDate(t *testing.T) {
 	stamp, ok := sourceMetadataTimestamp(metadata, "created")
 	require.True(t, ok)
 	require.Equal(t, "2024-06-02T00:30:00.25Z", stamp.Normalized)
+	require.Empty(t, metadata.Warnings)
+}
+
+func TestExifCR3CaptureCompanions(t *testing.T) {
+	t.Parallel()
+	exif := syntheticTIFFRoot([]syntheticTIFFEntry{tiffASCII(0x9003, "2024:01:02 03:04:05"), tiffASCII(0x9291, "7"), tiffASCII(0x9011, "-05:00")})
+	data := syntheticCR3WithDirectories(syntheticBMFFBox("CMT1", syntheticCR3CMT1()), syntheticBMFFBox("CMT2", exif))
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	stamp, ok := sourceMetadataTimestamp(metadata, "created")
+	require.True(t, ok)
+	require.Equal(t, "2024-01-02T03:04:05.7-05:00", stamp.Normalized)
 	require.Empty(t, metadata.Warnings)
 }
