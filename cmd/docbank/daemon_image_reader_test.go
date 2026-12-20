@@ -417,7 +417,7 @@ func TestPDFReaderBacklogAppearsInSearchHints(t *testing.T) {
 	require.NoError(t, err)
 	wakeDaemon(t)
 	settleDaemon(t)
-	require.NotZero(t, heldClock.Load(), "the reader must have attempted a page")
+	require.NotZero(t, heldClock.Load(), "the provider must have received a request")
 	out, err := runCLI(t, "search", "ZZZMISSING", "--json")
 	require.NoError(t, err)
 	require.Contains(t, out, "indexing_pending")
