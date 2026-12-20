@@ -1797,6 +1797,7 @@ func TestCalendarMetadataFieldLimitPreservesLateTitle(t *testing.T) {
 	require.Equal(t, []string{"mailto:organizer@example.test"}, creators)
 	require.Contains(t, sourceMetadataWarningCodes(metadata), "field_limit")
 }
+
 func TestSourceMetadataExifCaptureCompanionsInPhotos(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, fraction, offset, normalized, source, warning string }{
@@ -1970,9 +1971,9 @@ func TestSourceMetadataExifCompanionWithExistingZoneOrFraction(t *testing.T) {
 				stamp, ok := sourceMetadataTimestamp(metadata, "created")
 				require.True(t, ok)
 				require.Equal(t, date, stamp.Normalized)
-				make, ok := sourceMetadataString(metadata, "image.exif.camera_make")
+				cameraMake, ok := sourceMetadataString(metadata, "image.exif.camera_make")
 				require.True(t, ok)
-				require.Equal(t, "Camera", make)
+				require.Equal(t, "Camera", cameraMake)
 				_, ok = sourceMetadataString(metadata, "image.exif.subsec_time_original")
 				require.False(t, ok)
 				require.Len(t, metadata.Warnings, 1)
@@ -1981,4 +1982,38 @@ func TestSourceMetadataExifCompanionWithExistingZoneOrFraction(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSourceMetadataExifRejectsNonASCIICompanions(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, normalized string
+		tag                     uint16
+	}{
+		{"OffsetTimeOriginal", "+02:00", "2024-06-02T00:30:00", 0x9011},
+		{"SubSecTimeOriginal", "25", "2024-06-02T00:30:00", 0x9291},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := tiffASCII(tc.tag, tc.value)
+			entry.kind = 1
+			data := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00"), entry})
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+			require.NoError(t, err)
+			stamp, ok := sourceMetadataTimestamp(metadata, "created")
+			require.True(t, ok)
+			require.Equal(t, tc.normalized, stamp.Normalized)
+			require.Len(t, metadata.Warnings, 1)
+			require.Equal(t, "unparseable_metadata", metadata.Warnings[0].Code)
+			require.Equal(t, tc.name, metadata.Warnings[0].SourceField)
+		})
+	}
+}
+
+func TestSourceMetadataExifRejectsNonASCIIDate(t *testing.T) {
+	entry := tiffASCII(0x9003, "2024:06:02 00:30:00")
+	entry.kind = 1
+	data := syntheticTIFF(42, nil, []syntheticTIFFEntry{entry})
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	_, ok := sourceMetadataTimestamp(metadata, "created")
+	require.False(t, ok)
 }
