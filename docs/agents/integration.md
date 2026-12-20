@@ -126,6 +126,7 @@ Call `Vault.ResolveRenditions` with a profile and either the exact node and vers
 Match the result to your application's source before saving its `Reference` alongside your own ID.
 Check access to that source before each `Vault.ReadEvidenceWindow` call. A vault key doesn't grant access to a message or project.
 If a reference expires, resolve the same source again. For missing Markdown, review the processing plan before starting work.
+`ready` means the selected version has its own attachment to a compatible build; a later copy resolves as `missing` until an explicit `start_processing` call attaches the existing build.
 
 ## Read an exact media transcript
 

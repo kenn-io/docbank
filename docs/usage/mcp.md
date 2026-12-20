@@ -747,6 +747,7 @@ Several files can share bytes. Select the source you can access in the original 
 For a `ready` file, pass the fields of `reference` directly to `read_evidence_window`. Use `next_offset` as `offset` until `eof`.
 If the reference becomes unavailable, resolve that file again. For `processing`, wait for the existing job.
 For `missing`, review `get_processing_plan` before calling `start_processing`. Lookup never starts a job.
+`ready` means the selected version has its own attachment to a compatible build; a later copy resolves as `missing` until an explicit `start_processing` call attaches the existing build.
 
 ## Resources and rendition windows
 
