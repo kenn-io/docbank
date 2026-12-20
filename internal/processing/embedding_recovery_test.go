@@ -806,12 +806,9 @@ func TestEmbeddingReuseProviderInputKeys(t *testing.T) {
 func TestEmbeddingReuseConcurrentBuilds(t *testing.T) {
 	t.Parallel()
 	f := newEmbeddingRecoveryFixture(t)
-	for _, set := range f.sets {
-		require.NoError(t, f.blobs.Remove(set.VectorSet.PayloadBlobHash))
-	}
 	provider := newRecoveryProvider(t, f.request.Descriptor)
 	service := f.service(t, provider.Descriptor(), provider)
-	data := append(mediatest.PDF(), []byte("\n% synthetic document 0")...)
+	data := append(mediatest.PDF(), []byte("\n% concurrent synthetic document")...)
 	selectors := make([]Selector, 2)
 	plans := make([]string, 2)
 	for i := range selectors {
@@ -871,7 +868,7 @@ func TestEmbeddingReuseRequiresConsent(t *testing.T) {
 	plan, err := service.Plan(t.Context(), selector)
 	require.NoError(t, err)
 	_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrConsentRequired)
 	require.Zero(t, provider.documents.Load())
 }
 
@@ -895,6 +892,8 @@ func TestEmbeddingReuseHonorsCurrentInputLimit(t *testing.T) {
 func TestEmbeddingReuseAfterStoreReopen(t *testing.T) {
 	t.Parallel()
 	f := newEmbeddingRecoveryFixture(t)
+	require.NoError(t, f.blobs.Close())
+	require.NoError(t, f.catalog.Close())
 	catalog, err := store.Open(t.Context(), f.databasePath)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
@@ -918,6 +917,7 @@ func TestEmbeddingReuseAfterStoreReopen(t *testing.T) {
 	status, err := catalog.EmbeddingJobByID(t.Context(), job.EmbeddingJobIDs[0])
 	require.NoError(t, err)
 	require.Equal(t, "completed", status.State)
+	require.Positive(t, status.ReusedRows)
 	require.Zero(t, provider.documents.Load())
 }
 
