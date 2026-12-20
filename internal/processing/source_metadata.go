@@ -2124,9 +2124,16 @@ func (c *metadataCollector) extractExifDetails(reader exifReader, exif map[uint1
 			fraction := exifASCII(exif[0x9291])
 			validFraction := fraction != "" && strings.IndexFunc(fraction, func(r rune) bool { return r < '0' || r > '9' }) < 0
 			if validFraction {
-				stamp.Normalized += "." + fraction[:min(len(fraction), 9)]
-				stamp.Precision = document.SourceMetadataPrecisionFraction
-			} else if fraction != "" {
+				candidate := stamp
+				candidate.Normalized += "." + fraction[:min(len(fraction), 9)]
+				candidate.Precision = document.SourceMetadataPrecisionFraction
+				if document.ValidateSourceMetadataTimestamp(candidate) != nil {
+					validFraction = false
+				} else {
+					stamp = candidate
+				}
+			}
+			if fraction != "" && !validFraction {
 				c.warn("unparseable_metadata", ns, "SubSecTimeOriginal", "EXIF subsecond value was omitted")
 			}
 			offset := exifASCII(exif[0x9011])

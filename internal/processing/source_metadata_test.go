@@ -1954,3 +1954,31 @@ func TestSourceMetadataExifDuplicateJPEGSegments(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "2024-06-02T00:30:00", stamp.Normalized)
 }
+
+func TestSourceMetadataExifCompanionWithExistingZoneOrFraction(t *testing.T) {
+	for _, date := range []string{"2024-06-02T00:30:00Z", "2024-06-02T00:30:00.123", "2024-06-02T00:30:00.123+02:00"} {
+		t.Run(date, func(t *testing.T) {
+			tiff := syntheticTIFF(42, []syntheticTIFFEntry{tiffASCII(0x010f, "Camera")}, []syntheticTIFFEntry{tiffASCII(0x9003, date), tiffASCII(0x9291, "25")})
+			payload := append([]byte("Exif\x00\x00"), tiff...)
+			header := []byte{0xff, 0xe1, 0, 0}
+			binary.BigEndian.PutUint16(header[2:], uint16(len(payload)+2))
+			base := mediatest.JPEG(40, 30, color.Black)
+			jpeg := append(append(append(append([]byte{}, base[:2]...), header...), payload...), base[2:]...)
+			for _, data := range [][]byte{tiff, jpeg} {
+				metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+				require.NoError(t, err)
+				stamp, ok := sourceMetadataTimestamp(metadata, "created")
+				require.True(t, ok)
+				require.Equal(t, date, stamp.Normalized)
+				make, ok := sourceMetadataString(metadata, "image.exif.camera_make")
+				require.True(t, ok)
+				require.Equal(t, "Camera", make)
+				_, ok = sourceMetadataString(metadata, "image.exif.subsec_time_original")
+				require.False(t, ok)
+				require.Len(t, metadata.Warnings, 1)
+				require.Equal(t, "unparseable_metadata", metadata.Warnings[0].Code)
+				require.Equal(t, "SubSecTimeOriginal", metadata.Warnings[0].SourceField)
+			}
+		})
+	}
+}
