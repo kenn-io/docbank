@@ -87,6 +87,8 @@ func executeReadTool(
 		output, links, err = getDocument(ctx, lease, raw)
 	case "find_documents_by_hash":
 		output, err = findDocumentsByHash(ctx, lease, raw)
+	case "list_collections", "list_collection_members", "list_document_provenance":
+		output, err = listImportProvenance(ctx, lease, name, raw)
 	case "list_document_versions":
 		output, err = listDocumentVersions(ctx, lease, raw)
 	case "resolve_rendition":
@@ -1254,4 +1256,60 @@ func resolveRendition(ctx context.Context, lease *daemonLease, raw []byte) (any,
 		api.RenditionResolutionPage
 		privateCache
 	}{page, newPrivateCache()}, nil
+}
+
+func listImportProvenance(ctx context.Context, lease *daemonLease, name string, raw []byte) (any, error) {
+	var input struct {
+		NodeID       int64  `json:"node_id"`
+		CollectionID string `json:"collection_id"`
+		Limit        int    `json:"limit"`
+		Offset       int    `json:"offset"`
+	}
+	if err := decodeReadArguments(raw, &input); err != nil {
+		return nil, err
+	}
+	if input.Limit == 0 {
+		input.Limit = 100
+	}
+	limit, offset := int64(input.Limit), int64(input.Offset)
+	page, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (any, error) {
+		switch name {
+		case "list_collections":
+			return c.API().ListCollections(ctx, &apiclient.ListCollectionsRequestOptions{Query: &apiclient.ListCollectionsQuery{Limit: &limit, Offset: &offset}})
+		case "list_collection_members":
+			return c.API().ListCollectionMembers(ctx, &apiclient.ListCollectionMembersRequestOptions{PathParams: &apiclient.ListCollectionMembersPath{ID: input.CollectionID}, Query: &apiclient.ListCollectionMembersQuery{Limit: &limit, Offset: &offset}})
+		default:
+			return c.API().ListNodeProvenance(ctx, &apiclient.ListNodeProvenanceRequestOptions{PathParams: &apiclient.ListNodeProvenancePath{ID: input.NodeID}, Query: &apiclient.ListNodeProvenanceQuery{Limit: &limit, Offset: &offset}})
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	var total, gotLimit, gotOffset, count int
+	switch p := page.(type) {
+	case *api.CollectionPage:
+		total, gotLimit, gotOffset, count = p.Total, p.Limit, p.Offset, len(p.Items)
+	case *api.CollectionMemberPage:
+		if p.Collection.ID != input.CollectionID {
+			return nil, errors.New("collection page does not bind its request")
+		}
+		total, gotLimit, gotOffset, count = p.Total, p.Limit, p.Offset, len(p.Items)
+	case *api.ProvenancePage:
+		if p.Node.ID != input.NodeID {
+			return nil, errors.New("provenance page does not bind its node")
+		}
+		for _, fact := range p.Items {
+			if fact.NodeID != input.NodeID {
+				return nil, errors.New("provenance fact does not bind its node")
+			}
+		}
+		total, gotLimit, gotOffset, count = p.Total, p.Limit, p.Offset, len(p.Items)
+	default:
+		return nil, errors.New("invalid import page")
+	}
+	if gotLimit != input.Limit || gotOffset != input.Offset || total < 0 || count > input.Limit ||
+		(count == 0 && input.Offset < total) || (count > 0 && input.Offset+count > total) {
+		return nil, errors.New("import page does not bind its request")
+	}
+	return page, nil
 }

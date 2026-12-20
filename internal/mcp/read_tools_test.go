@@ -1211,3 +1211,77 @@ func TestResolveRenditionReferenceFeedsTextTool(t *testing.T) {
 	require.Equal(t, "é界🙂", output["text"])
 	require.EqualValues(t, 4, output["next_offset"])
 }
+
+func TestImportReadTools(t *testing.T) {
+	collection := api.Collection{ID: testVersionID, SourceKind: "file", SourceDescription: "synthetic", StartedAt: "2026-01-01T00:00:00Z", LabelRevision: 1, LabelUpdatedAt: "2026-01-01T00:00:00Z"}
+	node := api.Node{ID: 7, Name: "synthetic.txt", Kind: "file", Revision: 1, CreatedAt: "2026-01-01", ModifiedAt: "2026-01-01"}
+	fact := api.ProvenanceFact{Identity: strings.Repeat("a", 64), NodeID: 7, IngestID: testVersionID, SourceKind: "file", SourceDescription: "synthetic", OriginalPath: "/source/synthetic.txt", Active: true}
+	for _, tc := range []struct {
+		name, path string
+		args       map[string]any
+		response   any
+	}{
+		{"list_collections", "/api/v1/collections", map[string]any{}, api.CollectionPage{Items: []api.Collection{collection}, Total: 1, Limit: 100}},
+		{"list_collection_members", "/api/v1/collections/" + testVersionID + "/members", map[string]any{"collection_id": testVersionID, "limit": 1, "offset": 2}, api.CollectionMemberPage{Collection: collection, Items: []api.Node{{ID: 7, Name: "synthetic.txt", Kind: "file", Revision: 1, CreatedAt: "2026-01-01", ModifiedAt: "2026-01-01", Path: "/synthetic.txt"}}, Total: 3, Limit: 1, Offset: 2}},
+		{"list_document_provenance", "/api/v1/nodes/7/provenance", map[string]any{"node_id": 7}, api.ProvenancePage{Node: node, Items: []api.ProvenanceFact{fact}, Total: 1, Limit: 100}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tc.path, r.URL.Path)
+				if tc.name == "list_collection_members" {
+					assert.Equal(t, "1", r.URL.Query().Get("limit"))
+					assert.Equal(t, "2", r.URL.Query().Get("offset"))
+				} else {
+					assert.Equal(t, "100", r.URL.Query().Get("limit"))
+					assert.Equal(t, "0", r.URL.Query().Get("offset"))
+				}
+				writeDaemonJSON(t, w, tc.response)
+			}))
+			t.Cleanup(daemon.Close)
+			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) { return daemonconn.New(daemon.URL, ""), nil }, func(*daemonconn.Connection) error { return nil })
+			result, err := invokeReadTool(t.Context(), lease, tc.name, tc.args)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.False(t, result.IsError)
+			output, ok := result.StructuredContent.(map[string]any)
+			require.True(t, ok)
+			assert.EqualValues(t, 1, len(output["items"].([]any)))
+			if tc.name == "list_document_provenance" {
+				assert.NotContains(t, output["node"], "path")
+				assert.Equal(t, "/source/synthetic.txt", output["items"].([]any)[0].(map[string]any)["original_path"])
+			}
+		})
+	}
+}
+
+func TestImportReadEmptyMissingAndMismatchedPages(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, body string
+		args             map[string]any
+		status           int
+		wantError        bool
+	}{
+		{"empty", "list_collections", `{"items":[],"total":0,"limit":100,"offset":0}`, map[string]any{}, 200, false},
+		{"missing collection", "list_collection_members", `{"code":"not_found","message":"not found"}`, map[string]any{"collection_id": testVersionID}, 404, true},
+		{"wrong node", "list_document_provenance", `{"node":{"id":8},"items":[],"total":0,"limit":100,"offset":0}`, map[string]any{"node_id": 7}, 200, true},
+		{"wrong page", "list_collections", `{"items":[],"total":0,"limit":1,"offset":0}`, map[string]any{}, 200, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(daemon.Close)
+			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) { return daemonconn.New(daemon.URL, ""), nil }, func(*daemonconn.Connection) error { return nil })
+			result, err := invokeReadTool(t.Context(), lease, tc.tool, tc.args)
+			if tc.wantError {
+				assert.True(t, err != nil || (result != nil && result.IsError))
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.False(t, result.IsError)
+		})
+	}
+}

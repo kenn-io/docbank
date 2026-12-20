@@ -1208,3 +1208,64 @@ func resolveRenditionSchemas() (schema, schema) {
 		schemaStateField: enumSchema("ready", "processing", "missing", "stale"), "reference": objectSchema(evidenceProperties(), evidenceFields...), "warnings": arraySchema(stringSchema(0), 0), "completeness": enumSchema("complete", "partial", "degraded_provenance")}, "node_id", "content_version_id", "content_sha256", "size", "state")
 	return input, rootObjectSchema(withPrivateCache(schema{"items": arraySchema(item, 100), "next_after_node_id": integerSchema(1, 0)}), cacheRequired("items")...)
 }
+
+func importNodeSchema() schema {
+	return objectSchema(schema{
+		"id": integerSchema(1, 0), "parent_id": integerSchema(1, 0), "name": stringSchema(0), "kind": stringSchema(0),
+		"current_version_id": uuidSchema(), "blob_hash": sha256Schema(), "md5": stringSchema(0), "size": integerSchema(0, 0),
+		"mime_type": stringSchema(0), "revision": integerSchema(0, 0), "created_at": stringSchema(0), "modified_at": stringSchema(0),
+		"trashed_at": stringSchema(0), "path": stringSchema(0), "photo_asset_id": stringSchema(0), "photo_file_count": integerSchema(0, 0),
+		"source_metadata": schema{"type": "object"},
+	}, "id", "name", "kind", "size", "revision", "created_at", "modified_at")
+}
+
+func importURLFetchSchema() schema {
+	return objectSchema(schema{"version": integerSchema(0, 0), "requested_url": stringSchema(0), "final_url": stringSchema(0),
+		"fetched_at": stringSchema(0), "etag": stringSchema(0), "last_modified": stringSchema(0)}, "version", "requested_url", "final_url", "fetched_at")
+}
+
+func importCollectionSchema() schema {
+	return objectSchema(schema{"id": uuidSchema(), "source_kind": stringSchema(0), "source_description": stringSchema(0),
+		"started_at": stringSchema(0), "file_count": integerSchema(0, 0), "total_bytes": integerSchema(0, 0),
+		"label": schema{"type": []string{"string", "null"}}, "label_revision": integerSchema(1, 0),
+		"label_updated_at": stringSchema(0), "url_fetch": importURLFetchSchema()},
+		"id", "source_kind", "source_description", "started_at", "file_count", "total_bytes", "label", "label_revision", "label_updated_at")
+}
+
+func importFactSchema() schema {
+	return objectSchema(schema{"identity": sha256Schema(), "node_id": integerSchema(1, 0), "ingest_id": uuidSchema(),
+		"ingest_started_at": stringSchema(0), "source_kind": stringSchema(0), "source_description": stringSchema(0),
+		"original_path": stringSchema(0), "original_mtime": stringSchema(0), "supersedes": sha256Schema(),
+		"active": booleanSchema(), "url_fetch": importURLFetchSchema()}, "identity", "node_id", "ingest_id", "ingest_started_at", "source_kind", "source_description", "original_path", "active")
+}
+
+func importPageSchemas(id string) (schema, schema) {
+	properties := schema{schemaLimitField: integerSchema(1, 250), schemaOffsetField: integerSchema(0, 1_000_000)}
+	var required []string
+	item := importCollectionSchema()
+	if id == "node_id" {
+		properties[id] = integerSchema(1, 0)
+		required = append(required, id)
+		item = importFactSchema()
+	}
+	if id == "collection_id" {
+		properties[id] = uuidSchema()
+		required = append(required, id)
+		item = importNodeSchema()
+	}
+	input := rootObjectSchema(properties, required...)
+	outputProperties := schema{"items": arraySchema(item, 250), "total": integerSchema(0, 0), schemaLimitField: integerSchema(1, 250), schemaOffsetField: integerSchema(0, 1_000_000)}
+	outputRequired := []string{"items", "total", schemaLimitField, schemaOffsetField}
+	if id == "node_id" {
+		outputProperties["node"] = importNodeSchema()
+		outputRequired = append(outputRequired, "node")
+	}
+	if id == "collection_id" {
+		outputProperties["collection"] = importCollectionSchema()
+		outputRequired = append(outputRequired, "collection")
+	}
+	return input, rootObjectSchema(outputProperties, outputRequired...)
+}
+func listCollectionsSchemas() (schema, schema)        { return importPageSchemas("") }
+func listCollectionMembersSchemas() (schema, schema)  { return importPageSchemas("collection_id") }
+func listDocumentProvenanceSchemas() (schema, schema) { return importPageSchemas("node_id") }
