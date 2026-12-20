@@ -24,6 +24,41 @@ func snapshotTestQuery(tb testing.TB, raw string) query.Query {
 	return value
 }
 
+func checkQueryDocumentIDs(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := t.Context()
+	file, err := s.CreateFile(ctx, s.RootID(), "report.txt", fakeHash("report"), 3, "text/plain")
+	require.NoError(t, err)
+	_, err = s.CreateFile(ctx, s.RootID(), "copy.txt", fakeHash("report"), 3, "text/plain")
+	require.NoError(t, err)
+	nodeID := fmt.Sprint(file.ID)
+	for _, id := range []string{nodeID, file.CurrentVersionID} {
+		result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "id:"+id)})
+		require.NoError(t, err)
+		require.Len(t, result.Rows, 1)
+		require.Equal(t, file.ID, result.Rows[0].NodeID)
+	}
+
+	unknown := func(id string) {
+		t.Helper()
+		value := compilerQuery(t, "NOT id:"+id)
+		_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+		require.ErrorIs(t, err, query.ErrUnknownReference)
+		var positioned *query.ExpressionError
+		require.ErrorAs(t, err, &positioned)
+		require.Equal(t, id, value.Text[positioned.Offset:positioned.End])
+	}
+	unknown(fmt.Sprint(s.RootID()))
+	unknown("999999")
+	updated, _, err := s.ReplaceContent(ctx, file.ID, file.Revision, fakeHash("new"), 4, "text/plain")
+	require.NoError(t, err)
+	unknown(file.CurrentVersionID)
+	_, _, err = s.Trash(ctx, updated.ID, updated.Revision)
+	require.NoError(t, err)
+	unknown(nodeID)
+	unknown(updated.CurrentVersionID)
+}
+
 func checkQueryPathReferences(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()

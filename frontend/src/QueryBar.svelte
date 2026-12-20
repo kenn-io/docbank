@@ -286,7 +286,10 @@
               <p>
                 PDF evidence: <code>pdf_embedded_file_count_min:1 OR pdf_has_javascript:true</code>.
               </p>
-              <p>References: <code>tag:</code>, <code>collection:</code>, <code>saved:</code>.</p>
+              <p>
+                References: <code>id:</code>, <code>tag:</code>, <code>collection:</code>,
+                <code>saved:</code>.
+              </p>
               <p>
                 People by role: <code>author:</code>, <code>from:</code>, <code>to:</code>,
                 <code>cc:</code>, <code>custodian:</code>, <code>participant:</code>,

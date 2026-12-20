@@ -36,6 +36,27 @@ func TestParseExpressionSimplePreservesLiteralTermsAndByteSpans(t *testing.T) {
 	assert.True(t, expr.Children[1].Prefix)
 }
 
+func TestDocumentIDExpression(t *testing.T) {
+	for _, text := range []string{"id:12", "id:550e8400-e29b-41d4-a716-446655440000"} {
+		value, err := Parse([]byte(`{"syntax":"advanced","text":"` + text + `"}`))
+		require.NoError(t, err)
+		raw, err := Canonical(value)
+		require.NoError(t, err)
+		roundTrip, err := Parse(raw)
+		require.NoError(t, err)
+		require.Equal(t, text, roundTrip.Text)
+		expr, err := ParseExpression(roundTrip.Text, roundTrip.Syntax)
+		require.NoError(t, err)
+		require.Equal(t, "id", expr.Field)
+		require.Equal(t, text[3:], expr.Children[0].Value)
+	}
+	for _, text := range []string{"id:", "id:0", "id:-1", "id:9223372036854775808", "id:12*", "id:abc", "id:550e8400-e29b-41d4-a716-44665544000z"} {
+		_, err := ParseExpression(text, "advanced")
+		var positioned *ExpressionError
+		require.ErrorAs(t, err, &positioned, text)
+	}
+}
+
 func TestParseExpressionEmptyInputMatchesEverything(t *testing.T) {
 	for _, syntax := range []string{"simple", "advanced"} {
 		for _, text := range []string{"", " \t\n"} {

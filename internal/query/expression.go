@@ -557,6 +557,11 @@ func (parser *expressionParser) parseField(name expressionToken, depth int) (*Ex
 	if err != nil {
 		return nil, err
 	}
+	if name.value == "id" {
+		if _, err := ParseDocumentIDOperand(child); err != nil {
+			return nil, err
+		}
+	}
 	return parser.node(&Expression{
 		Kind: ExpressionField, Start: name.start, End: child.End, Field: name.value,
 		Children: []*Expression{child},
@@ -642,7 +647,7 @@ func IsRoleOperand(field string) bool {
 var expressionFields = withPDFFields(withQualityFields(map[string]struct{}{
 	"xmp": {}, "date": {}, "date_kind": {}, "date_precision": {},
 	"name": {}, "path": {}, "tag": {}, "collection": {}, "saved": {}, "person": {},
-	"between": {}, "mentions": {},
+	"id": {}, "between": {}, "mentions": {},
 	"mime": {}, "extension": {}, "media_family": {},
 	"rating": {}, "rating_min": {}, "rating_max": {}, "flag": {}, "label": {},
 	"modified_after": {}, "modified_before": {}, "size_min": {}, "size_max": {},
