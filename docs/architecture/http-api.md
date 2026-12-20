@@ -647,7 +647,7 @@ body-relative navigation, see the
 Use `offset` and `limit` (default 20, maximum 100) to page through visible current files. Hidden and absent files both yield no matches.
 A `ready` item includes a `reference` for `POST /api/v1/evidence/windows`, completeness, any warnings, and a link that opens the selected Markdown rendition in the web application (`#node=…&version=…&rendition=<attachment ID>`) when a public web origin is configured.
 A change to embedding settings alone preserves the Markdown. If a read becomes unavailable, resolve the same source again.
-For `processing`, check back later. For `missing`, review a processing plan before explicitly starting work.
+For `processing`, check back later. For `missing`, review a processing plan before explicitly starting work. For `stale`, the file has a newer version, so select the source again.
 Check the caller's access in the source application separately from the vault API key.
 
 #### Exact evidence windows

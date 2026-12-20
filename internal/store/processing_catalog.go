@@ -1436,7 +1436,7 @@ type CompatibleRendition struct {
 	Size                                                int64
 	AttachmentID, BuildID, MarkdownSHA256, Completeness string
 	Warnings                                            []string
-	Processing                                          bool
+	Processing, Current                                 bool
 }
 
 // CompatibleRenditions only considers heads already attached to each source.
@@ -1450,11 +1450,11 @@ func (s *Store) CompatibleRenditions(ctx context.Context, ids []string, principa
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT cv.node_id,cv.version_id,cv.blob_hash,cv.size,
 			COALESCE(a.attachment_id,''),COALESCE(a.build_id,''),COALESCE(r.blob_hash,''),
-			COALESCE(b.completeness,''),COALESCE(b.warnings_json,'[]'),
+			COALESCE(b.completeness,''),COALESCE(b.warnings_json,'[]'),n.current_version_id=cv.version_id,
 			EXISTS(SELECT 1 FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id
 			WHERE w.content_version_id=cv.version_id AND j.rendition_request_fingerprint=$1 AND j.evidence_lexical_fingerprint=$2 AND w.state='waiting'
 			AND `+d.originalFileWaiter()+` AND j.state IN ('queued','running','retry_wait'))
-		FROM content_versions cv JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
+		FROM content_versions cv JOIN nodes n ON n.id=cv.node_id
 		LEFT JOIN rendition_attachments a ON a.attachment_id=(
 			SELECT h.attachment_id FROM rendition_heads h
 			JOIN rendition_attachments ra ON ra.attachment_id=h.attachment_id
@@ -1476,7 +1476,7 @@ func (s *Store) CompatibleRenditions(ctx context.Context, ids []string, principa
 	for rows.Next() {
 		var m CompatibleRendition
 		var warnings string
-		if err := rows.Scan(&m.NodeID, &m.VersionID, &m.ContentSHA256, &m.Size, &m.AttachmentID, &m.BuildID, &m.MarkdownSHA256, &m.Completeness, &warnings, &m.Processing); err != nil {
+		if err := rows.Scan(&m.NodeID, &m.VersionID, &m.ContentSHA256, &m.Size, &m.AttachmentID, &m.BuildID, &m.MarkdownSHA256, &m.Completeness, &warnings, &m.Current, &m.Processing); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(warnings), &m.Warnings); err != nil {

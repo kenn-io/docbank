@@ -27,7 +27,7 @@ type RenditionResolution struct {
 	ContentVersionID string                 `json:"content_version_id"`
 	ContentSHA256    string                 `json:"content_sha256"`
 	Size             int64                  `json:"size"`
-	State            string                 `json:"state" enum:"ready,processing,missing"`
+	State            string                 `json:"state" enum:"ready,processing,missing,stale"`
 	Reference        *EvidenceWindowRequest `json:"reference,omitzero"`
 	Completeness     string                 `json:"completeness,omitzero"`
 	Warnings         []string               `json:"warnings,omitzero"`
@@ -107,24 +107,36 @@ func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditio
 		}
 	}
 	for _, m := range matches {
-		item := RenditionResolution{NodeID: m.NodeID, ContentVersionID: m.VersionID, ContentSHA256: m.ContentSHA256, Size: m.Size, State: "missing"}
-		if m.AttachmentID != "" {
-			err := service.checkRenditionInput(ctx, m.VersionID, m.BuildID)
-			if err == nil {
-				item.State = "ready"
-				item.Reference = &EvidenceWindowRequest{
-					VaultUID: service.catalog.VaultID(), NodeID: m.NodeID,
-					ContentVersionID: m.VersionID, ContentSHA256: m.ContentSHA256,
-					RenditionAttachmentID: m.AttachmentID, BuildID: m.BuildID, RenditionSHA256: m.MarkdownSHA256,
-				}
-				item.Completeness, item.Warnings = m.Completeness, resolutionWarnings(m.Warnings)
-			} else if !errors.Is(err, store.ErrNotFound) {
-				return page, err
-			}
-		} else if m.Processing {
-			item.State = "processing"
+		item, err := service.resolveMatch(ctx, m)
+		if err != nil {
+			return page, err
 		}
 		page.Items = append(page.Items, item)
 	}
 	return page, nil
+}
+
+// resolveMatch reports a replaced version as stale, so the caller reselects
+// the source instead of reading a rendition of earlier bytes.
+func (service *Service) resolveMatch(ctx context.Context, m store.CompatibleRendition) (RenditionResolution, error) {
+	item := RenditionResolution{NodeID: m.NodeID, ContentVersionID: m.VersionID, ContentSHA256: m.ContentSHA256, Size: m.Size, State: "missing"}
+	if !m.Current {
+		item.State = "stale"
+	} else if m.AttachmentID != "" {
+		err := service.checkRenditionInput(ctx, m.VersionID, m.BuildID)
+		if err == nil {
+			item.State = "ready"
+			item.Reference = &EvidenceWindowRequest{
+				VaultUID: service.catalog.VaultID(), NodeID: m.NodeID,
+				ContentVersionID: m.VersionID, ContentSHA256: m.ContentSHA256,
+				RenditionAttachmentID: m.AttachmentID, BuildID: m.BuildID, RenditionSHA256: m.MarkdownSHA256,
+			}
+			item.Completeness, item.Warnings = m.Completeness, resolutionWarnings(m.Warnings)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return item, err
+		}
+	} else if m.Processing {
+		item.State = "processing"
+	}
+	return item, nil
 }

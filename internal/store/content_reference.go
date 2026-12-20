@@ -157,12 +157,12 @@ func (s *Store) ContentReferencesByHash(
 	return references, total, nil
 }
 
-// A plain document has no occurrences. A media document needs at least
-// one visible occurrence belonging to the caller.
+// A plain document has no occurrences. A media source or supplied input needs
+// at least one visible occurrence belonging to the caller.
 func visibleContentVersion(version, principal string) string {
 	return `(SELECT COALESCE(MAX(CASE WHEN o.visible=1 AND o.caller_principal=` + principal + ` THEN 1 ELSE 0 END),1)
-		FROM media_source_versions mv JOIN media_occurrences o ON o.source_version_id=mv.source_version_id
-		WHERE mv.content_version_id=` + version + `)=1`
+		FROM media_occurrences o WHERE o.source_version_id IN (SELECT source_version_id FROM media_source_versions WHERE content_version_id=` + version + `)
+		OR o.occurrence_id IN (SELECT occurrence_id FROM media_input_artifacts WHERE content_version_id=` + version + `))=1`
 }
 
 func (s *Store) ContentVersionVisible(ctx context.Context, version, principal string) (bool, error) {

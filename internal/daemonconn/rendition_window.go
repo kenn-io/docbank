@@ -119,7 +119,7 @@ func (c *Connection) ResolveRenditions(ctx context.Context, q api.ResolveRenditi
 			if r == nil || r.NodeID != item.NodeID || r.ContentVersionID != item.ContentVersionID || r.ContentSHA256 != item.ContentSHA256 || r.Validate() != nil || r.Offset != 0 || r.MaxChars != 0 || item.Completeness == "" {
 				return api.RenditionResolutionPage{}, invalid
 			}
-		case "processing", "missing":
+		case "processing", "missing", "stale":
 			if r != nil {
 				return api.RenditionResolutionPage{}, invalid
 			}

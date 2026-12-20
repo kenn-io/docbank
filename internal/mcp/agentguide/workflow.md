@@ -5,7 +5,7 @@
 Call `resolve_rendition` with a profile and a node and version or a SHA-256 and byte size.
 Check access in the source app separately from vault access. Select the exact occurrence.
 Pass its `ready` reference fields to `read_evidence_window`. Resolve the same file again if unavailable.
-Wait for `processing`. For `missing`, review `get_processing_plan` before `start_processing`.
+Wait for `processing`. For `missing`, review `get_processing_plan` before `start_processing`. For `stale`, the file changed, so resolve the source again.
 
 ## MCP workflow
 
