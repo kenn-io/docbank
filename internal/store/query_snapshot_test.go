@@ -43,6 +43,21 @@ func checkQuerySnapshotReferenceErrors(t *testing.T, s *Store) {
 		_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "saved:"+field)})
 		require.ErrorIs(t, err, query.ErrUnknownReference)
 	}
+	t.Run("PhotoSearchPath", func(t *testing.T) {
+		browsePhotoNode(t, s, "outside.jpg", browseHash("outside"), "image/jpeg")
+		inside := browsePhotoNode(t, s, "inside.jpg", browseHash("inside"), "image/jpeg")
+		scope := PhotoBrowseRequest{Query: compilerQuery(t, "path:/inside.jpg")}
+		opts := SearchOptions{PhotoScope: &scope, PhotoLexicalQuery: &scope.Query}
+		count, err := s.PhotoSearchScopeCount(ctx, opts)
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
+		evidence := SearchEvidenceIdentity{NodeID: inside.ID, ContentVersionID: inside.CurrentVersionID, Kind: "node_name", NodeName: inside.Name}
+		candidates := []SearchCandidateIdentity{{NodeID: inside.ID, ContentVersionID: inside.CurrentVersionID, Evidence: []SearchEvidenceIdentity{evidence}}}
+		result, err := s.RevalidateSearchCandidates(ctx, candidates, opts, "", "")
+		require.NoError(t, err)
+		require.Len(t, result.Candidates, 1)
+		require.Equal(t, "/inside.jpg", result.Candidates[0].Path)
+	})
 	folder, err := s.MkdirAll(ctx, "/cases/acme")
 	require.NoError(t, err)
 	for _, path := range []string{"/", "/cases/acme", "/cases/acmee"} {

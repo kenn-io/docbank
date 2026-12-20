@@ -5,8 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,19 +24,20 @@ import (
 )
 
 func TestQueryProblemExitCode(t *testing.T) {
+	setupVaultHome(t)
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
 	for _, tc := range []struct {
-		code string
-		want int
-	}{{"invalid_query", exitUsage}, {"unknown_query_reference", exitNotFound}} {
+		code, payload string
+		want          int
+	}{
+		{"invalid_query", `{"mode":"semantic","text":"sunset"}`, exitUsage},
+		{"unknown_query_reference", `{"syntax":"advanced","text":"path:/missing"}`, exitNotFound},
+	} {
 		t.Run(tc.code, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/problem+json")
-				w.WriteHeader(http.StatusUnprocessableEntity)
-				_, _ = fmt.Fprintf(w, `{"status":422,"code":%q,"detail":"query failed"}`, tc.code)
-			}))
-			defer server.Close()
-			c := daemonconn.New(server.URL, "test-key")
-			_, err := c.CreateWorkspaceQuery(t.Context(), api.WorkspaceQueryCreateRequest{Query: api.QueryPayload(`{}`)})
+			_, err := c.CreateWorkspaceQuery(t.Context(), api.WorkspaceQueryCreateRequest{Query: api.QueryPayload(tc.payload), PageSize: 50})
+			code, _ := daemonconn.ProblemCode(err)
+			require.Equal(t, tc.code, code, "%v", err)
 			require.Equal(t, tc.want, commandExitCode(err, true), "%v", err)
 			if tc.want == exitNotFound {
 				hint := commandErrorHint(searchCmd, err, tc.want, true)
@@ -115,6 +114,9 @@ func TestRunProcessDistinguishesUsageAndMissingNodes(t *testing.T) {
 	code = run("search", "term", "--under", "relative")
 	assert.Equal(t, exitUsage, code)
 	assert.Contains(t, stderr.String(), "absolute virtual path or id:")
+
+	code = run("search", "term", "--under", "/missing")
+	assert.Equal(t, exitNotFound, code, stderr.String())
 
 	code = run("search", "term", "--modified-since", "yesterday")
 	assert.Equal(t, exitUsage, code)
