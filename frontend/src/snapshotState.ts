@@ -163,9 +163,6 @@ export class SnapshotSession {
     if (!probe) this.emit({ ...from, status: "loading", error: undefined });
     try {
       while (cursor !== undefined) {
-        if (probe && direction === "previous" && offset === 0) {
-          throw new Error("Malformed snapshot receipt: first page has a previous cursor.");
-        }
         const next = await readSnapshotPage(this.session, page, cursor, signal);
         if (!this.current(epoch) || signal.aborted) return;
         offset = pageOffset(direction, offset, page, next);
