@@ -107,7 +107,11 @@ func workspaceQueryError(err error) error {
 		return problem
 	}
 	if positioned, ok := errors.AsType[*query.ExpressionError](err); ok {
-		problem := NewError(http.StatusUnprocessableEntity, "invalid_query", positioned.Message)
+		code := "invalid_query"
+		if errors.Is(err, query.ErrUnknownReference) {
+			code = "unknown_query_reference"
+		}
+		problem := NewError(http.StatusUnprocessableEntity, code, positioned.Message)
 		if positioned.Offset != 0 || positioned.End != 0 {
 			problem.Position = &ErrorPosition{Offset: positioned.Offset, End: positioned.End}
 		}

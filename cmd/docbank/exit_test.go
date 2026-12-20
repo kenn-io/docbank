@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,11 +18,36 @@ import (
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
 
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
 )
+
+func TestQueryProblemExitCode(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want int
+	}{{"invalid_query", exitUsage}, {"unknown_query_reference", exitNotFound}} {
+		t.Run(tc.code, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = fmt.Fprintf(w, `{"status":422,"code":%q,"detail":"query failed"}`, tc.code)
+			}))
+			defer server.Close()
+			c := daemonconn.New(server.URL, "test-key")
+			_, err := c.CreateWorkspaceQuery(t.Context(), api.WorkspaceQueryCreateRequest{Query: api.QueryPayload(`{}`)})
+			require.Equal(t, tc.want, commandExitCode(err, true), "%v", err)
+			if tc.want == exitNotFound {
+				hint := commandErrorHint(searchCmd, err, tc.want, true)
+				require.Contains(t, hint, "docbank tag list")
+				require.Contains(t, hint, "document tree")
+			}
+		})
+	}
+}
 
 func TestCommandExitCode(t *testing.T) {
 	tests := []struct {

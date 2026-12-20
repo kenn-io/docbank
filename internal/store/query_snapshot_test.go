@@ -24,6 +24,67 @@ func snapshotTestQuery(tb testing.TB, raw string) query.Query {
 	return value
 }
 
+func TestQuerySnapshotReferenceErrors(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	folder, err := s.MkdirAll(ctx, "/cases/acme")
+	require.NoError(t, err)
+	for _, path := range []string{"/", "/cases/acme", "/cases/acmee"} {
+		value := compilerQuery(t, "NOT path:"+path)
+		_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+		if path != "/cases/acmee" {
+			require.NoError(t, err)
+			continue
+		}
+		require.ErrorIs(t, err, query.ErrUnknownReference)
+		var positioned *query.ExpressionError
+		require.ErrorAs(t, err, &positioned)
+		require.Equal(t, path, value.Text[positioned.Offset:positioned.End])
+	}
+	_, _, err = s.Trash(ctx, folder.ID, folder.Revision)
+	require.NoError(t, err)
+	for _, field := range []string{"tag", "path"} {
+		payload := fmt.Sprintf(`{"syntax":"advanced","text":"%s:/cases/acme"}`, field)
+		_, err := s.CreateSavedQuery(ctx, field, "", SavedQueryKindQuery, []byte(payload))
+		require.NoError(t, err)
+		text := "saved:" + field
+		_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, text)})
+		require.ErrorIs(t, err, query.ErrUnknownReference)
+		var positioned *query.ExpressionError
+		require.ErrorAs(t, err, &positioned)
+		require.Equal(t, 6, positioned.Offset)
+		require.Equal(t, len(text), positioned.End)
+	}
+}
+
+func TestQuerySnapshotLexicalMode(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	const raw = `{"mode":"semantic","text":"sunset"}`
+	saved, err := s.CreateSavedQuery(ctx, "Sunsets", "", SavedQueryKindQuery, []byte(raw))
+	require.NoError(t, err)
+	_, err = s.CreateSavedQuery(ctx, "Outer", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"saved:Sunsets"}`))
+	require.NoError(t, err)
+	_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "saved:Outer")})
+	require.ErrorContains(t, err, "Sunsets")
+	require.ErrorContains(t, err, "semantic")
+	request := SnapshotRequest{Query: snapshotTestQuery(t, raw)}
+	_, err = s.MaterializeQuerySnapshot(ctx, request)
+	require.ErrorContains(t, err, "semantic")
+	request.PhotoRanking = &PhotoRanking{RequestedMode: "semantic", ActualMode: "semantic"}
+	_, err = s.MaterializeQuerySnapshot(ctx, request)
+	require.ErrorContains(t, err, "semantic")
+	service := NewQuerySnapshotService(s)
+	t.Cleanup(func() { require.NoError(t, service.Close()) })
+	_, _, err = service.RunSaved(ctx, "owner", saved.ID, saved.Revision, SnapshotRequest{}, nil)
+	require.ErrorContains(t, err, "semantic")
+	_, page, err := service.RunSaved(ctx, "owner", saved.ID, saved.Revision, SnapshotRequest{Photos: true, PhotoRanking: request.PhotoRanking}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "semantic", page.PhotoRanking.ActualMode)
+}
+
 func independentMemberHash(members []SnapshotMember) string {
 	members = slices.Clone(members)
 	slices.SortFunc(members, func(left, right SnapshotMember) int {

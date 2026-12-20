@@ -278,7 +278,7 @@ func (s *Store) materializeNormalizedQuerySnapshot(
 			value = *resolved.Query
 		}
 		executionValue := value
-		if request.PhotoRanking != nil || request.Photos && strings.TrimSpace(value.Text) == "" {
+		if request.Photos && (request.PhotoRanking != nil || strings.TrimSpace(value.Text) == "") {
 			executionValue.Mode = query.ModeLexical
 		}
 		options.Photos = request.Photos

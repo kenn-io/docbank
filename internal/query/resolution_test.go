@@ -178,12 +178,15 @@ func TestResolveQueryUnknownReferencesPositionOnlyExpressionOperands(t *testing.
 		start int
 		end   int
 	}{
+		{name: "collection", query: lexicalQuery(`collection:gone`), start: 11, end: 15},
+		{name: "person", query: lexicalQuery(`person:gone`), start: 7, end: 11},
 		{name: "negative tag", query: lexicalQuery(`tag:(NOT missing)`), start: 9, end: 16},
 		{name: "deleted saved", query: lexicalQuery(`saved:gone`), start: 6, end: 10},
 		{name: "negative collection facet", query: queryWithExcludedCollection("root", collectionID)},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			_, err := ResolveQuery(context.Background(), testCase.query, resolver)
+			require.ErrorIs(t, err, ErrUnknownReference)
 			expressionErr := requireExpressionError(t, testCase.query.Text, err)
 			assert.Equal(t, testCase.start, expressionErr.Offset)
 			assert.Equal(t, testCase.end, expressionErr.End)

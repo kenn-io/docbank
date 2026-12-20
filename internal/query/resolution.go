@@ -92,15 +92,15 @@ func ResolveQuery(ctx context.Context, value Query, resolver Resolver) (Resolved
 		revisions:      make(map[dependencyKey]int64),
 		canonicalBytes: len(canonical),
 	}
-	return state.resolveQuery(ctx, normalized, 0)
+	return state.resolveQuery(ctx, normalized, 0, "query")
 }
 
-func (state *resolutionState) resolveQuery(ctx context.Context, value Query, savedDepth int) (ResolvedQuery, error) {
+func (state *resolutionState) resolveQuery(ctx context.Context, value Query, savedDepth int, name string) (ResolvedQuery, error) {
 	if err := ctx.Err(); err != nil {
 		return ResolvedQuery{}, err
 	}
-	if value.Mode != "lexical" {
-		return ResolvedQuery{}, expressionError(0, len(value.Text), "reference expansion requires lexical query mode")
+	if value.Mode != ModeLexical {
+		return ResolvedQuery{}, expressionError(0, len(value.Text), fmt.Sprintf("%s uses %q mode; expected lexical mode", name, value.Mode))
 	}
 	syntax, err := ParseExpression(value.Text, value.Syntax)
 	if err != nil {
@@ -236,11 +236,11 @@ func (state *resolutionState) resolveLeaf(
 	}
 	state.canonicalBytes += len(canonical)
 	state.activeSaved[dependency.ID] = struct{}{}
-	nestedResolved, err := state.resolveQuery(ctx, nested, savedDepth+1)
+	nestedResolved, err := state.resolveQuery(ctx, nested, savedDepth+1, fmt.Sprintf("saved query %q", syntax.Value))
 	delete(state.activeSaved, dependency.ID)
 	if err != nil {
 		if nestedExpressionErr, ok := errors.AsType[*ExpressionError](err); ok {
-			return nil, nil, nil, expressionError(syntax.Start, syntax.End, nestedExpressionErr.Message)
+			return nil, nil, nil, &ExpressionError{Offset: syntax.Start, End: syntax.End, Message: nestedExpressionErr.Message, Cause: nestedExpressionErr.Cause}
 		}
 		return nil, nil, nil, err
 	}
@@ -294,7 +294,7 @@ func (state *resolutionState) lookup(
 	ref, err := state.resolver.Resolve(ctx, kind, key, byID)
 	if err != nil {
 		if errors.Is(err, ErrUnknownReference) {
-			return Reference{}, expressionError(start, end, fmt.Sprintf("unknown %s reference", kind))
+			return Reference{}, &ExpressionError{Offset: start, End: end, Message: fmt.Sprintf("unknown %s reference", kind), Cause: ErrUnknownReference}
 		}
 		return Reference{}, fmt.Errorf("resolve %s reference: %w", kind, err)
 	}

@@ -147,7 +147,11 @@ func TestWorkspaceQueryErrorsOnlyPositionExpressionOperands(t *testing.T) {
 				map[string]string{"X-Api-Key": testAPIKey}, `{"query":`+payload+`}`)
 			require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 			problem := decodeProblem(t, body)
-			assert.Equal(t, "invalid_query", problem.Code)
+			code := "invalid_query"
+			if strings.Contains(payload, "tag_ids") {
+				code = "unknown_query_reference"
+			}
+			assert.Equal(t, code, problem.Code)
 			assert.Nil(t, problem.Position, body)
 		})
 	}

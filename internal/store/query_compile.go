@@ -93,6 +93,7 @@ type queryCompiler struct {
 	pdfOnly              bool
 	photoHidden          bool
 	safePeople           bool
+	checkPath            func(string) error
 	personNames          func(string) ([]string, error)
 	eventState           DocumentEventState
 }
@@ -107,6 +108,7 @@ func (c queryCompiler) compile(
 	}
 	if r, ok := resolver.(queryResolver); ok {
 		c.postgres = r.postgres
+		c.checkPath = func(path string) error { return r.checkPath(ctx, path) }
 		if !c.photoDisplayMetadata {
 			state, err := effectiveDocumentEventState(ctx, r.q, DocumentEventsDeriverFingerprint)
 			if err != nil {
@@ -358,6 +360,14 @@ func (c queryCompiler) compileExpressionLeaf(expression *query.ResolvedExpressio
 		if err := query.ValidateTextOperand(field, syntax.Value); err != nil {
 			return compiledQueryFragment{}, compileExpressionError(syntax.Start, syntax.End, err.Error())
 		}
+		if syntax.Value != "/" && c.checkPath != nil {
+			if err := c.checkPath(syntax.Value); err != nil {
+				if errors.Is(err, query.ErrUnknownReference) {
+					return compiledQueryFragment{}, &query.ExpressionError{Offset: syntax.Start, End: syntax.End, Message: "unknown path reference", Cause: err}
+				}
+				return compiledQueryFragment{}, err
+			}
+		}
 		return compilePathPredicate(syntax.Value), nil
 	case field == "person":
 		if expression.Dependency == nil {
@@ -451,9 +461,9 @@ func (c queryCompiler) compileSavedPredicate(expression *query.ResolvedExpressio
 	nested, err := c.compileResolvedQuery(*expression.Saved)
 	if err != nil {
 		if expressionErr, ok := errors.AsType[*query.ExpressionError](err); ok {
-			return compiledQueryFragment{}, compileExpressionError(
-				expression.Syntax.Start, expression.Syntax.End, expressionErr.Message,
-			)
+			return compiledQueryFragment{}, &query.ExpressionError{
+				Offset: expression.Syntax.Start, End: expression.Syntax.End, Message: expressionErr.Message, Cause: expressionErr.Cause,
+			}
 		}
 		return compiledQueryFragment{}, err
 	}
