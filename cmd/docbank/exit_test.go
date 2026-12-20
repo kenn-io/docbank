@@ -27,25 +27,20 @@ func TestQueryProblemExitCode(t *testing.T) {
 	setupVaultHome(t)
 	c, err := daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
-	for _, tc := range []struct {
-		code, payload string
-		want          int
-	}{
-		{"invalid_query", `{"mode":"semantic","text":"sunset"}`, exitUsage},
-		{"unknown_query_reference", `{"syntax":"advanced","text":"path:/missing"}`, exitNotFound},
-	} {
-		t.Run(tc.code, func(t *testing.T) {
-			_, err := c.CreateWorkspaceQuery(t.Context(), api.WorkspaceQueryCreateRequest{Query: api.QueryPayload(tc.payload), PageSize: 50})
-			code, _ := daemonconn.ProblemCode(err)
-			require.Equal(t, tc.code, code, "%v", err)
-			require.Equal(t, tc.want, commandExitCode(err, true), "%v", err)
-			if tc.want == exitNotFound {
-				hint := commandErrorHint(searchCmd, err, tc.want, true)
-				require.Contains(t, hint, "docbank tag list")
-				require.Contains(t, hint, "document tree")
-			}
-		})
+	queryError := func(payload, wantCode string) error {
+		t.Helper()
+		_, err := c.CreateWorkspaceQuery(t.Context(), api.WorkspaceQueryCreateRequest{Query: api.QueryPayload(payload), PageSize: 50})
+		code, _ := daemonconn.ProblemCode(err)
+		require.Equal(t, wantCode, code, "%v", err)
+		return err
 	}
+
+	invalid := queryError(`{"mode":"semantic","text":"sunset"}`, "invalid_query")
+	assert.Equal(t, exitUsage, commandExitCode(invalid, true))
+
+	missing := queryError(`{"syntax":"advanced","text":"path:/missing"}`, "unknown_query_reference")
+	assert.Equal(t, exitNotFound, commandExitCode(missing, true))
+	assert.Equal(t, "hint: check names with docbank tag list and paths in the document tree", commandErrorHint(searchCmd, missing, exitNotFound, true))
 }
 
 func TestCommandExitCode(t *testing.T) {

@@ -169,7 +169,11 @@ func TestResolveQueryNormalizesCopyWithoutMutatingInput(t *testing.T) {
 }
 
 func TestResolveQueryUnknownReferencesPositionOnlyExpressionOperands(t *testing.T) {
-	resolver := resolverFunc(func(context.Context, ReferenceKind, string, bool) (Reference, error) {
+	resolver := resolverFunc(func(_ context.Context, kind ReferenceKind, key string, _ bool) (Reference, error) {
+		if kind == ReferenceSaved && key == "review" {
+			nested := lexicalQuery("tag:missing")
+			return Reference{Dependency: Dependency{Kind: kind, ID: savedID, Revision: 1}, Query: &nested}, nil
+		}
 		return Reference{}, fmt.Errorf("lookup: %w", ErrUnknownReference)
 	})
 	for _, testCase := range []struct {
@@ -181,6 +185,7 @@ func TestResolveQueryUnknownReferencesPositionOnlyExpressionOperands(t *testing.
 		{name: "collection", query: lexicalQuery(`collection:gone`), start: 11, end: 15},
 		{name: "person", query: lexicalQuery(`person:gone`), start: 7, end: 11},
 		{name: "negative tag", query: lexicalQuery(`tag:(NOT missing)`), start: 9, end: 16},
+		{name: "missing tag in saved query", query: lexicalQuery("saved:review"), start: 6, end: 12},
 		{name: "deleted saved", query: lexicalQuery(`saved:gone`), start: 6, end: 10},
 		{name: "negative collection facet", query: queryWithExcludedCollection("root", collectionID)},
 	} {

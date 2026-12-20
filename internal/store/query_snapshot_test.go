@@ -24,25 +24,30 @@ func snapshotTestQuery(tb testing.TB, raw string) query.Query {
 	return value
 }
 
-func checkQuerySnapshotReferenceErrors(t *testing.T, s *Store) {
+func checkQueryPathReferences(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
-	createCollectionRun(t, s, "café.txt", "coffee")
-	for _, raw := range []string{
-		`{"syntax":"advanced","text":"path:/cafe\u0301.txt"}`,
-		`{"filters":{"paths":["/cafe\u0301.txt"]}}`,
-	} {
-		result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, raw)})
-		require.NoError(t, err)
-		require.Len(t, result.Rows, 1)
-	}
-	for _, field := range []string{"paths", "exclude_paths"} {
-		payload := fmt.Sprintf(`{"filters":{%q:["/missing"]}}`, field)
-		_, err := s.CreateSavedQuery(ctx, field, "", SavedQueryKindQuery, []byte(payload))
-		require.NoError(t, err)
-		_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "saved:"+field)})
-		require.ErrorIs(t, err, query.ErrUnknownReference)
-	}
+	t.Run("NormalizedPath", func(t *testing.T) {
+		createCollectionRun(t, s, "café.txt", "coffee")
+		for _, raw := range []string{
+			`{"syntax":"advanced","text":"path:/cafe\u0301.txt"}`,
+			`{"filters":{"paths":["/cafe\u0301.txt"]}}`,
+		} {
+			result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, raw)})
+			require.NoError(t, err)
+			require.Len(t, result.Rows, 1)
+			require.Equal(t, "café.txt", result.Rows[0].Name)
+		}
+	})
+	t.Run("MissingSavedFilterPath", func(t *testing.T) {
+		for _, field := range []string{"paths", "exclude_paths"} {
+			payload := fmt.Sprintf(`{"filters":{%q:["/missing"]}}`, field)
+			_, err := s.CreateSavedQuery(ctx, field, "", SavedQueryKindQuery, []byte(payload))
+			require.NoError(t, err)
+			_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "saved:"+field)})
+			require.ErrorIs(t, err, query.ErrUnknownReference)
+		}
+	})
 	t.Run("PhotoSearchPath", func(t *testing.T) {
 		browsePhotoNode(t, s, "outside.jpg", browseHash("outside"), "image/jpeg")
 		inside := browsePhotoNode(t, s, "inside.jpg", browseHash("inside"), "image/jpeg")
@@ -60,32 +65,32 @@ func checkQuerySnapshotReferenceErrors(t *testing.T, s *Store) {
 	})
 	folder, err := s.MkdirAll(ctx, "/cases/acme")
 	require.NoError(t, err)
-	for _, path := range []string{"/", "/cases/acme", "/cases/acmee"} {
-		value := compilerQuery(t, "NOT path:"+path)
-		_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
-		if path != "/cases/acmee" {
+	t.Run("ExistingNegatedPath", func(t *testing.T) {
+		for _, path := range []string{"/", "/cases/acme"} {
+			_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "NOT path:"+path)})
 			require.NoError(t, err)
-			continue
 		}
+	})
+	t.Run("MissingNegatedPath", func(t *testing.T) {
+		value := compilerQuery(t, "NOT path:/cases/acmee")
+		_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
 		require.ErrorIs(t, err, query.ErrUnknownReference)
 		var positioned *query.ExpressionError
 		require.ErrorAs(t, err, &positioned)
-		require.Equal(t, path, value.Text[positioned.Offset:positioned.End])
-	}
-	_, _, err = s.Trash(ctx, folder.ID, folder.Revision)
-	require.NoError(t, err)
-	for _, field := range []string{"tag", "path"} {
-		payload := fmt.Sprintf(`{"syntax":"advanced","text":"%s:/cases/acme"}`, field)
-		_, err := s.CreateSavedQuery(ctx, field, "", SavedQueryKindQuery, []byte(payload))
+		require.Equal(t, "/cases/acmee", value.Text[positioned.Offset:positioned.End])
+	})
+	t.Run("TrashedSavedPath", func(t *testing.T) {
+		_, _, err := s.Trash(ctx, folder.ID, folder.Revision)
 		require.NoError(t, err)
-		text := "saved:" + field
-		_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, text)})
+		_, err = s.CreateSavedQuery(ctx, "path", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"path:/cases/acme"}`))
+		require.NoError(t, err)
+		value := compilerQuery(t, "saved:path")
+		_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
 		require.ErrorIs(t, err, query.ErrUnknownReference)
 		var positioned *query.ExpressionError
 		require.ErrorAs(t, err, &positioned)
-		require.Equal(t, 6, positioned.Offset)
-		require.Equal(t, len(text), positioned.End)
-	}
+		require.Equal(t, "path", value.Text[positioned.Offset:positioned.End])
+	})
 }
 
 func independentMemberHash(members []SnapshotMember) string {
