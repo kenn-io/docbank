@@ -1222,7 +1222,7 @@ func TestImportReadTools(t *testing.T) {
 		response   any
 	}{
 		{"list_collections", "/api/v1/collections", map[string]any{}, api.CollectionPage{Items: []api.Collection{collection}, Total: 1, Limit: 100}},
-		{"list_collection_members", "/api/v1/collections/" + testVersionID + "/members", map[string]any{"collection_id": testVersionID, "limit": 1, "offset": 2}, api.CollectionMemberPage{Collection: collection, Items: []api.Node{{ID: 7, Name: "synthetic.txt", Kind: "file", Revision: 1, CreatedAt: "2026-01-01", ModifiedAt: "2026-01-01", Path: "/synthetic.txt", CurrentVersionID: testVersionID}}, Total: 3, Limit: 1, Offset: 2}},
+		{"list_collection_members", "/api/v1/collections/" + testVersionID + "/members", map[string]any{"collection_id": testVersionID, "limit": 1, "offset": 2}, api.CollectionMemberPage{Collection: collection, Items: []api.Node{{ID: 7, Name: "synthetic.txt", Kind: "file", Revision: 1, CreatedAt: "2026-01-01", ModifiedAt: "2026-01-01", Path: "/synthetic.txt", Size: 42, MimeType: "text/plain", BlobHash: strings.Repeat("a", 64), CurrentVersionID: testVersionID}}, Total: 3, Limit: 1, Offset: 2}},
 		{"list_document_provenance", "/api/v1/nodes/7/provenance", map[string]any{"node_id": 7}, api.ProvenancePage{Node: node, Items: []api.ProvenanceFact{fact}, Total: 1, Limit: 100}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1251,6 +1251,9 @@ func TestImportReadTools(t *testing.T) {
 				item := output["items"].([]any)[0].(map[string]any)
 				assert.EqualValues(t, 7, item["node_id"])
 				assert.Equal(t, testVersionID, item["current_version_id"])
+				assert.EqualValues(t, 42, item["size"])
+				assert.Equal(t, "text/plain", item["mime_type"])
+				assert.Equal(t, strings.Repeat("a", 64), item["blob_hash"])
 			}
 			assert.EqualValues(t, 1, len(output["items"].([]any)))
 			if tc.name == "list_document_provenance" {

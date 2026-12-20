@@ -1251,7 +1251,9 @@ func importPageSchemas(id string) (schema, schema) {
 	if id == "collection_id" {
 		properties[id] = uuidSchema()
 		required = append(required, id)
-		item = objectSchema(schema{"node_id": integerSchema(1, 0), "path": stringSchema(0), "name": stringSchema(0), "current_version_id": uuidSchema()}, "node_id", "path", "name", "current_version_id")
+		item = importNodeSchema()
+		item["properties"].(schema)["node_id"] = integerSchema(1, 0)
+		item["required"] = append(item["required"].([]string), "node_id")
 	}
 	input := rootObjectSchema(properties, required...)
 	outputProperties := schema{"items": arraySchema(item, 250), "total": integerSchema(0, 0), schemaLimitField: integerSchema(1, 250), schemaOffsetField: integerSchema(0, 1_000_000)}

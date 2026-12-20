@@ -1294,14 +1294,12 @@ func listImportProvenance(ctx context.Context, lease *daemonLease, name string, 
 		}{p, newPrivateCache(), "untrusted"}, nil
 	case *api.CollectionMemberPage:
 		type member struct {
-			NodeID           int64  `json:"node_id"`
-			Path             string `json:"path"`
-			Name             string `json:"name"`
-			CurrentVersionID string `json:"current_version_id"`
+			api.Node
+			NodeID int64 `json:"node_id"`
 		}
 		items := make([]member, 0, len(p.Items))
 		for _, n := range p.Items {
-			items = append(items, member{n.ID, n.Path, n.Name, n.CurrentVersionID})
+			items = append(items, member{n, n.ID})
 		}
 		return struct {
 			Collection api.Collection `json:"collection"`
