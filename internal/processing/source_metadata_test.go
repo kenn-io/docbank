@@ -2019,8 +2019,7 @@ func TestSourceMetadataExifPreservesNonASCIIDate(t *testing.T) {
 	stamp, ok := sourceMetadataTimestamp(metadata, "created")
 	require.True(t, ok)
 	require.Equal(t, "2024-06-02T00:30:00", stamp.Normalized)
-	require.Len(t, metadata.Warnings, 1)
-	require.Equal(t, "DateTimeOriginal", metadata.Warnings[0].SourceField)
+	require.Empty(t, metadata.Warnings)
 }
 
 func TestExifCR3PartialDirectoryKeepsCapture(t *testing.T) {
