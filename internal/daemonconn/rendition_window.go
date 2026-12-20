@@ -94,6 +94,7 @@ func (c *Connection) ResolveRenditions(ctx context.Context, q api.ResolveRenditi
 	defer func() { _ = response.Body.Close() }()
 	var transport struct {
 		api.RenditionResolutionPage
+
 		Schema string `json:"$schema,omitzero"`
 	}
 	if err := decodeCitationResponse(response, &transport, maxRenditionWindowResponseBytes); err != nil {
@@ -144,6 +145,7 @@ func (c *Connection) EvidenceWindow(ctx context.Context, q api.EvidenceWindowReq
 	defer func() { _ = response.Body.Close() }()
 	var transport struct {
 		api.EvidenceWindow
+
 		Schema string `json:"$schema,omitzero"`
 	}
 	if err := decodeCitationResponse(response, &transport, maxRenditionWindowResponseBytes); err != nil {

@@ -14,6 +14,7 @@ import (
 )
 
 func TestResolveRenditionsSharedPDF(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
 		f := newPublicationFixture(t)
@@ -120,6 +121,7 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 }
 
 func TestResolveRenditionsVisibility(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newMediaStateFixture(t)
 	s := f.service
@@ -186,6 +188,7 @@ func TestResolveRenditionsVisibility(t *testing.T) {
 }
 
 func TestResolveRenditionsRevokedInput(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newCaptionFixture(t, "caption-reference", newPublicationFixture(t))
 	queued := f.caption(t, f.remote.OccurrenceID, "private caption")

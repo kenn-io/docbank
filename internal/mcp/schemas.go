@@ -29,6 +29,8 @@ const (
 	schemaRevisionField       = "revision"
 	schemaLimitField          = "limit"
 	schemaOffsetField         = "offset"
+	schemaNextOffsetField     = "next_offset"
+	jsonSchemaProperties      = "properties"
 	schemaCursorField         = "cursor"
 	schemaJobIDField          = "job_id"
 	schemaCreatedAtField      = "created_at"
@@ -54,7 +56,7 @@ type schema = map[string]any
 func objectSchema(properties schema, required ...string) schema {
 	result := schema{
 		"type":                 "object", //nolint:goconst // JSON Schema vocabulary is intentionally repeated.
-		"properties":           properties,
+		jsonSchemaProperties:   properties,
 		"additionalProperties": false,
 	}
 	if len(required) != 0 {
@@ -543,7 +545,7 @@ func findBatesExportsSchemas() (schema, schema) {
 func selectorExcludes(fields ...string) schema {
 	constraints := make([]schema, len(fields))
 	for index, field := range fields {
-		constraints[index] = schema{"not": schema{"required": []string{field}}}
+		constraints[index] = schema{"not": schema{jsonSchemaRequired: []string{field}}}
 	}
 	return schema{"allOf": constraints}
 }
@@ -730,9 +732,9 @@ func searchDocumentsSchemas() (schema, schema) {
 	properties["rerank"] = booleanSchema()
 	input := rootObjectSchema(properties, "query")
 	// Keep the exactly-one-scope rule without a root oneOf, which Anthropic rejects.
-	input["if"] = schema{"required": []string{"content_version_ids"}}
-	input["then"] = schema{"not": schema{"required": []string{"filters"}}}
-	input["else"] = schema{"required": []string{"filters"}}
+	input["if"] = schema{jsonSchemaRequired: []string{"content_version_ids"}}
+	input["then"] = schema{"not": schema{jsonSchemaRequired: []string{"filters"}}}
+	input["else"] = schema{jsonSchemaRequired: []string{"filters"}}
 	result := objectSchema(schema{
 		"validity":           searchResultValiditySchema(),
 		"node_id":            integerSchema(1, 0),
@@ -767,18 +769,18 @@ func searchDocumentsSchemas() (schema, schema) {
 		"actual_mode", "skipped_reasons", "results", "truncated")...)
 	// Only a keyword search across profiles can omit profile coverage.
 	output["dependentSchemas"] = schema{"profile": schema{
-		"if": schema{"properties": schema{"profile": enumSchema("")}},
+		"if": schema{jsonSchemaProperties: schema{"profile": enumSchema("")}},
 		"then": schema{
-			"properties": schema{"actual_mode": enumSchema("lexical")},
-			"not":        schema{kataRequiredField: []string{"coverage"}},
+			jsonSchemaProperties: schema{"actual_mode": enumSchema("lexical")},
+			"not":                schema{kataRequiredField: []string{"coverage"}},
 		},
 		"else": schema{kataRequiredField: []string{"coverage"}},
 	}}
 	output["if"] = schema{kataRequiredField: []string{"fence"}}
 	output["then"] = schema{
 		kataRequiredField: []string{schemaVaultIDField, "fence_fingerprint", "observed_scope_count"},
-		"properties": schema{
-			"coverage": schema{"properties": schema{
+		jsonSchemaProperties: schema{
+			"coverage": schema{jsonSchemaProperties: schema{
 				"scoped_documents":   integerSchema(0, 4096),
 				"complete_documents": integerSchema(0, 4096),
 			}},
@@ -857,10 +859,10 @@ func readRenditionTextSchemas() (schema, schema) {
 		"text": stringSchema(maxRenditionChars), "media_type": schema{"type": "string", jsonSchemaConst: "text/markdown"},
 		"checksum": sha256Schema(), "requested_offset": integerSchema(0, 1<<31-1),
 		"actual_start": integerSchema(0, 1<<31-1), "actual_end": integerSchema(0, 1<<31-1),
-		"next_offset": integerSchema(0, 1<<31-1), "eof": booleanSchema(),
+		schemaNextOffsetField: integerSchema(0, 1<<31-1), "eof": booleanSchema(),
 		"response_bytes": integerSchema(0, maxToolResponseBytes),
 	}), cacheRequired("vault_id", "node_id", "content_version_id", "attachment_id", "build_id", "profile_fingerprint",
-		"text", "media_type", "checksum", "requested_offset", "actual_start", "actual_end", "next_offset", "eof", "response_bytes")...)
+		"text", "media_type", "checksum", "requested_offset", "actual_start", "actual_end", schemaNextOffsetField, "eof", "response_bytes")...)
 	return input, output
 }
 
@@ -915,9 +917,9 @@ func getProcessingPlanSchemas() (schema, schema) {
 		"backup_consequence":          stringSchema(4096),
 		"rendition_ineligible_reason": stringSchema(64),
 		"watch_embedding_consent": objectSchema(schema{
-			"fingerprint": sha256Schema(),
-			"state":       enumSchema("active", "required", "expired", "revoked"),
-			"scope":       stringSchema(256),
+			"fingerprint":    sha256Schema(),
+			schemaStateField: enumSchema("active", "required", "expired", "revoked"),
+			"scope":          stringSchema(256),
 		}, "fingerprint", "state"),
 	}), cacheRequired("fingerprint", "vault_uid", "selector", "profile_fingerprint", "flow", "disclosed_classes",
 		"retained_classes", "estimate", "consent_required", "consent_state", "backup_consequence")...)
@@ -1067,10 +1069,10 @@ func getPhotoFacesSchemas() (schema, schema) {
 			personIDField: uuidSchema(), "display_name": stringSchema(document.MaxPersonDisplayNameBytes),
 			schemaStateField: enumSchema("provisional", "curated", "retired"),
 		}, personIDField, "display_name", schemaStateField), 2*maxPhotoFacesToolPageSize),
-		"total_faces":      integerSchema(0, document.MaxPhotoRecordsPerVersion),
-		"total_assertions": integerSchema(0, document.MaxPhotoRecordsPerVersion),
-		schemaOffsetField:  integerSchema(0, document.MaxPhotoRecordsPerVersion),
-		"next_offset":      integerSchema(1, document.MaxPhotoRecordsPerVersion),
+		"total_faces":         integerSchema(0, document.MaxPhotoRecordsPerVersion),
+		"total_assertions":    integerSchema(0, document.MaxPhotoRecordsPerVersion),
+		schemaOffsetField:     integerSchema(0, document.MaxPhotoRecordsPerVersion),
+		schemaNextOffsetField: integerSchema(1, document.MaxPhotoRecordsPerVersion),
 	}), "faces", "assertions", "people", "total_faces", "total_assertions", schemaOffsetField, "ttlMs", "cacheScope")
 	return input, output
 }
@@ -1136,8 +1138,8 @@ func findDocumentsByHashSchemas() (schema, schema) {
 	}, "node_id", "content_version_id", "path", schemaSizeField, "media_type", "blob_hash")
 	output := rootObjectSchema(withPrivateCache(schema{
 		"items": arraySchema(item, 100), schemaTotalField: integerSchema(0, 0),
-		"next_offset":    integerSchema(1, 0),
-		schemaLimitField: integerSchema(1, 100), schemaOffsetField: integerSchema(0, 0),
+		schemaNextOffsetField: integerSchema(1, 0),
+		schemaLimitField:      integerSchema(1, 100), schemaOffsetField: integerSchema(0, 0),
 	}), cacheRequired("items", schemaTotalField, schemaLimitField, schemaOffsetField)...)
 	return input, output
 }
@@ -1174,14 +1176,14 @@ func getDocumentDatesSchemas() (schema, schema) {
 	primary := objectSchema(schema{"event_id": factStringSchema(), "reason": factStringSchema(), "rule_id": factStringSchema(), "disclosure": factStringSchema()}, "event_id", "reason", "rule_id", "disclosure")
 	diagnostic := objectSchema(schema{"code": factStringSchema(), "detail": factStringSchema()}, "code", "detail")
 	input := documentFactsInputSchema(document.MaxDocumentEvents + document.MaxDocumentEventsEncodedBytes/32)
-	return input, factsOutputSchema(withPrivateCache(schema{"content_version_id": schema{"$ref": "#/$defs/u"}, "node_id": integerSchema(1, 0), schemaStateField: factStringSchema(), "document_kind": factStringSchema(), "primary": primary, "claims": arraySchema(claim, 100), "diagnostics": arraySchema(diagnostic, 100), "offset": integerSchema(0, 0), "next_offset": integerSchema(1, 0), "snapshot": fenceFingerprintSchema()}), cacheRequired("content_version_id", "node_id", schemaStateField, "claims", "diagnostics", "offset", "snapshot")...)
+	return input, factsOutputSchema(withPrivateCache(schema{"content_version_id": schema{"$ref": "#/$defs/u"}, "node_id": integerSchema(1, 0), schemaStateField: factStringSchema(), "document_kind": factStringSchema(), "primary": primary, "claims": arraySchema(claim, 100), "diagnostics": arraySchema(diagnostic, 100), "offset": integerSchema(0, 0), schemaNextOffsetField: integerSchema(1, 0), "snapshot": fenceFingerprintSchema()}), cacheRequired("content_version_id", "node_id", schemaStateField, "claims", "diagnostics", "offset", "snapshot")...)
 }
 func getDocumentPeopleSchemas() (schema, schema) {
 	external := objectSchema(schema{"system": factStringSchema(), "archive_id": stringSchema(document.MaxPersonArchiveIDBytes), "uid": stringSchema(document.MaxPersonExternalUIDBytes)}, "system", "archive_id", "uid")
 	edge := objectSchema(schema{"person_id": schema{"$ref": "#/$defs/u"}, "display_name": stringSchema(document.MaxPersonDisplayNameBytes), schemaRoleField: factStringSchema(), "basis": factStringSchema(), "confidence": factStringSchema(), "evidence_kind": factStringSchema(), "evidence_id": factStringSchema(), "raw_label": stringSchema(document.MaxPersonDisplayNameBytes), "claim_count": integerSchema(0, 0), "linked_contact": booleanSchema(), "external": arraySchema(external, document.MaxPersonExternalIdentities)}, "person_id", "display_name", schemaRoleField, "basis", "confidence", "evidence_kind", "evidence_id", "raw_label", "claim_count", "linked_contact", "external")
 	assertion := objectSchema(schema{"assertion_id": schema{"$ref": "#/$defs/u"}, "person_id": schema{"$ref": "#/$defs/u"}, "display_name": stringSchema(document.MaxPersonDisplayNameBytes), schemaRoleField: factStringSchema(), "action": factStringSchema(), "note": factStringSchema(), "recorded_at": factStringSchema(), "revision": integerSchema(1, 0)}, "assertion_id", "person_id", "display_name", schemaRoleField, "action", "note", "recorded_at", "revision")
 	unresolved := objectSchema(schema{"raw_label": stringSchema(document.MaxPersonDisplayNameBytes), schemaRoleField: factStringSchema(), "candidate_ids": arraySchema(schema{"$ref": "#/$defs/u"}, 10000), "evidence_kind": factStringSchema(), "evidence_id": factStringSchema()}, "raw_label", schemaRoleField, "evidence_kind", "evidence_id")
-	return documentFactsInputSchema(1<<31 - 1), factsOutputSchema(withPrivateCache(schema{"content_version_id": schema{"$ref": "#/$defs/u"}, schemaStateField: factStringSchema(), "edges": arraySchema(edge, 100), "assertions": arraySchema(assertion, 100), "unresolved": arraySchema(unresolved, 100), "offset": integerSchema(0, 0), "next_offset": integerSchema(1, 0), "snapshot": fenceFingerprintSchema()}), cacheRequired("content_version_id", schemaStateField, "edges", "assertions", "unresolved", "offset", "snapshot")...)
+	return documentFactsInputSchema(1<<31 - 1), factsOutputSchema(withPrivateCache(schema{"content_version_id": schema{"$ref": "#/$defs/u"}, schemaStateField: factStringSchema(), "edges": arraySchema(edge, 100), "assertions": arraySchema(assertion, 100), "unresolved": arraySchema(unresolved, 100), "offset": integerSchema(0, 0), schemaNextOffsetField: integerSchema(1, 0), "snapshot": fenceFingerprintSchema()}), cacheRequired("content_version_id", schemaStateField, "edges", "assertions", "unresolved", "offset", "snapshot")...)
 }
 
 func evidenceProperties() schema {
@@ -1197,9 +1199,9 @@ func resolveRenditionSchemas() (schema, schema) {
 	props["limit"] = integerSchema(1, 100)
 	props["offset"] = integerSchema(0, 1<<31-1)
 	input := rootObjectSchema(props, "profile")
-	input["if"] = schema{"required": []string{"sha256"}}
-	input["then"] = schema{"required": []string{"size"}, "properties": schema{"node_id": false, "content_version_id": false}}
-	input["else"] = schema{"required": []string{"node_id", "content_version_id"}, "properties": schema{"size": false}}
+	input["if"] = schema{jsonSchemaRequired: []string{"sha256"}}
+	input["then"] = schema{jsonSchemaRequired: []string{"size"}, jsonSchemaProperties: schema{"node_id": false, "content_version_id": false}}
+	input["else"] = schema{jsonSchemaRequired: []string{"node_id", "content_version_id"}, jsonSchemaProperties: schema{"size": false}}
 	item := objectSchema(schema{"node_id": integerSchema(1, 0), "content_version_id": uuidSchema(), "content_sha256": sha256Schema(), "size": integerSchema(0, 0),
 		"state": enumSchema("ready", "processing", "missing"), "reference": objectSchema(evidenceProperties(), evidenceFields...), "completeness": stringSchema(128), "warnings": arraySchema(stringSchema(maxToolResponseBytes), 256), "link": stringSchema(16384)}, "node_id", "content_version_id", "content_sha256", "size", "state")
 	return input, rootObjectSchema(withPrivateCache(schema{"items": arraySchema(item, 100), "total": integerSchema(0, 0), "limit": integerSchema(1, 100), "offset": integerSchema(0, 1<<31-1)}), cacheRequired("items", "total", "limit", "offset")...)
@@ -1211,10 +1213,10 @@ func readEvidenceWindowSchemas() (schema, schema) {
 	in["max_chars"] = integerSchema(1, maxRenditionChars)
 	out["text"] = stringSchema(maxRenditionChars)
 	out["media_type"] = enumSchema("text/markdown")
-	for _, key := range []string{"actual_start", "actual_end", "next_offset"} {
+	for _, key := range []string{"actual_start", "actual_end", schemaNextOffsetField} {
 		out[key] = integerSchema(0, 1<<31-1)
 	}
 	out["response_bytes"] = integerSchema(0, 64000)
 	out["eof"] = booleanSchema()
-	return rootObjectSchema(in, evidenceFields...), rootObjectSchema(withPrivateCache(out), cacheRequired(append(evidenceFields, "text", "media_type", "actual_start", "actual_end", "next_offset", "response_bytes", "eof")...)...)
+	return rootObjectSchema(in, evidenceFields...), rootObjectSchema(withPrivateCache(out), cacheRequired(append(evidenceFields, "text", "media_type", "actual_start", "actual_end", schemaNextOffsetField, "response_bytes", "eof")...)...)
 }
