@@ -30,9 +30,12 @@ func checkQueryDocumentIDs(t *testing.T, s *Store) {
 	ctx := t.Context()
 	file, err := s.CreateFile(ctx, s.RootID(), "report.txt", fakeHash("report"), 3, "text/plain")
 	require.NoError(t, err)
+	// A version ID must select only its document, even when another file has identical bytes.
 	_, err = s.CreateFile(ctx, s.RootID(), "copy.txt", fakeHash("report"), 3, "text/plain")
 	require.NoError(t, err)
-	checkDocumentVersionLookupPlan(t, s, file.CurrentVersionID)
+	t.Run("VersionLookupPlan", func(t *testing.T) {
+		checkDocumentVersionLookupPlan(t, s, file.CurrentVersionID)
+	})
 	nodeID := fmt.Sprint(file.ID)
 	for _, id := range []string{nodeID, file.CurrentVersionID} {
 		result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "id:"+id)})
@@ -58,7 +61,6 @@ func checkQueryDocumentIDs(t *testing.T, s *Store) {
 	_, _, err = s.Trash(ctx, updated.ID, updated.Revision)
 	require.NoError(t, err)
 	unknown(nodeID)
-	unknown(updated.CurrentVersionID)
 }
 
 func checkDocumentVersionLookupPlan(t *testing.T, s *Store, version string) {

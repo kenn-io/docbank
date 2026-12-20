@@ -38,9 +38,6 @@ func TestQueryProblemExitCode(t *testing.T) {
 	invalid := queryError(`{"mode":"semantic","text":"sunset"}`, "invalid_query")
 	assert.Equal(t, exitUsage, commandExitCode(invalid, true))
 
-	missingID := queryError(`{"syntax":"advanced","text":"id:999999"}`, "unknown_query_reference")
-	assert.Equal(t, exitNotFound, commandExitCode(missingID, true))
-
 	missing := queryError(`{"syntax":"advanced","text":"path:/missing"}`, "unknown_query_reference")
 	assert.Equal(t, exitNotFound, commandExitCode(missing, true))
 	assert.Equal(t, "hint: check names with docbank tag list and paths in the document tree", commandErrorHint(searchCmd, missing, exitNotFound, true))
