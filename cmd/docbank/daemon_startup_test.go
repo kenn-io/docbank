@@ -210,6 +210,11 @@ func TestDaemonReleasedSchemaUpgradeFailureExitsNonZero(t *testing.T) {
 	defer cancel()
 	err := serveDaemon(ctx, nil)
 	require.ErrorContains(t, err, "synthetic cutover failure")
+
+	out, statusErr := runCLI(t, "daemon", "status", "--ready")
+	assert.Equal(t, "daemon not running\n", out)
+	assert.Equal(t, exitGeneral, commandExitCode(statusErr, true))
+
 	// Runtime record must be removed and the vault lock released.
 	recs, listErr := daemonconn.RuntimeStore(dir).List()
 	require.NoError(t, listErr)
