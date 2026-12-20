@@ -336,3 +336,21 @@ func TestEmbeddingReusableCandidateIndex(t *testing.T) {
 	require.NoError(t, rows.Err())
 	require.Contains(t, strings.Join(details, "\n"), "embedding_generation_inputs_checksum")
 }
+
+func TestEmbeddingReusableOriginalMediaType(t *testing.T) {
+	t.Parallel()
+	s, versionID, profile, _ := newEmbeddingCatalogFixture(t)
+	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
+	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
+	version, err := s.ContentVersionByID(t.Context(), versionID)
+	require.NoError(t, err)
+	work := EmbeddingJobWork{VaultID: s.VaultID(), ContentVersionID: "another-version", Binding: workerOptionalEmbeddingBinding(t, profile), Descriptor: record.VectorSpace.Descriptor, VectorSpaceID: record.VectorSpace.ID, EmbeddingInputFingerprint: record.EmbeddingInputFingerprint, InputGeneration: record.InputGeneration, SourceMediaType: version.MimeType}
+	work.InputGeneration.Inputs = append([]EmbeddingInputReference(nil), work.InputGeneration.Inputs...)
+	work.InputGeneration.Inputs[0].ID = "another-version"
+	found, err := s.FindReusableEmbeddingSet(t.Context(), work, "", "", false)
+	require.NoError(t, err)
+	require.Equal(t, record.ID, found.ID)
+	work.SourceMediaType = "application/x-different"
+	_, err = s.FindReusableEmbeddingSet(t.Context(), work, "", "", false)
+	require.ErrorIs(t, err, ErrNotFound)
+}
