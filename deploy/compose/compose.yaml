@@ -2,7 +2,7 @@ services:
   docbank:
     build: ../..
     restart: unless-stopped
-    entrypoint: [sh, -c, 'set -e; test -f /data/config.toml || { install -m 0600 /seed/config.toml /data/config.toml.new && mv /data/config.toml.new /data/config.toml || exit 1; }; exec docbank "$$@"', docbank]
+    entrypoint: [sh, -c, 'set -e; test -f /data/config.toml || cp /seed/config.toml /data/config.toml; exec docbank "$$@"', docbank]
     command: [daemon, run]
     environment:
       DOCBANK_API_KEY_FILE: /run/secrets/api-key
@@ -22,7 +22,6 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
-      - caddy_config:/config
     networks: [private]
 
 secrets:
@@ -32,6 +31,5 @@ volumes:
   data:
   locks:
   caddy_data:
-  caddy_config:
 networks:
   private:
