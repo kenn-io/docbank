@@ -4536,9 +4536,11 @@
     if (version) {
       params.set("node", String(version.node_id));
       params.set("version", version.id);
+      params.delete("rendition");
     } else {
       params.delete("node");
       params.delete("version");
+      params.delete("rendition");
     }
     url.hash = params.toString();
     return url.href;
@@ -6476,17 +6478,34 @@
               </Modal>
             {:else if panel.linked}
               {@const node = panel.linked.node}
-              <VersionHistoryDrawer
-                session={webSession}
-                {node}
-                path={node.path ?? node.name}
-                pinnedVersion={panel.linked.version}
-                resolving={nodeVersionLoading}
-                unavailable={nodeVersionError}
-                onselect={selectLinkedVersion}
-                onclose={closePanel(panel)}
-                onauthfailure={handleFailure}
-              />
+              {@const renditionID =
+                nodeVersionSelection && !("error" in nodeVersionSelection)
+                  ? nodeVersionSelection.renditionId
+                  : undefined}
+              {#if renditionID}
+                {#key renditionID}
+                  <RenditionDrawer
+                    session={webSession}
+                    attachmentID={renditionID}
+                    path={node.path ?? node.name}
+                    expectedVersionID={panel.linked.version.id}
+                    onclose={closePanel(panel)}
+                    onauthfailure={handleFailure}
+                  />
+                {/key}
+              {:else}
+                <VersionHistoryDrawer
+                  session={webSession}
+                  {node}
+                  path={node.path ?? node.name}
+                  pinnedVersion={panel.linked.version}
+                  resolving={nodeVersionLoading}
+                  unavailable={nodeVersionError}
+                  onselect={selectLinkedVersion}
+                  onclose={closePanel(panel)}
+                  onauthfailure={handleFailure}
+                />
+              {/if}
             {/if}
           {:else if currentInspectorNode?.kind === "file"}
             <VersionHistoryDrawer

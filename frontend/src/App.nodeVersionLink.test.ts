@@ -5,6 +5,9 @@ import { storage, photo, photoMetadataResponse } from "./photo-test-fixtures.js"
 import { node as fileNode, root, version } from "./version-test-fixtures.js";
 import type { ContentVersion, Node } from "./generated/docbank.js";
 import { formatDate } from "./format.js";
+import emptyPDF from "./testdata/omission-only-pdf.md?raw";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 
 const oldID = "11111111-1111-4111-8111-111111111111";
 const currentID = "22222222-2222-4222-8222-222222222222";
@@ -442,4 +445,33 @@ it("returns to the grid after selecting a version over a photo opened from the g
   expect(screen.queryByRole("dialog", { name: /Photo viewer/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "Close version history" })).toBeNull();
   expect(screen.getByRole("button", { name: "Open Photo 1.jpg" })).toBeTruthy();
+});
+
+it("opens the linked Markdown rendition instead of version history", async () => {
+  const attachmentID = "a".repeat(64);
+  history.replaceState(null, "", `/#${credentials}${link().slice(1)}&rendition=${attachmentID}`);
+  api((url) =>
+    url === `/api/v1/renditions/${attachmentID}`
+      ? new Response(emptyPDF, {
+          headers: {
+            "Content-Type": "text/markdown; charset=utf-8",
+            "X-Docbank-Rendition-Attachment": attachmentID,
+            "X-Docbank-Rendition-Build": "b".repeat(64),
+            "X-Docbank-Rendition-Artifact": "c".repeat(64),
+            "X-Docbank-Content-Version": oldID,
+            "X-Docbank-Rendition-Profile": "e".repeat(64),
+            "X-Docbank-Rendition-Completeness": "partial",
+            "X-Docbank-Blob-Hash": bytesToHex(sha256(utf8ToBytes(emptyPDF))),
+            "X-Docbank-Blob-Size": String(utf8ToBytes(emptyPDF).length),
+          },
+        })
+      : undefined,
+  );
+  render(App);
+  const dialog = await screen.findByRole("dialog", { name: "Sanitized Markdown rendition" });
+  expect(await within(dialog).findByText(/no readable text/)).toBeTruthy();
+  expect(screen.queryByText(oldID)).toBeNull();
+  await fireEvent.click(within(dialog).getByRole("button", { name: "Close sanitized Markdown" }));
+  expect(location.hash).not.toContain("rendition");
+  expect(location.hash).not.toContain("node=");
 });

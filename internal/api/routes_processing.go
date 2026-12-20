@@ -994,7 +994,7 @@ func registerResolveRenditionsRoute(api huma.API, d Deps) {
 			for i := range page.Items {
 				item := &page.Items[i]
 				if item.Reference != nil {
-					item.Link = fmt.Sprintf("%s#node=%d&version=%s", base, item.NodeID, item.ContentVersionID)
+					item.Link = fmt.Sprintf("%s#node=%d&version=%s&rendition=%s", base, item.NodeID, item.ContentVersionID, item.Reference.RenditionAttachmentID)
 				}
 			}
 		}

@@ -645,7 +645,7 @@ body-relative navigation, see the
 
 `POST /api/v1/renditions/resolve` accepts `profile` and either `node_id` with `content_version_id` or `sha256` with `size` in bytes, including zero.
 Use `offset` and `limit` (default 20, maximum 100) to page through visible current files. Hidden and absent files both yield no matches.
-A `ready` item includes a `reference` for `POST /api/v1/evidence/windows`, completeness, any warnings, and a version link when a public web origin is configured.
+A `ready` item includes a `reference` for `POST /api/v1/evidence/windows`, completeness, any warnings, and a link that opens the selected Markdown rendition in the web application (`#node=…&version=…&rendition=<attachment ID>`) when a public web origin is configured.
 A change to embedding settings alone preserves the Markdown. If a read becomes unavailable, resolve the same source again.
 For `processing`, check back later. For `missing`, review a processing plan before explicitly starting work.
 Check the caller's access in the source application separately from the vault API key.

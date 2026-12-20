@@ -12,11 +12,12 @@
     session: string;
     attachmentID: string;
     path: string;
+    expectedVersionID?: string;
     onclose: () => void;
     onauthfailure: (cause: unknown) => void;
   }
 
-  let { session, attachmentID, path, onclose, onauthfailure }: Props = $props();
+  let { session, attachmentID, path, expectedVersionID, onclose, onauthfailure }: Props = $props();
   let rendition = $state<RenditionArtifact | null>(null);
   let loading = $state(true);
   let failure = $state.raw<unknown>();
@@ -37,6 +38,9 @@
     try {
       const next = await renditionArtifact(session, attachmentID);
       if (request !== generation) return;
+      if (expectedVersionID && next.contentVersionID !== expectedVersionID) {
+        throw new Error("The linked Markdown was built from a different version of this file.");
+      }
       rendition = next;
     } catch (cause) {
       if (request !== generation) return;
