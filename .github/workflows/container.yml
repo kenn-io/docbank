@@ -187,7 +187,7 @@ jobs:
           test "$cert" = 1
           curl --retry 30 --retry-delay 1 --retry-connrefused --fail --cacert "$RUNNER_TEMP/root.crt" --resolve docbank.localhost:443:127.0.0.1 -H 'Origin: https://docbank.localhost' \
             -H 'Content-Type: application/json' --data "{\"api_key\":\"$key\"}" \
-            https://docbank.localhost/api/daemon/web-auth/login > "$RUNNER_TEMP/login.json"
+            https://docbank.localhost/api/daemon/web-auth/login > /dev/null
           test "$(curl -s -o /dev/null -w '%{http_code}' --cacert "$RUNNER_TEMP/root.crt" --resolve docbank.localhost:443:127.0.0.1 -H 'Origin: https://docbank.localhost' -H 'Content-Type: application/json' --data '{"api_key":"wrong"}' https://docbank.localhost/api/daemon/web-auth/login)" = 401
           docker compose exec -T docbank sed -i 's/docbank.localhost/docbank2.localhost/' /data/config.toml
           docker compose exec -T docbank touch /var/lib/docbank-locks/.persist-check
@@ -219,5 +219,9 @@ jobs:
           test "$(status -H 'Host: docbank2.localhost' -H "Authorization: Bearer $new_key")" = 200
           wrapper="$(docker compose config --format json | jq -r '.services.docbank.entrypoint[2]' | sed 's/\$\$/\$/g')"
           image="$(docker inspect "$(docker compose ps -q docbank)" --format '{{.Config.Image}}')"
-          if docker run --rm --entrypoint sh "$image" -c "$wrapper" docbank daemon run > "$RUNNER_TEMP/seed-output" 2>&1; then exit 1; fi
-          if grep -i 'daemon.*start' "$RUNNER_TEMP/seed-output"; then exit 1; fi
+          seed_status=0
+          timeout 15s docker run --rm --name docbank-compose-seed-check -e "DOCBANK_API_KEY=$key" --entrypoint sh "$image" -c "$wrapper" docbank daemon run > "$RUNNER_TEMP/seed-output" 2>&1 || seed_status=$?
+          if [ "$seed_status" = 124 ]; then docker stop docbank-compose-seed-check || true; fi
+          test "$seed_status" != 0 && test "$seed_status" != 124
+          grep -F "cannot stat '/seed/config.toml'" "$RUNNER_TEMP/seed-output"
+          if grep -F 'docbank daemon listening' "$RUNNER_TEMP/seed-output"; then exit 1; fi
