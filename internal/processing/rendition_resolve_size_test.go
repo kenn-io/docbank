@@ -109,6 +109,7 @@ func TestResolveRenditionsImportedWarningsFitResponse(t *testing.T) {
 			for j := range warnings {
 				warnings[j] = strings.Repeat("w", 4096)
 			}
+			warnings[0] = strings.Repeat("w", 4093)
 			oldWarnings, err := json.Marshal(row["warnings"])
 			require.NoError(t, err)
 			newWarnings, err := json.Marshal(warnings)
@@ -131,6 +132,11 @@ func TestResolveRenditionsImportedWarningsFitResponse(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, page.Items, 1)
 		require.Equal(t, "ready", page.Items[0].State)
+		require.Equal(t, []string{strings.Repeat("w", 4093), "warnings_truncated"}, page.Items[0].Warnings)
+		item := page.Items[0]
+		for len(page.Items) < 100 {
+			page.Items = append(page.Items, item)
+		}
 		encoded, err := json.Marshal(page)
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(encoded), 1<<20)

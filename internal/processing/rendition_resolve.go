@@ -2,6 +2,7 @@ package processing
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 
 	"go.kenn.io/docbank/document"
@@ -40,20 +41,18 @@ type RenditionResolutionPage struct {
 	Offset int                   `json:"offset"`
 }
 
-// Providers emit at most 64 warning codes of 63 bytes, so a page of 100 items
-// stays far below the 1 MiB client limit. Imported builds may carry more or longer
-// entries; the resolver reports only the ones a provider could have emitted.
-const (
-	maxResolutionWarnings     = 64
-	maxResolutionWarningBytes = 63
-)
+const maxResolutionWarningBytes = 4 << 10
 
 func resolutionWarnings(warnings []string) []string {
 	var kept []string
+	used := 0
 	for _, warning := range warnings {
-		if len(warning) <= maxResolutionWarningBytes && len(kept) < maxResolutionWarnings {
-			kept = append(kept, warning)
+		encoded, _ := json.Marshal(warning)
+		if used+len(encoded)+1 > maxResolutionWarningBytes {
+			return append(kept, "warnings_truncated")
 		}
+		used += len(encoded) + 1
+		kept = append(kept, warning)
 	}
 	return kept
 }

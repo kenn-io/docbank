@@ -211,6 +211,8 @@ func TestResolveRenditionsRevokedInput(t *testing.T) {
 	require.Equal(t, "missing", page.Items[0].State)
 	_, err = f.captions.ReadEvidenceWindow(ctx, ref)
 	require.ErrorIs(t, err, ErrEvidenceUnavailable)
+	_, err = f.captions.RenditionByAttachment(ctx, ref.RenditionAttachmentID, 0)
+	require.ErrorIs(t, err, store.ErrNotFound)
 	replacement := f.caption(t, visible.OccurrenceID, "replacement caption")
 	page, err = f.captions.ResolveRenditions(ctx, q)
 	require.NoError(t, err)
