@@ -97,7 +97,13 @@ with the mapped number:
 
 ```bash
 setfacl -R -m u:HOST_UID:rX /absolute/path
+find /absolute/path -type d -exec setfacl -m d:u:HOST_UID:rX {} +
 ```
+
+The first command grants access to existing entries. The default ACL grants
+access to future entries when their creator permits it, but cannot make files
+created with mode `0600` readable. Ensure inbox producers grant the mapped UID
+read access to new files; after fixing a permission error, restart the daemon.
 
 Start Docbank after granting access:
 

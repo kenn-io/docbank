@@ -11,7 +11,12 @@ services:
       - data:/data
       - locks:/var/lib/docbank-locks
       - ./config.toml:/seed/config.toml:ro
-      - '${DOCBANK_INBOX:?Set DOCBANK_INBOX in .env}:/inbox:ro'
+      - type: bind
+        source: ${DOCBANK_INBOX:?Set DOCBANK_INBOX in .env}
+        target: /inbox
+        read_only: true
+        bind:
+          create_host_path: false
     networks: [private]
 
   proxy:

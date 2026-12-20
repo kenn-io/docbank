@@ -134,7 +134,7 @@ jobs:
         run: |
           cd deploy/compose
           export COMPOSE_PROJECT_NAME=docbank-compose-smoke
-          inbox="$RUNNER_TEMP/compose-inbox"
+          inbox="$RUNNER_TEMP/compose:inbox"
           cleanup() {
             docker compose --profile proxy logs || true
             docker compose --profile proxy down -v || true
