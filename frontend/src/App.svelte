@@ -144,7 +144,7 @@
   import VerifiedPreview from "./VerifiedPreview.svelte";
   import DocumentInspector from "./DocumentInspector.svelte";
   import DocumentReader from "./DocumentReader.svelte";
-  import { hasDocumentReader } from "./documentReader.js";
+  import { hasDocumentReader, rowHasReader } from "./documentReader.js";
   import MailboxImportDrawer from "./MailboxImportDrawer.svelte";
   import LoadFileImportDrawer from "./LoadFileImportDrawer.svelte";
   import VersionHistoryDrawer from "./VersionHistoryDrawer.svelte";
@@ -531,7 +531,7 @@
   function enterHostedRoute(next: HostedVaultRoute): void {
     navOpen = false;
     activePanel = null;
-    reader = undefined;
+    cancelReader();
     shortcutHelpOpen = false;
     manageTagsTarget = null;
     batchTagsTargets = null;
@@ -1512,6 +1512,7 @@
   let inspectorGeneration = $state(0);
   let reader = $state<{ source: SelectedSource; revision: number }>();
   let readerRequest = 0;
+  let readerStep = $state<AbortController>();
   let loading = $state(false);
   let searchPending = $state(false);
   // The search to run again: the pending one, else the one shown. The box may hold an unsent draft.
@@ -1993,10 +1994,35 @@
         : { modified: browserWidth >= 700, match: false, type: browserWidth >= 540 },
   );
   // Previous and Next walk the files of a live results list.
-  const resultFiles = $derived(
-    showingResults ? sortedRows.filter((row) => row.node.kind === "file") : [],
-  );
-  const selectedResultIndex = $derived(resultFiles.findIndex((row) => row.node.id === selectedID));
+  const loadedFiles = $derived(sortedRows.filter((row) => row.node.kind === "file"));
+  const resultFiles = $derived(showingResults ? loadedFiles : []);
+  const readerLiveIndex = $derived(loadedFiles.findIndex((row) => row.node.id === selectedID));
+  const readerNavigation = $derived.by(() => {
+    const source = reader?.source;
+    if (!source || source.key !== selectedSource?.key) return;
+    const pending = readerStep !== undefined;
+    if (source.kind === "snapshot" && snapshotPage && selectedSnapshotPosition !== undefined) {
+      return {
+        position: selectedSnapshotPosition,
+        total: snapshotPage.total,
+        canPrevious: snapshot.canNavigate("previous", rowHasReader),
+        canNext: snapshot.canNavigate("next", rowHasReader),
+        expired: snapshot.state.status === "expired",
+        pending,
+      };
+    }
+    if (source.kind === "live" && !snapshotActive && readerLiveIndex >= 0) {
+      return {
+        position: readerLiveIndex,
+        total: loadedFiles.length,
+        canPrevious: !!liveReaderTarget("previous"),
+        canNext: !!liveReaderTarget("next"),
+        expired: false,
+        pending,
+      };
+    }
+  });
+  const selectedResultIndex = $derived(showingResults ? readerLiveIndex : -1);
   const selectedCount = $derived(bulkSelection.selectedIDs.size);
   const bulkTargets = $derived(selectedTargets(sortedRows, bulkSelection.selectedIDs));
   const allVisibleDocumentsSelected = $derived(
@@ -2581,8 +2607,7 @@
 
   function resetLocalSessionUI(): void {
     rememberSession(null);
-    readerRequest++;
-    reader = undefined;
+    cancelReader();
     clearToasts();
     leaveSnapshotMode();
     activePanel = null;
@@ -3617,9 +3642,55 @@
     }
   }
 
-  function closeReader(): void {
+  function cancelReader(): void {
     readerRequest++;
+    readerStep?.abort();
+    readerStep = undefined;
     reader = undefined;
+  }
+
+  function liveReaderTarget(direction: "previous" | "next"): Row | undefined {
+    if (readerLiveIndex < 0) return;
+    const readable = (row: Row) => rowHasReader(row.node);
+    return direction === "next"
+      ? loadedFiles.slice(readerLiveIndex + 1).find(readable)
+      : loadedFiles.slice(0, readerLiveIndex).findLast(readable);
+  }
+
+  async function stepReader(direction: "previous" | "next"): Promise<void> {
+    const from = reader;
+    if (!from || !readerNavigation || readerStep) return;
+    const operation = new AbortController();
+    readerStep = operation;
+    const request = ++readerRequest;
+    const session = webSession;
+    const current = () => request === readerRequest && session === webSession && reader === from;
+    try {
+      if (from.source.kind === "live") {
+        const target = liveReaderTarget(direction);
+        if (!target) return;
+        const source = selectedSourceFromNode(target.node, target.path);
+        openDocument(target.node.id);
+        void openReader(source, target.node.revision);
+      } else if (from.source.kind === "snapshot") {
+        const step = await snapshot.stepDocument(direction, rowHasReader, operation.signal);
+        if (!step || !current()) return;
+        const source = selectedSourceFromSnapshot(step.row, step.observedAt);
+        const { revision } = await generated.getNode(source.nodeID, {
+          session,
+          signal: operation.signal,
+        });
+        if (current() && step.apply()) reader = { source, revision };
+      }
+    } catch (cause) {
+      if (current()) handleFailure(cause);
+    } finally {
+      if (readerStep === operation) readerStep = undefined;
+    }
+  }
+
+  function closeReader(): void {
+    cancelReader();
     tick().then(() =>
       document
         .querySelector<HTMLElement>(
@@ -6483,6 +6554,8 @@
           session={webSession}
           source={reader.source}
           authorizationRevision={reader.revision}
+          navigation={readerNavigation}
+          onstep={stepReader}
           node={selectedTagsLoading ? undefined : (currentInspectorNode ?? undefined)}
           actionsDisabled={liveSelectionNeedsRefresh}
           {redactionAvailable}

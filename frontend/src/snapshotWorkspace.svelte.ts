@@ -1,11 +1,12 @@
 import * as generated from "./generated/docbank.js";
+import { SvelteSet } from "svelte/reactivity";
 import type { Tag } from "./generated/docbank.js";
 import { APIError } from "./api-transport.js";
 import type { BatchTagReceipt } from "./batch-tags.js";
 import { ActionJournal, type PersistedAction } from "./actionJournal.js";
 import { prepareAction, decodeRecovery, type PreparedAction } from "./actionRecovery.js";
 import { readActionVaultID } from "./actionRunner.js";
-import { SnapshotSession, type SnapshotState } from "./snapshotState.js";
+import { SnapshotSession, type PageProbe, type SnapshotState } from "./snapshotState.js";
 import { captureSnapshotTargets, type SnapshotOptions, type SnapshotRow } from "./snapshots.js";
 import type { SnapshotReceiptOverlays } from "./snapshotOverlays.js";
 import { missLogFiltersFromQuery, type Query } from "./query.js";
@@ -20,6 +21,7 @@ export interface SnapshotActionChoice {
 export class SnapshotWorkspace {
   state = $state<Readonly<SnapshotState>>({ status: "idle", offset: 0 });
   private controller: SnapshotSession | undefined;
+  private exhausted = new SvelteSet<string>();
   epoch = 0;
   selectedID = $state<number | undefined>();
   selection = $state<Set<number>>(new Set());
@@ -50,6 +52,7 @@ export class SnapshotWorkspace {
     this.invalidateActions();
     this.controller?.dispose();
     this.controller = undefined;
+    this.exhausted.clear();
     this.state = { status: "idle", offset: 0 };
     this.selectedID = undefined;
     this.selection = new Set();
@@ -136,7 +139,10 @@ export class SnapshotWorkspace {
       this.state = next;
       const page = next.page;
       if (page !== prior.page) this.selection = new Set();
-      if (next.firstPage?.snapshot_id !== prior.firstPage?.snapshot_id) this.overlays = {};
+      if (next.firstPage?.snapshot_id !== prior.firstPage?.snapshot_id) {
+        this.overlays = {};
+        this.exhausted.clear();
+      }
       this.selectedID = page?.rows.some((row) => row.node_id === this.selectedID)
         ? this.selectedID
         : page?.rows[0]?.node_id;
@@ -165,6 +171,62 @@ export class SnapshotWorkspace {
       return;
     this.selectedID =
       direction === "next" ? nextPage.rows[0]?.node_id : nextPage.rows.at(-1)?.node_id;
+  }
+
+  private documentStep(direction: "previous" | "next", accept: (row: SnapshotRow) => boolean) {
+    const { page, status } = this.state;
+    if (!page || status !== "ready") return;
+    const index = page.rows.findIndex((row) => row.node_id === this.selectedID);
+    if (index < 0) return;
+    const next = direction === "next";
+    const row = next
+      ? page.rows.slice(index + 1).find(accept)
+      : page.rows.slice(0, index).findLast(accept);
+    const cursor = next ? page.next_cursor : page.previous_cursor;
+    const key = cursor === undefined ? undefined : `${page.snapshot_id}|${direction}|${cursor}`;
+    return { page, row, key };
+  }
+
+  canNavigate(direction: "previous" | "next", accept: (row: SnapshotRow) => boolean): boolean {
+    const step = this.documentStep(direction, accept);
+    return !!(step && (step.row || (step.key !== undefined && !this.exhausted.has(step.key))));
+  }
+
+  async stepDocument(
+    direction: "previous" | "next",
+    accept: (row: SnapshotRow) => boolean,
+    signal: AbortSignal,
+  ) {
+    const step = this.documentStep(direction, accept);
+    const controller = this.controller;
+    if (!step || !controller) return;
+    const from = this.state;
+    const selectedID = this.selectedID;
+    const current = () => !signal.aborted && this.state === from && this.selectedID === selectedID;
+    let row = step.row;
+    let probe: PageProbe | undefined;
+    if (!row) {
+      if (step.key === undefined || this.exhausted.has(step.key)) return;
+      const result = await controller.probe(direction, (page) => page.rows.some(accept), signal);
+      if (!current() || result === undefined) return;
+      if (result === "none") {
+        this.exhausted.add(step.key);
+        return;
+      }
+      probe = result;
+      row = direction === "next" ? probe.page.rows.find(accept) : probe.page.rows.findLast(accept);
+    }
+    if (!row) return;
+    const target = row;
+    return {
+      row: target,
+      observedAt: step.page.observed_at,
+      apply: () => {
+        if (!current() || (probe && !controller.commit(probe))) return false;
+        this.selectedID = target.node_id;
+        return true;
+      },
+    };
   }
 
   toggleSelection(row: SnapshotRow, checked: boolean): void {

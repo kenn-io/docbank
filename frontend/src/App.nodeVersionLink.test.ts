@@ -70,6 +70,68 @@ async function signIn() {
   await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 }
 
+it.each([false, true])(
+  "steps through readable files in the live folder, replaced head=%s",
+  async (replaced) => {
+    history.replaceState(null, "", `/#${credentials}`);
+    const name = replaced ? "z.pdf" : "z.md";
+    const items = [
+      { ...node, id: 10, name: "a.pdf", path: "/a.pdf", mime_type: "application/pdf" },
+      { ...node, id: 11, name: "photo.png", path: "/photo.png", mime_type: "image/png" },
+      {
+        ...node,
+        id: 12,
+        name,
+        path: `/${name}`,
+        mime_type: replaced ? "application/pdf" : "text/markdown",
+      },
+    ];
+    api((url) => {
+      if (url === "/api/v1/pages/runtime") return Response.json({ runtime_available: true });
+      if (url.includes("/children"))
+        return Response.json({
+          directory: root,
+          items,
+          total: items.length,
+          limit: 1000,
+          offset: 0,
+        });
+      const item = items.find(({ id }) => url === `/api/v1/nodes/${id}`);
+      if (replaced && item?.id === 12)
+        return Response.json({ ...item, current_version_id: oldID, revision: item.revision + 1 });
+      return item && Response.json(item);
+    });
+    render(App);
+    await fireEvent.click(await screen.findByRole("cell", { name: "a.pdf" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+    const dialog = await screen.findByRole("dialog", { name: "Read a.pdf" });
+    const nav = within(within(dialog).getByRole("navigation", { name: "Reader navigation" }));
+    expect((nav.getByRole("button", { name: "Previous" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    await fireEvent.click(nav.getByRole("button", { name: "Next" }));
+    expect(await screen.findByRole("dialog", { name: `Read ${name}` })).toBe(dialog);
+    expect(nav.getByText("Document 3 of 3")).toBeTruthy();
+    expect((nav.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+    if (replaced) {
+      const redact = await within(dialog).findByRole<HTMLButtonElement>("button", {
+        name: "Redact PDF",
+      });
+      expect(redact.disabled).toBe(true);
+    }
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(document.activeElement).toBe(screen.getByRole("cell", { name }).closest("tr"));
+    if (!replaced) {
+      await fireEvent.click(screen.getByRole("cell", { name: "a.pdf" }));
+      await fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+      const pdf = await screen.findByRole("dialog", { name: "Read a.pdf" });
+      await fireEvent.click(await within(pdf).findByRole("button", { name: "Redact PDF" }));
+      await screen.findByRole("dialog", { name: "Redact a.pdf" });
+      expect(within(pdf).queryByRole("navigation", { name: "Reader navigation" })).toBeNull();
+    }
+  },
+);
+
 it.each([
   {
     kind: "purged version",
