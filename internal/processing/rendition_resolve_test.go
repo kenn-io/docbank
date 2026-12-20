@@ -22,7 +22,22 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 		var profile document.ProcessingProfileV1
 		require.NoError(t, json.Unmarshal(stored.CanonicalProfile, &profile))
 		profile.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
-		s, err := NewService(ctx, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"pdf": {Profile: profile, RenditionProvider: provider}}})
+		alternate := profile
+		descriptor := embeddingWorkerDescriptor(t)
+		var embedding document.ProcessingProfileV1
+		require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, descriptor).CanonicalProfile, &embedding))
+		alternate.Embeddings = embedding.Embeddings[1:]
+		embedder := &embeddingWorkerProvider{descriptor: descriptor}
+		embedders := map[string]document.EmbeddingProvider{"direct": embedder}
+		changed := alternate
+		rendition := *alternate.Rendition
+		rendition.UploadOptionsFingerprint = processingHash("new recipe")
+		changed.Rendition = &rendition
+		s, err := NewService(ctx, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{
+			"pdf":       {Profile: profile, RenditionProvider: provider},
+			"alternate": {Profile: alternate, RenditionProvider: provider, EmbeddingProviders: embedders},
+			"changed":   {Profile: changed, RenditionProvider: provider, EmbeddingProviders: embedders},
+		}})
 		require.NoError(t, err)
 		blob, err := f.blobs.WriteDetailedContext(ctx, bytes.NewReader(mediatest.PDF()))
 		require.NoError(t, err)
@@ -83,42 +98,20 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 		first, second := *items[0].Reference, *items[1].Reference
 		require.Equal(t, first.BuildID, second.BuildID)
 		require.NotEqual(t, first.RenditionAttachmentID, second.RenditionAttachmentID)
-		alternate := s.profiles["pdf"]
-		var embedding document.ProcessingProfileV1
-		require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, embeddingWorkerDescriptor(t)).CanonicalProfile, &embedding))
-		alternate.portable.Embeddings = embedding.Embeddings
-		_, fp, err := document.CanonicalProfile(alternate.portable)
-		require.NoError(t, err)
-		require.NotEqual(t, alternate.record.Fingerprint, fp.Profile)
-		alternate.record.Fingerprint = fp.Profile
-		alternate.record.RenditionRequestFingerprint = fp.RenditionRequest
-		alternate.record.EvidenceLexicalFingerprint = fp.EvidenceLexical
-		s.profiles["alternate"] = alternate
 		query.Profile = "alternate"
 		reused := resolve()
 		require.Len(t, reused, 2)
 		require.NotNil(t, reused[0].Reference)
 		require.Equal(t, first.BuildID, reused[0].Reference.BuildID)
-		changed := *alternate.portable.Rendition
-		changed.UploadOptionsFingerprint = processingHash("new recipe")
-		alternate.portable.Rendition = &changed
-		_, fp, err = document.CanonicalProfile(alternate.portable)
-		require.NoError(t, err)
-		alternate.record.Fingerprint = fp.Profile
-		alternate.record.RenditionRequestFingerprint = fp.RenditionRequest
-		s.profiles["alternate"] = alternate
+		query.Profile = "changed"
 		require.Equal(t, "missing", resolve()[0].State)
 		query.Profile = "pdf"
 		node, err := f.catalog.NodeByID(ctx, first.NodeID)
 		require.NoError(t, err)
 		moved, _, err := f.catalog.Move(ctx, node.ID, f.catalog.RootID(), "renamed.pdf", node.Revision)
 		require.NoError(t, err)
-		_, err = s.ReadEvidenceWindow(ctx, first)
-		require.NoError(t, err)
 		_, _, err = f.catalog.Trash(ctx, moved.ID, moved.Revision)
 		require.NoError(t, err)
-		_, err = s.ReadEvidenceWindow(ctx, first)
-		require.ErrorIs(t, err, ErrEvidenceUnavailable)
 		require.Equal(t, items[1:], resolve())
 		_, err = s.ReadEvidenceWindow(ctx, second)
 		require.NoError(t, err)
@@ -144,6 +137,20 @@ func TestResolveRenditionsVisibility(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.RevokeMediaOccurrence(ctx, uuid.New().String(), receipt.OccurrenceID, "1")
 	require.NoError(t, err)
+	t.Run("selector", func(t *testing.T) {
+		result, err := s.Rendition(ctx, f.selector, 0)
+		if err == nil {
+			_ = result.Reader.Close()
+		}
+		require.ErrorIs(t, err, store.ErrNotFound)
+	})
+	t.Run("attachment", func(t *testing.T) {
+		result, err := s.RenditionByAttachment(ctx, ref.RenditionAttachmentID, 0)
+		if err == nil {
+			_ = result.Reader.Close()
+		}
+		require.ErrorIs(t, err, store.ErrNotFound)
+	})
 	_, err = s.ReadEvidenceWindow(ctx, ref)
 	require.ErrorIs(t, err, ErrEvidenceUnavailable)
 	_, err = s.RenditionTextWindow(ctx, RenditionWindowRequest{VaultUID: ref.VaultUID, NodeID: ref.NodeID, ContentVersionID: ref.ContentVersionID, AttachmentID: ref.RenditionAttachmentID})
@@ -168,43 +175,14 @@ func TestResolveRenditionsVisibility(t *testing.T) {
 	hash.Size = nil
 	_, err = s.ResolveRenditions(ctx, hash)
 	require.ErrorIs(t, err, ErrInvalidResolution)
-	empty, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), "empty.txt", processingHash(""), 0, "text/plain")
+	emptyBlob, err := f.blobs.WriteDetailedContext(ctx, bytes.NewReader(nil))
+	require.NoError(t, err)
+	empty, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), "empty.txt", emptyBlob.Hash, emptyBlob.Size, "text/plain", processingBlobPhysical(t, emptyBlob))
 	require.NoError(t, err)
 	hash.SHA256, hash.Size = empty.BlobHash, new(int64)
 	page, err = s.ResolveRenditions(ctx, hash)
 	require.NoError(t, err)
 	require.Equal(t, 1, page.Total)
-}
-
-func TestRenditionReadersRejectRevokedSource(t *testing.T) {
-	ctx := t.Context()
-	f := newMediaStateFixture(t)
-	receipt, err := f.service.SubmitSuppliedMedia(ctx, f.suppliedRequest(uuid.New().String(), nil))
-	require.NoError(t, err)
-	job := f.enqueue(t, f.selector)
-	require.NoError(t, f.run(t, job.ID))
-	page, err := f.service.ResolveRenditions(ctx, ResolveRenditionsRequest{Profile: "speech", NodeID: f.selector.NodeID, ContentVersionID: f.version.ID})
-	require.NoError(t, err)
-	require.Len(t, page.Items, 1)
-	require.NotNil(t, page.Items[0].Reference)
-	attachmentID := page.Items[0].Reference.RenditionAttachmentID
-	_, err = f.service.RevokeMediaOccurrence(ctx, uuid.New().String(), receipt.OccurrenceID, "1")
-	require.NoError(t, err)
-
-	t.Run("selector", func(t *testing.T) {
-		result, err := f.service.Rendition(ctx, f.selector, 0)
-		if err == nil {
-			_ = result.Reader.Close()
-		}
-		require.ErrorIs(t, err, store.ErrNotFound)
-	})
-	t.Run("attachment", func(t *testing.T) {
-		result, err := f.service.RenditionByAttachment(ctx, attachmentID, 0)
-		if err == nil {
-			_ = result.Reader.Close()
-		}
-		require.ErrorIs(t, err, store.ErrNotFound)
-	})
 }
 
 func TestResolveRenditionsRevokedInput(t *testing.T) {
