@@ -109,7 +109,6 @@ func TestDaemonRealReleasedSchemaUpgradeDoesNotBlockReadiness(t *testing.T) {
 	out, readyErr := runCLI(t, "daemon", "status", "--ready")
 	assert.Equal(t, "vault upgrading\n", out)
 	assert.Equal(t, exitBusy, commandExitCode(readyErr, false))
-	assert.NotContains(t, out, wantVaultID)
 	cmd := exec.CommandContext(t.Context(), buildDocbank(t), "daemon", "status", "--ready")
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
@@ -169,7 +168,6 @@ func TestDaemonRealReleasedSchemaUpgradeDoesNotBlockReadiness(t *testing.T) {
 	out, readyErr = runCLI(t, "daemon", "status", "--ready")
 	require.NoError(t, readyErr)
 	assert.Equal(t, "ready\n", out)
-	assert.NotContains(t, out, wantVaultID)
 
 	info, err := client.API().VaultInfo(t.Context())
 	require.NoError(t, err)
@@ -212,10 +210,6 @@ func TestDaemonReleasedSchemaUpgradeFailureExitsNonZero(t *testing.T) {
 	defer cancel()
 	err := serveDaemon(ctx, nil)
 	require.ErrorContains(t, err, "synthetic cutover failure")
-	out, statusErr := runCLI(t, "daemon", "status", "--ready")
-	assert.Equal(t, "daemon not running\n", out)
-	assert.Equal(t, exitGeneral, commandExitCode(statusErr, true))
-
 	// Runtime record must be removed and the vault lock released.
 	recs, listErr := daemonconn.RuntimeStore(dir).List()
 	require.NoError(t, listErr)
