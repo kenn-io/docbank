@@ -110,7 +110,7 @@
 {#snippet readingActions()}
   <div class="reading-actions">
     {#if navigation}
-      <div>
+      <div class="navigation-group">
         <nav class="document-navigation" aria-label="Reader navigation">
           <Button
             size="sm"
@@ -132,29 +132,46 @@
         {#if navigation.error}<p class="expired" role="alert">{navigation.error}</p>{/if}
       </div>
     {/if}
-    <DownloadButton
-      {session}
-      {hosted}
-      {source}
-      {authorizationRevision}
-      {onauthfailure}
-      {onhostederror}
-    />
-    {#if redactionAction}
-      <span bind:this={reviewTrigger}>
-        <AppTooltip text={redactionDisabled}>
-          <Button
-            disabled={!!redactionDisabled || navigation?.stepping}
-            onclick={() => (redacting = true)}>Redact PDF</Button
-          >
-        </AppTooltip>
-      </span>
-    {/if}
+    <div class="reading-tools">
+      <DownloadButton
+        {session}
+        {hosted}
+        {source}
+        {authorizationRevision}
+        {onauthfailure}
+        {onhostederror}
+      />
+      {#if redactionAction}
+        <span bind:this={reviewTrigger}>
+          <AppTooltip text={redactionDisabled}>
+            <Button
+              disabled={!!redactionDisabled || navigation?.stepping}
+              onclick={() => (redacting = true)}>Redact PDF</Button
+            >
+          </AppTooltip>
+        </span>
+      {/if}
+    </div>
   </div>
 {/snippet}
 
 <style>
   .reading-actions {
+    display: flex;
+    width: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .navigation-group {
+    display: grid;
+    flex: 1 1 18rem;
+    max-width: 24rem;
+    min-width: 0;
+    gap: var(--space-1);
+  }
+  .reading-tools {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -163,8 +180,12 @@
   .document-navigation {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: var(--space-2);
+  }
+  .document-navigation > span {
+    flex: 1;
+    text-align: center;
+    white-space: nowrap;
   }
   .document-navigation,
   .expired {
