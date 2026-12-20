@@ -88,14 +88,33 @@ docker compose up -d --build
 Compose supplies the key as a root-owned `0444` file at `/run/secrets/api-key`;
 Docbank accepts this under its [secret file rule](../configuration.md#secret-files).
 After editing `.env`, including when rotating the key or changing the port, run
-`docker compose up -d --force-recreate` to apply them. A restart keeps the old values.
+`docker compose up -d --force-recreate` to apply them. If the proxy is running,
+include its profile: `docker compose --profile proxy up -d --force-recreate`.
+A restart keeps the old values.
 
 The daemon runs as UID 1000 and must be able to read the inbox. With rootful
-Docker without user namespace remapping, this is host UID 1000; group permissions
-or ACLs can also grant access. With rootless Docker, your user maps to container
-root, and UID 1000 maps to a different host UID. One way to grant access in both
-modes is `chmod -R o+rX /absolute/path` (directories `0755`, files `0644`). The
-inbox is mounted read-only, so Docbank cannot change the originals. Each nested
+Docker without user namespace remapping, this is host UID 1000. With rootless
+Docker, container UID 1000 maps to a subordinate host UID. Find the mapping
+with `docker compose exec docbank cat /proc/self/uid_map`: for the row containing
+1000 in its container UID range, add the difference between 1000 and the first
+column to the host UID in the second column. With the usual rootless mapping,
+this is the first subordinate UID in `/etc/subuid` plus 999.
+
+Grant that host UID read and directory access with ACLs, replacing `HOST_UID`
+with the mapped number:
+
+```bash
+setfacl -R -m u:HOST_UID:rX /absolute/path
+find /absolute/path -type d -exec setfacl -m d:u:HOST_UID:rX {} +
+```
+
+The default ACL applies to new entries, subject to the permissions requested by
+the program creating them; files created with mode `0600` still need an explicit
+ACL. Check existing ACLs first: changing the ACL mask can also enable permissions
+on existing group or named entries. `ls -l` shows the ACL mask as group bits;
+use `getfacl` to inspect individual entries.
+
+The inbox is mounted read-only, so Docbank cannot change the originals. Each nested
 mount needs its own watch; see [watched inboxes](../configuration.md#watched-inboxes).
 
 The first start copies `config.toml` into the data volume. Edit that copy for
