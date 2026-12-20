@@ -1910,7 +1910,7 @@ func TestSourceMetadataExifOversizedDateKeepsGPS(t *testing.T) {
 
 func TestSourceMetadataExifLongCompanions(t *testing.T) {
 	t.Parallel()
-	for _, n := range []int{10, 70000, 1100000} {
+	for _, n := range []int{10, 70000, (1 << 20) + 1} {
 		t.Run(strconv.Itoa(n), func(t *testing.T) {
 			fraction := strings.Repeat("1", n)
 			data := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00"), tiffASCII(0x9291, fraction)})
@@ -1919,7 +1919,7 @@ func TestSourceMetadataExifLongCompanions(t *testing.T) {
 			stamp, ok := sourceMetadataTimestamp(metadata, "created")
 			require.True(t, ok)
 			require.Equal(t, "2024:06:02 00:30:00", stamp.Raw)
-			if n < 1000000 {
+			if n <= 1<<20 {
 				require.Equal(t, "2024-06-02T00:30:00.111111111", stamp.Normalized)
 			} else {
 				require.Equal(t, "2024-06-02T00:30:00", stamp.Normalized)

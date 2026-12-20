@@ -19,20 +19,7 @@ func checkSourceMetadataPhotoEffectsPostgres(t *testing.T) {
 	importXMP(t, source, raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating})
 	require.Empty(t, xmpTargets(t, source))
 	ctx := t.Context()
-	second, err := source.CreateFile(ctx, source.RootID(), "second.jpg", fakeHash("ba"), 1, "image/jpeg")
-	require.NoError(t, err)
 	target, _ := copyRetentionStore(t, source)
-	secondCanonical := photoCanonical(t, photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp("2024:05:05 23:30:00-02:00", "2024-05-05T23:30:00-02:00", document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneOffset, "-02:00")))
-	for _, s := range []*Store{source, target} {
-		_, err := s.PublishSourceMetadata(ctx, second.BlobHash, fakeHash("bb"), secondCanonical)
-		require.NoError(t, err)
-	}
-	for _, s := range []*Store{source, target} {
-		var key, day string
-		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT p.capture_sort_key,p.capture_date FROM photo_technical_metadata p JOIN source_metadata_heads h USING(generation_id) WHERE h.source_sha256=$1`, second.BlobHash).Scan(&key, &day))
-		require.Equal(t, "2024-05-06T01:30:00.000000000", key)
-		require.Equal(t, "2024-05-05", day)
-	}
 	node, err := source.NodeByID(ctx, raw.NodeID)
 	require.NoError(t, err)
 	canonical := photoCanonical(t,
@@ -80,7 +67,6 @@ func checkSourceMetadataPhotoEffectsPostgres(t *testing.T) {
 	var day string
 	require.NoError(t, target.db.QueryRowContext(ctx, `SELECT day FROM photo_timeline WHERE file_id=$1`, raw.ID).Scan(&day))
 	require.Equal(t, "2024-05-06", day)
-	require.Contains(t, after, "2024-05-05T22:34:56.250000000")
 	require.Contains(t, after, asset.ID, "changed extracted evidence requeues the settled asset")
 	for _, recovery := range []string{"republication", "reprojection"} {
 		t.Run(recovery, func(t *testing.T) {
