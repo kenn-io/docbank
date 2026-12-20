@@ -138,6 +138,46 @@ it.each([false, true])(
   },
 );
 
+it("disables Redact PDF while a reader step is pending", async () => {
+  history.replaceState(null, "", `/#${credentials}`);
+  const items = [
+    { ...node, id: 10, name: "a.pdf", path: "/a.pdf", mime_type: "application/pdf" },
+    { ...node, id: 12, name: "b.pdf", path: "/b.pdf", mime_type: "application/pdf" },
+  ];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  api((url) => {
+    if (url === "/api/v1/pages/runtime") return Response.json({ runtime_available: true });
+    if (url.includes("/children"))
+      return Response.json({ directory: root, items, total: 2, limit: 1000, offset: 0 });
+    const item = items.find(({ id }) => url === `/api/v1/nodes/${id}`);
+    if (item?.id === 12) return held.then(() => Response.json(item));
+    return item && Response.json(item);
+  });
+  render(App);
+  await fireEvent.click(await screen.findByRole("cell", { name: "a.pdf" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+  const dialog = await screen.findByRole("dialog", { name: "Read a.pdf" });
+  const redact = await within(dialog).findByRole<HTMLButtonElement>("button", {
+    name: "Redact PDF",
+  });
+  await waitFor(() => expect(redact.disabled).toBe(false));
+  await fireEvent.click(
+    within(within(dialog).getByRole("navigation", { name: "Reader navigation" })).getByRole(
+      "button",
+      { name: "Next" },
+    ),
+  );
+  expect(redact.disabled).toBe(true);
+  release();
+  await screen.findByRole("dialog", { name: "Read b.pdf" });
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole<HTMLButtonElement>("button", { name: "Redact PDF" }).disabled,
+    ).toBe(false),
+  );
+});
+
 it.each([
   {
     kind: "purged version",

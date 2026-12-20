@@ -46,6 +46,7 @@
       canPrevious: boolean;
       canNext: boolean;
       expired: boolean;
+      stepping: boolean;
       error: string;
     };
     onstep?: (direction: "previous" | "next") => void | Promise<void>;
@@ -142,7 +143,7 @@
     {#if redactionAction}
       <span bind:this={reviewTrigger}>
         <AppTooltip text={redactionDisabled}>
-          <Button disabled={!!redactionDisabled} onclick={() => (redacting = true)}
+          <Button disabled={!!redactionDisabled || navigation?.stepping} onclick={() => (redacting = true)}
             >Redact PDF</Button
           >
         </AppTooltip>

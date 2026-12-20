@@ -2009,6 +2009,7 @@
         canPrevious: snapshot.canNavigate("previous", rowHasReader),
         canNext: snapshot.canNavigate("next", rowHasReader),
         expired: snapshot.state.status === "expired",
+        stepping: !!readerStep,
         error:
           error ||
           (snapshot.state.error === readerStaleError ? "" : snapshot.state.error?.message) ||
@@ -2022,6 +2023,7 @@
         canPrevious: !!liveReaderTarget("previous"),
         canNext: !!liveReaderTarget("next"),
         expired: false,
+        stepping: !!readerStep,
         error,
       };
     }
