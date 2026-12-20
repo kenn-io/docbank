@@ -238,7 +238,7 @@ automatically uploading the source again. A late or stale worker cannot publish
 over newer authority, and rendition attachment changes publish together with
 lexical serving generation changes.
 
-Within a vault, identical ordered embedding inputs can reuse retained vectors when the binding, input policy, and vector space are compatible. Providers that receive input keys, headings, and spans require those fields to match; the OpenAI-compatible, local photo, Cohere, and Gemini providers reuse rendered inputs without them. Concurrent builds for the same key in one process wait for the first build. Processing status sums reused rows and provider calls across attempts of each selected embedding job.
+Within a vault, identical ordered rendered inputs reuse retained vectors when the binding, input fingerprint, and vector space match, and also the input keys, headings, and spans for providers that receive them. Concurrent builds for the same inputs in one process wait for the first.
 
 Embedding inputs, vector sets, and version-specific embedding sets are also
 immutable records. Because each embedding binding has its own active head, an

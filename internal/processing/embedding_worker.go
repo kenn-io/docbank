@@ -364,30 +364,17 @@ type embeddingAuthorizationHolds struct {
 }
 
 func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
-	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]time.Time), hidden: make(map[embeddingCredential]time.Time), endpoints: make(map[string]string), endpointRefs: make(map[string]int)}
+	return &embeddingAuthorizationHolds{builds: make(map[string]chan struct{}), items: make(map[embeddingCredential]time.Time), hidden: make(map[embeddingCredential]time.Time), endpoints: make(map[string]string), endpointRefs: make(map[string]int)}
 }
 
 func (holds *embeddingAuthorizationHolds) lockBuild(ctx context.Context, work EmbeddingWork) (func(), error) {
-	keyData, err := json.Marshal(struct {
-		Vault, Binding, VectorSpace, Fingerprint string
-		Kind                                     document.EmbeddingInputKind
-		Checksums                                []string
-	}{work.VaultID, work.Binding.Name, work.VectorSpaceID, work.EmbeddingInputFingerprint, work.Binding.InputKind, func() []string {
-		checksums := make([]string, len(work.InputGeneration.Inputs))
-		for i, input := range work.InputGeneration.Inputs {
-			checksums[i] = input.RenderedChecksum
-		}
-		return checksums
-	}()})
-	if err != nil {
-		return nil, err
+	parts := []string{work.VaultID, work.Binding.Name, work.VectorSpaceID, work.EmbeddingInputFingerprint, string(work.Binding.InputKind)}
+	for _, input := range work.InputGeneration.Inputs {
+		parts = append(parts, input.RenderedChecksum)
 	}
-	key := workerHashBytes(keyData)
+	key := workerHashBytes([]byte(strings.Join(parts, "\x00")))
 	for {
 		holds.mu.Lock()
-		if holds.builds == nil {
-			holds.builds = make(map[string]chan struct{})
-		}
 		if wait := holds.builds[key]; wait != nil {
 			holds.mu.Unlock()
 			select {
@@ -1679,26 +1666,15 @@ func (worker *EmbeddingWorker) reuseVectors(ctx context.Context, work EmbeddingW
 				return document.EmbeddingResult{}, false, err
 			}
 			if !worker.providerSeesOnlyRenderedInput(work.Descriptor) {
+				currentInputs, err := embeddingGenerationInputs(*generation, work.Descriptor.ModelInput)
+				if err != nil {
+					return document.EmbeddingResult{}, false, err
+				}
 				retainedGeneration, err := hydrateEmbeddingGeneration(ctx, worker.generationBlobs, retained.InputGeneration)
 				if err != nil {
 					continue
 				}
-				decode := func(g store.EmbeddingInputGenerationRecord) ([]document.EmbeddingInput, error) {
-					parsed, err := document.DecodeEmbeddingInputGeneration(g.GenerationJSON, document.EmbeddingInputGenerationDecodeBounds{MaxEncodedBytes: g.GenerationEncodedSize, MaxInputs: len(g.Inputs)})
-					if err != nil {
-						return nil, err
-					}
-					return parsed.ToEmbeddingInputs(work.Descriptor.ModelInput)
-				}
-				currentInputs, err := decode(*generation)
-				if err != nil {
-					return document.EmbeddingResult{}, false, errors.Join(ErrEmbeddingInputRejected, err)
-				}
-				retainedInputs, err := decode(retainedGeneration)
-				if err != nil || len(currentInputs) != len(retainedInputs) {
-					continue
-				}
-				if !sameEmbeddingInputMetadata(currentInputs, retainedInputs) {
+				if retainedInputs, err := embeddingGenerationInputs(retainedGeneration, work.Descriptor.ModelInput); err != nil || !sameEmbeddingInputMetadata(currentInputs, retainedInputs) {
 					continue
 				}
 			}
@@ -1735,16 +1711,7 @@ func sameEmbeddingInputMetadata(a, b []document.EmbeddingInput) bool {
 
 // These adapters keep keys local and send rendered input without them.
 func (worker *EmbeddingWorker) providerSeesOnlyRenderedInput(descriptor document.EmbeddingDescriptor) bool {
-	runtime, ok := worker.runtime.(*ProviderEmbeddingRuntime)
-	if !ok {
-		registry, ok := worker.runtime.(*EmbeddingRuntimeRegistry)
-		if !ok {
-			return false
-		}
-		registry.mu.RLock()
-		runtime, _ = registry.runtimes[descriptor.Fingerprint].(*ProviderEmbeddingRuntime)
-		registry.mu.RUnlock()
-	}
+	runtime := worker.providerRuntime(descriptor)
 	if runtime == nil {
 		return false
 	}
@@ -1756,17 +1723,22 @@ func (worker *EmbeddingWorker) providerSeesOnlyRenderedInput(descriptor document
 	}
 }
 
-func (worker *EmbeddingWorker) semanticVectorIdentity(descriptor document.EmbeddingDescriptor) string {
+func (worker *EmbeddingWorker) providerRuntime(descriptor document.EmbeddingDescriptor) *ProviderEmbeddingRuntime {
 	runtime, ok := worker.runtime.(*ProviderEmbeddingRuntime)
 	if !ok {
 		registry, ok := worker.runtime.(*EmbeddingRuntimeRegistry)
 		if !ok {
-			return ""
+			return nil
 		}
 		registry.mu.RLock()
 		runtime, _ = registry.runtimes[descriptor.Fingerprint].(*ProviderEmbeddingRuntime)
 		registry.mu.RUnlock()
 	}
+	return runtime
+}
+
+func (worker *EmbeddingWorker) semanticVectorIdentity(descriptor document.EmbeddingDescriptor) string {
+	runtime := worker.providerRuntime(descriptor)
 	if runtime == nil || !reflect.DeepEqual(runtime.provider.Descriptor(), descriptor) {
 		return ""
 	}

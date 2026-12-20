@@ -441,7 +441,7 @@ revise this envelope.
 
 ## Logical metadata portability
 
-Embedding sets remain attached to their own content versions, even when they reuse retained vectors from the same vault, binding, input fingerprint, and rendered inputs. Providers that receive keys, headings, and spans require those fields to match; concurrent builds coalesce within one process.
+Embedding sets remain attached to their own content versions, even when they reuse retained vectors from the same vault, binding, input fingerprint, and rendered inputs.
 
 ### Photo asset authority
 
