@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json/v2"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,17 +79,40 @@ func testLegacyProfileReuse(t *testing.T, s *Store, modelInput *document.ModelIn
 	require.NoError(t, err)
 	job, err := s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{ContentVersionID: version, Profile: profile, BindingID: binding.Name, Descriptor: descriptor, VectorSpaceID: testSHA256([]byte("new-space")), InputGeneration: retained.InputGeneration, Authorization: consent})
 	require.NoError(t, err)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET receipt_json=$1 WHERE job_id=$2`, "{malformed", job.ID)
+	require.NoError(t, err)
+	status, err := s.EmbeddingJobByID(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Zero(t, status.ProviderCalls)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET receipt_json=NULL WHERE job_id=$1`, job.ID)
+	require.NoError(t, err)
 	_, work, claimed, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker:producer-reuse", time.Now(), time.Minute, []string{descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, claimed)
-	found, err := s.FindReusableEmbeddingSet(t.Context(), work, "", "")
+	found, err := s.FindReusableEmbeddingSet(t.Context(), work, "", "", false)
 	require.NoError(t, err)
 	require.Equal(t, retained.ID, found.ID)
+	other := work
+	other.ContentVersionID = "another-version"
+	other.InputGeneration.Inputs = append([]EmbeddingInputReference(nil), work.InputGeneration.Inputs...)
+	other.InputGeneration.Inputs[0].ID = "another-input"
+	found, err = s.FindReusableEmbeddingSet(t.Context(), other, "", "", false)
+	require.NoError(t, err)
+	require.Equal(t, retained.ID, found.ID)
+	_, err = s.FindReusableEmbeddingSet(t.Context(), other, "", "", true)
+	require.ErrorIs(t, err, ErrNotFound)
+	other.VaultID = "00000000-0000-4000-8000-000000000001"
+	_, err = s.FindReusableEmbeddingSet(t.Context(), other, "", "", false)
+	require.ErrorIs(t, err, ErrNotFound)
+	other.VaultID = work.VaultID
+	other.InputGeneration.Inputs[0].RenderedChecksum = testSHA256([]byte("different"))
+	_, err = s.FindReusableEmbeddingSet(t.Context(), other, "", "", false)
+	require.ErrorIs(t, err, ErrNotFound)
 	moved := work
 	moved.Descriptor.PolicyFingerprint = testSHA256([]byte("moved-endpoint-policy"))
 	moved.Descriptor, err = document.NewEmbeddingDescriptor(moved.Descriptor)
 	require.NoError(t, err)
-	found, err = s.FindReusableEmbeddingSet(t.Context(), moved, "", "")
+	found, err = s.FindReusableEmbeddingSet(t.Context(), moved, "", "", false)
 	if reusedAfterPolicyChange {
 		require.NoError(t, err)
 		require.Equal(t, retained.ID, found.ID)
@@ -98,7 +122,7 @@ func testLegacyProfileReuse(t *testing.T, s *Store, modelInput *document.ModelIn
 	work.Descriptor.ModelRevision = "other-revision"
 	work.Descriptor, err = document.NewEmbeddingDescriptor(work.Descriptor)
 	require.NoError(t, err)
-	_, err = s.FindReusableEmbeddingSet(t.Context(), work, "", "")
+	_, err = s.FindReusableEmbeddingSet(t.Context(), work, "", "", false)
 	require.ErrorIs(t, err, ErrNotFound)
 }
 
@@ -285,4 +309,30 @@ func checkAutomaticVideoEmbeddingReconciliation(t *testing.T, open func(*testing
 	_, _, ok, err = s.ClaimEmbeddingWork(ctx, manualJob.ID, "manual-worker", checkAt, time.Minute, request.DescriptorFingerprints)
 	require.NoError(t, err)
 	require.True(t, ok, "explicit job becomes claimable once the automatic lease ends")
+}
+
+func TestEmbeddingReusableInputs(t *testing.T) {
+	a := []EmbeddingInputReference{{ID: "a", RenderedChecksum: "first"}, {ID: "b", RenderedChecksum: "second"}}
+	b := []EmbeddingInputReference{{ID: "c", RenderedChecksum: "first"}, {ID: "d", RenderedChecksum: "second"}}
+	require.True(t, reusableEmbeddingInputs(a, b, false))
+	require.False(t, reusableEmbeddingInputs(a, b, true))
+	b[0], b[1] = b[1], b[0]
+	require.False(t, reusableEmbeddingInputs(a, b, false))
+}
+
+func TestEmbeddingReusableCandidateIndex(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+reusableEmbeddingCandidatesSQL, "checksum", "vault", "binding", "kind", "", "fingerprint", 0, "checksum", 1)
+	require.NoError(t, err)
+	defer rows.Close()
+	var details []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		details = append(details, detail)
+	}
+	require.NoError(t, rows.Err())
+	require.Contains(t, strings.Join(details, "\n"), "embedding_generation_inputs_checksum")
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -49,7 +50,7 @@ type EmbeddingWork = store.EmbeddingJobWork
 type EmbeddingAttemptReceipt = store.EmbeddingAttemptReceipt
 
 type embeddingWorkerCatalog interface {
-	FindReusableEmbeddingSet(ctx context.Context, work store.EmbeddingJobWork, after, semanticID string) (store.EmbeddingSetRecord, error)
+	FindReusableEmbeddingSet(ctx context.Context, work store.EmbeddingJobWork, after, semanticID string, matchIDs bool) (store.EmbeddingSetRecord, error)
 	WriteRevision() uint64
 	ReconcileEmbeddingJobs(ctx context.Context, request store.EmbeddingReconcileRequest) (store.EmbeddingReconcileResult, error)
 	ClaimNextEmbeddingWorkExcluding(ctx context.Context, owner string, at time.Time, lease time.Duration, fingerprints, excluded []string) (EmbeddingWorkClaim, EmbeddingWork, bool, error)
@@ -349,6 +350,7 @@ type embeddingCredential struct {
 
 type embeddingAuthorizationHolds struct {
 	mu            sync.Mutex
+	builds        map[string]chan struct{}
 	items         map[embeddingCredential]time.Time
 	hidden        map[embeddingCredential]time.Time
 	endpoints     map[string]string
@@ -361,6 +363,43 @@ type embeddingAuthorizationHolds struct {
 
 func newEmbeddingAuthorizationHolds() *embeddingAuthorizationHolds {
 	return &embeddingAuthorizationHolds{items: make(map[embeddingCredential]time.Time), hidden: make(map[embeddingCredential]time.Time), endpoints: make(map[string]string), endpointRefs: make(map[string]int)}
+}
+
+func (holds *embeddingAuthorizationHolds) lockBuild(ctx context.Context, work EmbeddingWork) (func(), error) {
+	keyData, err := json.Marshal(struct {
+		Vault, Binding, VectorSpace, Fingerprint string
+		Kind                                     document.EmbeddingInputKind
+		Checksums                                []string
+	}{work.VaultID, work.Binding.Name, work.VectorSpaceID, work.EmbeddingInputFingerprint, work.Binding.InputKind, func() []string {
+		checksums := make([]string, len(work.InputGeneration.Inputs))
+		for i, input := range work.InputGeneration.Inputs {
+			checksums[i] = input.RenderedChecksum
+		}
+		return checksums
+	}()})
+	if err != nil {
+		return nil, err
+	}
+	key := workerHashBytes(keyData)
+	for {
+		holds.mu.Lock()
+		if holds.builds == nil {
+			holds.builds = make(map[string]chan struct{})
+		}
+		if wait := holds.builds[key]; wait != nil {
+			holds.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		holds.builds[key] = done
+		holds.mu.Unlock()
+		return func() { holds.mu.Lock(); delete(holds.builds, key); close(done); holds.mu.Unlock() }, nil
+	}
 }
 
 func (holds *embeddingAuthorizationHolds) credentialForBinding(binding document.EmbeddingBindingV1) embeddingCredential {
@@ -982,11 +1021,22 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 			break
 		}
 	}
-	started := worker.clock().UTC()
 	receipt := EmbeddingAttemptReceipt{AttemptID: claim.AttemptID, ProviderFingerprint: work.Descriptor.Fingerprint,
 		ProfileFingerprint: work.ProcessingProfile.Fingerprint, BindingID: work.Binding.Name,
 		InputKind: work.Binding.InputKind, Rows: len(work.InputGeneration.Inputs), Dimensions: work.Descriptor.Dimension}
 	leaseCtx, stopLease := worker.keepEmbeddingLease(ctx, claim)
+	unlock, lockErr := worker.holds.lockBuild(leaseCtx, work)
+	if lockErr != nil {
+		stopLease()
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := worker.gate.MutateContext(releaseCtx, func() error { return worker.catalog.ReleaseEmbeddingWork(releaseCtx, claim, worker.clock().UTC()) }); err != nil {
+			return ErrEmbeddingPersistence
+		}
+		return lockErr
+	}
+	defer unlock()
+	started := worker.clock().UTC()
 	attemptCtx, cancelAttempt := context.WithTimeout(leaseCtx, worker.attemptLifetime)
 	defer func() {
 		// The provider's time budget must not cancel the context needed to
@@ -1031,6 +1081,9 @@ func (worker *EmbeddingWorker) processClaim(ctx context.Context, claim Embedding
 	} else if err == nil && reused {
 		var fence *store.ProviderEgressFence
 		authorization, fence, err = worker.catalog.BeginEmbeddingProviderEgress(attemptCtx, claim, work, nil, worker.clock().UTC())
+		if err == nil {
+			receipt.ReusedRows = len(result.Vectors)
+		}
 		if fence != nil {
 			fence.Close()
 		}
@@ -1599,7 +1652,7 @@ func embeddingInterfaceNil(value any) bool {
 
 func (worker *EmbeddingWorker) reuseVectors(ctx context.Context, work EmbeddingWork, generation *store.EmbeddingInputGenerationRecord) (document.EmbeddingResult, bool, error) {
 	for after, semanticID := "", worker.semanticVectorIdentity(work.Descriptor); ; {
-		retained, err := worker.catalog.FindReusableEmbeddingSet(ctx, work, after, semanticID)
+		retained, err := worker.catalog.FindReusableEmbeddingSet(ctx, work, after, semanticID, !worker.providerSeesOnlyRenderedInput(work.Descriptor))
 		if errors.Is(err, store.ErrNotFound) {
 			return document.EmbeddingResult{}, false, nil
 		}
@@ -1623,6 +1676,30 @@ func (worker *EmbeddingWorker) reuseVectors(ctx context.Context, work EmbeddingW
 			if err != nil {
 				return document.EmbeddingResult{}, false, err
 			}
+			if !worker.providerSeesOnlyRenderedInput(work.Descriptor) {
+				retainedGeneration, err := hydrateEmbeddingGeneration(ctx, worker.generationBlobs, retained.InputGeneration)
+				if err != nil {
+					continue
+				}
+				decode := func(g store.EmbeddingInputGenerationRecord) ([]document.EmbeddingInput, error) {
+					parsed, err := document.DecodeEmbeddingInputGeneration(g.GenerationJSON, document.EmbeddingInputGenerationDecodeBounds{MaxEncodedBytes: g.GenerationEncodedSize, MaxInputs: len(g.Inputs)})
+					if err != nil {
+						return nil, err
+					}
+					return parsed.ToEmbeddingInputs(work.Descriptor.ModelInput)
+				}
+				currentInputs, err := decode(*generation)
+				if err != nil {
+					return document.EmbeddingResult{}, false, errors.Join(ErrEmbeddingInputRejected, err)
+				}
+				retainedInputs, err := decode(retainedGeneration)
+				if err != nil || len(currentInputs) != len(retainedInputs) {
+					continue
+				}
+				if !sameEmbeddingInputMetadata(currentInputs, retainedInputs) {
+					continue
+				}
+			}
 		}
 		result := document.EmbeddingResult{Vectors: make([]document.EmbeddingVector, len(decoded.InputKeys))}
 		for i, key := range decoded.InputKeys {
@@ -1639,6 +1716,41 @@ func (worker *EmbeddingWorker) reuseVectors(ctx context.Context, work EmbeddingW
 			}
 		}
 		return result, true, nil
+	}
+}
+
+func sameEmbeddingInputMetadata(a, b []document.EmbeddingInput) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !slices.Equal(a[i].HeadingPath, b[i].HeadingPath) || !slices.Equal(a[i].SourceSpans, b[i].SourceSpans) {
+			return false
+		}
+	}
+	return true
+}
+
+// Only this adapter keeps keys local and sends model input without them.
+func (worker *EmbeddingWorker) providerSeesOnlyRenderedInput(descriptor document.EmbeddingDescriptor) bool {
+	runtime, ok := worker.runtime.(*ProviderEmbeddingRuntime)
+	if !ok {
+		registry, ok := worker.runtime.(*EmbeddingRuntimeRegistry)
+		if !ok {
+			return false
+		}
+		registry.mu.RLock()
+		runtime, _ = registry.runtimes[descriptor.Fingerprint].(*ProviderEmbeddingRuntime)
+		registry.mu.RUnlock()
+	}
+	if runtime == nil {
+		return false
+	}
+	switch runtime.provider.(type) {
+	case *openaicompat.Client, *document.LocalPhotoProvider:
+		return true
+	default:
+		return false
 	}
 }
 

@@ -1173,6 +1173,8 @@ CREATE TABLE {{schema}}.embedding_generation_inputs (
     UNIQUE (generation_id, input_order)
 );
 
+CREATE INDEX embedding_generation_inputs_checksum ON {{schema}}.embedding_generation_inputs(rendered_checksum, input_order, generation_id);
+
 CREATE TABLE {{schema}}.embedding_explicit_requests (
     generation_id TEXT COLLATE "C" NOT NULL,
     binding_id    TEXT COLLATE "C" NOT NULL,

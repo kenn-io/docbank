@@ -376,6 +376,8 @@ type Job struct {
 }
 
 type Status struct {
+	ReusedRows        int
+	ProviderCalls     int
 	JobID             string
 	State             string
 	Phase             string
@@ -1693,6 +1695,8 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 	}
 	for index, embedding := range embeddings {
 		status.EmbeddingJobIDs[index] = embedding.ID
+		status.ReusedRows += embedding.ReusedRows
+		status.ProviderCalls += embedding.ProviderCalls
 		if embedding.State == statusCompleted || embeddingJobSatisfied(embedding) {
 			status.CompletedBindings++
 		}

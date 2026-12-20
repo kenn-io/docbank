@@ -203,6 +203,8 @@ type ProcessingJob struct {
 }
 
 type ProcessingStatus struct {
+	ReusedRows        int      `json:"reused_rows" minimum:"0"`
+	ProviderCalls     int      `json:"provider_calls" minimum:"0"`
 	JobID             string   `json:"job_id" pattern:"^[0-9a-f]{64}$"`
 	State             string   `json:"state"`
 	Phase             string   `json:"phase"`

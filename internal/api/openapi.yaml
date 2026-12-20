@@ -18072,9 +18072,19 @@ components:
           type: string
         phase:
           type: string
+        provider_calls:
+          format: int64
+          minimum: 0
+          type: integer
+        reused_rows:
+          format: int64
+          minimum: 0
+          type: integer
         state:
           type: string
       required:
+        - reused_rows
+        - provider_calls
         - job_id
         - state
         - phase

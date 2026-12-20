@@ -83,6 +83,8 @@ type EmbeddingJob struct{ ID string }
 // to select sibling bindings, and excludes principals, source names, provider
 // payloads, and complete receipts.
 type EmbeddingJobStatus struct {
+	ReusedRows                   int
+	ProviderCalls                int
 	ID                           string
 	ContentVersionID             string
 	ProfileFingerprint           string
@@ -137,6 +139,7 @@ type EmbeddingAttemptReceipt struct {
 	Rows                int
 	Dimensions          int
 	ProviderCalls       int
+	ReusedRows          int
 	Retries             int
 	Elapsed             time.Duration
 	FailureCode         string
@@ -324,20 +327,21 @@ func (s *Store) EmbeddingJobByID(ctx context.Context, id string) (EmbeddingJobSt
 		return EmbeddingJobStatus{}, fmt.Errorf("embedding job: %w", ErrNotFound)
 	}
 	var status EmbeddingJobStatus
-	var failure sql.NullString
+	var failure, receipt sql.NullString
 	err := s.db.QueryRowContext(ctx, `SELECT j.job_id,j.content_version_id,j.profile_fingerprint,j.binding_id,j.state,j.failure_code,j.claim_count,
-		j.authorization_grant_id,j.authorization_incarnation_id,j.authorization_revocation_fence,
+		j.authorization_grant_id,j.authorization_incarnation_id,j.authorization_revocation_fence,j.receipt_json,
 		`+embeddingJobSatisfiedSQL+`
 		FROM embedding_jobs j WHERE j.job_id=$1`, id).Scan(&status.ID, &status.ContentVersionID,
 		&status.ProfileFingerprint, &status.BindingID, &status.State, &failure, &status.ClaimCount,
 		&status.AuthorizationGrantID,
-		&status.AuthorizationIncarnationID, &status.AuthorizationRevocationFence, &status.Satisfied)
+		&status.AuthorizationIncarnationID, &status.AuthorizationRevocationFence, &receipt, &status.Satisfied)
 	if errors.Is(err, sql.ErrNoRows) {
 		return EmbeddingJobStatus{}, ErrNotFound
 	}
 	if err != nil {
 		return EmbeddingJobStatus{}, fmt.Errorf("reading embedding job status: %w", err)
 	}
+	status.ReusedRows, status.ProviderCalls = receiptCounts(receipt)
 	if failure.Valid {
 		status.FailureCode = EmbeddingFailureCode(failure.String)
 	}
@@ -388,7 +392,7 @@ func (s *Store) embeddingJobsForVersionProfile(ctx context.Context, versionID,
 		return nil, err
 	}
 	query := `SELECT j.job_id,j.content_version_id,j.profile_fingerprint,j.binding_id,j.state,j.failure_code,j.claim_count,
-		j.authorization_grant_id,j.authorization_incarnation_id,j.authorization_revocation_fence,
+		j.authorization_grant_id,j.authorization_incarnation_id,j.authorization_revocation_fence,j.receipt_json,
 		` + embeddingJobSatisfiedSQL + `
 		FROM embedding_jobs j JOIN embedding_input_generations g ON g.generation_id=j.generation_id
 		WHERE j.content_version_id=$1 AND j.profile_fingerprint=$2
@@ -415,13 +419,14 @@ func (s *Store) embeddingJobsForVersionProfile(ctx context.Context, versionID,
 	var result []EmbeddingJobStatus
 	for rows.Next() {
 		var status EmbeddingJobStatus
-		var failure sql.NullString
+		var failure, receipt sql.NullString
 		if err := rows.Scan(&status.ID, &status.ContentVersionID, &status.ProfileFingerprint,
 			&status.BindingID, &status.State, &failure, &status.ClaimCount, &status.AuthorizationGrantID,
 			&status.AuthorizationIncarnationID,
-			&status.AuthorizationRevocationFence, &status.Satisfied); err != nil {
+			&status.AuthorizationRevocationFence, &receipt, &status.Satisfied); err != nil {
 			return nil, err
 		}
+		status.ReusedRows, status.ProviderCalls = receiptCounts(receipt)
 		if failure.Valid {
 			status.FailureCode = EmbeddingFailureCode(failure.String)
 		}
@@ -926,16 +931,30 @@ func (s *Store) finishEmbeddingWork(ctx context.Context, claim EmbeddingJobClaim
 	})
 }
 
+func receiptCounts(value sql.NullString) (int, int) {
+	var receipt EmbeddingAttemptReceipt
+	if value.Valid {
+		_ = json.Unmarshal([]byte(value.String), &receipt)
+	}
+	return receipt.ReusedRows, receipt.ProviderCalls
+}
+
 func finishEmbeddingWorkTx(ctx context.Context, tx *sql.Tx, vaultID string, claim EmbeddingJobClaim, work EmbeddingJobWork, state string,
 	code EmbeddingFailureCode, receipt EmbeddingAttemptReceipt, at, available time.Time, postgres bool,
 ) error {
+	var previous sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT receipt_json FROM embedding_jobs WHERE job_id=$1`, claim.AttemptID).Scan(&previous); err != nil {
+		return err
+	}
+	_, calls := receiptCounts(previous)
+	receipt.ProviderCalls += calls
 	encoded, err := json.Marshal(struct {
 		AttemptID, ProviderFingerprint, ProfileFingerprint, BindingID, InputKind, FailureCode string
-		Rows, Dimensions, ProviderCalls, Retries                                              int
+		Rows, Dimensions, ProviderCalls, ReusedRows, Retries                                  int
 		ElapsedNanoseconds                                                                    int64
 	}{receipt.AttemptID, receipt.ProviderFingerprint, receipt.ProfileFingerprint, receipt.BindingID,
 		string(receipt.InputKind), receipt.FailureCode, receipt.Rows, receipt.Dimensions,
-		receipt.ProviderCalls, receipt.Retries, receipt.Elapsed.Nanoseconds()})
+		receipt.ProviderCalls, receipt.ReusedRows, receipt.Retries, receipt.Elapsed.Nanoseconds()})
 	if err != nil {
 		return err
 	}
