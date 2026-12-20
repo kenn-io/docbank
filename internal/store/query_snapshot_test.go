@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -36,7 +37,7 @@ func checkQueryDocumentIDs(t *testing.T, s *Store) {
 	t.Run("VersionLookupPlan", func(t *testing.T) {
 		checkDocumentVersionLookupPlan(t, s, file.CurrentVersionID)
 	})
-	nodeID := fmt.Sprint(file.ID)
+	nodeID := strconv.FormatInt(file.ID, 10)
 	for _, id := range []string{nodeID, file.CurrentVersionID} {
 		result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "id:"+id)})
 		require.NoError(t, err)
@@ -53,7 +54,7 @@ func checkQueryDocumentIDs(t *testing.T, s *Store) {
 		require.ErrorAs(t, err, &positioned)
 		require.Equal(t, id, value.Text[positioned.Offset:positioned.End])
 	}
-	unknown(fmt.Sprint(s.RootID()))
+	unknown(strconv.FormatInt(s.RootID(), 10))
 	unknown("999999")
 	updated, _, err := s.ReplaceContent(ctx, file.ID, file.Revision, fakeHash("new"), 4, "text/plain")
 	require.NoError(t, err)
