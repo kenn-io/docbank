@@ -16,7 +16,7 @@ import (
 
 var findConflictsTool = toolDefinition{
 	name: "find_conflicts", title: "Find differing figures",
-	description: "Compare money, percentages, and durations in whole source sentences located by lexical search excerpts with otherwise identical sentence text. Returns disagreements as leads to inspect, with source dates and evidence IDs. Skips ambiguous or incomplete sentences and name-only evidence; never chooses a winner.",
+	description: "Compare money, percentages, and durations in whole source sentences located by lexical search excerpts with otherwise identical sentence text. Requires a profile and one scope; omit mode and use a limit of 1–20. Check compared, truncated, and quoted sources. NOT_COMPARABLE means no comparable pair; NO_CONFLICT means no differing figures among comparable pairs. Neither chooses a winner.",
 	schemas:     findConflictsSchemas,
 }
 

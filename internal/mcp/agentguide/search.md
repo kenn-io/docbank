@@ -38,6 +38,29 @@ matched. It does not mean the excerpt answers the question. `NO_MATCH` does
 not prove the vault lacks an answer, and `INCOMPLETE_COVERAGE` means evidence
 may be missing.
 
+To compare figures in a single scope, call `find_conflicts` with a configured
+profile, for example:
+
+```json
+{"query":"cooling period","profile":"local","filters":{},"limit":10}
+```
+
+Select exactly one scope: `filters` or `content_version_ids`. The example's
+empty filters select all current live files. The tool searches lexically;
+omit `mode`, which it does not accept. `limit` must be between 1 and 20.
+
+For passages saying "The cooling period is 7 days." and "The cooling period
+is 15 days.", the tool can return `CONFLICTING` with both quoted sentences.
+Check each passage's `compared` flag and the result's `truncated` flag: an
+uncompared passage or truncated search can leave the comparison incomplete.
+Use each figure's `passage` number to find its source in `passages`, then
+verify the quote and its context against that node and version.
+
+`NOT_COMPARABLE` means the tool found no comparable pair; `NO_CONFLICT` means
+it compared at least one pair and found no differing figures. Neither status
+establishes which source is correct. Even a conflict is a lead, not a choice
+of the authoritative source.
+
 Search results include exact node/version identities. Call `get_document` with
 that pair, select an active rendition, and use `read_rendition_text` to verify text.
 For outlines or focused sections use `get_text_outline` and `read_text_section`.
