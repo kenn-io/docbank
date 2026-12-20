@@ -182,8 +182,8 @@ func TestEditFailureAndConcurrentReplacementDoNotOverwrite(t *testing.T) {
 }
 
 func TestEditRecoverConflict(t *testing.T) {
-	for _, occupied := range []bool{false, true} {
-		t.Run(fmt.Sprintf("occupied=%t", occupied), func(t *testing.T) {
+	for _, failure := range []string{"", "occupied", "missing-parent"} {
+		t.Run(failure, func(t *testing.T) {
 			tmp := t.TempDir()
 			for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
 				t.Setenv(key, tmp)
@@ -192,7 +192,9 @@ func TestEditRecoverConflict(t *testing.T) {
 			initial := writeSourceFile(t, "notes.txt", "initial text")
 			_, err := runCLI(t, "add", initial, "--dest", "/inbox")
 			require.NoError(t, err)
-			path := filepath.Join(t.TempDir(), "draft.txt")
+			parent := filepath.Join(t.TempDir(), "destination")
+			require.NoError(t, os.Mkdir(parent, 0o700))
+			path := filepath.Join(parent, "draft.txt")
 			setEditHelper(t, "my draft")
 			editor := holdEditHelper(t)
 			done := make(chan editResult, 1)
@@ -209,14 +211,16 @@ func TestEditRecoverConflict(t *testing.T) {
 			sum := sha256.Sum256(content)
 			_, err = c.ReplaceContent(t.Context(), node.ID, node.Revision, node.MimeType, hex.EncodeToString(sum[:]), int64(len(content)), bytes.NewReader(content))
 			require.NoError(t, err)
-			if occupied {
+			if failure == "occupied" {
 				require.NoError(t, os.WriteFile(path, []byte("existing"), 0o600))
+			} else if failure == "missing-parent" {
+				require.NoError(t, os.Remove(parent))
 			}
 			release()
 			result := <-done
 			require.Equal(t, exitStale, commandExitCode(result.err, true))
 			hint := commandErrorHint(editCmd, result.err, exitStale, true)
-			if occupied {
+			if failure != "" {
 				assert.Contains(t, hint, "The full draft is at")
 				dirs, err := filepath.Glob(filepath.Join(tmp, "docbank-edit-*"))
 				require.NoError(t, err)
@@ -226,6 +230,7 @@ func TestEditRecoverConflict(t *testing.T) {
 				require.Len(t, files, 1)
 				stage := filepath.Join(dirs[0], files[0].Name())
 				assert.Contains(t, hint, strconv.Quote(stage))
+				assert.Contains(t, hint, "Remove the directory "+strconv.Quote(dirs[0]))
 				data, err := os.ReadFile(stage)
 				require.NoError(t, err)
 				assert.Equal(t, "my draft", string(data))
@@ -234,10 +239,13 @@ func TestEditRecoverConflict(t *testing.T) {
 				assert.Contains(t, hint, "Local edits were saved to "+strconv.Quote(path))
 			}
 			data, err := os.ReadFile(path)
-			require.NoError(t, err)
-			if occupied {
+			if failure == "missing-parent" {
+				require.ErrorIs(t, err, os.ErrNotExist)
+			} else if failure == "occupied" {
+				require.NoError(t, err)
 				assert.Equal(t, "existing", string(data))
 			} else {
+				require.NoError(t, err)
 				assert.Equal(t, "my draft", string(data))
 				assertRecoveryPrivate(t, path)
 			}
@@ -318,6 +326,18 @@ func TestEditRecoverDestinationValidation(t *testing.T) {
 	require.NoError(t, err)
 	_, err = os.Stat(path)
 	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestEditRecoverEditorFailureReportsDiscardedDraft(t *testing.T) {
+	_ = setupVaultHome(t)
+	initial := writeSourceFile(t, "notes.txt", "initial text")
+	_, err := runCLI(t, "add", initial, "--dest", "/inbox")
+	require.NoError(t, err)
+	setEditHelper(t, "my draft")
+	t.Setenv("DOCBANK_EDIT_TEST_FAIL_AFTER_WRITE", "1")
+	_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", filepath.Join(t.TempDir(), "draft"))
+	require.ErrorContains(t, err, "editor")
+	assert.Contains(t, commandErrorHint(editCmd, err, commandExitCode(err, true), true), "discarded")
 }
 
 func TestEditDoesNotWaitForEditorChildInheritingStderr(t *testing.T) {
@@ -525,6 +545,9 @@ func runEditHelper() int {
 	}
 	if err := os.WriteFile(path, []byte(os.Getenv("DOCBANK_EDIT_TEST_CONTENT")), 0o600); err != nil {
 		return 24
+	}
+	if os.Getenv("DOCBANK_EDIT_TEST_FAIL_AFTER_WRITE") == "1" {
+		return 23
 	}
 	return 0
 }

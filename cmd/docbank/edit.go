@@ -103,7 +103,7 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 			if !published {
 				retErr = errors.Join(retErr, staging.close())
 				retErr = errors.Join(retErr, fmt.Errorf("saving local edits to %q: %w", recoverPath, err))
-				retErr = withHint(retErr, fmt.Sprintf("Local edits could not be saved to %q. The full draft is at %q. Remove it after copying it.", recoverPath, stagePath))
+				retErr = withHint(retErr, fmt.Sprintf("Local edits could not be saved to %q. The full draft is at %q. Remove the directory %q after copying it.", recoverPath, stagePath, staging.path))
 				return
 			}
 			if err != nil {
@@ -124,16 +124,8 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 		return fmt.Errorf("staging %q: %w", vaultPath, err)
 	}
 
-	// The editor command is deliberately selected by the local operator through
-	// a flag or environment; no remote or vault content reaches the executable.
-	process := exec.CommandContext( //nolint:gosec // executing the user's configured editor is this command's purpose
-		cmd.Context(), editor[0], append(editor[1:], stagePath)...,
-	)
-	process.Stdin = cmd.InOrStdin()
-	process.Stdout = cmd.OutOrStdout()
-	process.Stderr = editorStderrWriter(cmd.ErrOrStderr())
-	if err := process.Run(); err != nil {
-		return fmt.Errorf("editor %q failed: %w", editor[0], err)
+	if err := runEditor(cmd, editor, stagePath, node.BlobHash); err != nil {
+		return err
 	}
 
 	edited, editedPath, editedSize, err := openPutSource(stagePath)
@@ -239,6 +231,31 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 		return fmt.Errorf("writing edit result: %w", err)
 	}
 	return nil
+}
+
+// runEditor runs the editor on the staged draft. When it fails after changing
+// the draft, the hint says the draft is discarded.
+func runEditor(cmd *cobra.Command, editor []string, stagePath, originalHash string) error {
+	// The editor command is deliberately selected by the local operator through
+	// a flag or environment; no remote or vault content reaches the executable.
+	process := exec.CommandContext( //nolint:gosec // executing the user's configured editor is this command's purpose
+		cmd.Context(), editor[0], append(editor[1:], stagePath)...,
+	)
+	process.Stdin = cmd.InOrStdin()
+	process.Stdout = cmd.OutOrStdout()
+	process.Stderr = editorStderrWriter(cmd.ErrOrStderr())
+	err := process.Run()
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("editor %q failed: %w", editor[0], err)
+	if data, readErr := os.ReadFile(stagePath); readErr == nil {
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != originalHash {
+			err = withHint(err, "The editor failed after changing the draft. Local edits were discarded. Rerun the edit and save again.")
+		}
+	}
+	return err
 }
 
 func saveRecovery(stagePath, recoverPath string) (published bool, retErr error) {
