@@ -2231,7 +2231,9 @@ func TestEmbeddingWorkerConcurrentExpiredAuthorizationRetry(t *testing.T) {
 		second := newEmbeddingWorkerFixture(t)
 		work := first.work("first", document.EmbeddingInputRenditionChunk, "semantic")
 		first.catalog.enqueue(work)
-		second.catalog.enqueue(second.work("second", document.EmbeddingInputRenditionChunk, "semantic"))
+		other := second.work("second", document.EmbeddingInputRenditionChunk, "semantic")
+		other.VaultID = "separate-vault"
+		second.catalog.enqueue(other)
 		first.runtime.failures["semantic"] = []error{embeddingTransientError{}}
 		entered, release := make(chan struct{}), make(chan struct{})
 		first.runtime.inspectInputs = func([]document.EmbeddingInput) {
