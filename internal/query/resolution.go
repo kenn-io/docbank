@@ -92,15 +92,15 @@ func ResolveQuery(ctx context.Context, value Query, resolver Resolver) (Resolved
 		revisions:      make(map[dependencyKey]int64),
 		canonicalBytes: len(canonical),
 	}
-	return state.resolveQuery(ctx, normalized, 0, "query")
+	return state.resolveQuery(ctx, normalized, 0)
 }
 
-func (state *resolutionState) resolveQuery(ctx context.Context, value Query, savedDepth int, name string) (ResolvedQuery, error) {
+func (state *resolutionState) resolveQuery(ctx context.Context, value Query, savedDepth int) (ResolvedQuery, error) {
 	if err := ctx.Err(); err != nil {
 		return ResolvedQuery{}, err
 	}
-	if value.Mode != ModeLexical {
-		return ResolvedQuery{}, expressionError(0, len(value.Text), fmt.Sprintf("%s uses %q mode; expected lexical mode", name, value.Mode))
+	if value.Mode != "lexical" {
+		return ResolvedQuery{}, expressionError(0, len(value.Text), "reference expansion requires lexical query mode")
 	}
 	syntax, err := ParseExpression(value.Text, value.Syntax)
 	if err != nil {
@@ -236,7 +236,7 @@ func (state *resolutionState) resolveLeaf(
 	}
 	state.canonicalBytes += len(canonical)
 	state.activeSaved[dependency.ID] = struct{}{}
-	nestedResolved, err := state.resolveQuery(ctx, nested, savedDepth+1, fmt.Sprintf("saved query %q", syntax.Value))
+	nestedResolved, err := state.resolveQuery(ctx, nested, savedDepth+1)
 	delete(state.activeSaved, dependency.ID)
 	if err != nil {
 		if nestedExpressionErr, ok := errors.AsType[*ExpressionError](err); ok {

@@ -628,8 +628,7 @@ filename, use `name:(alpha NEAR/0 beta)`.
 Reference names are case-sensitive and Unicode-normalized. A canonical UUID
 selects an ID without falling back to a name, and unknown references fail even
 under `NOT`. For example, `path:/cases/acme` fails if the file or folder is missing
-or in the trash. Use `path:/` for the whole tree. Document queries can only
-include saved queries that use lexical mode.
+or in the trash. Use `path:/` for the whole tree.
 
 A saved reference expands as a grouped expression with its own
 filters, so `name:budget OR saved:Review` does not apply Review's filters to

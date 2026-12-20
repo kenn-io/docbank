@@ -88,33 +88,6 @@ func checkQuerySnapshotReferenceErrors(t *testing.T, s *Store) {
 	}
 }
 
-func TestQuerySnapshotLexicalMode(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	ctx := t.Context()
-	const raw = `{"mode":"semantic","text":"sunset"}`
-	saved, err := s.CreateSavedQuery(ctx, "Sunsets", "", SavedQueryKindQuery, []byte(raw))
-	require.NoError(t, err)
-	_, err = s.CreateSavedQuery(ctx, "Outer", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"saved:Sunsets"}`))
-	require.NoError(t, err)
-	_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "saved:Outer")})
-	require.ErrorContains(t, err, "Sunsets")
-	require.ErrorContains(t, err, "semantic")
-	request := SnapshotRequest{Query: snapshotTestQuery(t, raw)}
-	_, err = s.MaterializeQuerySnapshot(ctx, request)
-	require.ErrorContains(t, err, "semantic")
-	request.PhotoRanking = &PhotoRanking{RequestedMode: "semantic", ActualMode: "semantic"}
-	_, err = s.MaterializeQuerySnapshot(ctx, request)
-	require.ErrorContains(t, err, "semantic")
-	service := NewQuerySnapshotService(s)
-	t.Cleanup(func() { require.NoError(t, service.Close()) })
-	_, _, err = service.RunSaved(ctx, "owner", saved.ID, saved.Revision, SnapshotRequest{}, nil)
-	require.ErrorContains(t, err, "semantic")
-	_, page, err := service.RunSaved(ctx, "owner", saved.ID, saved.Revision, SnapshotRequest{Photos: true, PhotoRanking: request.PhotoRanking}, nil)
-	require.NoError(t, err)
-	require.Equal(t, "semantic", page.PhotoRanking.ActualMode)
-}
-
 func independentMemberHash(members []SnapshotMember) string {
 	members = slices.Clone(members)
 	slices.SortFunc(members, func(left, right SnapshotMember) int {

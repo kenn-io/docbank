@@ -685,7 +685,7 @@ func compileValuePredicates(
 
 func (c queryCompiler) compilePath(path string, start, end int) (compiledQueryFragment, error) {
 	path = norm.NFC.String(path)
-	if path != "/" && c.checkPath != nil {
+	if c.checkPath != nil {
 		if err := c.checkPath(path); err != nil {
 			if errors.Is(err, query.ErrUnknownReference) {
 				return compiledQueryFragment{}, &query.ExpressionError{Offset: start, End: end, Message: "unknown path reference", Cause: err}
