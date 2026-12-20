@@ -365,6 +365,7 @@ func TestEmbeddingReuseAcrossVersions(t *testing.T) {
 		f.grant(t, service, true)
 		_, _, err = f.catalog.TrashPath(t.Context(), "/document-0.pdf")
 		require.NoError(t, err)
+		require.NoError(t, service.rebuildVectorSpaces(t.Context(), []string{service.profiles["current"].vectorSpaces[f.request.BindingID]}))
 		search, err := service.Search(t.Context(), SearchRequest{Profile: "current", Fence: SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: []string{node.CurrentVersionID}}, Query: "synthetic", Mode: "semantic", Limit: 1})
 		require.NoError(t, err)
 		require.Len(t, search.Results, 1)
