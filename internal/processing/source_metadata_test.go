@@ -1797,3 +1797,160 @@ func TestCalendarMetadataFieldLimitPreservesLateTitle(t *testing.T) {
 	require.Equal(t, []string{"mailto:organizer@example.test"}, creators)
 	require.Contains(t, sourceMetadataWarningCodes(metadata), "field_limit")
 }
+func TestSourceMetadataExifCaptureCompanionsInPhotos(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, fraction, offset, normalized, source, warning string }{
+		{"both", "25", "+02:00", "2024-06-02T00:30:00.25+02:00", "DateTimeOriginal", ""},
+		{"east", "", "+02:00", "2024-06-02T00:30:00+02:00", "DateTimeOriginal", ""},
+		{"frame one", "1", "", "2024-06-02T00:30:00.1", "DateTimeOriginal", ""},
+		{"frame two", "25", "", "2024-06-02T00:30:00.25", "DateTimeOriginal", ""},
+		{"bad offset range", "25", "+25:00", "2024-06-02T00:30:00.25", "DateTimeOriginal", "OffsetTimeOriginal"},
+		{"bad offset text", "25", "ab:cd", "2024-06-02T00:30:00.25", "DateTimeOriginal", "OffsetTimeOriginal"},
+		{"bad digits", "12a", "+02:00", "2024-06-02T00:30:00+02:00", "DateTimeOriginal", "SubSecTimeOriginal"},
+		{"blank offset", "", "   :  ", "2024-06-02T00:30:00", "DateTimeOriginal", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tiff := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00"), tiffASCII(0x9291, tc.fraction), tiffASCII(0x9011, tc.offset)})
+			segment := append([]byte("Exif\x00\x00"), tiff...)
+			app1 := []byte{0xff, 0xe1, 0, 0}
+			binary.BigEndian.PutUint16(app1[2:], uint16(len(segment)+2))
+			base := mediatest.JPEG(40, 30, color.Black)
+			jpeg := append(append(append(append([]byte{}, base[:2]...), app1...), segment...), base[2:]...)
+			for _, data := range [][]byte{tiff, jpeg} {
+				metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+				require.NoError(t, err)
+				stamp, ok := sourceMetadataTimestamp(metadata, "created")
+				require.True(t, ok)
+				assert.Equal(t, tc.normalized, stamp.Normalized)
+				for _, field := range metadata.Fields {
+					if field.Key == "created" {
+						assert.Equal(t, tc.source, field.SourceField)
+					}
+				}
+				if tc.warning == "" {
+					assert.Empty(t, metadata.Warnings)
+				} else {
+					require.Len(t, metadata.Warnings, 1)
+					assert.Equal(t, "unparseable_metadata", metadata.Warnings[0].Code)
+					assert.Equal(t, tc.warning, metadata.Warnings[0].SourceField)
+				}
+			}
+		})
+	}
+}
+
+func TestSourceMetadataExifGPSDoesNotSetCaptureZone(t *testing.T) {
+	t.Parallel()
+	gps := syntheticBMFFBox("CMT4", syntheticTIFFRoot([]syntheticTIFFEntry{tiffASCII(0x001d, "2024:01:02"), tiffRationals(0x0007, [][2]uint32{{3, 1}, {4, 1}, {5, 1}})}))
+	for _, tc := range []struct {
+		name    string
+		exif    []syntheticTIFFEntry
+		capture bool
+	}{
+		{"capture and GPS", []syntheticTIFFEntry{tiffASCII(0x9003, "2024:01:02 03:04:05")}, true},
+		{"GPS only", nil, false},
+		{"digitization only", []syntheticTIFFEntry{tiffASCII(0x9004, "2024:01:02 03:04:05"), tiffASCII(0x9012, "+02:00")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directories := [][]byte{syntheticBMFFBox("CMT1", syntheticCR3CMT1()), gps}
+			if len(tc.exif) > 0 {
+				directories = append(directories, syntheticBMFFBox("CMT2", syntheticTIFFRoot(tc.exif)))
+			}
+			data := syntheticCR3WithDirectories(directories...)
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+			require.NoError(t, err)
+			gpsStamp, ok := sourceMetadataTimestamp(metadata, "image.exif.gps_timestamp")
+			require.True(t, ok)
+			assert.Equal(t, "2024-01-02T03:04:05Z", gpsStamp.Normalized)
+			stamp, ok := sourceMetadataTimestamp(metadata, "created")
+			assert.Equal(t, tc.capture, ok)
+			if ok {
+				assert.Equal(t, document.SourceMetadataTimezoneOmitted, stamp.Timezone)
+				assert.Empty(t, stamp.Offset)
+			}
+			assert.Empty(t, metadata.Warnings)
+		})
+	}
+}
+
+func TestSourceMetadataExifOversizedDateKeepsOtherFields(t *testing.T) {
+	t.Parallel()
+	for _, offset := range []string{"", "+02:00"} {
+		data := syntheticTIFF(42, []syntheticTIFFEntry{tiffASCII(0x010f, "Camera")}, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00."+strings.Repeat("1", 70000)), tiffASCII(0x9011, offset)})
+		metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+		require.NoError(t, err)
+		_, ok := sourceMetadataTimestamp(metadata, "created")
+		assert.False(t, ok)
+		cameraMake, ok := sourceMetadataString(metadata, "image.exif.camera_make")
+		require.True(t, ok)
+		assert.Equal(t, "Camera", cameraMake)
+		require.Len(t, metadata.Warnings, 1)
+		assert.Equal(t, "value_too_large", metadata.Warnings[0].Code)
+		assert.Equal(t, "DateTimeOriginal", metadata.Warnings[0].SourceField)
+	}
+}
+
+func TestSourceMetadataExifOversizedDateKeepsGPS(t *testing.T) {
+	t.Parallel()
+	gps := syntheticTIFFRoot([]syntheticTIFFEntry{tiffASCII(0x001d, "2024:01:02"), tiffRationals(0x0007, [][2]uint32{{3, 1}, {4, 1}, {5, 1}})})
+	exif := syntheticTIFFRoot([]syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00."+strings.Repeat("1", 70000)), tiffASCII(0x9011, "+02:00")})
+	data := syntheticCR3WithDirectories(syntheticBMFFBox("CMT1", syntheticCR3CMT1()), syntheticBMFFBox("CMT2", exif), syntheticBMFFBox("CMT4", gps))
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	_, ok := sourceMetadataTimestamp(metadata, "created")
+	assert.False(t, ok)
+	stamp, ok := sourceMetadataTimestamp(metadata, "image.exif.gps_timestamp")
+	require.True(t, ok)
+	assert.Equal(t, "2024-01-02T03:04:05Z", stamp.Normalized)
+	require.Len(t, metadata.Warnings, 1)
+	assert.Equal(t, "value_too_large", metadata.Warnings[0].Code)
+}
+
+func TestSourceMetadataExifLongCompanions(t *testing.T) {
+	for _, n := range []int{10, 70000, 1100000} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			fraction := strings.Repeat("1", n)
+			data := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2024:06:02 00:30:00"), tiffASCII(0x9291, fraction)})
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+			require.NoError(t, err)
+			stamp, ok := sourceMetadataTimestamp(metadata, "created")
+			require.True(t, ok)
+			require.Equal(t, "2024:06:02 00:30:00", stamp.Raw)
+			if n < 1000000 {
+				require.Equal(t, "2024-06-02T00:30:00.111111111", stamp.Normalized)
+			} else {
+				require.Equal(t, "2024-06-02T00:30:00", stamp.Normalized)
+			}
+			value, ok := sourceMetadataString(metadata, "image.exif.subsec_time_original")
+			if n == 10 {
+				require.True(t, ok)
+				require.Equal(t, fraction, value)
+			} else {
+				require.False(t, ok)
+			}
+			if n == 70000 {
+				require.Contains(t, sourceMetadataWarningCodes(metadata), "value_too_large")
+			}
+		})
+	}
+}
+
+func TestSourceMetadataExifDuplicateJPEGSegments(t *testing.T) {
+	segment := func(date string) []byte {
+		tiff := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, date)})
+		payload := append([]byte("Exif\x00\x00"), tiff...)
+		header := []byte{0xff, 0xe1, 0, 0}
+		binary.BigEndian.PutUint16(header[2:], uint16(len(payload)+2))
+		return append(header, payload...)
+	}
+	base := mediatest.JPEG(40, 30, color.Black)
+	data := append([]byte{}, base[:2]...)
+	data = append(data, segment("2024:06:02 00:30:00")...)
+	data = append(data, segment("2025:06:02 00:30:00")...)
+	data = append(data, base[2:]...)
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	stamp, ok := sourceMetadataTimestamp(metadata, "created")
+	require.True(t, ok)
+	require.Equal(t, "2024-06-02T00:30:00", stamp.Normalized)
+}

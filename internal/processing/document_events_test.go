@@ -605,3 +605,16 @@ func TestLegacyEmailDateCommentComma(t *testing.T) {
 		require.Equal(t, tc.want, ok, tc.raw)
 	}
 }
+
+func TestAdaptersCombinedExifCapture(t *testing.T) {
+	t.Parallel()
+	field := timestampField("created", "image.exif", "DateTimeOriginal", false, "2024-06-02T00:30:00.25+02:00", "2024:06:02 00:30:00", "fraction", "offset")
+	field.Value.Timestamp.Offset = "+02:00"
+	record, _, err := DeriveDocumentEvents(documentEventInput("image/jpeg", []document.SourceMetadataFieldV1{field}))
+	require.NoError(t, err)
+	event := requireEventKind(t, record.Events, "captured")
+	require.Equal(t, 2, event.FractionDigits)
+	require.Equal(t, "+02:00", event.ZoneText)
+	require.NotNil(t, event.OffsetSeconds)
+	require.Equal(t, 7200, *event.OffsetSeconds)
+}

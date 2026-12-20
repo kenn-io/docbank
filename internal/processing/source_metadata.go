@@ -55,7 +55,7 @@ const (
 // vault then re-extracts every original, so the bump must be deliberate. The
 // shared email decoder recipe contributes its own identity to the fingerprint.
 const sourceMetadataExtractorDescriptor = "docbank-source-metadata:pdfcpu-info+xmp+pages," +
-	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v23"
+	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v24"
 
 var (
 	// SourceMetadataImplementationID identifies the parsers qualified by fixtures,
@@ -1033,18 +1033,7 @@ func (c *metadataCollector) boolean(key, namespace, source string, value bool) {
 }
 func (c *metadataCollector) timestamp(key, namespace, source, raw string) {
 	raw = strings.TrimSpace(raw)
-	if c.seen[key] || raw == "" {
-		return
-	}
-	if !c.fieldLabelsAllowed(key, namespace, source) {
-		return
-	}
-	if len(c.record.Fields) >= document.MaxSourceMetadataFields {
-		c.warn("field_limit", namespace, source, "additional embedded fields were omitted")
-		return
-	}
-	if len(raw) > document.MaxSourceMetadataValueBytes {
-		c.warn("value_too_large", namespace, source, "embedded timestamp was omitted")
+	if raw == "" || !c.timestampAllowed(key, namespace, source, raw) {
 		return
 	}
 	stamp, ok := parseSourceTimestamp(raw)
@@ -1055,13 +1044,29 @@ func (c *metadataCollector) timestamp(key, namespace, source, raw string) {
 	c.addTimestamp(key, namespace, source, stamp)
 }
 
-func (c *metadataCollector) addTimestamp(key, namespace, source string, stamp document.SourceMetadataTimestampV1) {
+func (c *metadataCollector) timestampAllowed(key, namespace, source, raw string) bool {
+	if c.seen[key] || !c.fieldLabelsAllowed(key, namespace, source) {
+		return false
+	}
+	if len(c.record.Fields) >= document.MaxSourceMetadataFields {
+		c.warn("field_limit", namespace, source, "additional embedded fields were omitted")
+		return false
+	}
+	if len(raw) > document.MaxSourceMetadataValueBytes {
+		c.warn("value_too_large", namespace, source, "embedded timestamp was omitted")
+		return false
+	}
+	return true
+}
+
+func (c *metadataCollector) addTimestamp(key, namespace, source string, stamp document.SourceMetadataTimestampV1) bool {
 	if !c.reserveValueBytes(len(stamp.Raw)+len(stamp.Normalized)+len(stamp.Offset), namespace, source) {
-		return
+		return false
 	}
 	c.seen[key] = true
 	c.record.Fields = append(c.record.Fields, document.SourceMetadataFieldV1{Key: key, Namespace: namespace, SourceField: source,
 		Value: document.SourceMetadataValueV1{Kind: document.SourceMetadataTimestamp, Timestamp: &stamp}})
+	return true
 }
 func (c *metadataCollector) warn(code, namespace, source, detail string) {
 	if len(c.record.Warnings) >= document.MaxSourceMetadataWarnings {
@@ -2109,8 +2114,44 @@ func (c *metadataCollector) extractExifRoot(reader exifReader, root map[uint16][
 }
 
 func (c *metadataCollector) extractExifDetails(reader exifReader, exif map[uint16][]byte) bool {
-	if stamp := exifASCII(exif[0x9003]); stamp != "" {
-		c.timestamp("created", "image.exif", "DateTimeOriginal", stamp)
+	const key, ns, source = "created", "image.exif", "DateTimeOriginal"
+	raw := exifASCII(exif[0x9003])
+	if raw != "" && c.timestampAllowed(key, ns, source, raw) {
+		stamp, ok := parseSourceTimestamp(raw)
+		if !ok {
+			c.warn("unparseable_timestamp", ns, source, "embedded timestamp was not coerced")
+		} else {
+			fraction := exifASCII(exif[0x9291])
+			validFraction := fraction != "" && strings.IndexFunc(fraction, func(r rune) bool { return r < '0' || r > '9' }) < 0
+			if validFraction {
+				stamp.Normalized += "." + fraction[:min(len(fraction), 9)]
+				stamp.Precision = document.SourceMetadataPrecisionFraction
+			} else if fraction != "" {
+				c.warn("unparseable_metadata", ns, "SubSecTimeOriginal", "EXIF subsecond value was omitted")
+			}
+			offset := exifASCII(exif[0x9011])
+			validOffset := false
+			if offset != "" && offset != ":" {
+				candidate := stamp
+				candidate.Normalized += offset
+				candidate.Offset = offset
+				candidate.Timezone = document.SourceMetadataTimezoneOffset
+				if document.ValidateSourceMetadataTimestamp(candidate) != nil {
+					c.warn("unparseable_metadata", ns, "OffsetTimeOriginal", "EXIF offset was omitted")
+				} else {
+					stamp = candidate
+					validOffset = true
+				}
+			}
+			if c.addTimestamp(key, ns, source, stamp) {
+				if validFraction {
+					c.string("image.exif.subsec_time_original", ns, "SubSecTimeOriginal", fraction, false)
+				}
+				if validOffset {
+					c.string("image.exif.offset_time_original", ns, "OffsetTimeOriginal", offset, false)
+				}
+			}
+		}
 	}
 	isoFound := false
 	if iso, found := exifUnsigned(reader, exif[0x8827]); found && iso > 0 {
