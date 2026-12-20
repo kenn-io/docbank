@@ -82,23 +82,18 @@ one. Replace the inbox path with an absolute path outside the repository.
 
 ```bash
 (umask 077 && set -C && printf 'DOCBANK_INBOX=%s\nDOCBANK_API_KEY=%s\n' '/absolute/path' "$(openssl rand -hex 32)" > .env)
-docker compose up -d --build
 ```
 
 If the inbox path contains `$`, write each `$` as `$$` in `.env`.
 The container UID 1000 must also be able to read `deploy/compose/config.toml`.
 
-Compose supplies the key as a root-owned `0444` file at `/run/secrets/api-key`;
-Docbank accepts this under its [secret file rule](../configuration.md#secret-files).
-After editing `.env`, including when rotating the key or changing the port, run
-`docker compose up -d --force-recreate` to apply them. If the proxy is running,
-include its profile: `docker compose --profile proxy up -d --force-recreate`.
-A restart keeps the old values.
-
 The daemon runs as UID 1000 and must be able to read the inbox. With rootful
 Docker without user namespace remapping, this is host UID 1000. With rootless
 Docker, container UID 1000 maps to a subordinate host UID, usually the first
 subordinate UID in `/etc/subuid` plus 999.
+
+Check existing ACLs with `getfacl` first: changing the ACL mask can also enable
+permissions on existing group or named entries. `ls -l` shows the mask as group bits.
 
 Grant that host UID read and directory access with ACLs, replacing `HOST_UID`
 with the mapped number:
@@ -108,8 +103,21 @@ setfacl -R -m u:HOST_UID:rX /absolute/path
 find /absolute/path -type d -exec setfacl -m d:u:HOST_UID:rX {} +
 ```
 
-Check existing ACLs with `getfacl` first: changing the ACL mask can also enable
-permissions on existing group or named entries. `ls -l` shows the mask as group bits.
+Start Docbank after granting access:
+
+```bash
+docker compose up -d --build
+```
+
+If the inbox was unreadable when Docbank started, grant access and run
+`docker compose restart docbank` to resume the watch.
+
+Compose supplies the key as a root-owned `0444` file at `/run/secrets/api-key`;
+Docbank accepts this under its [secret file rule](../configuration.md#secret-files).
+After editing `.env`, including when rotating the key or changing the port, run
+`docker compose up -d --force-recreate` to apply them. If the proxy is running,
+include its profile: `docker compose --profile proxy up -d --force-recreate`.
+A restart keeps the old values.
 
 The inbox is mounted read-only, so Docbank cannot change the originals. Each nested
 mount needs its own watch; see [watched inboxes](../configuration.md#watched-inboxes).
