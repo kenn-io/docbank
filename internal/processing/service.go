@@ -1762,6 +1762,13 @@ func (service *Service) RenditionByAttachment(ctx context.Context, attachmentID 
 }
 
 func (service *Service) checkRenditionInput(ctx context.Context, contentVersionID, buildID string) error {
+	visible, err := service.catalog.ContentVersionVisible(ctx, contentVersionID, service.principal)
+	if err != nil {
+		return err
+	}
+	if !visible {
+		return store.ErrNotFound
+	}
 	inputBinding, err := service.catalog.RenditionInputBinding(ctx, buildID)
 	if err != nil {
 		return err
