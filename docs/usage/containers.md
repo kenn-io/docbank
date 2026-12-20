@@ -97,11 +97,8 @@ A restart keeps the old values.
 
 The daemon runs as UID 1000 and must be able to read the inbox. With rootful
 Docker without user namespace remapping, this is host UID 1000. With rootless
-Docker, container UID 1000 maps to a subordinate host UID. Find the mapping
-with `docker compose exec docbank cat /proc/self/uid_map`: for the row containing
-1000 in its container UID range, add the difference between 1000 and the first
-column to the host UID in the second column. With the usual rootless mapping,
-this is the first subordinate UID in `/etc/subuid` plus 999.
+Docker, container UID 1000 maps to a subordinate host UID, usually the first
+subordinate UID in `/etc/subuid` plus 999.
 
 Grant that host UID read and directory access with ACLs, replacing `HOST_UID`
 with the mapped number:
@@ -111,11 +108,8 @@ setfacl -R -m u:HOST_UID:rX /absolute/path
 find /absolute/path -type d -exec setfacl -m d:u:HOST_UID:rX {} +
 ```
 
-The default ACL applies to new entries, subject to the permissions requested by
-the program creating them; files created with mode `0600` still need an explicit
-ACL. Check existing ACLs first: changing the ACL mask can also enable permissions
-on existing group or named entries. `ls -l` shows the ACL mask as group bits;
-use `getfacl` to inspect individual entries.
+Check existing ACLs with `getfacl` first: changing the ACL mask can also enable
+permissions on existing group or named entries. `ls -l` shows the mask as group bits.
 
 The inbox is mounted read-only, so Docbank cannot change the originals. Each nested
 mount needs its own watch; see [watched inboxes](../configuration.md#watched-inboxes).
