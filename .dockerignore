@@ -27,8 +27,8 @@ bin
 .codex
 .roborev*
 .kata*
-.env
-.env.*
+**/.env
+**/.env.*
 secrets
 **/node_modules
 **/test-results

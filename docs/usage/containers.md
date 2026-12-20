@@ -9,6 +9,8 @@ The repository Dockerfile runs stock Docbank as UID/GID `1000:1000` on Debian
 with glibc and the compiled web application. CI builds and starts this image on
 Linux amd64, and the repository does not publish an image.
 
+For a watched inbox and optional HTTPS proxy, see [Run with Compose](#run-with-compose).
+
 The image listens on `0.0.0.0:8485`. Supply an explicit API key or startup
 fails. The ordinary binary still defaults to loopback with an ephemeral key.
 
@@ -72,6 +74,53 @@ command flags. Mounted secrets follow the
 mode `0400` or `0600`, or owned by root and not writable by others. The second
 form covers Kubernetes Secret volumes and Docker Swarm secrets, provided UID
 `1000` can read them. Restart the daemon after you rotate a key.
+
+## Run with Compose
+
+From `deploy/compose`, create a private `.env` without overwriting an existing
+one. Replace the inbox path with an absolute path outside the repository.
+
+```bash
+(umask 077 && set -C && printf 'DOCBANK_INBOX=/absolute/path\nDOCBANK_API_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
+docker compose up -d --build
+```
+
+Compose supplies the key as a root-owned `0444` file at `/run/secrets/api-key`;
+Docbank accepts this under its [secret file rule](../configuration.md#secret-files).
+After editing `.env`, including when rotating the key or changing the port, run
+`docker compose up -d --force-recreate` to apply them. A restart keeps the old values.
+
+The daemon runs as UID 1000 and must be able to read the inbox. With rootful
+Docker without user namespace remapping, this is host UID 1000; group permissions
+or ACLs can also grant access. With rootless Docker, your user maps to container
+root, and UID 1000 maps to a different host UID. One way to grant access in both
+modes is `chmod -R o+rX /absolute/path` (directories `0755`, files `0644`). The
+inbox is mounted read-only, so Docbank cannot change the originals. Each nested
+mount needs its own watch; see [watched inboxes](../configuration.md#watched-inboxes).
+
+The first start copies `config.toml` into the data volume. Edit that copy for
+later changes, for example:
+
+```bash
+docker compose exec docbank sed -i 's/docbank.localhost/docs.example.com/' /data/config.toml
+docker compose restart docbank
+```
+
+Back up the configuration with the data and lock volumes. `docker compose down`
+keeps them; do not use `down -v`.
+
+Start the optional HTTPS proxy with `docker compose --profile proxy up -d`.
+`https://docbank.localhost` resolves to the browser's own machine. On the server,
+copy Caddy's certificate with `docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt .`
+and trust it in the browser. For another computer, use a real domain that resolves
+to the server in both `Caddyfile` and `public_origin`, then run
+`docker compose --profile proxy up -d --force-recreate`. A public certificate
+requires Caddy to be reachable on port 443.
+
+Rootless Docker cannot publish port 443. Set `DOCBANK_HTTPS_PORT=8443` in `.env`;
+for local access, include `:8443` in `public_origin` and the browser URL. For a
+public domain, forward external port 443 to 8443 and leave the port out of
+`public_origin`. For subpaths, see [Serve Docbank under a path](web.md#serve-docbank-under-a-path).
 
 ## Check from a second container
 

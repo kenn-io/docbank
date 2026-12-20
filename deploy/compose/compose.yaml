@@ -1,0 +1,36 @@
+services:
+  docbank:
+    build: ../..
+    restart: unless-stopped
+    entrypoint: [sh, -c, 'set -e; test -f /data/config.toml || { install -m 0600 /seed/config.toml /data/config.toml.new && mv /data/config.toml.new /data/config.toml || exit 1; }; exec docbank "$$@"', docbank]
+    command: [daemon, run]
+    environment:
+      DOCBANK_API_KEY_FILE: /run/secrets/api-key
+    secrets: [api-key]
+    volumes:
+      - data:/data
+      - locks:/var/lib/docbank-locks
+      - ./config.toml:/seed/config.toml:ro
+      - '${DOCBANK_INBOX:?Set DOCBANK_INBOX in .env}:/inbox:ro'
+    networks: [private]
+
+  proxy:
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    profiles: [proxy]
+    ports: ['${DOCBANK_HTTPS_PORT:-443}:443']
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [private]
+
+secrets:
+  api-key:
+    environment: DOCBANK_API_KEY
+volumes:
+  data:
+  locks:
+  caddy_data:
+  caddy_config:
+networks:
+  private:

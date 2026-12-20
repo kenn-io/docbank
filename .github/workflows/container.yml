@@ -129,3 +129,94 @@ jobs:
               test "$(readlink "$exe")" != /usr/local/bin/docbank || exit 1
             done
           '
+
+      - name: Run the Compose example
+        run: |
+          cd deploy/compose
+          export COMPOSE_PROJECT_NAME=docbank-compose-smoke
+          inbox="$RUNNER_TEMP/compose-inbox"
+          cleanup() {
+            docker compose --profile proxy logs || true
+            docker compose --profile proxy down -v || true
+          }
+          trap cleanup EXIT
+          mkdir -p "$inbox"
+          chmod 0755 "$inbox"
+          printf 'synthetic inbox document\n' > "$inbox/example.txt"
+          chmod 0644 "$inbox/example.txt"
+          key="$(openssl rand -hex 32)"
+          (umask 077 && set -C && printf 'DOCBANK_INBOX=%s\nDOCBANK_API_KEY=%s\n' "$inbox" "$key" > .env)
+          docker compose config -q
+          docker compose --profile proxy config -q
+          test "$(docker compose config --format json | jq '.services.docbank.ports // [] | length')" = 0
+          docker compose --profile proxy up -d --build
+          found=0
+          for _ in $(seq 120); do
+            # workflowretry: allow Wait for the watched file to settle and import.
+            if docker compose exec -T docbank docbank document list /Inbox | grep -F 'example.txt'; then
+              found=1
+              break
+            fi
+            sleep 1
+          done
+          test "$found" = 1
+          docker compose exec -T docbank docbank document cat /Inbox/example.txt > "$RUNNER_TEMP/imported.txt"
+          cmp "$inbox/example.txt" "$RUNNER_TEMP/imported.txt"
+          if docker compose exec -T docbank sh -c 'touch /inbox/x' 2> "$RUNNER_TEMP/inbox-error"; then
+            echo 'Inbox was writable' >&2
+            exit 1
+          fi
+          grep -i 'read-only file system' "$RUNNER_TEMP/inbox-error"
+          status() {
+            docker run --rm --network "container:$(docker compose ps -q docbank)" curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c \
+              -s -o /dev/null -w '%{http_code}' "$@" http://127.0.0.1:8485/api/v1/info
+          }
+          test "$(status -H 'Host: docbank.localhost' -H "Authorization: Bearer $key")" = 200
+          test "$(status -H 'Host: docbank.localhost')" = 401
+          test "$(status -H 'Host: unlisted.example' -H "Authorization: Bearer $key")" = 403
+          cert=0
+          for _ in $(seq 60); do
+            # workflowretry: allow Wait for Caddy's local certificate authority.
+            if docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt "$RUNNER_TEMP/root.crt" 2>/dev/null; then
+              cert=1
+              break
+            fi
+            sleep 1
+          done
+          test "$cert" = 1
+          curl --retry 30 --retry-delay 1 --retry-connrefused --fail --cacert "$RUNNER_TEMP/root.crt" --resolve docbank.localhost:443:127.0.0.1 -H 'Origin: https://docbank.localhost' \
+            -H 'Content-Type: application/json' --data "{\"api_key\":\"$key\"}" \
+            https://docbank.localhost/api/daemon/web-auth/login > "$RUNNER_TEMP/login.json"
+          test "$(curl -s -o /dev/null -w '%{http_code}' --cacert "$RUNNER_TEMP/root.crt" --resolve docbank.localhost:443:127.0.0.1 -H 'Origin: https://docbank.localhost' -H 'Content-Type: application/json' --data '{"api_key":"wrong"}' https://docbank.localhost/api/daemon/web-auth/login)" = 401
+          docker compose exec -T docbank sed -i 's/docbank.localhost/docbank2.localhost/' /data/config.toml
+          docker compose exec -T docbank touch /var/lib/docbank-locks/.persist-check
+          docker compose exec -T docbank docbank document list /Inbox > "$RUNNER_TEMP/list-before"
+          docker compose --profile proxy down
+          docker compose --profile proxy up -d --force-recreate
+          ready=0
+          for _ in $(seq 60); do
+            # workflowretry: allow Wait for the recreated daemon.
+            if docker compose exec -T docbank docbank document list /Inbox > "$RUNNER_TEMP/list-after"; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" = 1
+          cmp "$RUNNER_TEMP/list-before" "$RUNNER_TEMP/list-after"
+          docker compose exec -T docbank test -f /var/lib/docbank-locks/.persist-check
+          docker compose exec -T docbank grep -F 'docbank2.localhost' /data/config.toml
+          new_key="$(openssl rand -hex 32)"
+          printf 'DOCBANK_INBOX=%s\nDOCBANK_API_KEY=%s\n' "$inbox" "$new_key" > .env
+          docker compose --profile proxy up -d --force-recreate
+          for _ in $(seq 60); do
+            # workflowretry: allow Wait for the rotated key to take effect.
+            if [ "$(status -H 'Host: docbank2.localhost' -H "Authorization: Bearer $new_key")" = 200 ]; then break; fi
+            sleep 1
+          done
+          test "$(status -H 'Host: docbank2.localhost' -H "Authorization: Bearer $key")" = 401
+          test "$(status -H 'Host: docbank2.localhost' -H "Authorization: Bearer $new_key")" = 200
+          wrapper="$(docker compose config --format json | jq -r '.services.docbank.entrypoint[2]' | sed 's/\$\$/\$/g')"
+          image="$(docker inspect "$(docker compose ps -q docbank)" --format '{{.Config.Image}}')"
+          if docker run --rm --entrypoint sh "$image" -c "$wrapper" docbank daemon run > "$RUNNER_TEMP/seed-output" 2>&1; then exit 1; fi
+          if grep -i 'daemon.*start' "$RUNNER_TEMP/seed-output"; then exit 1; fi
