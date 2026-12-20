@@ -149,8 +149,9 @@ new one. Download, hash, and upload stages all show progress output.
 Both the staged directory and file are private, and Docbank removes them on
 success, no-op, editor failure, or upload failure. If recovery after a conflict
 fails, Docbank keeps the staged draft and reports its path for copying and
-removal. If cleanup fails after a replacement has already committed, the command reports the successful version
-and emits a warning rather than falsely inviting a retry.
+removal. If cleanup fails after a replacement has already committed, the command
+reports the successful version and emits a warning rather than falsely inviting
+a retry.
 
 ## Reverting content
 

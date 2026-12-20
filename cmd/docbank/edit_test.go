@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -246,6 +248,48 @@ func TestEditRecoverConflict(t *testing.T) {
 			assert.Equal(t, string(content), out)
 		})
 	}
+}
+
+func TestEditRecoverUploadConflict(t *testing.T) {
+	const version = "11111111-1111-4111-8111-111111111111"
+	content := []byte("initial text")
+	sum := sha256.Sum256(content)
+	node := api.Node{ID: 42, Name: "notes.txt", Kind: "file", Path: "/notes.txt", CurrentVersionID: version, BlobHash: hex.EncodeToString(sum[:]), Size: int64(len(content)), MimeType: "text/plain", Revision: 1}
+	gets, uploads := 0, 0
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/nodes/42":
+			gets++
+			w.Header().Set("Content-Type", "application/json")
+			assert.NoError(t, json.MarshalWrite(w, node))
+		case "GET /api/v1/versions/" + version + "/content":
+			w.Header().Set(api.ContentVersionHeader, version)
+			w.Header().Set(api.BlobHashHeader, node.BlobHash)
+			w.Header().Set(api.BlobSizeHeader, fmt.Sprint(len(content)))
+			w.Header().Set("Trailer", "Content-Digest")
+			_, _ = w.Write(content)
+			w.Header().Set("Content-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(sum[:])+":")
+		case "PUT /api/v1/nodes/42/content":
+			uploads++
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusPreconditionFailed)
+			assert.NoError(t, json.MarshalWrite(w, api.NewError(http.StatusPreconditionFailed, "stale_revision", "revision mismatch")))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	path := filepath.Join(t.TempDir(), "draft.txt")
+	setEditHelper(t, "my draft")
+	out, err := runCLI(t, "edit", "id:42", "--recover-to", path)
+	require.Equal(t, exitStale, commandExitCode(err, true), out)
+	assert.Equal(t, 2, gets)
+	assert.Equal(t, 1, uploads)
+	assert.Contains(t, commandErrorHint(editCmd, err, exitStale, true), path)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "my draft", string(data))
+	assertRecoveryPrivate(t, path)
 }
 
 func TestEditRecoverDestinationValidation(t *testing.T) {
