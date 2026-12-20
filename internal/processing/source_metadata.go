@@ -2008,7 +2008,7 @@ func (r exifReader) readTypedEntries(offset uint32, export bool, tags ...uint16)
 		}
 		result[tag] = exifEntry{kind: kind}
 		size := uint64(items) * width
-		if export && size > 1<<20 {
+		if size > 1<<20 {
 			result[tag] = exifEntry{kind: kind, oversized: true}
 			continue
 		}
@@ -2130,7 +2130,7 @@ func (c *metadataCollector) extractExifCapture(exif map[uint16]exifEntry) {
 			c.warn("unparseable_timestamp", ns, source, "embedded timestamp was not coerced")
 		} else {
 			fraction := exifASCIITag(exif[0x9291])
-			if fraction == "" && exif[0x9291].kind != 0 && exif[0x9291].kind != 2 {
+			if exif[0x9291].oversized || (fraction == "" && exif[0x9291].kind != 0 && exif[0x9291].kind != 2) {
 				fraction = "x"
 			}
 			validFraction := fraction != "" && strings.IndexFunc(fraction, func(r rune) bool { return r < '0' || r > '9' }) < 0
@@ -2148,7 +2148,7 @@ func (c *metadataCollector) extractExifCapture(exif map[uint16]exifEntry) {
 				c.warn("unparseable_metadata", ns, "SubSecTimeOriginal", "EXIF subsecond value was omitted")
 			}
 			offset := exifASCIITag(exif[0x9011])
-			if offset == "" && exif[0x9011].kind != 0 && exif[0x9011].kind != 2 {
+			if exif[0x9011].oversized || (offset == "" && exif[0x9011].kind != 0 && exif[0x9011].kind != 2) {
 				offset = "x"
 			}
 			validOffset := false

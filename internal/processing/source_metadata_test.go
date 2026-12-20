@@ -1932,6 +1932,8 @@ func TestSourceMetadataExifLongCompanions(t *testing.T) {
 			}
 			if n == 70000 {
 				require.Contains(t, sourceMetadataWarningCodes(metadata), "value_too_large")
+			} else if n > 1<<20 {
+				require.Contains(t, sourceMetadataWarningCodes(metadata), "unparseable_metadata")
 			} else {
 				require.Empty(t, metadata.Warnings)
 			}
@@ -2017,6 +2019,8 @@ func TestSourceMetadataExifPreservesNonASCIIDate(t *testing.T) {
 	stamp, ok := sourceMetadataTimestamp(metadata, "created")
 	require.True(t, ok)
 	require.Equal(t, "2024-06-02T00:30:00", stamp.Normalized)
+	require.Len(t, metadata.Warnings, 1)
+	require.Equal(t, "DateTimeOriginal", metadata.Warnings[0].SourceField)
 }
 
 func TestExifCR3PartialDirectoryKeepsCapture(t *testing.T) {
