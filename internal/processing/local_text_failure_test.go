@@ -29,7 +29,9 @@ func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 			}
 			return nil
 		}}
-		fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t), provider)
+		renderer := newWorkerProvider(t)
+		renderer.textForSource = true
+		fixture, original := newLocalTextBackfillFixture(t, renderer, provider)
 		source := original.Service
 		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
 		require.NoError(t, err)
@@ -49,7 +51,9 @@ func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 		move, err := setup.Plan(t.Context(), "local")
 		require.NoError(t, err)
 		require.Contains(t, move.VectorEffect, "processes 2 documents before setup returns")
-		_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "pending.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+		pending, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(append(mediatest.PDF(), []byte("\n% pending document")...)))
+		require.NoError(t, err)
+		_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "pending.pdf", pending.Hash, pending.Size, "application/pdf", processingBlobPhysical(t, pending))
 		require.NoError(t, err)
 		failing.Store(true)
 		_, err = setup.Apply(t.Context(), "local", move.Fingerprint)
