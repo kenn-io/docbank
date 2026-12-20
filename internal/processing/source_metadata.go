@@ -2136,7 +2136,7 @@ func (c *metadataCollector) extractExifCapture(exif map[uint16]exifEntry) {
 			validFraction := fraction != "" && strings.IndexFunc(fraction, func(r rune) bool { return r < '0' || r > '9' }) < 0
 			if validFraction {
 				candidate := stamp
-				candidate.Normalized += "." + fraction[:min(len(fraction), 9)]
+				candidate.Normalized = insertTimestampFraction(stamp, fraction[:min(len(fraction), 9)])
 				candidate.Precision = document.SourceMetadataPrecisionFraction
 				if document.ValidateSourceMetadataTimestamp(candidate) != nil {
 					validFraction = false
@@ -2174,6 +2174,15 @@ func (c *metadataCollector) extractExifCapture(exif map[uint16]exifEntry) {
 			}
 		}
 	}
+}
+
+// insertTimestampFraction places digits after the seconds, ahead of any zone.
+func insertTimestampFraction(stamp document.SourceMetadataTimestampV1, digits string) string {
+	zone := stamp.Offset
+	if stamp.Timezone == document.SourceMetadataTimezoneUTC {
+		zone = "Z"
+	}
+	return strings.TrimSuffix(stamp.Normalized, zone) + "." + digits + zone
 }
 
 func (c *metadataCollector) extractExifDetails(reader exifReader, typed map[uint16]exifEntry) bool {

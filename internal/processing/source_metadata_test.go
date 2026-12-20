@@ -1962,7 +1962,7 @@ func TestSourceMetadataExifDuplicateJPEGSegments(t *testing.T) {
 
 func TestSourceMetadataExifCompanionWithExistingZoneOrFraction(t *testing.T) {
 	t.Parallel()
-	for _, date := range []string{"2024-06-02T00:30:00Z", "2024-06-02T00:30:00.123", "2024-06-02T00:30:00.123+02:00"} {
+	for _, date := range []string{"2024-06-02T00:30:00.123", "2024-06-02T00:30:00.123+02:00"} {
 		t.Run(date, func(t *testing.T) {
 			tiff := syntheticTIFF(42, []syntheticTIFFEntry{tiffASCII(0x010f, "Camera")}, []syntheticTIFFEntry{tiffASCII(0x9003, date), tiffASCII(0x9291, "25")})
 			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), tiff)
