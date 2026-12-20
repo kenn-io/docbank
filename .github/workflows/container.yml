@@ -185,9 +185,11 @@ jobs:
             sleep 1
           done
           test "$cert" = 1
+          # workflowretry: allow Wait for the local HTTPS proxy and verify sign-in.
           curl --retry 30 --retry-delay 1 --retry-connrefused --fail --cacert "$RUNNER_TEMP/root.crt" --resolve docbank.localhost:443:127.0.0.1 -H 'Origin: https://docbank.localhost' \
             -H 'Content-Type: application/json' --data "{\"api_key\":\"$key\"}" \
             https://docbank.localhost/api/daemon/web-auth/login > /dev/null
+          # workflowretry: allow Assert local HTTPS sign-in rejects a wrong key.
           test "$(curl -s -o /dev/null -w '%{http_code}' --cacert "$RUNNER_TEMP/root.crt" --resolve docbank.localhost:443:127.0.0.1 -H 'Origin: https://docbank.localhost' -H 'Content-Type: application/json' --data '{"api_key":"wrong"}' https://docbank.localhost/api/daemon/web-auth/login)" = 401
           docker compose exec -T docbank sed -i 's/docbank.localhost/docbank2.localhost/' /data/config.toml
           docker compose exec -T docbank touch /var/lib/docbank-locks/.persist-check
