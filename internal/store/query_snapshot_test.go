@@ -24,10 +24,25 @@ func snapshotTestQuery(tb testing.TB, raw string) query.Query {
 	return value
 }
 
-func TestQuerySnapshotReferenceErrors(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
+func checkQuerySnapshotReferenceErrors(t *testing.T, s *Store) {
+	t.Helper()
 	ctx := t.Context()
+	createCollectionRun(t, s, "café.txt", "coffee")
+	for _, raw := range []string{
+		`{"syntax":"advanced","text":"path:/cafe\u0301.txt"}`,
+		`{"filters":{"paths":["/cafe\u0301.txt"]}}`,
+	} {
+		result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, raw)})
+		require.NoError(t, err)
+		require.Len(t, result.Rows, 1)
+	}
+	for _, field := range []string{"paths", "exclude_paths"} {
+		payload := fmt.Sprintf(`{"filters":{%q:["/missing"]}}`, field)
+		_, err := s.CreateSavedQuery(ctx, field, "", SavedQueryKindQuery, []byte(payload))
+		require.NoError(t, err)
+		_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "saved:"+field)})
+		require.ErrorIs(t, err, query.ErrUnknownReference)
+	}
 	folder, err := s.MkdirAll(ctx, "/cases/acme")
 	require.NoError(t, err)
 	for _, path := range []string{"/", "/cases/acme", "/cases/acmee"} {

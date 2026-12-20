@@ -99,6 +99,18 @@ func parseWorkspaceQuery(raw QueryPayload) (query.Query, error) {
 	return query.Query{}, NewError(http.StatusUnprocessableEntity, "invalid_query", err.Error())
 }
 
+func queryExpressionError(positioned *query.ExpressionError) *Error {
+	code := "invalid_query"
+	if errors.Is(positioned, query.ErrUnknownReference) {
+		code = "unknown_query_reference"
+	}
+	problem := NewError(http.StatusUnprocessableEntity, code, positioned.Message)
+	if positioned.Offset != 0 || positioned.End != 0 {
+		problem.Position = &ErrorPosition{Offset: positioned.Offset, End: positioned.End}
+	}
+	return problem
+}
+
 func workspaceQueryError(err error) error {
 	if problem := dateQueryError(err); problem != nil {
 		return problem
@@ -107,15 +119,7 @@ func workspaceQueryError(err error) error {
 		return problem
 	}
 	if positioned, ok := errors.AsType[*query.ExpressionError](err); ok {
-		code := "invalid_query"
-		if errors.Is(err, query.ErrUnknownReference) {
-			code = "unknown_query_reference"
-		}
-		problem := NewError(http.StatusUnprocessableEntity, code, positioned.Message)
-		if positioned.Offset != 0 || positioned.End != 0 {
-			problem.Position = &ErrorPosition{Offset: positioned.Offset, End: positioned.End}
-		}
-		return problem
+		return queryExpressionError(positioned)
 	}
 	switch {
 	case errors.Is(err, store.ErrInvalidSnapshotRequest):

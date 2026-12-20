@@ -3012,6 +3012,10 @@ var backendSuites = []backendSuite{
 		{"DocumentDatePublished", func(t *testing.T) { t.Helper(); checkDocumentDateSearchPublishedEvent(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateSearchPublishedEvent(t, newPostgresQueryStore) }},
 		{"DocumentDatePendingSort", func(t *testing.T) { t.Helper(); checkDocumentDateSortKeepsPendingFileLast(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateSortKeepsPendingFileLast(t, newPostgresQueryStore) }},
 		{"DocumentDateAllDay", func(t *testing.T) { t.Helper(); checkDocumentDateAllDayEventMatchesSecondDay(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateAllDayEventMatchesSecondDay(t, newPostgresQueryStore) }},
+		{"DocumentSnapshotReferenceErrors", func(t *testing.T) { t.Helper(); checkQuerySnapshotReferenceErrors(t, newTestStore(t)) }, func(t *testing.T) {
+			t.Helper()
+			checkQuerySnapshotReferenceErrors(t, newPostgresQueryStore(t))
+		}},
 		{"DocumentSnapshotFrozenRowsAndReceipts", func(t *testing.T) { t.Helper(); checkQuerySnapshotMaterializesFrozenRowsAndReceipts(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkQuerySnapshotMaterializesFrozenRowsAndReceipts(t, newPostgresQueryStore)

@@ -96,6 +96,7 @@ func TestQueryReferenceErrors(t *testing.T) {
 	for _, tc := range []struct{ path, body string }{
 		{queryParsePath, payload},
 		{queryHighlightsPath, payload},
+		{"/api/v1/search-exports", `{"version":1,"all_documents":true,"timezone":"UTC","coverage_mode":"available_only","terms":[{"number":1,"expression":"NOT tag:missing","syntax":"advanced","dates":{"start":"2026-01-01","end":"2026-12-31"}}]}`},
 		{"/api/v1/workspace/queries", `{"query":` + payload + `}`},
 		{"/api/v1/exports/sources", `{"operation_id":"11111111-1111-4111-8111-111111111111","kind":"query","query":` + payload + `}`},
 	} {

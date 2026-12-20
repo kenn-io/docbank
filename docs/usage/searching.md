@@ -646,7 +646,8 @@ constraints, and snapshot execution requires a configured processing profile
 for coverage predicates. Semantic or hybrid mode and relevance ordering return
 errors instead of being ignored.
 
-Expression errors return `422 invalid_query` with `position.offset` and
+Missing references in expressions or filters return `422 unknown_query_reference`.
+Invalid syntax returns `422 invalid_query`. Expression errors include `position.offset` and
 `position.end`, a half-open UTF-8 byte span in the submitted text, while
 database failures remain server errors. Preview limits include 8,192 text code
 points, 512 parsed nodes, 32 levels of syntactic nesting, and 16 nested saved

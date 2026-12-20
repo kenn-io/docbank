@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"go.kenn.io/docbank/internal/query"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -360,15 +361,7 @@ func (c queryCompiler) compileExpressionLeaf(expression *query.ResolvedExpressio
 		if err := query.ValidateTextOperand(field, syntax.Value); err != nil {
 			return compiledQueryFragment{}, compileExpressionError(syntax.Start, syntax.End, err.Error())
 		}
-		if syntax.Value != "/" && c.checkPath != nil {
-			if err := c.checkPath(syntax.Value); err != nil {
-				if errors.Is(err, query.ErrUnknownReference) {
-					return compiledQueryFragment{}, &query.ExpressionError{Offset: syntax.Start, End: syntax.End, Message: "unknown path reference", Cause: err}
-				}
-				return compiledQueryFragment{}, err
-			}
-		}
-		return compilePathPredicate(syntax.Value), nil
+		return c.compilePath(syntax.Value, syntax.Start, syntax.End)
 	case field == "person":
 		if expression.Dependency == nil {
 			return compiledQueryFragment{}, errors.New("resolved person operand lacks a dependency")
@@ -589,9 +582,15 @@ func (c queryCompiler) compileQueryFilters(filters query.Filters, start, end int
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	parts := []compiledQueryFragment{photo, people,
-		compileValuePredicates(filters.Paths, compilePathPredicate),
-		negateCompiledFragment(compileValuePredicates(filters.ExcludePaths, compilePathPredicate)),
+	paths, err := c.compilePaths(filters.Paths)
+	if err != nil {
+		return compiledQueryFragment{}, err
+	}
+	excluded, err := c.compilePaths(filters.ExcludePaths)
+	if err != nil {
+		return compiledQueryFragment{}, err
+	}
+	parts := []compiledQueryFragment{photo, people, paths, negateCompiledFragment(excluded),
 		compileValuePredicates(filters.CollectionIDs, c.compileCollectionPredicate),
 		negateCompiledFragment(compileValuePredicates(filters.ExcludeCollectionIDs, c.compileCollectionPredicate)),
 		compileValuePredicates(filters.TagIDs, compileTagPredicate),
@@ -682,6 +681,31 @@ func compileValuePredicates(
 		parts = append(parts, compile(value))
 	}
 	return joinCompiledFragments(parts, ` OR `)
+}
+
+func (c queryCompiler) compilePath(path string, start, end int) (compiledQueryFragment, error) {
+	path = norm.NFC.String(path)
+	if path != "/" && c.checkPath != nil {
+		if err := c.checkPath(path); err != nil {
+			if errors.Is(err, query.ErrUnknownReference) {
+				return compiledQueryFragment{}, &query.ExpressionError{Offset: start, End: end, Message: "unknown path reference", Cause: err}
+			}
+			return compiledQueryFragment{}, err
+		}
+	}
+	return compilePathPredicate(path), nil
+}
+
+func (c queryCompiler) compilePaths(paths []string) (compiledQueryFragment, error) {
+	parts := make([]compiledQueryFragment, 0, len(paths))
+	for _, path := range paths {
+		part, err := c.compilePath(path, 0, 0)
+		if err != nil {
+			return compiledQueryFragment{}, err
+		}
+		parts = append(parts, part)
+	}
+	return joinCompiledFragments(parts, " OR "), nil
 }
 
 func compilePathPredicate(path string) compiledQueryFragment {

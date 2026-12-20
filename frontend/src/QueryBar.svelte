@@ -85,6 +85,7 @@
   // Server validation codes whose 400/422 body may carry an expression byte span.
   const positionedErrorCodes = new Set([
     "invalid_query",
+    "unknown_query_reference",
     "invalid_date",
     "invalid_timezone",
     "date_not_in_zone",
