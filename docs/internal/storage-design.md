@@ -441,8 +441,6 @@ revise this envelope.
 
 ## Logical metadata portability
 
-Embedding sets remain attached to their own content versions, even when they reuse retained vectors from the same vault, binding, input fingerprint, and rendered inputs.
-
 ### Photo asset authority
 
 Photo tables index ordinary file nodes; they do not copy blob hashes, sizes,

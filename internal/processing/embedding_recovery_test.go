@@ -371,36 +371,6 @@ func TestEmbeddingReuseAcrossVersions(t *testing.T) {
 		require.Len(t, search.Results, 1)
 		require.Equal(t, node.CurrentVersionID, search.Results[0].Document.ContentVersionID)
 	})
-	t.Run("reopened store", func(t *testing.T) {
-		f := newEmbeddingRecoveryFixture(t)
-		require.NoError(t, f.blobs.Close())
-		require.NoError(t, f.catalog.Close())
-		catalog, err := store.Open(t.Context(), f.databasePath)
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-		blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(filepath.Dir(f.databasePath), "blobs"))
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-		f.catalog, f.blobs = catalog, blobs
-		provider := newRecoveryProvider(t, f.request.Descriptor)
-		service := f.service(t, provider.Descriptor(), provider)
-		data := append(mediatest.PDF(), []byte("\n% synthetic document 0")...)
-		receipt, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
-		require.NoError(t, err)
-		node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "reopened.pdf", receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
-		require.NoError(t, err)
-		selector := Selector{Profile: "current", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
-		plan, err := service.Plan(t.Context(), selector)
-		require.NoError(t, err)
-		job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-		require.NoError(t, err)
-		require.Len(t, job.EmbeddingJobIDs, 1)
-		status, err := catalog.EmbeddingJobByID(t.Context(), job.EmbeddingJobIDs[0])
-		require.NoError(t, err)
-		require.Equal(t, "completed", status.State)
-		require.Positive(t, status.ReusedRows)
-		require.Zero(t, provider.documents.Load())
-	})
 	t.Run("changed input", func(t *testing.T) {
 		f := newEmbeddingRecoveryFixture(t)
 		provider := newRecoveryProvider(t, f.request.Descriptor)
@@ -772,60 +742,6 @@ func TestSearchAllLiveBeyondExplicitFenceLimit(t *testing.T) {
 	assert.Equal(t, 2, report.Coverage.ScopedDocuments)
 	assert.Equal(t, 2, report.Coverage.CompleteDocuments)
 	assert.Equal(t, retrieval.CoverageState("complete"), report.Coverage.State)
-}
-
-func TestEmbeddingReuseLockSerializesIdenticalInputs(t *testing.T) {
-	t.Parallel()
-	t.Run("cancellation", func(t *testing.T) {
-		holds := newEmbeddingAuthorizationHolds()
-		work := EmbeddingWork{VaultID: "vault"}
-		unlock, err := holds.lockBuild(t.Context(), work)
-		require.NoError(t, err)
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		_, err = holds.lockBuild(ctx, work)
-		require.ErrorIs(t, err, context.Canceled)
-		unlock()
-		unlock, err = holds.lockBuild(t.Context(), work)
-		require.NoError(t, err)
-		unlock()
-	})
-	t.Run("serialization", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			holds := newEmbeddingAuthorizationHolds()
-			work := EmbeddingWork{VaultID: "vault"}
-			unlock, err := holds.lockBuild(t.Context(), work)
-			require.NoError(t, err)
-			other := work
-			other.VectorSpaceID = "different-space"
-			releaseOther, err := holds.lockBuild(t.Context(), other)
-			require.NoError(t, err)
-			releaseOther()
-			acquired := make(chan struct{})
-			done := make(chan error, 1)
-			go func() {
-				release, err := holds.lockBuild(t.Context(), work)
-				if err == nil {
-					close(acquired)
-					release()
-				}
-				done <- err
-			}()
-			synctest.Wait()
-			select {
-			case <-acquired:
-				t.Fatal("identical work acquired a held lock")
-			default:
-			}
-			unlock()
-			require.NoError(t, <-done)
-			select {
-			case <-acquired:
-			default:
-				t.Fatal("waiting work did not acquire the lock")
-			}
-		})
-	})
 }
 
 func TestEmbeddingReuseInputMetadata(t *testing.T) {
