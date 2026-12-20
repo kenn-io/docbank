@@ -81,9 +81,12 @@ From `deploy/compose`, create a private `.env` without overwriting an existing
 one. Replace the inbox path with an absolute path outside the repository.
 
 ```bash
-(umask 077 && set -C && printf 'DOCBANK_INBOX=/absolute/path\nDOCBANK_API_KEY=%s\n' "$(openssl rand -hex 32)" > .env)
+(umask 077 && set -C && printf 'DOCBANK_INBOX=%s\nDOCBANK_API_KEY=%s\n' '/absolute/path' "$(openssl rand -hex 32)" > .env)
 docker compose up -d --build
 ```
+
+If the inbox path contains `$`, write each `$` as `$$` in `.env`.
+The container UID 1000 must also be able to read `deploy/compose/config.toml`.
 
 Compose supplies the key as a root-owned `0444` file at `/run/secrets/api-key`;
 Docbank accepts this under its [secret file rule](../configuration.md#secret-files).

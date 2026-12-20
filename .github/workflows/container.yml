@@ -149,6 +149,7 @@ jobs:
           docker compose config -q
           docker compose --profile proxy config -q
           test "$(docker compose config --format json | jq '.services.docbank.ports // [] | length')" = 0
+          docker compose --profile proxy config --format json | jq -e '.services.proxy.restart == "unless-stopped"'
           docker compose --profile proxy up -d --build
           found=0
           for _ in $(seq 120); do

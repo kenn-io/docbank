@@ -15,6 +15,7 @@ services:
     networks: [private]
 
   proxy:
+    restart: unless-stopped
     image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     profiles: [proxy]
     ports: ['${DOCBANK_HTTPS_PORT:-443}:443']
