@@ -1255,8 +1255,6 @@ func resolveRendition(ctx context.Context, lease *daemonLease, raw []byte) (any,
 	out := struct {
 		api.RenditionResolutionPage
 		privateCache
-
-		NextOffset *int `json:"next_offset,omitzero"`
 	}{RenditionResolutionPage: page, privateCache: newPrivateCache()}
 	updateNext := func() {
 		out.NextOffset = nil
@@ -1269,7 +1267,32 @@ func resolveRendition(ctx context.Context, lease *daemonLease, raw []byte) (any,
 		out.Items = out.Items[:end]
 		updateNext()
 	})
+	if errors.Is(err, errToolResultTooLarge) && len(out.Items) == 1 {
+		err = fitResolvedWarnings(&out, &out.Items[0])
+	}
 	return out, err
+}
+
+// fitResolvedWarnings cuts one item's warnings, last first, until the result
+// fits, and marks the cut. The item keeps its reference and completeness.
+func fitResolvedWarnings(out any, item *api.RenditionResolution) error {
+	const marker = "warnings_truncated"
+	all := item.Warnings
+	for keep := len(all) - 1; ; {
+		item.Warnings = append(slices.Clone(all[:max(keep, 0)]), marker)
+		envelope, err := toolEnvelopeBytes(out, nil)
+		if err != nil {
+			return err
+		}
+		if envelope <= personEnvelopeBudget {
+			return nil
+		}
+		if keep <= 0 {
+			item.Warnings = nil
+			return errToolResultTooLarge
+		}
+		keep = min(keep-1, keep*personEnvelopeBudget/envelope)
+	}
 }
 
 func readEvidenceWindow(ctx context.Context, lease *daemonLease, raw []byte) (any, error) {

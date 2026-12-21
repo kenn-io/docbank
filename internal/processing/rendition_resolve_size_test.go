@@ -97,6 +97,13 @@ func TestResolveRenditionsKeepsImportedWarningsAndPagesBySize(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, w.Text, "Synthetic worker output")
 		}
+		third, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), "third.pdf", blob.Hash, blob.Size, "application/pdf", processingBlobPhysical(t, blob))
+		require.NoError(t, err)
+		thirdSel := Selector{NodeID: third.ID, ContentVersionID: third.CurrentVersionID, Profile: "pdf"}
+		thirdPlan, err := s.Plan(ctx, thirdSel)
+		require.NoError(t, err)
+		_, err = s.StartWithProgress(ctx, StartRequest{Selector: thirdSel, PlanFingerprint: thirdPlan.Fingerprint, Consent: true}, func(Job) {})
+		require.NoError(t, err)
 		var metadata bytes.Buffer
 		require.NoError(t, f.catalog.ExportMetadata(ctx, &metadata))
 		lines := bytes.Split(metadata.Bytes(), []byte("\n"))
@@ -139,10 +146,32 @@ func TestResolveRenditionsKeepsImportedWarningsAndPagesBySize(t *testing.T) {
 		}
 		want[0] = strings.Repeat(`\`, 2046)
 		require.Equal(t, want, page.Items[0].Warnings)
+		require.Nil(t, page.NextOffset)
+		// Three items of about 1 MiB each cannot share a page, and every
+		// short page says where to continue.
+		var got []RenditionResolution
+		for pages := 0; len(got) < 3; pages++ {
+			require.Less(t, pages, 3)
+			page, err := s2.ResolveRenditions(ctx, ResolveRenditionsRequest{Profile: "pdf", SHA256: blob.Hash, Size: &blob.Size, Limit: 100, Offset: len(got)})
+			require.NoError(t, err)
+			require.Equal(t, 3, page.Total)
+			require.NotEmpty(t, page.Items)
+			got = append(got, page.Items...)
+			if len(got) < 3 {
+				require.Less(t, len(page.Items), 3)
+				require.NotNil(t, page.NextOffset)
+				require.Equal(t, len(got), *page.NextOffset)
+			} else {
+				require.Nil(t, page.NextOffset)
+			}
+		}
+		for _, item := range got {
+			require.Equal(t, want, item.Warnings)
+		}
 	})
 }
 
-func TestResolveRenditionsPagesLongLinksBySize(t *testing.T) {
+func TestResolveRenditionsKeepsReferenceWhenLinkIsTooLong(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
@@ -158,39 +187,34 @@ func TestResolveRenditionsPagesLongLinksBySize(t *testing.T) {
 		require.NoError(t, err)
 		blob, err := f.blobs.WriteDetailedContext(ctx, bytes.NewReader(mediatest.PDF()))
 		require.NoError(t, err)
-		const files = 5
-		for i := range files {
-			node, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), fmt.Sprintf("f%d.pdf", i), blob.Hash, blob.Size, "application/pdf", processingBlobPhysical(t, blob))
-			require.NoError(t, err)
-			sel := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "pdf"}
-			plan, err := s.Plan(ctx, sel)
-			require.NoError(t, err)
-			_, err = s.StartWithProgress(ctx, StartRequest{Selector: sel, PlanFingerprint: plan.Fingerprint, Consent: true}, func(Job) {})
-			require.NoError(t, err)
-		}
-		// Each link is about 1 MiB, so a page cannot hold every item.
-		base := "https://docs.example.org/" + strings.Repeat("p", 1<<20) + "/"
-		var got []RenditionResolution
-		pages := 0
-		for len(got) < files {
-			page, err := s.ResolveRenditions(ctx, ResolveRenditionsRequest{Profile: "pdf", SHA256: blob.Hash, Size: &blob.Size, Limit: 100, Offset: len(got), LinkBase: base})
-			require.NoError(t, err)
-			require.Equal(t, files, page.Total)
-			require.NotEmpty(t, page.Items)
+		node, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), "f.pdf", blob.Hash, blob.Size, "application/pdf", processingBlobPhysical(t, blob))
+		require.NoError(t, err)
+		sel := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "pdf"}
+		plan, err := s.Plan(ctx, sel)
+		require.NoError(t, err)
+		_, err = s.StartWithProgress(ctx, StartRequest{Selector: sel, PlanFingerprint: plan.Fingerprint, Consent: true}, func(Job) {})
+		require.NoError(t, err)
+		for _, tc := range []struct {
+			name, base string
+			link       bool
+		}{
+			{"short", "https://docs.example.org/" + strings.Repeat("p", 8<<10), true},
+			{"too long for a response", "https://docs.example.org/" + strings.Repeat("p", 5<<20), false},
+		} {
+			page, err := s.ResolveRenditions(ctx, ResolveRenditionsRequest{Profile: "pdf", NodeID: node.ID, ContentVersionID: node.CurrentVersionID, LinkBase: tc.base})
+			require.NoError(t, err, tc.name)
+			require.Len(t, page.Items, 1, tc.name)
+			item := page.Items[0]
+			require.Equal(t, "ready", item.State, tc.name)
+			require.NotNil(t, item.Reference, tc.name)
+			if tc.link {
+				require.Equal(t, fmt.Sprintf("%s#node=%d&version=%s&rendition=%s", tc.base, item.NodeID, item.ContentVersionID, item.Reference.RenditionAttachmentID), item.Link, tc.name)
+			} else {
+				require.Empty(t, item.Link, tc.name)
+			}
 			encoded, err := json.Marshal(page)
 			require.NoError(t, err)
-			require.LessOrEqual(t, len(encoded), 3<<20)
-			got = append(got, page.Items...)
-			pages++
-		}
-		require.Greater(t, pages, 1)
-		require.Len(t, got, files)
-		for i, item := range got {
-			require.Equal(t, "ready", item.State)
-			require.Equal(t, fmt.Sprintf("%s#node=%d&version=%s&rendition=%s", base, item.NodeID, item.ContentVersionID, item.Reference.RenditionAttachmentID), item.Link)
-			if i > 0 {
-				require.Greater(t, item.NodeID, got[i-1].NodeID)
-			}
+			require.LessOrEqual(t, len(encoded), 1<<20, tc.name)
 		}
 	})
 }

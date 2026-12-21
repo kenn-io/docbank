@@ -103,7 +103,8 @@ func (c *Connection) ResolveRenditions(ctx context.Context, q api.ResolveRenditi
 	}
 	page := transport.RenditionResolutionPage
 	invalid := errors.New("rendition page does not match its selector")
-	if page.Offset != q.Offset || page.Limit != q.Limit || page.Total < 0 || len(page.Items) > min(q.Limit, max(0, page.Total-q.Offset)) || q.NodeID != 0 && page.Total > 1 {
+	if page.Offset != q.Offset || page.Limit != q.Limit || page.Total < 0 || len(page.Items) > min(q.Limit, max(0, page.Total-q.Offset)) || q.NodeID != 0 && page.Total > 1 ||
+		page.NextOffset != nil && (*page.NextOffset != page.Offset+len(page.Items) || *page.NextOffset >= page.Total) {
 		return api.RenditionResolutionPage{}, invalid
 	}
 	var last int64

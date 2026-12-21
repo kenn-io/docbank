@@ -1203,7 +1203,7 @@ func resolveRenditionSchemas() (schema, schema) {
 	input["then"] = schema{jsonSchemaRequired: []string{"size"}, jsonSchemaProperties: schema{"node_id": false, "content_version_id": false}}
 	input["else"] = schema{jsonSchemaRequired: []string{"node_id", "content_version_id"}, jsonSchemaProperties: schema{"size": false}}
 	item := objectSchema(schema{"node_id": integerSchema(1, 0), "content_version_id": uuidSchema(), "content_sha256": sha256Schema(), "size": integerSchema(0, 0),
-		"state": enumSchema("ready", "processing", "missing", "stale"), "reference": objectSchema(evidenceProperties(), evidenceFields...), "completeness": stringSchema(128), "warnings": arraySchema(stringSchema(maxToolResponseBytes), 256), "link": stringSchema(0)}, "node_id", "content_version_id", "content_sha256", "size", "state")
+		"state": enumSchema("ready", "processing", "missing", "stale"), "reference": objectSchema(evidenceProperties(), evidenceFields...), "completeness": stringSchema(128), "warnings": arraySchema(stringSchema(maxToolResponseBytes), 256), "link": stringSchema(16384)}, "node_id", "content_version_id", "content_sha256", "size", "state")
 	return input, rootObjectSchema(withPrivateCache(schema{"items": arraySchema(item, 100), "total": integerSchema(0, 0), "limit": integerSchema(1, 100), "offset": integerSchema(0, 1<<31-1), "next_offset": integerSchema(0, 1<<31-1)}), cacheRequired("items", "total", "limit", "offset")...)
 }
 

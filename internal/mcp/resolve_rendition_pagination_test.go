@@ -20,7 +20,7 @@ func TestResolveRenditionPaginationPreservesItems(t *testing.T) {
 	for i := range items {
 		r := ref
 		r.NodeID = int64(i + 1)
-		items[i] = api.RenditionResolution{NodeID: r.NodeID, ContentVersionID: r.ContentVersionID, ContentSHA256: r.ContentSHA256, Size: 1, State: "ready", Reference: &r, Completeness: "partial", Warnings: []string{strings.Repeat(`\`, 2046)}, Link: "https://example.test/" + strings.Repeat("x", 200<<10)}
+		items[i] = api.RenditionResolution{NodeID: r.NodeID, ContentVersionID: r.ContentVersionID, ContentSHA256: r.ContentSHA256, Size: 1, State: "ready", Reference: &r, Completeness: "partial", Warnings: []string{strings.Repeat(`\`, 2046)}, Link: "https://example.test/" + strings.Repeat("x", 16363)}
 	}
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var q api.ResolveRenditionsRequest
@@ -34,7 +34,11 @@ func TestResolveRenditionPaginationPreservesItems(t *testing.T) {
 				end = i
 			}
 		}
-		writeDaemonJSON(t, w, api.RenditionResolutionPage{Items: items[q.Offset:end], Total: len(items), Limit: q.Limit, Offset: q.Offset})
+		page := api.RenditionResolutionPage{Items: items[q.Offset:end], Total: len(items), Limit: q.Limit, Offset: q.Offset}
+		if end < len(items) {
+			page.NextOffset = &end
+		}
+		writeDaemonJSON(t, w, page)
 	}))
 	defer daemon.Close()
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
@@ -76,4 +80,39 @@ func TestResolveRenditionPaginationPreservesItems(t *testing.T) {
 			}
 		}
 	}
+}
+
+// An accepted warning set of 256 four-kilobyte entries can exceed the MCP
+// envelope by itself. The item keeps its reference and says its warnings were
+// cut, so the caller can still read the document.
+func TestResolveRenditionKeepsReferenceWhenWarningsExceedEnvelope(t *testing.T) {
+	ref := api.EvidenceWindowRequest{VaultUID: testVaultID, NodeID: 1, ContentVersionID: testVersionID, ContentSHA256: strings.Repeat("a", 64), RenditionAttachmentID: testAttachmentID, BuildID: testBuildID, RenditionSHA256: strings.Repeat("d", 64)}
+	warnings := make([]string, 256)
+	for i := range warnings {
+		warnings[i] = strings.Repeat(`\`, 2046)
+	}
+	item := api.RenditionResolution{NodeID: 1, ContentVersionID: ref.ContentVersionID, ContentSHA256: ref.ContentSHA256, Size: 1, State: "ready", Reference: &ref, Completeness: "partial", Warnings: warnings}
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeDaemonJSON(t, w, api.RenditionResolutionPage{Items: []api.RenditionResolution{item}, Total: 1, Limit: 20})
+	}))
+	defer daemon.Close()
+	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+		return daemonconn.New(daemon.URL, "synthetic-key"), nil
+	}, func(*daemonconn.Connection) error { return nil })
+	result, err := invokeReadTool(t.Context(), lease, "resolve_rendition", map[string]any{"node_id": 1, "content_version_id": ref.ContentVersionID, "profile": "local"})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	wire, err := json.Marshal(result)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(wire), maxToolResponseBytes-64)
+	encoded, err := json.Marshal(structuredMap(t, result.StructuredContent))
+	require.NoError(t, err)
+	var got api.RenditionResolutionPage
+	require.NoError(t, json.Unmarshal(encoded, &got))
+	require.Len(t, got.Items, 1)
+	require.Equal(t, ref, *got.Items[0].Reference)
+	require.Equal(t, "partial", got.Items[0].Completeness)
+	require.NotEmpty(t, got.Items[0].Warnings)
+	require.Equal(t, "warnings_truncated", got.Items[0].Warnings[len(got.Items[0].Warnings)-1])
+	require.Nil(t, got.NextOffset)
 }

@@ -745,6 +745,8 @@ selected original.
 Call `resolve_rendition` with `profile` and either `node_id` and `content_version_id` or `sha256` and `size` in bytes.
 Several files can share bytes. Select the source you can access in the original app, even when the same vault key can read them all.
 For a `ready` file, pass the fields of `reference` directly to `read_evidence_window`. Use `next_offset` as `offset` until `eof`.
+A page can hold fewer matches than `limit`; call again with the returned `next_offset` as `offset` until it is absent.
+If one match's warnings would exceed the response limit, they are cut and end with `warnings_truncated`.
 If the reference becomes unavailable, resolve that file again. For `processing`, wait for the existing job.
 For `missing`, review `get_processing_plan` before calling `start_processing`. Lookup never starts a job.
 `ready` means the selected version has its own attachment to a compatible build; a later copy resolves as `missing` until an explicit `start_processing` call attaches the existing build.

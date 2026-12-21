@@ -217,3 +217,26 @@ func TestResolveRenditionsResponseSizeLimit(t *testing.T) {
 	_, err = c.ResolveRenditions(t.Context(), q)
 	require.Error(t, err)
 }
+
+func TestResolveRenditionsCarriesAndChecksNextOffset(t *testing.T) {
+	ref := api.EvidenceWindowRequest{VaultUID: "11111111-1111-4111-8111-111111111111", NodeID: 1, ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), BuildID: strings.Repeat("b", 64), RenditionSHA256: strings.Repeat("c", 64), RenditionAttachmentID: strings.Repeat("d", 64)}
+	next := 1
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		item := api.RenditionResolution{NodeID: 1, ContentVersionID: ref.ContentVersionID, ContentSHA256: ref.ContentSHA256, Size: 10, State: "ready", Reference: &ref, Completeness: "complete"}
+		assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Limit: 20, Total: 3, Items: []api.RenditionResolution{item}, NextOffset: &next}))
+	}))
+	t.Cleanup(server.Close)
+	c := New(server.URL, "synthetic-key")
+	size := int64(10)
+	q := api.ResolveRenditionsRequest{Profile: "private", SHA256: ref.ContentSHA256, Size: &size}
+	page, err := c.ResolveRenditions(t.Context(), q)
+	require.NoError(t, err)
+	require.NotNil(t, page.NextOffset)
+	require.Equal(t, 1, *page.NextOffset)
+	for _, bad := range []int{0, 2, 3} {
+		next = bad
+		_, err = c.ResolveRenditions(t.Context(), q)
+		require.ErrorContains(t, err, "does not match", bad)
+	}
+}

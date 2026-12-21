@@ -8443,6 +8443,8 @@ export interface RenditionResolutionPage {
   readonly $schema?: string;
   items: RenditionResolution[];
   limit: number;
+  /** @nullable */
+  next_offset?: number | null;
   offset: number;
   total: number;
 }

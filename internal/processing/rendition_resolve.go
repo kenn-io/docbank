@@ -43,6 +43,9 @@ type RenditionResolutionPage struct {
 	Total  int                   `json:"total"`
 	Limit  int                   `json:"limit"`
 	Offset int                   `json:"offset"`
+	// NextOffset is where to continue when the page holds fewer items than
+	// the selector matches.
+	NextOffset *int `json:"next_offset,omitzero"`
 }
 
 const (
@@ -52,10 +55,22 @@ const (
 	// Matches load a few versions at a time, since each can carry megabytes
 	// of warnings.
 	resolutionChunk = 4
+	// A longer link is left out; the reference still opens the document.
+	maxResolutionLinkBytes = 16 << 10
 )
 
 // ResolveRenditions reads catalog metadata without scheduling work or opening blobs.
 func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditionsRequest) (RenditionResolutionPage, error) {
+	page, err := service.resolveRenditionsPage(ctx, q)
+	if err == nil {
+		if next := page.Offset + len(page.Items); next < page.Total {
+			page.NextOffset = &next
+		}
+	}
+	return page, err
+}
+
+func (service *Service) resolveRenditionsPage(ctx context.Context, q ResolveRenditionsRequest) (RenditionResolutionPage, error) {
 	if q.Limit == 0 {
 		q.Limit = 20
 	}
@@ -113,7 +128,9 @@ func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditio
 				return page, err
 			}
 			if item.Reference != nil && q.LinkBase != "" {
-				item.Link = fmt.Sprintf("%s#node=%d&version=%s&rendition=%s", q.LinkBase, item.NodeID, item.ContentVersionID, item.Reference.RenditionAttachmentID)
+				if link := fmt.Sprintf("%s#node=%d&version=%s&rendition=%s", q.LinkBase, item.NodeID, item.ContentVersionID, item.Reference.RenditionAttachmentID); len(link) <= maxResolutionLinkBytes {
+					item.Link = link
+				}
 			}
 			encoded, err := json.Marshal(item)
 			if err != nil {

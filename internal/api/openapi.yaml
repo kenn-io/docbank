@@ -19586,6 +19586,11 @@ components:
         limit:
           format: int64
           type: integer
+        next_offset:
+          format: int64
+          type:
+            - integer
+            - "null"
         offset:
           format: int64
           type: integer
