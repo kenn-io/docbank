@@ -13,6 +13,7 @@ import (
 
 	kitdaemon "go.kenn.io/kit/daemon"
 
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 )
@@ -71,6 +72,7 @@ daemon running.`,
 }
 
 var daemonStatusJSON bool
+var daemonStatusReady bool
 
 var daemonStatusCmd = &cobra.Command{
 	Example: `  docbank daemon status --json`,
@@ -78,6 +80,9 @@ var daemonStatusCmd = &cobra.Command{
 	Short:   "Report the daemon's status (never starts one)",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if daemonStatusReady {
+			return reportDaemonReady(cmd)
+		}
 		layout, err := home.Resolve()
 		if err != nil {
 			return err
@@ -127,6 +132,41 @@ var daemonStatusCmd = &cobra.Command{
 		}
 		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  ")), out)
 	},
+}
+
+func reportDaemonReady(cmd *cobra.Command) error {
+	ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
+	defer cancel()
+	notReady := func() error {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "not ready")
+		return errors.New("not ready")
+	}
+	connection, found, err := daemonconn.Running(ctx)
+	if err != nil {
+		return notReady()
+	}
+	if !found {
+		layout, err := home.Resolve()
+		if err != nil {
+			return notReady()
+		}
+		_, _, found, err = daemonconn.Find(ctx, layout.Root)
+		if err != nil || found {
+			return notReady()
+		}
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "daemon not running")
+		return errors.New("daemon not running")
+	}
+	defer func() { _ = connection.Close() }()
+	if _, err := connection.API().VaultIdentity(ctx); err != nil {
+		if code, _ := daemonconn.ProblemCode(err); code == api.ProblemVaultUpgrading {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "vault upgrading")
+			return &exitError{code: exitBusy, err: errors.New("vault upgrading")}
+		}
+		return notReady()
+	}
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "ready")
+	return nil
 }
 
 type meaningStatus struct {
@@ -239,6 +279,8 @@ func init() {
 	daemonRestartCmd.Flags().BoolVar(&daemonRestartKeepLifetime, "keep-lifetime", false, "keep an automatic daemon automatic after restarting")
 	_ = daemonRestartCmd.Flags().MarkHidden("keep-lifetime")
 	daemonStatusCmd.Flags().BoolVar(&daemonStatusJSON, "json", false, "print JSON to stdout")
+	daemonStatusCmd.Flags().BoolVar(&daemonStatusReady, "ready", false, "report whether the vault is ready")
+	daemonStatusCmd.MarkFlagsMutuallyExclusive("json", "ready")
 	daemonCmd.AddCommand(daemonRunCmd, daemonStartCmd, daemonStatusCmd, daemonStopCmd, daemonRestartCmd)
 	rootCmd.AddCommand(daemonCmd)
 }

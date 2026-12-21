@@ -101,6 +101,16 @@ jobs:
             fi
             sleep 1
           done
+          healthy=false
+          for _ in $(seq 60); do
+            # workflowretry: allow Wait for the image health check.
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' docbank-keyed)" = healthy ]; then
+              healthy=true
+              break
+            fi
+            sleep 1
+          done
+          test "$healthy" = true
           status() {
             # workflowretry: allow Assert HTTP authentication and host-policy status codes.
             curl -s -o /dev/null -w '%{http_code}' "$@" http://127.0.0.1:18485/api/v1/info
@@ -108,3 +118,14 @@ jobs:
           test "$(status -H 'Host: docbank:8485' -H "Authorization: Bearer $key")" = 200
           test "$(status -H 'Host: docbank:8485')" = 401
           test "$(status -H 'Host: unconfigured.example' -H "Authorization: Bearer $key")" = 403
+      - name: Readiness fails without a daemon
+        run: |
+          docker run --rm --entrypoint sh docbank:smoke -c '
+            ! docbank daemon status --ready || exit 1
+            for record in /data/daemon.*.json; do
+              test ! -e "$record" || exit 1
+            done
+            for exe in /proc/[0-9]*/exe; do
+              test "$(readlink "$exe")" != /usr/local/bin/docbank || exit 1
+            done
+          '

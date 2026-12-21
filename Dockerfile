@@ -45,5 +45,6 @@ ENV DOCBANK_HOME=/data \
     DOCBANK_API_PORT=8485
 USER 1000:1000
 EXPOSE 8485
+HEALTHCHECK --interval=10s --timeout=10s --start-period=10m --retries=3 CMD ["docbank", "daemon", "status", "--ready"]
 ENTRYPOINT ["docbank"]
 CMD ["daemon", "run"]

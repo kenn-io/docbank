@@ -93,7 +93,39 @@ secret. This example lets curl read the header from standard input:
 
 The URL sends `Host: docbank:8485`. Without the key, the info request returns
 `401`. An unconfigured Host returns `403`, even with a valid key. `/health`
-checks liveness and does not prove that every background job is healthy.
+checks liveness; see [Probe liveness and readiness](#probe-liveness-and-readiness).
+
+## Probe liveness and readiness
+
+Use an external HTTP probe of `/health`, or no probe, for restart decisions. The image's built-in health check waits for the vault upgrade to finish and the full handler to serve requests. It doesn't check database health. Compose can wait for it before starting a dependent service:
+
+```yaml
+services:
+  client:
+    depends_on:
+      docbank:
+        condition: service_healthy
+```
+
+Not in the latest release yet: run `docbank daemon status --ready` for the same check. It prints `ready` and exits 0 when ready, `vault upgrading` and exits 5 during an upgrade, or `daemon not running` or `not ready` and exits 1 otherwise. The image's start period is 10 minutes. A longer upgrade can outlast it and cause the container to be marked unhealthy. Compose can override it for longer upgrades:
+
+```yaml
+services:
+  docbank:
+    healthcheck:
+      start_period: 30m
+```
+
+For an orchestrator that restarts unhealthy containers, disable the image health check to prevent a long upgrade from triggering a restart. In Compose:
+
+```yaml
+services:
+  docbank:
+    healthcheck:
+      disable: true
+```
+
+With `docker run`, pass `--no-healthcheck`. Once disabled, the image health check can't signal readiness to dependents.
 
 ## Keep ownership and backups coherent
 
