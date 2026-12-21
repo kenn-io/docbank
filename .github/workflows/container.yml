@@ -149,7 +149,7 @@ jobs:
           docker compose config -q
           docker compose --profile proxy config -q
           test "$(docker compose config --format json | jq '.services.docbank.ports // [] | length')" = 0
-          docker compose --profile proxy up -d --build
+          kit-retry 3 5 docker compose --profile proxy up -d --build
           found=0
           for _ in $(seq 120); do
             # workflowretry: allow Wait for the watched file to settle and import.

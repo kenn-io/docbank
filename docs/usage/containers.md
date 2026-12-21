@@ -84,7 +84,7 @@ one. Replace the inbox path with an absolute path outside the repository.
 (umask 077 && set -C && printf "DOCBANK_INBOX='%s'\nDOCBANK_API_KEY=%s\n" '/absolute/path' "$(openssl rand -hex 32)" > .env)
 ```
 
-The inbox path cannot contain a single quote.
+The inbox path cannot contain a single quote or end in a backslash.
 The container UID 1000 must also be able to read `deploy/compose/config.toml`.
 
 The daemon runs as UID 1000 and must be able to read the inbox. With rootful
@@ -123,14 +123,26 @@ The inbox is mounted read-only, so Docbank cannot change the originals. Each nes
 mount needs its own watch; see [watched inboxes](../configuration.md#watched-inboxes).
 
 The first start copies `config.toml` into the data volume. Edit `/data/config.toml`
-there for later changes, then restart Docbank.
+in the container for later changes, then restart Docbank. For example:
 
-Start HTTPS with `docker compose --profile proxy up -d`. For local use, trust
-Caddy's certificate, copied with `docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt .`.
+```bash
+docker compose exec docbank sed -i 's@https://docbank.localhost@https://docs.example.com@' /data/config.toml
+docker compose restart docbank
+```
+
+Start HTTPS with `docker compose --profile proxy up -d` after applying the
+rootless settings below if needed. For local use, trust Caddy's certificate,
+copied with `docker compose cp proxy:/data/caddy/pki/authorities/local/root.crt .`.
 For another computer, use a domain that resolves to the server in `Caddyfile` and
-`public_origin`, then run `docker compose --profile proxy up -d --force-recreate`.
-Rootless Docker needs `DOCBANK_HTTPS_PORT=8443` in `.env` and `:8443` in the
-local `public_origin` and browser URL.
+in `public_origin` in `/data/config.toml` as above. Restart Docbank and run
+`docker compose --profile proxy up -d --force-recreate`. For a public certificate,
+Caddy must be reachable on port 443.
+
+Rootless Docker needs `DOCBANK_HTTPS_PORT=8443` in `.env`. For local access, set
+`public_origin` in `/data/config.toml` to `https://docbank.localhost:8443`, restart
+Docbank, and run `docker compose --profile proxy up -d --force-recreate`. For a
+public domain, forward external port 443 to port 8443 and omit the port from
+`public_origin`.
 
 ## Check from a second container
 
