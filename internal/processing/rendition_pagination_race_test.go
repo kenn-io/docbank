@@ -75,6 +75,7 @@ func newPaginationRace(t *testing.T, files int) *paginationRace {
 }
 
 func (r *paginationRace) trash(t *testing.T, i int) func() {
+	t.Helper()
 	return func() {
 		_, _, err := r.writer.Trash(t.Context(), r.nodes[i].ID, r.nodes[i].Revision)
 		require.NoError(t, err)
@@ -82,6 +83,7 @@ func (r *paginationRace) trash(t *testing.T, i int) func() {
 }
 
 func (r *paginationRace) resolve(t *testing.T, limit, offset int) (RenditionResolutionPage, error) {
+	t.Helper()
 	return r.service.ResolveRenditions(t.Context(), ResolveRenditionsRequest{Profile: "pdf", SHA256: r.blob.Hash, Size: &r.blob.Size, Limit: limit, Offset: offset})
 }
 
@@ -97,6 +99,7 @@ func nodeIDs(page RenditionResolutionPage) []int64 {
 // shift. The service reselects, so the continuation never skips a file and
 // always moves forward.
 func TestResolveRenditionsReselectsWhenSelectedFileIsTrashed(t *testing.T) {
+	t.Parallel()
 	r := newPaginationRace(t, 5)
 	r.trace.beforeQuery = []func(){r.trash(t, 1)}
 	var got []int64
@@ -118,6 +121,7 @@ func TestResolveRenditionsReselectsWhenSelectedFileIsTrashed(t *testing.T) {
 // A one-file page whose only file is trashed returns the next file, not an
 // empty page that points back at the same offset.
 func TestResolveRenditionsPageAdvancesWhenOnlySelectedFileIsTrashed(t *testing.T) {
+	t.Parallel()
 	r := newPaginationRace(t, 2)
 	r.trace.beforeQuery = []func(){r.trash(t, 0)}
 	page, err := r.resolve(t, 1, 0)
@@ -129,6 +133,7 @@ func TestResolveRenditionsPageAdvancesWhenOnlySelectedFileIsTrashed(t *testing.T
 // Files that keep leaving the selection end the request with a retryable
 // error, and the same request then succeeds.
 func TestResolveRenditionsReportsRepeatedSelectionChange(t *testing.T) {
+	t.Parallel()
 	r := newPaginationRace(t, 4)
 	r.trace.beforeQuery = []func(){r.trash(t, 0), r.trash(t, 1), r.trash(t, 2)}
 	_, err := r.resolve(t, 1, 0)
@@ -139,6 +144,7 @@ func TestResolveRenditionsReportsRepeatedSelectionChange(t *testing.T) {
 }
 
 func (r *paginationRace) replace(t *testing.T, i int, data []byte) func() {
+	t.Helper()
 	return func() {
 		written, err := r.service.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
 		require.NoError(t, err)
@@ -150,6 +156,7 @@ func (r *paginationRace) replace(t *testing.T, i int, data []byte) func() {
 // A version replaced after its page was selected is left out, so the page
 // never carries a stale item for bytes the caller asked about.
 func TestResolveRenditionsDropsVersionReplacedAfterSelection(t *testing.T) {
+	t.Parallel()
 	r := newPaginationRace(t, 4)
 	r.trace.beforeQuery = []func(){r.replace(t, 1, append(mediatest.PDF(), '\n'))}
 	page, err := r.resolve(t, 2, 0)
@@ -166,6 +173,7 @@ func TestResolveRenditionsDropsVersionReplacedAfterSelection(t *testing.T) {
 // A file removed before the page's offset moves every later match. The
 // page is selected again, so the total and the items agree with the catalog.
 func TestResolveRenditionsReselectsWhenFileBeforeOffsetIsTrashed(t *testing.T) {
+	t.Parallel()
 	r := newPaginationRace(t, 5)
 	r.trace.beforeQuery = []func(){r.trash(t, 0)}
 	page, err := r.resolve(t, 2, 2)
@@ -198,6 +206,7 @@ func (*sqlHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData)
 // caller can't see returns, an empty page, instead of a "missing" item that
 // would reveal the file exists.
 func TestResolveRenditionsTreatsRevokedVersionAsAbsent(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	_, cfg, connection := pgstoretest.NewDatabase(t)
 	hook := &sqlHook{match: "FROM media_occurrences o WHERE o.source_version_id IN", except: "rendition_heads"}

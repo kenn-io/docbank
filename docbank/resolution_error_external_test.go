@@ -10,6 +10,7 @@ import (
 )
 
 func TestResolutionChangedErrorIsPublic(t *testing.T) {
+	t.Parallel()
 	err := fmt.Errorf("resolve renditions: %w", processing.ErrResolutionChanged)
 	require.ErrorIs(t, err, docbank.ErrResolutionChanged)
 }
