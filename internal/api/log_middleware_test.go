@@ -40,7 +40,8 @@ func namedKeyConfig(t *testing.T) config.Config {
 		{Name: "notes-job", APIKeyFile: "notes.key"},
 		{Name: "scanner", APIKeyFile: "scan.key"},
 	}
-	require.NoError(t, cfg.ResolveClientKeys(root))
+	_, err := cfg.ResolveClientKeys(root)
+	require.NoError(t, err)
 	return cfg
 }
 

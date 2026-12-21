@@ -209,7 +209,8 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		return fmt.Errorf("%w: %w", daemonconn.ErrDaemonConfigInvalid, err)
 	}
 
-	if err := cfg.ResolveClientKeys(layout.Root); err != nil {
+	unavailableClients, err := cfg.ResolveClientKeys(layout.Root)
+	if err != nil {
 		return fmt.Errorf("%w: %w", daemonconn.ErrDaemonConfigInvalid, err)
 	}
 
@@ -225,7 +226,7 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 			return fmt.Errorf("%w: %w", daemonconn.ErrDaemonConfigInvalid, err)
 		}
 		if err == nil && cfg.Server.ClientName(mcpToken) != "" {
-			return fmt.Errorf("%w: MCP HTTP credential must differ from client API keys", daemonconn.ErrDaemonConfigInvalid)
+			return fmt.Errorf("%w: %w", daemonconn.ErrDaemonConfigInvalid, errMCPHTTPCredentialNamedKey)
 		}
 		mcpSkipped = err
 	}
@@ -351,6 +352,9 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	var mcpHandler http.Handler
 	var drainMCP func(context.Context) error
 	mcpURL := ""
+	for _, name := range unavailableClients {
+		logger.Warn("named API key not loaded; its variable or file is unavailable", "client", name)
+	}
 	if mcpSkipped != nil {
 		if errors.Is(mcpSkipped, errMCPHTTPCredentialUnset) || errors.Is(mcpSkipped, errMCPHTTPCredentialUnavailable) {
 			logger.Info("docbank MCP HTTP not hosted; no MCP credential is set")

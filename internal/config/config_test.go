@@ -52,7 +52,7 @@ func TestBackupScheduleConfig(t *testing.T) {
 
 func TestNamedAPIKeys(t *testing.T) {
 	clearServerEnvironment(t)
-	root := privateTestConfigDir(t)
+	root := privateSecretDir(t)
 	t.Setenv("DOCBANK_TEST_NOTES", "synthetic-notes-key")
 	writePrivateSecret(t, filepath.Join(root, "scanner.key"), "synthetic-scanner-key\r\n")
 	longName := strings.Repeat("a", 64)
@@ -63,7 +63,9 @@ func TestNamedAPIKeys(t *testing.T) {
 	cfg, err := Load(root)
 	require.NoError(t, err)
 	require.NoError(t, cfg.Validate())
-	require.NoError(t, cfg.ResolveClientKeys(root))
+	unavailable, err := cfg.ResolveClientKeys(root)
+	require.NoError(t, err)
+	assert.Empty(t, unavailable)
 	assert.Empty(t, cfg.Server.APIKey)
 	assert.Equal(t, "notes-job_1.0", cfg.Server.ClientName("synthetic-notes-key"))
 	assert.Equal(t, longName, cfg.Server.ClientName("synthetic-scanner-key"))
@@ -75,7 +77,8 @@ func TestNamedAPIKeys(t *testing.T) {
 	t.Setenv("DOCBANK_API_KEY", "synthetic-notes-key")
 	cfg, err = Load(root)
 	require.NoError(t, err)
-	require.ErrorContains(t, cfg.ResolveClientKeys(root), "must differ")
+	_, err = cfg.ResolveClientKeys(root)
+	require.ErrorContains(t, err, "must differ")
 }
 
 func TestNamedAPIKeysRejectInvalidConfig(t *testing.T) {
@@ -102,7 +105,7 @@ func TestNamedAPIKeysRejectInvalidConfig(t *testing.T) {
 		{"oversize", second + "api_key_env='DOCBANK_TEST_LONG'", "1-4096"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := privateTestConfigDir(t)
+			root := privateSecretDir(t)
 			writePrivateSecret(t, filepath.Join(root, "private.key"), "synthetic-key")
 			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(tc.body), 0o600))
 			cfg, err := Load(root)
@@ -110,7 +113,7 @@ func TestNamedAPIKeysRejectInvalidConfig(t *testing.T) {
 				err = cfg.Validate()
 			}
 			if err == nil {
-				err = cfg.ResolveClientKeys(root)
+				_, err = cfg.ResolveClientKeys(root)
 			}
 			require.ErrorContains(t, err, tc.problem)
 			assert.NotContains(t, err.Error(), "synthetic")
@@ -1649,16 +1652,20 @@ func TestDoclingASRVideoRuntime(t *testing.T) {
 
 func TestNamedAPIKeysUnavailableAndPublicOrigin(t *testing.T) {
 	clearServerEnvironment(t)
-	root := privateTestConfigDir(t)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte("[[server.clients]]\nname='missing'\napi_key_file='absent.key'\n"), 0o600))
+	root := privateSecretDir(t)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte("[[server.clients]]\nname='missing'\napi_key_file='absent.key'\n[[server.clients]]\nname='unset'\napi_key_env='DOCBANK_TEST_UNSET'\n"), 0o600))
 	cfg, err := Load(root)
 	require.NoError(t, err)
 	require.NoError(t, cfg.Validate())
-	require.NoError(t, cfg.ResolveClientKeys(root))
+	unavailable, err := cfg.ResolveClientKeys(root)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"missing", "unset"}, unavailable)
 	assert.Empty(t, cfg.Server.ClientName("anything"))
 	writePrivateSecret(t, filepath.Join(root, "absent.key"), "short")
 	cfg.Web.PublicOrigin = "https://example.test"
-	require.ErrorContains(t, cfg.ResolveClientKeys(root), "at least 32")
+	_, err = cfg.ResolveClientKeys(root)
+	require.ErrorContains(t, err, "at least 32")
 	require.NoError(t, os.WriteFile(filepath.Join(root, "absent.key"), []byte("invalid key"), 0o600))
-	require.ErrorContains(t, cfg.ResolveClientKeys(root), "1-4096")
+	_, err = cfg.ResolveClientKeys(root)
+	require.ErrorContains(t, err, "1-4096")
 }

@@ -41,11 +41,13 @@ func (s ServerConfig) validateClients() error {
 	return nil
 }
 
-// ResolveClientKeys loads available credentials once, at daemon startup.
-func (c *Config) ResolveClientKeys(root string) error {
+// ResolveClientKeys loads the credentials this process can read, once at
+// startup. It returns the names of clients whose variable or file is missing.
+func (c *Config) ResolveClientKeys(root string) ([]string, error) {
 	if err := c.Server.validateClients(); err != nil {
-		return err
+		return nil, err
 	}
+	var unavailable []string
 	keys := map[[sha256.Size]byte]bool{sha256.Sum256([]byte(c.Server.APIKey)): true}
 	for i := range c.Server.Clients {
 		client := &c.Server.Clients[i]
@@ -59,31 +61,33 @@ func (c *Config) ResolveClientKeys(root string) error {
 			key, err = ReadSecretFile(file)
 			if err != nil {
 				if err.Error() == "file is missing" || err.Error() == "file is unreadable" {
+					unavailable = append(unavailable, client.Name)
 					continue
 				}
-				return fmt.Errorf("[[server.clients]] entry %d: invalid api_key_file: %w", i+1, err)
+				return nil, fmt.Errorf("[[server.clients]] entry %d: invalid api_key_file: %w", i+1, err)
 			}
 		} else {
 			var ok bool
 			key, ok = os.LookupEnv(client.APIKeyEnv)
 			if !ok {
+				unavailable = append(unavailable, client.Name)
 				continue
 			}
 		}
-		if !validSecret(key) {
-			return fmt.Errorf("[[server.clients]] entry %d: key must contain 1-4096 bytes without whitespace or control bytes", i+1)
+		if !ValidSecret(key) {
+			return nil, fmt.Errorf("[[server.clients]] entry %d: key must contain 1-4096 bytes without whitespace or control bytes", i+1)
 		}
 		if c.Web.PublicOrigin != "" && len(key) < minPublicAPIKeyLength {
-			return fmt.Errorf("[web] public_origin requires a client API key of at least %d characters; generate one with `openssl rand -hex 32`", minPublicAPIKeyLength)
+			return nil, fmt.Errorf("[web] public_origin requires a client API key of at least %d characters; generate one with `openssl rand -hex 32`", minPublicAPIKeyLength)
 		}
 		hash := sha256.Sum256([]byte(key))
 		if keys[hash] {
-			return fmt.Errorf("[[server.clients]] entry %d: key must differ from the server api_key and every other client key", i+1)
+			return nil, fmt.Errorf("[[server.clients]] entry %d: key must differ from the server api_key and every other client key", i+1)
 		}
 		keys[hash] = true
 		client.keyHash = hash
 	}
-	return nil
+	return unavailable, nil
 }
 
 // ClientName returns the name authenticated by a named key, or an empty string.

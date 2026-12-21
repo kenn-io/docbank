@@ -266,6 +266,23 @@ environment_variable = "DOCBANK_TEST_MCP_HTTP_TOKEN"
 	assert.Equal(t, "second-start-token", second, "a restarted process must resolve the binding again")
 }
 
+func TestStandaloneMCPHTTPRefusesNamedAPIKeyAsBearer(t *testing.T) {
+	home := t.TempDir()
+	const mcp = "[mcp.http]\ncredential_binding='credential:inbound'\n[credential_bindings.inbound]\nenvironment_variable='DOCBANK_TEST_MCP_BEARER'\n"
+	const client = "[[server.clients]]\nname='notes'\napi_key_env='DOCBANK_TEST_NOTES'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(mcp+client), 0o600))
+	t.Setenv("DOCBANK_TEST_NOTES", "synthetic-notes-key")
+	t.Setenv("DOCBANK_TEST_MCP_BEARER", "synthetic-notes-key")
+	_, _, err := loadMCPHTTPConfig(home)
+	require.ErrorIs(t, err, errMCPHTTPCredentialNamedKey)
+	require.NotContains(t, err.Error(), "synthetic-notes-key")
+
+	t.Setenv("DOCBANK_TEST_MCP_BEARER", "synthetic-bearer")
+	_, token, err := loadMCPHTTPConfig(home)
+	require.NoError(t, err)
+	require.Equal(t, "synthetic-bearer", token)
+}
+
 func TestResolveMCPHTTPBearerRefusesMissingOrEmptyConfigurationWithoutSecretEcho(t *testing.T) {
 	const sensitive = "synthetic-secret-must-not-appear"
 	tests := []struct {

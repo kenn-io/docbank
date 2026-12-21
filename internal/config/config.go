@@ -709,10 +709,11 @@ func WebEnabled(root string) (bool, error) {
 }
 
 // LoadMCPHTTP reads MCP HTTP policy without daemon startup overrides,
-// checking only [mcp] and [credential_bindings].
+// checking only [mcp], [credential_bindings] and [server]. The server section
+// supplies the named client keys that an inbound MCP bearer must not reuse.
 func LoadMCPHTTP(root string) (Config, error) {
 	c := Default()
-	sections := map[string]any{"mcp": &c.MCP, "credential_bindings": &c.CredentialBindings}
+	sections := map[string]any{"mcp": &c.MCP, "credential_bindings": &c.CredentialBindings, "server": &c.Server}
 	if err := parseSections(root, sections); err != nil {
 		return Config{}, err
 	}

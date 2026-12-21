@@ -145,10 +145,13 @@ func validateMCPCommandOptions(transport, listen string) error {
 var (
 	errMCPHTTPCredentialUnset       = errors.New("[mcp.http] credential_binding is required for HTTP")
 	errMCPHTTPCredentialUnavailable = errors.New("MCP HTTP credential is unavailable")
+	errMCPHTTPCredentialNamedKey    = errors.New("MCP HTTP credential must differ from client API keys")
 )
 
 // loadMCPHTTPConfig reads MCP HTTP policy and resolves the bearer from its
-// selected named binding, independently of daemon startup policy.
+// selected named binding, independently of daemon startup policy. A bearer
+// that is also a named API key would let an MCP client skip the tool limits
+// and call the daemon directly, so it is refused here.
 func loadMCPHTTPConfig(root string) (config.Config, string, error) {
 	cfg, err := config.LoadMCPHTTP(root)
 	if err != nil {
@@ -157,6 +160,12 @@ func loadMCPHTTPConfig(root string) (config.Config, string, error) {
 	token, err := resolveMCPHTTPBearer(cfg)
 	if err != nil {
 		return config.Config{}, "", err
+	}
+	if _, err := cfg.ResolveClientKeys(root); err != nil {
+		return config.Config{}, "", err
+	}
+	if cfg.Server.ClientName(token) != "" {
+		return config.Config{}, "", errMCPHTTPCredentialNamedKey
 	}
 	return cfg, token, nil
 }
