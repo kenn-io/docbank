@@ -2,7 +2,6 @@ package processing
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 
 	"go.kenn.io/docbank/document"
@@ -39,32 +38,6 @@ type RenditionResolutionPage struct {
 	Total  int                   `json:"total"`
 	Limit  int                   `json:"limit"`
 	Offset int                   `json:"offset"`
-}
-
-// maxResolutionWarningBytes bounds the wire cost of one item's warnings, so a
-// full page of 100 stays under the 1 MiB MCP result limit.
-const maxResolutionWarningBytes = 8 << 10
-
-// warningWireBytes counts a warning as the MCP result carries it: once in the
-// structured output and once escaped again inside the text content.
-func warningWireBytes(warning string) int {
-	encoded, _ := json.Marshal(warning)
-	text, _ := json.Marshal(string(encoded))
-	return len(encoded) + len(text) + 2
-}
-
-func resolutionWarnings(warnings []string) []string {
-	var kept []string
-	used := 0
-	for _, warning := range warnings {
-		cost := warningWireBytes(warning)
-		if used+cost > maxResolutionWarningBytes {
-			return append(kept, "warnings_truncated")
-		}
-		used += cost
-		kept = append(kept, warning)
-	}
-	return kept
 }
 
 // ResolveRenditions reads catalog metadata without scheduling work or opening blobs.
@@ -141,7 +114,7 @@ func (service *Service) resolveMatch(ctx context.Context, m store.CompatibleRend
 				ContentVersionID: m.VersionID, ContentSHA256: m.ContentSHA256,
 				RenditionAttachmentID: m.AttachmentID, BuildID: m.BuildID, RenditionSHA256: m.MarkdownSHA256,
 			}
-			item.Completeness, item.Warnings = m.Completeness, resolutionWarnings(m.Warnings)
+			item.Completeness, item.Warnings = m.Completeness, m.Warnings
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return item, err
 		}

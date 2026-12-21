@@ -3,7 +3,7 @@ package processing
 import (
 	"bytes"
 	"encoding/json/v2"
-	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
@@ -14,7 +14,7 @@ import (
 	"testing/synctest"
 )
 
-func TestResolveRenditionsImportedWarningsFitResponse(t *testing.T) {
+func TestResolveRenditionsKeepsImportedWarnings(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
@@ -133,18 +133,13 @@ func TestResolveRenditionsImportedWarningsFitResponse(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, page.Items, 1)
 		require.Equal(t, "ready", page.Items[0].State)
-		require.Contains(t, page.Items[0].Warnings, "warnings_truncated")
-		item := page.Items[0]
-		for len(page.Items) < 100 {
-			page.Items = append(page.Items, item)
+		want := make([]string, 256)
+		for i := range want {
+			want[i] = strings.Repeat("w", 4096)
 		}
-		page.Total = 100
-		page.Limit = 100
-		encoded, err := json.Marshal(page)
-		require.NoError(t, err)
-		result := &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: string(encoded)}}, StructuredContent: page}
-		wire, err := json.Marshal(result)
-		require.NoError(t, err)
-		require.LessOrEqual(t, len(wire), 1<<20)
+		want[0] = strings.Repeat(`\`, 2046)
+		if assert.Len(t, page.Items[0].Warnings, len(want), "embedded warnings must be complete") {
+			assert.Equal(t, want, page.Items[0].Warnings)
+		}
 	})
 }

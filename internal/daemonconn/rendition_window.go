@@ -16,7 +16,9 @@ import (
 
 const (
 	maxRenditionWindowResponseBytes = 1 << 20
-	maxRenditionOffset              = 1<<31 - 1
+	// A page keeps every stored warning, up to 2 MiB of JSON per item for 100 items.
+	maxRenditionResolutionResponseBytes = 100 * (2<<20 + 32<<10)
+	maxRenditionOffset                  = 1<<31 - 1
 )
 
 func (c *Connection) RenditionTextWindow(
@@ -97,7 +99,7 @@ func (c *Connection) ResolveRenditions(ctx context.Context, q api.ResolveRenditi
 
 		Schema string `json:"$schema,omitzero"`
 	}
-	if err := decodeCitationResponse(response, &transport, maxRenditionWindowResponseBytes); err != nil {
+	if err := decodeCitationResponse(response, &transport, maxRenditionResolutionResponseBytes); err != nil {
 		return api.RenditionResolutionPage{}, err
 	}
 	page := transport.RenditionResolutionPage

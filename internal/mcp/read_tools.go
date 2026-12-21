@@ -1247,7 +1247,7 @@ func resolveRendition(ctx context.Context, lease *daemonLease, raw []byte) (any,
 		return nil, err
 	}
 	page, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (api.RenditionResolutionPage, error) {
-		return c.ResolveRenditions(ctx, q)
+		return boundResolutionPage(c.ResolveRenditions(ctx, q))
 	})
 	if err != nil {
 		return nil, err
