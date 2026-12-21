@@ -145,6 +145,7 @@ func TestExportCLIHistoricalVersionsAndExplicitRelease(t *testing.T) {
 	require.NotContains(t, hint, "daemon status")
 	_, err = start(first)
 	require.NoError(t, err)
+	assertDownloadRequiresFilename(t, "export", "download", first)
 	destination := filepath.Join(t.TempDir(), "native.zip")
 	output, err = runCLI(t, "export", "download", first, destination, "--json")
 	require.NoError(t, err)
