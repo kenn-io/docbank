@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -37,7 +37,7 @@ jobs:
         env:
           GOBIN: ${{ runner.temp }}/jactionlint
         run: kit-retry 3 5 go install github.com/jdx/jactionlint/v2/cmd/jactionlint@v2.3.0
-      - uses: step-security/jactionlint@v2.2.0
+      - uses: step-security/jactionlint@v2.6.0
         with:
           executable: ${{ runner.temp }}/jactionlint/jactionlint
           profile: correctness

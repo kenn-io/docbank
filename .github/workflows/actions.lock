@@ -9,10 +9,11 @@ workflows:
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.0.0'
-        - 'actions/setup-node@v7.1.0'
+        - 'actions/setup-go@v7.1.0'
+        - 'actions/setup-node@v7.2.0'
         - 'actions/upload-artifact@v7.0.2'
-        - 'astral-sh/setup-uv@v10.3.3'
-        - 'jdx/mise-action@v5.2.6'
+        - 'astral-sh/setup-uv@v10.4.2'
+        - 'jdx/mise-action@v5.6.1'
         - 'kenn-io/actions@main'
         - 'kenn-io/kit@v0.71.0'
         - 'step-security/golangci-lint-action@v9.3.0'
@@ -25,17 +26,17 @@ workflows:
     '.github/workflows/render-pdf-pr.yml': []
     '.github/workflows/render-pdf.yml':
         - 'actions/checkout@v7.0.1'
-        - 'actions/setup-go@v7.0.0'
-        - 'actions/setup-node@v7.1.0'
+        - 'actions/setup-go@v7.1.0'
+        - 'actions/setup-node@v7.2.0'
         - 'kenn-io/actions@main'
         - 'kenn-io/kit@v0.71.0'
     '.github/workflows/sibling-pins.yml':
         - 'kenn-io/actions@main'
     '.github/workflows/workflow-validation.yml':
         - 'actions/checkout@v7.0.1'
-        - 'actions/setup-go@v7.0.0'
+        - 'actions/setup-go@v7.1.0'
         - 'kenn-io/kit@v0.71.0'
-        - 'step-security/jactionlint@v2.2.0'
+        - 'step-security/jactionlint@v2.6.0'
 dependencies:
     'actions/cache@v6.1.0':
         ref: 'v6.1.0'
@@ -52,9 +53,14 @@ dependencies:
         commit: 'sha1-b7ad1dad31e06c5925ef5d2fc7ad053ef454303e'
         owner_id: 44036562
         repo_id: 192624594
-    'actions/setup-node@v7.1.0':
+    'actions/setup-go@v7.1.0':
         ref: 'v7.1.0'
-        commit: 'sha1-949feb2413d6458794dcd2491c4babbbce0c15c1'
+        commit: 'sha1-d8cbb8045d7f43706b9177cceb36c1f91a6644d5'
+        owner_id: 44036562
+        repo_id: 192624594
+    'actions/setup-node@v7.2.0':
+        ref: 'v7.2.0'
+        commit: 'sha1-8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
         owner_id: 44036562
         repo_id: 189476904
     'actions/upload-artifact@v7.0.2':
@@ -62,9 +68,9 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
-    'astral-sh/setup-uv@v10.3.3':
-        ref: 'v10.3.3'
-        commit: 'sha1-68559e99cc807c1eb7e9238fd43a15bba460eec2'
+    'astral-sh/setup-uv@v10.4.2':
+        ref: 'v10.4.2'
+        commit: 'sha1-36300bab3f61b84e19f32b6bd26b7897f3c7e951'
         owner_id: 115962839
         repo_id: 846733598
     'github/codeql-action@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee':
@@ -72,9 +78,9 @@ dependencies:
         commit: 'sha1-6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee'
         owner_id: 9919
         repo_id: 259445878
-    'jdx/mise-action@v5.2.6':
-        ref: 'v5.2.6'
-        commit: 'sha1-f5be966e4a917d54244728e6a5fdcd1d93a35e6c'
+    'jdx/mise-action@v5.6.1':
+        ref: 'v5.6.1'
+        commit: 'sha1-ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd'
         owner_id: 216188
         repo_id: 738284564
     'kenn-io/actions@main':
@@ -96,9 +102,9 @@ dependencies:
         commit: 'sha1-2697867e9c204558ca23d0decdd0039dc21f2b93'
         owner_id: 88700172
         repo_id: 1230682818
-    'step-security/jactionlint@v2.2.0':
-        ref: 'v2.2.0'
-        commit: 'sha1-30b636b51bcfb8cd8404be70a661f28e5564466d'
+    'step-security/jactionlint@v2.6.0':
+        ref: 'v2.6.0'
+        commit: 'sha1-ab1c0ed936acdfdb0e1142f83d5a54ce6b253a63'
         owner_id: 88700172
         repo_id: 1425176711
         uses:
