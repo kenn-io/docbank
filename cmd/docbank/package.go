@@ -352,9 +352,12 @@ var packageReceiptsCmd = &cobra.Command{
 	Example: `  docbank package receipts <package-id> --json`,
 	Use:     "receipts <package-id>",
 	Short:   "List committed import rows and their retained content versions",
-	Long: `List committed import rows in row ID order, including rows kept after a failed or cancelled import.
-Row IDs are hashes, so rows saved during an import can sort before your cursor and be skipped.
-Page after the import stops, or start over without --after-row-id if you began during it.`,
+	Long: `List committed import rows in row ID order, including rows kept after a failed
+or cancelled import.
+Row IDs are hashes, so rows saved during an import can sort before your cursor
+and be skipped.
+Page after the import stops, or start over without --after-row-id if you began
+during it.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if _, err := uuid.Parse(args[0]); err != nil {
