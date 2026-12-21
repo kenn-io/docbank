@@ -54,6 +54,13 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 			page, err := s.ResolveRenditions(ctx, query)
 			require.NoError(t, err)
 			require.Len(t, page.Items, 2)
+			for _, item := range page.Items {
+				encoded, err := json.Marshal(item)
+				require.NoError(t, err)
+				if item.State != "ready" {
+					require.NotContains(t, string(encoded), `"warnings"`)
+				}
+			}
 			return page.Items
 		}
 		release := make(chan struct{})
@@ -89,6 +96,7 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 		require.Len(t, items, 2)
 		for i, item := range items {
 			require.Equal(t, "ready", item.State)
+			require.Contains(t, item.Warnings, "degraded_provenance")
 			require.NotNil(t, item.Reference)
 			require.Equal(t, selectors[i].NodeID, item.Reference.NodeID)
 			require.Equal(t, selectors[i].ContentVersionID, item.Reference.ContentVersionID)

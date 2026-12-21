@@ -165,6 +165,10 @@ func TestResolveRenditionsChecksCursor(t *testing.T) {
 	page, err := c.ResolveRenditions(t.Context(), q)
 	require.NoError(t, err)
 	require.Equal(t, next, *page.NextAfterNodeID)
+	item.Warnings = []string{"degraded_provenance"}
+	_, err = c.ResolveRenditions(t.Context(), q)
+	require.Error(t, err)
+	item.Warnings = nil
 	next = 8
 	_, err = c.ResolveRenditions(t.Context(), q)
 	require.Error(t, err)

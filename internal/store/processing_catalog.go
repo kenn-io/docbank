@@ -1431,6 +1431,7 @@ func validateCatalogSHA256(value, subject string) error {
 }
 
 type CompatibleRendition struct {
+	Warnings                                            []string
 	NodeID                                              int64
 	VersionID, ContentSHA256                            string
 	Size                                                int64
@@ -1464,7 +1465,7 @@ func (s *Store) CompatibleRenditions(ctx context.Context, q CompatibleRenditions
 	rows, err := s.db.QueryContext(ctx, prefix+`
 		SELECT cv.node_id,cv.version_id,cv.blob_hash,cv.size,
 			COALESCE(a.attachment_id,''),COALESCE(a.build_id,''),COALESCE(r.blob_hash,''),
-			COALESCE(b.completeness,''),n.current_version_id=cv.version_id,
+			COALESCE(b.completeness,''),COALESCE(b.warnings_json,'[]'),n.current_version_id=cv.version_id,
 			EXISTS(SELECT 1 FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id
 			WHERE w.content_version_id=cv.version_id AND j.rendition_request_fingerprint=$1 AND j.evidence_lexical_fingerprint=$2 AND w.state='waiting'
 			AND `+d.originalFileWaiter()+` AND j.state IN ('queued','running','retry_wait'))
@@ -1487,8 +1488,12 @@ func (s *Store) CompatibleRenditions(ctx context.Context, q CompatibleRenditions
 	var matches []CompatibleRendition
 	for rows.Next() {
 		var m CompatibleRendition
-		if err := rows.Scan(&m.NodeID, &m.VersionID, &m.ContentSHA256, &m.Size, &m.AttachmentID, &m.BuildID, &m.MarkdownSHA256, &m.Completeness, &m.Current, &m.Processing); err != nil {
+		var warnings string
+		if err := rows.Scan(&m.NodeID, &m.VersionID, &m.ContentSHA256, &m.Size, &m.AttachmentID, &m.BuildID, &m.MarkdownSHA256, &m.Completeness, &warnings, &m.Current, &m.Processing); err != nil {
 			return nil, false, err
+		}
+		if err := json.Unmarshal([]byte(warnings), &m.Warnings); err != nil {
+			return nil, false, fmt.Errorf("decoding rendition warnings: %w", err)
 		}
 		matches = append(matches, m)
 	}

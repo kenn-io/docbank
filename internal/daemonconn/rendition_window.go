@@ -121,7 +121,7 @@ func (c *Connection) ResolveRenditions(ctx context.Context, q api.ResolveRenditi
 				return api.RenditionResolutionPage{}, invalid
 			}
 		case "processing", "missing", "stale":
-			if r != nil || item.Completeness != "" {
+			if r != nil || item.Completeness != "" || len(item.Warnings) != 0 {
 				return api.RenditionResolutionPage{}, invalid
 			}
 		default:

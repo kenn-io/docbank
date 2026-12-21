@@ -8458,6 +8458,7 @@ export interface RenditionResolution {
   reference?: RenditionReference;
   size: number;
   state: RenditionResolutionState;
+  warnings?: string[];
 }
 
 export interface RenditionResolutionPage {

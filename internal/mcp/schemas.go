@@ -1205,6 +1205,6 @@ func resolveRenditionSchemas() (schema, schema) {
 	nodeSelector[jsonSchemaRequired] = []string{schemaNodeIDField, "content_version_id"}
 	input["else"] = nodeSelector
 	item := objectSchema(schema{schemaNodeIDField: integerSchema(1, 0), "content_version_id": uuidSchema(), "content_sha256": sha256Schema(), schemaSizeField: integerSchema(0, 0),
-		schemaStateField: enumSchema("ready", "processing", "missing", "stale"), "reference": objectSchema(evidenceProperties(), evidenceFields...), "completeness": enumSchema("complete", "partial", "degraded_provenance")}, "node_id", "content_version_id", "content_sha256", "size", "state")
+		schemaStateField: enumSchema("ready", "processing", "missing", "stale"), "reference": objectSchema(evidenceProperties(), evidenceFields...), "warnings": arraySchema(stringSchema(0), 0), "completeness": enumSchema("complete", "partial", "degraded_provenance")}, "node_id", "content_version_id", "content_sha256", "size", "state")
 	return input, rootObjectSchema(withPrivateCache(schema{"items": arraySchema(item, 100), "next_after_node_id": integerSchema(1, 0)}), cacheRequired("items")...)
 }

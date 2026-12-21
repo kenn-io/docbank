@@ -743,7 +743,7 @@ selected original.
 
 Call `resolve_rendition` with `profile` and either `node_id` plus `content_version_id`, or `sha256` plus `size` in bytes.
 For hash lookups, use `limit` from 1 to 100, default 20, and continue with `next_after_node_id` as `after_node_id` until absent. Pages may hold fewer than `limit` items.
-For `ready`, map the reference's `vault_uid` and `rendition_attachment_id` to `read_rendition_text`'s `vault_id` and `attachment_id`, keeping its node and version. Check `completeness` for partial conversions.
+For `ready`, map the reference's `vault_uid` and `rendition_attachment_id` to `read_rendition_text`'s `vault_id` and `attachment_id`, keeping its node and version. Check `completeness` and `warnings` for partial conversions.
 `ready` means the selected version has its own attachment. A later copy stays `missing` until explicit `start_processing` attaches the existing compatible build.
 For `processing`, wait for the job; for `stale`, select the newer version. Hidden and absent sources look the same. Reads of revoked media are refused.
 Check access in the source application before each read; lookup never starts processing.

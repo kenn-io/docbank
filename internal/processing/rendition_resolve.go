@@ -31,6 +31,7 @@ type RenditionReference struct {
 }
 
 type RenditionResolution struct {
+	Warnings         []string            `json:"warnings,omitzero"`
 	NodeID           int64               `json:"node_id"`
 	ContentVersionID string              `json:"content_version_id"`
 	ContentSHA256    string              `json:"content_sha256"`
@@ -76,6 +77,7 @@ func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditio
 			item.State = "stale"
 		case m.AttachmentID != "":
 			item.State, item.Completeness = "ready", m.Completeness
+			item.Warnings = m.Warnings
 			item.Reference = &RenditionReference{VaultUID: service.catalog.VaultID(), NodeID: m.NodeID, ContentVersionID: m.VersionID, ContentSHA256: m.ContentSHA256, RenditionAttachmentID: m.AttachmentID, BuildID: m.BuildID, RenditionSHA256: m.MarkdownSHA256}
 		case m.Processing:
 			item.State = "processing"

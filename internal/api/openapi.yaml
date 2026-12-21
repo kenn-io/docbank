@@ -19594,6 +19594,10 @@ components:
             - missing
             - stale
           type: string
+        warnings:
+          items:
+            type: string
+          type: array
       required:
         - node_id
         - content_version_id
