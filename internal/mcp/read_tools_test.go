@@ -208,7 +208,11 @@ func TestNineReadToolHandlersReturnBoundedPrivateStructuredResults(t *testing.T)
 			}},
 		{name: "get_processing_plan", arguments: map[string]any{"node_id": 7,
 			"content_version_id": testVersionID, "profile": "local"}},
-		{name: "get_processing_status", arguments: map[string]any{"job_id": strings.Repeat("e", 64)}},
+		{name: "get_processing_status", arguments: map[string]any{"job_id": strings.Repeat("e", 64)}, check: func(t *testing.T, output map[string]any, _ *sdkmcp.CallToolResult) {
+			t.Helper()
+			assert.EqualValues(t, 3, output["reused_rows"])
+			assert.EqualValues(t, 2, output["provider_calls"])
+		}},
 		{name: "get_processing_coverage", arguments: map[string]any{"profile": "local", "vault_id": testVaultID,
 			"content_version_ids": []string{testVersionID}}, check: func(t *testing.T, output map[string]any, _ *sdkmcp.CallToolResult) {
 			t.Helper()
@@ -985,7 +989,8 @@ func newReadToolDaemon(t *testing.T) *httptest.Server {
 				ConsentState: "active", BackupConsequence: "derivatives are backed up"})
 		case "/api/v1/processing/jobs/" + strings.Repeat("e", 64):
 			writeDaemonJSON(t, response, api.ProcessingStatus{JobID: strings.Repeat("e", 64),
-				State: "completed", Phase: "embedding", EmbeddingJobIDs: []string{}, CompletedBindings: 0})
+				State: "completed", Phase: "embedding", EmbeddingJobIDs: []string{}, CompletedBindings: 0,
+				ReusedRows: 3, ProviderCalls: 2})
 		case "/api/v1/coverage":
 			writeDaemonJSON(t, response, api.CoverageReport{VaultUID: testVaultID,
 				ProfileFingerprint: testProfileID, State: "complete",

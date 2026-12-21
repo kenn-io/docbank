@@ -239,7 +239,11 @@ func TestEmbeddingJobCatalogClaimsRetriesAndResumesDurably(t *testing.T) {
 		EmbeddingFailureProviderUnavailable, EmbeddingAttemptReceipt{AttemptID: claim.AttemptID,
 			ProviderFingerprint: work.Descriptor.Fingerprint, ProfileFingerprint: profile.Fingerprint,
 			BindingID: binding.Name, InputKind: binding.InputKind, Rows: 1, Dimensions: binding.Dimensions,
-			ProviderCalls: 3, Retries: 2, Elapsed: time.Second, FailureCode: string(EmbeddingFailureProviderUnavailable)}, at.Add(time.Minute)))
+			ProviderCalls: 3, ReusedRows: 1, Retries: 2, Elapsed: time.Second, FailureCode: string(EmbeddingFailureProviderUnavailable)}, at.Add(time.Minute)))
+	status, err := s.EmbeddingJobByID(t.Context(), job.ID)
+	require.NoError(t, err)
+	assert.Zero(t, status.ReusedRows, "failed attempts did not publish reused rows")
+	assert.Equal(t, 3, status.ProviderCalls)
 
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "worker-b", at.Add(time.Minute), 5*time.Minute, []string{record.VectorSpace.Descriptor.Fingerprint})
 	require.NoError(t, err)
@@ -255,6 +259,12 @@ func TestEmbeddingJobCatalogClaimsRetriesAndResumesDurably(t *testing.T) {
 	_, _, found, err = restored.ClaimNextEmbeddingWork(t.Context(), "worker-c", at.Add(6*time.Minute), 5*time.Minute, []string{record.VectorSpace.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	assert.False(t, found, "the unexpired resumed lease must survive daemon restart")
+	require.NoError(t, restored.FailEmbeddingWork(t.Context(), resumed, work, EmbeddingFailureProviderUnavailable,
+		EmbeddingAttemptReceipt{AttemptID: resumed.AttemptID, ReusedRows: 2}, at.Add(3*time.Minute)))
+	status, err = restored.EmbeddingJobByID(t.Context(), job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 3, status.ProviderCalls)
+	assert.Zero(t, status.ReusedRows, "failed attempts did not publish reused rows")
 }
 
 func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*testing.T) *Store) {

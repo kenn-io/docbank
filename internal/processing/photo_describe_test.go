@@ -38,6 +38,7 @@ import (
 // endpoint, and a service configured with one description profile.
 type photoDescriptionFixture struct {
 	databasePath string
+	blobDir      string
 
 	catalog *store.Store
 	blobs   *blob.Store
@@ -80,7 +81,8 @@ func photoDescriptionFixtureWithStore(t *testing.T, catalog *store.Store) *photo
 	f := &photoDescriptionFixture{reply: `{"caption":"A white panorama.","tags":["panorama","harbor"],"visible_text":"HELLO"}`}
 	ctx := t.Context()
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(t.TempDir(), "blobs"))
+	f.blobDir = filepath.Join(t.TempDir(), "blobs")
+	blobs, err := blob.New(store.NewPackCatalog(catalog), f.blobDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	written, err := blobs.WriteDetailedContext(ctx, bytes.NewReader(mediatest.JPEG(1024, 768, color.White)))

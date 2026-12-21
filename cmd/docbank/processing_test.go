@@ -382,3 +382,13 @@ func TestWriteProcessingPlanReportsIneligibleSource(t *testing.T) {
 		})
 	}
 }
+
+func TestProcessingStatusShowsEmbeddingReuse(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	require.NoError(t, writeProcessingStatus(cmd, api.ProcessingStatus{ReusedRows: 4, ProviderCalls: 2}))
+	assert.Regexp(t, `embedding inputs reused:\s+4\b`, out.String())
+	assert.Regexp(t, `provider calls:\s+2\b`, out.String())
+}

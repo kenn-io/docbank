@@ -97,7 +97,7 @@ func (v *Vault) ProcessingStatus(ctx context.Context, request ProcessingStatusRe
 	}
 	return ProcessingStatus{JobID: status.JobID, State: status.State, Phase: status.Phase,
 		FailureCode: status.FailureCode, EmbeddingJobIDs: status.EmbeddingJobIDs,
-		CompletedBindings: status.CompletedBindings}, nil
+		CompletedBindings: status.CompletedBindings, ReusedRows: status.ReusedRows, ProviderCalls: status.ProviderCalls}, nil
 }
 
 func (v *Vault) Rendition(ctx context.Context, request RenditionRequest) (*RenditionContent, error) {

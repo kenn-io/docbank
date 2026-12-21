@@ -662,7 +662,7 @@ func fromProcessingCoverage(report processing.Coverage) CoverageReport {
 func fromProcessingStatus(status processing.Status) ProcessingStatus {
 	return ProcessingStatus{JobID: status.JobID, State: status.State, Phase: status.Phase,
 		FailureCode: status.FailureCode, EmbeddingJobIDs: status.EmbeddingJobIDs,
-		CompletedBindings: status.CompletedBindings}
+		CompletedBindings: status.CompletedBindings, ReusedRows: status.ReusedRows, ProviderCalls: status.ProviderCalls}
 }
 
 func fromProcessingJob(job processing.Job) ProcessingJob {

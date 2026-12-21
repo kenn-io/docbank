@@ -20,7 +20,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/cohere"
+	"go.kenn.io/docbank/document/gemini"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/openai"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
@@ -333,6 +336,115 @@ func TestEmbeddingBuildReusesRetainedPayload(t *testing.T) {
 			require.Zero(t, uploads.Load(), "compatible retained payloads must prevent document upload")
 		})
 	}
+}
+
+func TestEmbeddingReuseAcrossVersions(t *testing.T) {
+	t.Parallel()
+	t.Run("identical input", func(t *testing.T) {
+		f := newEmbeddingRecoveryFixture(t)
+		provider := f.provider
+		service := f.service(t, provider.Descriptor(), provider)
+		original, err := f.catalog.ContentVersionByID(t.Context(), f.versions[0])
+		require.NoError(t, err)
+		receipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(append(mediatest.PDF(), []byte("\n% synthetic document 0")...)))
+		require.NoError(t, err)
+		require.Equal(t, original.BlobHash, receipt.Hash)
+		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "duplicate.pdf", original.BlobHash, original.Size, original.MimeType, processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		selector := Selector{Profile: "current", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+		plan, err := service.Plan(t.Context(), selector)
+		require.NoError(t, err)
+		job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		require.NoError(t, err)
+		require.Len(t, job.EmbeddingJobIDs, 1)
+		status, err := f.catalog.EmbeddingJobByID(t.Context(), job.EmbeddingJobIDs[0])
+		require.NoError(t, err)
+		require.Equal(t, "completed", status.State)
+		require.Positive(t, status.ReusedRows)
+		require.Zero(t, status.ProviderCalls)
+		require.Zero(t, provider.documents.Load())
+		f.grant(t, service, true)
+		_, _, err = f.catalog.TrashPath(t.Context(), "/document-0.pdf")
+		require.NoError(t, err)
+		require.NoError(t, service.rebuildVectorSpaces(t.Context(), []string{service.profiles["current"].vectorSpaces[f.request.BindingID]}))
+		search, err := service.Search(t.Context(), SearchRequest{Profile: "current", Fence: SourceFence{VaultUID: f.catalog.VaultID(), ContentVersionIDs: []string{node.CurrentVersionID}}, Query: "synthetic", Mode: "semantic", Limit: 1})
+		require.NoError(t, err)
+		require.Len(t, search.Results, 1)
+		require.Equal(t, node.CurrentVersionID, search.Results[0].Document.ContentVersionID)
+	})
+	t.Run("changed input", func(t *testing.T) {
+		f := newEmbeddingRecoveryFixture(t)
+		provider := f.provider
+		service := f.service(t, provider.Descriptor(), provider)
+		data := append(mediatest.PDF(), []byte("\n% different synthetic content")...)
+		receipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "different.pdf", receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		selector := Selector{Profile: "current", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+		plan, err := service.Plan(t.Context(), selector)
+		require.NoError(t, err)
+		_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		require.NoError(t, err)
+		require.Positive(t, provider.documents.Load())
+	})
+	t.Run("changed policy", func(t *testing.T) {
+		f := newEmbeddingRecoveryFixture(t)
+		provider := newRecoveryProvider(t, f.request.Descriptor)
+		service := f.service(t, provider.Descriptor(), provider)
+		data := append(mediatest.PDF(), []byte("\n% synthetic document 0")...)
+		receipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "policy-changed.pdf", receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		selector := Selector{Profile: "current", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+		plan, err := service.Plan(t.Context(), selector)
+		require.NoError(t, err)
+		job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		require.NoError(t, err)
+		status, err := f.catalog.EmbeddingJobByID(t.Context(), job.EmbeddingJobIDs[0])
+		require.NoError(t, err)
+		require.Zero(t, status.ReusedRows)
+		require.Positive(t, provider.documents.Load())
+	})
+}
+
+func TestEmbeddingReuseDeniedVersion(t *testing.T) {
+	t.Parallel()
+	f := newEmbeddingRecoveryFixture(t)
+	service := f.service(t, f.provider.Descriptor(), f.provider)
+	original, err := f.catalog.ContentVersionByID(t.Context(), f.versions[0])
+	require.NoError(t, err)
+	receipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(append(mediatest.PDF(), []byte("\n% synthetic document 0")...)))
+	require.NoError(t, err)
+	require.Equal(t, original.BlobHash, receipt.Hash)
+	createDuplicate := func(name string) Selector {
+		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), name, original.BlobHash, original.Size, original.MimeType, processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		return Selector{Profile: "current", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+	}
+	allowed := createDuplicate("allowed.pdf")
+	plan, err := service.Plan(t.Context(), allowed)
+	require.NoError(t, err)
+	job, err := service.Start(t.Context(), StartRequest{Selector: allowed, PlanFingerprint: plan.Fingerprint, Consent: true})
+	require.NoError(t, err)
+	require.Len(t, job.EmbeddingJobIDs, 1)
+	status, err := f.catalog.EmbeddingJobByID(t.Context(), job.EmbeddingJobIDs[0])
+	require.NoError(t, err)
+	require.Positive(t, status.ReusedRows)
+	require.Zero(t, status.ProviderCalls)
+
+	denied := createDuplicate("denied.pdf")
+	plan, err = service.Plan(t.Context(), denied)
+	require.NoError(t, err)
+	_, err = service.RevokeConsent(t.Context())
+	require.NoError(t, err)
+	_, err = service.Start(t.Context(), StartRequest{Selector: denied, PlanFingerprint: plan.Fingerprint})
+	require.ErrorIs(t, err, store.ErrProcessingConsentRevoked)
+	jobs, err := f.catalog.EmbeddingJobsForVersionProfile(t.Context(), denied.ContentVersionID, plan.ProfileFingerprint)
+	require.NoError(t, err)
+	require.Empty(t, jobs)
+	require.Zero(t, f.provider.documents.Load())
 }
 
 func TestEmbeddingBuildEmbedsWhenRetainedPayloadIsUnavailable(t *testing.T) {
@@ -688,4 +800,71 @@ func TestSearchAllLiveBeyondExplicitFenceLimit(t *testing.T) {
 	assert.Equal(t, 2, report.Coverage.ScopedDocuments)
 	assert.Equal(t, 2, report.Coverage.CompleteDocuments)
 	assert.Equal(t, retrieval.CoverageState("complete"), report.Coverage.State)
+}
+
+func TestEmbeddingReuseInputMetadata(t *testing.T) {
+	t.Parallel()
+	a := []document.EmbeddingInput{{HeadingPath: []string{"one"}, SourceSpans: []document.ChunkSpan{{UnitIndex: 0, CharStart: 0, CharEnd: 4}}}}
+	b := []document.EmbeddingInput{{HeadingPath: []string{"one"}, SourceSpans: []document.ChunkSpan{{UnitIndex: 0, CharStart: 0, CharEnd: 4}}}}
+	require.True(t, sameEmbeddingInputMetadata(a, b))
+	b[0].HeadingPath = []string{"two"}
+	require.False(t, sameEmbeddingInputMetadata(a, b))
+	b[0].HeadingPath = []string{"one"}
+	b[0].SourceSpans[0].CharEnd = 5
+	require.False(t, sameEmbeddingInputMetadata(a, b))
+}
+
+func TestEmbeddingReuseProviderInputKeys(t *testing.T) {
+	t.Parallel()
+	descriptor := embeddingWorkerDescriptor(t)
+	for _, tc := range []struct {
+		provider document.EmbeddingProvider
+		want     bool
+	}{
+		{&embeddingWorkerProvider{descriptor: descriptor}, false},
+		{&openaicompat.Client{}, true},
+		{&openai.Client{}, true},
+		{&document.LocalPhotoProvider{}, true},
+		{&cohere.Client{}, true},
+		{&gemini.Client{}, true},
+	} {
+		t.Run(fmt.Sprintf("%T", tc.provider), func(t *testing.T) {
+			worker := &EmbeddingWorker{runtime: &ProviderEmbeddingRuntime{provider: tc.provider}}
+			require.Equal(t, tc.want, worker.providerSeesOnlyRenderedInput(descriptor))
+		})
+	}
+}
+
+func TestEmbeddingReuseConcurrentBuilds(t *testing.T) {
+	t.Parallel()
+	f := newEmbeddingRecoveryFixture(t)
+	provider := newRecoveryProvider(t, f.request.Descriptor)
+	service := f.service(t, provider.Descriptor(), provider)
+	data := append(mediatest.PDF(), []byte("\n% concurrent synthetic document")...)
+	selectors := make([]Selector, 2)
+	plans := make([]string, 2)
+	for i := range selectors {
+		receipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), fmt.Sprintf("concurrent-%d.pdf", i), receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
+		require.NoError(t, err)
+		selectors[i] = Selector{Profile: "current", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+		plan, err := service.Plan(t.Context(), selectors[i])
+		require.NoError(t, err)
+		plans[i] = plan.Fingerprint
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := range selectors {
+		wg.Go(func() {
+			_, err := service.Start(t.Context(), StartRequest{Selector: selectors[i], PlanFingerprint: plans[i], Consent: true})
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.EqualValues(t, 1, provider.documents.Load())
 }

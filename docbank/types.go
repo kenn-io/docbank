@@ -358,6 +358,8 @@ type ProcessingStatusRequest struct {
 }
 
 type ProcessingStatus struct {
+	ReusedRows        int      `json:"reused_rows"`
+	ProviderCalls     int      `json:"provider_calls"`
 	JobID             string   `json:"job_id"`
 	State             string   `json:"state"`
 	Phase             string   `json:"phase"`

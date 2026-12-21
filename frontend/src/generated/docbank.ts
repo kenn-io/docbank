@@ -7965,6 +7965,13 @@ export interface ProcessingStatus {
   /** @pattern ^[0-9a-f]{64}$ */
   job_id: string;
   phase: string;
+  /**
+     * Embedding provider invocations (batches), not HTTP requests.
+     * @minimum 0
+     */
+  provider_calls: number;
+  /** @minimum 0 */
+  reused_rows: number;
   state: string;
 }
 

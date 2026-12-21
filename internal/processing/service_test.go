@@ -142,10 +142,12 @@ func TestProcessingServicePlanFingerprintSealsDisclosure(t *testing.T) {
 
 func TestAggregateStatusNeverReportsUnfinishedEmbeddingsAsCompleted(t *testing.T) {
 	t.Parallel()
-	embeddings := []store.EmbeddingJobStatus{{ID: "a", State: "completed"}, {ID: "b", State: "abandoned"}}
+	embeddings := []store.EmbeddingJobStatus{{ID: "a", State: "completed", ReusedRows: 2}, {ID: "b", State: "abandoned", ProviderCalls: 3}}
 	status := aggregateStatus("a", nil, embeddings)
 	require.Equal(t, "abandoned", status.State)
 	require.Equal(t, 1, status.CompletedBindings)
+	require.Equal(t, 2, status.ReusedRows)
+	require.Equal(t, 3, status.ProviderCalls)
 
 	embeddings[1].State = "completed"
 	require.Equal(t, "completed", aggregateStatus("a", nil, embeddings).State)

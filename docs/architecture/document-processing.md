@@ -238,6 +238,8 @@ automatically uploading the source again. A late or stale worker cannot publish
 over newer authority, and rendition attachment changes publish together with
 lexical serving generation changes.
 
+Within a vault, identical ordered rendered inputs reuse retained vectors when the binding, input fingerprint, and vector space match, and also the input keys, headings, and spans for providers that receive them. Concurrent builds for the same inputs in one process wait for the first.
+
 Embedding inputs, vector sets, and version-specific embedding sets are also
 immutable records. Because each embedding binding has its own active head, an
 optional failed binding does not replace another binding's successful result.
