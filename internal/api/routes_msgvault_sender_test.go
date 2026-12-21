@@ -99,7 +99,7 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	people = facts()
 	require.Len(t, people.Edges, 1)
 	require.Equal(t, p.PersonID, people.Edges[0].PersonID)
-	require.Equal(t, "source_asserted", people.Edges[0].Basis)
+	require.Equal(t, "archive_asserted", people.Edges[0].Basis)
 	p, _, err = s.PersonByID(ctx, p.PersonID)
 	require.NoError(t, err)
 	_, err = s.LinkExternalIdentity(ctx, store.PersonExternalIdentity{PersonID: p.PersonID, System: "msgvault", ArchiveID: archive, UID: "vendor-uid", UIDKind: "vcard_uid", UIDState: "current"}, p.Revision)
@@ -123,7 +123,7 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	require.Len(t, people.Edges, 2)
 	require.NotEqual(t, people.Edges[0].EvidenceID, people.Edges[1].EvidenceID)
 	for _, edge := range people.Edges {
-		require.Equal(t, "source_asserted", edge.Basis)
+		require.Equal(t, "archive_asserted", edge.Basis)
 		require.Equal(t, "sender", edge.Role)
 		require.Equal(t, p.PersonID, edge.PersonID)
 	}

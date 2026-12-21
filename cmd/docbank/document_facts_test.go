@@ -186,8 +186,9 @@ func TestDocumentPeopleTableDeduplicatesEvidenceRows(t *testing.T) {
 	b.EvidenceID = "source-b"
 	c := a
 	c.PersonID = "person-b"
+	mirrored := api.VersionPersonEdge{PersonID: "person-c", DisplayName: "Sender", Role: "sender", Basis: "archive_asserted", EvidenceKind: "msgvault_sender", EvidenceID: "source-c", External: []api.FactExternal{}}
 	result := api.VersionPeople{State: "published",
-		Edges: []api.VersionPersonEdge{a, b, c},
+		Edges: []api.VersionPersonEdge{a, b, c, mirrored},
 		Unresolved: []api.VersionUnresolvedName{
 			{Role: "author", RawLabel: "Shared", EvidenceKind: "source_metadata"},
 			{Role: "author", RawLabel: "Shared", EvidenceKind: "transfer_record"},
@@ -196,6 +197,8 @@ func TestDocumentPeopleTableDeduplicatesEvidenceRows(t *testing.T) {
 	var table strings.Builder
 	require.NoError(t, writeVersionPeopleTable(&table, &result))
 	require.Equal(t, 1, strings.Count(table.String(), "Matched by identity"))
+	require.Contains(t, table.String(), "From message archive")
+	require.NotContains(t, table.String(), "From document", "a mirrored sender did not come from the file")
 	require.Equal(t, 1, strings.Count(table.String(), "unresolved"))
 	var structured strings.Builder
 	require.NoError(t, writeVersionJSON(&structured, &result))

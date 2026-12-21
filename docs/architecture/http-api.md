@@ -1870,10 +1870,11 @@ a no-op. A stale replacement returns 412. Recheck the receipt and reread the
 message before retrying. Withdrawing an occurrence that has no sender creates a
 revision 1 tombstone; a delayed revision 0 claim is stale. A later claim can
 replace the tombstone using its observed revision. A forwarded file can have
-several senders.
+several senders. After someone replaces the file in Docbank, the mirror can no
+longer correct or withdraw claims on the earlier version.
 
 After the normal People rebuild, `get_document_people` shows the `sender` role,
-`source_asserted` basis and `msgvault_sender` evidence for linked identities.
+`archive_asserted` basis and `msgvault_sender` evidence for linked identities.
 `from:` uses those same edges. Unlinked senders remain unresolved. Safe
 disclosure omits external tuples, raw sender values and message times for these
 claims. Full disclosure can show the address or UID for unresolved claims and

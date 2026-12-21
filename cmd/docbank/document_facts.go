@@ -134,6 +134,8 @@ func documentFactLabel(value string) string {
 	switch value {
 	case "source_asserted":
 		return "From document"
+	case "archive_asserted":
+		return "From message archive"
 	case "docbank_observed":
 		return "Recorded by Docbank"
 	case "package_column":
