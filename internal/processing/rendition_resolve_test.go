@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/store"
+	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
 func TestResolveRenditionsSharedPDF(t *testing.T) {
@@ -106,13 +107,6 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, w.Text, "Synthetic worker output")
 		}
-		build, err := f.catalog.RenditionBuild(ctx, items[0].Reference.BuildID)
-		require.NoError(t, err)
-		build.Warnings = make([]string, 256)
-		for i := range build.Warnings {
-			build.Warnings[i] = strings.Repeat("x", 4096)
-		}
-		require.NoError(t, store.ValidateRenditionBuildRecord(build))
 		first, second := *items[0].Reference, *items[1].Reference
 		require.Equal(t, first.BuildID, second.BuildID)
 		require.NotEqual(t, first.RenditionAttachmentID, second.RenditionAttachmentID)
@@ -168,6 +162,30 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 		_, err = s.RenditionTextWindow(ctx, RenditionWindowRequest{VaultUID: second.VaultUID, NodeID: second.NodeID, ContentVersionID: second.ContentVersionID, AttachmentID: second.RenditionAttachmentID})
 		require.NoError(t, err)
 		require.Equal(t, 1, provider.calls)
+		build, err := f.catalog.RenditionBuild(ctx, first.BuildID)
+		require.NoError(t, err)
+		build.Warnings = []string{"degraded_provenance", strings.Repeat("x", 1100), strings.Repeat("y", 1100)}
+		require.NoError(t, store.ValidateRenditionBuildRecord(build))
+		warnings, err := json.Marshal(build.Warnings)
+		require.NoError(t, err)
+		require.Greater(t, len(warnings), 2048)
+		db, err := store.DefaultSQLiteDriver().Open(f.databasePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, db.Close()) }()
+		// Seed stored provider warnings without changing immutable production writes.
+		_, err = db.ExecContext(ctx, "DROP TRIGGER rendition_builds_immutable_update")
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, "UPDATE rendition_builds SET warnings_json=? WHERE build_id=?", string(warnings), build.ID)
+		require.NoError(t, err)
+		page, err := s.ResolveRenditions(ctx, query)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		bounded := page.Items[0].Warnings
+		require.NotEmpty(t, bounded)
+		require.Equal(t, "warnings_truncated", bounded[len(bounded)-1])
+		encoded, err := json.Marshal(bounded)
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(encoded), 2048)
 	})
 }
 
