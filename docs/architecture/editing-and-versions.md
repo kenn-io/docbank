@@ -133,7 +133,8 @@ digest. It then runs the blocking command selected by `--editor`, `VISUAL`, or
 commands use shell-style quoting, while Windows commands use native Windows
 command-line parsing so quoted executable paths and backslashes stay intact.
 Docbank does not invoke a shell, and the editor must wait until you close the
-file.
+file. With `--recover-to`, a revision conflict saves changed edits privately to
+a new local file.
 
 After the editor exits successfully, Docbank hashes the result. If the bytes and
 media type did not change, Docbank creates no version. If something changed,
@@ -146,9 +147,11 @@ The current media type stays unchanged unless you pass `--mime-type` to set a
 new one. Download, hash, and upload stages all show progress output.
 
 Both the staged directory and file are private, and Docbank removes them on
-success, no-op, editor failure, or upload failure. If cleanup fails after a
-replacement has already committed, the command reports the successful version
-and emits a warning rather than falsely inviting a retry.
+success, no-op, editor failure, or upload failure. If recovery after a conflict
+fails, Docbank keeps the staged draft and reports its path for copying and
+removal. If cleanup fails after a replacement has already committed, the command
+reports the successful version and emits a warning rather than falsely inviting
+a retry.
 
 ## Reverting content
 

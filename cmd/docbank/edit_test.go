@@ -5,14 +5,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -178,6 +181,167 @@ func TestEditFailureAndConcurrentReplacementDoNotOverwrite(t *testing.T) {
 	assert.Equal(t, string(concurrent), out)
 }
 
+func TestEditRecoverConflict(t *testing.T) {
+	for _, failure := range []string{"", "occupied", "missing-parent"} {
+		t.Run(failure, func(t *testing.T) {
+			tmp := t.TempDir()
+			for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+				t.Setenv(key, tmp)
+			}
+			_ = setupVaultHome(t)
+			initial := writeSourceFile(t, "notes.txt", "initial text")
+			_, err := runCLI(t, "add", initial, "--dest", "/inbox")
+			require.NoError(t, err)
+			parent := filepath.Join(t.TempDir(), "destination")
+			require.NoError(t, os.Mkdir(parent, 0o700))
+			path := filepath.Join(parent, "draft.txt")
+			setEditHelper(t, "my draft")
+			editor := holdEditHelper(t)
+			done := make(chan editResult, 1)
+			go func() {
+				out, err := runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
+				done <- editResult{out, err}
+			}()
+			release := editor.started(t, done)
+			c, err := daemonconn.Ensure(t.Context())
+			require.NoError(t, err)
+			node, err := c.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/inbox/notes.txt"}})
+			require.NoError(t, err)
+			content := []byte("other writer")
+			sum := sha256.Sum256(content)
+			_, err = c.ReplaceContent(t.Context(), node.ID, node.Revision, node.MimeType, hex.EncodeToString(sum[:]), int64(len(content)), bytes.NewReader(content))
+			require.NoError(t, err)
+			switch failure {
+			case "occupied":
+				require.NoError(t, os.WriteFile(path, []byte("existing"), 0o600))
+			case "missing-parent":
+				require.NoError(t, os.Remove(parent))
+			}
+			release()
+			result := <-done
+			require.Equal(t, exitStale, commandExitCode(result.err, true))
+			hint := commandErrorHint(editCmd, result.err, exitStale, true)
+			if failure != "" {
+				assert.Contains(t, hint, "The full draft is at")
+				dirs, err := filepath.Glob(filepath.Join(tmp, "docbank-edit-*"))
+				require.NoError(t, err)
+				require.Len(t, dirs, 1)
+				files, err := os.ReadDir(dirs[0])
+				require.NoError(t, err)
+				require.Len(t, files, 1)
+				stage := filepath.Join(dirs[0], files[0].Name())
+				assert.Contains(t, hint, strconv.Quote(stage))
+				assert.Contains(t, hint, "Remove the directory "+strconv.Quote(dirs[0]))
+				data, err := os.ReadFile(stage)
+				require.NoError(t, err)
+				assert.Equal(t, "my draft", string(data))
+				require.NoError(t, os.RemoveAll(dirs[0]))
+			} else {
+				assert.Contains(t, hint, "Local edits were saved to "+strconv.Quote(path))
+			}
+			data, err := os.ReadFile(path)
+			switch failure {
+			case "missing-parent":
+				require.ErrorIs(t, err, os.ErrNotExist)
+			case "occupied":
+				require.NoError(t, err)
+				assert.Equal(t, "existing", string(data))
+			default:
+				require.NoError(t, err)
+				assert.Equal(t, "my draft", string(data))
+				assertRecoveryPrivate(t, path)
+			}
+			stages, err := filepath.Glob(filepath.Join(filepath.Dir(path), "docbank-recovery-*"))
+			require.NoError(t, err)
+			assert.Empty(t, stages)
+			out, err := runCLI(t, "cat", "/inbox/notes.txt")
+			require.NoError(t, err)
+			assert.Equal(t, string(content), out)
+		})
+	}
+}
+
+func TestEditRecoverUploadConflict(t *testing.T) {
+	const version = "11111111-1111-4111-8111-111111111111"
+	content := []byte("initial text")
+	sum := sha256.Sum256(content)
+	node := api.Node{ID: 42, Name: "notes.txt", Kind: "file", Path: "/notes.txt", CurrentVersionID: version, BlobHash: hex.EncodeToString(sum[:]), Size: int64(len(content)), MimeType: "text/plain", Revision: 1}
+	gets, uploads := 0, 0
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/nodes/42":
+			gets++
+			w.Header().Set("Content-Type", "application/json")
+			assert.NoError(t, json.MarshalWrite(w, node))
+		case "GET /api/v1/versions/" + version + "/content":
+			w.Header().Set(api.ContentVersionHeader, version)
+			w.Header().Set(api.BlobHashHeader, node.BlobHash)
+			w.Header().Set(api.BlobSizeHeader, strconv.Itoa(len(content)))
+			w.Header().Set("Trailer", "Content-Digest")
+			_, _ = w.Write(content)
+			w.Header().Set("Content-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(sum[:])+":")
+		case "PUT /api/v1/nodes/42/content":
+			uploads++
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusPreconditionFailed)
+			assert.NoError(t, json.MarshalWrite(w, api.NewError(http.StatusPreconditionFailed, "stale_revision", "revision mismatch")))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	path := filepath.Join(t.TempDir(), "draft.txt")
+	setEditHelper(t, "my draft")
+	out, err := runCLI(t, "edit", "id:42", "--recover-to", path)
+	require.Equal(t, exitStale, commandExitCode(err, true), out)
+	assert.Equal(t, 2, gets)
+	assert.Equal(t, 1, uploads)
+	assert.FileExists(t, path)
+}
+
+func TestEditRecoverDestinationValidation(t *testing.T) {
+	_ = setupVaultHome(t)
+	initial := writeSourceFile(t, "notes.txt", "initial text")
+	_, err := runCLI(t, "add", initial, "--dest", "/inbox")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "existing")
+	require.NoError(t, os.WriteFile(existing, []byte("keep"), 0o600))
+	setEditHelper(t, "changed")
+	for _, path := range []string{"", existing} {
+		_, err := runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
+		require.Error(t, err)
+		assert.Equal(t, exitUsage, commandExitCode(err, true))
+	}
+	out, err := runCLI(t, "cat", "/inbox/notes.txt")
+	require.NoError(t, err)
+	assert.Equal(t, "initial text", out)
+	path := filepath.Join(dir, "draft")
+	t.Setenv("DOCBANK_EDIT_TEST_FAIL", "1")
+	_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
+	require.Error(t, err)
+	_, err = os.Stat(path)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	t.Setenv("DOCBANK_EDIT_TEST_FAIL", "")
+	setEditHelper(t, "changed")
+	_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", path)
+	require.NoError(t, err)
+	_, err = os.Stat(path)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestEditRecoverEditorFailureReportsDiscardedDraft(t *testing.T) {
+	_ = setupVaultHome(t)
+	initial := writeSourceFile(t, "notes.txt", "initial text")
+	_, err := runCLI(t, "add", initial, "--dest", "/inbox")
+	require.NoError(t, err)
+	setEditHelper(t, "my draft")
+	t.Setenv("DOCBANK_EDIT_TEST_FAIL_AFTER_WRITE", "1")
+	_, err = runCLI(t, "edit", "/inbox/notes.txt", "--recover-to", filepath.Join(t.TempDir(), "draft"))
+	require.ErrorContains(t, err, "editor")
+	assert.Contains(t, commandErrorHint(editCmd, err, commandExitCode(err, true), true), "discarded")
+}
+
 func TestEditDoesNotWaitForEditorChildInheritingStderr(t *testing.T) {
 	_ = setupVaultHome(t)
 	initial := writeSourceFile(t, "notes.txt", "initial text")
@@ -273,10 +437,11 @@ func TestEditUnchangedRejectsConcurrentReplacement(t *testing.T) {
 	require.NoError(t, err)
 
 	setEditHelper(t, "initial text")
+	path := filepath.Join(t.TempDir(), "draft.txt")
 	editor := holdEditHelper(t)
 	done := make(chan editResult, 1)
 	go func() {
-		got, runErr := runCLI(t, "edit", "/inbox/notes.txt", "--progress", "plain")
+		got, runErr := runCLI(t, "edit", "/inbox/notes.txt", "--progress", "plain", "--recover-to", path)
 		done <- editResult{got, runErr}
 	}()
 	release := editor.started(t, done)
@@ -295,6 +460,8 @@ func TestEditUnchangedRejectsConcurrentReplacement(t *testing.T) {
 
 	finished := <-done
 	require.ErrorContains(t, finished.err, "revision mismatch", finished.out)
+	_, err = os.Stat(path)
+	require.ErrorIs(t, err, os.ErrNotExist)
 	assert.NotContains(t, finished.out, "unchanged /inbox/notes.txt")
 	out, err := runCLI(t, "cat", "/inbox/notes.txt")
 	require.NoError(t, err)
@@ -380,6 +547,9 @@ func runEditHelper() int {
 	}
 	if err := os.WriteFile(path, []byte(os.Getenv("DOCBANK_EDIT_TEST_CONTENT")), 0o600); err != nil {
 		return 24
+	}
+	if os.Getenv("DOCBANK_EDIT_TEST_FAIL_AFTER_WRITE") == "1" {
+		return 23
 	}
 	return 0
 }

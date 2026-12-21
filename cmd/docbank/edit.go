@@ -19,13 +19,15 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/filepublish"
 	"go.kenn.io/docbank/internal/store"
 )
 
 var (
-	editEditor   string
-	editMIMEType string
-	editProgress string
+	editEditor    string
+	editMIMEType  string
+	editProgress  string
+	editRecoverTo string
 )
 
 var editCmd = &cobra.Command{
@@ -59,6 +61,16 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 	if err != nil {
 		return err
 	}
+	var recoverPath string
+	if cmd.Flags().Changed("recover-to") {
+		if editRecoverTo == "" {
+			return usageError(errors.New("recovery destination is empty"))
+		}
+		recoverPath, err = prepareNewDestination("recovery destination", editRecoverTo)
+		if err != nil {
+			return err
+		}
+	}
 	renderer := newBackupProgressRenderer(cmd.ErrOrStderr(), progressMode)
 	defer renderer.finish()
 
@@ -80,33 +92,40 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 	}
 	stageRemoved := false
 	changedBytes := false
+	var stagePath string
 	defer func() {
 		if stageRemoved {
 			return
+		}
+		conflict := changedBytes && errors.Is(retErr, store.ErrStaleRevision)
+		if conflict && recoverPath != "" {
+			published, err := saveRecovery(stagePath, recoverPath)
+			if !published {
+				retErr = errors.Join(retErr, staging.close())
+				retErr = errors.Join(retErr, fmt.Errorf("saving local edits to %q: %w", recoverPath, err))
+				retErr = withHint(retErr, fmt.Sprintf("Local edits could not be saved to %q. The full draft is at %q. Remove the directory %q after copying it.", recoverPath, stagePath, staging.path))
+				return
+			}
+			if err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("saving local edits to %q: %w", recoverPath, err))
+			}
+			retErr = withHint(retErr, fmt.Sprintf("Local edits were saved to %q. Reopen the current vault version and reapply them.", recoverPath))
 		}
 		if cleanupErr := staging.removeAll(); cleanupErr != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("removing private edit staging: %w", cleanupErr))
 			return
 		}
-		if changedBytes && errors.Is(retErr, store.ErrStaleRevision) {
+		if conflict && recoverPath == "" {
 			retErr = withHint(retErr, "Local edits were discarded. Reopen the current vault version before editing again.")
 		}
 	}()
-	stagePath, err := stageCurrentVersion(cmd.Context(), c, node, staging, renderer)
+	stagePath, err = stageCurrentVersion(cmd.Context(), c, node, staging, renderer)
 	if err != nil {
 		return fmt.Errorf("staging %q: %w", vaultPath, err)
 	}
 
-	// The editor command is deliberately selected by the local operator through
-	// a flag or environment; no remote or vault content reaches the executable.
-	process := exec.CommandContext( //nolint:gosec // executing the user's configured editor is this command's purpose
-		cmd.Context(), editor[0], append(editor[1:], stagePath)...,
-	)
-	process.Stdin = cmd.InOrStdin()
-	process.Stdout = cmd.OutOrStdout()
-	process.Stderr = editorStderrWriter(cmd.ErrOrStderr())
-	if err := process.Run(); err != nil {
-		return fmt.Errorf("editor %q failed: %w", editor[0], err)
+	if err := runEditor(cmd, editor, stagePath, node.BlobHash); err != nil {
+		return err
 	}
 
 	edited, editedPath, editedSize, err := openPutSource(stagePath)
@@ -212,6 +231,65 @@ func runEdit(cmd *cobra.Command, vaultPath string) (retErr error) {
 		return fmt.Errorf("writing edit result: %w", err)
 	}
 	return nil
+}
+
+// runEditor runs the editor on the staged draft. When it fails after changing
+// the draft, the hint says the draft is discarded.
+func runEditor(cmd *cobra.Command, editor []string, stagePath, originalHash string) error {
+	// The editor command is deliberately selected by the local operator through
+	// a flag or environment; no remote or vault content reaches the executable.
+	process := exec.CommandContext( //nolint:gosec // executing the user's configured editor is this command's purpose
+		cmd.Context(), editor[0], append(editor[1:], stagePath)...,
+	)
+	process.Stdin = cmd.InOrStdin()
+	process.Stdout = cmd.OutOrStdout()
+	process.Stderr = editorStderrWriter(cmd.ErrOrStderr())
+	err := process.Run()
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("editor %q failed: %w", editor[0], err)
+	if hash, hashErr := hashFile(stagePath); hashErr == nil && hash != originalHash {
+		err = withHint(err, "The editor failed after changing the draft. Local edits were discarded. Rerun the edit and save again.")
+	}
+	return err
+}
+
+// hashFile returns the hex SHA-256 of the file, reading it in bounded chunks.
+func hashFile(path string) (hash string, retErr error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { retErr = errors.Join(retErr, file.Close()) }()
+	digest := sha256.New()
+	if _, err = io.Copy(digest, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func saveRecovery(stagePath, recoverPath string) (published bool, retErr error) {
+	source, err := os.Open(stagePath)
+	if err != nil {
+		return false, err
+	}
+	defer func() { retErr = errors.Join(retErr, source.Close()) }()
+	stage, err := filepublish.CreateStage(filepath.Dir(recoverPath), "docbank-recovery-")
+	if err != nil {
+		return false, err
+	}
+	defer func() { retErr = errors.Join(retErr, stage.Cleanup()) }()
+	if _, err = io.Copy(stage.File, source); err != nil {
+		return false, err
+	}
+	if err = stage.File.Sync(); err != nil {
+		return false, err
+	}
+	if err = stage.File.Close(); err != nil {
+		return false, err
+	}
+	return filepublish.Publish(stage.Path(), recoverPath, false)
 }
 
 func editorStderrWriter(stderr io.Writer) io.Writer {
@@ -384,5 +462,7 @@ func init() {
 		"set the media type on the new version instead of preserving the current type")
 	editCmd.Flags().StringVar(&editProgress, "progress", "auto",
 		"progress output mode: auto, bar, or plain")
+	editCmd.Flags().StringVar(&editRecoverTo, "recover-to", "",
+		"save changed edits here if the document changes while editing; the file must not exist")
 	registerGroupedCommand(documentCmd, editCmd, "edit")
 }
