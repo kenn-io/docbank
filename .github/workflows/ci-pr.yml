@@ -26,6 +26,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Test frontmatter check script
+        run: bash scripts/docs-frontmatter.test.sh
       - name: Check changed documentation
         env:
           DOCS_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
