@@ -41,17 +41,27 @@ type RenditionResolutionPage struct {
 	Offset int                   `json:"offset"`
 }
 
-const maxResolutionWarningBytes = 4 << 10
+// maxResolutionWarningBytes bounds the wire cost of one item's warnings, so a
+// full page of 100 stays under the 1 MiB MCP result limit.
+const maxResolutionWarningBytes = 8 << 10
+
+// warningWireBytes counts a warning as the MCP result carries it: once in the
+// structured output and once escaped again inside the text content.
+func warningWireBytes(warning string) int {
+	encoded, _ := json.Marshal(warning)
+	text, _ := json.Marshal(string(encoded))
+	return len(encoded) + len(text) + 2
+}
 
 func resolutionWarnings(warnings []string) []string {
 	var kept []string
 	used := 0
 	for _, warning := range warnings {
-		encoded, _ := json.Marshal(warning)
-		if used+len(encoded)+1 > maxResolutionWarningBytes {
+		cost := warningWireBytes(warning)
+		if used+cost > maxResolutionWarningBytes {
 			return append(kept, "warnings_truncated")
 		}
-		used += len(encoded) + 1
+		used += cost
 		kept = append(kept, warning)
 	}
 	return kept
