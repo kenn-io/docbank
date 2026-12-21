@@ -41,7 +41,10 @@ type PackageImportConfig struct {
 
 type PackageImportWorker struct{ cfg PackageImportConfig }
 
-var errPackageSuppliedText = errors.New("package supplied-text publication failed")
+var (
+	errPackageSuppliedText  = errors.New("package supplied-text publication failed")
+	errPackageSourceChanged = fmt.Errorf("package source changed after preflight: %w", store.ErrPackageConflict)
+)
 
 type packageImportWork struct {
 	SourceKind        string `json:"source_kind"`
@@ -161,9 +164,13 @@ func (w *PackageImportWorker) ProcessOnce(ctx context.Context) (more bool, err e
 		err = errors.Join(err, renewErr)
 	}
 	if err != nil && ctx.Err() == nil && terminalPackageImportError(err) {
+		var failureCode string
+		if errors.Is(err, errPackageSourceChanged) {
+			failureCode = store.PackageImportSourceChanged
+		}
 		finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		finishErr := w.cfg.Mutate(finishCtx, func() error {
-			_, failErr := w.cfg.Catalog.FinishPackageImportJob(finishCtx, job.ID, job.Epoch, job.Token, "failed", "", nil)
+			_, failErr := w.cfg.Catalog.FinishPackageImportJob(finishCtx, job.ID, job.Epoch, job.Token, "failed", failureCode, "", nil)
 			return failErr
 		})
 		finishCancel()
@@ -247,6 +254,9 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 	defer func() { retErr = errors.Join(retErr, cleanup()) }()
 	resolver, err := loadfile.NewResolver(ctx, root, manifest.Mapping.VolumeRoots)
 	if err != nil {
+		if errors.Is(err, loadfile.ErrUnsafeReference) || errors.Is(err, loadfile.ErrLoadfileLimit) {
+			return fmt.Errorf("package source unavailable: %w", errors.Join(errPackageSourceChanged, err))
+		}
 		return err
 	}
 	defer func() { _ = resolver.Close() }()
@@ -414,7 +424,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		state = "partial"
 	}
 	return w.cfg.Mutate(ctx, func() error {
-		_, finishErr := w.cfg.Catalog.FinishPackageImportJob(ctx, job.ID, job.Epoch, job.Token, state, snapshotID, spool)
+		_, finishErr := w.cfg.Catalog.FinishPackageImportJob(ctx, job.ID, job.Epoch, job.Token, state, "", snapshotID, spool)
 		return finishErr
 	})
 }
@@ -485,7 +495,7 @@ func verifyPackageVolumes(pkg store.Package, manifest loadfile.Manifest, resolve
 			return err
 		}
 		if binding != bound.ResolvedRootSHA256 {
-			return fmt.Errorf("package source root %s changed after preflight: %w", volume.Name, store.ErrPackageConflict)
+			return fmt.Errorf("package source root %s: %w", volume.Name, errPackageSourceChanged)
 		}
 	}
 	return nil
@@ -647,6 +657,15 @@ func normalizeCommittedPackageFamily(member *store.CollectionSnapshotMember, rec
 	return nil
 }
 
+// packageSizeChanged marks the resolver's size-change rejection, the only
+// malformed-input error Open and Close can return, as a changed package source.
+func packageSizeChanged(err error) error {
+	if errors.Is(err, loadfile.ErrMalformedInput) {
+		return errors.Join(errPackageSourceChanged, err)
+	}
+	return err
+}
+
 func verifyPackageInputFile(ctx context.Context, resolver *loadfile.Resolver,
 	volume loadfile.Volume, ref loadfile.FileRef,
 ) error {
@@ -655,16 +674,16 @@ func verifyPackageInputFile(ctx context.Context, resolver *loadfile.Resolver,
 	}
 	source, err := resolver.Open(volume, ref.RelPath)
 	if err != nil {
-		return fmt.Errorf("open admitted package file: %w", store.ErrPackageConflict)
+		return fmt.Errorf("open admitted package file: %w", errPackageSourceChanged)
 	}
 	digest := sha256.New()
 	count, readErr := io.Copy(digest, mediaContextReader{ctx: ctx, r: source})
-	closeErr := source.Close()
+	closeErr := packageSizeChanged(source.Close())
 	if err := errors.Join(readErr, closeErr, ctx.Err()); err != nil {
 		return err
 	}
 	if count != ref.Size || hex.EncodeToString(digest.Sum(nil)) != ref.SHA256 {
-		return store.ErrPackageConflict
+		return errPackageSourceChanged
 	}
 	return nil
 }
@@ -856,7 +875,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		}
 	}
 	if len(gaps) > 0 && !acceptPartial {
-		return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, store.ErrPackageConflict)
+		return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, errPackageSourceChanged)
 	}
 	state := "committed"
 	var contentVersionID string
@@ -953,7 +972,7 @@ func (w *PackageImportWorker) stageFile(ctx context.Context, job store.PackageIm
 		return store.ContentWriteReceipt{}, true, nil
 	}
 	if err != nil {
-		return store.ContentWriteReceipt{}, false, err
+		return store.ContentWriteReceipt{}, false, packageSizeChanged(err)
 	}
 	defer func() {
 		if source != nil {
@@ -982,7 +1001,7 @@ func (w *PackageImportWorker) stageFile(ctx context.Context, job store.PackageIm
 				return writeErr
 			}
 			if written.Hash != ref.SHA256 || written.Size != ref.Size {
-				return fmt.Errorf("package source %s changed after preflight: %w", original, store.ErrPackageConflict)
+				return fmt.Errorf("package source %s: %w", original, errPackageSourceChanged)
 			}
 			encoding, encodeErr := written.EncodingName()
 			if encodeErr != nil {
@@ -998,7 +1017,7 @@ func (w *PackageImportWorker) stageFile(ctx context.Context, job store.PackageIm
 			return writeErr
 		})
 	})
-	closeErr := source.Close()
+	closeErr := packageSizeChanged(source.Close())
 	source = nil
 	return result, false, errors.Join(err, closeErr)
 }

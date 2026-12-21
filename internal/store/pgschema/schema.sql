@@ -724,6 +724,7 @@ CREATE TABLE {{schema}}.package_import_jobs (
     job_json BYTEA NOT NULL,
     created_at TEXT COLLATE "C" NOT NULL,
     updated_at TEXT COLLATE "C" NOT NULL,
+    failure_code TEXT COLLATE "C" NOT NULL DEFAULT '',
     UNIQUE(owner, operation_id),
     UNIQUE(package_id)
 );

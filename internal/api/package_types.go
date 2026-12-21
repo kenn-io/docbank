@@ -75,6 +75,8 @@ type PackageImportJob struct {
 	PackageID   string   `json:"package_id"`
 	PreflightID string   `json:"preflight_id"`
 	State       string   `json:"state"`
+	FailureCode string   `json:"failure_code,omitzero"`
+	FailureHint string   `json:"failure_hint,omitzero"`
 	Committed   int      `json:"committed"`
 	Total       int      `json:"total"`
 	GapCount    int      `json:"gap_count"`

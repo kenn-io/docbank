@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
@@ -154,6 +155,32 @@ func TestPackagePreflightCLIUsesDaemonAndReturnsTypedResult(t *testing.T) {
 			assert.False(t, strings.ContainsAny(out, "\x1b\a\r\b\u009b\u202e"), "unescaped terminal controls: %q", out)
 		})
 	}
+}
+
+func TestWritePackageImportFailure(t *testing.T) {
+	previous := packageImportJSON
+	t.Cleanup(func() { packageImportJSON = previous })
+	packageImportJSON = false
+	var out strings.Builder
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	job := &api.PackageImportJob{OperationID: "operation", State: "failed", Total: 2}
+	const summary = "import operation: failed (0/2, gaps=0)\n"
+	require.NoError(t, writePackageImport(cmd, job))
+	require.Equal(t, summary, out.String())
+
+	out.Reset()
+	job.FailureCode = "source_changed"
+	job.FailureHint = "The package source or its accessibility changed after preflight. Check the source, then run a fresh preflight."
+	require.NoError(t, writePackageImport(cmd, job))
+	require.Equal(t, summary+"reason: source_changed\nhint: "+job.FailureHint+"\n", out.String())
+
+	out.Reset()
+	packageImportJSON = true
+	require.NoError(t, writePackageImport(cmd, job))
+	var status api.PackageImportJob
+	require.NoError(t, json.Unmarshal([]byte(out.String()), &status))
+	require.Equal(t, *job, status)
 }
 
 func TestPackagePreflightCLIRequiresDeclaredCodec(t *testing.T) {

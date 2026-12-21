@@ -52,6 +52,7 @@ type PackageImportJob struct {
 	PackageImportJobRequest
 
 	State          string `json:"state"`
+	FailureCode    string `json:"-"`
 	Epoch          int64  `json:"epoch"`
 	Token          string `json:"-"`
 	ClaimOwner     string `json:"-"`
@@ -63,7 +64,13 @@ type PackageImportJob struct {
 const (
 	packageJobQueued  = "queued"
 	packageJobRunning = "running"
+
+	PackageImportSourceChanged = "source_changed"
 )
+
+func validPackageImportFailureCode(state, code string) bool {
+	return code == "" || state == packageStateFailed && code == PackageImportSourceChanged
+}
 
 func validatePackageImportJobRequest(request PackageImportJobRequest) error {
 	if validateUUIDv4(request.ID) != nil || validateUUIDv4(request.OperationID) != nil ||
@@ -81,12 +88,15 @@ func validatePackageImportJobRequest(request PackageImportJobRequest) error {
 func loadPackageImportJobTx(ctx context.Context, q metadataQuerier, id string) (PackageImportJob, error) {
 	var job PackageImportJob
 	err := q.QueryRowContext(ctx, `SELECT id,owner,operation_id,request_sha256,preflight_id,package_id,
-		job_json,state,epoch,token,COALESCE(claim_owner,''),COALESCE(lease_expires_at,''),created_at,updated_at
+		job_json,state,failure_code,epoch,token,COALESCE(claim_owner,''),COALESCE(lease_expires_at,''),created_at,updated_at
 		FROM package_import_jobs WHERE id=$1`, id).Scan(&job.ID, &job.Owner, &job.OperationID,
-		&job.RequestSHA256, &job.PreflightID, &job.PackageID, &job.JobJSON, &job.State,
+		&job.RequestSHA256, &job.PreflightID, &job.PackageID, &job.JobJSON, &job.State, &job.FailureCode,
 		&job.Epoch, &job.Token, &job.ClaimOwner, &job.LeaseExpiresAt, &job.CreatedAt, &job.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PackageImportJob{}, ErrNotFound
+	}
+	if err == nil && !validPackageImportFailureCode(job.State, job.FailureCode) {
+		return PackageImportJob{}, ErrPackageConflict
 	}
 	return job, err
 }
@@ -395,8 +405,9 @@ func (s *Store) ReleasePackageImportJob(ctx context.Context, id string, epoch in
 // FinishPackageImportJob seals the member stream and publishes the package state
 // in one transaction under the live lease.
 // Terminal failure discards staged files that no committed receipt retains.
-func (s *Store) FinishPackageImportJob(ctx context.Context, id string, epoch int64, token, state, snapshotID string, memberStream io.Reader) (PackageImportJob, error) {
+func (s *Store) FinishPackageImportJob(ctx context.Context, id string, epoch int64, token, state, failureCode, snapshotID string, memberStream io.Reader) (PackageImportJob, error) {
 	if validateUUIDv4(id) != nil || state != packageStateComplete && state != packageStatePartial && state != packageStateFailed ||
+		!validPackageImportFailureCode(state, failureCode) ||
 		(state == packageStateComplete || state == packageStatePartial) && (validateUUIDv4(snapshotID) != nil || memberStream == nil) ||
 		state == packageStateFailed && (snapshotID != "" || memberStream != nil) {
 		return PackageImportJob{}, ErrPackageConflict
@@ -450,7 +461,7 @@ func (s *Store) FinishPackageImportJob(ctx context.Context, id string, epoch int
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE package_import_jobs SET state=$1,epoch=epoch+1,
-			claim_owner=NULL,lease_expires_at=NULL,token='',updated_at=$2 WHERE id=$3`, state, now, id)
+			claim_owner=NULL,lease_expires_at=NULL,token='',updated_at=$2,failure_code=$3 WHERE id=$4`, state, now, failureCode, id)
 		if err != nil {
 			return err
 		}
