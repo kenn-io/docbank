@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -135,4 +136,90 @@ func TestResolveRenditionsReportsRepeatedSelectionChange(t *testing.T) {
 	page, err := r.resolve(t, 1, 0)
 	require.NoError(t, err)
 	require.Equal(t, []int64{r.nodes[3].ID}, nodeIDs(page))
+}
+
+func (r *paginationRace) replace(t *testing.T, i int, data []byte) func() {
+	return func() {
+		written, err := r.service.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		_, _, err = r.writer.ReplaceContent(t.Context(), r.nodes[i].ID, r.nodes[i].Revision, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+		require.NoError(t, err)
+	}
+}
+
+// A version replaced after its page was selected is left out, so the page
+// never carries a stale item for bytes the caller asked about.
+func TestResolveRenditionsDropsVersionReplacedAfterSelection(t *testing.T) {
+	r := newPaginationRace(t, 4)
+	r.trace.beforeQuery = []func(){r.replace(t, 1, append(mediatest.PDF(), '\n'))}
+	page, err := r.resolve(t, 2, 0)
+	require.NoError(t, err)
+	for _, item := range page.Items {
+		require.NotEqual(t, "stale", item.State)
+	}
+	fresh, err := r.resolve(t, 2, 0)
+	require.NoError(t, err)
+	require.Equal(t, fresh, page)
+	require.Equal(t, []int64{r.nodes[0].ID, r.nodes[2].ID}, nodeIDs(page))
+}
+
+// A file removed before the page's offset moves every later match. The
+// page is selected again, so the total and the items agree with the catalog.
+func TestResolveRenditionsReselectsWhenFileBeforeOffsetIsTrashed(t *testing.T) {
+	r := newPaginationRace(t, 5)
+	r.trace.beforeQuery = []func(){r.trash(t, 0)}
+	page, err := r.resolve(t, 2, 2)
+	require.NoError(t, err)
+	require.Equal(t, []int64{r.nodes[3].ID, r.nodes[4].ID}, nodeIDs(page))
+	require.Equal(t, 4, page.Total)
+	require.Nil(t, page.NextOffset)
+}
+
+// sqlHook runs fire once, before the first query whose SQL contains match
+// and not except.
+type sqlHook struct {
+	match, except string
+	fire          func()
+}
+
+func (h *sqlHook) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if h.fire != nil && strings.Contains(data.SQL, h.match) && !strings.Contains(data.SQL, h.except) {
+		f := h.fire
+		h.fire = nil
+		f()
+	}
+	return ctx
+}
+
+func (*sqlHook) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// A media version whose occurrence is revoked after its rendition was read
+// is not visible to the caller any more. The request returns what a file the
+// caller can't see returns, an empty page, instead of a "missing" item that
+// would reveal the file exists.
+func TestResolveRenditionsTreatsRevokedVersionAsAbsent(t *testing.T) {
+	ctx := t.Context()
+	_, cfg, connection := pgstoretest.NewDatabase(t)
+	hook := &sqlHook{match: "FROM media_occurrences o WHERE o.source_version_id IN", except: "rendition_heads"}
+	connection.Tracer = hook
+	catalog, err := store.OpenPostgres(ctx, connection, cfg, t.TempDir())
+	require.NoError(t, err)
+	f := mediaStateFixtureWithPublication(t, publicationFixtureWithStore(t, t.TempDir(), catalog))
+	receipt, err := f.service.SubmitSuppliedMedia(ctx, f.suppliedRequest(uuid.New().String(), nil))
+	require.NoError(t, err)
+	require.NoError(t, f.run(t, f.enqueue(t, f.selector).ID))
+	q := ResolveRenditionsRequest{Profile: "speech", NodeID: f.selector.NodeID, ContentVersionID: f.version.ID}
+	page, err := f.service.ResolveRenditions(ctx, q)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, "ready", page.Items[0].State)
+
+	hook.fire = func() {
+		_, err := f.service.RevokeMediaOccurrence(ctx, uuid.New().String(), receipt.OccurrenceID, "1")
+		require.NoError(t, err)
+	}
+	page, err = f.service.ResolveRenditions(ctx, q)
+	require.NoError(t, err)
+	require.Empty(t, page.Items)
+	require.Zero(t, page.Total)
 }

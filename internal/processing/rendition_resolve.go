@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
@@ -105,32 +106,55 @@ func (service *Service) resolveRenditionsPage(ctx context.Context, q ResolveRend
 	if len(ids) == 0 {
 		return page, nil
 	}
-	p, used := profile.record, 0
+	selected := ids
+	if err := service.readResolutionItems(ctx, q, profile.record, ids, &page); err != nil {
+		return page, err
+	}
+	if q.SHA256 == "" {
+		return page, nil
+	}
+	// Selecting the same page again shows whether a version was replaced,
+	// removed, or revoked while the items were read.
+	var again RenditionResolutionPage
+	reselected, err := service.selectResolutionIDs(ctx, q, &again)
+	if err != nil {
+		return page, err
+	}
+	if again.Total != page.Total || !slices.Equal(reselected, selected) {
+		return page, errSelectionShifted
+	}
+	return page, nil
+}
+
+// readResolutionItems appends one item per selected version, a few versions
+// at a time, until the page is full.
+func (service *Service) readResolutionItems(ctx context.Context, q ResolveRenditionsRequest, p store.ProcessingProfileRecord, ids []string, page *RenditionResolutionPage) error {
+	used := 0
 	for len(ids) > 0 {
 		n := min(len(ids), resolutionChunk)
 		matches, err := service.catalog.CompatibleRenditions(ctx, ids[:n], service.principal, p.RenditionRequestFingerprint, p.EvidenceLexicalFingerprint)
 		if err != nil {
-			return page, err
+			return err
 		}
 		ids = ids[n:]
-		// A selected version missing here left the selection after it was
-		// picked, so the offsets after this page have moved.
-		if q.SHA256 != "" && len(matches) != n {
-			return page, errSelectionShifted
+		// A selected version missing or replaced here left the selection
+		// after it was picked, so the offsets after this page have moved.
+		if q.SHA256 != "" && (len(matches) != n || slices.ContainsFunc(matches, func(m store.CompatibleRendition) bool { return !m.Current })) {
+			return errSelectionShifted
 		}
 		for _, m := range matches {
 			if q.SHA256 == "" {
 				if m.NodeID != q.NodeID {
-					return page, nil
+					return nil
 				}
 				page.Total = 1
 				if q.Offset > 0 {
-					return page, nil
+					return nil
 				}
 			}
 			item, err := service.resolveMatch(ctx, m)
 			if err != nil {
-				return page, err
+				return err
 			}
 			if item.Reference != nil && q.LinkBase != "" {
 				if link := fmt.Sprintf("%s#node=%d&version=%s&rendition=%s", q.LinkBase, item.NodeID, item.ContentVersionID, item.Reference.RenditionAttachmentID); len(link) <= maxResolutionLinkBytes {
@@ -139,16 +163,16 @@ func (service *Service) resolveRenditionsPage(ctx context.Context, q ResolveRend
 			}
 			encoded, err := json.Marshal(item)
 			if err != nil {
-				return page, err
+				return err
 			}
 			if len(page.Items) > 0 && used+len(encoded)+1 > resolutionPageBytes {
-				return page, nil
+				return nil
 			}
 			used += len(encoded) + 1
 			page.Items = append(page.Items, item)
 		}
 	}
-	return page, nil
+	return nil
 }
 
 // selectResolutionIDs picks the versions on the requested page and records
@@ -183,6 +207,17 @@ func (service *Service) resolveMatch(ctx context.Context, m store.CompatibleRend
 		item.State = "stale"
 	} else if m.AttachmentID != "" {
 		err := service.checkRenditionInput(ctx, m.VersionID, m.BuildID)
+		if errors.Is(err, store.ErrNotFound) {
+			// A version revoked since it was selected is absent, not
+			// missing; the next attempt selects without it.
+			visible, visibleErr := service.catalog.ContentVersionVisible(ctx, m.VersionID, service.principal)
+			if visibleErr != nil {
+				return item, visibleErr
+			}
+			if !visible {
+				return item, errSelectionShifted
+			}
+		}
 		if err == nil {
 			item.State = "ready"
 			item.Reference = &EvidenceWindowRequest{

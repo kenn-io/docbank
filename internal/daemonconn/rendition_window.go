@@ -104,8 +104,7 @@ func (c *Connection) ResolveRenditions(ctx context.Context, q api.ResolveRenditi
 	page := transport.RenditionResolutionPage
 	invalid := errors.New("rendition page does not match its selector")
 	if page.Offset != q.Offset || page.Limit != q.Limit || page.Total < 0 || len(page.Items) > min(q.Limit, max(0, page.Total-q.Offset)) || q.NodeID != 0 && page.Total > 1 ||
-		page.NextOffset != nil && (*page.NextOffset != page.Offset+len(page.Items) || *page.NextOffset <= page.Offset || *page.NextOffset >= page.Total) ||
-		len(page.Items) == 0 && page.NextOffset == nil && page.Offset < page.Total {
+		!validContinuation(page) {
 		return api.RenditionResolutionPage{}, invalid
 	}
 	var last int64
@@ -131,6 +130,16 @@ func (c *Connection) ResolveRenditions(ctx context.Context, q api.ResolveRenditi
 		}
 	}
 	return page, nil
+}
+
+// validContinuation reports whether the page's next offset follows from its
+// items: absent only when they reach the total, otherwise right after them.
+func validContinuation(page api.RenditionResolutionPage) bool {
+	end := page.Offset + len(page.Items)
+	if end >= page.Total {
+		return page.NextOffset == nil
+	}
+	return len(page.Items) > 0 && page.NextOffset != nil && *page.NextOffset == end
 }
 
 func (c *Connection) EvidenceWindow(ctx context.Context, q api.EvidenceWindowRequest) (api.EvidenceWindow, error) {

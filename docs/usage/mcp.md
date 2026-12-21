@@ -746,6 +746,8 @@ Call `resolve_rendition` with `profile` and either `node_id` and `content_versio
 Several files can share bytes. Select the source you can access in the original app, even when the same vault key can read them all.
 For a `ready` file, pass the fields of `reference` directly to `read_evidence_window`. Use `next_offset` as `offset` until `eof`.
 A page can hold fewer matches than `limit`; call again with the returned `next_offset` as `offset` until it is absent.
+Offsets count the current matches at the time of each request, so a file added or removed between pages can make a walk skip or repeat one; restart at `offset` 0 if exact coverage matters.
+If matching files change while a page is read, the request fails with the retryable conflict `resolution_changed`; call it again.
 If one match's warnings would exceed the response limit, they are cut and end with `warnings_truncated`.
 If the reference becomes unavailable, resolve that file again. For `processing`, wait for the existing job.
 For `missing`, review `get_processing_plan` before calling `start_processing`. Lookup never starts a job.

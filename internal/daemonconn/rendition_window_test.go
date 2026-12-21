@@ -262,3 +262,51 @@ func TestResolveRenditionsCarriesAndChecksNextOffset(t *testing.T) {
 		require.ErrorContains(t, err, "does not match", bad)
 	}
 }
+
+// The client accepts a page only when its continuation follows from what it
+// holds: the next offset sits right after the items and before the total, and
+// is absent only once the items reach the total.
+func TestResolveRenditionsChecksContinuationRule(t *testing.T) {
+	ref := api.EvidenceWindowRequest{VaultUID: "11111111-1111-4111-8111-111111111111", ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), BuildID: strings.Repeat("b", 64), RenditionSHA256: strings.Repeat("c", 64), RenditionAttachmentID: strings.Repeat("d", 64)}
+	ptr := func(n int) *int { return &n }
+	cases := []struct {
+		name   string
+		items  int
+		total  int
+		next   *int
+		accept bool
+	}{
+		{"last page", 2, 2, nil, true},
+		{"empty result", 0, 0, nil, true},
+		{"short page with its continuation", 2, 5, ptr(2), true},
+		{"nonempty page ending early", 2, 5, nil, false},
+		{"empty page ending early", 0, 1, nil, false},
+		{"continuation not after the items", 2, 5, ptr(1), false},
+		{"continuation past the items", 2, 5, ptr(3), false},
+		{"continuation at the total", 2, 2, ptr(2), false},
+		{"continuation past the total", 2, 2, ptr(3), false},
+		{"continuation on an empty page", 0, 5, ptr(0), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			items := make([]api.RenditionResolution, tc.items)
+			for i := range items {
+				r := ref
+				r.NodeID = int64(i + 1)
+				items[i] = api.RenditionResolution{NodeID: r.NodeID, ContentVersionID: ref.ContentVersionID, ContentSHA256: ref.ContentSHA256, Size: 10, State: "ready", Reference: &r, Completeness: "complete"}
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Limit: 20, Total: tc.total, Items: items, NextOffset: tc.next}))
+			}))
+			t.Cleanup(server.Close)
+			size := int64(10)
+			_, err := New(server.URL, "synthetic-key").ResolveRenditions(t.Context(), api.ResolveRenditionsRequest{Profile: "private", SHA256: ref.ContentSHA256, Size: &size})
+			if tc.accept {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "does not match")
+			}
+		})
+	}
+}
