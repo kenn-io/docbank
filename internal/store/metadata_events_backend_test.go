@@ -18,12 +18,12 @@ func checkSourceMetadataPhotoEffectsPostgres(t *testing.T) {
 	source, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
 	importXMP(t, source, raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating})
 	require.Empty(t, xmpTargets(t, source))
-	target, _ := copyRetentionStore(t, source)
 	ctx := t.Context()
+	target, _ := copyRetentionStore(t, source)
 	node, err := source.NodeByID(ctx, raw.NodeID)
 	require.NoError(t, err)
 	canonical := photoCanonical(t,
-		photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp("2024-05-06T12:34:56Z", "2024-05-06T12:34:56Z", document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, "")),
+		photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp("2024:05:06 00:34:56.25+02:00", "2024-05-06T00:34:56.25+02:00", document.SourceMetadataPrecisionFraction, document.SourceMetadataTimezoneOffset, "+02:00")),
 		photoMetadataField("image.exif.orientation", "image.exif", "Orientation", photoInteger(2)),
 	)
 	read := func(t *testing.T, s *Store) []string {
