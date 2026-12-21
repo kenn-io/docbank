@@ -1247,15 +1247,28 @@ func resolveRendition(ctx context.Context, lease *daemonLease, raw []byte) (any,
 		return nil, err
 	}
 	page, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (api.RenditionResolutionPage, error) {
-		return boundResolutionPage(c.ResolveRenditions(ctx, q))
+		return c.ResolveRenditions(ctx, q)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return struct {
+	out := struct {
 		api.RenditionResolutionPage
 		privateCache
-	}{page, newPrivateCache()}, nil
+		NextOffset *int `json:"next_offset,omitzero"`
+	}{RenditionResolutionPage: page, privateCache: newPrivateCache()}
+	updateNext := func() {
+		out.NextOffset = nil
+		if next := out.Offset + len(out.Items); next < out.Total {
+			out.NextOffset = &next
+		}
+	}
+	updateNext()
+	err = fitToolPage(&out, func() int { return len(out.Items) }, func(end int) {
+		out.Items = out.Items[:end]
+		updateNext()
+	})
+	return out, err
 }
 
 func readEvidenceWindow(ctx context.Context, lease *daemonLease, raw []byte) (any, error) {

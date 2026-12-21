@@ -2,6 +2,7 @@ package processing
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 
 	"go.kenn.io/docbank/document"
@@ -38,6 +39,22 @@ type RenditionResolutionPage struct {
 	Total  int                   `json:"total"`
 	Limit  int                   `json:"limit"`
 	Offset int                   `json:"offset"`
+}
+
+const maxResolutionWarningBytes = 4 << 10
+
+func resolutionWarnings(warnings []string) []string {
+	var kept []string
+	used := 0
+	for _, warning := range warnings {
+		encoded, _ := json.Marshal(warning)
+		if used+len(encoded)+1 > maxResolutionWarningBytes {
+			return append(kept, "warnings_truncated")
+		}
+		used += len(encoded) + 1
+		kept = append(kept, warning)
+	}
+	return kept
 }
 
 // ResolveRenditions reads catalog metadata without scheduling work or opening blobs.
@@ -114,7 +131,7 @@ func (service *Service) resolveMatch(ctx context.Context, m store.CompatibleRend
 				ContentVersionID: m.VersionID, ContentSHA256: m.ContentSHA256,
 				RenditionAttachmentID: m.AttachmentID, BuildID: m.BuildID, RenditionSHA256: m.MarkdownSHA256,
 			}
-			item.Completeness, item.Warnings = m.Completeness, m.Warnings
+			item.Completeness, item.Warnings = m.Completeness, resolutionWarnings(m.Warnings)
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return item, err
 		}

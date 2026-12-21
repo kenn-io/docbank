@@ -15,9 +15,8 @@ import (
 )
 
 const (
-	maxRenditionWindowResponseBytes = 1 << 20
-	// A page keeps every stored warning, up to 2 MiB of JSON per item for 100 items.
-	maxRenditionResolutionResponseBytes = 100 * (2<<20 + 32<<10)
+	maxRenditionWindowResponseBytes     = 1 << 20
+	maxRenditionResolutionResponseBytes = 4 << 20
 	maxRenditionOffset                  = 1<<31 - 1
 )
 

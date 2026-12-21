@@ -188,3 +188,32 @@ func TestResolveRenditionsAcceptsShortPage(t *testing.T) {
 	require.Empty(t, page.Items)
 	require.Equal(t, 1, page.Total)
 }
+
+func TestResolveRenditionsResponseSizeLimit(t *testing.T) {
+	ref := api.EvidenceWindowRequest{VaultUID: "11111111-1111-4111-8111-111111111111", ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), BuildID: strings.Repeat("b", 64), RenditionSHA256: strings.Repeat("c", 64), RenditionAttachmentID: strings.Repeat("d", 64)}
+	items := make([]api.RenditionResolution, 100)
+	for i := range items {
+		r := ref
+		r.NodeID = int64(i + 1)
+		items[i] = api.RenditionResolution{NodeID: r.NodeID, ContentVersionID: r.ContentVersionID, ContentSHA256: r.ContentSHA256, Size: 10, State: "ready", Reference: &r, Completeness: "partial", Warnings: []string{strings.Repeat(`\`, 2046)}, Link: "https://example.test/" + strings.Repeat("x", 16363)}
+	}
+	tooLarge := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if tooLarge {
+			_, _ = w.Write([]byte(strings.Repeat(" ", maxRenditionResolutionResponseBytes+1)))
+			return
+		}
+		assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Limit: 100, Total: 100, Items: items}))
+	}))
+	t.Cleanup(server.Close)
+	c := New(server.URL, "synthetic-key")
+	size := int64(10)
+	q := api.ResolveRenditionsRequest{Profile: "private", SHA256: ref.ContentSHA256, Size: &size, Limit: 100}
+	page, err := c.ResolveRenditions(t.Context(), q)
+	require.NoError(t, err)
+	require.Equal(t, items, page.Items)
+	tooLarge = true
+	_, err = c.ResolveRenditions(t.Context(), q)
+	require.Error(t, err)
+}
