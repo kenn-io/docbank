@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
@@ -46,6 +47,9 @@ type RenditionResolutionPage struct {
 	// NextOffset is where to continue when the page holds fewer items than
 	// the selector matches.
 	NextOffset *int `json:"next_offset,omitzero"`
+	// consumed counts the selected versions the page covered, including any
+	// that left the selection before they were read.
+	consumed int
 }
 
 const (
@@ -63,7 +67,7 @@ const (
 func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditionsRequest) (RenditionResolutionPage, error) {
 	page, err := service.resolveRenditionsPage(ctx, q)
 	if err == nil {
-		if next := page.Offset + len(page.Items); next < page.Total {
+		if next := page.Offset + page.consumed; next < page.Total {
 			page.NextOffset = &next
 		}
 	}
@@ -82,30 +86,15 @@ func (service *Service) resolveRenditionsPage(ctx context.Context, q ResolveRend
 	if !ok || profile.hasFaces() || profile.portable.Rendition == nil || profileRenditionInput(profile) != document.RenditionInputOriginalFile {
 		return page, ErrProfileNotConfigured
 	}
-	var ids []string
-	if q.SHA256 != "" {
-		if _, err := packstore.ParseHash(q.SHA256); err != nil || q.Size == nil || *q.Size < 0 || q.NodeID != 0 || q.ContentVersionID != "" {
-			return page, ErrInvalidResolution
-		}
-		refs, total, err := service.catalog.ContentReferencesByHash(ctx, q.SHA256, q.Limit, q.Offset, store.ContentReferenceOptions{LiveCurrent: true, Size: q.Size, VisibleToPrincipal: service.principal})
-		if err != nil {
-			return page, err
-		}
-		page.Total = total
-		for _, ref := range refs {
-			ids = append(ids, ref.Version.ID)
-		}
-	} else {
-		if q.NodeID < 1 || q.ContentVersionID == "" || q.Size != nil {
-			return page, ErrInvalidResolution
-		}
-		ids = []string{q.ContentVersionID}
+	ids, err := service.selectResolutionIDs(ctx, q, &page)
+	if err != nil {
+		return page, err
 	}
 	if len(ids) == 0 {
 		return page, nil
 	}
-	p := profile.record
-	used := 0
+	p, used, selected := profile.record, 0, ids
+	page.consumed = len(selected)
 	for len(ids) > 0 {
 		n := min(len(ids), resolutionChunk)
 		matches, err := service.catalog.CompatibleRenditions(ctx, ids[:n], service.principal, p.RenditionRequestFingerprint, p.EvidenceLexicalFingerprint)
@@ -137,6 +126,7 @@ func (service *Service) resolveRenditionsPage(ctx context.Context, q ResolveRend
 				return page, err
 			}
 			if len(page.Items) > 0 && used+len(encoded)+1 > resolutionPageBytes {
+				page.consumed = slices.Index(selected, m.VersionID)
 				return page, nil
 			}
 			used += len(encoded) + 1
@@ -144,6 +134,30 @@ func (service *Service) resolveRenditionsPage(ctx context.Context, q ResolveRend
 		}
 	}
 	return page, nil
+}
+
+// selectResolutionIDs picks the versions on the requested page and records
+// how many match the selector.
+func (service *Service) selectResolutionIDs(ctx context.Context, q ResolveRenditionsRequest, page *RenditionResolutionPage) ([]string, error) {
+	if q.SHA256 == "" {
+		if q.NodeID < 1 || q.ContentVersionID == "" || q.Size != nil {
+			return nil, ErrInvalidResolution
+		}
+		return []string{q.ContentVersionID}, nil
+	}
+	if _, err := packstore.ParseHash(q.SHA256); err != nil || q.Size == nil || *q.Size < 0 || q.NodeID != 0 || q.ContentVersionID != "" {
+		return nil, ErrInvalidResolution
+	}
+	refs, total, err := service.catalog.ContentReferencesByHash(ctx, q.SHA256, q.Limit, q.Offset, store.ContentReferenceOptions{LiveCurrent: true, Size: q.Size, VisibleToPrincipal: service.principal})
+	if err != nil {
+		return nil, err
+	}
+	page.Total = total
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		ids = append(ids, ref.Version.ID)
+	}
+	return ids, nil
 }
 
 // resolveMatch reports a replaced version as stale, so the caller reselects
