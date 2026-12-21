@@ -411,6 +411,8 @@ func TestReadToolMapsSanitizedDaemonDomainErrors(t *testing.T) {
 			arguments: map[string]any{"asset_id": "00000000-0000-4000-8000-000000000001"}},
 		{name: "unavailable evidence", tool: "read_evidence_window", code: "evidence_unavailable", status: http.StatusNotFound,
 			arguments: map[string]any{"vault_uid": testVaultID, "node_id": 7, "content_version_id": testVersionID, "content_sha256": strings.Repeat("a", 64), "rendition_attachment_id": testAttachmentID, "build_id": testBuildID, "rendition_sha256": strings.Repeat("d", 64)}},
+		{name: "resolution changed", tool: "resolve_rendition", code: "resolution_changed", status: http.StatusConflict,
+			arguments: map[string]any{"sha256": strings.Repeat("a", 64), "size": 1, "profile": "local"}},
 		{name: "invalid window", tool: "read_rendition_text", code: "invalid_rendition_window",
 			status: http.StatusRequestedRangeNotSatisfiable, arguments: map[string]any{
 				"vault_id": testVaultID, "node_id": 7, "content_version_id": testVersionID,

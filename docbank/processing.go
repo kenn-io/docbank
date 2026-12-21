@@ -21,10 +21,12 @@ var (
 	ErrForeignVault                 = internalprocessing.ErrForeignVault
 	ErrProcessingProfileUnavailable = internalprocessing.ErrProfileNotConfigured
 	ErrProcessingPlanChanged        = internalprocessing.ErrPlanChanged
-	ErrProcessingConsentRequired    = internalprocessing.ErrConsentRequired
-	ErrRenditionFailed              = internalprocessing.ErrRenditionFailed
-	ErrRenditionOperatorRequired    = internalprocessing.ErrRenditionOperatorRequired
-	ErrRenditionSourceIneligible    = internalprocessing.ErrSourceIneligible
+	// ErrResolutionChanged means matching documents kept changing; retry the request.
+	ErrResolutionChanged         = internalprocessing.ErrResolutionChanged
+	ErrProcessingConsentRequired = internalprocessing.ErrConsentRequired
+	ErrRenditionFailed           = internalprocessing.ErrRenditionFailed
+	ErrRenditionOperatorRequired = internalprocessing.ErrRenditionOperatorRequired
+	ErrRenditionSourceIneligible = internalprocessing.ErrSourceIneligible
 )
 
 func (v *Vault) PlanProcessing(ctx context.Context, request ProcessingPlanRequest) (ProcessingPlan, error) {

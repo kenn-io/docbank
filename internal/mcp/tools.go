@@ -710,7 +710,7 @@ func stableDomainError(err error) (string, int) {
 		return "cursor_expired", 0
 	case "invalid_document_cursor":
 		return "invalid_document_cursor", 0
-	case "invalid_rendition_window", "evidence_unavailable", "invalid_evidence_request", "invalid_resolution":
+	case "invalid_rendition_window", "evidence_unavailable", "invalid_evidence_request", "invalid_resolution", "resolution_changed":
 		return facts.Code, 0
 	case "invalid_rendition_encoding":
 		return "invalid_rendition_encoding", 0
@@ -735,6 +735,8 @@ func domainErrorMessage(code string) string {
 		return message
 	}
 	switch code {
+	case "resolution_changed":
+		return "Matching documents changed while the page was read; retry the request."
 	case "redaction_busy":
 		return "Another full PDF check is running in this MCP process; retry when it finishes."
 	case "redaction_review_changed":
