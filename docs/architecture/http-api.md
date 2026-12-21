@@ -116,7 +116,7 @@ retry guarantees, see
 ascending `row_id` hash order, with their retained content version IDs. Set
 `limit` to 1–250 (default 100) and pass `next_after_row_id` as `after_row_id`
 to continue; the final page can be empty. An unknown package returns 404; a
-malformed or unknown cursor returns 422. Page after the import stops, or start
+malformed cursor returns 422. Page after the import stops, or start
 over then: rows committed during an import may sort before the cursor.
 
 ## Shape

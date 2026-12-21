@@ -87,8 +87,9 @@ func checkPackageCommittedReceiptsPageByRowID(t *testing.T, newStore func(*testi
 	require.ErrorIs(t, err, ErrPackageConflict)
 	_, err = s.PackageCommittedReceipts(ctx, job.PackageID, "bad-cursor", 100)
 	require.ErrorIs(t, err, ErrPackageConflict)
-	_, err = s.PackageCommittedReceipts(ctx, job.PackageID, hex.EncodeToString(make([]byte, 32)), 100)
-	require.ErrorIs(t, err, ErrPackageConflict)
+	all, err := s.PackageCommittedReceipts(ctx, job.PackageID, hex.EncodeToString(make([]byte, 32)), 100)
+	require.NoError(t, err)
+	require.Equal(t, append(page, next...), all)
 	_, err = s.PackageCommittedReceipts(ctx, job.PackageID, gap.RowID, 100)
 	require.NoError(t, err, "a retained gap row is a valid cursor")
 	for _, limit := range []int{0, 251} {

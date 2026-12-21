@@ -206,7 +206,7 @@ docbank package receipts <package-id> [--after-row-id ID] [--limit 50|100|250] [
 `receipts` lists committed rows in row ID order, including those retained after
 a failed or cancelled import. Each line gives the source row number, row ID,
 retained content version ID, and quoted load file name. The default page size
-is 100. Pass `next_after_row_id` as `--after-row-id` to continue; an unknown
+is 100. Pass `next_after_row_id` as `--after-row-id` to continue; a malformed
 cursor returns 422. Page after the import stops, since rows committed during it
 can sort before the cursor. `members` lists only the sealed snapshot and is
 empty without one.
