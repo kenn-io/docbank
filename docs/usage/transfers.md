@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-10-05
+type: Guide
 title: Verify transfer packages
 description: Check a Msgvault transfer package locally before importing it.
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T17:09:29Z" }
 ---
 
 # Verify transfer packages

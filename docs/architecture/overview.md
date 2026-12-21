@@ -1,6 +1,8 @@
 ---
+type: Explanation
 title: How Docbank works
 description: A guided model of vaults, document identity, immutable content, storage, deletion, and recovery.
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T23:13:24Z" }
 ---
 
 # How Docbank works

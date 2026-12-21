@@ -1,6 +1,8 @@
 ---
+type: Explanation
 title: Storage
 description: The SQLite schema, blob store layout, durability discipline, and enforced invariants.
+generated: { by: codex/gpt-6, at: "2026-12-05T22:04:17Z" }
 ---
 
 # Storage

@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-10-10
+type: Guide
 title: Document understanding in Go
 description: Choose Go packages for document extraction, canonical evidence, renditions, and embeddings without opening a Docbank vault.
+generated: { by: human:rodboev, at: "2026-12-18T13:58:16Z" }
 ---
 
 # Document understanding in Go

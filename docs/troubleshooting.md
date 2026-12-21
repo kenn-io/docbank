@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Troubleshooting
 description: Diagnose Docbank startup, daemon, import, integrity, update, and HTTP API failures without risking the vault.
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T17:09:28Z" }
 ---
 
 # Troubleshooting

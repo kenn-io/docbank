@@ -1,6 +1,8 @@
 ---
+type: Explanation
 title: Loose and packed content
 description: The shared Kit packed content layer, and what Docbank itself remains responsible for.
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T23:13:24Z" }
 ---
 
 # Loose and packed content

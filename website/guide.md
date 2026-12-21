@@ -1,3 +1,9 @@
+---
+type: Guide
+title: Follow one document through Docbank
+description: Follow a document through import, organization, search, and backup.
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T15:33:03Z" }
+---
 # Follow one document through Docbank
 
 Follow a single document from import to backup. Each step explains what Docbank

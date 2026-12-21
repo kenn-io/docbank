@@ -1,7 +1,8 @@
 ---
+type: Guide
 title: Importing documents
 description: Import folders, preview large sources, retry partial imports, and keep changing files up to date.
-last_edited: 2026-10-31
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-08T11:33:24Z" }
 ---
 
 # Importing documents

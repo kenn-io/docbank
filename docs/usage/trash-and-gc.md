@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Trash, garbage collection, repack, and verify
 description: How deletion and space reclamation work, from trash through garbage collection and repack.
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T17:09:28Z" }
 ---
 
 # Trash, garbage collection, repack, and verify

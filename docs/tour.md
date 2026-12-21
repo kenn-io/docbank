@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Visual tour
 description: Screenshots of the Docbank web app and terminal browser, taken against synthetic vaults.
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T15:33:03Z" }
 ---
 
 # Visual tour

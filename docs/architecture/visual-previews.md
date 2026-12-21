@@ -1,6 +1,8 @@
 ---
+type: Explanation
 title: Visual previews
 description: How Docbank identifies and stores canonical visual derivatives.
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T18:45:05Z" }
 ---
 
 # Visual previews

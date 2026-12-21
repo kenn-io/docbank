@@ -1,3 +1,9 @@
+---
+type: Explanation
+title: Storage design
+description: The authority boundaries between Docbank metadata, immutable content, and Kit storage.
+generated: { by: codex/gpt-6, at: "2026-12-05T22:04:17Z" }
+---
 # Storage design
 
 Keep document policy in Docbank and physical storage mechanics in Kit.

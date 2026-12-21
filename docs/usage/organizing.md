@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-10-31
+type: Guide
 title: Organizing and tagging
 description: Browse, move, rename, and tag documents in the virtual tree.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-14T18:24:32Z" }
 ---
 
 # Organizing and tagging

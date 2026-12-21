@@ -1,5 +1,8 @@
 ---
-last_edited: 2026-09-13
+type: Explanation
+title: Scan evidence assessment
+description: What Docbank PDF inspection APIs establish on a synthetic scan corpus.
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-06T23:39:03Z" }
 ---
 
 # Scan evidence assessment

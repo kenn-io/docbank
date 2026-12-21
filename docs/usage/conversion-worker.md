@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Run a bounded conversion worker
 description: Keep conversion off the vault host with a private durable spool, bounded Docling jobs, and repeatable result retrieval.
+generated: { by: human:salmonumbrella, at: "2026-12-05T18:53:02Z" }
 ---
 
 # Run a bounded conversion worker

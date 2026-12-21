@@ -1,6 +1,8 @@
 ---
+type: Explanation
 title: Backup and recovery
 description: How Docbank snapshots and restores a vault using JSONL metadata and a Kit repository.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-10T01:06:22Z" }
 ---
 
 # Backup and recovery

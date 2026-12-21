@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Vault lifecycle
 description: Operate a Docbank vault safely from first import through maintenance, upgrades, snapshots, and recovery.
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T17:09:28Z" }
 ---
 
 # Vault lifecycle

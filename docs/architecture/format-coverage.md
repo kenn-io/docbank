@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-10-08
+type: Explanation
 title: Format coverage
 description: How Docbank reports detection, retention, metadata, expansion, text, page, and transcript support from the running binary.
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T18:45:06Z" }
 ---
 
 # Format coverage

@@ -1,3 +1,9 @@
+---
+type: Reference
+title: Natural Earth gazetteer — provenance
+description: Sources, conversion commands, and checksums for the embedded Natural Earth gazetteer.
+generated: { by: unknown/claude-opus-5-5, at: "2026-10-01T02:32:08Z" }
+---
 # Natural Earth gazetteer — provenance
 
 These GeoJSON files are vendored from Natural Earth 1:10m cultural vectors

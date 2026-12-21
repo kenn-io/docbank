@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-10-05
+type: Guide
 title: Document processing configuration
 description: Configure processing profiles the daemon can run, with credentials kept outside the portable policy.
+generated: { by: unknown/claude-opus-5-5, at: "2026-12-09T04:16:33Z" }
 ---
 
 # Document processing configuration

@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Multi-store storage
 description: Keep document bytes local first, add filesystem or S3-compatible stores, and move verified content between them.
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T17:09:29Z" }
 ---
 
 # Multi-store storage

@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Backup and restore
 description: Create incremental snapshots in a backup repository, verify them, and restore a vault from them.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-10T01:06:22Z" }
 ---
 
 # Backup and restore

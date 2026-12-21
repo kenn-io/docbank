@@ -1,3 +1,9 @@
+---
+type: Guide
+title: Development guide
+description: Repository ownership, cross-layer contracts, and checks for Docbank contributors.
+generated: { by: human:rodboev, at: "2026-12-17T22:06:51Z" }
+---
 # Development guide
 
 Start with the component that owns the behavior, then update each client and

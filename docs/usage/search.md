@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-14
+type: Guide
 title: Automatic and processing search
 description: Choose automatic retrieval or an explicit profile and source-version set.
+generated: { by: claude-code/claude-opus-5-5, at: "2026-12-15T02:20:53Z" }
 ---
 
 # Automatic and processing search

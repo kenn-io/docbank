@@ -1,6 +1,8 @@
 ---
+type: Reference
 title: Capabilities
 description: What Docbank can do today, grouped by task, with links to the guide for each.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-14T18:24:32Z" }
 ---
 
 # Capabilities

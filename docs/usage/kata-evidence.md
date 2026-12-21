@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-14
+type: Guide
 title: Cite documents in Kata
 description: Quote verified document passages into Kata issues and reopen their evidence with current source status.
+generated: { by: codex/gpt-6.2-sol, at: "2026-12-14T17:13:00Z" }
 ---
 
 # Cite documents in Kata

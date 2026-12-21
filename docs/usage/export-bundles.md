@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-10-31
+type: Guide
 title: Verified export bundles
 description: Download document versions, verified email PDFs, and attachment sets as verified ZIP bundles.
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-16T14:19:14Z" }
 ---
 
 # Verified export bundles

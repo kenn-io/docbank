@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-11-07
+type: Explanation
 title: Document processing
 description: How Docbank derives readable text and search data while keeping original versions and requiring consent for processing.
+generated: { by: antigravity/gemini-4-neon, at: "2026-12-15T02:20:53Z" }
 ---
 
 # Document processing

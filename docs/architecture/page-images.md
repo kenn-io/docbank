@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-10-24
+type: Explanation
 title: Verified page images
 description: Page geometry and local page rendering for one document version, within fixed limits.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-13T23:09:12Z" }
 ---
 
 # Verified page images

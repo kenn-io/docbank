@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-07
+type: Guide
 title: Model Context Protocol
 description: Connect a local MCP client to Docbank's read-mostly document tools through the daemon.
+generated: { by: codex/gpt-6.3-astra, at: "2026-12-18T16:43:36Z" }
 ---
 
 # Model Context Protocol

@@ -1,7 +1,8 @@
 ---
-last_edited: 2026-12-15
+type: Guide
 title: Web application
 description: Find, read, organize, and export documents in the local, authenticated web app.
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-12-16T18:29:35Z" }
 ---
 
 # Web application

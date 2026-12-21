@@ -1,6 +1,8 @@
 ---
+type: Guide
 title: Interactive terminal browser
 description: Browse documents, inspect their details, storage, backups, and permanent history, and move documents to or from trash in the terminal.
+generated: { by: github-copilot/gemini-4-neon, at: "2026-11-23T15:33:06Z" }
 ---
 
 # Interactive terminal browser
