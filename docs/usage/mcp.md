@@ -348,6 +348,7 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `get_kata_context` | Reads an issue's [Docbank evidence and current source states](kata-evidence.md). |
 | `get_text_outline` | Reads the headings and whole-section bounds of [retained text](#read-complete-retained-sections). |
 | `read_text_section` | Reads an exact page of a retained section, with explicit completion. |
+| `resolve_rendition` | Finds compatible Markdown for each visible match. |
 | `read_rendition_text` | Reads the exact vault/node/version/attachment tuple described under [Resources](#resources-and-rendition-windows). |
 | `get_processing_plan` | Requires an exact node ID, content-version UUID, and 1–128-character processing profile name. Returns the complete provider, trust-boundary, retention, estimate, consent, and backup disclosure plus its fingerprint. |
 | `get_processing_status` | Reads one stable 64-hex-character job identity. A response contains at most 64 embedding job IDs. |
@@ -737,6 +738,16 @@ document, returns the tool error `download_selection_stale`; refresh the
 document and select its version again. A missing node or a version owned by
 another node returns `not_found`. Renaming a document does not invalidate its
 selected original.
+
+## Find existing Markdown
+
+Call `resolve_rendition` with `profile` and either `node_id` plus `content_version_id`, or `sha256` plus `size` in bytes.
+For hash lookups, use `limit` from 1 to 100, default 20, and continue with `next_after_node_id` as `after_node_id` until absent. Non-final pages contain `limit` items.
+For `ready`, map the reference's `vault_uid` and `rendition_attachment_id` to `read_rendition_text`'s `vault_id` and `attachment_id`, keeping its node and version. Check `completeness` and `warnings` for partial conversions. Only HTTP `POST /api/v1/evidence/windows` checks all seven reference fields; `read_rendition_text` checks the vault, node, version, and attachment tuple.
+Warning lists are bounded; a final `warnings_truncated` entry marks an incomplete list.
+`ready` means the selected version has its own attachment. A later copy stays `missing` until explicit `start_processing` attaches the existing compatible build.
+For `processing`, wait for the job; for `stale`, select the newer version. Hidden and absent sources look the same. Reads of revoked media are refused.
+Check access in the source application before each read; lookup never starts processing.
 
 ## Resources and rendition windows
 

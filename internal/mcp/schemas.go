@@ -1183,3 +1183,28 @@ func getDocumentPeopleSchemas() (schema, schema) {
 	unresolved := objectSchema(schema{"raw_label": stringSchema(document.MaxPersonDisplayNameBytes), schemaRoleField: factStringSchema(), "candidate_ids": arraySchema(schema{"$ref": "#/$defs/u"}, 10000), "evidence_kind": factStringSchema(), "evidence_id": factStringSchema()}, "raw_label", schemaRoleField, "evidence_kind", "evidence_id")
 	return documentFactsInputSchema(1<<31 - 1), factsOutputSchema(withPrivateCache(schema{"content_version_id": schema{"$ref": "#/$defs/u"}, schemaStateField: factStringSchema(), "edges": arraySchema(edge, 100), "assertions": arraySchema(assertion, 100), "unresolved": arraySchema(unresolved, 100), "offset": integerSchema(0, 0), "next_offset": integerSchema(1, 0), "snapshot": fenceFingerprintSchema()}), cacheRequired("content_version_id", schemaStateField, "edges", "assertions", "unresolved", "offset", "snapshot")...)
 }
+
+func evidenceProperties() schema {
+	return schema{"vault_uid": uuidSchema(), "node_id": integerSchema(1, 0), "content_version_id": uuidSchema(), "content_sha256": sha256Schema(), "rendition_attachment_id": sha256Schema(), "build_id": sha256Schema(), "rendition_sha256": sha256Schema()}
+}
+
+var evidenceFields = []string{"vault_uid", "node_id", "content_version_id", "content_sha256", "rendition_attachment_id", "build_id", "rendition_sha256"}
+
+func resolveRenditionSchemas() (schema, schema) {
+	props := processingSelectorProperties()
+	props["sha256"] = sha256Schema()
+	props["size"] = integerSchema(0, 0)
+	props["limit"] = integerSchema(1, 100)
+	props["after_node_id"] = integerSchema(0, 0)
+	input := rootObjectSchema(props, "profile")
+	input["if"] = schema{jsonSchemaRequired: []string{"sha256"}}
+	hashSelector := selectorExcludes(schemaNodeIDField, "content_version_id")
+	hashSelector[jsonSchemaRequired] = []string{schemaSizeField}
+	input["then"] = hashSelector
+	nodeSelector := selectorExcludes(schemaSizeField, "after_node_id", schemaLimitField)
+	nodeSelector[jsonSchemaRequired] = []string{schemaNodeIDField, "content_version_id"}
+	input["else"] = nodeSelector
+	item := objectSchema(schema{schemaNodeIDField: integerSchema(1, 0), "content_version_id": uuidSchema(), "content_sha256": sha256Schema(), schemaSizeField: integerSchema(0, 0),
+		schemaStateField: enumSchema("ready", "processing", "missing", "stale"), "reference": objectSchema(evidenceProperties(), evidenceFields...), "warnings": arraySchema(stringSchema(0), 0), "completeness": enumSchema("complete", "partial", "degraded_provenance")}, "node_id", "content_version_id", "content_sha256", "size", "state")
+	return input, rootObjectSchema(withPrivateCache(schema{"items": arraySchema(item, 100), "next_after_node_id": integerSchema(1, 0)}), cacheRequired("items")...)
+}

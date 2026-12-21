@@ -120,6 +120,14 @@ coverage stays incomplete. If selected embeddings exist while the vector index
 is still catching up or stale, the route still returns `409 index_unavailable`
 or `409 stale_index` so clients can retry.
 
+## Reuse Markdown across applications
+
+Call `Vault.ResolveRenditions` with a profile and either the exact node and version or the file's SHA-256 and byte size.
+Match the result to your application's source before saving its `Reference` alongside your own ID.
+Map the reference's identity fields to an evidence-window request and check source access before each `Vault.ReadEvidenceWindow` call. A vault key doesn't grant access to a message or project.
+If a reference expires, resolve the same source again. For missing Markdown, review the processing plan before starting work.
+`ready` means the selected version has its own attachment to a compatible build; a later copy resolves as `missing` until an explicit `start_processing` call attaches the existing build.
+
 ## Read an exact media transcript
 
 To read a retained transcript, supply all three media IDs: the source, source

@@ -260,6 +260,24 @@ func (s *Store) MediaInputBindingVisible(
 	return visible == 1, err
 }
 
+// MediaInputBindingVisibleForContentVersion reports whether the input's original
+// visible occurrence retains the requested content version.
+func (s *Store) MediaInputBindingVisibleForContentVersion(
+	ctx context.Context, principal, contentVersionID, inputID string,
+) (bool, error) {
+	var visible int
+	err := s.db.QueryRowContext(ctx, `SELECT o.visible FROM media_input_artifacts i
+  JOIN media_occurrences o ON o.occurrence_id=i.occurrence_id
+   AND o.source_id=i.source_id AND o.source_version_id=i.source_version_id
+  JOIN media_source_versions v ON v.source_version_id=i.source_version_id AND v.source_id=i.source_id
+  WHERE i.input_id=$1 AND v.content_version_id=$2 AND o.caller_principal=$3 AND o.visible=1`,
+		storedString(s.postgresSchema != "", inputID), contentVersionID, storedString(s.postgresSchema != "", principal)).Scan(&visible)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return visible == 1, err
+}
+
 // RetainSuppliedMedia records one successful local retention operation. The
 // same source bytes reuse the existing source revision while a distinct
 // caller occurrence keeps its own immutable authority.

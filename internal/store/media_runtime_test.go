@@ -150,6 +150,20 @@ func checkSuppliedInputSelectorsFilterKind(t *testing.T, open func(*testing.T) *
 	visible, err = s.MediaInputBindingVisible(t.Context(), "other", retained.SourceID, retained.SourceVersionID, transcriptID)
 	require.NoError(t, err)
 	require.False(t, visible)
+	for _, test := range []struct {
+		principal, version, input string
+		visible                   bool
+	}{
+		{"operator", retained.ContentVersionID, transcriptID, true},
+		{"other", retained.ContentVersionID, transcriptID, false},
+		{"operator", publication.ContentVersion.ID, "missing", false},
+		{"operator", "00000000-0000-4000-8000-000000000099", transcriptID, false},
+	} {
+		visible, err := s.MediaInputBindingVisibleForContentVersion(t.Context(), test.principal, test.version, test.input)
+		require.NoError(t, err)
+		require.Equal(t, test.visible, visible)
+	}
+
 	_, err = s.SuppliedTranscriptForSourceVersion(t.Context(), "other", MediaInputTranscript,
 		retained.SourceID, retained.SourceVersionID, transcriptID)
 	require.ErrorIs(t, err, ErrNotFound)
@@ -165,6 +179,10 @@ func checkSuppliedInputSelectorsFilterKind(t *testing.T, open func(*testing.T) *
 	visible, err = s.MediaInputBindingVisible(t.Context(), "operator", retained.SourceID, retained.SourceVersionID, transcriptID)
 	require.NoError(t, err)
 	require.False(t, visible)
+	visible, err = s.MediaInputBindingVisibleForContentVersion(t.Context(), "operator", retained.ContentVersionID, transcriptID)
+	require.NoError(t, err)
+	require.False(t, visible)
+
 	_, err = s.SuppliedTranscriptBindingForSource(t.Context(), "operator", MediaInputTranscript, publication.ContentVersion.BlobHash, transcriptID)
 	require.ErrorIs(t, err, ErrNotFound)
 	_, err = s.ImportMediaInputArtifact(t.Context(), input(

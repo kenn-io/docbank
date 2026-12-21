@@ -1761,24 +1761,33 @@ func (service *Service) RenditionByAttachment(ctx context.Context, attachmentID 
 	return service.renditionFromView(ctx, node, version.ID, view, limit)
 }
 
+func (service *Service) checkRenditionInput(ctx context.Context, contentVersionID, buildID string) error {
+	visible, err := service.catalog.ContentVersionVisible(ctx, contentVersionID, service.principal)
+	if err != nil {
+		return err
+	}
+	if !visible {
+		return store.ErrNotFound
+	}
+	inputBinding, err := service.catalog.RenditionInputBinding(ctx, buildID)
+	if err != nil {
+		return err
+	}
+	if inputBinding != "" {
+		visible, bindingErr := service.catalog.MediaInputBindingVisibleForContentVersion(
+			ctx, service.principal, contentVersionID, inputBinding)
+		if bindingErr != nil || !visible {
+			return store.ErrNotFound
+		}
+	}
+	return nil
+}
+
 func (service *Service) renditionFromView(ctx context.Context, node store.Node, contentVersionID string,
 	view store.RenditionView, limit int64,
 ) (Rendition, error) {
-	inputBinding, err := service.catalog.RenditionInputBinding(ctx, view.Build.ID)
-	if err != nil {
+	if err := service.checkRenditionInput(ctx, contentVersionID, view.Build.ID); err != nil {
 		return Rendition{}, err
-	}
-	if inputBinding != "" {
-		sourceID, sourceVersionID, bindingErr := service.catalog.MediaSourceBindingForContentVersion(
-			ctx, service.principal, contentVersionID)
-		if bindingErr != nil {
-			return Rendition{}, bindingErr
-		}
-		visible, bindingErr := service.catalog.MediaInputBindingVisible(
-			ctx, service.principal, sourceID, sourceVersionID, inputBinding)
-		if bindingErr != nil || !visible {
-			return Rendition{}, store.ErrNotFound
-		}
 	}
 	if limit == 0 {
 		limit = MaxRenditionBytes

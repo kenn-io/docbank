@@ -94,6 +94,7 @@ var readToolDefinitions = []toolDefinition{
 	{name: "get_document", title: "Get document", description: "Read metadata for one exact current document identity.", schemas: getDocumentSchemas},
 	{name: "list_document_versions", title: "List document versions", description: "Page through immutable content versions for one stable document node.", schemas: listDocumentVersionsSchemas},
 	{name: "find_documents_by_hash", title: "Find documents by hash", description: "Find live current documents by SHA-256 and optional exact size.", schemas: findDocumentsByHashSchemas},
+	{name: "resolve_rendition", title: "Find existing Markdown", description: "Find existing Markdown by profile and node_id plus content_version_id, or sha256 plus size. Continue hash pages with after_node_id. Map a ready reference's vault_uid and rendition_attachment_id to read_rendition_text's vault_id and attachment_id. Never starts processing.", schemas: resolveRenditionSchemas},
 	{name: "read_rendition_text", title: "Read rendition text", description: "Read a bounded Unicode window from an active sanitized Markdown rendition.", schemas: readRenditionTextSchemas},
 	{name: "get_processing_plan", title: "Get processing plan", description: "Preview the exact provider disclosure and consent state for one document version.", schemas: getProcessingPlanSchemas},
 	{name: "get_processing_status", title: "Get processing status", description: "Read job status.", schemas: getProcessingStatusSchemas},
@@ -708,8 +709,8 @@ func stableDomainError(err error) (string, int) {
 		return "cursor_expired", 0
 	case "invalid_document_cursor":
 		return "invalid_document_cursor", 0
-	case "invalid_rendition_window":
-		return "invalid_rendition_window", 0
+	case "invalid_rendition_window", "invalid_resolution":
+		return facts.Code, 0
 	case "invalid_rendition_encoding":
 		return "invalid_rendition_encoding", 0
 	case "bates_reservation_conflict", "bates_page_count_mismatch", "bates_overflow", "bates_page_limit",
@@ -733,6 +734,8 @@ func domainErrorMessage(code string) string {
 		return message
 	}
 	switch code {
+	case "invalid_resolution":
+		return "Supply a node and version or a SHA-256 and byte size."
 	case "redaction_busy":
 		return "Another full PDF check is running in this MCP process; retry when it finishes."
 	case "redaction_review_changed":

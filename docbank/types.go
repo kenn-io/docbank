@@ -1013,3 +1013,7 @@ const (
 	VisualPreviewFit   VisualPreviewSize = "fit"
 	VisualPreviewLarge VisualPreviewSize = "large"
 )
+
+type ResolveRenditionsRequest = internalprocessing.ResolveRenditionsRequest
+type RenditionResolution = internalprocessing.RenditionResolution
+type RenditionResolutionPage = internalprocessing.RenditionResolutionPage

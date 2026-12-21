@@ -139,6 +139,12 @@ func (service *Service) readRenditionTextWindow(ctx context.Context, request Ren
 	if expected != nil && view.Build.ID != expected.BuildID {
 		return RenditionTextWindow{}, unavailable
 	}
+	if err := service.checkRenditionInput(ctx, request.ContentVersionID, view.Build.ID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return RenditionTextWindow{}, unavailable
+		}
+		return RenditionTextWindow{}, err
+	}
 	var artifact store.RenditionArtifactRecord
 	for _, candidate := range view.Build.Artifacts {
 		if candidate.Role == sanitizedMarkdownRole {

@@ -1,5 +1,7 @@
 package api
 
+import "go.kenn.io/docbank/internal/processing"
+
 type DocumentSourceFenceFilters struct {
 	SourcePresent  bool   `json:"source_present,omitzero"`
 	TagID          string `json:"tag_id,omitzero" format:"uuid"`
@@ -87,3 +89,7 @@ type EvidenceWindow struct {
 	ResponseBytes         int    `json:"response_bytes" minimum:"0" maximum:"64000"`
 	MediaType             string `json:"media_type" enum:"text/markdown"`
 }
+
+type ResolveRenditionsRequest = processing.ResolveRenditionsRequest
+type RenditionResolution = processing.RenditionResolution
+type RenditionResolutionPage = processing.RenditionResolutionPage

@@ -2063,3 +2063,31 @@ func TestProcessingPasswordValidationDoesNotEchoSecret(t *testing.T) {
 	assert.Contains(t, body, "validation")
 	assert.NotContains(t, body, secret)
 }
+
+func TestResolveRenditions(t *testing.T) {
+	t.Parallel()
+	for _, origin := range []string{"", "https://docs.example.org"} {
+		ts, catalog := newTestServer(t, func(d *api.Deps) {
+			configureProcessingTestService(t)(d)
+			d.Cfg.Web.PublicOrigin = origin
+			d.Cfg.Web.BasePath = "/vault"
+		})
+		node := createFileWithContent(t, ts, catalog, "/evidence.txt", "aé界🙂z\n")
+		selector := map[string]any{"node_id": node.ID, "content_version_id": node.CurrentVersionID, "profile": "private"}
+		response, body := do(t, ts, http.MethodPost, "/api/v1/processing/plans", nil, map[string]any{"selector": selector})
+		require.Equal(t, http.StatusOK, response.StatusCode, body)
+		var plan api.ProcessingPlan
+		require.NoError(t, json.Unmarshal([]byte(body), &plan))
+		response, body = do(t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, map[string]any{"selector": selector, "plan_fingerprint": plan.Fingerprint, "consent": true})
+		require.Equal(t, http.StatusOK, response.StatusCode, body)
+		job := processingJobFromStream(t, body)
+		response, body = do(t, ts, http.MethodPost, "/api/v1/renditions/resolve", nil, selector)
+		require.Equal(t, http.StatusOK, response.StatusCode, body)
+		var page api.RenditionResolutionPage
+		require.NoError(t, json.Unmarshal([]byte(body), &page))
+		require.Len(t, page.Items, 1)
+		item := page.Items[0]
+		require.NotNil(t, item.Reference)
+		require.Equal(t, job.AttachmentID, item.Reference.RenditionAttachmentID)
+	}
+}

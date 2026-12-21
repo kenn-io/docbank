@@ -974,6 +974,9 @@ func newReadToolDaemon(t *testing.T) *httptest.Server {
 					Rank: 1, Score: 1, Path: "/synthetic.md", Excerpt: "synthetic", LexicalRank: 1,
 					Evidence: []api.DocumentEvidenceReference{{Kind: "node_name"}},
 				}}})
+		case "/api/v1/renditions/resolve":
+			ref := processing.RenditionReference{VaultUID: testVaultID, NodeID: 7, ContentVersionID: testVersionID, ContentSHA256: strings.Repeat("a", 64), RenditionAttachmentID: testAttachmentID, BuildID: testBuildID, RenditionSHA256: strings.Repeat("d", 64)}
+			writeDaemonJSON(t, response, api.RenditionResolutionPage{Items: []api.RenditionResolution{{NodeID: 7, ContentVersionID: testVersionID, ContentSHA256: ref.ContentSHA256, State: "ready", Reference: &ref, Completeness: "complete"}}})
 		case "/api/v1/renditions/windows":
 			writeDaemonJSON(t, response, api.RenditionTextWindow{VaultID: testVaultID, NodeID: 7,
 				ContentVersionID: testVersionID, AttachmentID: testAttachmentID,
@@ -1184,4 +1187,27 @@ func TestSearchReadRerankOutputAndFalseBaseline(t *testing.T) {
 func writeReadToolProfiles(t *testing.T, response http.ResponseWriter) {
 	t.Helper()
 	writeDaemonJSON(t, response, []api.ProcessingProfileSummary{{Name: "local", Fingerprint: strings.Repeat("a", 64), EmbeddingBindings: []string{"query"}, QueryEmbeddingBindings: []string{"query"}, RerankingAvailable: true}})
+}
+
+func TestResolveRenditionReferenceFeedsTextTool(t *testing.T) {
+	daemon := newReadToolDaemon(t)
+	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+		return daemonconn.New(daemon.URL, "synthetic-key"), nil
+	}, func(*daemonconn.Connection) error { return nil })
+	result, err := invokeReadTool(t.Context(), lease, "resolve_rendition", map[string]any{"node_id": 7, "content_version_id": testVersionID, "profile": "local"})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	page := structuredMap(t, result.StructuredContent)
+	items, ok := page["items"].([]any)
+	require.True(t, ok)
+	require.Len(t, items, 1)
+	item, ok := items[0].(map[string]any)
+	require.True(t, ok)
+	ref := objectField(t, item, "reference")
+	result, err = invokeReadTool(t.Context(), lease, "read_rendition_text", map[string]any{"vault_id": ref["vault_uid"], "node_id": ref["node_id"], "content_version_id": ref["content_version_id"], "attachment_id": ref["rendition_attachment_id"], "offset": 1, "max_chars": 3})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	output := structuredMap(t, result.StructuredContent)
+	require.Equal(t, "é界🙂", output["text"])
+	require.EqualValues(t, 4, output["next_offset"])
 }

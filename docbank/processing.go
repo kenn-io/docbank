@@ -324,3 +324,12 @@ func fromSearchReport(report internalprocessing.SearchReport, explain bool) Docu
 	}
 	return result
 }
+
+// ResolveRenditions finds existing Markdown without starting processing.
+func (v *Vault) ResolveRenditions(ctx context.Context, request ResolveRenditionsRequest) (RenditionResolutionPage, error) {
+	if err := v.begin(ctx); err != nil {
+		return RenditionResolutionPage{}, err
+	}
+	defer v.lifecycle.RUnlock()
+	return v.processing.ResolveRenditions(ctx, request)
+}
