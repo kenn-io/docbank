@@ -8416,6 +8416,30 @@ export interface RenameTagRequest {
   name: string;
 }
 
+export interface RenditionReference {
+  /** @pattern ^[0-9a-f]{64}$ */
+  build_id: string;
+  /** @pattern ^[0-9a-f]{64}$ */
+  content_sha256: string;
+  content_version_id: string;
+  /** @minimum 1 */
+  node_id: number;
+  /** @pattern ^[0-9a-f]{64}$ */
+  rendition_attachment_id: string;
+  /** @pattern ^[0-9a-f]{64}$ */
+  rendition_sha256: string;
+  vault_uid: string;
+}
+
+export type RenditionResolutionCompleteness = typeof RenditionResolutionCompleteness[keyof typeof RenditionResolutionCompleteness];
+
+
+export const RenditionResolutionCompleteness = {
+  complete: 'complete',
+  partial: 'partial',
+  degraded_provenance: 'degraded_provenance',
+} as const;
+
 export type RenditionResolutionState = typeof RenditionResolutionState[keyof typeof RenditionResolutionState];
 
 
@@ -8427,26 +8451,21 @@ export const RenditionResolutionState = {
 } as const;
 
 export interface RenditionResolution {
-  completeness?: string;
+  completeness?: RenditionResolutionCompleteness;
   content_sha256: string;
   content_version_id: string;
-  link?: string;
   node_id: number;
-  reference?: EvidenceWindowRequest;
+  reference?: RenditionReference;
   size: number;
   state: RenditionResolutionState;
-  warnings?: string[];
 }
 
 export interface RenditionResolutionPage {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   items: RenditionResolution[];
-  limit: number;
   /** @nullable */
-  next_offset?: number | null;
-  offset: number;
-  total: number;
+  next_after_node_id?: number | null;
 }
 
 export interface RenditionSelectorRequest {
@@ -8696,6 +8715,8 @@ export interface Request {
 export interface ResolveRenditionsRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /** @minimum 0 */
+  after_node_id?: number;
   content_version_id?: string;
   /**
      * @minimum 1
@@ -8704,8 +8725,6 @@ export interface ResolveRenditionsRequest {
   limit?: number;
   /** @minimum 1 */
   node_id?: number;
-  /** @minimum 0 */
-  offset?: number;
   /**
      * @minLength 1
      * @maxLength 128

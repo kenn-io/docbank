@@ -531,7 +531,11 @@ func registerEvidenceWindowRoute(api huma.API, d Deps) {
 		if d.Processing == nil {
 			return nil, processingUnavailable()
 		}
-		window, err := d.Processing.ReadEvidenceWindow(ctx, request)
+		window, err := d.Processing.ReadEvidenceWindow(ctx, processing.EvidenceWindowRequest{
+			VaultUID: request.VaultUID, NodeID: request.NodeID, ContentVersionID: request.ContentVersionID, ContentSHA256: request.ContentSHA256,
+			RenditionAttachmentID: request.RenditionAttachmentID, BuildID: request.BuildID, RenditionSHA256: request.RenditionSHA256,
+			Offset: request.Offset, MaxChars: request.MaxChars,
+		})
 		if err != nil {
 			return nil, fromEvidenceWindowError(err)
 		}
@@ -859,7 +863,6 @@ func fromProcessingError(err error) error {
 		{processing.ErrRenditionOperatorRequired, http.StatusConflict, "rendition_operator_required", "document rendition requires operator intervention"},
 		{processing.ErrForeignVault, http.StatusUnprocessableEntity, "foreign_vault", "source fence belongs to another vault"},
 		{processing.ErrProfileNotConfigured, http.StatusUnprocessableEntity, "processing_profile_unavailable", "processing profile is not configured"},
-		{processing.ErrResolutionChanged, http.StatusConflict, "resolution_changed", processing.ErrResolutionChanged.Error()},
 		{processing.ErrPlanChanged, http.StatusConflict, "processing_plan_changed", "processing plan changed after preview"},
 		{processing.ErrRemoteEmbeddingSelected, http.StatusConflict, "embedding_server_selected", processing.ErrRemoteEmbeddingSelected.Error()},
 		{processing.ErrRestartPending, http.StatusConflict, "restart_pending", processing.ErrRestartPending.Error()},
@@ -980,11 +983,6 @@ func registerResolveRenditionsRoute(api huma.API, d Deps) {
 		if d.Processing == nil {
 			return nil, processingUnavailable()
 		}
-		origin := d.Cfg.Web.PublicOrigin
-		if origin == "" {
-			origin = d.WebURL
-		}
-		input.Body.LinkBase = webLaunchURL(origin, d.Cfg.Web.BasePath)
 		page, err := d.Processing.ResolveRenditions(ctx, input.Body)
 		if errors.Is(err, processing.ErrInvalidResolution) {
 			return nil, NewError(http.StatusBadRequest, "invalid_resolution", err.Error())

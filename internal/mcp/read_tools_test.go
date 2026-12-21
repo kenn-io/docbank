@@ -409,10 +409,6 @@ func TestReadToolMapsSanitizedDaemonDomainErrors(t *testing.T) {
 			arguments: map[string]any{}},
 		{name: "locked hidden asset", tool: "get_photo_asset", code: "hidden_locked", status: http.StatusForbidden,
 			arguments: map[string]any{"asset_id": "00000000-0000-4000-8000-000000000001"}},
-		{name: "unavailable evidence", tool: "read_evidence_window", code: "evidence_unavailable", status: http.StatusNotFound,
-			arguments: map[string]any{"vault_uid": testVaultID, "node_id": 7, "content_version_id": testVersionID, "content_sha256": strings.Repeat("a", 64), "rendition_attachment_id": testAttachmentID, "build_id": testBuildID, "rendition_sha256": strings.Repeat("d", 64)}},
-		{name: "resolution changed", tool: "resolve_rendition", code: "resolution_changed", status: http.StatusConflict,
-			arguments: map[string]any{"sha256": strings.Repeat("a", 64), "size": 1, "profile": "local"}},
 		{name: "invalid window", tool: "read_rendition_text", code: "invalid_rendition_window",
 			status: http.StatusRequestedRangeNotSatisfiable, arguments: map[string]any{
 				"vault_id": testVaultID, "node_id": 7, "content_version_id": testVersionID,
@@ -979,10 +975,8 @@ func newReadToolDaemon(t *testing.T) *httptest.Server {
 					Evidence: []api.DocumentEvidenceReference{{Kind: "node_name"}},
 				}}})
 		case "/api/v1/renditions/resolve":
-			ref := api.EvidenceWindowRequest{VaultUID: testVaultID, NodeID: 7, ContentVersionID: testVersionID, ContentSHA256: strings.Repeat("a", 64), RenditionAttachmentID: testAttachmentID, BuildID: testBuildID, RenditionSHA256: strings.Repeat("d", 64)}
-			writeDaemonJSON(t, response, api.RenditionResolutionPage{Limit: 20, Total: 1, Items: []api.RenditionResolution{{NodeID: 7, ContentVersionID: testVersionID, ContentSHA256: ref.ContentSHA256, State: "ready", Reference: &ref, Completeness: "complete"}}})
-		case "/api/v1/evidence/windows":
-			writeDaemonJSON(t, response, api.EvidenceWindow{VaultUID: testVaultID, NodeID: 7, ContentVersionID: testVersionID, ContentSHA256: strings.Repeat("a", 64), RenditionAttachmentID: testAttachmentID, BuildID: testBuildID, RenditionSHA256: strings.Repeat("d", 64), Text: "界", ResponseBytes: 3, ActualEnd: 1, NextOffset: 1, EOF: true, MediaType: "text/markdown"})
+			ref := processing.RenditionReference{VaultUID: testVaultID, NodeID: 7, ContentVersionID: testVersionID, ContentSHA256: strings.Repeat("a", 64), RenditionAttachmentID: testAttachmentID, BuildID: testBuildID, RenditionSHA256: strings.Repeat("d", 64)}
+			writeDaemonJSON(t, response, api.RenditionResolutionPage{Items: []api.RenditionResolution{{NodeID: 7, ContentVersionID: testVersionID, ContentSHA256: ref.ContentSHA256, State: "ready", Reference: &ref, Completeness: "complete"}}})
 		case "/api/v1/renditions/windows":
 			writeDaemonJSON(t, response, api.RenditionTextWindow{VaultID: testVaultID, NodeID: 7,
 				ContentVersionID: testVersionID, AttachmentID: testAttachmentID,
@@ -1195,7 +1189,7 @@ func writeReadToolProfiles(t *testing.T, response http.ResponseWriter) {
 	writeDaemonJSON(t, response, []api.ProcessingProfileSummary{{Name: "local", Fingerprint: strings.Repeat("a", 64), EmbeddingBindings: []string{"query"}, QueryEmbeddingBindings: []string{"query"}, RerankingAvailable: true}})
 }
 
-func TestResolveRenditionReferenceFeedsEvidenceTool(t *testing.T) {
+func TestResolveRenditionReferenceFeedsTextTool(t *testing.T) {
 	daemon := newReadToolDaemon(t)
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 		return daemonconn.New(daemon.URL, "synthetic-key"), nil
@@ -1210,10 +1204,10 @@ func TestResolveRenditionReferenceFeedsEvidenceTool(t *testing.T) {
 	item, ok := items[0].(map[string]any)
 	require.True(t, ok)
 	ref := objectField(t, item, "reference")
-	result, err = invokeReadTool(t.Context(), lease, "read_evidence_window", ref)
+	result, err = invokeReadTool(t.Context(), lease, "read_rendition_text", map[string]any{"vault_id": ref["vault_uid"], "node_id": ref["node_id"], "content_version_id": ref["content_version_id"], "attachment_id": ref["rendition_attachment_id"], "offset": 1, "max_chars": 3})
 	require.NoError(t, err)
 	require.False(t, result.IsError)
 	output := structuredMap(t, result.StructuredContent)
-	require.Equal(t, "界", output["text"])
-	require.EqualValues(t, 1, output["next_offset"])
+	require.Equal(t, "é界🙂", output["text"])
+	require.EqualValues(t, 4, output["next_offset"])
 }

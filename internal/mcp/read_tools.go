@@ -91,8 +91,6 @@ func executeReadTool(
 		output, err = listDocumentVersions(ctx, lease, raw)
 	case "resolve_rendition":
 		output, err = resolveRendition(ctx, lease, raw)
-	case "read_evidence_window":
-		output, err = readEvidenceWindow(ctx, lease, raw)
 	case "read_rendition_text":
 		output, err = readRenditionText(ctx, lease, raw)
 	case "get_processing_plan":
@@ -1252,62 +1250,8 @@ func resolveRendition(ctx context.Context, lease *daemonLease, raw []byte) (any,
 	if err != nil {
 		return nil, err
 	}
-	out := struct {
+	return struct {
 		api.RenditionResolutionPage
 		privateCache
-	}{RenditionResolutionPage: page, privateCache: newPrivateCache()}
-	updateNext := func() {
-		out.NextOffset = nil
-		if next := out.Offset + len(out.Items); next < out.Total && len(out.Items) > 0 {
-			out.NextOffset = &next
-		}
-	}
-	updateNext()
-	err = fitToolPage(&out, func() int { return len(out.Items) }, func(end int) {
-		out.Items = out.Items[:end]
-		updateNext()
-	})
-	if errors.Is(err, errToolResultTooLarge) && len(out.Items) == 1 {
-		err = fitResolvedWarnings(&out, &out.Items[0])
-	}
-	return out, err
-}
-
-// fitResolvedWarnings cuts one item's warnings, last first, until the result
-// fits, and marks the cut. The item keeps its reference and completeness.
-func fitResolvedWarnings(out any, item *api.RenditionResolution) error {
-	const marker = "warnings_truncated"
-	all := item.Warnings
-	for keep := len(all) - 1; ; {
-		item.Warnings = append(slices.Clone(all[:max(keep, 0)]), marker)
-		envelope, err := toolEnvelopeBytes(out, nil)
-		if err != nil {
-			return err
-		}
-		if envelope <= personEnvelopeBudget {
-			return nil
-		}
-		if keep <= 0 {
-			item.Warnings = nil
-			return errToolResultTooLarge
-		}
-		keep = min(keep-1, keep*personEnvelopeBudget/envelope)
-	}
-}
-
-func readEvidenceWindow(ctx context.Context, lease *daemonLease, raw []byte) (any, error) {
-	var q api.EvidenceWindowRequest
-	if err := decodeReadArguments(raw, &q); err != nil {
-		return nil, err
-	}
-	window, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (api.EvidenceWindow, error) {
-		return c.EvidenceWindow(ctx, q)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return struct {
-		api.EvidenceWindow
-		privateCache
-	}{window, newPrivateCache()}, nil
+	}{page, newPrivateCache()}, nil
 }

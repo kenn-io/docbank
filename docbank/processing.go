@@ -21,12 +21,10 @@ var (
 	ErrForeignVault                 = internalprocessing.ErrForeignVault
 	ErrProcessingProfileUnavailable = internalprocessing.ErrProfileNotConfigured
 	ErrProcessingPlanChanged        = internalprocessing.ErrPlanChanged
-	// ErrResolutionChanged means matching documents kept changing; retry the request.
-	ErrResolutionChanged         = internalprocessing.ErrResolutionChanged
-	ErrProcessingConsentRequired = internalprocessing.ErrConsentRequired
-	ErrRenditionFailed           = internalprocessing.ErrRenditionFailed
-	ErrRenditionOperatorRequired = internalprocessing.ErrRenditionOperatorRequired
-	ErrRenditionSourceIneligible = internalprocessing.ErrSourceIneligible
+	ErrProcessingConsentRequired    = internalprocessing.ErrConsentRequired
+	ErrRenditionFailed              = internalprocessing.ErrRenditionFailed
+	ErrRenditionOperatorRequired    = internalprocessing.ErrRenditionOperatorRequired
+	ErrRenditionSourceIneligible    = internalprocessing.ErrSourceIneligible
 )
 
 func (v *Vault) PlanProcessing(ctx context.Context, request ProcessingPlanRequest) (ProcessingPlan, error) {
@@ -133,7 +131,11 @@ func (v *Vault) ReadEvidenceWindow(ctx context.Context, request EvidenceWindowRe
 		return EvidenceWindow{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	window, err := v.processing.ReadEvidenceWindow(ctx, request)
+	window, err := v.processing.ReadEvidenceWindow(ctx, internalprocessing.EvidenceWindowRequest{
+		VaultUID: request.VaultUID, NodeID: request.NodeID, ContentVersionID: request.ContentVersionID, ContentSHA256: request.ContentSHA256,
+		RenditionAttachmentID: request.RenditionAttachmentID, BuildID: request.BuildID, RenditionSHA256: request.RenditionSHA256,
+		Offset: request.Offset, MaxChars: request.MaxChars,
+	})
 	if err != nil {
 		return EvidenceWindow{}, err
 	}
@@ -323,7 +325,7 @@ func fromSearchReport(report internalprocessing.SearchReport, explain bool) Docu
 	return result
 }
 
-// ResolveRenditions finds current Markdown without starting processing.
+// ResolveRenditions finds existing Markdown without starting processing.
 func (v *Vault) ResolveRenditions(ctx context.Context, request ResolveRenditionsRequest) (RenditionResolutionPage, error) {
 	if err := v.begin(ctx); err != nil {
 		return RenditionResolutionPage{}, err

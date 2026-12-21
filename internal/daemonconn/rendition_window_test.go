@@ -152,161 +152,24 @@ func TestRenditionTextWindowRejectsMismatchedOrOversizedResponses(t *testing.T) 
 	})
 }
 
-func TestResolveAndReadEvidenceRejectMismatchedAuthority(t *testing.T) {
-	ref := api.EvidenceWindowRequest{VaultUID: "11111111-1111-4111-8111-111111111111", NodeID: 7, ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), BuildID: strings.Repeat("b", 64), RenditionSHA256: strings.Repeat("c", 64), RenditionAttachmentID: strings.Repeat("d", 64)}
+func TestResolveRenditionsChecksCursor(t *testing.T) {
+	item := api.RenditionResolution{NodeID: 7, ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), Size: 10, State: "missing"}
+	next := int64(7)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/renditions/resolve":
-			wrong := ref
-			wrong.NodeID++
-			assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Limit: 20, Total: 1, Items: []api.RenditionResolution{{NodeID: 7, ContentVersionID: ref.ContentVersionID, ContentSHA256: ref.ContentSHA256, State: "ready", Reference: &wrong, Completeness: "complete"}}}))
-		case "/api/v1/evidence/windows":
-			assert.NoError(t, json.MarshalWrite(w, api.EvidenceWindow{VaultUID: ref.VaultUID, NodeID: 7, ContentVersionID: ref.ContentVersionID, ContentSHA256: ref.ContentSHA256, RenditionAttachmentID: ref.RenditionAttachmentID, BuildID: strings.Repeat("e", 64), RenditionSHA256: ref.RenditionSHA256, MediaType: "text/markdown", EOF: true}))
-		default:
-			t.Errorf("unexpected path %s", r.URL.Path)
-		}
+		assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Items: []api.RenditionResolution{item}, NextAfterNodeID: &next}))
 	}))
 	t.Cleanup(server.Close)
 	c := New(server.URL, "synthetic-key")
-	_, err := c.ResolveRenditions(t.Context(), api.ResolveRenditionsRequest{Profile: "private", NodeID: 7, ContentVersionID: ref.ContentVersionID})
-	require.ErrorContains(t, err, "does not match")
-	_, err = c.EvidenceWindow(t.Context(), ref)
-	require.ErrorContains(t, err, "does not match")
-}
-
-// A page with no items and no continuation while matches remain would end
-// the caller's walk early, so the client rejects it instead of reporting it
-// as the last page.
-func TestResolveRenditionsRejectsPageThatStopsBeforeTotal(t *testing.T) {
-	total := 1
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Limit: 20, Total: total, Items: []api.RenditionResolution{}}))
-	}))
-	t.Cleanup(server.Close)
-	c := New(server.URL, "synthetic-key")
-	size := int64(10)
-	q := api.ResolveRenditionsRequest{Profile: "private", SHA256: strings.Repeat("a", 64), Size: &size}
-	_, err := c.ResolveRenditions(t.Context(), q)
-	require.ErrorContains(t, err, "does not match")
-	total = 0
+	q := api.ResolveRenditionsRequest{Profile: "private", SHA256: item.ContentSHA256, Size: new(int64(10)), AfterNodeID: 6}
 	page, err := c.ResolveRenditions(t.Context(), q)
 	require.NoError(t, err)
-	require.Empty(t, page.Items)
-	require.Nil(t, page.NextOffset)
-}
-
-// The daemon answers a selection that kept changing with a conflict; the
-// client reports it as an error the caller can retry.
-func TestResolveRenditionsReportsChangedSelection(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/problem+json")
-		w.WriteHeader(http.StatusConflict)
-		assert.NoError(t, json.MarshalWrite(w, map[string]any{"title": "Conflict", "status": http.StatusConflict, "detail": "matching documents changed while the page was read; retry the request", "code": "resolution_changed"}))
-	}))
-	t.Cleanup(server.Close)
-	size := int64(10)
-	_, err := New(server.URL, "synthetic-key").ResolveRenditions(t.Context(), api.ResolveRenditionsRequest{Profile: "private", SHA256: strings.Repeat("a", 64), Size: &size})
-	require.ErrorContains(t, err, "retry the request")
-}
-
-func TestResolveRenditionsResponseSizeLimit(t *testing.T) {
-	ref := api.EvidenceWindowRequest{VaultUID: "11111111-1111-4111-8111-111111111111", ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), BuildID: strings.Repeat("b", 64), RenditionSHA256: strings.Repeat("c", 64), RenditionAttachmentID: strings.Repeat("d", 64)}
-	items := make([]api.RenditionResolution, 100)
-	for i := range items {
-		r := ref
-		r.NodeID = int64(i + 1)
-		items[i] = api.RenditionResolution{NodeID: r.NodeID, ContentVersionID: r.ContentVersionID, ContentSHA256: r.ContentSHA256, Size: 10, State: "ready", Reference: &r, Completeness: "partial", Warnings: []string{strings.Repeat(`\`, 2046)}, Link: "https://example.test/" + strings.Repeat("x", 16363)}
-	}
-	tooLarge := false
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if tooLarge {
-			_, _ = w.Write([]byte(strings.Repeat(" ", maxRenditionResolutionResponseBytes+1)))
-			return
-		}
-		assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Limit: 100, Total: 100, Items: items}))
-	}))
-	t.Cleanup(server.Close)
-	c := New(server.URL, "synthetic-key")
-	size := int64(10)
-	q := api.ResolveRenditionsRequest{Profile: "private", SHA256: ref.ContentSHA256, Size: &size, Limit: 100}
-	page, err := c.ResolveRenditions(t.Context(), q)
-	require.NoError(t, err)
-	require.Equal(t, items, page.Items)
-	tooLarge = true
+	require.Equal(t, next, *page.NextAfterNodeID)
+	next = 8
 	_, err = c.ResolveRenditions(t.Context(), q)
 	require.Error(t, err)
-}
-
-func TestResolveRenditionsCarriesAndChecksNextOffset(t *testing.T) {
-	ref := api.EvidenceWindowRequest{VaultUID: "11111111-1111-4111-8111-111111111111", NodeID: 1, ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), BuildID: strings.Repeat("b", 64), RenditionSHA256: strings.Repeat("c", 64), RenditionAttachmentID: strings.Repeat("d", 64)}
-	next := 1
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		item := api.RenditionResolution{NodeID: 1, ContentVersionID: ref.ContentVersionID, ContentSHA256: ref.ContentSHA256, Size: 10, State: "ready", Reference: &ref, Completeness: "complete"}
-		assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Limit: 20, Total: 3, Items: []api.RenditionResolution{item}, NextOffset: &next}))
-	}))
-	t.Cleanup(server.Close)
-	c := New(server.URL, "synthetic-key")
-	size := int64(10)
-	q := api.ResolveRenditionsRequest{Profile: "private", SHA256: ref.ContentSHA256, Size: &size}
-	page, err := c.ResolveRenditions(t.Context(), q)
-	require.NoError(t, err)
-	require.NotNil(t, page.NextOffset)
-	require.Equal(t, 1, *page.NextOffset)
-	for _, bad := range []int{0, 2, 3} {
-		next = bad
-		_, err = c.ResolveRenditions(t.Context(), q)
-		require.ErrorContains(t, err, "does not match", bad)
-	}
-}
-
-// The client accepts a page only when its continuation follows from what it
-// holds: the next offset sits right after the items and before the total, and
-// is absent only once the items reach the total.
-func TestResolveRenditionsChecksContinuationRule(t *testing.T) {
-	ref := api.EvidenceWindowRequest{VaultUID: "11111111-1111-4111-8111-111111111111", ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), BuildID: strings.Repeat("b", 64), RenditionSHA256: strings.Repeat("c", 64), RenditionAttachmentID: strings.Repeat("d", 64)}
-	ptr := func(n int) *int { return &n }
-	cases := []struct {
-		name   string
-		items  int
-		total  int
-		next   *int
-		accept bool
-	}{
-		{"last page", 2, 2, nil, true},
-		{"empty result", 0, 0, nil, true},
-		{"short page with its continuation", 2, 5, ptr(2), true},
-		{"nonempty page ending early", 2, 5, nil, false},
-		{"empty page ending early", 0, 1, nil, false},
-		{"continuation not after the items", 2, 5, ptr(1), false},
-		{"continuation past the items", 2, 5, ptr(3), false},
-		{"continuation at the total", 2, 2, ptr(2), false},
-		{"continuation past the total", 2, 2, ptr(3), false},
-		{"continuation on an empty page", 0, 5, ptr(0), false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			items := make([]api.RenditionResolution, tc.items)
-			for i := range items {
-				r := ref
-				r.NodeID = int64(i + 1)
-				items[i] = api.RenditionResolution{NodeID: r.NodeID, ContentVersionID: ref.ContentVersionID, ContentSHA256: ref.ContentSHA256, Size: 10, State: "ready", Reference: &r, Completeness: "complete"}
-			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Limit: 20, Total: tc.total, Items: items, NextOffset: tc.next}))
-			}))
-			t.Cleanup(server.Close)
-			size := int64(10)
-			_, err := New(server.URL, "synthetic-key").ResolveRenditions(t.Context(), api.ResolveRenditionsRequest{Profile: "private", SHA256: ref.ContentSHA256, Size: &size})
-			if tc.accept {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, "does not match")
-			}
-		})
-	}
+	next = 7
+	q.AfterNodeID = 7
+	_, err = c.ResolveRenditions(t.Context(), q)
+	require.Error(t, err)
 }

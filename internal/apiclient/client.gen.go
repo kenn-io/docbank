@@ -33899,7 +33899,7 @@ type EvidencePolicyIdentity = document.EvidencePolicyIdentity
 
 type EvidenceWindow = api.EvidenceWindow
 
-type EvidenceWindowRequest = processing.EvidenceWindowRequest
+type EvidenceWindowRequest = api.EvidenceWindowRequest
 
 type ExportJob = bundle.ExportJob
 
@@ -34798,6 +34798,8 @@ type RenditionBindingV1 = document.RenditionBindingV1
 type RenditionExecutionIdentityV1 = document.RenditionExecutionIdentityV1
 
 type RenditionPolicyIdentity = document.RenditionPolicyIdentity
+
+type RenditionReference = processing.RenditionReference
 
 type RenditionResolution = processing.RenditionResolution
 

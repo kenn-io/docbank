@@ -12,16 +12,14 @@
     session: string;
     attachmentID: string;
     path: string;
-    expectedVersionID?: string;
     onclose: () => void;
     onauthfailure: (cause: unknown) => void;
   }
 
-  let { session, attachmentID, path, expectedVersionID, onclose, onauthfailure }: Props = $props();
+  let { session, attachmentID, path, onclose, onauthfailure }: Props = $props();
   let rendition = $state<RenditionArtifact | null>(null);
   let loading = $state(true);
   let failure = $state.raw<unknown>();
-  let mismatch = $state("");
   const error = $derived(failure === undefined ? "" : errorText(failure));
   let generation = 0;
 
@@ -36,14 +34,9 @@
     const request = ++generation;
     loading = true;
     failure = undefined;
-    mismatch = "";
     try {
       const next = await renditionArtifact(session, attachmentID);
       if (request !== generation) return;
-      if (expectedVersionID && next.contentVersionID !== expectedVersionID) {
-        mismatch = "The linked Markdown was built from a different version of this file.";
-        return;
-      }
       rendition = next;
     } catch (cause) {
       if (request !== generation) return;
@@ -86,8 +79,6 @@
     <code class="source-path">{path}</code>
     {#if loading && !rendition}
       <div class="loading"><Spinner size={16} /> Verifying retained Markdown…</div>
-    {:else if mismatch}
-      <p class="error" role="alert">{mismatch}</p>
     {:else if error && !rendition}
       <LoadError
         align="top"

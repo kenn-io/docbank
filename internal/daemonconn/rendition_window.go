@@ -15,9 +15,8 @@ import (
 )
 
 const (
-	maxRenditionWindowResponseBytes     = 1 << 20
-	maxRenditionResolutionResponseBytes = 4 << 20
-	maxRenditionOffset                  = 1<<31 - 1
+	maxRenditionWindowResponseBytes = 1 << 20
+	maxRenditionOffset              = 1<<31 - 1
 )
 
 func (c *Connection) RenditionTextWindow(
@@ -84,9 +83,6 @@ func validateRenditionTextWindow(request api.RenditionWindowRequest, result api.
 }
 
 func (c *Connection) ResolveRenditions(ctx context.Context, q api.ResolveRenditionsRequest) (api.RenditionResolutionPage, error) {
-	if q.Limit == 0 {
-		q.Limit = 20
-	}
 	var response *http.Response
 	_, err := c.apiWithResponse(&response).ResolveRenditions(runtime.WithStreamingResponse(ctx), &apiclient.ResolveRenditionsRequestOptions{Body: &q})
 	if err != nil {
@@ -98,16 +94,19 @@ func (c *Connection) ResolveRenditions(ctx context.Context, q api.ResolveRenditi
 
 		Schema string `json:"$schema,omitzero"`
 	}
-	if err := decodeCitationResponse(response, &transport, maxRenditionResolutionResponseBytes); err != nil {
+	if err := decodeCitationResponse(response, &transport, maxRenditionWindowResponseBytes); err != nil {
 		return api.RenditionResolutionPage{}, err
 	}
 	page := transport.RenditionResolutionPage
 	invalid := errors.New("rendition page does not match its selector")
-	if page.Offset != q.Offset || page.Limit != q.Limit || page.Total < 0 || len(page.Items) > min(q.Limit, max(0, page.Total-q.Offset)) || q.NodeID != 0 && page.Total > 1 ||
-		!validContinuation(page) {
+	limit := q.Limit
+	if limit == 0 {
+		limit = 20
+	}
+	if len(page.Items) > limit || q.NodeID != 0 && (len(page.Items) > 1 || page.NextAfterNodeID != nil) {
 		return api.RenditionResolutionPage{}, invalid
 	}
-	var last int64
+	last := q.AfterNodeID
 	for _, item := range page.Items {
 		if item.NodeID <= last || !validUUIDv4(item.ContentVersionID) || !validSHA256Hex(item.ContentSHA256) || item.Size < 0 ||
 			q.NodeID != 0 && (item.NodeID != q.NodeID || item.ContentVersionID != q.ContentVersionID) ||
@@ -118,57 +117,19 @@ func (c *Connection) ResolveRenditions(ctx context.Context, q api.ResolveRenditi
 		r := item.Reference
 		switch item.State {
 		case "ready":
-			if r == nil || r.NodeID != item.NodeID || r.ContentVersionID != item.ContentVersionID || r.ContentSHA256 != item.ContentSHA256 || r.Validate() != nil || r.Offset != 0 || r.MaxChars != 0 || item.Completeness == "" {
+			if r == nil || r.NodeID != item.NodeID || r.ContentVersionID != item.ContentVersionID || r.ContentSHA256 != item.ContentSHA256 || !validUUIDv4(r.VaultUID) || !validSHA256Hex(r.RenditionAttachmentID) || !validSHA256Hex(r.BuildID) || !validSHA256Hex(r.RenditionSHA256) || (item.Completeness != "complete" && item.Completeness != "partial" && item.Completeness != "degraded_provenance") {
 				return api.RenditionResolutionPage{}, invalid
 			}
 		case "processing", "missing", "stale":
-			if r != nil {
+			if r != nil || item.Completeness != "" {
 				return api.RenditionResolutionPage{}, invalid
 			}
 		default:
 			return api.RenditionResolutionPage{}, invalid
 		}
 	}
+	if page.NextAfterNodeID != nil && (len(page.Items) == 0 || *page.NextAfterNodeID != last) {
+		return api.RenditionResolutionPage{}, invalid
+	}
 	return page, nil
-}
-
-// validContinuation reports whether the page's next offset follows from its
-// items: absent only when they reach the total, otherwise right after them.
-func validContinuation(page api.RenditionResolutionPage) bool {
-	end := page.Offset + len(page.Items)
-	if end >= page.Total {
-		return page.NextOffset == nil
-	}
-	return len(page.Items) > 0 && page.NextOffset != nil && *page.NextOffset == end
-}
-
-func (c *Connection) EvidenceWindow(ctx context.Context, q api.EvidenceWindowRequest) (api.EvidenceWindow, error) {
-	if q.MaxChars == 0 {
-		q.MaxChars = 8000
-	}
-	if err := q.Validate(); err != nil {
-		return api.EvidenceWindow{}, err
-	}
-	var response *http.Response
-	_, err := c.apiWithResponse(&response).ReadEvidenceWindow(runtime.WithStreamingResponse(ctx), &apiclient.ReadEvidenceWindowRequestOptions{Body: &q})
-	if err != nil {
-		return api.EvidenceWindow{}, err
-	}
-	defer func() { _ = response.Body.Close() }()
-	var transport struct {
-		api.EvidenceWindow
-
-		Schema string `json:"$schema,omitzero"`
-	}
-	if err := decodeCitationResponse(response, &transport, maxRenditionWindowResponseBytes); err != nil {
-		return api.EvidenceWindow{}, err
-	}
-	w := transport.EvidenceWindow
-	if w.VaultUID != q.VaultUID || w.NodeID != q.NodeID || w.ContentVersionID != q.ContentVersionID || w.ContentSHA256 != q.ContentSHA256 ||
-		w.RenditionAttachmentID != q.RenditionAttachmentID || w.BuildID != q.BuildID || w.RenditionSHA256 != q.RenditionSHA256 ||
-		w.MediaType != "text/markdown" || w.ActualStart != q.Offset || w.ActualEnd < w.ActualStart || w.ActualEnd-w.ActualStart != utf8.RuneCountInString(w.Text) ||
-		w.NextOffset != w.ActualEnd || w.ResponseBytes != len(w.Text) || w.ActualEnd-w.ActualStart > q.MaxChars || (!w.EOF && w.ActualEnd-w.ActualStart != q.MaxChars) {
-		return api.EvidenceWindow{}, errors.New("evidence window does not match its reference")
-	}
-	return w, nil
 }

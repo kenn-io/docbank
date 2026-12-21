@@ -338,9 +338,9 @@ func hostedReadSchemas() (schema, schema) {
 		"max_bytes":       integerSchema(1, maxHostedReadBytes),
 	}), "provider", schemaVaultIDField, schemaNodeIDField)
 	output := rootObjectSchema(withPrivateCache(schema{
-		schemaSizeField: integerSchema(0, 0), "blob_hash": stringSchema(64), schemaNextOffsetField: integerSchema(0, 0),
+		schemaSizeField: integerSchema(0, 0), "blob_hash": stringSchema(64), "next_offset": integerSchema(0, 0),
 		"eof": booleanSchema(), "data_base64": stringSchema(0),
-	}), cacheRequired(schemaSizeField, "blob_hash", schemaNextOffsetField, "eof", "data_base64")...)
+	}), cacheRequired(schemaSizeField, "blob_hash", "next_offset", "eof", "data_base64")...)
 	return input, output
 }
 

@@ -4536,11 +4536,9 @@
     if (version) {
       params.set("node", String(version.node_id));
       params.set("version", version.id);
-      params.delete("rendition");
     } else {
       params.delete("node");
       params.delete("version");
-      params.delete("rendition");
     }
     url.hash = params.toString();
     return url.href;
@@ -6471,48 +6469,24 @@
         {/if}
         {#if panel.kind === "versions"}
           {#if panel.fromLink}
-            {@const renditionStale =
-              !!panel.linked &&
-              !!nodeVersionSelection &&
-              !("error" in nodeVersionSelection) &&
-              !!nodeVersionSelection.renditionId &&
-              nodeVersionSelection.versionId !== panel.linked.version.id &&
-              (nodeVersionLoading || !!nodeVersionError)}
-            {#if (!panel.linked && (nodeVersionLoading || nodeVersionError)) || renditionStale}
+            {#if !panel.linked && (nodeVersionLoading || nodeVersionError)}
               <Modal title="Linked content version" onclose={closePanel(panel)}>
                 {#if nodeVersionError}<p role="alert">{nodeVersionError}</p>
                 {:else}<p><Spinner size={16} /> Loading linked version…</p>{/if}
               </Modal>
             {:else if panel.linked}
               {@const node = panel.linked.node}
-              {@const renditionID =
-                nodeVersionSelection && !("error" in nodeVersionSelection)
-                  ? nodeVersionSelection.renditionId
-                  : undefined}
-              {#if renditionID}
-                {#key `${renditionID}:${panel.linked.version.id}`}
-                  <RenditionDrawer
-                    session={webSession}
-                    attachmentID={renditionID}
-                    path={node.path ?? node.name}
-                    expectedVersionID={panel.linked.version.id}
-                    onclose={closePanel(panel)}
-                    onauthfailure={handleFailure}
-                  />
-                {/key}
-              {:else}
-                <VersionHistoryDrawer
-                  session={webSession}
-                  {node}
-                  path={node.path ?? node.name}
-                  pinnedVersion={panel.linked.version}
-                  resolving={nodeVersionLoading}
-                  unavailable={nodeVersionError}
-                  onselect={selectLinkedVersion}
-                  onclose={closePanel(panel)}
-                  onauthfailure={handleFailure}
-                />
-              {/if}
+              <VersionHistoryDrawer
+                session={webSession}
+                {node}
+                path={node.path ?? node.name}
+                pinnedVersion={panel.linked.version}
+                resolving={nodeVersionLoading}
+                unavailable={nodeVersionError}
+                onselect={selectLinkedVersion}
+                onclose={closePanel(panel)}
+                onauthfailure={handleFailure}
+              />
             {/if}
           {:else if currentInspectorNode?.kind === "file"}
             <VersionHistoryDrawer

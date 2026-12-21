@@ -60,10 +60,17 @@ type RenditionTextWindow struct {
 }
 
 // EvidenceWindowRequest requires exact current/live file and rendition identity.
-type EvidenceWindowRequest = processing.EvidenceWindowRequest
-type ResolveRenditionsRequest = processing.ResolveRenditionsRequest
-type RenditionResolution = processing.RenditionResolution
-type RenditionResolutionPage = processing.RenditionResolutionPage
+type EvidenceWindowRequest struct {
+	VaultUID              string `json:"vault_uid" format:"uuid"`
+	NodeID                int64  `json:"node_id" minimum:"1"`
+	ContentVersionID      string `json:"content_version_id" format:"uuid"`
+	ContentSHA256         string `json:"content_sha256" pattern:"^[0-9a-f]{64}$"`
+	RenditionAttachmentID string `json:"rendition_attachment_id" pattern:"^[0-9a-f]{64}$"`
+	BuildID               string `json:"build_id" pattern:"^[0-9a-f]{64}$"`
+	RenditionSHA256       string `json:"rendition_sha256" pattern:"^[0-9a-f]{64}$"`
+	Offset                int    `json:"offset,omitzero" minimum:"0"`
+	MaxChars              int    `json:"max_chars,omitzero" minimum:"0" maximum:"16000" default:"8000"`
+}
 
 // EvidenceWindow reports catalog identities and a bounded Unicode excerpt.
 type EvidenceWindow struct {
@@ -82,3 +89,7 @@ type EvidenceWindow struct {
 	ResponseBytes         int    `json:"response_bytes" minimum:"0" maximum:"64000"`
 	MediaType             string `json:"media_type" enum:"text/markdown"`
 }
+
+type ResolveRenditionsRequest = processing.ResolveRenditionsRequest
+type RenditionResolution = processing.RenditionResolution
+type RenditionResolutionPage = processing.RenditionResolutionPage

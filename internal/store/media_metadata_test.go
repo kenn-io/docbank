@@ -366,14 +366,14 @@ func TestRevokedCaptionIsHiddenFromRenditionResolution(t *testing.T) {
 	_, err = s.db.ExecContext(ctx, `INSERT INTO media_input_artifacts VALUES('input','occurrence','source',NULL,?,'caption','supplied','cap.cloud','en',?,?)`, caption.CurrentVersionID, caption.BlobHash, stamp)
 	require.NoError(t, err)
 	t.Run("exact", func(t *testing.T) {
-		matches, err := s.CompatibleRenditions(ctx, []string{caption.CurrentVersionID}, "operator", "request", "lexical")
+		matches, _, err := s.CompatibleRenditions(ctx, CompatibleRenditionsQuery{NodeID: caption.ID, VersionID: caption.CurrentVersionID}, "operator", ProcessingProfileRecord{})
 		require.NoError(t, err)
 		require.Empty(t, matches)
 	})
 	t.Run("hash", func(t *testing.T) {
-		refs, total, err := s.ContentReferencesByHash(ctx, caption.BlobHash, 20, 0, ContentReferenceOptions{LiveCurrent: true, VisibleToPrincipal: "operator", Size: &caption.Size})
+		refs, more, err := s.CompatibleRenditions(ctx, CompatibleRenditionsQuery{SHA256: caption.BlobHash, Size: &caption.Size, Limit: 20}, "operator", ProcessingProfileRecord{})
 		require.NoError(t, err)
-		require.Zero(t, total)
+		require.False(t, more)
 		require.Empty(t, refs)
 	})
 }

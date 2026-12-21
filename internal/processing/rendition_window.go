@@ -35,18 +35,18 @@ type RenditionWindowRequest struct {
 
 // EvidenceWindowRequest pins every immutable identity of a current rendition.
 type EvidenceWindowRequest struct {
-	VaultUID              string `json:"vault_uid" format:"uuid"`
-	NodeID                int64  `json:"node_id" minimum:"1"`
-	ContentVersionID      string `json:"content_version_id" format:"uuid"`
-	ContentSHA256         string `json:"content_sha256" pattern:"^[0-9a-f]{64}$"`
-	RenditionAttachmentID string `json:"rendition_attachment_id" pattern:"^[0-9a-f]{64}$"`
-	BuildID               string `json:"build_id" pattern:"^[0-9a-f]{64}$"`
-	RenditionSHA256       string `json:"rendition_sha256" pattern:"^[0-9a-f]{64}$"`
-	Offset                int    `json:"offset,omitzero" minimum:"0"`
-	MaxChars              int    `json:"max_chars,omitzero" minimum:"0" maximum:"16000" default:"8000"`
+	VaultUID              string
+	NodeID                int64
+	ContentVersionID      string
+	ContentSHA256         string
+	RenditionAttachmentID string
+	BuildID               string
+	RenditionSHA256       string
+	Offset                int
+	MaxChars              int
 }
 
-func (request EvidenceWindowRequest) Validate() error {
+func validateEvidenceWindowRequest(request EvidenceWindowRequest) error {
 	if request.NodeID < 1 || request.Offset < 0 || request.MaxChars < 0 || request.MaxChars > 16_000 {
 		return ErrInvalidEvidenceRequest
 	}
@@ -73,7 +73,7 @@ func (request EvidenceWindowRequest) Validate() error {
 // ReadEvidenceWindow checks exact catalog identities; a bounded read does not
 // claim fresh whole-artifact checksum verification.
 func (service *Service) ReadEvidenceWindow(ctx context.Context, request EvidenceWindowRequest) (RenditionTextWindow, error) {
-	if err := request.Validate(); err != nil {
+	if err := validateEvidenceWindowRequest(request); err != nil {
 		return RenditionTextWindow{}, err
 	}
 	return service.readRenditionTextWindow(ctx, RenditionWindowRequest{

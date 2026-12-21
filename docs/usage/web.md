@@ -932,10 +932,6 @@ drawer. For drawers opened from these links, selecting a version updates the
 address, and browser Back and Forward restore the selected version. Missing,
 purged, or mismatched links show an unavailable message.
 
-Add `&rendition=<attachment ID>` to open that version's saved Markdown instead of
-its history. The link shows an error if the Markdown wasn't built from the
-linked version.
-
 Selecting an entry shows its complete record: full version UUID, SHA-256
 content identity, exact byte count, media type, canonical timestamp,
 introducing operation UUID, and the source version for a revert. The current

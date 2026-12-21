@@ -2064,7 +2064,7 @@ func TestProcessingPasswordValidationDoesNotEchoSecret(t *testing.T) {
 	assert.NotContains(t, body, secret)
 }
 
-func TestResolveRenditionsLink(t *testing.T) {
+func TestResolveRenditions(t *testing.T) {
 	t.Parallel()
 	for _, origin := range []string{"", "https://docs.example.org"} {
 		ts, catalog := newTestServer(t, func(d *api.Deps) {
@@ -2089,10 +2089,5 @@ func TestResolveRenditionsLink(t *testing.T) {
 		item := page.Items[0]
 		require.NotNil(t, item.Reference)
 		require.Equal(t, job.AttachmentID, item.Reference.RenditionAttachmentID)
-		if origin == "" {
-			require.Equal(t, fmt.Sprintf("%svault/#node=%d&version=%s&rendition=%s", testWebURL, node.ID, node.CurrentVersionID, job.AttachmentID), item.Link)
-		} else {
-			require.Equal(t, fmt.Sprintf("%s/vault/#node=%d&version=%s&rendition=%s", origin, node.ID, node.CurrentVersionID, job.AttachmentID), item.Link)
-		}
 	}
 }

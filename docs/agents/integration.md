@@ -124,7 +124,7 @@ or `409 stale_index` so clients can retry.
 
 Call `Vault.ResolveRenditions` with a profile and either the exact node and version or the file's SHA-256 and byte size.
 Match the result to your application's source before saving its `Reference` alongside your own ID.
-Check access to that source before each `Vault.ReadEvidenceWindow` call. A vault key doesn't grant access to a message or project.
+Map the reference's identity fields to an evidence-window request and check source access before each `Vault.ReadEvidenceWindow` call. A vault key doesn't grant access to a message or project.
 If a reference expires, resolve the same source again. For missing Markdown, review the processing plan before starting work.
 `ready` means the selected version has its own attachment to a compatible build; a later copy resolves as `missing` until an explicit `start_processing` call attaches the existing build.
 

@@ -643,13 +643,11 @@ body-relative navigation, see the
 
 #### Resolve existing Markdown
 
-`POST /api/v1/renditions/resolve` accepts `profile` and either `node_id` with `content_version_id` or `sha256` with `size` in bytes, including zero.
-Use `offset` and `limit` (default 20, maximum 100) to page through visible current files. Hidden and absent files both yield no matches.
-A page ends early when its items reach 2 MiB, and `next_offset` says where to continue; it is absent on the last page.
-A `ready` item includes a `reference` for `POST /api/v1/evidence/windows`, completeness, any warnings, and a link that opens the selected Markdown rendition in the web application (`#node=…&version=…&rendition=<attachment ID>`) when a public web origin is configured and the link is at most 16 KiB. A longer link is left out; the `reference` still opens the document.
-A change to embedding settings alone preserves the Markdown. If a read becomes unavailable, resolve the same source again.
-For `processing`, check back later. For `missing`, review a processing plan before explicitly starting work. For `stale`, the file has a newer version, so select the source again.
-Check the caller's access in the source application separately from the vault API key.
+`POST /api/v1/renditions/resolve` accepts `profile` and either `node_id` plus `content_version_id`, or `sha256` plus `size` in bytes.
+Hash pages accept `limit` from 1 to 100, default 20, and `after_node_id`; continue with `next_after_node_id` until absent. A page may hold fewer than `limit` items.
+A `ready` item carries a seven-field `reference` for evidence windows and `completeness`. It requires the selected version's own attachment; a later copy stays `missing` until explicit `start_processing` attaches the compatible build.
+Other states are `processing`, `missing`, and `stale` for a replaced version. Embedding-only changes preserve compatible Markdown.
+Hidden and absent sources look the same. Reads of revoked media are refused. Check source-application access separately from the vault API key.
 
 #### Exact evidence windows
 

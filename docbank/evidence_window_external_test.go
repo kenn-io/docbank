@@ -34,12 +34,7 @@ func TestEmbeddedEvidenceWindow(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rendition.Reader.Close())
 	request := docbank.EvidenceWindowRequest{VaultUID: vault.ID(), NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID, ContentSHA256: receipt.Computed.SHA256, RenditionAttachmentID: rendition.AttachmentID, BuildID: rendition.BuildID, RenditionSHA256: rendition.SHA256}
-	page, err := vault.ResolveRenditions(t.Context(), docbank.ResolveRenditionsRequest{NodeID: selector.NodeID, ContentVersionID: selector.ContentVersionID, Profile: selector.Profile})
-	require.NoError(t, err)
-	require.Len(t, page.Items, 1)
-	require.Equal(t, &request, page.Items[0].Reference)
-	require.Empty(t, page.Items[0].Link)
-	got, err := vault.ReadEvidenceWindow(t.Context(), *page.Items[0].Reference)
+	got, err := vault.ReadEvidenceWindow(t.Context(), request)
 	require.NoError(t, err)
 	runes := []rune(string(body))
 	assert.Equal(t, string(runes[:8000]), got.Text)

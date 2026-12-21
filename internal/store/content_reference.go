@@ -20,9 +20,8 @@ type ContentReference struct {
 
 // ContentReferenceOptions narrows references before totals and paging.
 type ContentReferenceOptions struct {
-	LiveCurrent        bool
-	VisibleToPrincipal string
-	Size               *int64
+	LiveCurrent bool
+	Size        *int64
 }
 
 // ContentReferencesByHash returns one bounded, deterministic page of logical
@@ -42,20 +41,15 @@ func (s *Store) ContentReferencesByHash(
 		return nil, 0, errors.New("content-reference offset must not be negative")
 	}
 
-	where := "v.blob_hash = $1"
+	where := "v.blob_hash = ?"
 	args := []any{hash}
 	if filter.LiveCurrent {
 		where += " AND EXISTS (SELECT 1 FROM current_content_members m WHERE m.node_id = v.node_id AND m.version_id = v.version_id)"
 	}
-	if filter.VisibleToPrincipal != "" {
-		where += " AND " + visibleContentVersion("v.version_id", "$2")
-		args = append(args, storedString(s.postgresSchema != "", filter.VisibleToPrincipal))
-	}
 	if filter.Size != nil {
-		where += fmt.Sprintf(" AND v.size = $%d", len(args)+1)
+		where += " AND v.size = ?"
 		args = append(args, *filter.Size)
 	}
-	paging := fmt.Sprintf("LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	args = append(args, limit, offset)
 
 	// Totals and page are one statement so concurrent replacement, trash, or
@@ -73,7 +67,7 @@ func (s *Store) ContentReferencesByHash(
 		), selected AS (
 			SELECT * FROM matching
 			ORDER BY trashed_sort, historical_sort, node_id, node_revision DESC, version_id
-			`+paging+`
+			LIMIT ? OFFSET ?
 		), page AS (
 			SELECT v.version_id, v.node_id, v.blob_hash,
 			       COALESCE((SELECT md5 FROM blob_checksums WHERE blob_sha256=v.blob_hash), '') AS md5,
@@ -120,7 +114,7 @@ func (s *Store) ContentReferencesByHash(
 		       COALESCE(page.current_mime_type, ''), COALESCE(page.revision, 0),
 		       COALESCE(page.created_at, ''), COALESCE(page.modified_at, ''),
 		       page.trashed_at, COALESCE(paths.path, ''),
-		       COALESCE(NOT page.historical_sort, false)
+		       COALESCE(page.historical_sort = 0, false)
 		FROM totals LEFT JOIN page ON true
 		LEFT JOIN paths ON paths.version_id = page.version_id
 		ORDER BY page.trashed_sort, page.historical_sort, page.node_id,

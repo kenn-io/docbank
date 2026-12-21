@@ -24,15 +24,6 @@ describe("exact version fragments", () => {
     });
   });
 
-  it("reads an optional rendition attachment ID", () => {
-    const renditionId = "a".repeat(64);
-    expect(parseNodeVersionLink(`#node=42&version=${version}&rendition=${renditionId}`)).toEqual({
-      nodeId: 42,
-      versionId: version,
-      renditionId,
-    });
-  });
-
   it.each(["", "#query=%7B%7D"])("ignores unrelated fragment %s", (hash) => {
     expect(parseNodeVersionLink(hash)).toBeNull();
   });
@@ -45,8 +36,6 @@ describe("exact version fragments", () => {
     `#node=9007199254740992&version=${version}`,
     `#node=42&node=43&version=${version}`,
     `#node=42&version=${version}&version=${version}`,
-    `#node=42&version=${version}&rendition=short`,
-    `#node=42&version=${version}&rendition=${"a".repeat(64)}&rendition=${"a".repeat(64)}`,
   ])("rejects malformed recognized fragment %s", (hash) => {
     expect(parseNodeVersionLink(hash)).toEqual({ error: "invalid" });
   });

@@ -1435,22 +1435,36 @@ type CompatibleRendition struct {
 	VersionID, ContentSHA256                            string
 	Size                                                int64
 	AttachmentID, BuildID, MarkdownSHA256, Completeness string
-	Warnings                                            []string
 	Processing, Current                                 bool
 }
 
+// CompatibleRenditionsQuery selects an exact version or a page of live copies.
+type CompatibleRenditionsQuery struct {
+	NodeID            int64
+	VersionID, SHA256 string
+	Size              *int64
+	Limit             int
+	AfterNodeID       int64
+}
+
 // CompatibleRenditions only considers heads already attached to each source.
-// A shared job publishes to this version only if it has its own waiter.
-func (s *Store) CompatibleRenditions(ctx context.Context, ids []string, principal, requestFP, lexicalFP string) ([]CompatibleRendition, error) {
-	encoded, err := json.Marshal(ids)
-	if err != nil {
-		return nil, err
+func (s *Store) CompatibleRenditions(ctx context.Context, q CompatibleRenditionsQuery, principal string, profile ProcessingProfileRecord) ([]CompatibleRendition, bool, error) {
+	prefix, suffix := "", ""
+	selector := "cv.version_id=$5 AND cv.node_id=$6"
+	args := []any{profile.RenditionRequestFingerprint, profile.EvidenceLexicalFingerprint, profile.Fingerprint, storedString(s.postgresSchema != "", principal)}
+	if q.SHA256 != "" {
+		prefix = "WITH " + CurrentContentMembershipCTE + " "
+		suffix = " LIMIT $8"
+		selector = "cv.version_id IN (SELECT version_id FROM current_content_members WHERE blob_hash=$5 AND size=$6 AND node_id>$7)"
+		args = append(args, q.SHA256, *q.Size, q.AfterNodeID, q.Limit+1)
+	} else {
+		args = append(args, q.VersionID, q.NodeID)
 	}
 	d := metadataJSONDialect{s.postgresSchema != ""}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.db.QueryContext(ctx, prefix+`
 		SELECT cv.node_id,cv.version_id,cv.blob_hash,cv.size,
 			COALESCE(a.attachment_id,''),COALESCE(a.build_id,''),COALESCE(r.blob_hash,''),
-			COALESCE(b.completeness,''),COALESCE(b.warnings_json,'[]'),n.current_version_id=cv.version_id,
+			COALESCE(b.completeness,''),n.current_version_id=cv.version_id,
 			EXISTS(SELECT 1 FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id
 			WHERE w.content_version_id=cv.version_id AND j.rendition_request_fingerprint=$1 AND j.evidence_lexical_fingerprint=$2 AND w.state='waiting'
 			AND `+d.originalFileWaiter()+` AND j.state IN ('queued','running','retry_wait'))
@@ -1461,28 +1475,29 @@ func (s *Store) CompatibleRenditions(ctx context.Context, ids []string, principa
 			JOIN rendition_builds rb ON rb.build_id=ra.build_id
 			JOIN rendition_artifacts art ON art.build_id=rb.build_id AND art.role='sanitized_markdown'
 			WHERE h.content_version_id=cv.version_id AND rb.rendition_request_fingerprint=$1
-			AND rb.evidence_lexical_fingerprint=$2 ORDER BY h.attachment_id LIMIT 1)
+			AND rb.evidence_lexical_fingerprint=$2 ORDER BY (h.profile_fingerprint=$3) DESC, h.attachment_id LIMIT 1)
 		LEFT JOIN rendition_builds b ON b.build_id=a.build_id
 		LEFT JOIN rendition_artifacts r ON r.build_id=b.build_id AND r.role='sanitized_markdown'
 		WHERE n.trashed_at IS NULL AND n.kind='file'
-			AND cv.version_id IN (SELECT value FROM `+d.arrayValues("$3")+`)
-			AND `+visibleContentVersion("cv.version_id", "$4")+` ORDER BY cv.node_id`,
-		requestFP, lexicalFP, string(encoded), storedString(d.postgres, principal))
+            AND `+visibleContentVersion("cv.version_id", "$4")+` AND `+selector+` ORDER BY cv.node_id`+suffix, args...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = rows.Close() }()
 	var matches []CompatibleRendition
 	for rows.Next() {
 		var m CompatibleRendition
-		var warnings string
-		if err := rows.Scan(&m.NodeID, &m.VersionID, &m.ContentSHA256, &m.Size, &m.AttachmentID, &m.BuildID, &m.MarkdownSHA256, &m.Completeness, &warnings, &m.Current, &m.Processing); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal([]byte(warnings), &m.Warnings); err != nil {
-			return nil, err
+		if err := rows.Scan(&m.NodeID, &m.VersionID, &m.ContentSHA256, &m.Size, &m.AttachmentID, &m.BuildID, &m.MarkdownSHA256, &m.Completeness, &m.Current, &m.Processing); err != nil {
+			return nil, false, err
 		}
 		matches = append(matches, m)
 	}
-	return matches, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	more := q.SHA256 != "" && len(matches) > q.Limit
+	if more {
+		matches = matches[:q.Limit]
+	}
+	return matches, more, nil
 }
