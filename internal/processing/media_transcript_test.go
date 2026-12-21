@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"io"
 	"testing"
 	"uuid"
 
@@ -379,4 +380,45 @@ func TestMediaTranscriptArtifactContract(t *testing.T) {
 			require.ErrorContains(t, err, "authority is invalid")
 		})
 	}
+}
+
+func TestMediaRenditionReadPreservesOriginalInputBinding(t *testing.T) {
+	t.Parallel()
+	f := newCaptionFixture(t, "retained-input", newPublicationFixture(t))
+	queued := f.caption(t, f.remote.OccurrenceID, "synthetic retained cue")
+	runLoomRenditionJob(t, f.captions, queued.JobID)
+	active, err := f.fixture.catalog.ActiveRendition(t.Context(), f.videoReceipt.ContentVersionID, f.captions.profiles[f.profile].record.Fingerprint)
+	require.NoError(t, err)
+	version, err := f.fixture.catalog.ContentVersionByID(t.Context(), f.videoReceipt.ContentVersionID)
+	require.NoError(t, err)
+	read := func() error {
+		_, err := f.captions.readRenditionTextWindow(t.Context(), RenditionWindowRequest{VaultUID: f.fixture.catalog.VaultID(), NodeID: version.NodeID, ContentVersionID: version.ID, AttachmentID: active.Attachment.ID, MaxChars: 20}, nil)
+		return err
+	}
+	require.NoError(t, read())
+	sourceID := processingHash("another retained source")
+	_, err = f.fixture.catalog.RetainSuppliedMedia(t.Context(), store.MediaPublicationRequest{
+		Operation: store.MediaOperation{ID: uuid.New().String(), Principal: f.base.principal, Verb: "submit_supplied_media", SourceID: sourceID, RequestSHA256: processingHash("another retention")},
+		SourceID:  sourceID, ContentVersion: version, CaptureJSON: "{}",
+		Occurrence: store.MediaOccurrenceInput{SourceID: sourceID, Principal: f.base.principal, Ref: "another retention", Revision: "1", Filename: "call.mp4", MessageJSON: "{}"},
+	})
+	require.NoError(t, err)
+	latestSource, _, err := f.fixture.catalog.MediaSourceBindingForContentVersion(t.Context(), f.base.principal, version.ID)
+	require.NoError(t, err)
+	require.Equal(t, sourceID, latestSource)
+	require.NoError(t, read(), "another source must not replace the conversion's input authority")
+	full, err := f.captions.RenditionByAttachment(t.Context(), active.Attachment.ID, 0)
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, full.Reader)
+	require.NoError(t, err)
+	require.NoError(t, full.Reader.Verify())
+	require.NoError(t, full.Reader.Close())
+	_, err = f.base.RevokeMediaOccurrence(t.Context(), uuid.New().String(), f.remote.OccurrenceID, "1")
+	require.NoError(t, err)
+	visible, err := f.fixture.catalog.ContentVersionVisible(t.Context(), version.ID, f.base.principal)
+	require.NoError(t, err)
+	require.True(t, visible, "the other source still grants access to the file")
+	require.ErrorIs(t, read(), store.ErrNotFound)
+	_, err = f.captions.RenditionByAttachment(t.Context(), active.Attachment.ID, 0)
+	require.ErrorIs(t, err, store.ErrNotFound)
 }

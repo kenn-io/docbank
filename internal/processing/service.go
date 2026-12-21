@@ -1774,13 +1774,8 @@ func (service *Service) checkRenditionInput(ctx context.Context, contentVersionI
 		return err
 	}
 	if inputBinding != "" {
-		sourceID, sourceVersionID, bindingErr := service.catalog.MediaSourceBindingForContentVersion(
-			ctx, service.principal, contentVersionID)
-		if bindingErr != nil {
-			return bindingErr
-		}
-		visible, bindingErr := service.catalog.MediaInputBindingVisible(
-			ctx, service.principal, sourceID, sourceVersionID, inputBinding)
+		visible, bindingErr := service.catalog.MediaInputBindingVisibleForContentVersion(
+			ctx, service.principal, contentVersionID, inputBinding)
 		if bindingErr != nil || !visible {
 			return store.ErrNotFound
 		}
