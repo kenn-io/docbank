@@ -644,8 +644,9 @@ body-relative navigation, see the
 #### Resolve existing Markdown
 
 `POST /api/v1/renditions/resolve` accepts `profile` and either `node_id` plus `content_version_id`, or `sha256` plus `size` in bytes.
-Hash pages accept `limit` from 1 to 100, default 20, and `after_node_id`; continue with `next_after_node_id` until absent. A page may hold fewer than `limit` items.
+Hash pages accept `limit` from 1 to 100, default 20, and `after_node_id`; continue with `next_after_node_id` until absent. Non-final pages contain `limit` items.
 A `ready` item carries a seven-field `reference` for evidence windows and `completeness`, plus build `warnings` when present. It requires the selected version's own attachment; a later copy stays `missing` until explicit `start_processing` attaches the compatible build.
+Warning lists are bounded; a final `warnings_truncated` entry marks an incomplete list.
 Other states are `processing`, `missing`, and `stale` for a replaced version. Embedding-only changes preserve compatible Markdown.
 Hidden and absent sources look the same. Reads of revoked media are refused. Check source-application access separately from the vault API key.
 

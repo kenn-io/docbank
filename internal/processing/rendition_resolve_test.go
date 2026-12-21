@@ -3,6 +3,8 @@ package processing
 import (
 	"bytes"
 	"encoding/json/v2"
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"uuid"
@@ -104,6 +106,13 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, w.Text, "Synthetic worker output")
 		}
+		build, err := f.catalog.RenditionBuild(ctx, items[0].Reference.BuildID)
+		require.NoError(t, err)
+		build.Warnings = make([]string, 256)
+		for i := range build.Warnings {
+			build.Warnings[i] = strings.Repeat("x", 4096)
+		}
+		require.NoError(t, store.ValidateRenditionBuildRecord(build))
 		first, second := *items[0].Reference, *items[1].Reference
 		require.Equal(t, first.BuildID, second.BuildID)
 		require.NotEqual(t, first.RenditionAttachmentID, second.RenditionAttachmentID)
@@ -250,4 +259,27 @@ func TestResolveRenditionsReportsReplacedVersion(t *testing.T) {
 	for _, item := range page.Items {
 		require.NotEqual(t, q.ContentVersionID, item.ContentVersionID)
 	}
+}
+
+func TestResolutionWarningsFitsFullPage(t *testing.T) {
+	t.Parallel()
+	for _, warning := range []string{strings.Repeat("x", 4096), strings.Repeat("\\\"", 2048), strings.Repeat("\x01", 4096), strings.Repeat("\\", 100)} {
+		warnings := make([]string, 256)
+		for i := range warnings {
+			warnings[i] = warning
+		}
+		bounded := resolutionWarnings(warnings)
+		require.Equal(t, "warnings_truncated", bounded[len(bounded)-1])
+		page := RenditionResolutionPage{Items: make([]RenditionResolution, 100)}
+		for i := range page.Items {
+			page.Items[i] = RenditionResolution{NodeID: int64(i + 1), ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), State: "ready", Completeness: "degraded_provenance", Warnings: bounded, Reference: &RenditionReference{VaultUID: "11111111-1111-4111-8111-111111111111", NodeID: int64(i + 1), ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), RenditionAttachmentID: strings.Repeat("b", 64), BuildID: strings.Repeat("c", 64), RenditionSHA256: strings.Repeat("d", 64)}}
+		}
+		encoded, err := json.Marshal(page)
+		require.NoError(t, err)
+		require.Less(t, len(encoded), 1<<20)
+		wire, err := json.Marshal(&sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: string(encoded)}}, StructuredContent: page})
+		require.NoError(t, err)
+		require.Less(t, len(wire), 1<<20)
+	}
+	require.Equal(t, []string{"degraded_provenance", "truncated"}, resolutionWarnings([]string{"degraded_provenance", "truncated"}))
 }

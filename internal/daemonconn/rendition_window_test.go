@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/processing"
 )
 
 func TestRenditionTextWindowUsesTypedDaemonRouteAndValidatesAuthority(t *testing.T) {
@@ -176,4 +177,24 @@ func TestResolveRenditionsChecksCursor(t *testing.T) {
 	q.AfterNodeID = 7
 	_, err = c.ResolveRenditions(t.Context(), q)
 	require.Error(t, err)
+}
+
+// The catalog accepts 256 warnings of 4096 bytes each and at most 2 MiB
+// of encoded warnings. That valid metadata alone exceeds the daemon read cap.
+func TestResolveRenditionsMaxStoredWarnings(t *testing.T) {
+	warnings := make([]string, 256)
+	for i := range warnings {
+		warnings[i] = strings.Repeat("x", 4096)
+	}
+	encoded, err := json.Marshal(warnings)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(encoded), 2<<20)
+	item := api.RenditionResolution{NodeID: 7, ContentVersionID: "22222222-2222-4222-8222-222222222222", ContentSHA256: strings.Repeat("a", 64), Size: 10, State: "ready", Completeness: "complete", Warnings: warnings}
+	item.Reference = &processing.RenditionReference{VaultUID: "11111111-1111-4111-8111-111111111111", NodeID: item.NodeID, ContentVersionID: item.ContentVersionID, ContentSHA256: item.ContentSHA256, RenditionAttachmentID: strings.Repeat("b", 64), BuildID: strings.Repeat("c", 64), RenditionSHA256: strings.Repeat("d", 64)}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Items: []api.RenditionResolution{item}}))
+	}))
+	t.Cleanup(server.Close)
+	_, err = New(server.URL, "synthetic-key").ResolveRenditions(t.Context(), api.ResolveRenditionsRequest{Profile: "private", NodeID: item.NodeID, ContentVersionID: item.ContentVersionID})
+	require.ErrorContains(t, err, "response is too large")
 }

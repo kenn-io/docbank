@@ -2,6 +2,7 @@ package processing
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
@@ -77,7 +78,7 @@ func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditio
 			item.State = "stale"
 		case m.AttachmentID != "":
 			item.State, item.Completeness = "ready", m.Completeness
-			item.Warnings = m.Warnings
+			item.Warnings = resolutionWarnings(m.Warnings)
 			item.Reference = &RenditionReference{VaultUID: service.catalog.VaultID(), NodeID: m.NodeID, ContentVersionID: m.VersionID, ContentSHA256: m.ContentSHA256, RenditionAttachmentID: m.AttachmentID, BuildID: m.BuildID, RenditionSHA256: m.MarkdownSHA256}
 		case m.Processing:
 			item.State = "processing"
@@ -88,4 +89,20 @@ func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditio
 		page.NextAfterNodeID = &page.Items[len(page.Items)-1].NodeID
 	}
 	return page, nil
+}
+
+// Keep 100 ready items below both the daemon cap and MCP's duplicated
+// structured/text response cap, including JSON escaping of the text copy.
+func resolutionWarnings(warnings []string) []string {
+	const maxWarningsBytes = 2048
+	const marker = "warnings_truncated"
+	size := len(`[]`) + len(`,"warnings_truncated"`)
+	for i, warning := range warnings {
+		encoded, _ := json.Marshal(warning)
+		size += len(encoded) + 1
+		if size > maxWarningsBytes {
+			return append(append([]string{}, warnings[:i]...), marker)
+		}
+	}
+	return warnings
 }
