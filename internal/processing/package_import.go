@@ -252,7 +252,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, cleanup()) }()
-	resolver, err := loadfile.NewResolver(ctx, root, nil)
+	resolver, err := loadfile.NewResolver(ctx, root, manifest.Mapping.VolumeRoots)
 	if err != nil {
 		if errors.Is(err, loadfile.ErrUnsafeReference) || errors.Is(err, loadfile.ErrLoadfileLimit) {
 			return fmt.Errorf("package source unavailable: %w", errors.Join(errPackageSourceChanged, err))
@@ -260,12 +260,6 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		return err
 	}
 	defer func() { _ = resolver.Close() }()
-	if err := resolver.SetVolumeRoots(manifest.Mapping.VolumeRoots); err != nil {
-		if errors.Is(err, loadfile.ErrUnsafeReference) {
-			return fmt.Errorf("package source unavailable: %w", errors.Join(errPackageSourceChanged, err))
-		}
-		return err
-	}
 	if err := verifyPackageVolumes(pkg, manifest, resolver, !work.AcceptPartial); err != nil {
 		return err
 	}
