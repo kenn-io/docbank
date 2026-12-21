@@ -990,6 +990,6 @@ func registerResolveRenditionsRoute(api huma.API, d Deps) {
 		if err != nil {
 			return nil, fromProcessingError(err)
 		}
-		return &output{CacheControl: missLogCacheControlNoStore, Body: page}, nil
+		return &output{CacheControl: cacheControlNoStore, Body: page}, nil
 	})
 }
