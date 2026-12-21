@@ -41,15 +41,16 @@ func (s *Store) ContentReferencesByHash(
 		return nil, 0, errors.New("content-reference offset must not be negative")
 	}
 
-	where := "v.blob_hash = ?"
+	where := "v.blob_hash = $1"
 	args := []any{hash}
 	if filter.LiveCurrent {
 		where += " AND EXISTS (SELECT 1 FROM current_content_members m WHERE m.node_id = v.node_id AND m.version_id = v.version_id)"
 	}
 	if filter.Size != nil {
-		where += " AND v.size = ?"
+		where += " AND v.size = $2"
 		args = append(args, *filter.Size)
 	}
+	limitParameter, offsetParameter := len(args)+1, len(args)+2
 	args = append(args, limit, offset)
 
 	// Totals and page are one statement so concurrent replacement, trash, or
@@ -67,7 +68,7 @@ func (s *Store) ContentReferencesByHash(
 		), selected AS (
 			SELECT * FROM matching
 			ORDER BY trashed_sort, historical_sort, node_id, node_revision DESC, version_id
-			LIMIT ? OFFSET ?
+			LIMIT $`+strconv.Itoa(limitParameter)+` OFFSET $`+strconv.Itoa(offsetParameter)+`
 		), page AS (
 			SELECT v.version_id, v.node_id, v.blob_hash,
 			       COALESCE((SELECT md5 FROM blob_checksums WHERE blob_sha256=v.blob_hash), '') AS md5,
@@ -114,7 +115,7 @@ func (s *Store) ContentReferencesByHash(
 		       COALESCE(page.current_mime_type, ''), COALESCE(page.revision, 0),
 		       COALESCE(page.created_at, ''), COALESCE(page.modified_at, ''),
 		       page.trashed_at, COALESCE(paths.path, ''),
-		       COALESCE(page.historical_sort = 0, false)
+		       COALESCE(NOT page.historical_sort, false)
 		FROM totals LEFT JOIN page ON true
 		LEFT JOIN paths ON paths.version_id = page.version_id
 		ORDER BY page.trashed_sort, page.historical_sort, page.node_id,
