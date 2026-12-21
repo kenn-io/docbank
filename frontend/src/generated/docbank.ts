@@ -5321,6 +5321,8 @@ export interface PackageImportJob {
   readonly $schema?: string;
   committed: number;
   created_at: string;
+  failure_code?: string;
+  failure_hint?: string;
   gap_count: number;
   gaps?: string[];
   job_id: string;
@@ -8010,6 +8012,13 @@ export interface ProcessingStatus {
   /** @pattern ^[0-9a-f]{64}$ */
   job_id: string;
   phase: string;
+  /**
+     * Embedding provider invocations (batches), not HTTP requests.
+     * @minimum 0
+     */
+  provider_calls: number;
+  /** @minimum 0 */
+  reused_rows: number;
   state: string;
 }
 
@@ -8452,6 +8461,59 @@ export interface RenameTagRequest {
   name: string;
 }
 
+export interface RenditionReference {
+  /** @pattern ^[0-9a-f]{64}$ */
+  build_id: string;
+  /** @pattern ^[0-9a-f]{64}$ */
+  content_sha256: string;
+  content_version_id: string;
+  /** @minimum 1 */
+  node_id: number;
+  /** @pattern ^[0-9a-f]{64}$ */
+  rendition_attachment_id: string;
+  /** @pattern ^[0-9a-f]{64}$ */
+  rendition_sha256: string;
+  vault_uid: string;
+}
+
+export type RenditionResolutionCompleteness = typeof RenditionResolutionCompleteness[keyof typeof RenditionResolutionCompleteness];
+
+
+export const RenditionResolutionCompleteness = {
+  complete: 'complete',
+  partial: 'partial',
+  degraded_provenance: 'degraded_provenance',
+} as const;
+
+export type RenditionResolutionState = typeof RenditionResolutionState[keyof typeof RenditionResolutionState];
+
+
+export const RenditionResolutionState = {
+  ready: 'ready',
+  processing: 'processing',
+  missing: 'missing',
+  stale: 'stale',
+} as const;
+
+export interface RenditionResolution {
+  completeness?: RenditionResolutionCompleteness;
+  content_sha256: string;
+  content_version_id: string;
+  node_id: number;
+  reference?: RenditionReference;
+  size: number;
+  state: RenditionResolutionState;
+  warnings?: string[];
+}
+
+export interface RenditionResolutionPage {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  items: RenditionResolution[];
+  /** @nullable */
+  next_after_node_id?: number | null;
+}
+
 export interface RenditionSelectorRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -8694,6 +8756,33 @@ export interface Request {
   terms: Term[];
   timezone: string;
   version: number;
+}
+
+export interface ResolveRenditionsRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @minimum 0 */
+  after_node_id?: number;
+  content_version_id?: string;
+  /**
+     * @minimum 1
+     * @maximum 100
+     */
+  limit?: number;
+  /** @minimum 1 */
+  node_id?: number;
+  /**
+     * @minLength 1
+     * @maxLength 128
+     */
+  profile: string;
+  /** @pattern ^[0-9a-f]{64}$ */
+  sha256?: string;
+  /**
+     * @minimum 0
+     * @nullable
+     */
+  size?: number | null;
 }
 
 export interface ResolvedTextCitation {
@@ -21815,6 +21904,44 @@ return sessionJSON<RedactionReview>(getResolveNativePDFUrl(),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
     body: JSON.stringify(redactionResolveRequest)
+  }
+);}
+
+
+
+export const getResolveRenditionsUrl = () => {
+
+
+
+
+  return `/api/v1/renditions/resolve`
+}
+
+/**
+ * @summary Find existing Markdown for an exact version or content hash and size
+ */
+export const resolveRenditions = async (resolveRenditionsRequest: ResolveRenditionsRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<RenditionResolutionPage> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<RenditionResolutionPage>(getResolveRenditionsUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(resolveRenditionsRequest)
   }
 );}
 

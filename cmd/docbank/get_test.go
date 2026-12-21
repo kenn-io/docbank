@@ -51,6 +51,7 @@ func TestGetRefusesExistingDestinationUnlessOverwriteIsExplicit(t *testing.T) {
 	_, err := runCLI(t, "add", source, "--dest", "/inbox", "--json")
 	require.NoError(t, err)
 
+	assertDownloadRequiresFilename(t, "document", "get", "/inbox/report.txt")
 	output := filepath.Join(t.TempDir(), "report.txt")
 	require.NoError(t, os.WriteFile(output, []byte("keep me"), 0o600))
 	_, err = runCLI(t, "get", "/inbox/report.txt", output)
@@ -67,6 +68,29 @@ func TestGetRefusesExistingDestinationUnlessOverwriteIsExplicit(t *testing.T) {
 	require.NoError(t, readErr)
 	assert.Equal(t, "authoritative", string(bytes))
 	assertNoGetStaging(t, filepath.Dir(output))
+}
+
+func assertDownloadRequiresFilename(t *testing.T, command ...string) {
+	t.Helper()
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "downloads")
+	existing := filepath.Join(dir, "existing")
+	require.NoError(t, os.WriteFile(existing, []byte("keep me"), 0o600))
+	for _, suffix := range []string{"/", "/.", "/child/.."} {
+		suffix = filepath.FromSlash(suffix)
+		_, err := runCLI(t, append(command, missing+suffix, "--json")...)
+		require.ErrorContains(t, err, "filename")
+		require.Equal(t, exitUsage, commandExitCode(err, true))
+		_, err = os.Lstat(missing)
+		require.ErrorIs(t, err, os.ErrNotExist)
+
+		_, err = runCLI(t, append(command, existing+suffix, "--overwrite", "--json")...)
+		require.ErrorContains(t, err, "filename")
+		require.Equal(t, exitUsage, commandExitCode(err, true))
+		got, err := os.ReadFile(existing)
+		require.NoError(t, err)
+		require.Equal(t, "keep me", string(got))
+	}
 }
 
 func TestGetCanRetrieveTrashedFileByStableID(t *testing.T) {

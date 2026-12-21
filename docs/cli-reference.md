@@ -952,8 +952,10 @@ versioned operation while sharing the existing blob.
 
 ## docbank document edit
 
+Not in the latest release yet
+
 ```text
-docbank document edit <path-or-id> [--editor <command>] [--mime-type <type>] [--progress auto|bar|plain]
+docbank document edit <path-or-id> [--editor <command>] [--mime-type <type>] [--progress auto|bar|plain] [--recover-to <local-file>]
 ```
 
 Download the current immutable version into a private temporary directory,
@@ -963,6 +965,12 @@ file in a blocking editor. `--editor` takes precedence over `VISUAL`, then
 commands use shell-style quoting on Unix and native Windows command-line
 parsing on Windows, and run directly without a shell. Configure GUI editors to
 wait, such as `VISUAL='code --wait'`.
+
+Use `--recover-to <local-file>` to save changed edits privately if a revision
+conflict occurs. The destination must not exist, and its parent must be writable.
+The command never overwrites the destination and still exits 4. If saving fails,
+the error identifies the staged draft; remove it after copying it. Other failures
+do not recover the draft.
 
 After the editor exits cleanly, Docbank hashes the staged file. If its bytes
 and media type did not change, Docbank reports the existing version without
@@ -974,7 +982,7 @@ the idle timeout, Docbank reacquires the daemon after hashing. Human progress
 covers `download`, `hash`, and `upload`. This interactive command has no JSON
 mode.
 
-Docbank removes the private staging directory on every ordinary outcome. If
+Docbank removes the private staging directory except when recovery fails. If
 cleanup fails after an update has already committed, the command still
 succeeds, prints the new version, and emits a warning rather than encouraging a
 duplicate retry.
@@ -2202,13 +2210,21 @@ docbank daemon restart
 docbank daemon stop
 ```
 
+Not in the latest release yet
+
+```sh
+docbank daemon status --ready
+```
+
 | Command | Behavior |
 |---------|----------|
 | `daemon run` | Run in the foreground until signaled or stopped; log to stderr |
 | `daemon start` | Reuse a compatible daemon unchanged, or start detached until stopped; write JSON logs to `$DOCBANK_HOME/logs/` |
-| `daemon status` | Report pid, address, version, and uptime without starting a daemon |
+| `daemon status` | Report pid, address, version, and uptime without starting a daemon; `--ready` checks whether the vault is serving |
 | `daemon restart` | Stop a running daemon, then start it; also works when none is running |
 | `daemon stop` | Stop gracefully, or print `no daemon running`; never start a daemon |
+
+`status --ready` prints `ready` and exits 0 when the full vault handler serves requests. It prints `vault upgrading` and exits 5 during an upgrade, or `daemon not running` or `not ready` and exits 1 otherwise. It doesn't start a daemon or check database health.
 
 `status --json` emits `{"running": bool, "pid", "address", "version",
 "started_at"}`. Running daemons also report `explicit_start` as a boolean when

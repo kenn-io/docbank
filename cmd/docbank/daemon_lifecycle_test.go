@@ -137,6 +137,12 @@ func TestLifecycleStartStatusRestartStop(t *testing.T) {
 	out, err := run("daemon", "status")
 	require.Error(t, err) // exit 1 when not running
 	assert.Contains(t, out, "not running")
+	out, err = run("daemon", "status", "--ready")
+	require.Error(t, err)
+	assert.Contains(t, out, "daemon not running")
+	out, err = run("daemon", "status", "--ready", "--json")
+	require.Error(t, err)
+	assert.Contains(t, out, "if any flags in the group [json ready] are set none of the others can be")
 	recs, lerr := daemonconn.RuntimeStore(dir).List()
 	require.NoError(t, lerr)
 	assert.Empty(t, recs, "status must not autostart")
@@ -148,6 +154,9 @@ func TestLifecycleStartStatusRestartStop(t *testing.T) {
 	out, err = run("daemon", "status")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "running")
+	out, err = run("daemon", "status", "--ready")
+	require.NoError(t, err, out)
+	assert.Equal(t, "ready\n", out)
 
 	out, err = run("ls", "/")
 	require.NoError(t, err, out)
@@ -221,6 +230,10 @@ func TestDaemonStartReplacesIncompatibleDaemon(t *testing.T) {
 	require.NoError(t, err, out)
 	t.Cleanup(func() { _, _ = daemonconn.Stop(context.Background(), dir) })
 	oldPID := parsePID(t, out)
+	out, err = run(newBin, "daemon", "status", "--ready")
+	require.Error(t, err)
+	assert.Contains(t, out, "not ready")
+	assert.NotContains(t, out, "daemon not running")
 
 	// A same-version start leaves the running daemon alone.
 	out, err = run(oldBin, "daemon", "start")

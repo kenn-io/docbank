@@ -14278,6 +14278,53 @@ func (c *Client) ResolveNativePDF(ctx context.Context, options *ResolveNativePDF
 	return responseParser(ctx, resp)
 }
 
+// ResolveRenditions Find existing Markdown for an exact version or content hash and size
+func (c *Client) ResolveRenditions(ctx context.Context, options *ResolveRenditionsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ResolveRenditionsResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/renditions/resolve",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ResolveRenditionsResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ResolveRenditionsResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ResolveRenditionsResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ResolveRenditionsErrorResponse](resp, "ResolveRenditionsErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/renditions/resolve")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // ReadDocumentRenditionBySelector Stream the active rendition for one exact source selector
 func (c *Client) ReadDocumentRenditionBySelector(ctx context.Context, options *ReadDocumentRenditionBySelectorRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReadDocumentRenditionBySelectorResponse, error) {
 	var err error
@@ -27183,6 +27230,34 @@ func (o *ResolveNativePDFRequestOptions) GetHeader() (map[string]string, error) 
 	return nil, nil
 }
 
+// ResolveRenditionsRequestOptions is the options needed to make a request to ResolveRenditions.
+type ResolveRenditionsRequestOptions struct {
+	Body *ResolveRenditionsBody
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ResolveRenditionsRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *ResolveRenditionsRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ResolveRenditionsRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *ResolveRenditionsRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // ReadDocumentRenditionBySelectorRequestOptions is the options needed to make a request to ReadDocumentRenditionBySelector.
 type ReadDocumentRenditionBySelectorRequestOptions struct {
 	Body *ReadDocumentRenditionBySelectorBody
@@ -31053,6 +31128,8 @@ type ReserveNumberedPDFBody = NumberedReservationRequest
 
 type ResolveNativePDFBody = RedactionResolveRequest
 
+type ResolveRenditionsBody = ResolveRenditionsRequest
+
 type ReadDocumentRenditionBySelectorBody = RenditionSelectorRequest
 
 type ResolveRenditionTextBody = RenditionTextRequest
@@ -32995,6 +33072,24 @@ type ResolveNativePDFErrorResponseApplicationProblemPlusJSON503 api.Error
 
 type ResolveNativePDFErrorResponseApplicationProblemPlusJSON504 api.Error
 
+type ResolveRenditionsResponse = processing.RenditionResolutionPage
+
+type ResolveRenditionsErrorResponse api.Error
+
+type ResolveRenditionsErrorResponseApplicationProblemPlusJSON api.Error
+
+type ResolveRenditionsErrorResponseApplicationProblemPlusJSON404 api.Error
+
+type ResolveRenditionsErrorResponseApplicationProblemPlusJSON409 api.Error
+
+type ResolveRenditionsErrorResponseApplicationProblemPlusJSON413 api.Error
+
+type ResolveRenditionsErrorResponseApplicationProblemPlusJSON422 api.Error
+
+type ResolveRenditionsErrorResponseApplicationProblemPlusJSON500 api.Error
+
+type ResolveRenditionsErrorResponseApplicationProblemPlusJSON503 api.Error
+
 type ReadDocumentRenditionBySelectorResponse = []byte
 
 type ReadDocumentRenditionBySelectorErrorResponse = Error
@@ -34791,6 +34886,12 @@ type RenditionExecutionIdentityV1 = document.RenditionExecutionIdentityV1
 
 type RenditionPolicyIdentity = document.RenditionPolicyIdentity
 
+type RenditionReference = processing.RenditionReference
+
+type RenditionResolution = processing.RenditionResolution
+
+type RenditionResolutionPage = processing.RenditionResolutionPage
+
 type RenditionSelectorRequest = api.RenditionSelectorRequest
 
 type RenditionTextArtifact struct {
@@ -34862,6 +34963,8 @@ type RepositoryClaim = backupapp.RepositoryClaim
 type Request = report.Request
 
 type Resolution = kataevidence.Resolution
+
+type ResolveRenditionsRequest = processing.ResolveRenditionsRequest
 
 type ResolvedDocumentSourceFence = api.ResolvedDocumentSourceFence
 

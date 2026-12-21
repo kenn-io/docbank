@@ -1843,43 +1843,76 @@ func (s *Store) SelectEmbeddingVectorSpace(ctx context.Context, legacy, semantic
 	return selected, err
 }
 
+const reusableEmbeddingCandidatesSQL = `SELECT s.embedding_set_id
+			FROM embedding_generation_inputs g CROSS JOIN embedding_sets s
+			JOIN embedding_input_generations gen ON gen.generation_id=s.input_generation_id
+			WHERE g.rendered_checksum=$1 AND g.input_order=0 AND s.input_generation_id=g.generation_id AND s.vault_uid=$2 AND s.binding_id=$3 AND s.input_kind=$4 AND s.embedding_set_id>$5 AND s.embedding_input_fingerprint=$6
+			AND EXISTS (SELECT 1 FROM embedding_generation_inputs last WHERE last.generation_id=s.input_generation_id AND last.input_order=$7 AND last.rendered_checksum=$8)
+			AND gen.input_count=$9
+			AND (s.input_kind<>$10 OR EXISTS (SELECT 1 FROM content_versions v WHERE v.version_id=s.content_version_id AND COALESCE(v.mime_type,'')=$11))
+			ORDER BY s.embedding_set_id LIMIT 64`
+
 // FindReusableEmbeddingSet finds retained values with exactly the same ordered
 // rendered inputs. The worker must verify the referenced payload before use.
-func (s *Store) FindReusableEmbeddingSet(ctx context.Context, work EmbeddingJobWork, after, semanticID string) (EmbeddingSetRecord, error) {
+func (s *Store) FindReusableEmbeddingSet(ctx context.Context, work EmbeddingJobWork, after, semanticID string, matchIDs bool) (EmbeddingSetRecord, error) {
 	var found EmbeddingSetRecord
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		selected, err := loadVectorSpaceTx(ctx, tx, work.VectorSpaceID)
 		if err != nil {
 			return err
 		}
-		ids, err := stringColumnTx(ctx, tx, "reusable embedding sets", `SELECT embedding_set_id
-			FROM embedding_sets WHERE content_version_id=$1 AND binding_id=$2 AND input_kind=$3 AND embedding_set_id>$4
-			ORDER BY embedding_set_id`, work.ContentVersionID, work.Binding.Name, work.Binding.InputKind, after)
-		if err != nil {
-			return err
+		if len(work.InputGeneration.Inputs) == 0 {
+			return ErrNotFound
 		}
-		for _, id := range ids {
-			candidate, err := loadEmbeddingSetTx(ctx, tx, id)
+		for {
+			ids, err := stringColumnTx(ctx, tx, "reusable embedding sets", reusableEmbeddingCandidatesSQL, work.InputGeneration.Inputs[0].RenderedChecksum, work.VaultID, work.Binding.Name, work.Binding.InputKind, after, work.EmbeddingInputFingerprint, len(work.InputGeneration.Inputs)-1, work.InputGeneration.Inputs[len(work.InputGeneration.Inputs)-1].RenderedChecksum, len(work.InputGeneration.Inputs), string(document.EmbeddingInputOriginalFile), work.SourceMediaType)
 			if err != nil {
 				return err
 			}
-			compatible := candidate.VectorSpace.ID == work.VectorSpaceID || selected.ContractVersion == EmbeddingVectorSpaceContractV1 && candidate.VectorSpace.ContractVersion == EmbeddingVectorSpaceContractV2 && candidate.VectorSpace.ID == semanticID
-			if candidate.VectorSpace.ContractVersion == EmbeddingVectorSpaceContractV1 && work.Descriptor.ID == "openai-compatible.embeddings-v1" {
-				compatible = sameEmbeddingVectorSemantics(candidate.VectorSpace.Descriptor, work.Descriptor)
-				if work.Descriptor.ModelInput.Profile == document.ModelInputProfileBGEM3 || work.Descriptor.ModelInput.Profile == document.ModelInputProfileQwen3 {
-					compatible = candidate.VectorSpace.Descriptor.Fingerprint == work.Descriptor.Fingerprint
+			for _, id := range ids {
+				candidate, err := loadEmbeddingSetTx(ctx, tx, id)
+				if err != nil {
+					return err
 				}
+				compatible := candidate.VectorSpace.ID == work.VectorSpaceID || selected.ContractVersion == EmbeddingVectorSpaceContractV1 && candidate.VectorSpace.ContractVersion == EmbeddingVectorSpaceContractV2 && candidate.VectorSpace.ID == semanticID
+				if candidate.VectorSpace.ContractVersion == EmbeddingVectorSpaceContractV1 && work.Descriptor.ID == "openai-compatible.embeddings-v1" {
+					compatible = sameEmbeddingVectorSemantics(candidate.VectorSpace.Descriptor, work.Descriptor)
+					if work.Descriptor.ModelInput.Profile == document.ModelInputProfileBGEM3 || work.Descriptor.ModelInput.Profile == document.ModelInputProfileQwen3 {
+						compatible = candidate.VectorSpace.Descriptor.Fingerprint == work.Descriptor.Fingerprint
+					}
+				}
+				if candidate.ContentVersionID != work.ContentVersionID && candidate.VectorSpace.Descriptor.PolicyFingerprint != work.Descriptor.PolicyFingerprint {
+					continue
+				}
+				if !compatible || candidate.EmbeddingInputFingerprint != work.EmbeddingInputFingerprint || !reusableEmbeddingInputs(candidate.InputGeneration.Inputs, work.InputGeneration.Inputs, matchIDs) ||
+					validateEmbeddingVectorSet(candidate.VectorSet, candidate.VectorSpace, candidate.InputGeneration) != nil {
+					continue
+				}
+				found = candidate
+				return nil
 			}
-			if !compatible || candidate.EmbeddingInputFingerprint != work.EmbeddingInputFingerprint || !slices.Equal(candidate.InputGeneration.Inputs, work.InputGeneration.Inputs) ||
-				validateEmbeddingVectorSet(candidate.VectorSet, candidate.VectorSpace, candidate.InputGeneration) != nil {
-				continue
+			if len(ids) < 64 {
+				return ErrNotFound
 			}
-			found = candidate
-			return nil
+			after = ids[len(ids)-1]
 		}
-		return ErrNotFound
 	})
 	return found, err
+}
+
+func reusableEmbeddingInputs(a, b []EmbeddingInputReference, matchIDs bool) bool {
+	if matchIDs {
+		return slices.Equal(a, b)
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].RenderedChecksum != b[i].RenderedChecksum {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidateReusableEmbeddingPayload checks both the catalog checksums and every

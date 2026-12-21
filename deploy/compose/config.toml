@@ -1,0 +1,7 @@
+[[watch]]
+name = "inbox"
+source = "/inbox"
+destination = "/Inbox"
+
+[web]
+public_origin = "https://docbank.localhost"

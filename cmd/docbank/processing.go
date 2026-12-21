@@ -364,6 +364,7 @@ func writeProcessingStatus(cmd *cobra.Command, status api.ProcessingStatus) erro
 	_, _ = fmt.Fprintf(w, "phase:\t%s\n", status.Phase)
 	_, _ = fmt.Fprintf(w, "embeddings:\t%d/%d complete\n",
 		status.CompletedBindings, len(status.EmbeddingJobIDs))
+	_, _ = fmt.Fprintf(w, "embedding inputs reused:\t%d\nprovider calls:\t%d\n", status.ReusedRows, status.ProviderCalls)
 	if status.FailureCode != "" {
 		_, _ = fmt.Fprintf(w, "failure:\t%s\n", status.FailureCode)
 	}

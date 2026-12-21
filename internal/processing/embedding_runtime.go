@@ -111,19 +111,12 @@ func (runtime *ProviderEmbeddingRuntime) Prepare(ctx context.Context, work Embed
 		if err != nil {
 			return EmbeddingExecution{}, err
 		}
-		data := hydrated.GenerationJSON
-		generation, err := document.DecodeEmbeddingInputGeneration(data, document.EmbeddingInputGenerationDecodeBounds{
-			MaxEncodedBytes: hydrated.GenerationEncodedSize, MaxInputs: len(hydrated.Inputs),
-		})
+		inputs, err := embeddingGenerationInputs(hydrated, work.Descriptor.ModelInput)
 		if err != nil {
-			return EmbeddingExecution{}, errors.Join(ErrEmbeddingInputRejected, err)
-		}
-		inputs, err := generation.ToEmbeddingInputs(work.Descriptor.ModelInput)
-		if err != nil {
-			return EmbeddingExecution{}, errors.Join(ErrEmbeddingInputRejected, err)
+			return EmbeddingExecution{}, err
 		}
 		return EmbeddingExecution{Provider: runtime.provider, Inputs: inputs,
-			InputGenerationJSON: data, EvidenceJSON: hydrated.EvidenceJSON, Classify: runtime.classify}, nil
+			InputGenerationJSON: hydrated.GenerationJSON, EvidenceJSON: hydrated.EvidenceJSON, Classify: runtime.classify}, nil
 	case document.EmbeddingInputOriginalFile:
 		if mediaType, _, err := mime.ParseMediaType(work.SourceMediaType); err != nil || mediaType == "" {
 			return EmbeddingExecution{}, fmt.Errorf("embedding original-file media type is invalid: %w", ErrEmbeddingInputRejected)
@@ -163,6 +156,20 @@ func (runtime *ProviderEmbeddingRuntime) Prepare(ctx context.Context, work Embed
 	default:
 		return EmbeddingExecution{}, ErrEmbeddingRuntimeUnavailable
 	}
+}
+
+func embeddingGenerationInputs(hydrated store.EmbeddingInputGenerationRecord, modelInput document.ModelInputContract) ([]document.EmbeddingInput, error) {
+	generation, err := document.DecodeEmbeddingInputGeneration(hydrated.GenerationJSON, document.EmbeddingInputGenerationDecodeBounds{
+		MaxEncodedBytes: hydrated.GenerationEncodedSize, MaxInputs: len(hydrated.Inputs),
+	})
+	if err != nil {
+		return nil, errors.Join(ErrEmbeddingInputRejected, err)
+	}
+	inputs, err := generation.ToEmbeddingInputs(modelInput)
+	if err != nil {
+		return nil, errors.Join(ErrEmbeddingInputRejected, err)
+	}
+	return inputs, nil
 }
 
 func hydrateEmbeddingGeneration(ctx context.Context, blobs embeddingRuntimeBlobs,

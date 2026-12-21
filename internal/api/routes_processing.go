@@ -34,6 +34,7 @@ func registerProcessingRoutes(api huma.API, d Deps) {
 	registerRedactionPreparationRoute(api, d)
 	registerTextNavigationRoutes(api, d)
 	registerEvidenceWindowRoute(api, d)
+	registerResolveRenditionsRoute(api, d)
 	type sourceFenceInput struct {
 		Body DocumentSourceFenceResolveRequest
 	}
@@ -662,7 +663,7 @@ func fromProcessingCoverage(report processing.Coverage) CoverageReport {
 func fromProcessingStatus(status processing.Status) ProcessingStatus {
 	return ProcessingStatus{JobID: status.JobID, State: status.State, Phase: status.Phase,
 		FailureCode: status.FailureCode, EmbeddingJobIDs: status.EmbeddingJobIDs,
-		CompletedBindings: status.CompletedBindings}
+		CompletedBindings: status.CompletedBindings, ReusedRows: status.ReusedRows, ProviderCalls: status.ProviderCalls}
 }
 
 func fromProcessingJob(job processing.Job) ProcessingJob {
@@ -971,4 +972,24 @@ func searchFilterOptions(filters *DocumentSourceFenceFilters) store.SearchOption
 	return store.SearchOptions{SourcePresent: filters.SourcePresent, TagID: filters.TagID,
 		MIMEType: filters.MIMEType, UnderNodeID: filters.UnderNodeID, UnderPath: filters.UnderPath,
 		ModifiedSince: filters.ModifiedSince, ModifiedBefore: filters.ModifiedBefore}
+}
+
+func registerResolveRenditionsRoute(api huma.API, d Deps) {
+	type output struct {
+		CacheControl string `header:"Cache-Control"`
+		Body         RenditionResolutionPage
+	}
+	huma.Register(api, huma.Operation{OperationID: "resolveRenditions", Method: http.MethodPost, Path: "/api/v1/renditions/resolve", Summary: "Find existing Markdown for an exact version or content hash and size", MaxBodyBytes: 16 << 10, Errors: []int{400, 401, 404, 409, 413, 422, 500, 503}}, func(ctx context.Context, input *struct{ Body ResolveRenditionsRequest }) (*output, error) {
+		if d.Processing == nil {
+			return nil, processingUnavailable()
+		}
+		page, err := d.Processing.ResolveRenditions(ctx, input.Body)
+		if errors.Is(err, processing.ErrInvalidResolution) {
+			return nil, NewError(http.StatusBadRequest, "invalid_resolution", err.Error())
+		}
+		if err != nil {
+			return nil, fromProcessingError(err)
+		}
+		return &output{CacheControl: missLogCacheControlNoStore, Body: page}, nil
+	})
 }

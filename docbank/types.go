@@ -358,6 +358,8 @@ type ProcessingStatusRequest struct {
 }
 
 type ProcessingStatus struct {
+	ReusedRows        int      `json:"reused_rows"`
+	ProviderCalls     int      `json:"provider_calls"`
 	JobID             string   `json:"job_id"`
 	State             string   `json:"state"`
 	Phase             string   `json:"phase"`
@@ -1011,3 +1013,7 @@ const (
 	VisualPreviewFit   VisualPreviewSize = "fit"
 	VisualPreviewLarge VisualPreviewSize = "large"
 )
+
+type ResolveRenditionsRequest = internalprocessing.ResolveRenditionsRequest
+type RenditionResolution = internalprocessing.RenditionResolution
+type RenditionResolutionPage = internalprocessing.RenditionResolutionPage

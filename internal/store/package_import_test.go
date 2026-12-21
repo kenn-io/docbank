@@ -233,7 +233,7 @@ func commitReceivedLabel(t *testing.T, s *Store, pkg Package, versionID, label s
 	members := streamSnapshotMembers(t, CollectionSnapshotMember{Ordinal: 1, OccurrenceID: occurrence, NodeID: version.NodeID,
 		ContentVersionID: versionID, BlobSHA256: version.BlobHash, Size: version.Size,
 		FamilyID: occurrence, FamilyOrder: 1, DocumentKind: "other", FrozenFieldsJSON: "{}"})
-	_, err = s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "complete", uuid.New().String(), members)
+	_, err = s.FinishPackageImportJob(t.Context(), job.ID, job.Epoch, job.Token, "complete", "", uuid.New().String(), members)
 	require.NoError(t, err)
 }
 

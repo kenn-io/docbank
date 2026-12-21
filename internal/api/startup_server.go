@@ -16,6 +16,9 @@ import (
 	"go.kenn.io/docbank/internal/version"
 )
 
+// ProblemVaultUpgrading identifies requests rejected while the vault upgrades.
+const ProblemVaultUpgrading = "vault_upgrading"
+
 // StartupDeps configures the lightweight readiness server used while a daemon
 // runs a released-schema database upgrade in the background before the full
 // vault API is ready.
@@ -114,7 +117,7 @@ func NewStartupServer(d StartupDeps) *Server {
 			}
 		}
 		w.Header().Set("Retry-After", "2")
-		writeError(w, NewError(http.StatusServiceUnavailable, "vault_upgrading",
+		writeError(w, NewError(http.StatusServiceUnavailable, ProblemVaultUpgrading,
 			"vault database schema upgrade is running in the background; check /api/v1/jobs and retry once ready"))
 	})
 

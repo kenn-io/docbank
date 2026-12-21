@@ -183,6 +183,8 @@ func TestPhotoTechnicalMetadataCaptureKeys(t *testing.T) {
 	}{
 		{"east crosses midnight", "2024-06-02T00:30:00+02:00", "second", "offset", "+02:00", "2024-06-01T22:30:00.000000000", "2024-06-02"},
 		{"west crosses midnight", "2024-06-01T23:30:00-02:00", "second", "offset", "-02:00", "2024-06-02T01:30:00.000000000", "2024-06-01"},
+		{"fraction one", "2024-06-02T00:30:00.1+02:00", "fraction", "offset", "+02:00", "2024-06-01T22:30:00.100000000", "2024-06-02"},
+		{"fraction two", "2024-06-02T00:30:00.25+02:00", "fraction", "offset", "+02:00", "2024-06-01T22:30:00.250000000", "2024-06-02"},
 		{"omitted zone", "2024-06-03", "date", "omitted", "", "2024-06-03T00:00:00.000000000", "2024-06-03"},
 		{"outside axis", "0000-01-01", "date", "omitted", "", "", ""},
 		{"missing timestamp", "", "", "", "", "", ""},

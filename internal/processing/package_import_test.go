@@ -461,12 +461,86 @@ func TestPackageImportWorkerStrictModeRejectsDriftedRootBeforePublishing(t *test
 	pkg, err := env.Catalog.Package(t.Context(), env.PackageID)
 	require.NoError(t, err)
 	require.Equal(t, "failed", pkg.State)
+	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, "source_changed", job.FailureCode)
 	firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
 	require.NoError(t, err)
 	_, err = env.Catalog.PackageImportHead(t.Context(), env.PackageID, firstKey)
 	require.ErrorIs(t, err, store.ErrNotFound)
 	_, err = env.Catalog.NodeByPath(t.Context(), "/"+env.PackageID)
 	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestPackageImportWorkerReportsUnavailableRoot(t *testing.T) {
+	t.Parallel()
+	env := newPackageImportTestEnv(t, 2, false)
+	require.NoError(t, os.Rename(env.Root, env.Root+"-moved"))
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.ErrorIs(t, err, loadfile.ErrUnsafeReference)
+	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, "failed", job.State)
+	require.Equal(t, store.PackageImportSourceChanged, job.FailureCode)
+}
+
+func TestPackageImportWorkerFileDisappearsDuringStaging(t *testing.T) {
+	t.Parallel()
+	env := newPackageImportTestEnv(t, 2, false)
+	firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
+	require.NoError(t, err)
+	var removed atomic.Bool
+	config := env.config()
+	config.Mutate = func(ctx context.Context, fn func() error) error {
+		if _, headErr := env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey); headErr == nil && removed.CompareAndSwap(false, true) {
+			if removeErr := os.Remove(filepath.Join(env.Root, "VOL001", "B.txt")); removeErr != nil {
+				return removeErr
+			}
+		}
+		return fn()
+	}
+	worker, err := NewPackageImportWorker(config)
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.ErrorIs(t, err, store.ErrPackageConflict)
+	require.True(t, removed.Load())
+	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, "failed", job.State)
+	require.Equal(t, store.PackageImportSourceChanged, job.FailureCode)
+}
+
+func TestPackageImportWorkerResizedDuringStagingIsSourceChanged(t *testing.T) {
+	t.Parallel()
+	env := newPackageImportTestEnv(t, 2, false)
+	firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
+	require.NoError(t, err)
+	var resized atomic.Bool
+	config := env.config()
+	config.Mutate = func(ctx context.Context, fn func() error) error {
+		if _, headErr := env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey); headErr == nil && resized.CompareAndSwap(false, true) {
+			file := filepath.Join(env.Root, "VOL001", "B.txt")
+			content, readErr := os.ReadFile(file)
+			if readErr != nil {
+				return readErr
+			}
+			if writeErr := os.WriteFile(file, append(content, "extra"...), 0o600); writeErr != nil {
+				return writeErr
+			}
+		}
+		return fn()
+	}
+	worker, err := NewPackageImportWorker(config)
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.ErrorIs(t, err, loadfile.ErrMalformedInput)
+	require.True(t, resized.Load())
+	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, "failed", job.State)
+	require.Equal(t, store.PackageImportSourceChanged, job.FailureCode)
 }
 
 func TestPackageImportWorkerFailsChangedAdmittedBytes(t *testing.T) {
@@ -496,11 +570,27 @@ func TestPackageImportWorkerFailsChangedAdmittedBytes(t *testing.T) {
 			job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
 			require.NoError(t, err)
 			require.Equal(t, "failed", job.State)
+			require.Equal(t, "source_changed", job.FailureCode)
 			more, err := worker.ProcessOnce(t.Context())
 			require.NoError(t, err)
 			require.False(t, more)
 		})
 	}
+}
+
+func TestPackageImportWorkerDetectsChangedBytesInPartialMode(t *testing.T) {
+	t.Parallel()
+	// Partial mode skips the up-front native file check.
+	env := newPackageImportTestEnv(t, 1, true)
+	require.NoError(t, os.WriteFile(filepath.Join(env.Root, "VOL001", "A.txt"), []byte("changed"), 0o600))
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.ErrorIs(t, err, store.ErrPackageConflict)
+	job, err := env.Catalog.PackageImportJob(t.Context(), env.Owner, env.OperationID)
+	require.NoError(t, err)
+	require.Equal(t, "failed", job.State)
+	require.Equal(t, "source_changed", job.FailureCode)
 }
 
 func TestPackageImportWorkerTreatsInvalidDestinationsAsTerminal(t *testing.T) {
@@ -698,7 +788,7 @@ func TestFrozenPackageFieldsPreservePerFieldDisclosure(t *testing.T) {
 	require.True(t, frozen[1].Sensitive, "the confirmed mapping overrides a normally public field")
 }
 
-func TestPackageInputVerificationRejectsSameSizeMetadataReplacement(t *testing.T) {
+func TestPackageInputVerificationRejectsChangedOrRemovedLoadFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(root, "VOL001"), 0o700))
@@ -710,6 +800,10 @@ func TestPackageInputVerificationRejectsSameSizeMetadataReplacement(t *testing.T
 	require.NoError(t, os.WriteFile(file, []byte("tampered"), 0o600))
 	ref := loadfile.FileRef{Role: "raw_load_file", Volume: "VOL001", RelPath: "DATA.DAT",
 		SHA256: packageImportTestHash([]byte("original")), Size: 8, Status: "available"}
-	err = verifyPackageInputFile(t.Context(), resolver, loadfile.Volume{Name: "VOL001", DeclaredRoot: "VOL001"}, ref)
-	require.ErrorIs(t, err, store.ErrPackageConflict)
+	volume := loadfile.Volume{Name: "VOL001", DeclaredRoot: "VOL001"}
+	err = verifyPackageInputFile(t.Context(), resolver, volume, ref)
+	require.ErrorIs(t, err, errPackageSourceChanged)
+	require.NoError(t, os.Remove(file))
+	err = verifyPackageInputFile(t.Context(), resolver, volume, ref)
+	require.ErrorIs(t, err, errPackageSourceChanged)
 }
