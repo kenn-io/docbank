@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -19,12 +20,20 @@ func TestResolveRenditionPaginationPreservesItems(t *testing.T) {
 	for i := range items {
 		r := ref
 		r.NodeID = int64(i + 1)
-		items[i] = api.RenditionResolution{NodeID: r.NodeID, ContentVersionID: r.ContentVersionID, ContentSHA256: r.ContentSHA256, Size: 1, State: "ready", Reference: &r, Completeness: "partial", Warnings: []string{strings.Repeat(`\`, 2046)}, Link: "https://example.test/" + strings.Repeat("x", 16363)}
+		items[i] = api.RenditionResolution{NodeID: r.NodeID, ContentVersionID: r.ContentVersionID, ContentSHA256: r.ContentSHA256, Size: 1, State: "ready", Reference: &r, Completeness: "partial", Warnings: []string{strings.Repeat(`\`, 2046)}, Link: "https://example.test/" + strings.Repeat("x", 200<<10)}
 	}
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var q api.ResolveRenditionsRequest
-		require.NoError(t, json.UnmarshalRead(r.Body, &q))
+		assert.NoError(t, json.UnmarshalRead(r.Body, &q))
 		end := min(len(items), q.Offset+q.Limit)
+		// The daemon cuts a page at 2 MiB of encoded items, keeping at least one.
+		for size, i := 0, q.Offset; i < end; i++ {
+			encoded, err := json.Marshal(items[i])
+			assert.NoError(t, err)
+			if size += len(encoded) + 1; i > q.Offset && size > 2<<20 {
+				end = i
+			}
+		}
 		writeDaemonJSON(t, w, api.RenditionResolutionPage{Items: items[q.Offset:end], Total: len(items), Limit: q.Limit, Offset: q.Offset})
 	}))
 	defer daemon.Close()
@@ -57,9 +66,7 @@ func TestResolveRenditionPaginationPreservesItems(t *testing.T) {
 			if limit == 100 && offset == 0 {
 				require.Less(t, len(got.Items), 100)
 			}
-			if limit == 3 && offset+3 <= len(items) {
-				require.Len(t, got.Items, 3)
-			}
+			require.LessOrEqual(t, len(got.Items), limit)
 			offset += len(got.Items)
 			if offset < len(items) {
 				require.NotNil(t, got.NextOffset)

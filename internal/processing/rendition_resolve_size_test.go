@@ -3,6 +3,7 @@ package processing
 import (
 	"bytes"
 	"encoding/json/v2"
+	"fmt"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
@@ -13,7 +14,7 @@ import (
 	"testing/synctest"
 )
 
-func TestResolveRenditionsImportedWarningsFitResponse(t *testing.T) {
+func TestResolveRenditionsKeepsImportedWarningsAndPagesBySize(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
@@ -109,7 +110,7 @@ func TestResolveRenditionsImportedWarningsFitResponse(t *testing.T) {
 			for j := range warnings {
 				warnings[j] = strings.Repeat("w", 4096)
 			}
-			warnings[0] = strings.Repeat("w", 4093)
+			warnings[0] = strings.Repeat(`\`, 2046)
 			oldWarnings, err := json.Marshal(row["warnings"])
 			require.NoError(t, err)
 			newWarnings, err := json.Marshal(warnings)
@@ -132,13 +133,64 @@ func TestResolveRenditionsImportedWarningsFitResponse(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, page.Items, 1)
 		require.Equal(t, "ready", page.Items[0].State)
-		require.Equal(t, []string{strings.Repeat("w", 4093), "warnings_truncated"}, page.Items[0].Warnings)
-		item := page.Items[0]
-		for len(page.Items) < 100 {
-			page.Items = append(page.Items, item)
+		want := make([]string, 256)
+		for i := range want {
+			want[i] = strings.Repeat("w", 4096)
 		}
-		encoded, err := json.Marshal(page)
+		want[0] = strings.Repeat(`\`, 2046)
+		require.Equal(t, want, page.Items[0].Warnings)
+	})
+}
+
+func TestResolveRenditionsPagesLongLinksBySize(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		f := newPublicationFixture(t)
+		provider := newWorkerProvider(t)
+		stored := workerProcessingProfile(t, provider.Descriptor())
+		var profile document.ProcessingProfileV1
+		require.NoError(t, json.Unmarshal(stored.CanonicalProfile, &profile))
+		profile.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
+		s, err := NewService(ctx, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{
+			"pdf": {Profile: profile, RenditionProvider: provider},
+		}})
 		require.NoError(t, err)
-		require.LessOrEqual(t, len(encoded), 1<<20)
+		blob, err := f.blobs.WriteDetailedContext(ctx, bytes.NewReader(mediatest.PDF()))
+		require.NoError(t, err)
+		const files = 5
+		for i := range files {
+			node, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), fmt.Sprintf("f%d.pdf", i), blob.Hash, blob.Size, "application/pdf", processingBlobPhysical(t, blob))
+			require.NoError(t, err)
+			sel := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "pdf"}
+			plan, err := s.Plan(ctx, sel)
+			require.NoError(t, err)
+			_, err = s.StartWithProgress(ctx, StartRequest{Selector: sel, PlanFingerprint: plan.Fingerprint, Consent: true}, func(Job) {})
+			require.NoError(t, err)
+		}
+		// Each link is about 1 MiB, so a page cannot hold every item.
+		base := "https://docs.example.org/" + strings.Repeat("p", 1<<20) + "/"
+		var got []RenditionResolution
+		pages := 0
+		for len(got) < files {
+			page, err := s.ResolveRenditions(ctx, ResolveRenditionsRequest{Profile: "pdf", SHA256: blob.Hash, Size: &blob.Size, Limit: 100, Offset: len(got), LinkBase: base})
+			require.NoError(t, err)
+			require.Equal(t, files, page.Total)
+			require.NotEmpty(t, page.Items)
+			encoded, err := json.Marshal(page)
+			require.NoError(t, err)
+			require.LessOrEqual(t, len(encoded), 3<<20)
+			got = append(got, page.Items...)
+			pages++
+		}
+		require.Greater(t, pages, 1)
+		require.Len(t, got, files)
+		for i, item := range got {
+			require.Equal(t, "ready", item.State)
+			require.Equal(t, fmt.Sprintf("%s#node=%d&version=%s&rendition=%s", base, item.NodeID, item.ContentVersionID, item.Reference.RenditionAttachmentID), item.Link)
+			if i > 0 {
+				require.Greater(t, item.NodeID, got[i-1].NodeID)
+			}
+		}
 	})
 }

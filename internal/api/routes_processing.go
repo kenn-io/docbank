@@ -979,24 +979,17 @@ func registerResolveRenditionsRoute(api huma.API, d Deps) {
 		if d.Processing == nil {
 			return nil, processingUnavailable()
 		}
+		origin := d.Cfg.Web.PublicOrigin
+		if origin == "" {
+			origin = d.WebURL
+		}
+		input.Body.LinkBase = webLaunchURL(origin, d.Cfg.Web.BasePath)
 		page, err := d.Processing.ResolveRenditions(ctx, input.Body)
 		if errors.Is(err, processing.ErrInvalidResolution) {
 			return nil, NewError(http.StatusBadRequest, "invalid_resolution", err.Error())
 		}
 		if err != nil {
 			return nil, fromProcessingError(err)
-		}
-		origin := d.Cfg.Web.PublicOrigin
-		if origin == "" {
-			origin = d.WebURL
-		}
-		if base := webLaunchURL(origin, d.Cfg.Web.BasePath); base != "" {
-			for i := range page.Items {
-				item := &page.Items[i]
-				if item.Reference != nil {
-					item.Link = fmt.Sprintf("%s#node=%d&version=%s&rendition=%s", base, item.NodeID, item.ContentVersionID, item.Reference.RenditionAttachmentID)
-				}
-			}
 		}
 		return &output{CacheControl: missLogCacheControlNoStore, Body: page}, nil
 	})

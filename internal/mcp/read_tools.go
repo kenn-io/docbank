@@ -1255,6 +1255,7 @@ func resolveRendition(ctx context.Context, lease *daemonLease, raw []byte) (any,
 	out := struct {
 		api.RenditionResolutionPage
 		privateCache
+
 		NextOffset *int `json:"next_offset,omitzero"`
 	}{RenditionResolutionPage: page, privateCache: newPrivateCache()}
 	updateNext := func() {

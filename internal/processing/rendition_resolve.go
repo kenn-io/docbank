@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
@@ -20,6 +21,9 @@ type ResolveRenditionsRequest struct {
 	Size             *int64 `json:"size,omitzero" minimum:"0"`
 	Limit            int    `json:"limit,omitzero" minimum:"1" maximum:"100" default:"20"`
 	Offset           int    `json:"offset,omitzero" minimum:"0"`
+	// LinkBase, when set, adds a web link to each ready item. Callers set it
+	// themselves; it is never read from a request body.
+	LinkBase string `json:"-"`
 }
 
 type RenditionResolution struct {
@@ -41,21 +45,14 @@ type RenditionResolutionPage struct {
 	Offset int                   `json:"offset"`
 }
 
-const maxResolutionWarningBytes = 4 << 10
-
-func resolutionWarnings(warnings []string) []string {
-	var kept []string
-	used := 0
-	for _, warning := range warnings {
-		encoded, _ := json.Marshal(warning)
-		if used+len(encoded)+1 > maxResolutionWarningBytes {
-			return append(kept, "warnings_truncated")
-		}
-		used += len(encoded) + 1
-		kept = append(kept, warning)
-	}
-	return kept
-}
+const (
+	// A page stops growing once its encoded items pass this size, so the
+	// caller continues at offset+len(items). A page always holds one item.
+	resolutionPageBytes = 2 << 20
+	// Matches load a few versions at a time, since each can carry megabytes
+	// of warnings.
+	resolutionChunk = 4
+)
 
 // ResolveRenditions reads catalog metadata without scheduling work or opening blobs.
 func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditionsRequest) (RenditionResolutionPage, error) {
@@ -93,25 +90,41 @@ func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditio
 		return page, nil
 	}
 	p := profile.record
-	matches, err := service.catalog.CompatibleRenditions(ctx, ids, service.principal, p.RenditionRequestFingerprint, p.EvidenceLexicalFingerprint)
-	if err != nil {
-		return page, err
-	}
-	if q.SHA256 == "" {
-		if len(matches) == 0 || matches[0].NodeID != q.NodeID {
-			return page, nil
-		}
-		page.Total = 1
-		if q.Offset > 0 {
-			return page, nil
-		}
-	}
-	for _, m := range matches {
-		item, err := service.resolveMatch(ctx, m)
+	used := 0
+	for len(ids) > 0 {
+		n := min(len(ids), resolutionChunk)
+		matches, err := service.catalog.CompatibleRenditions(ctx, ids[:n], service.principal, p.RenditionRequestFingerprint, p.EvidenceLexicalFingerprint)
 		if err != nil {
 			return page, err
 		}
-		page.Items = append(page.Items, item)
+		ids = ids[n:]
+		for _, m := range matches {
+			if q.SHA256 == "" {
+				if m.NodeID != q.NodeID {
+					return page, nil
+				}
+				page.Total = 1
+				if q.Offset > 0 {
+					return page, nil
+				}
+			}
+			item, err := service.resolveMatch(ctx, m)
+			if err != nil {
+				return page, err
+			}
+			if item.Reference != nil && q.LinkBase != "" {
+				item.Link = fmt.Sprintf("%s#node=%d&version=%s&rendition=%s", q.LinkBase, item.NodeID, item.ContentVersionID, item.Reference.RenditionAttachmentID)
+			}
+			encoded, err := json.Marshal(item)
+			if err != nil {
+				return page, err
+			}
+			if len(page.Items) > 0 && used+len(encoded)+1 > resolutionPageBytes {
+				return page, nil
+			}
+			used += len(encoded) + 1
+			page.Items = append(page.Items, item)
+		}
 	}
 	return page, nil
 }
@@ -131,7 +144,7 @@ func (service *Service) resolveMatch(ctx context.Context, m store.CompatibleRend
 				ContentVersionID: m.VersionID, ContentSHA256: m.ContentSHA256,
 				RenditionAttachmentID: m.AttachmentID, BuildID: m.BuildID, RenditionSHA256: m.MarkdownSHA256,
 			}
-			item.Completeness, item.Warnings = m.Completeness, resolutionWarnings(m.Warnings)
+			item.Completeness, item.Warnings = m.Completeness, m.Warnings
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return item, err
 		}
