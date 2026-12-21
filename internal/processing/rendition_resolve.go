@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"slices"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
@@ -13,6 +12,16 @@ import (
 )
 
 var ErrInvalidResolution = errors.New("provide a node and version or a SHA-256 and size, with a valid page")
+
+// ErrResolutionChanged means files matching the selector kept changing while
+// a page was read. Retrying the same request reads a fresh page.
+var ErrResolutionChanged = errors.New("matching documents changed while the page was read; retry the request")
+
+// errSelectionShifted marks a page whose selected versions were not all
+// found, so offsets after it no longer line up.
+var errSelectionShifted = errors.New("selected versions changed")
+
+const resolutionAttempts = 3
 
 type ResolveRenditionsRequest struct {
 	Profile          string `json:"profile" minLength:"1" maxLength:"128"`
@@ -47,9 +56,6 @@ type RenditionResolutionPage struct {
 	// NextOffset is where to continue when the page holds fewer items than
 	// the selector matches.
 	NextOffset *int `json:"next_offset,omitzero"`
-	// consumed counts the selected versions the page covered, including any
-	// that left the selection before they were read.
-	consumed int
 }
 
 const (
@@ -65,13 +71,19 @@ const (
 
 // ResolveRenditions reads catalog metadata without scheduling work or opening blobs.
 func (service *Service) ResolveRenditions(ctx context.Context, q ResolveRenditionsRequest) (RenditionResolutionPage, error) {
-	page, err := service.resolveRenditionsPage(ctx, q)
-	if err == nil {
-		if next := page.Offset + page.consumed; next < page.Total {
-			page.NextOffset = &next
+	for range resolutionAttempts {
+		page, err := service.resolveRenditionsPage(ctx, q)
+		if errors.Is(err, errSelectionShifted) {
+			continue
 		}
+		if err == nil {
+			if next := page.Offset + len(page.Items); next < page.Total {
+				page.NextOffset = &next
+			}
+		}
+		return page, err
 	}
-	return page, err
+	return RenditionResolutionPage{Items: []RenditionResolution{}, Limit: q.Limit, Offset: q.Offset}, ErrResolutionChanged
 }
 
 func (service *Service) resolveRenditionsPage(ctx context.Context, q ResolveRenditionsRequest) (RenditionResolutionPage, error) {
@@ -93,8 +105,7 @@ func (service *Service) resolveRenditionsPage(ctx context.Context, q ResolveRend
 	if len(ids) == 0 {
 		return page, nil
 	}
-	p, used, selected := profile.record, 0, ids
-	page.consumed = len(selected)
+	p, used := profile.record, 0
 	for len(ids) > 0 {
 		n := min(len(ids), resolutionChunk)
 		matches, err := service.catalog.CompatibleRenditions(ctx, ids[:n], service.principal, p.RenditionRequestFingerprint, p.EvidenceLexicalFingerprint)
@@ -102,6 +113,11 @@ func (service *Service) resolveRenditionsPage(ctx context.Context, q ResolveRend
 			return page, err
 		}
 		ids = ids[n:]
+		// A selected version missing here left the selection after it was
+		// picked, so the offsets after this page have moved.
+		if q.SHA256 != "" && len(matches) != n {
+			return page, errSelectionShifted
+		}
 		for _, m := range matches {
 			if q.SHA256 == "" {
 				if m.NodeID != q.NodeID {
@@ -126,7 +142,6 @@ func (service *Service) resolveRenditionsPage(ctx context.Context, q ResolveRend
 				return page, err
 			}
 			if len(page.Items) > 0 && used+len(encoded)+1 > resolutionPageBytes {
-				page.consumed = slices.Index(selected, m.VersionID)
 				return page, nil
 			}
 			used += len(encoded) + 1

@@ -859,6 +859,7 @@ func fromProcessingError(err error) error {
 		{processing.ErrRenditionOperatorRequired, http.StatusConflict, "rendition_operator_required", "document rendition requires operator intervention"},
 		{processing.ErrForeignVault, http.StatusUnprocessableEntity, "foreign_vault", "source fence belongs to another vault"},
 		{processing.ErrProfileNotConfigured, http.StatusUnprocessableEntity, "processing_profile_unavailable", "processing profile is not configured"},
+		{processing.ErrResolutionChanged, http.StatusConflict, "resolution_changed", processing.ErrResolutionChanged.Error()},
 		{processing.ErrPlanChanged, http.StatusConflict, "processing_plan_changed", "processing plan changed after preview"},
 		{processing.ErrRemoteEmbeddingSelected, http.StatusConflict, "embedding_server_selected", processing.ErrRemoteEmbeddingSelected.Error()},
 		{processing.ErrRestartPending, http.StatusConflict, "restart_pending", processing.ErrRestartPending.Error()},
@@ -975,7 +976,7 @@ func registerResolveRenditionsRoute(api huma.API, d Deps) {
 		CacheControl string `header:"Cache-Control"`
 		Body         RenditionResolutionPage
 	}
-	huma.Register(api, huma.Operation{OperationID: "resolveRenditions", Method: http.MethodPost, Path: "/api/v1/renditions/resolve", Summary: "Find existing Markdown for an exact version or content hash and size", MaxBodyBytes: 16 << 10, Errors: []int{400, 401, 404, 413, 422, 500, 503}}, func(ctx context.Context, input *struct{ Body ResolveRenditionsRequest }) (*output, error) {
+	huma.Register(api, huma.Operation{OperationID: "resolveRenditions", Method: http.MethodPost, Path: "/api/v1/renditions/resolve", Summary: "Find existing Markdown for an exact version or content hash and size", MaxBodyBytes: 16 << 10, Errors: []int{400, 401, 404, 409, 413, 422, 500, 503}}, func(ctx context.Context, input *struct{ Body ResolveRenditionsRequest }) (*output, error) {
 		if d.Processing == nil {
 			return nil, processingUnavailable()
 		}

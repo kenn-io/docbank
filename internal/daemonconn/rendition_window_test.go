@@ -175,18 +175,40 @@ func TestResolveAndReadEvidenceRejectMismatchedAuthority(t *testing.T) {
 	require.ErrorContains(t, err, "does not match")
 }
 
-func TestResolveRenditionsAcceptsShortPage(t *testing.T) {
+// A page with no items and no continuation while matches remain would end
+// the caller's walk early, so the client rejects it instead of reporting it
+// as the last page.
+func TestResolveRenditionsRejectsPageThatStopsBeforeTotal(t *testing.T) {
+	total := 1
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Limit: 20, Total: 1, Items: []api.RenditionResolution{}}))
+		assert.NoError(t, json.MarshalWrite(w, api.RenditionResolutionPage{Limit: 20, Total: total, Items: []api.RenditionResolution{}}))
 	}))
 	t.Cleanup(server.Close)
 	c := New(server.URL, "synthetic-key")
 	size := int64(10)
-	page, err := c.ResolveRenditions(t.Context(), api.ResolveRenditionsRequest{Profile: "private", SHA256: strings.Repeat("a", 64), Size: &size})
+	q := api.ResolveRenditionsRequest{Profile: "private", SHA256: strings.Repeat("a", 64), Size: &size}
+	_, err := c.ResolveRenditions(t.Context(), q)
+	require.ErrorContains(t, err, "does not match")
+	total = 0
+	page, err := c.ResolveRenditions(t.Context(), q)
 	require.NoError(t, err)
 	require.Empty(t, page.Items)
-	require.Equal(t, 1, page.Total)
+	require.Nil(t, page.NextOffset)
+}
+
+// The daemon answers a selection that kept changing with a conflict; the
+// client reports it as an error the caller can retry.
+func TestResolveRenditionsReportsChangedSelection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		assert.NoError(t, json.MarshalWrite(w, map[string]any{"title": "Conflict", "status": http.StatusConflict, "detail": "matching documents changed while the page was read; retry the request", "code": "resolution_changed"}))
+	}))
+	t.Cleanup(server.Close)
+	size := int64(10)
+	_, err := New(server.URL, "synthetic-key").ResolveRenditions(t.Context(), api.ResolveRenditionsRequest{Profile: "private", SHA256: strings.Repeat("a", 64), Size: &size})
+	require.ErrorContains(t, err, "retry the request")
 }
 
 func TestResolveRenditionsResponseSizeLimit(t *testing.T) {

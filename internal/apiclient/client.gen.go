@@ -32999,6 +32999,8 @@ type ResolveRenditionsErrorResponseApplicationProblemPlusJSON api.Error
 
 type ResolveRenditionsErrorResponseApplicationProblemPlusJSON404 api.Error
 
+type ResolveRenditionsErrorResponseApplicationProblemPlusJSON409 api.Error
+
 type ResolveRenditionsErrorResponseApplicationProblemPlusJSON413 api.Error
 
 type ResolveRenditionsErrorResponseApplicationProblemPlusJSON422 api.Error

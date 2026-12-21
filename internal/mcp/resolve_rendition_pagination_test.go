@@ -116,3 +116,34 @@ func TestResolveRenditionKeepsReferenceWhenWarningsExceedEnvelope(t *testing.T) 
 	require.Equal(t, "warnings_truncated", got.Items[0].Warnings[len(got.Items[0].Warnings)-1])
 	require.Nil(t, got.NextOffset)
 }
+
+// A daemon page that stops before the total without a continuation, or a
+// conflict from a selection that kept changing, never reaches the caller as a
+// continuation that points back at the same offset.
+func TestResolveRenditionNeverReturnsNonAdvancingContinuation(t *testing.T) {
+	conflict := false
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q api.ResolveRenditionsRequest
+		assert.NoError(t, json.UnmarshalRead(r.Body, &q))
+		if conflict {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusConflict)
+			assert.NoError(t, json.MarshalWrite(w, map[string]any{"title": "Conflict", "status": http.StatusConflict, "detail": "matching documents changed while the page was read; retry the request", "code": "resolution_changed"}))
+			return
+		}
+		writeDaemonJSON(t, w, api.RenditionResolutionPage{Items: []api.RenditionResolution{}, Total: 3, Limit: q.Limit, Offset: q.Offset})
+	}))
+	defer daemon.Close()
+	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+		return daemonconn.New(daemon.URL, "synthetic-key"), nil
+	}, func(*daemonconn.Connection) error { return nil })
+	args := map[string]any{"sha256": strings.Repeat("a", 64), "size": 1, "profile": "local", "limit": 1, "offset": 1}
+	for _, name := range []string{"dead end", "conflict"} {
+		conflict = name == "conflict"
+		result, err := invokeReadTool(t.Context(), lease, "resolve_rendition", args)
+		if err == nil {
+			require.True(t, result.IsError, name)
+			require.NotContains(t, structuredMap(t, result.StructuredContent), "next_offset", name)
+		}
+	}
+}

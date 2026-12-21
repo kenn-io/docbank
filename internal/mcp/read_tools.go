@@ -1258,7 +1258,7 @@ func resolveRendition(ctx context.Context, lease *daemonLease, raw []byte) (any,
 	}{RenditionResolutionPage: page, privateCache: newPrivateCache()}
 	updateNext := func() {
 		out.NextOffset = nil
-		if next := out.Offset + len(out.Items); next < out.Total {
+		if next := out.Offset + len(out.Items); next < out.Total && len(out.Items) > 0 {
 			out.NextOffset = &next
 		}
 	}
