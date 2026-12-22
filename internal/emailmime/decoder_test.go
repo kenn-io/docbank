@@ -26,21 +26,28 @@ func TestDecodeKeepsRawAndDisplayIdentities(t *testing.T) {
 	require.Equal(t, document.EmailOutcome("decoded"), result.Evidence.Outcome)
 	require.Len(t, result.Evidence.Inventory.Parts, 1)
 	require.Len(t, result.Evidence.Inventory.Messages[0].Fields.Subject, 2)
-	for _, tc := range []struct {
-		role string
-		want []byte
-	}{
-		{"raw_headers", []byte(headers)}, {"decoded_payload", []byte{'c', 'a', 'f', 0xe9}}, {"body_utf8", []byte("café")},
-	} {
-		stream, err := result.OpenArtifact(t.Context(), "1", tc.role)
-		require.NoError(t, err)
-		got, readErr := io.ReadAll(stream)
-		closeErr := stream.Close()
-		require.NoError(t, errors.Join(readErr, closeErr))
-		require.Equal(t, tc.want, got)
-	}
+	requireArtifact(t, result, "raw_headers", headers)
+	requireArtifact(t, result, "decoded_payload", "caf\xe9")
+	requireArtifact(t, result, "body_utf8", "café")
 	part := result.Evidence.Inventory.Parts[0]
 	require.NotEqual(t, part.Payload.SHA256, part.BodyUTF8.SHA256)
+}
+
+func requireArtifact(t *testing.T, result *Result, role, want string) {
+	t.Helper()
+	stream, err := result.OpenArtifact(t.Context(), "1", role)
+	require.NoError(t, err)
+	got, err := io.ReadAll(stream)
+	require.NoError(t, errors.Join(err, stream.Close()))
+	require.Equal(t, want, string(got))
+}
+
+func TestDecodeBodyLimitInsideRune(t *testing.T) {
+	body := strings.Repeat("a", int(Recipe().Limits.BodyUTF8Bytes)) + "世界"
+	result := decodeFixture(t, "Content-Type: text/plain; charset=utf-8\r\n\r\n"+body)
+	part := result.Evidence.Inventory.Parts[0]
+	require.Equal(t, 1, countDiagnostic(part, document.EmailDiagnosticBodyUTF8Limit))
+	require.Zero(t, countDiagnostic(part, document.EmailDiagnosticCharsetInvalid))
 }
 
 func TestDecodeRecoversMislabelledBody(t *testing.T) {
@@ -48,6 +55,9 @@ func TestDecodeRecoversMislabelledBody(t *testing.T) {
 		{"", "caf\xe9", "café"},
 		{"; charset=us-ascii", "\x93final\x94", "“final”"},
 		{"; charset=ascii", "café", "café"},
+		{"; charset=ansi_x3.4-1968", "café", "café"},
+		{"; charset=x-unknown", "café\x93世界", "café“世界"},
+		{"; charset=utf-8", "café\x94", "café”"},
 		{"; charset=utf-8", "valid\xff", "validÿ"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
@@ -55,12 +65,10 @@ func TestDecodeRecoversMislabelledBody(t *testing.T) {
 			part := result.Evidence.Inventory.Parts[0]
 			require.Equal(t, 1, countDiagnostic(part, document.EmailDiagnosticCharsetInvalid))
 			require.Equal(t, document.EmailDisplayAvailable, result.Evidence.Inventory.Messages[0].Alternatives[0].DisplayState)
-			for role, want := range map[string]string{"decoded_payload": tc.body, "body_utf8": tc.want} {
-				stream, err := result.OpenArtifact(t.Context(), "1", role)
-				require.NoError(t, err)
-				got, err := io.ReadAll(stream)
-				require.NoError(t, errors.Join(err, stream.Close()))
-				require.Equal(t, want, string(got))
+			requireArtifact(t, result, "decoded_payload", tc.body)
+			requireArtifact(t, result, "body_utf8", tc.want)
+			if tc.label == "; charset=x-unknown" {
+				require.Equal(t, 1, countDiagnostic(part, document.EmailDiagnosticCharsetUnsupported))
 			}
 		})
 	}

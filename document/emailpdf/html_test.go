@@ -174,3 +174,14 @@ func TestHTMLBoundsEscapingAndCIDBeforeAllocation(t *testing.T) {
 	out.WriteString("must not append after refusal")
 	require.Equal(t, before, out.Len())
 }
+
+func TestHTMLRendersRecoveredBodies(t *testing.T) {
+	for _, source := range []string{
+		"Content-Type: text/plain; charset=utf-8\r\n\r\ncafé\x94",
+		"Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/html; charset=us-ascii\r\n\r\n<p>café\x94</p>\r\n--m--\r\n",
+	} {
+		got, err := decodedHTML(t, source, "A4")
+		require.NoError(t, err)
+		require.Contains(t, string(got.Bytes), "café”")
+	}
+}

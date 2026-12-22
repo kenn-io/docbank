@@ -185,7 +185,7 @@ func BuildHTML(ctx context.Context, e document.EmailV1, paper string, open OpenA
 		return HTML{}, errors.New("email PDF complete body display unavailable")
 	}
 	for _, d := range part.Diagnostics {
-		if d.Code == document.EmailDiagnosticCharsetReplacement || d.Code == document.EmailDiagnosticCharsetInvalid {
+		if d.Code == document.EmailDiagnosticCharsetReplacement {
 			return HTML{}, errors.New("email PDF body character decoding is incomplete")
 		}
 	}
