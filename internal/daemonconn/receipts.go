@@ -374,6 +374,30 @@ func New(baseURL, apiKey string) *Connection {
 	return &Connection{base: baseURL, key: apiKey, hc: &http.Client{Timeout: 0}}
 }
 
+// AcceptsAPIKey reports whether the daemon authenticates key. An error means
+// the daemon gave no clear answer.
+func (c *Connection) AcceptsAPIKey(ctx context.Context, key string) (bool, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/api/v1/vault", nil)
+	if err != nil {
+		return false, fmt.Errorf("building API key check: %w", err)
+	}
+	request.Header.Set("X-Api-Key", key)
+	// #nosec G704 -- Fixed API path on the validated daemon connection base URL.
+	response, err := c.hc.Do(request)
+	if err != nil {
+		return false, &transportError{err: err}
+	}
+	defer func() { _ = response.Body.Close() }()
+	switch response.StatusCode {
+	case http.StatusUnauthorized:
+		return false, nil
+	case http.StatusOK:
+		return true, nil
+	default:
+		return false, decodeError(response)
+	}
+}
+
 // APIKeyExclusionPolicy is an opaque, fixed policy that refuses one API key.
 // It retains only a hash of the forbidden value and reveals neither the value
 // nor its hash to callers.

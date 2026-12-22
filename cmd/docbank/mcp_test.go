@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/daemonconn"
+	docmcp "go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/kit/safefileio"
 )
 
@@ -266,21 +267,24 @@ environment_variable = "DOCBANK_TEST_MCP_HTTP_TOKEN"
 	assert.Equal(t, "second-start-token", second, "a restarted process must resolve the binding again")
 }
 
-func TestStandaloneMCPHTTPRefusesNamedAPIKeyAsBearer(t *testing.T) {
+func TestStandaloneMCPHTTPRefusesNamedKeyOnlyTheDaemonCanRead(t *testing.T) {
 	home := t.TempDir()
-	const mcp = "[mcp.http]\ncredential_binding='credential:inbound'\n[credential_bindings.inbound]\nenvironment_variable='DOCBANK_TEST_MCP_BEARER'\n"
-	const client = "[[server.clients]]\nname='notes'\napi_key_env='DOCBANK_TEST_NOTES'\n"
-	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(mcp+client), 0o600))
+	t.Setenv("DOCBANK_HOME", home)
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"),
+		[]byte("[mcp.http]\nenabled=false\n[[server.clients]]\nname='notes'\napi_key_env='DOCBANK_TEST_NOTES'\n"), 0o600))
 	t.Setenv("DOCBANK_TEST_NOTES", "synthetic-notes-key")
-	t.Setenv("DOCBANK_TEST_MCP_BEARER", "synthetic-notes-key")
-	_, _, err := loadMCPHTTPConfig(home)
-	require.ErrorIs(t, err, errMCPHTTPCredentialNamedKey)
-	require.NotContains(t, err.Error(), "synthetic-notes-key")
+	startTestDaemon(t, home)
+	require.NoError(t, os.Unsetenv("DOCBANK_TEST_NOTES"))
 
-	t.Setenv("DOCBANK_TEST_MCP_BEARER", "synthetic-bearer")
-	_, token, err := loadMCPHTTPConfig(home)
-	require.NoError(t, err)
-	require.Equal(t, "synthetic-bearer", token)
+	prepare := func(bearer string) error {
+		server := docmcp.NewServerWithOptions(docmcp.ServerOptions{})
+		_, err := docmcp.PrepareHTTPHandler(t.Context(), server, "127.0.0.1", docmcp.HTTPOptions{BearerToken: bearer})
+		return err
+	}
+	err := prepare("synthetic-notes-key")
+	require.ErrorContains(t, err, "must differ from the daemon API keys")
+	require.NotContains(t, err.Error(), "synthetic-notes-key")
+	require.NoError(t, prepare("synthetic-bearer"), "a separate bearer must start")
 }
 
 func TestResolveMCPHTTPBearerRefusesMissingOrEmptyConfigurationWithoutSecretEcho(t *testing.T) {

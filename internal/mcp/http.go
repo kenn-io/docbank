@@ -118,6 +118,10 @@ func (server *Server) prepareHTTP(ctx context.Context, bearer string) error {
 	if err := server.daemon.bindAPIKeyExclusion(policy); err != nil {
 		return err
 	}
+	// A daemon that hosts MCP itself checks its named keys at startup.
+	if server.daemon.suppliedConnection == nil {
+		server.daemon.refuseAcceptedKey(bearer)
+	}
 	_, err := server.daemon.acquire(ctx)
 	return err
 }

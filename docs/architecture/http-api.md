@@ -3261,7 +3261,7 @@ and its optional HTTP transport is stateless, POST-only, and separately
 authenticated, with loopback as the usual listen address. The MCP bearer
 resolves from a named credential binding and cannot equal the daemon's
 configured, ephemeral, or runtime-discovered master key, or any named API key
-the MCP process can read from the vault configuration at startup.
+the daemon accepts. Standalone MCP asks the daemon each time it connects.
 
 MCP exposes 43 bounded read tools, including photo inspection, plus opt-in
 write tools for processing enqueue, package and Bates work, photo mutation,

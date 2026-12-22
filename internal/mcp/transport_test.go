@@ -840,6 +840,12 @@ func (timeoutTestError) Temporary() bool { return true }
 
 func TestHTTPStartupAcquiresDaemonAndRejectsItsEffectiveRuntimeKey(t *testing.T) {
 	const runtimeKey = "synthetic-effective-runtime-key"
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != runtimeKey {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(daemon.Close)
 	for _, test := range []struct {
 		name, bearer string
 		wantError    bool
@@ -851,7 +857,7 @@ func TestHTTPStartupAcquiresDaemonAndRejectsItsEffectiveRuntimeKey(t *testing.T)
 			var acquired int
 			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 				acquired++
-				return daemonconn.New("http://127.0.0.1:1", runtimeKey), nil
+				return daemonconn.New(daemon.URL, runtimeKey), nil
 			}, func(*daemonconn.Connection) error { return nil })
 			server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 

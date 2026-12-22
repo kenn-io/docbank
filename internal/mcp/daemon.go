@@ -19,7 +19,7 @@ const daemonAcquisitionTimeout = 45 * time.Second
 var (
 	errDaemonUnavailable        = errors.New("local Docbank daemon is unavailable")
 	errDaemonRequestFailed      = errors.New("local Docbank daemon request failed")
-	errDaemonCredentialReuse    = errors.New("MCP HTTP credential must differ from the daemon API key")
+	errDaemonCredentialReuse    = errors.New("MCP HTTP credential must differ from the daemon API keys")
 	errDaemonCredentialPolicy   = errors.New("daemon credential exclusion policy is already configured")
 	errProcessingOutcomeUnknown = errors.New(
 		"processing request outcome is unknown; check processing status before retrying")
@@ -107,6 +107,29 @@ func (lease *daemonLease) bindAPIKeyExclusion(policy daemonconn.APIKeyExclusionP
 		return errDaemonCredentialReuse
 	}
 	return nil
+}
+
+// refuseAcceptedKey rejects every daemon that authenticates key. A named API
+// key used as the MCP bearer would let a client skip the tool limits and call
+// the daemon directly. Only the daemon knows all the keys it accepts, so each
+// new connection asks it. Call this before the first acquisition.
+func (lease *daemonLease) refuseAcceptedKey(key string) {
+	ensure := lease.ensure
+	lease.ensure = func(ctx context.Context) (*daemonconn.Connection, error) {
+		c, err := ensure(ctx)
+		if err != nil || c == nil {
+			return c, err
+		}
+		accepted, err := c.AcceptsAPIKey(ctx, key)
+		if err == nil && accepted {
+			err = errDaemonCredentialReuse
+		}
+		if err != nil {
+			_ = lease.close(c)
+			return nil, err
+		}
+		return c, nil
+	}
 }
 
 func (lease *daemonLease) acquire(ctx context.Context) (leasedDaemonClient, error) {
@@ -328,7 +351,7 @@ func daemonStartupAcquisitionError(err error) error {
 	if _, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
 		return err
 	}
-	if errors.Is(err, daemonconn.ErrDaemonConfigInvalid) {
+	if errors.Is(err, daemonconn.ErrDaemonConfigInvalid) || errors.Is(err, errDaemonCredentialReuse) {
 		return err
 	}
 	return sanitizedDaemonError(errDaemonUnavailable, err)

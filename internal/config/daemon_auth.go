@@ -41,8 +41,8 @@ func (s ServerConfig) validateClients() error {
 	return nil
 }
 
-// ResolveClientKeys loads the credentials this process can read, once at
-// startup. It returns the names of clients whose variable or file is missing.
+// ResolveClientKeys loads available credentials once, at daemon startup. It
+// returns the names of clients whose variable or file is unavailable.
 func (c *Config) ResolveClientKeys(root string) ([]string, error) {
 	if err := c.Server.validateClients(); err != nil {
 		return nil, err

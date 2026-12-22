@@ -149,9 +149,7 @@ var (
 )
 
 // loadMCPHTTPConfig reads MCP HTTP policy and resolves the bearer from its
-// selected named binding, independently of daemon startup policy. A bearer
-// that is also a named API key would let an MCP client skip the tool limits
-// and call the daemon directly, so it is refused here.
+// selected named binding, independently of daemon startup policy.
 func loadMCPHTTPConfig(root string) (config.Config, string, error) {
 	cfg, err := config.LoadMCPHTTP(root)
 	if err != nil {
@@ -160,12 +158,6 @@ func loadMCPHTTPConfig(root string) (config.Config, string, error) {
 	token, err := resolveMCPHTTPBearer(cfg)
 	if err != nil {
 		return config.Config{}, "", err
-	}
-	if _, err := cfg.ResolveClientKeys(root); err != nil {
-		return config.Config{}, "", err
-	}
-	if cfg.Server.ClientName(token) != "" {
-		return config.Config{}, "", errMCPHTTPCredentialNamedKey
 	}
 	return cfg, token, nil
 }
