@@ -318,16 +318,22 @@ func TestExportJobsClaimByCreationTimeThenID(t *testing.T) {
 }
 
 func TestExportPathCache(t *testing.T) {
+	t.Parallel()
 	s := newTestStore(t)
 	paths := make(map[int64]string)
-	for _, name := range []string{"one.txt", "two.txt"} {
-		n, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash("a1"), 12, "text/plain")
+	folder, err := s.Mkdir(t.Context(), s.RootID(), "folder")
+	require.NoError(t, err)
+	for _, file := range []struct {
+		parent int64
+		name   string
+	}{{s.RootID(), "one.txt"}, {s.RootID(), "two.txt"}, {folder.ID, "nested.txt"}} {
+		n, err := s.CreateFile(t.Context(), file.parent, file.name, fakeHash("a1"), 12, "text/plain")
 		require.NoError(t, err)
-		d := bundle.Document{NodeID: n.ID, Name: name}
+		d := bundle.Document{NodeID: n.ID, Name: file.name}
 		require.NoError(t, setExportDocumentPath(t.Context(), s.db, &d, paths))
 		expected, err := pathOf(t.Context(), s.db, n.ID)
 		require.NoError(t, err)
 		require.Equal(t, expected, d.Path)
 	}
-	require.Len(t, paths, 1)
+	require.Len(t, paths, 2)
 }
