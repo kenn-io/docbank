@@ -83,6 +83,7 @@ func (d *decoder) deriveBody(partPath, mediaType, charsetName, payloadName strin
 
 type bodyRecovery struct {
 	transform.NopResetter
+
 	invalid, nonASCII bool
 }
 
