@@ -43,17 +43,26 @@ func TestDecodeKeepsRawAndDisplayIdentities(t *testing.T) {
 	require.NotEqual(t, part.Payload.SHA256, part.BodyUTF8.SHA256)
 }
 
-func TestDecodeDoesNotPublishInvalidUTF8BodyPrefix(t *testing.T) {
-	raw := []byte("Content-Type: text/plain; charset=utf-8\r\n\r\nvalid\xff")
-	sum := sha256.Sum256(raw)
-	result, err := Decode(t.Context(), hex.EncodeToString(sum[:]), int64(len(raw)), bytes.NewReader(raw), canonicalTempDir(t))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, result.Close()) })
-	part := result.Evidence.Inventory.Parts[0]
-	require.Nil(t, part.BodyUTF8)
-	require.Equal(t, document.EmailDisplayFailed, result.Evidence.Inventory.Messages[0].Alternatives[0].DisplayState)
-	for _, artifact := range result.Artifacts() {
-		require.NotEqual(t, document.EmailArtifactBodyUTF8, artifact.Reference.Role)
+func TestDecodeRecoversMislabelledBody(t *testing.T) {
+	for _, tc := range []struct{ label, body, want string }{
+		{"", "caf\xe9", "café"},
+		{"; charset=us-ascii", "\x93final\x94", "“final”"},
+		{"; charset=ascii", "café", "café"},
+		{"; charset=utf-8", "valid\xff", "validÿ"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			result := decodeFixture(t, "Content-Type: text/plain"+tc.label+"\r\n\r\n"+tc.body)
+			part := result.Evidence.Inventory.Parts[0]
+			require.Equal(t, 1, countDiagnostic(part, document.EmailDiagnosticCharsetInvalid))
+			require.Equal(t, document.EmailDisplayAvailable, result.Evidence.Inventory.Messages[0].Alternatives[0].DisplayState)
+			for role, want := range map[string]string{"decoded_payload": tc.body, "body_utf8": tc.want} {
+				stream, err := result.OpenArtifact(t.Context(), "1", role)
+				require.NoError(t, err)
+				got, err := io.ReadAll(stream)
+				require.NoError(t, errors.Join(err, stream.Close()))
+				require.Equal(t, want, string(got))
+			}
+		})
 	}
 }
 

@@ -672,6 +672,11 @@ visible text before publication. A message whose body can't be indexed can
 still be found by its sender and subject. Meaning-only search doesn't cover
 email. Previously imported email is reindexed in the background.
 
+When an email body has no charset or says US-ASCII, Docbank uses UTF-8 if
+the bytes are valid UTF-8. Otherwise, it uses Windows-1252, including for
+invalid text labeled UTF-8. Search and the web reader use the same decoded
+body. Docbank keeps the original bytes and records the charset warning.
+
 At new import, Docbank declares `.eml`, `.EML`, and mixed-case variants as
 `message/rfc822` regardless of the host MIME registry. Existing content with
 another stored media type is never reclassified from its filename. An embedded

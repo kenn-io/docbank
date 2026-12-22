@@ -13,7 +13,7 @@ func EmailBodyProfileV1(recipe EmailRecipeV1) (ProcessingProfileV1, error) {
 	switch recipe.ImplementationRevision {
 	case 1, 2, 3, 4:
 		maxUnits = 17
-	case 5:
+	case 5, 6:
 		maxUnits = 18
 	default:
 		return ProcessingProfileV1{}, fmt.Errorf("unsupported email implementation revision %d", recipe.ImplementationRevision)
