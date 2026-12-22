@@ -7,12 +7,6 @@ import (
 	"fmt"
 )
 
-// CollectionMembershipCTE is the shared active-file membership relation used
-// by every collection summary and member read. It intentionally omits WITH so
-// callers can compose it with other CTEs. LOWER preserves the case-insensitive
-// embedded-prefix rule on both database engines.
-const CollectionMembershipCTE = `collection_members AS (` + collectionMembershipSelect + `)`
-
 const notEmbeddedCollectionKind = "NOT (LOWER(i.source_kind) LIKE 'embedded:%')"
 
 func collectionMembershipSQL(postgres bool) string {
