@@ -451,7 +451,8 @@ func (s *Store) peopleByDisplayNameTx(ctx context.Context, tx *sql.Tx, candidate
 }
 
 // peopleRecentTx probes each matching person's newest eligible evidence for
-// typed prefixes. Empty queries walk assertions and finish timestamp ties.
+// typed prefixes. Empty queries probe people with depicted assertions and
+// finish timestamp ties.
 func (s *Store) peopleRecentTx(ctx context.Context, tx *sql.Tx, candidates string, args []any, afterName, afterID, afterRecent string, limit int, visibleOnly, hideLocked, photosOnly bool, prefix string) ([]PersonSearchResult, error) {
 	d := metadataJSONDialect{postgres: s.postgresSchema != ""}
 	joins, where := s.personPhotoSource(!hideLocked)
@@ -463,20 +464,21 @@ func (s *Store) peopleRecentTx(ctx context.Context, tx *sql.Tx, candidates strin
 	if photosOnly {
 		walkCandidates += s.personHasPhotoSQL(!hideLocked, "person") + " AND "
 	}
-	// Empty queries read all assertions. A sequential table scan avoids
-	// fetching each evidence row through the person index.
-	indexHint := ""
-	if s.postgresSchema == "" {
-		indexHint = " NOT INDEXED"
-	}
-	query := `SELECT persons.person_id,persons.display_name_folded,assertion.recorded_at
- FROM person_document_assertions assertion` + indexHint + `
- ` + s.peopleJoin() + ` persons person ON person.person_id=assertion.person_id
- ` + s.peopleJoin() + ` persons ON persons.display_name_folded=person.display_name_folded
+	query := `WITH depicted AS MATERIALIZED (
+ SELECT DISTINCT person_id FROM person_document_assertions WHERE role='depicted' AND action='assert'
+ ), latest AS MATERIALIZED (
+ SELECT depicted.person_id, (SELECT assertion.recorded_at FROM person_document_assertions assertion
  ` + s.peopleJoin() + ` content_versions cv ON cv.version_id=assertion.content_version_id` + joins + where + `
- AND assertion.role='depicted' AND assertion.action='assert' AND person.state<>'retired'
+ AND assertion.person_id=depicted.person_id AND assertion.role='depicted' AND assertion.action='assert'
+ ORDER BY assertion.recorded_at DESC LIMIT 1) recorded_at FROM depicted
+ )
+ SELECT persons.person_id,persons.display_name_folded,latest.recorded_at
+ FROM latest
+ ` + s.peopleJoin() + ` persons person ON person.person_id=latest.person_id
+ ` + s.peopleJoin() + ` persons ON persons.display_name_folded=person.display_name_folded
+ WHERE latest.recorded_at IS NOT NULL AND person.state<>'retired'
  AND ` + walkCandidates + ` persons.state<>'retired'
- ORDER BY assertion.recorded_at DESC`
+ ORDER BY latest.recorded_at DESC`
 	var rankedSQL string
 	var rankedArgs []any
 	if prefix != "" {
