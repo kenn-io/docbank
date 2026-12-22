@@ -26,6 +26,8 @@ func BenchmarkPeopleRecentAtVaultScale(b *testing.B) {
 		{name: "1000-people-100000-photos", people: 1000, photos: 100000},
 		{name: "1000-people-100000-photos-hidden-locked", people: 1000, photos: 100000, hidden: true},
 		{name: "3000-people-40000-photos", people: 3000, photos: 40000},
+		// Nearly everyone is depicted, each in only two or three photos.
+		{name: "50000-people-40000-photos", people: 50000, photos: 40000},
 		{name: "5000-people", people: 5000},
 		{name: "50000-people-mail-heavy", people: 50000, contacts: 10000},
 		{name: "100000-people", people: 100000},
