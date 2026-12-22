@@ -830,18 +830,20 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	t.Run("combined candidate limit", func(t *testing.T) {
 		dirs := []catalogEntry{{id: firstDir.ID, path: "/a"}, {id: lastDir.ID, path: "/z"}}
-		for _, previous := range []bool{false, true} {
+		checkLimit := func(previous bool) {
 			query, args := catalogTreeCandidatesSQL(dirs, 2, nil, previous, s.postgresSchema != "")
 			rows, err := s.db.QueryContext(ctx, query, args...)
 			require.NoError(t, err)
+			defer func() { require.NoError(t, rows.Close()) }()
 			count := 0
 			for rows.Next() {
 				count++
 			}
 			require.NoError(t, rows.Err())
-			require.NoError(t, rows.Close())
 			require.Equal(t, 2, count)
 		}
+		checkLimit(false)
+		checkLimit(true)
 	})
 
 	for _, size := range []int{50, 127, 250} {
