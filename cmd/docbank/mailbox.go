@@ -101,7 +101,7 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			}
 			return json.MarshalWrite(cmd.OutOrStdout(), job)
 		}}
-	upload.Flags().StringVar(&dest, "dest", "/", "destination virtual directory")
+	upload.Flags().StringVar(&dest, "dest", "/", "destination virtual directory, created if missing")
 	upload.Flags().StringVar(&dialect, "dialect", "mboxrd", "explicit mailbox dialect: mboxrd or mboxo")
 	upload.Flags().StringVar(&id, "id", "", "stable source upload identity for retries")
 	upload.Flags().StringVar(&jobID, "job-id", "", "stable import identity (defaults to --id; change to import the source again)")

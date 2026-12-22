@@ -144,8 +144,9 @@ docbank email mailbox transfer <message.eml> --archive ID --reference REF [--des
 Imports stream caller-selected files to the daemon, and their upload progress
 goes to stderr. Output is JSON. `watch` prints newline-delimited job snapshots
 until the job reaches a terminal state. Canceling `watch` closes the observer
-without stopping the job; to stop the import itself, run `cancel`. Pass
-`--preview` to retain a verified source without importing messages. Receipt
+without stopping the job; to stop the import itself, run `cancel`. `import`
+creates missing `--dest` folders. Pass `--preview` to retain a verified source
+without creating folders or importing messages. Receipt
 pages contain at most 100 occurrences, and you can pass the final ordinal as
 `--after` to read the next page.
 
