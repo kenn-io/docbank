@@ -354,9 +354,9 @@ func PrepareReleasedSchemaUpgrade(
 	return prepareReleasedSchemaUpgrade(ctx, path, driver)
 }
 
-// prepareReleasedSchemaUpgrade recognizes only storage layouts that shipped in
-// a public release. Older layouts rebuild through the same deterministic JSONL
-// authority used by backup and restore; released schemas are never mutated in
+// prepareReleasedSchemaUpgrade recognizes supported released and nightly storage
+// layouts. Older layouts rebuild through the same deterministic JSONL
+// authority used by backup and restore; source schemas are never mutated in
 // place. v0.9.0 is the sole unversioned released layout. Every later layout
 // carries an explicit schema version and adds a source adapter here only when
 // its physical or logical shape differs from the current schema.

@@ -256,6 +256,7 @@ func checkNightlySchemaCoverage(records []schemaContract, current int, supported
 }
 
 func TestNightlySchemaCoverage(t *testing.T) {
+	t.Parallel()
 	records := []schemaContract{{Version: 50}, {Version: 51}, {Version: 52}, {Version: 52}, {Version: 53}}
 	require.NoError(t, checkNightlySchemaCoverage(records, 52, []int{51}))
 	require.ErrorContains(t, checkNightlySchemaCoverage(records, 53, []int{51}), "nightly storage schema 52")
