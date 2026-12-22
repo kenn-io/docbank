@@ -1441,8 +1441,8 @@ For ordinary lexical search, the typed report contains `hits`, the applied
 when selected by path, and canonical `modified_since` and `modified_before`
 bounds when supplied. An empty result uses `"hits": []`.
 
-The daemon indexes current UTF-8 `text/*`, JSON, and JSONL blobs up to 16 MiB
-after a complete verified read, and also indexes PDF text locally in the
+The daemon indexes current UTF-8 `text/*`, JSON, JSONL, Ruby, shell script, and
+SubRip subtitle blobs up to 16 MiB after a complete verified read, and also indexes PDF text locally in the
 background. Office extraction and OCR require configured profiles. Ordinary
 search uses words in names and indexed text, while explicit processing search
 uses the form below. Saved queries and highlight sets use a separate

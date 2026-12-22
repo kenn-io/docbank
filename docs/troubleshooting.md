@@ -89,8 +89,8 @@ docbank search "lease renewal"
 docbank jobs
 ```
 
-Docbank indexes UTF-8 text, Markdown, JSON, and JSONL up to 16 MiB, and the
-text layer of PDFs up to 500 MiB and 5,000 pages. Indexing runs in the
+Docbank indexes UTF-8 text, Markdown, JSON, JSONL, Ruby files, shell scripts,
+and SubRip (`.srt`) subtitles up to 16 MiB, and the text layer of PDFs up to 500 MiB and 5,000 pages. Indexing runs in the
 background and may take a moment after you add a file. Scanned PDF pages,
 office documents, and images need a processing profile, while filename search
 still works for every file. See
