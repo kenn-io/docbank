@@ -86,6 +86,12 @@ again. If you add a key file to a server you already use, or move the file, run
 setup again; it reuses stored vectors. Pass the flag every time you run setup
 for a server that requires a key.
 
+When you switch from a Gemini model to a text-only model, Docbank keeps using the
+earlier server for photos and media, and rerunning setup with a key file updates
+that server's key file too if both use the same URL. If the URLs differ, set up
+the media model again with the new key file, then the text model with
+its own key file if it needs one.
+
 For opt-in Nemotron 3.5 Embed 8B on a shared Kennembed server, select the Q4_K_M
 text model and its native vector width:
 
