@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -159,22 +160,7 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 	t.Parallel()
 	for _, afterPublication := range []bool{false, true} {
 		t.Run(fmt.Sprintf("after_publication_%t", afterPublication), func(t *testing.T) {
-			gate := api.NewOperationGate()
-			server, catalog := newTestServer(t, func(d *api.Deps) { d.Gate = gate })
-			srv := &testServer{ts: server}
-			response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
-				Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: syntheticPackageRoot(t),
-			}))
-			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-			var preview api.PackagePreflight
-			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
-			require.False(t, preview.Blocking)
-			request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/",
-				Name: "cancellation-snapshot", OperationID: uuid.NewString()}
-			response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
-			require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
-			var admitted api.PackageImportJob
-			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &admitted))
+			gate, srv, catalog, request, admitted := startPackageCancellation(t, "cancellation-snapshot")
 			db, err := storepkg.DefaultSQLiteDriver().Open(catalog.DBPath,
 				sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
 			require.NoError(t, err)
@@ -222,7 +208,9 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 			require.NoError(t, db.QueryRow(`SELECT (SELECT COUNT(*) FROM collection_snapshots),
 				(SELECT COUNT(*) FROM collection_snapshot_members),
 				(SELECT COUNT(*) FROM collection_snapshot_representations)`).Scan(&snapshots, &members, &representations))
+			wantMembers := 0
 			if afterPublication {
+				wantMembers = 2
 				require.NoError(t, workerErr)
 				require.Equal(t, "complete", pkg.State)
 				require.NotEmpty(t, pkg.SnapshotID)
@@ -238,6 +226,8 @@ func TestPackageImportCancellationAroundSnapshotPublication(t *testing.T) {
 				require.Zero(t, members)
 				require.Zero(t, representations)
 			}
+			require.NoError(t, db.Close())
+			checkPackageReceipts(t, srv, catalog, pkg.PackageID, wantMembers, "", false, "DOC-A", "DOC-B")
 		})
 	}
 }
@@ -357,6 +347,124 @@ func TestPackageImportStatusReportsInventoryLimitDrift(t *testing.T) {
 	require.Equal(t, "complete", job.State)
 	require.NotContains(t, status.Body.String(), "failure_code")
 	require.NotContains(t, status.Body.String(), "failure_hint")
+}
+
+func TestPackageImportCancellationWithStagedRowReceipts(t *testing.T) {
+	t.Parallel()
+	gate, srv, catalog, request, admitted := startPackageCancellation(t, "partial-cancellation")
+	secondKey, err := storepkg.PackageRecordKey("ab-package.dat", 3, "DOC-B")
+	require.NoError(t, err)
+	pendingPath := "/" + admitted.PackageID + "/" + storepkg.PackageOccurrenceID(admitted.PackageID, secondKey) + "-00-native.pdf"
+	cancelled := false
+	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
+		Mutate: func(ctx context.Context, fn func() error) error {
+			if err := gate.MutateContext(ctx, fn); err != nil || cancelled {
+				return err
+			}
+			_, err := catalog.NodeByPath(ctx, pendingPath)
+			if errors.Is(err, storepkg.ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			progress, err := catalog.PackageImportProgress(ctx, admitted.PackageID)
+			if err != nil {
+				return err
+			}
+			require.Equal(t, 1, progress.Committed)
+			response := srv.call(t, http.MethodPost, "/api/v1/packages/imports/"+request.OperationID+"/cancel", "", nil)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			cancelled = true
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.Error(t, err)
+	require.True(t, cancelled)
+	pkg, err := catalog.Package(t.Context(), admitted.PackageID)
+	require.NoError(t, err)
+	require.Equal(t, "cancelled", pkg.State)
+	require.Empty(t, pkg.SnapshotID)
+	_, err = catalog.NodeByPath(t.Context(), pendingPath)
+	require.ErrorIs(t, err, storepkg.ErrNotFound)
+	checkPackageReceipts(t, srv, catalog, admitted.PackageID, 0, secondKey, true, "DOC-A")
+}
+
+func startPackageCancellation(t *testing.T, name string) (*api.OperationGate, *testServer, *testStore, api.PackageImportRequest, api.PackageImportJob) {
+	t.Helper()
+	gate := api.NewOperationGate()
+	server, catalog := newTestServer(t, func(d *api.Deps) { d.Gate = gate })
+	srv := &testServer{ts: server}
+	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: syntheticPackageRoot(t),
+	}))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var preview api.PackagePreflight
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	require.False(t, preview.Blocking)
+	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: name, OperationID: uuid.NewString()}
+	response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
+	var admitted api.PackageImportJob
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &admitted))
+	return gate, srv, catalog, request, admitted
+}
+
+func checkPackageReceipts(t *testing.T, srv *testServer, catalog *testStore, packageID string, memberCount int, absentRowID string, restart bool, docIDs ...string) api.PackageReceiptPage {
+	t.Helper()
+	base := "/api/v1/packages/by-id/" + packageID
+	read := func(srv *testServer) api.PackageReceiptPage {
+		t.Helper()
+		response := srv.get(t, base+"/members")
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var members api.PackageMemberPage
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &members))
+		require.Len(t, members.Items, memberCount)
+
+		response = srv.get(t, base+"/receipts?limit="+strconv.Itoa(len(docIDs)))
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var page api.PackageReceiptPage
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+		require.Len(t, page.Items, len(docIDs))
+		require.Equal(t, page.Items[len(page.Items)-1].RowID, page.NextAfterRowID)
+		var got []string
+		for _, item := range page.Items {
+			response = srv.get(t, base+"/records/"+item.RowID)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var row api.PackageRecord
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &row))
+			var sender loadfile.Record
+			require.NoError(t, json.Unmarshal(row.RawJSON, &sender))
+			got = append(got, sender.DocID)
+		}
+		require.ElementsMatch(t, docIDs, got)
+		if absentRowID != "" {
+			response = srv.get(t, base+"/records/"+absentRowID)
+			require.Equal(t, http.StatusNotFound, response.Code, response.Body.String())
+		}
+		response = srv.get(t, base+"/receipts?after_row_id="+page.NextAfterRowID)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var end api.PackageReceiptPage
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &end))
+		require.Equal(t, []storepkg.PackageCommittedReceipt{}, end.Items)
+		require.Equal(t, page.NextAfterRowID, end.AfterRowID)
+		require.Empty(t, end.NextAfterRowID)
+		return page
+	}
+	before := read(srv)
+	if !restart {
+		return before
+	}
+	srv.ts.Close()
+	catalog.Server.Close()
+	require.NoError(t, catalog.Blobs.Close())
+	require.NoError(t, catalog.Close())
+	server, _ := newTestServerAt(t, filepath.Dir(catalog.DBPath), nil)
+	require.Equal(t, before, read(&testServer{ts: server}))
+	return before
 }
 
 func TestPackageImportPreservesRepeatedImageKeysAcrossPages(t *testing.T) {

@@ -11972,6 +11972,35 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    PackageCommittedReceipt:
+      additionalProperties: false
+      properties:
+        content_version_id:
+          format: uuid
+          type: string
+        load_file:
+          type: string
+        package_id:
+          format: uuid
+          type: string
+        row_id:
+          pattern: ^[0-9a-f]{64}$
+          type: string
+        row_ordinal:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - package_id
+        - row_id
+        - load_file
+        - row_ordinal
+        - content_version_id
+      type: object
+      x-go-type: store.PackageCommittedReceipt
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/store
+        name: store
     PackageContainer:
       additionalProperties: false
       properties:
@@ -12718,6 +12747,40 @@ components:
         - source_ref
       type: object
       x-go-type: api.PackagePreflightRequest
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    PackageReceiptPage:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/PackageReceiptPage.json
+          format: uri
+          readOnly: true
+          type: string
+        after_row_id:
+          maxLength: 64
+          type: string
+        items:
+          items:
+            $ref: "#/components/schemas/PackageCommittedReceipt"
+          maxItems: 250
+          type: array
+        limit:
+          format: int64
+          maximum: 250
+          minimum: 1
+          type: integer
+        next_after_row_id:
+          maxLength: 64
+          type: string
+      required:
+        - items
+        - limit
+      type: object
+      x-go-type: api.PackageReceiptPage
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
@@ -29733,6 +29796,44 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: List immutable package members
+  /api/v1/packages/by-id/{package_id}/receipts:
+    get:
+      operationId: listPackageImportReceipts
+      parameters:
+        - in: path
+          name: package_id
+          required: true
+          schema:
+            type: string
+        - explode: false
+          in: query
+          name: after_row_id
+          schema:
+            maxLength: 64
+            type: string
+        - explode: false
+          in: query
+          name: limit
+          schema:
+            default: 100
+            format: int64
+            maximum: 250
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PackageReceiptPage"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: List committed package import receipts
   /api/v1/packages/by-id/{package_id}/records/{row_id}:
     get:
       operationId: getPackageRecord

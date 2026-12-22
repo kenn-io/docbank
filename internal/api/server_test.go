@@ -56,7 +56,12 @@ const testWebURL = "http://docbank-0123456789abcdef0123456789abcdef.localhost:43
 // or wrong-key path set X-Api-Key explicitly (even to "") to opt out.
 func newTestServer(tb testing.TB, mutate func(*api.Deps)) (*httptest.Server, *testStore) {
 	tb.Helper()
-	s, key := newTestAPIServer(tb, mutate)
+	return newTestServerAt(tb, tb.TempDir(), mutate)
+}
+
+func newTestServerAt(tb testing.TB, dir string, mutate func(*api.Deps)) (*httptest.Server, *testStore) {
+	tb.Helper()
+	s, key := newTestAPIServerAt(tb, dir, mutate)
 	ts := httptest.NewServer(s.Server.Handler())
 	tb.Cleanup(ts.Close)
 	ts.Client().Transport = &apiKeyTransport{key: key, next: ts.Client().Transport}
@@ -93,7 +98,12 @@ func newBubbleTestServer(t *testing.T, mutate func(*api.Deps)) (*httptest.Server
 // advances once the handlers block; send requests with serveLoopback.
 func newTestAPIServer(tb testing.TB, mutate func(*api.Deps)) (*testStore, string) {
 	tb.Helper()
-	dir, err := filepath.EvalSymlinks(tb.TempDir())
+	return newTestAPIServerAt(tb, tb.TempDir(), mutate)
+}
+
+func newTestAPIServerAt(tb testing.TB, dir string, mutate func(*api.Deps)) (*testStore, string) {
+	tb.Helper()
+	dir, err := filepath.EvalSymlinks(dir)
 	require.NoError(tb, err)
 	dbPath := filepath.Join(dir, "docbank.db")
 	s, err := store.Open(tb.Context(), dbPath)

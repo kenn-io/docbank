@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-07
+last_edited: 2026-12-16
 title: CLI reference
 description: Every docbank command, with its flags, output formats, and error behavior.
 ---
@@ -196,6 +196,20 @@ If you reuse the same preflight and import options with `--operation-id`, a
 retry returns the original job. Use `list`, `show`, `members`, and `record` to
 browse retained packages and their immutable rows, with page limits of 50, 100,
 or 250.
+
+Not in the latest release yet
+
+```text
+docbank package receipts <package-id> [--after-row-id ID] [--limit 50|100|250] [--json]
+```
+
+`receipts` lists committed rows in row ID order, including those retained after
+a failed or cancelled import. Each line gives the source row number, row ID,
+retained content version ID, and quoted load file name. The default page size
+is 100. Pass `next_after_row_id` as `--after-row-id` to continue; a malformed
+cursor returns 422. Page after the import stops, since rows committed during it
+can sort before the cursor. `members` lists only the sealed snapshot and is
+empty without one.
 
 In the web application, you can import a ZIP of the same layout through
 **Import load files**. See the
