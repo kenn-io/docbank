@@ -450,12 +450,21 @@ func (s *Store) peopleByDisplayNameTx(ctx context.Context, tx *sql.Tx, candidate
 	return people, rows.Err()
 }
 
+// personLatestPhotoSQL selects when personID's newest visible photo evidence
+// was recorded, or NULL when there is none.
+func (s *Store) personLatestPhotoSQL(personID string, includeHidden bool) string {
+	joins, where := s.personPhotoSource(includeHidden)
+	return `(SELECT assertion.recorded_at FROM person_document_assertions assertion
+ ` + s.peopleJoin() + ` content_versions cv ON cv.version_id=assertion.content_version_id` + joins + where + `
+ AND assertion.person_id=` + personID + ` AND assertion.role='depicted' AND assertion.action='assert'
+ ORDER BY assertion.recorded_at DESC LIMIT 1)`
+}
+
 // peopleRecentTx probes each matching person's newest eligible evidence for
 // typed prefixes. Empty queries probe people with depicted assertions and
 // finish timestamp ties.
 func (s *Store) peopleRecentTx(ctx context.Context, tx *sql.Tx, candidates string, args []any, afterName, afterID, afterRecent string, limit int, visibleOnly, hideLocked, photosOnly bool, prefix string) ([]PersonSearchResult, error) {
 	d := metadataJSONDialect{postgres: s.postgresSchema != ""}
-	joins, where := s.personPhotoSource(!hideLocked)
 	walkCandidates, walkArgs := s.peopleCandidatesSQL(prefix, false, !hideLocked)
 	if visibleOnly && !photosOnly {
 		walkCandidates += "(persons.person_id=person.person_id OR " + personVisibleSQL("persons.person_id", len(walkArgs)+1) + ") AND "
@@ -467,10 +476,7 @@ func (s *Store) peopleRecentTx(ctx context.Context, tx *sql.Tx, candidates strin
 	query := `WITH depicted AS MATERIALIZED (
  SELECT DISTINCT person_id FROM person_document_assertions WHERE role='depicted' AND action='assert'
  ), latest AS MATERIALIZED (
- SELECT depicted.person_id, (SELECT assertion.recorded_at FROM person_document_assertions assertion
- ` + s.peopleJoin() + ` content_versions cv ON cv.version_id=assertion.content_version_id` + joins + where + `
- AND assertion.person_id=depicted.person_id AND assertion.role='depicted' AND assertion.action='assert'
- ORDER BY assertion.recorded_at DESC LIMIT 1) recorded_at FROM depicted
+ SELECT depicted.person_id, ` + s.personLatestPhotoSQL("depicted.person_id", !hideLocked) + ` recorded_at FROM depicted
  )
  SELECT persons.person_id,persons.display_name_folded,latest.recorded_at
  FROM latest
@@ -484,10 +490,7 @@ func (s *Store) peopleRecentTx(ctx context.Context, tx *sql.Tx, candidates strin
 	if prefix != "" {
 		matches, matchArgs := s.peopleCandidatesSQL(prefix, false, !hideLocked)
 		rankedSQL = `WITH own AS MATERIALIZED (
- SELECT persons.*, (SELECT assertion.recorded_at FROM person_document_assertions assertion
- ` + s.peopleJoin() + ` content_versions cv ON cv.version_id=assertion.content_version_id` + joins + where + `
- AND assertion.person_id=persons.person_id AND assertion.role='depicted' AND assertion.action='assert'
- ORDER BY assertion.recorded_at DESC LIMIT 1) own
+ SELECT persons.*, ` + s.personLatestPhotoSQL("persons.person_id", !hideLocked) + ` own
  FROM persons WHERE ` + matches + ` state<>'retired'),
  ranked AS (SELECT own.*,MAX(own) OVER (PARTITION BY display_name_folded) rank FROM own)
  `
