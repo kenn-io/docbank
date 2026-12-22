@@ -384,6 +384,7 @@ describe("exact selected-source preview", () => {
     ["UTF-8", [0xef, 0xbb, 0xbf, 0x66, 0xc3, 0xb6]],
     ["Windows-1252", [0x66, 0xf6]],
     ["Windows-1252 punctuation", [0x84, 0x66, 0xf6, 0x93], "„fö“"],
+    ["marked UTF-8 with a bad byte", [0xef, 0xbb, 0xbf, 0x66, 0xff], "f\uFFFD"],
   ])("decodes verified %s text", async (_encoding, encoded, want = "fö") => {
     const bytes = new Uint8Array(encoded);
     const blobHash = createHash("sha256").update(bytes).digest("hex");
