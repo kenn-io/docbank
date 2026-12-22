@@ -101,25 +101,25 @@ func (*nilTokenizer) Tokenize(string, int) ([]TokenBoundary, error) {
 	panic("typed nil tokenizer must not be called")
 }
 
-func testModelInput(t testing.TB) ModelInputContract {
-	t.Helper()
+func testModelInput(tb testing.TB) ModelInputContract {
+	tb.Helper()
 	contract, err := NewModelInputContract(ModelInputContractConfig{
 		Profile: ModelInputProfileCustom, CompatibilityID: "synthetic-space",
 		Document: ModelInputEncoder{Mode: ModelInputModeText, Template: "document: {{content}}"},
 		Query:    ModelInputEncoder{Mode: ModelInputModeText, Template: "query: {{content}}"},
 	})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return contract
 }
 
-func testInputPolicy(t testing.TB, budget, overlap int) InputPolicy {
-	t.Helper()
+func testInputPolicy(tb testing.TB, budget, overlap int) InputPolicy {
+	tb.Helper()
 	policy := InputPolicy{
 		Chunk: EmbeddingChunkPolicyV1{
 			ContextFingerprint: strings.Repeat("b", 64), Formatter: "evidence-text/v1",
 			MaxTokens: budget, OverlapTokens: overlap, TruncationPolicy: TruncationPolicyReject,
 		},
-		ModelInput: testModelInput(t), LexicalEvidenceFingerprint: strings.Repeat("a", 64),
+		ModelInput: testModelInput(tb), LexicalEvidenceFingerprint: strings.Repeat("a", 64),
 		MaxInputTokens: 256, MaxInputBytes: 4096,
 	}
 	useTokenizer(&policy, pairTokenizer())
@@ -944,8 +944,13 @@ type sourceChunkUnit struct {
 	tables  []SourceEvidenceTableV1
 }
 
-func testChunkEvidence(t *testing.T, units []sourceChunkUnit) NormalizedEvidenceV1 {
-	t.Helper()
+func testChunkEvidence(tb testing.TB, units []sourceChunkUnit) NormalizedEvidenceV1 {
+	tb.Helper()
+	return testChunkEvidenceWithLimit(tb, units, 4096)
+}
+
+func testChunkEvidenceWithLimit(tb testing.TB, units []sourceChunkUnit, maxTextBytes int) NormalizedEvidenceV1 {
+	tb.Helper()
 	sourceUnits := make([]SourceEvidenceUnitV1, len(units))
 	for index, unit := range units {
 		sourceUnits[index] = SourceEvidenceUnitV1{
@@ -954,10 +959,10 @@ func testChunkEvidence(t *testing.T, units []sourceChunkUnit) NormalizedEvidence
 		}
 	}
 	source := SourceEvidenceV1{ContractVersion: SourceEvidenceContractV1, Completeness: EvidenceComplete, Family: "pdf", UnitKind: EvidenceUnitPage, Units: sourceUnits}
-	policy, err := NewEvidencePolicy(4096)
-	require.NoError(t, err)
+	policy, err := NewEvidencePolicy(maxTextBytes)
+	require.NoError(tb, err)
 	evidence, err := NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return evidence
 }
 

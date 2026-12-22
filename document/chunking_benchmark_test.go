@@ -28,19 +28,7 @@ func BenchmarkBuildEmbeddingInputs(b *testing.B) {
 			for i := range units {
 				units[i].text = strings.Repeat("invoice ", tc.repeats)
 			}
-			sourceUnits := make([]SourceEvidenceUnitV1, len(units))
-			for i, unit := range units {
-				sourceUnits[i] = SourceEvidenceUnitV1{Order: i, Text: unit.text, Locator: SourceEvidenceLocatorV1{Kind: EvidenceLocatorPage, IndexOrigin: EvidenceIndexOriginOne, Start: int64(i + 1), End: int64(i + 1)}}
-			}
-			source := SourceEvidenceV1{ContractVersion: SourceEvidenceContractV1, Completeness: EvidenceComplete, Family: "pdf", UnitKind: EvidenceUnitPage, Units: sourceUnits}
-			ep, err := NewEvidencePolicy(1000000)
-			if err != nil {
-				b.Fatal(err)
-			}
-			evidence, err := NormalizeEvidenceV1(source, ep)
-			if err != nil {
-				b.Fatal(err)
-			}
+			evidence := testChunkEvidenceWithLimit(b, units, 1000000)
 			policy := testInputPolicy(b, 1024, 128)
 			useTokenizer(&policy, runeTokenizer("unicode-runes", true))
 			policy.MaxInputTokens = 4096
@@ -52,7 +40,6 @@ func BenchmarkBuildEmbeddingInputs(b *testing.B) {
 			limits.MaxTotalRenderedBytes = 1 << 30
 			limits.MaxFittingWorkTokens = 10000000
 			limits.MaxFittingWorkBytes = 1 << 30
-			b.ResetTimer()
 			for b.Loop() {
 				if _, err := BuildEmbeddingInputs(evidence, policy, limits); err != nil {
 					b.Fatal(err)
