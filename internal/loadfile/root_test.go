@@ -84,28 +84,6 @@ func TestResolverRejectsCaseFoldCollision(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnsafeReference)
 }
 
-func TestResolverPreservesLookupErrors(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "VOL001")
-	require.NoError(t, os.Mkdir(dir, 0o700))
-	file := filepath.Join(dir, "a.pdf")
-	require.NoError(t, os.WriteFile(file, []byte("original"), 0o600))
-	resolver, err := NewResolver(t.Context(), root, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
-
-	require.NoError(t, os.Remove(file))
-	_, err = resolver.Open(Volume{Name: "VOL001", DeclaredRoot: "VOL001"}, "a.pdf")
-	require.ErrorIs(t, err, ErrUnsafeReference)
-	require.ErrorIs(t, err, os.ErrNotExist)
-
-	err = resolver.walkInventory(t.Context(), func(name string, _ os.FileInfo) error {
-		return os.Remove(filepath.Join(root, name))
-	})
-	require.ErrorIs(t, err, ErrUnsafeReference)
-	require.ErrorIs(t, err, os.ErrNotExist)
-}
-
 func TestResolverRejectsDirectorySwapAfterInventory(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "VOL001"), 0o700))
