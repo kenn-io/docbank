@@ -26,6 +26,8 @@ docbank email mailbox watch mail-export
 docbank email mailbox receipts mail-export --after 0 --limit 100
 ```
 
+The import creates missing `--dest` folders; `--preview` does not.
+
 To retry an interrupted upload, pass the same `--id`, source bytes, and
 settings. Docbank checks verified chunks locally and skips them. By default,
 the import job uses `--id`. If you want to import the same source into another
