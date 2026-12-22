@@ -184,6 +184,15 @@ func TestSupportsTextExtractionMIME(t *testing.T) {
 		"application/xml; charset=utf-8",
 		"application/yaml",
 		"application/x-tex",
+		"application/x-ruby",
+		"text/x-ruby",
+		"application/x-shellscript",
+		"application/x-sh",
+		"text/x-shellscript",
+		"text/x-sh",
+		"application/x-subrip",
+		"application/x-srt",
+		"text/x-srt",
 	} {
 		require.True(t, SupportsTextExtractionMIME(mediaType), "expected %q to support text extraction", mediaType)
 	}
