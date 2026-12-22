@@ -666,7 +666,7 @@ Western European encoding Excel can use for CSV files. A file without a mark is
 read as UTF-8 if all of it is valid, and otherwise entirely as Windows-1252.
 Non-English words in other encodings are garbled in the index. When the daemon
 restarts, it retries files recorded as text that earlier releases skipped
-because they weren’t UTF-8. If an earlier web upload recorded a text file as
+because they weren't UTF-8. If an earlier web upload recorded a text file as
 binary, move it to the trash and upload it again, or replace it with
 `docbank document put <local-file> <path-or-id>` to keep its history.
 
