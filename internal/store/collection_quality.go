@@ -106,12 +106,12 @@ func (s *Store) CollectionQuality(ctx context.Context, id string, selection Cove
 			retErr = errors.Join(ErrQualityUnavailable, ctx.Err(), retErr)
 		}
 	}()
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return CollectionQuality{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	census, err := collectionQualityCensusTx(ctx, tx, id, selection)
+	census, err := collectionQualityCensusTx(ctx, tx, id, selection, s.postgresSchema != "")
 	if err != nil {
 		return CollectionQuality{}, err
 	}
@@ -151,15 +151,19 @@ const qualityProjectionCTE = `quality_projection AS (
 
 // Projection size includes fixed-width numeric storage and every selected
 // string's UTF-8 bytes. Check before scanning strings into application memory.
-const qualityProjectionBytes = `128+length(CAST(version_id AS BLOB))+length(CAST(blob_hash AS BLOB))+
- length(CAST(name AS BLOB))+length(CAST(media_type AS BLOB))+length(CAST(modified_at AS BLOB))+
- length(CAST(state AS BLOB))+length(CAST(attachment_id AS BLOB))+length(CAST(published_at AS BLOB))+
- length(CAST(build_id AS BLOB))+length(CAST(completeness AS BLOB))+length(CAST(waiter_id AS BLOB))+
- length(CAST(job_id AS BLOB))+length(CAST(waiter_state AS BLOB))+length(CAST(job_state AS BLOB))+
- length(CAST(waiter_updated_at AS BLOB))+length(CAST(job_updated_at AS BLOB))`
+func qualityProjectionBytes(postgres bool) string {
+	var expression strings.Builder
+	expression.WriteString("128")
+	for _, column := range []string{"version_id", "blob_hash", "name", "media_type", "modified_at",
+		"state", "attachment_id", "published_at", "build_id", "completeness", "waiter_id",
+		"job_id", "waiter_state", "job_state", "waiter_updated_at", "job_updated_at"} {
+		expression.WriteString("+" + documentCatalogByteLength(postgres, column))
+	}
+	return expression.String()
+}
 
-func collectionQualityCensusTx(ctx context.Context, q metadataQuerier, id string, selection CoverageSelection) (collectionQualityCensus, error) {
-	summary, err := collectionSummaryByID(ctx, q, id, false)
+func collectionQualityCensusTx(ctx context.Context, q metadataQuerier, id string, selection CoverageSelection, postgres bool) (collectionQualityCensus, error) {
+	summary, err := collectionSummaryByID(ctx, q, id, postgres)
 	collection := CollectionQualitySummary{Collection: summary, Coverage: ProcessingCoverage{Configuration: selection.Configuration, ProfileFingerprint: selection.ProfileFingerprint}}
 	if err != nil {
 		return collectionQualityCensus{}, err
@@ -181,9 +185,9 @@ func collectionQualityCensusTx(ctx context.Context, q metadataQuerier, id string
 	}
 	// Filter inside the membership relation so other collections' provenance is
 	// never read. Duplicate counting below still covers the whole vault.
-	cte := `WITH coverage_members AS (` + collectionMembershipSelect + ` AND p.ingest_id=?),` +
+	cte := `WITH coverage_members AS (` + collectionMembershipSelectSQL(postgres) + ` AND p.ingest_id=?),` +
 		CurrentContentMembershipCTE + `,
- ` + processingCoverageCTE() + `,
+ ` + processingCoverageCTEForBackend(postgres) + `,
  duplicate_counts AS (
   SELECT blob_hash,COUNT(*) references_count FROM current_content_members
   WHERE blob_hash IN (SELECT blob_hash FROM coverage_versions)
@@ -192,7 +196,8 @@ func collectionQualityCensusTx(ctx context.Context, q metadataQuerier, id string
  ` + qualityProjectionCTE
 	args := []any{id, selection.ProfileFingerprint, collection.Coverage.GenerationID}
 	var projectedBytes int64
-	if err := q.QueryRowContext(ctx, cte+` SELECT COALESCE(SUM(`+qualityProjectionBytes+`),0) FROM quality_projection`, args...).Scan(&projectedBytes); err != nil {
+	sizeQuery := cte + ` SELECT COALESCE(SUM(` + qualityProjectionBytes(postgres) + `),0) FROM quality_projection`
+	if err := q.QueryRowContext(ctx, bindCompiledRead(sizeQuery, postgres), args...).Scan(&projectedBytes); err != nil {
 		return collectionQualityCensus{}, err
 	}
 	if err := validateCollectionQualityBounds(collection.FileCount, projectedBytes); err != nil {
@@ -200,11 +205,11 @@ func collectionQualityCensusTx(ctx context.Context, q metadataQuerier, id string
 	}
 	// Duplicate counts have fixed width in the size bound; load them only for
 	// the admitted census, including matches outside the selected collection.
-	rows, err := q.QueryContext(ctx, cte+` SELECT node_id,version_id,p.blob_hash,name,media_type,modified_at,size,
+	rows, err := q.QueryContext(ctx, bindCompiledRead(cte+` SELECT node_id,version_id,p.blob_hash,name,media_type,modified_at,size,
  state,attachment_id,published_at,build_id,completeness,partial_success,truncated,lexical_segment_count,serving,
  waiter_id,job_id,waiter_state,job_state,waiter_updated_at,job_updated_at,COALESCE(d.references_count,1)
  FROM quality_projection p LEFT JOIN duplicate_counts d ON d.blob_hash=p.blob_hash
- ORDER BY node_id`, args...)
+ ORDER BY node_id`, postgres), args...)
 	if err != nil {
 		return collectionQualityCensus{}, err
 	}

@@ -258,7 +258,7 @@ func TestCollectionQualityCensusKeepsMetadataCoverageAndGenerationInOneSnapshot(
 		if err != nil {
 			return err
 		}
-		census, err := collectionQualityCensusTx(t.Context(), q, run.ID(), selection)
+		census, err := collectionQualityCensusTx(t.Context(), q, run.ID(), selection, false)
 		if err != nil {
 			return err
 		}
@@ -272,6 +272,59 @@ func TestCollectionQualityCensusKeepsMetadataCoverageAndGenerationInOneSnapshot(
 	require.Equal(t, CoverageCounts{Unprocessed: 1}, *after.Collection.Coverage.Counts)
 	require.Equal(t, int64(4), after.Collection.TotalBytes)
 	require.NotEqual(t, before.SourceFingerprint, after.SourceFingerprint)
+}
+
+// Both backends must produce this hand-counted report for the same files.
+func checkCollectionQualityReport(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s, run, nodes, profile := collectionCoverageFixtureWithStore(t, open(t), 5)
+	collectionCoveragePublish(t, s, nodes[0], profile, "complete")
+	collectionCoveragePublish(t, s, nodes[1], profile, "partial")
+	collectionCoverageFail(t, s, nodes[2], profile, false)
+	collectionCoveragePublish(t, s, nodes[4], profile, "none")
+	_, err := s.IngestFileExact(t.Context(), run, s.RootID(), "résumé.txt", fakeHash("c9"), 19, "text/plain", "résumé.txt", "")
+	require.NoError(t, err)
+	_, err = s.IngestFileExact(t.Context(), run, s.RootID(), "image.PDF", fakeHash("d7"), 0, "image/png", "image.PDF", "")
+	require.NoError(t, err)
+	_, err = s.CreateFile(t.Context(), s.RootID(), "outside.pdf", nodes[3].BlobHash, nodes[3].Size, nodes[3].MimeType)
+	require.NoError(t, err)
+	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=$1`, "2026-03-01T00:30:00+02:00")
+	require.NoError(t, err)
+	summary, err := s.CollectionByID(t.Context(), run.ID())
+	require.NoError(t, err)
+
+	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", profile.Fingerprint}, nil)
+	require.NoError(t, err)
+	require.Equal(t, summary, got.Collection.Collection)
+	require.Equal(t, int64(7), got.Collection.FileCount)
+	require.Equal(t, int64(119), got.Collection.TotalBytes)
+	require.NotEmpty(t, got.Collection.Coverage.GenerationID)
+	require.Equal(t, CoverageCounts{Complete: 1, Partial: 1, Failed: 1, Unprocessed: 3, None: 1}, *got.Collection.Coverage.Counts)
+	require.Equal(t, int64(1), got.ZeroBytes)
+	require.Equal(t, int64(1), got.Mismatches)
+	require.Equal(t, int64(1), got.DuplicateDocuments)
+	require.Equal(t, []QualityDimension{
+		{Field: "duplicates", Values: []QualityBucket{{"unique", 6}, {"duplicate", 1}}},
+		{Field: "extension", Values: []QualityBucket{{"pdf", 6}, {"txt", 1}}},
+		{Field: "media_family", Values: []QualityBucket{{"document", 5}, {"image", 1}, {"text", 1}}},
+		{Field: "media_type", Values: []QualityBucket{{"application/pdf", 5}, {"image/png", 1}, {"text/plain", 1}}},
+		{Field: "modified_month", Values: []QualityBucket{{"2026-02", 7}}},
+		{Field: "size", Values: []QualityBucket{{"(0,1KiB)", 6}, {"zero", 1}}},
+		{Field: "text_coverage", Values: []QualityBucket{{"unprocessed", 3}, {"complete", 1}, {"failed", 1}, {"none", 1}, {"partial", 1}}},
+	}, got.Dimensions)
+
+	unconfigured, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{}, []string{"text_coverage"})
+	require.NoError(t, err)
+	require.Nil(t, unconfigured.Collection.Coverage.Counts)
+	require.Equal(t, int64(7), qualityDimension(t, unconfigured, "text_coverage").Missing)
+
+	// One oversized media type must be refused before its row is read.
+	_, err = s.IngestFileExact(t.Context(), run, s.RootID(), "oversized.pdf", fakeHash("cc"), 1,
+		strings.Repeat("a", maxCollectionQualityBytes), "oversized.pdf", "")
+	require.NoError(t, err)
+	_, err = s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{}, []string{"extension"})
+	require.ErrorIs(t, err, ErrQualityTooLarge)
 }
 
 func qualityDimension(t *testing.T, quality CollectionQuality, field string) QualityDimension {

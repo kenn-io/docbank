@@ -62,14 +62,10 @@ func collectionGenerationTx(ctx context.Context, q metadataQuerier) (string, err
 	return generation.ID, nil
 }
 
-// processingCoverageCTE consumes coverage_members(node_id) and two bound
-// parameters (profile, generation). It emits one processing_coverage row per
-// exact live current version. Callers own both membership and the read snapshot.
+// processingCoverageCTEForBackend consumes coverage_members(node_id) and two
+// bound parameters (profile, generation). It emits one processing_coverage row
+// per exact live current version. Callers own membership and the read snapshot.
 // Build integrity is validated when staging, publishing, and restoring the catalog.
-func processingCoverageCTE() string {
-	return processingCoverageCTEForBackend(false)
-}
-
 func processingCoverageCTEForBackend(postgres bool) string {
 	return `coverage_selection AS (SELECT CAST(? AS TEXT) AS profile, CAST(? AS TEXT) AS generation),
 coverage_versions AS MATERIALIZED (
@@ -135,7 +131,7 @@ processing_coverage AS (
   COALESCE(b.build_id,'') build_id, COALESCE(b.completeness,'') completeness,
   COALESCE(b.partial_success,0) partial_success, COALESCE(b.truncated,0) truncated,
   COALESCE(b.lexical_segment_count,0) lexical_segment_count,
-  serving.build_id IS NOT NULL serving,
+  CASE WHEN serving.build_id IS NULL THEN 0 ELSE 1 END serving,
   COALESCE(attempt.waiter_id,'') waiter_id, COALESCE(attempt.job_id,'') job_id,
   COALESCE(attempt.waiter_state,'') waiter_state, COALESCE(attempt.job_state,'') job_state,
   COALESCE(attempt.waiter_updated_at,'') waiter_updated_at, COALESCE(attempt.job_updated_at,'') job_updated_at,
