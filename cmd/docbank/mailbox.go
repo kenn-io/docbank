@@ -54,10 +54,6 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > store.MailboxContainerBytes {
 				return store.ErrMailboxLimit
 			}
-			dir, err := c.MailboxDestination(cmd.Context(), dest)
-			if err != nil {
-				return err
-			}
 			hash, err := hashMailboxSource(cmd.Context(), file, info.Size())
 			if err != nil {
 				return err
@@ -94,6 +90,10 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 					SHA256      string `json:"sha256"`
 					Preview     any    `json:"preview"`
 				}{id, hash, sample})
+			}
+			dir, err := c.MailboxDestination(cmd.Context(), dest)
+			if err != nil {
+				return err
 			}
 			job, err := c.BeginMailboxJob(cmd.Context(), store.MailboxJobRequest{ID: jobID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: dir.ID, LabelTags: labelTags}})
 			if err != nil {

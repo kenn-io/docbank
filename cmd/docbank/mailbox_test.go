@@ -78,6 +78,11 @@ func TestMailboxUploadReusesMatchingChunks(t *testing.T) {
 func TestMailboxImportReusesSourceWithSeparateJob(t *testing.T) {
 	setupVaultHome(t)
 	source := writeSourceFile(t, "synthetic.mbox", "From sender@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n")
+	_, err := runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/cases/Second", "--preview")
+	require.NoError(t, err)
+	_, err = runCLI(t, "ls", "/cases")
+	require.ErrorIs(t, err, store.ErrNotFound)
+
 	var jobs []store.MailboxJob
 	for _, flags := range [][]string{{}, {}, {"--job-id", "second", "--dest", "/cases/Second"}} {
 		command := newMailboxCommand()
