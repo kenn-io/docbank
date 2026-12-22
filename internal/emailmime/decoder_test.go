@@ -50,22 +50,10 @@ func TestDecodeBodyLimitInsideRune(t *testing.T) {
 	require.Zero(t, countDiagnostic(part, document.EmailDiagnosticCharsetInvalid))
 }
 
-func TestDecodeRejectsMislabelledUTF16(t *testing.T) {
-	for _, label := range []string{"", "; charset=utf-8", "; charset=us-ascii", "; charset=x-unknown"} {
-		for _, body := range []string{"\xff\xfeA\x00", "\xfe\xff\x00A"} {
-			result := decodeFixture(t, "Content-Type: text/plain"+label+"\r\n\r\n"+body)
-			part := result.Evidence.Inventory.Parts[0]
-			require.Nil(t, part.BodyUTF8)
-			require.Equal(t, document.EmailDisplayFailed, result.Evidence.Inventory.Messages[0].Alternatives[0].DisplayState)
-			require.Equal(t, 1, countDiagnostic(part, document.EmailDiagnosticCharsetInvalid))
-			requireArtifact(t, result, "decoded_payload", body)
-		}
-	}
-}
-
 func TestDecodeRecoversMislabelledBody(t *testing.T) {
 	for _, tc := range []struct{ label, body, want string }{
 		{"", "caf\xe9", "café"},
+		{"", "\xff\xfeinvoice", "ÿþinvoice"},
 		{"; charset=us-ascii", "\x93final\x94", "“final”"},
 		{"; charset=ascii", "café", "café"},
 		{"; charset=ansi_x3.4-1968", "café", "café"},

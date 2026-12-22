@@ -2,7 +2,6 @@ package emailmime
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -84,23 +83,10 @@ func (d *decoder) deriveBody(partPath, mediaType, charsetName, payloadName strin
 
 type bodyRecovery struct {
 	transform.NopResetter
-	started, invalid, nonASCII bool
+	invalid, nonASCII bool
 }
 
 func (r *bodyRecovery) Transform(dst, src []byte, atEOF bool) (written, read int, err error) {
-	if !r.started {
-		if len(src) < 2 && !atEOF {
-			return 0, 0, transform.ErrShortSrc
-		}
-		if bytes.HasPrefix(src, []byte("\xff\xfe")) || bytes.HasPrefix(src, []byte("\xfe\xff")) {
-			return 0, 0, errors.New("unexpected UTF-16 byte-order mark")
-		}
-		r.started = true
-	}
-	return r.recoverText(dst, src, atEOF)
-}
-
-func (r *bodyRecovery) recoverText(dst, src []byte, atEOF bool) (written, read int, err error) {
 	for read < len(src) {
 		if !atEOF && !utf8.FullRune(src[read:]) {
 			return written, read, transform.ErrShortSrc
