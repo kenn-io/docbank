@@ -485,6 +485,24 @@ func TestBuildEmbeddingInputsDoesNotLeakFrontmatterOrProvenanceMetadata(t *testi
 	}
 }
 
+func TestBuildEmbeddingInputsAcceptsTokenizerReusingItsResult(t *testing.T) {
+	evidence := testChunkEvidence(t, []sourceChunkUnit{{text: "abcdefgh"}, {text: "ijk"}})
+	policy := testInputPolicy(t, 2, 0)
+	want, err := BuildEmbeddingInputs(evidence, policy, testGenerationLimits())
+	require.NoError(t, err)
+
+	var buffer []TokenBoundary
+	useTokenizer(&policy, &syntheticTokenizer{name: "synthetic-pairs", revision: "v1", monotonic: true,
+		tokenize: func(text string, limit int) ([]TokenBoundary, error) {
+			result, err := pairBoundaries(text, limit)
+			buffer = append(buffer[:0], result...)
+			return buffer, err
+		}})
+	got, err := BuildEmbeddingInputs(evidence, policy, testGenerationLimits())
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
 func TestBuildEmbeddingInputsRejectsUnboundedOrNoncanonicalTokenizerOutput(t *testing.T) {
 	evidence := testChunkEvidence(t, []sourceChunkUnit{{text: "AABB"}})
 	broken := func(tokens []TokenBoundary, err error) *syntheticTokenizer {

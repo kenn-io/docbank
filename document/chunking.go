@@ -242,7 +242,7 @@ func tokenizeEvidence(evidence NormalizedEvidenceV1, tokenizer Tokenizer) ([]emb
 		if err := validateTokenBoundaries(unitTokens, runeCount, remaining); err != nil {
 			return nil, nil, fmt.Errorf("tokenize evidence unit %d: %w", unitIndex, err)
 		}
-		unitTokensByIndex[unitIndex] = unitTokens
+		unitTokensByIndex[unitIndex] = slices.Clone(unitTokens)
 		total += len(unitTokens)
 	}
 	tokens := make([]embeddingToken, total)
