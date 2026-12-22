@@ -285,6 +285,10 @@ func TestWebPreviewDetectedTextMediaTypes(t *testing.T) {
 		mimeType string
 		content  string
 	}{
+		{name: "utf-16le", fileName: "notes.log", mimeType: "text/plain; charset=utf-16le", content: "\xff\xfea\x00"},
+		{name: "utf-16be", fileName: "notes.log", mimeType: "text/plain; charset=utf-16be", content: "\xfe\xff\x00a"},
+		{name: "iso-8859-1", fileName: "notes.log", mimeType: "text/plain; charset=iso-8859-1", content: "caf\xe9"},
+		{name: "windows-1252", fileName: "notes.log", mimeType: "text/plain; charset=windows-1252", content: "\x93hello\x94"},
 		{name: "ndjson", fileName: "events.jsonl", mimeType: "application/x-ndjson", content: "{\"seq\":1}\n"},
 		{name: "jsonl", fileName: "legacy.jsonl", mimeType: "application/jsonl", content: "{\"seq\":1}\n"},
 		{name: "xml", fileName: "feed.xml", mimeType: "application/xml", content: "<?xml version=\"1.0\"?><root/>\n"},

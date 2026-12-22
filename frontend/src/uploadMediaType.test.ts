@@ -96,6 +96,7 @@ describe("detectMediaType", () => {
     expect(detectMediaType("camera.nef", tiff, "")).toBe("image/x-nikon-nef");
     expect(detectMediaType("scan.tiff", tiff, "")).toBe("image/tiff");
     expect(detectMediaType("archive.gz", gzip, "")).toBe("application/gzip");
+    expect(detectMediaType("notes.txt", nulBinary, "text/plain")).toBe("application/octet-stream");
     expect(detectMediaType("notes", nulBinary, "text/plain")).toBe("application/octet-stream");
     expect(detectMediaType("payload", invalidUTF8, "")).toBe("application/octet-stream");
     expect(detectMediaType("camera.raf", nulBinary, "")).toBe("image/x-fuji-raf");

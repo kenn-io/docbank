@@ -568,7 +568,9 @@ func validateWebPreview(purpose, rawMediaType string, size int64) *Error {
 		mediaType == "application/x-ndjson" || mediaType == "application/xml" ||
 		mediaType == "application/yaml" || mediaType == "application/x-tex"
 	if text {
-		if charset != "" && charset != "utf-8" && charset != "us-ascii" {
+		switch charset {
+		case "", "utf-8", "us-ascii", "utf-16le", "utf-16be", "iso-8859-1", "windows-1252":
+		default:
 			return NewError(http.StatusUnprocessableEntity, "preview_unsupported",
 				"the selected text version uses an unsupported character set")
 		}

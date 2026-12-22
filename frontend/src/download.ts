@@ -383,7 +383,8 @@ export function previewEligibility(
     mediaType === "application/yaml" ||
     mediaType === "application/x-tex";
   if (text) {
-    if (charset && charset !== "utf-8" && charset !== "us-ascii") {
+    const charsets = ["utf-8", "us-ascii", "utf-16le", "utf-16be", "iso-8859-1", "windows-1252"];
+    if (charset && !charsets.includes(charset)) {
       throw new Error("The selected text version uses an unsupported character set.");
     }
     if (size > previewTextMaxBytes) {

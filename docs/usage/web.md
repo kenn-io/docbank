@@ -1516,9 +1516,10 @@ workflows.
 
 Original-file previews support text up to 16 MiB in the
 [encodings that search reads](searching.md#text-extraction) and PNG, JPEG, and
-WebP images up to 32 MiB, and animated WebP images may animate in the browser. Text
-whose stored media type names a character set other than UTF-8 or ASCII has no
-original-file preview. PDF and PNG page rendering accepts sources up to 64 MiB
+WebP images up to 32 MiB, and animated WebP images may animate in the browser.
+If the stored media type specifies a character set, the preview accepts only
+UTF-8, US-ASCII, UTF-16LE, UTF-16BE, ISO-8859-1, or Windows-1252.
+PDF and PNG page rendering accepts sources up to 64 MiB
 within the [page runtime limits](../architecture/page-images.md). Empty or larger sources
 offer verified download without a page preview. Other document, image, audio,
 video, and archive formats use verified download.
