@@ -739,7 +739,7 @@ func requireCatalogPageMatches(t *testing.T, s *Store, size int) {
 	defer func() { _ = tx.Rollback() }()
 	query, err := NormalizeDocumentCatalogQuery(DocumentCatalogQuery{PageSize: size})
 	require.NoError(t, err)
-	root, children, eligible, err := documentCatalogRoot(ctx, tx, s.RootID(), s.postgresSchema != "")
+	root, hasDirs, eligible, err := documentCatalogRoot(ctx, tx, s.RootID(), s.postgresSchema != "")
 	require.NoError(t, err)
 	require.True(t, eligible)
 	for _, traversal := range []DocumentCatalogTraversal{DocumentCatalogTraversalNext, DocumentCatalogTraversalPrevious} {
@@ -749,7 +749,7 @@ func requireCatalogPageMatches(t *testing.T, s *Store, size int) {
 			}
 			want, err := s.queryDocumentCatalogPage(ctx, tx, query, boundary, traversal, append(documentCatalogArgs(root.ID, "/"), false))
 			require.NoError(t, err)
-			got, served, err := s.queryBoundedTreePage(ctx, tx, query, root.ID, children, boundary, traversal)
+			got, served, err := s.queryBoundedTreePage(ctx, tx, query, root.ID, hasDirs, boundary, traversal)
 			require.NoError(t, err)
 			require.True(t, served)
 			require.Equal(t, want, got)

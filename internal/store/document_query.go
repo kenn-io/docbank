@@ -130,11 +130,11 @@ func (s *Store) ListDocuments(
 	defer func() { _ = tx.Rollback() }()
 
 	var root Node
-	var dirs []catalogEntry
+	var hasDirs bool
 	walk := false
 	if !normalized.SourcePresent && normalized.PathPrefix == "/" &&
 		normalized.Sort == DocumentCatalogSortPath && normalized.Direction == DocumentCatalogDirectionAscending {
-		root, dirs, walk, err = documentCatalogRoot(ctx, tx, s.rootID, s.postgresSchema != "")
+		root, hasDirs, walk, err = documentCatalogRoot(ctx, tx, s.rootID, s.postgresSchema != "")
 	} else {
 		root, err = s.nodeByPath(ctx, tx, normalized.PathPrefix)
 	}
@@ -143,7 +143,7 @@ func (s *Store) ListDocuments(
 	}
 	var page DocumentCatalogPage
 	if walk {
-		if page, walk, err = s.queryBoundedTreePage(ctx, tx, normalized, root.ID, dirs, boundary, traversal); err != nil {
+		if page, walk, err = s.queryBoundedTreePage(ctx, tx, normalized, root.ID, hasDirs, boundary, traversal); err != nil {
 			return DocumentCatalogPage{}, err
 		}
 	}
@@ -426,43 +426,23 @@ func documentCatalogOversizedNamesSQL(postgres bool, parent string) string {
 		strconv.Itoa(MaxDocumentCatalogNameCharacters) + `)`
 }
 
-// documentCatalogRootSQL loads root metadata, a bounded directory batch, and
-// the indexed oversized-file check in the same snapshot.
+// Count only enough directories to distinguish flat, walkable, and oversized roots.
 func documentCatalogRootSQL(postgres bool) string {
-	return `SELECT ` + nodeCols + `,COALESCE(child.id,0),COALESCE(child.name,''),
+	return `SELECT ` + nodeCols + `,
+ (SELECT COUNT(*) FROM (SELECT 1 FROM nodes WHERE parent_id=$1 AND trashed_at IS NULL AND kind='dir'
+ LIMIT ` + strconv.Itoa(maxDocumentCatalogDirectories+1) + `) child),
  ` + documentCatalogOversizedNamesSQL(postgres, "$1") + `
- FROM ` + nodeFrom + ` LEFT JOIN (SELECT id,name FROM nodes WHERE parent_id=$1 AND trashed_at IS NULL AND kind='dir'
- ORDER BY name LIMIT ` + strconv.Itoa(maxDocumentCatalogDirectories+1) + `) child ON TRUE WHERE n.id=$1`
+ FROM ` + nodeFrom + ` WHERE n.id=$1`
 }
 
-func documentCatalogRoot(ctx context.Context, tx *sql.Tx, rootID int64, postgres bool) (Node, []catalogEntry, bool, error) {
-	rows, err := tx.QueryContext(ctx, documentCatalogRootSQL(postgres), rootID)
-	if err != nil {
-		return Node{}, nil, false, fmt.Errorf("node %d: %w", rootID, err)
-	}
-	defer func() { _ = rows.Close() }()
-	var root Node
-	var children []catalogEntry
+func documentCatalogRoot(ctx context.Context, tx *sql.Tx, rootID int64, postgres bool) (Node, bool, bool, error) {
+	var count int
 	var longName bool
-	for rows.Next() {
-		var child catalogEntry
-		var name string
-		root, err = scanNode(rows, &child.id, &name, &longName)
-		if err != nil {
-			return Node{}, nil, false, err
-		}
-		if child.id != 0 {
-			child.path = "/" + name
-			children = append(children, child)
-		}
+	root, err := scanNode(tx.QueryRowContext(ctx, documentCatalogRootSQL(postgres), rootID), &count, &longName)
+	if err != nil {
+		return Node{}, false, false, err
 	}
-	if err := rows.Err(); err != nil {
-		return Node{}, nil, false, fmt.Errorf("reading document catalog root: %w", err)
-	}
-	if root.ID == 0 {
-		return Node{}, nil, false, ErrNotFound
-	}
-	return root, children, !longName && len(children) <= maxDocumentCatalogDirectories, nil
+	return root, count > 0, !longName && count <= maxDocumentCatalogDirectories, nil
 }
 
 func documentCatalogArgs(rootID int64, prefix string) []any {

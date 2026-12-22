@@ -14,9 +14,9 @@ type catalogEntry struct {
 }
 
 // Stop after the first directory beyond the budget. Flat vaults need no walk.
-func catalogTreeDirectories(ctx context.Context, tx *sql.Tx, root int64, rootChildren []catalogEntry, postgres bool) ([]catalogEntry, bool, error) {
+func catalogTreeDirectories(ctx context.Context, tx *sql.Tx, root int64, hasDirs bool, postgres bool) ([]catalogEntry, bool, error) {
 	dirs := []catalogEntry{{id: root, path: "/"}}
-	if len(rootChildren) == 0 {
+	if !hasDirs {
 		return dirs, true, nil
 	}
 	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE dirs(id,path) AS (
@@ -112,9 +112,9 @@ func catalogTreeCandidates(ctx context.Context, tx *sql.Tx, dirs []catalogEntry,
 	return candidates[:min(len(candidates), limit)], nil
 }
 
-func (s *Store) queryBoundedTreePage(ctx context.Context, tx *sql.Tx, query DocumentCatalogQuery, root int64, rootChildren []catalogEntry, boundary *DocumentCatalogPosition, traversal DocumentCatalogTraversal) (DocumentCatalogPage, bool, error) {
+func (s *Store) queryBoundedTreePage(ctx context.Context, tx *sql.Tx, query DocumentCatalogQuery, root int64, hasDirs bool, boundary *DocumentCatalogPosition, traversal DocumentCatalogTraversal) (DocumentCatalogPage, bool, error) {
 	postgres := s.postgresSchema != ""
-	dirs, safe, err := catalogTreeDirectories(ctx, tx, root, rootChildren, postgres)
+	dirs, safe, err := catalogTreeDirectories(ctx, tx, root, hasDirs, postgres)
 	if err != nil || !safe {
 		return DocumentCatalogPage{}, false, err
 	}
@@ -141,7 +141,6 @@ func (s *Store) queryBoundedTreePage(ctx context.Context, tx *sql.Tx, query Docu
 		}
 		opposite = len(witness) > 0
 		candidates = append(candidates, witness...)
-
 	}
 	var values []string
 	var args []any
