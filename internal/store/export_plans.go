@@ -262,7 +262,7 @@ func (s *Store) createExportPlan(ctx context.Context, owner string, r bundle.Pla
 					return err
 				}
 				d := bundle.Document{Member: m, Name: input.Name, MediaType: input.MediaType}
-				if err := setExportDocumentPath(ctx, tx, &d, paths); err != nil {
+				if err := setExportDocumentPath(ctx, tx, &d, input.parent, paths); err != nil {
 					return err
 				}
 				role, err := artifact.role()
@@ -437,7 +437,8 @@ func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Memb
 	var trash sql.NullString
 	var hash string
 	var size int64
-	err := q.QueryRowContext(ctx, `SELECT n.name,n.revision,n.trashed_at,v.mime_type,v.blob_hash,v.size FROM nodes n JOIN content_versions v ON v.node_id=n.id WHERE n.id=$1 AND v.version_id=$2`, m.NodeID, m.VersionID).Scan(&d.Name, &revision, &trash, &d.MediaType, &hash, &size)
+	var parent sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT n.parent_id,n.name,n.revision,n.trashed_at,v.mime_type,v.blob_hash,v.size FROM nodes n JOIN content_versions v ON v.node_id=n.id WHERE n.id=$1 AND v.version_id=$2`, m.NodeID, m.VersionID).Scan(&parent, &d.Name, &revision, &trash, &d.MediaType, &hash, &size)
 	if err != nil {
 		return d, err
 	}
@@ -447,7 +448,7 @@ func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Memb
 	if hash != m.SHA256 || size != m.Size || m.Revision != 0 && m.Revision != revision {
 		return d, bundle.ErrConflict
 	}
-	if err := setExportDocumentPath(ctx, q, &d, paths); err != nil {
+	if err := setExportDocumentPath(ctx, q, &d, parent, paths); err != nil {
 		return d, err
 	}
 	base := fmt.Sprintf("documents/%d/%s/", m.NodeID, m.VersionID)
@@ -492,12 +493,7 @@ func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Memb
 	return d, nil
 }
 
-func setExportDocumentPath(ctx context.Context, q metadataQuerier, d *bundle.Document, paths map[int64]string) error {
-	var parent sql.NullInt64
-	var name string
-	if err := q.QueryRowContext(ctx, `SELECT parent_id,name FROM nodes WHERE id=$1`, d.NodeID).Scan(&parent, &name); err != nil {
-		return err
-	}
+func setExportDocumentPath(ctx context.Context, q metadataQuerier, d *bundle.Document, parent sql.NullInt64, paths map[int64]string) error {
 	if !parent.Valid {
 		d.Path = "/"
 	} else {
@@ -508,11 +504,14 @@ func setExportDocumentPath(ctx context.Context, q metadataQuerier, d *bundle.Doc
 			if err != nil {
 				return err
 			}
-			if len(paths) < 1024 && len(parentPath) <= 4096 {
+			if len(parentPath) <= 4096 {
+				if len(paths) >= 1024 {
+					clear(paths)
+				}
 				paths[parent.Int64] = parentPath
 			}
 		}
-		d.Path = strings.TrimSuffix(parentPath, "/") + "/" + name
+		d.Path = strings.TrimSuffix(parentPath, "/") + "/" + d.Name
 	}
 	if len(d.Path)+len(d.Name) > bundle.MaxMemberBytes/2 {
 		return bundle.ErrLimit

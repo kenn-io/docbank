@@ -119,26 +119,44 @@ func writeCSVDocument(w *csv.Writer, d Document) error {
 }
 
 // CSVDocumentCounter measures spreadsheet projections with a reusable writer.
-// The MaxMetadataBytes/4 limit applies to the total across all calls, and after
-// one error every later call fails.
+// Callers limit the total.
 type CSVDocumentCounter struct {
-	counter *boundedWriter
-	writer  *csv.Writer
+	count  byteCounter
+	writer *csv.Writer
 }
 
+type byteCounter int64
+
+func (c *byteCounter) Write(p []byte) (int, error) {
+	*c += byteCounter(len(p))
+	return len(p), nil
+}
+
+// NewCSVDocumentCounter returns a counter for use across many documents.
 func NewCSVDocumentCounter() *CSVDocumentCounter {
-	counter := &boundedWriter{ctx: context.Background(), dst: io.Discard, limit: MaxMetadataBytes / 4}
-	return &CSVDocumentCounter{counter: counter, writer: csv.NewWriter(counter)}
+	c := &CSVDocumentCounter{}
+	c.writer = csv.NewWriter(&c.count)
+	return c
 }
 
+// DocumentBytes returns the size of d's spreadsheet rows.
 func (c *CSVDocumentCounter) DocumentBytes(d Document) (int64, error) {
-	before := c.counter.n
+	before := c.count
 	err := writeCSVDocument(c.writer, d)
 	c.writer.Flush()
 	if err != nil {
 		return 0, err
 	}
-	return c.counter.n - before, c.writer.Error()
+	return int64(c.count - before), c.writer.Error()
+}
+
+// CSVDocumentBytes measures the exact spreadsheet projection without buffering it.
+func CSVDocumentBytes(d Document) (int64, error) {
+	n, err := NewCSVDocumentCounter().DocumentBytes(d)
+	if err == nil && n > MaxMetadataBytes/4 {
+		return 0, ErrLimit
+	}
+	return n, err
 }
 
 // Write streams sources into a deterministic Store-only ZIP64 archive. Source
