@@ -3019,6 +3019,16 @@
         ...processingRows,
         ...nameRows.filter((row) => !processingRows.some((other) => other.node.id === row.node.id)),
       ];
+      // A name hit already lists its document, so its failed lookup loses nothing.
+      const unlisted = (failed: { id: number; cause: unknown }[]) =>
+        failed.find((lookup) => !nameRows.some((row) => row.node.id === lookup.id));
+      const lost = unlisted(baseFailed);
+      // With nothing to list, this is a failed search rather than an empty one.
+      if (lost && baseRows.length === 0 && nameRows.length === 0) {
+        handleLoadFailure(lost.cause, retry);
+        if (submitted) reportFailure(session, "search", lost.cause);
+        return;
+      }
       applySearchRows(
         withNames(baseRows),
         query,
@@ -3042,17 +3052,8 @@
             : "";
       loading = false;
       searchPending = false;
-      // A name hit already lists its document, so its failed lookup loses nothing.
-      const lost = baseFailed.find((failed) => !nameRows.some((row) => row.node.id === failed.id));
-      if (lost) {
-        // With nothing to list, this is a failed search rather than an empty one.
-        if (baseRows.length === 0 && nameRows.length === 0) {
-          handleLoadFailure(lost.cause, retry);
-          if (submitted) reportFailure(session, "search", lost.cause);
-          return;
-        }
-        error = "Some matching documents couldn't be loaded. Search again to retry.";
-      }
+      const incomplete = "Some matching documents couldn't be loaded. Search again to retry.";
+      if (lost) error = incomplete;
       // The base results are accepted, so the search counts however reranking ends.
       let outcome: { type: string; empty: boolean; receipt: generated.MissLogRequest } = {
         type: baseReport.actual_mode,
@@ -3105,8 +3106,9 @@
           !naturalRerank
         )
           return outcome;
-        if (rerankFailed.length > 0) throw rerankFailed[0]!.cause;
-        if (lost) error = "";
+        const rerankLost = unlisted(rerankFailed);
+        if (rerankLost) throw rerankLost.cause;
+        if (error === incomplete) error = "";
         applySearchRows(
           withNames(rerankedRows),
           query,
