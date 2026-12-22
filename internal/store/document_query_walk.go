@@ -76,11 +76,31 @@ func catalogTreeDirectories(ctx context.Context, tx *sql.Tx, root int64, rootChi
 	return dirs, true, nil
 }
 
-const catalogDirectoryFilesSQL = `SELECT id,name FROM nodes WHERE parent_id=$1 AND trashed_at IS NULL AND kind='file'
- ORDER BY kind,name LIMIT $2`
+const catalogFiles = `SELECT id,name FROM nodes WHERE parent_id=$1 AND trashed_at IS NULL AND kind='file'`
+const catalogDirectoryFilesSQL = catalogFiles + ` ORDER BY kind,name LIMIT $2`
 
-func catalogDirectoryFiles(ctx context.Context, tx *sql.Tx, dir catalogEntry, limit int) ([]catalogEntry, error) {
-	rows, err := tx.QueryContext(ctx, catalogDirectoryFilesSQL, dir.id, limit)
+func catalogDirectoryFiles(ctx context.Context, tx *sql.Tx, dir catalogEntry, limit int, boundary *DocumentCatalogPosition, previous bool) ([]catalogEntry, error) {
+	prefix := strings.TrimSuffix(dir.path, "/") + "/"
+	query := catalogDirectoryFilesSQL
+	args := []any{dir.id, limit}
+	if previous {
+		query = catalogFiles + " ORDER BY kind DESC,name DESC LIMIT $2"
+	}
+	if boundary != nil {
+		// Only ancestors of the cursor need a seek. In every other folder
+		// the prefix alone puts all its files on one side of the boundary.
+		if suffix, ok := strings.CutPrefix(boundary.Path, prefix); ok {
+			op, order := ">", "ASC"
+			if previous {
+				op, order = "<", "DESC"
+			}
+			query = catalogFiles + " AND (name,id) " + op + " ($2,$3) ORDER BY kind " + order + ",name " + order + " LIMIT $4"
+			args = []any{dir.id, suffix, boundary.NodeID, limit}
+		} else if (prefix < boundary.Path) != previous {
+			return nil, nil
+		}
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("querying document catalog children: %w", err)
 	}
@@ -92,7 +112,7 @@ func catalogDirectoryFiles(ctx context.Context, tx *sql.Tx, dir catalogEntry, li
 		if err := rows.Scan(&candidate.id, &name); err != nil {
 			return nil, fmt.Errorf("reading document catalog children: %w", err)
 		}
-		candidate.path = strings.TrimSuffix(dir.path, "/") + "/" + name
+		candidate.path = prefix + name
 		candidates = append(candidates, candidate)
 	}
 	if err := rows.Err(); err != nil {
@@ -102,31 +122,56 @@ func catalogDirectoryFiles(ctx context.Context, tx *sql.Tx, dir catalogEntry, li
 }
 
 // catalogTreeCandidates reads one bounded file batch per directory.
-func catalogTreeCandidates(ctx context.Context, tx *sql.Tx, dirs []catalogEntry, limit int) ([]catalogEntry, error) {
+func catalogTreeCandidates(ctx context.Context, tx *sql.Tx, dirs []catalogEntry, limit int, boundary *DocumentCatalogPosition, previous bool) ([]catalogEntry, error) {
 	var candidates []catalogEntry
 	for _, dir := range dirs {
-		batch, err := catalogDirectoryFiles(ctx, tx, dir, limit)
+		batch, err := catalogDirectoryFiles(ctx, tx, dir, limit, boundary, previous)
 		if err != nil {
 			return nil, err
 		}
 		candidates = append(candidates, batch...)
 	}
 	slices.SortFunc(candidates, func(a, b catalogEntry) int { return strings.Compare(a.path, b.path) })
+	if previous {
+		return candidates[max(0, len(candidates)-limit):], nil
+	}
 	return candidates[:min(len(candidates), limit)], nil
 }
 
-func (s *Store) queryBoundedTreePage(ctx context.Context, tx *sql.Tx, query DocumentCatalogQuery, root int64, rootChildren []catalogEntry) (DocumentCatalogPage, bool, error) {
+func (s *Store) queryBoundedTreePage(ctx context.Context, tx *sql.Tx, query DocumentCatalogQuery, root int64, rootChildren []catalogEntry, boundary *DocumentCatalogPosition, traversal DocumentCatalogTraversal) (DocumentCatalogPage, bool, error) {
 	postgres := s.postgresSchema != ""
 	dirs, safe, err := catalogTreeDirectories(ctx, tx, root, rootChildren, postgres)
 	if err != nil || !safe {
 		return DocumentCatalogPage{}, false, err
 	}
-	candidates, err := catalogTreeCandidates(ctx, tx, dirs, query.PageSize+1)
+	previous := traversal == DocumentCatalogTraversalPrevious
+	candidates, err := catalogTreeCandidates(ctx, tx, dirs, query.PageSize+1, boundary, previous)
 	if err != nil {
 		return DocumentCatalogPage{}, false, err
 	}
 	if len(candidates) == 0 {
 		return DocumentCatalogPage{Items: []DocumentSummary{}}, true, nil
+	}
+	// Probe across the actual page edge: the cursor file may have moved
+	// or disappeared. Project the witness too so versionless files fall back.
+	opposite := false
+	if boundary != nil {
+		edge := candidates[0]
+		if previous {
+			edge = candidates[len(candidates)-1]
+		}
+		position := DocumentCatalogPosition{Path: edge.path, NodeID: edge.id}
+		for _, dir := range dirs {
+			witness, err := catalogDirectoryFiles(ctx, tx, dir, 1, &position, !previous)
+			if err != nil {
+				return DocumentCatalogPage{}, false, err
+			}
+			if len(witness) > 0 {
+				candidates = append(candidates, witness[0])
+				opposite = true
+				break
+			}
+		}
 	}
 	var values []string
 	var args []any
@@ -142,9 +187,37 @@ func (s *Store) queryBoundedTreePage(ctx context.Context, tx *sql.Tx, query Docu
  SELECT n.id AS node_id,cv.version_id AS content_version_id,selected.path,n.name,
  COALESCE(cv.mime_type,'') AS media_type,cv.size,n.modified_at FROM selected JOIN nodes n ON n.id=selected.id
  LEFT JOIN content_versions cv ON cv.node_id=n.id AND cv.version_id=n.current_version_id
- )`+documentCatalogFirstPageProjection(postgres), args...)
+ )`+documentCatalogTreeProjection(postgres), args...)
 	if err != nil {
 		return DocumentCatalogPage{}, false, fmt.Errorf("querying document catalog page: %w", err)
 	}
-	return scanFirstDocumentCatalogPage(rows, query)
+	page, err := scanDocumentCatalogPage(rows, query, DocumentCatalogTraversalNext)
+	if err != nil {
+		return DocumentCatalogPage{}, false, err
+	}
+	for _, item := range page.Items {
+		if item.ContentVersionID == "" {
+			return DocumentCatalogPage{}, false, nil
+		}
+	}
+	if previous {
+		page.HasNext = opposite
+		if opposite {
+			page.Items = page.Items[:len(page.Items)-1]
+		}
+		page.HasPrevious = len(page.Items) > query.PageSize
+		if page.HasPrevious {
+			page.Items = page.Items[1:]
+		}
+	} else {
+		page.HasPrevious = opposite
+		if opposite {
+			page.Items = page.Items[1:]
+		}
+		page.HasNext = len(page.Items) > query.PageSize
+		if page.HasNext {
+			page.Items = page.Items[:query.PageSize]
+		}
+	}
+	return page, true, nil
 }

@@ -740,12 +740,19 @@ func requireCatalogPageMatches(t *testing.T, s *Store, size int) {
 	root, children, eligible, err := documentCatalogRoot(ctx, tx, s.RootID(), s.postgresSchema != "")
 	require.NoError(t, err)
 	require.True(t, eligible)
-	want, err := s.queryDocumentCatalogPage(ctx, tx, query, nil, DocumentCatalogTraversalNext, append(documentCatalogArgs(root.ID, "/"), false))
-	require.NoError(t, err)
-	got, served, err := s.queryBoundedTreePage(ctx, tx, query, root.ID, children)
-	require.NoError(t, err)
-	require.True(t, served)
-	require.Equal(t, want, got)
+	for _, traversal := range []DocumentCatalogTraversal{DocumentCatalogTraversalNext, DocumentCatalogTraversalPrevious} {
+		for _, boundary := range []*DocumentCatalogPosition{nil, {Path: "/a/file-100", NodeID: 1}, {Path: "/root-100", NodeID: 1}} {
+			if boundary == nil && traversal == DocumentCatalogTraversalPrevious {
+				continue
+			}
+			want, err := s.queryDocumentCatalogPage(ctx, tx, query, boundary, traversal, append(documentCatalogArgs(root.ID, "/"), false))
+			require.NoError(t, err)
+			got, served, err := s.queryBoundedTreePage(ctx, tx, query, root.ID, children, boundary, traversal)
+			require.NoError(t, err)
+			require.True(t, served)
+			require.Equal(t, want, got)
+		}
+	}
 }
 
 func TestDocumentCatalogBoundedTreePage(t *testing.T) {
@@ -834,7 +841,11 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	_, _, err = s.Trash(ctx, long.ID, long.Revision)
 	require.NoError(t, err)
 
-	// A fifth directory exhausts the fixed budget and uses the subtree query.
+	// Exhaust the directory budget and use the subtree query.
+	for i := 4; i < maxDocumentCatalogDirectories; i++ {
+		_, err = s.Mkdir(ctx, s.RootID(), fmt.Sprintf("extra-%03d", i))
+		require.NoError(t, err)
+	}
 	_, err = s.Mkdir(ctx, s.RootID(), "overflow")
 	require.NoError(t, err)
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -843,6 +854,10 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	require.False(t, eligible)
 	require.NoError(t, tx.Rollback())
+	for i := 4; i < maxDocumentCatalogDirectories; i++ {
+		_, _, err = s.TrashPath(ctx, fmt.Sprintf("/extra-%03d", i))
+		require.NoError(t, err)
+	}
 	for _, path := range []string{"/0-empty", "/1-empty", "/overflow"} {
 		_, _, err = s.TrashPath(ctx, path)
 		require.NoError(t, err)

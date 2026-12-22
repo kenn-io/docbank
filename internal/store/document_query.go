@@ -132,7 +132,7 @@ func (s *Store) ListDocuments(
 	var root Node
 	var dirs []catalogEntry
 	walk := false
-	if boundary == nil && !normalized.SourcePresent && normalized.PathPrefix == "/" &&
+	if !normalized.SourcePresent && normalized.PathPrefix == "/" &&
 		normalized.Sort == DocumentCatalogSortPath && normalized.Direction == DocumentCatalogDirectionAscending {
 		root, dirs, walk, err = documentCatalogRoot(ctx, tx, s.rootID, s.postgresSchema != "")
 	} else {
@@ -143,7 +143,7 @@ func (s *Store) ListDocuments(
 	}
 	var page DocumentCatalogPage
 	if walk {
-		if page, walk, err = s.queryBoundedTreePage(ctx, tx, normalized, root.ID, dirs); err != nil {
+		if page, walk, err = s.queryBoundedTreePage(ctx, tx, normalized, root.ID, dirs, boundary, traversal); err != nil {
 			return DocumentCatalogPage{}, err
 		}
 	}
@@ -406,15 +406,15 @@ func documentCatalogProjection(postgres bool) string {
   h.profile_fingerprint,h.attachment_id,a.build_id`
 }
 
-func documentCatalogFirstPageProjection(postgres bool) string {
+func documentCatalogTreeProjection(postgres bool) string {
 	return ` SELECT ` + documentCatalogProjection(postgres) + `,FALSE,FALSE,FALSE
  FROM page d LEFT JOIN rendition_heads h ON h.content_version_id=d.content_version_id
  LEFT JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
  ORDER BY d.path,d.node_id,h.profile_fingerprint,h.attachment_id`
 }
 
-// At most four folders are checked before falling back to the subtree query.
-const maxDocumentCatalogDirectories = 4
+// Bound directory probes below MaxWalkDepth so even a single chain fits.
+const maxDocumentCatalogDirectories = 192
 
 // Counting makes PostgreSQL use the partial index when it overestimates oversized names.
 func documentCatalogOversizedNamesSQL(postgres bool) string {
@@ -463,24 +463,6 @@ func documentCatalogRoot(ctx context.Context, tx *sql.Tx, rootID int64, postgres
 		return Node{}, nil, false, ErrNotFound
 	}
 	return root, children, !longName && len(children) <= maxDocumentCatalogDirectories, nil
-}
-
-// scanFirstDocumentCatalogPage keeps versionless files on the subtree path,
-// which skips them, and uses one extra document to set the next-page flag.
-func scanFirstDocumentCatalogPage(rows *sql.Rows, query DocumentCatalogQuery) (DocumentCatalogPage, bool, error) {
-	page, err := scanDocumentCatalogPage(rows, query, DocumentCatalogTraversalNext)
-	if err != nil {
-		return DocumentCatalogPage{}, false, err
-	}
-	for _, item := range page.Items {
-		if item.ContentVersionID == "" {
-			return DocumentCatalogPage{}, false, nil
-		}
-	}
-	if page.HasNext = len(page.Items) > query.PageSize; page.HasNext {
-		page.Items = page.Items[:query.PageSize]
-	}
-	return page, true, nil
 }
 
 func documentCatalogArgs(rootID int64, prefix string) []any {
