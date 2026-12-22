@@ -316,7 +316,8 @@ In `POST /processing/local/plans`, `/lanes`, and `/setup`, the optional
 `embedding_api_key_file` names a file on the daemon host that holds the
 embedding server's API key. The path must be absolute or start with `~/`, and
 the request must come from a loopback peer; other clients get `403`
-(`loopback_only`).
+(`loopback_only`). If the daemon can't use the file, it returns `422`
+(`validation`) with the reason.
 
 `GET /processing/profiles` returns an array of executable profiles with `name`,
 `fingerprint`, `rendition`, and `embedding_bindings`. An empty array means no

@@ -82,8 +82,8 @@ docbank processing local --embedding-server https://embedding.example.com/v1 --e
 Docbank saves the file's path, not the key, and reads the file for each request,
 so keep it in place. You can replace the key in the file without running setup
 again. Adding a key file to a server you already use, or moving the file, means
-running setup again and rebuilds the index. If you rerun setup without the flag,
-Docbank stops sending the key.
+running setup again and rebuilds the index. Pass the flag every time you run
+setup for a server that requires a key.
 
 For opt-in Nemotron 3.5 Embed 8B on a shared Kennembed server, select the Q4_K_M
 text model and its native vector width:
