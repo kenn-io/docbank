@@ -16,7 +16,7 @@ import (
 
 var findConflictsTool = toolDefinition{
 	name: "find_conflicts", title: "Find differing figures",
-	description: "Compare figures in matching sentences found by lexical search. Requires a profile and one scope; omit mode; limit 1–20. Skips ambiguous, incomplete, and name-only evidence. Check compared, truncated, and quoted sources; modified_at is catalog time. Conflicts are leads, not winners. See docbank_skills search for status meanings and verification.",
+	description: "Compare figures in matching sentences found by lexical search. Requires a profile and one scope; omit mode; limit 1–20. Skips ambiguous, incomplete, and name-only evidence. Check compared, truncated, and quoted sources; modified_at is catalog time. Conflicts are leads. See docbank_skills search.",
 	schemas:     findConflictsSchemas,
 }
 
