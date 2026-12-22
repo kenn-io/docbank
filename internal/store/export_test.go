@@ -316,3 +316,18 @@ func TestExportJobsClaimByCreationTimeThenID(t *testing.T) {
 		})
 	}
 }
+
+func TestExportPathCache(t *testing.T) {
+	s := newTestStore(t)
+	paths := make(map[int64]string)
+	for _, name := range []string{"one.txt", "two.txt"} {
+		n, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash("a1"), 12, "text/plain")
+		require.NoError(t, err)
+		d := bundle.Document{NodeID: n.ID, Name: name}
+		require.NoError(t, setExportDocumentPath(t.Context(), s.db, &d, paths))
+		expected, err := pathOf(t.Context(), s.db, n.ID)
+		require.NoError(t, err)
+		require.Equal(t, expected, d.Path)
+	}
+	require.Len(t, paths, 1)
+}

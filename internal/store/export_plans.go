@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"go.kenn.io/docbank/document"
@@ -174,6 +175,8 @@ func (s *Store) createExportPlan(ctx context.Context, owner string, r bundle.Pla
 		}
 		index := 0
 		csvBytes, directoryBytes := int64(1024), int64(1024)
+		csvCounter := bundle.NewCSVDocumentCounter()
+		paths := make(map[int64]string)
 		volumes := bundle.VolumeCursor{Limits: plan.VolumeLimits}
 		duplicates := bundle.DuplicateCursor{Policy: plan.DuplicatePolicy}
 		write := func(d bundle.Document) error {
@@ -205,7 +208,7 @@ func (s *Store) createExportPlan(ctx context.Context, owner string, r bundle.Pla
 			if plan.MetadataBytes > bundle.MaxMetadataBytes/2-(1<<20) {
 				return bundle.ErrLimit
 			}
-			csvSize, err := bundle.CSVDocumentBytes(d)
+			csvSize, err := csvCounter.DocumentBytes(d)
 			if err != nil {
 				return err
 			}
@@ -259,7 +262,7 @@ func (s *Store) createExportPlan(ctx context.Context, owner string, r bundle.Pla
 					return err
 				}
 				d := bundle.Document{Member: m, Name: input.Name, MediaType: input.MediaType}
-				if err := setExportDocumentPath(ctx, tx, &d); err != nil {
+				if err := setExportDocumentPath(ctx, tx, &d, paths); err != nil {
 					return err
 				}
 				role, err := artifact.role()
@@ -272,7 +275,7 @@ func (s *Store) createExportPlan(ctx context.Context, owner string, r bundle.Pla
 				}
 				return write(d)
 			}
-			return resolveExportDocumentRows(ctx, tx, m, r.Roles, publication, write)
+			return resolveExportDocumentRows(ctx, tx, m, r.Roles, publication, paths, write)
 		})
 		if err != nil {
 			return err
@@ -428,7 +431,7 @@ func exportPlanFingerprint(ctx context.Context, q metadataQuerier, p bundle.Plan
 	})
 }
 
-func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Member, policies []bundle.RolePolicy, generation string) (bundle.Document, error) {
+func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Member, policies []bundle.RolePolicy, generation string, paths map[int64]string) (bundle.Document, error) {
 	d := bundle.Document{Member: m, Roles: []bundle.Role{}}
 	var revision int64
 	var trash sql.NullString
@@ -444,7 +447,7 @@ func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Memb
 	if hash != m.SHA256 || size != m.Size || m.Revision != 0 && m.Revision != revision {
 		return d, bundle.ErrConflict
 	}
-	if err := setExportDocumentPath(ctx, q, &d); err != nil {
+	if err := setExportDocumentPath(ctx, q, &d, paths); err != nil {
 		return d, err
 	}
 	base := fmt.Sprintf("documents/%d/%s/", m.NodeID, m.VersionID)
@@ -489,11 +492,27 @@ func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Memb
 	return d, nil
 }
 
-func setExportDocumentPath(ctx context.Context, q metadataQuerier, d *bundle.Document) error {
-	var err error
-	d.Path, err = pathOf(ctx, q, d.NodeID)
-	if err != nil {
+func setExportDocumentPath(ctx context.Context, q metadataQuerier, d *bundle.Document, paths map[int64]string) error {
+	var parent sql.NullInt64
+	var name string
+	if err := q.QueryRowContext(ctx, `SELECT parent_id,name FROM nodes WHERE id=$1`, d.NodeID).Scan(&parent, &name); err != nil {
 		return err
+	}
+	if !parent.Valid {
+		d.Path = "/"
+	} else {
+		parentPath, ok := paths[parent.Int64]
+		if !ok {
+			var err error
+			parentPath, err = pathOf(ctx, q, parent.Int64)
+			if err != nil {
+				return err
+			}
+			if len(paths) < 1024 && len(parentPath) <= 4096 {
+				paths[parent.Int64] = parentPath
+			}
+		}
+		d.Path = strings.TrimSuffix(parentPath, "/") + "/" + name
 	}
 	if len(d.Path)+len(d.Name) > bundle.MaxMemberBytes/2 {
 		return bundle.ErrLimit

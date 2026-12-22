@@ -118,16 +118,30 @@ func writeCSVDocument(w *csv.Writer, d Document) error {
 	return nil
 }
 
-// CSVDocumentBytes measures the exact spreadsheet projection without buffering it.
-func CSVDocumentBytes(d Document) (int64, error) {
+// CSVDocumentCounter measures spreadsheet projections with a reusable writer.
+type CSVDocumentCounter struct {
+	counter *boundedWriter
+	writer  *csv.Writer
+}
+
+func NewCSVDocumentCounter() *CSVDocumentCounter {
 	counter := &boundedWriter{ctx: context.Background(), dst: io.Discard, limit: MaxMetadataBytes / 4}
-	writer := csv.NewWriter(counter)
-	err := writeCSVDocument(writer, d)
-	writer.Flush()
+	return &CSVDocumentCounter{counter: counter, writer: csv.NewWriter(counter)}
+}
+
+func (c *CSVDocumentCounter) DocumentBytes(d Document) (int64, error) {
+	before := c.counter.n
+	err := writeCSVDocument(c.writer, d)
+	c.writer.Flush()
 	if err != nil {
 		return 0, err
 	}
-	return counter.n, writer.Error()
+	return c.counter.n - before, c.writer.Error()
+}
+
+// CSVDocumentBytes measures the exact spreadsheet projection.
+func CSVDocumentBytes(d Document) (int64, error) {
+	return NewCSVDocumentCounter().DocumentBytes(d)
 }
 
 // Write streams sources into a deterministic Store-only ZIP64 archive. Source
