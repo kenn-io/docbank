@@ -2775,14 +2775,14 @@ Build large inputs with `slices.Repeat`, `bytes.Repeat`, `strings.Repeat`, or
 
 ## Verification contract
 
-Repository workflows use GitHub-hosted runners. The main CI workflow uses
-Ubuntu 26.04 for Linux jobs and Windows Server 2025 for Windows amd64. Windows
-arm64 uses `windows-11-vs2026-arm`. Each Windows architecture runs four package
+Outside the merge queue, repository workflows use GitHub-hosted runners. The
+main CI workflow uses Ubuntu 26.04 for Linux jobs and Windows Server 2025 for
+Windows amd64. Windows arm64 uses `windows-11-vs2026-arm`. Each Windows architecture runs four package
 shards. Pull requests and merge groups call `ci.yml` from `main`, so changes to
 that workflow take effect for pull requests and merge groups after merge.
 Workflow validation runs against the proposed workflow changes.
 
-The exception is the `CI gate` job in `ci-pr.yml`, which checks the CI
+`CI gate` in `ci-pr.yml` uses Namespace for every event. It checks the CI
 run's result and preserves schema records from the pull request or merge-group
 base. It runs on the Namespace profile `namespace-profile-linux-1cpu` so
 it does not wait in the GitHub-hosted queue after CI finishes. That profile
@@ -2792,6 +2792,13 @@ which disables workload access to Namespace features and APIs; GitHub fork
 approvals, token permissions, and secrets remain separate controls.
 
 ### Merge queue checks
+
+Merge queue jobs run on Namespace, because one job that waits for a hosted
+runner can hold the queue past its 60-minute limit. Give every job that runs on
+`merge_group` the same `runs-on` expression as `test` in `ci.yml`. Other events
+stay on hosted runners to limit cost. The `linux-4cpu` profile is Ubuntu 24.04, not 26.04. Pull request
+checks do not exercise this path; test a change to it on a temporary branch
+that replaces the event checks with constants, then start `ci.yml` manually.
 
 Every PR runs the full CI suite before it can join the merge queue, and every
 push to `main` runs it again. A merge group therefore runs only the Linux checks

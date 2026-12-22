@@ -1,6 +1,6 @@
 name: CI
 
-# PR and merge-group candidates run ci.yml@main on GitHub-hosted runners; ci.yml changes apply after merging to main.
+# PRs run ci.yml@main on GitHub-hosted runners and merge groups run it on Namespace; ci.yml changes apply after merging to main.
 on:
   pull_request:
   merge_group:
