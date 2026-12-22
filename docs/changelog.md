@@ -111,6 +111,13 @@ later are within the
 - Render unordered list bullets in Docbank-generated email PDFs (attachment
   inventories and HTML `<ul>` lists) as text glyphs instead of vector paths,
   allowing single-word native redaction masks instead of whole-page masks.
+- List committed package import rows and their retained content version IDs
+  even after a failed or cancelled import without a sealed snapshot using
+  `docbank package receipts <package-id>` and
+  `GET /api/v1/packages/by-id/{package_id}/receipts` (page after the import
+  stops, since rows committed mid-import can sort before the row-ID cursor).
+  See
+  [Check which package rows survived a stopped import](usage/importing.md#check-which-package-rows-survived-a-stopped-import).
 
 ### Bug fixes
 
