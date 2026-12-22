@@ -416,15 +416,9 @@ func TestWorkerUsesBatchedStartupSeedingOutsideMutationGate(t *testing.T) {
 
 func TestWorkerIndexesWindowsText(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
 	ctx := t.Context()
-	s, err := store.Open(ctx, filepath.Join(dir, "docbank.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(s), filepath.Join(dir, "blobs"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-	w, err := NewTextExtractWorker(s, blobs, func(_ context.Context, fn func() error) error { return fn() })
+	s, blobs := packageImportStorage(t, sqlitePackageImportCatalog)
+	w, err := NewTextExtractWorker(s, blobs, nil)
 	require.NoError(t, err)
 
 	for _, tc := range []struct {

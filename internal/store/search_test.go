@@ -2890,6 +2890,23 @@ func checkPendingAndFailedTextExtractions(t *testing.T, open func(*testing.T) *S
 	assert.Equal(t, textNode.ID, hits[0].Node.ID)
 }
 
+func TestSeedSkipsNewerUTF8Failure(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	hash := fakeHash("a9")
+	_, err := s.CreateFile(ctx, s.RootID(), "versioned.txt", hash, 10, "text/plain")
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 2,
+		Status: ExtractionFailed, Error: "content is not UTF-8 plain text",
+	}))
+	require.NoError(t, s.SeedTextExtractionQueue(ctx, "plain-text", 1))
+	pending, err := s.PendingTextExtractions(ctx, 10)
+	require.NoError(t, err)
+	require.Empty(t, pending)
+}
+
 // Mutation caught: accepting an older extractor result replaces newer cached
 // text and its serving projection with a version downgrade.
 func TestRecordExtractionRejectsVersionDowngrade(t *testing.T) {

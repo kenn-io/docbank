@@ -250,7 +250,7 @@ const legacyUTF8Failure = "content is not UTF-8 plain text"
 const textExtractionSeedDiscoveryQuery = `
 	SELECT v.version_id, v.blob_hash, COALESCE(v.mime_type, ''),
 	       CASE WHEN e.blob_hash IS NULL OR e.extractor_version < $1
-	            OR (e.status='failed' AND e.error=$2) THEN 1 ELSE 0 END
+	            OR (e.extractor_version=$1 AND e.status='failed' AND e.error=$2) THEN 1 ELSE 0 END
 	FROM content_versions v
 	CROSS JOIN nodes n
 	LEFT JOIN extracted_text e
@@ -260,7 +260,7 @@ const textExtractionSeedDiscoveryQuery = `
 	  AND v.version_id > $4
 	  AND (NOT EXISTS (SELECT 1 FROM text_searchable_versions sv WHERE sv.version_id=v.version_id)
 	       OR e.blob_hash IS NULL OR e.extractor_version < $1
-	       OR (e.status='failed' AND e.error=$2))
+	       OR (e.extractor_version=$1 AND e.status='failed' AND e.error=$2))
 	ORDER BY v.version_id
 	LIMIT $5`
 
