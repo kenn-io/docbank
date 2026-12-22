@@ -308,9 +308,11 @@ export function detectMediaType(
   const binary = sniffBinaryMediaType(head, ext);
   if (binary) return binary;
 
+  // Text in other encodings is still text, so a known extension wins over the UTF-8 check.
+  const refined = textExtensions[ext];
+  if (refined) return refined;
+
   if (isUTF8Text(head, truncated)) {
-    const refined = textExtensions[ext];
-    if (refined) return refined;
     if (normalizedBrowser && isTextFamilyMediaType(normalizedBrowser)) {
       return normalizedBrowser;
     }

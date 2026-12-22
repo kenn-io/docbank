@@ -325,13 +325,7 @@ export async function readVerifiedPreview(
       throw new Error("The received preview disagreed with the selected document.");
     }
     if (eligibility.kind === "text") {
-      let text: string;
-      try {
-        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      } catch {
-        throw new Error("The selected text preview is not valid UTF-8.");
-      }
-      return { kind: "text", text, mediaType: eligibility.mediaType };
+      return { kind: "text", text: decodePreviewText(bytes), mediaType: eligibility.mediaType };
     }
     const url = URL.createObjectURL(
       new Blob([Uint8Array.from(bytes).buffer], {
@@ -342,6 +336,17 @@ export async function readVerifiedPreview(
   } catch (cause) {
     if (prepared) await cancelPreparedDownload(session, prepared).catch(() => undefined);
     throw cause;
+  }
+}
+
+// Reads the encodings that search indexes.
+function decodePreviewText(bytes: Uint8Array<ArrayBuffer>): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
   }
 }
 

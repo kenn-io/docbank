@@ -96,8 +96,8 @@ describe("detectMediaType", () => {
     expect(detectMediaType("camera.nef", tiff, "")).toBe("image/x-nikon-nef");
     expect(detectMediaType("scan.tiff", tiff, "")).toBe("image/tiff");
     expect(detectMediaType("archive.gz", gzip, "")).toBe("application/gzip");
-    expect(detectMediaType("notes.txt", nulBinary, "text/plain")).toBe("application/octet-stream");
-    expect(detectMediaType("notes.md", invalidUTF8, "")).toBe("application/octet-stream");
+    expect(detectMediaType("notes", nulBinary, "text/plain")).toBe("application/octet-stream");
+    expect(detectMediaType("payload", invalidUTF8, "")).toBe("application/octet-stream");
     expect(detectMediaType("camera.raf", nulBinary, "")).toBe("image/x-fuji-raf");
     expect(detectMediaType("opaque.bin", nulBinary, "application/vnd.example.bin")).toBe(
       "application/vnd.example.bin",
@@ -117,7 +117,15 @@ describe("detectMediaType", () => {
     // Truncated prefix from a larger file stays valid UTF-8 text.
     expect(detectMediaType("notes.md", splitHead, "", true)).toBe("text/markdown");
     // The exact same incomplete tail in a complete file is invalid UTF-8 binary.
-    expect(detectMediaType("notes.md", splitHead, "", false)).toBe("application/octet-stream");
+    expect(detectMediaType("notes", splitHead, "", false)).toBe("application/octet-stream");
+  });
+
+  it.each([
+    ["bank.csv", [0x4d, 0xf6, 0x62, 0x65, 0x6c], "text/csv"],
+    ["notes.txt", [0xff, 0xfe, 0x66, 0x00, 0x6f, 0x00], "text/plain"],
+    ["notes.txt", [0xfe, 0xff, 0x00, 0x66, 0x00, 0x6f], "text/plain"],
+  ])("types %s that is not UTF-8 by its extension", (name, bytes, want) => {
+    expect(detectMediaType(name, new Uint8Array(bytes), "")).toBe(want);
   });
 
   it("falls back to extension or browser type for empty files", () => {
