@@ -665,8 +665,8 @@ func TestLocalTextServerFlags(t *testing.T) {
 		want string
 	}{
 		{[]string{"--embedding-api-key-file", "key"}, "must be provided together"},
-		{[]string{"--embedding-server", "http://example.test", "--embedding-model", "model", "--embedding-dimensions", "2", "--embedding-api-key-file="}, "--embedding-api-key-file"},
-		{[]string{"--embedding-server", "http://example.test", "--embedding-model", "model", "--embedding-dimensions", "2", "--embedding-api-key-file", filepath.Join(t.TempDir(), "missing")}, "--embedding-api-key-file"},
+		{[]string{"--embedding-server", "http://example.test", "--embedding-model", "model", "--embedding-dimensions", "2", "--embedding-api-key-file="}, "--embedding-api-key-file needs a file path"},
+		{[]string{"--embedding-server", "http://example.test", "--embedding-model", "model", "--embedding-dimensions", "2", "--embedding-api-key-file", filepath.Join(t.TempDir(), "missing")}, "--embedding-api-key-file: file is missing"},
 		{[]string{"--embedding-server", "http://example.test"}, "must be provided together"},
 		{[]string{"--embedding-server", "http://example.test", "--embedding-model", "model", "--embedding-dimensions", "2", "--server", "auto"}, "cannot be combined"},
 	} {

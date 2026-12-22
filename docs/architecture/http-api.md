@@ -312,6 +312,12 @@ coverage, search, and attachment-read routes, while selector reads and
 derivative purge require the master API credential. A rendition is a derived,
 readable representation of a document.
 
+In `POST /processing/local/plans`, `/lanes`, and `/setup`, the optional
+`embedding_api_key_file` names a file on the daemon host that holds the
+embedding server's API key. The path must be absolute or start with `~/`, and
+the request must come from a loopback peer; other clients get `403`
+(`loopback_only`).
+
 `GET /processing/profiles` returns an array of executable profiles with `name`,
 `fingerprint`, `rendition`, and `embedding_bindings`. An empty array means no
 profiles are executable, which is the default configuration. Pick one of the
@@ -3380,7 +3386,7 @@ include a `position` span:
 | `validation` | 400, 415, or 422 | malformed request (bad `If-Match`, paths, media type, multipart envelope, or generated validation) |
 | `precondition_required` | 428 | required `If-Match` header missing |
 | `host_forbidden` | 403 | Host is outside the configured authority allowlist |
-| `loopback_only` | 403 | server-path ingest, preflight, backup restore, or explicit backup `repo` called by a non-loopback peer |
+| `loopback_only` | 403 | server-path ingest, preflight, backup restore, explicit backup `repo`, or `embedding_api_key_file` sent by a non-loopback peer |
 | `digest_mismatch` / `size_mismatch` | 422 | uploaded file bytes disagree with the required declaration; no node/blob authority committed |
 | `too_large` | 413 | upload exceeded its declared size plus bounded multipart overhead |
 | `upload_timeout` | 408 | upload stopped sending data for five minutes |

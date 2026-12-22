@@ -2015,8 +2015,10 @@ Secrets are resolved once per process; restart the process to rotate them.
 ## Secret files
 
 `DOCBANK_API_KEY_FILE`, `DOCBANK_MCP_HTTP_TOKEN_FILE`, `docbank push
---api-key-file`, `[media] pdf_passwords_file`, and `[integrations.kata]
-api_key_file` follow one rule. A leading `~/` means your home folder. Errors
+--api-key-file`, `--embedding-api-key-file` for
+[an embedding server](usage/document-processing.md#set-up-local-text-search),
+`[media] pdf_passwords_file`, and `[integrations.kata] api_key_file` follow one
+rule. A leading `~/` means your home folder. Errors
 show neither the path nor the contents.
 
 On Linux and macOS:

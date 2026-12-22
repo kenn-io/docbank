@@ -43,7 +43,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			}
 			if keySet {
 				if strings.TrimSpace(keyFile) == "" {
-					return usageError(errors.New("--embedding-api-key-file requires a path"))
+					return usageError(errors.New("--embedding-api-key-file needs a file path"))
 				}
 				if !strings.HasPrefix(keyFile, "~/") {
 					absolute, err := filepath.Abs(keyFile)
@@ -57,7 +57,7 @@ func newProcessingLocalCommand() *cobra.Command {
 					return usageError(fmt.Errorf("--embedding-api-key-file: %w", err))
 				}
 				if !openaicompat.ValidSecret(key) {
-					return usageError(errors.New("--embedding-api-key-file contains an invalid bearer token"))
+					return usageError(errors.New("--embedding-api-key-file: file must contain only the API key, using letters, digits, and -._~+/, with = only at the end"))
 				}
 			}
 			request := api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions, EmbeddingAPIKeyFile: keyFile}
@@ -90,7 +90,7 @@ func newProcessingLocalCommand() *cobra.Command {
 				if code, _ := daemonconn.ProblemCode(err); plan.Target != nil && code == "embedding_runtime_unavailable" {
 					hint := fmt.Sprintf("The embedding server choice was not saved. Your current setup stays active. Check that %s is running and reachable from this computer, then run this command again.", plan.Target.EmbeddingServer)
 					if keySet {
-						hint += " Check that the server accepts the key."
+						hint += " If the server is running, check that it accepts the key in your --embedding-api-key-file."
 					}
 					return withHint(err, hint)
 				}
@@ -118,7 +118,7 @@ func newProcessingLocalCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "print JSON lane report with --dry-run")
 	cmd.Flags().StringVar(&server, "server", "auto", "embedding server: auto or local")
 	cmd.Flags().StringVar(&embeddingServer, "embedding-server", "", "embedding server URL")
-	cmd.Flags().StringVar(&keyFile, "embedding-api-key-file", "", "private file containing the embedding server API key")
+	cmd.Flags().StringVar(&keyFile, "embedding-api-key-file", "", "read the embedding server's API key from this private file")
 	cmd.Flags().StringVar(&embeddingModel, "embedding-model", "", "embedding model")
 	cmd.Flags().IntVar(&embeddingDimensions, "embedding-dimensions", 0, "embedding dimensions")
 	return cmd

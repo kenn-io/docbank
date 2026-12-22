@@ -70,6 +70,21 @@ media unchanged. The preview lists each moved profile and the providers retained
 within consented profiles, with reasons.
 If nothing can move, the command saves nothing and exits with an error.
 
+If the server requires an API key, save the key in a
+[secret file](../configuration.md#secret-files) and pass its path:
+
+Not in the latest release yet
+
+```bash
+docbank processing local --embedding-server https://embedding.example.com/v1 --embedding-model gemini-embedding-2 --embedding-dimensions 3072 --embedding-api-key-file ~/.config/embedding/api.key
+```
+
+Docbank saves the file's path, not the key, and reads the file for each request,
+so keep it in place. You can replace the key in the file without running setup
+again. Adding a key file to a server you already use, or moving the file, means
+running setup again and rebuilds the index. If you rerun setup without the flag,
+Docbank stops sending the key.
+
 For opt-in Nemotron 3.5 Embed 8B on a shared Kennembed server, select the Q4_K_M
 text model and its native vector width:
 
