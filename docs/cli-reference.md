@@ -1650,8 +1650,8 @@ its URL, model, and vector width without `--server`:
 docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>
 ```
 
-If the server requires an API key, add the path of a
-[secret file](configuration.md#secret-files) that holds it:
+If the server requires an API key, add the path, absolute or
+starting with `~/`, of a [secret file](configuration.md#secret-files) that holds it:
 
 Not in the latest release yet
 

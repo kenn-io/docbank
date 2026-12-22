@@ -71,7 +71,8 @@ within consented profiles, with reasons.
 If nothing can move, the command saves nothing and exits with an error.
 
 If the server requires an API key, save the key in a
-[secret file](../configuration.md#secret-files) and pass its path:
+[secret file](../configuration.md#secret-files) and pass its path, absolute or
+starting with `~/`:
 
 Not in the latest release yet
 
@@ -81,9 +82,9 @@ docbank processing local --embedding-server https://embedding.example.com/v1 --e
 
 Docbank saves the file's path, not the key, and reads the file for each request,
 so keep it in place. You can replace the key in the file without running setup
-again. Adding a key file to a server you already use, or moving the file, means
-running setup again and rebuilds the index. Pass the flag every time you run
-setup for a server that requires a key.
+again. If you add a key file to a server you already use, or move the file, run
+setup again; it reuses stored vectors. Pass the flag every time you run setup
+for a server that requires a key.
 
 For opt-in Nemotron 3.5 Embed 8B on a shared Kennembed server, select the Q4_K_M
 text model and its native vector width:
@@ -118,7 +119,7 @@ again. Invalid server settings return the same error as setup. The report leaves
 and run it again.
 
 Use HTTPS for public servers. HTTP supports loopback, private, and shared
-network addresses.
+network addresses, and sends the API key unencrypted.
 
 Setup checks the server, grants consent, rebuilds each profile, saves the choice,
 and restarts the daemon. If the check fails, the previous consent and choice stay
