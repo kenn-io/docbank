@@ -79,6 +79,9 @@ func (v *RowValidator) Add(d Document) error {
 		}
 		v.parent, v.children, v.paths = d, 0, map[string]bool{}
 		v.members++
+		if err := validateOKFRoles(v.Plan, d); err != nil {
+			return err
+		}
 		embedded, err := validatePhotoRoles(v.Plan, d)
 		if err != nil {
 			return err

@@ -1352,6 +1352,13 @@ photos require an unlock for both routes.
 members, and `POST /exports/plans` accepts the `photo_rendered` role with
 `photo_render` settings for JPEG or PNG, quality, long edge, image metadata,
 and GPS removal. Existing Jobs and ZIP tickets deliver the reviewed artifacts.
+The `okf_markdown` role selects one exact retained rendition using the `okf`
+option. Its header source link is `GET /versions/{version_id}/content` under
+the configured public origin. That route requires an API key; it rejects
+browser sessions with `403 web_session_read_only`. Its `generated` event is
+included only when the retained receipt, execution authorization, and selected
+profile substantiate the producer.
+Preparation refuses more than 256 tags or 16 KiB of tag IDs and names.
 Image metadata settings control EXIF/XMP, while the verified ZIP keeps original
 filenames, vault paths, and source hashes. For details, see
 [Export photos](../usage/export-bundles.md#export-photos).

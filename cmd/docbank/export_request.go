@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 )
 
 type exportPreviewRequest struct {
+	OKF               *bundle.OKFExport            `json:"okf,omitzero"`
 	PhotoRender       *bundle.PhotoRenderProfile   `json:"photo_render,omitzero"`
 	Photos            *bundle.PhotoExportSelection `json:"photos,omitzero"`
 	SourceOperationID string                       `json:"source_operation_id"`
@@ -44,6 +46,13 @@ func readExportRequest(path string) (exportPreviewRequest, error) {
 	if len(raw) > 1<<20 {
 		return request, usageError(errors.New("request JSON exceeds 1 MiB"))
 	}
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return request, usageError(fmt.Errorf("invalid export request JSON: %w", err))
+	}
+	if value, ok := fields["okf"]; ok && value.Kind() == 'n' {
+		return request, usageError(errors.New("okf must not be null"))
+	}
 	if err := json.Unmarshal(raw, &request, json.RejectUnknownMembers(true)); err != nil {
 		return request, usageError(fmt.Errorf("invalid export request JSON: %w", err))
 	}
@@ -56,6 +65,11 @@ func validateExportRequest(request exportPreviewRequest) error {
 	}
 	if err := validateExportID("plan_operation_id", request.PlanOperationID); err != nil {
 		return err
+	}
+	if request.OKF != nil {
+		if request.PhotoRender != nil || request.Photos != nil || len(request.Members) != 1 || request.Members[0].Revision < 1 {
+			return usageError(errors.New("okf requires one revision-pinned member; photos are excluded"))
+		}
 	}
 	if request.PhotoRender != nil {
 		if len(request.Members) > bundle.MaxPhotoExportMembers {
