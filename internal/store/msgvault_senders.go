@@ -194,14 +194,11 @@ func (c msgvaultClaims) bindings(ctx context.Context, tx *sql.Tx, key string) ([
 		return peopleBoundToActorKeyTx(ctx, tx, key)
 	}
 	resolution, err := resolvePersonUIDTx(ctx, tx, "msgvault", r.ArchiveID, r.Value)
-	if errors.Is(err, ErrNotFound) {
-		var unlinked bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM person_external_identities
- WHERE system='msgvault' AND archive_id=$1 AND uid=$2 AND uid_state='unlinked')`, r.ArchiveID, r.Value).Scan(&unlinked)
-		if err != nil || !unlinked {
-			return nil, err
-		}
+	if errors.Is(err, errPersonUIDSuppressed) {
 		return []Person{{State: personStateRetired}}, nil
+	}
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err

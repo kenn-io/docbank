@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"database/sql"
 	"strings"
 	"testing"
 
@@ -59,6 +60,48 @@ func checkMsgvaultSender(t *testing.T, s *Store) {
 	after, err := s.NodeByID(ctx, node.ID)
 	require.NoError(t, err)
 	require.Equal(t, node, after)
+}
+
+func checkMsgvaultSenderSuppression(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := t.Context()
+	archive := fakeHash("b2")
+	link := func(uid string) Person {
+		person, err := s.CreatePerson(ctx, "Sender "+uid, "operator")
+		require.NoError(t, err)
+		_, err = s.LinkExternalIdentity(ctx, PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: archive, UID: uid, UIDKind: "vcard_uid", UIDState: "current"}, person.Revision)
+		require.NoError(t, err)
+		person, _, err = s.PersonByID(ctx, person.PersonID)
+		require.NoError(t, err)
+		return person
+	}
+	unlinked := link("unlinked-new")
+	require.NoError(t, s.RecordExternalUIDAliases(ctx, "msgvault", archive, "unlinked-new", []string{"unlinked-old"}))
+	require.NoError(t, s.UnlinkExternalIdentity(ctx, "msgvault", archive, "unlinked-new", unlinked.Revision))
+	retired := link("retired-person")
+	_, err := s.RetirePerson(ctx, retired.PersonID, retired.Revision)
+	require.NoError(t, err)
+	current := link("linked-new")
+	require.NoError(t, s.RecordExternalUIDAliases(ctx, "msgvault", archive, "linked-new", []string{"linked-old"}))
+
+	for uid, want := range map[string][]string{
+		"unlinked-old": {personStateRetired}, "unlinked-new": {personStateRetired}, "retired-person": {personStateRetired},
+		"linked-old": {current.State}, "never-seen": {},
+	} {
+		claim := metadataMsgvaultSender{ArchiveID: archive, Kind: "vcard_uid", Value: uid}
+		actor, err := claim.actor()
+		require.NoError(t, err)
+		claims := msgvaultClaims{uids: map[string]metadataMsgvaultSender{actor.ActorKey: claim}}
+		states := []string{}
+		require.NoError(t, s.withReadTx(ctx, func(tx *sql.Tx) error {
+			people, err := claims.bindings(ctx, tx, actor.ActorKey)
+			for _, person := range people {
+				states = append(states, person.State)
+			}
+			return err
+		}))
+		require.Equal(t, want, states, uid)
+	}
 }
 
 func TestMsgvaultSenderMetadata(t *testing.T) {
