@@ -142,7 +142,7 @@ func BuildEmbeddingInputs(evidence NormalizedEvidenceV1, policy InputPolicy, lim
 		Version: EmbeddingInputGenerationVersion, EvidenceChecksum: evidence.Checksum, Chunk: policy.Chunk,
 		ModelInputFingerprint: policy.ModelInput.Fingerprint, LexicalEvidenceFingerprint: policy.LexicalEvidenceFingerprint,
 		MaxInputTokens: policy.MaxInputTokens, MaxInputBytes: policy.MaxInputBytes,
-		Inputs: make([]GeneratedEmbeddingInput, 0, min(limits.MaxInputs, len(tokens))),
+		Inputs: make([]GeneratedEmbeddingInput, 0, min(limits.MaxInputs, len(tokens), len(evidence.Units)+len(tokens)/(policy.Chunk.MaxTokens-policy.Chunk.OverlapTokens))),
 	}
 	if policy.Chunk.Formatter == RenditionChunkHeadingsFormatter {
 		result.Version = EmbeddingInputGenerationHeadingsVersion
@@ -221,14 +221,14 @@ type embeddingToken struct {
 // tokenizeEvidence pre-tokenizes every unit separately so candidate cuts never
 // combine natural units. naturalEnds[i] marks token index i as a preferred cut.
 func tokenizeEvidence(evidence NormalizedEvidenceV1, tokenizer Tokenizer) ([]embeddingToken, []bool, error) {
-	tokens := make([]embeddingToken, 0, min(maxEmbeddingTokensPerGeneration, len(evidence.Units)))
-	var naturalEnds []bool
+	unitTokensByIndex := make([][]TokenBoundary, len(evidence.Units))
+	total := 0
 	for unitIndex, unit := range evidence.Units {
 		runeCount := utf8.RuneCountInString(unit.Text)
 		if runeCount == 0 {
 			continue
 		}
-		remaining := maxEmbeddingTokensPerGeneration - len(tokens)
+		remaining := maxEmbeddingTokensPerGeneration - total
 		if remaining < 1 {
 			return nil, nil, ErrTokenizerLimit
 		}
@@ -242,12 +242,25 @@ func tokenizeEvidence(evidence NormalizedEvidenceV1, tokenizer Tokenizer) ([]emb
 		if err := validateTokenBoundaries(unitTokens, runeCount, remaining); err != nil {
 			return nil, nil, fmt.Errorf("tokenize evidence unit %d: %w", unitIndex, err)
 		}
-		base := len(tokens)
+		unitTokensByIndex[unitIndex] = slices.Clone(unitTokens)
+		total += len(unitTokens)
+	}
+	tokens := make([]embeddingToken, total)
+	var naturalEnds []bool
+	if total > 0 {
+		naturalEnds = make([]bool, total+1)
+	}
+	base := 0
+	for unitIndex, unit := range evidence.Units {
+		unitTokens := unitTokensByIndex[unitIndex]
+		if len(unitTokens) == 0 {
+			continue
+		}
+		runeCount := utf8.RuneCountInString(unit.Text)
 		unitEnd := base + len(unitTokens)
 		cuts := naturalRuneEnds(unit, runeCount)
-		naturalEnds = append(naturalEnds, make([]bool, unitEnd+1-len(naturalEnds))...)
 		for localIndex, token := range unitTokens {
-			tokens = append(tokens, embeddingToken{unitIndex: unitIndex, start: token.Start, end: token.End, unitEnd: unitEnd})
+			tokens[base+localIndex] = embeddingToken{unitIndex: unitIndex, start: token.Start, end: token.End, unitEnd: unitEnd}
 			_, natural := cuts[token.End]
 			naturalEnds[base+localIndex+1] = natural
 		}
@@ -262,6 +275,7 @@ func tokenizeEvidence(evidence NormalizedEvidenceV1, tokenizer Tokenizer) ([]emb
 			runeIndex++
 		}
 		tokens[unitEnd-1].byteEnd = len(unit.Text)
+		base = unitEnd
 	}
 	return tokens, naturalEnds, nil
 }

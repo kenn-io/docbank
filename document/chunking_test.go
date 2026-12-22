@@ -101,25 +101,25 @@ func (*nilTokenizer) Tokenize(string, int) ([]TokenBoundary, error) {
 	panic("typed nil tokenizer must not be called")
 }
 
-func testModelInput(t *testing.T) ModelInputContract {
-	t.Helper()
+func testModelInput(tb testing.TB) ModelInputContract {
+	tb.Helper()
 	contract, err := NewModelInputContract(ModelInputContractConfig{
 		Profile: ModelInputProfileCustom, CompatibilityID: "synthetic-space",
 		Document: ModelInputEncoder{Mode: ModelInputModeText, Template: "document: {{content}}"},
 		Query:    ModelInputEncoder{Mode: ModelInputModeText, Template: "query: {{content}}"},
 	})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return contract
 }
 
-func testInputPolicy(t *testing.T, budget, overlap int) InputPolicy {
-	t.Helper()
+func testInputPolicy(tb testing.TB, budget, overlap int) InputPolicy {
+	tb.Helper()
 	policy := InputPolicy{
 		Chunk: EmbeddingChunkPolicyV1{
 			ContextFingerprint: strings.Repeat("b", 64), Formatter: "evidence-text/v1",
 			MaxTokens: budget, OverlapTokens: overlap, TruncationPolicy: TruncationPolicyReject,
 		},
-		ModelInput: testModelInput(t), LexicalEvidenceFingerprint: strings.Repeat("a", 64),
+		ModelInput: testModelInput(tb), LexicalEvidenceFingerprint: strings.Repeat("a", 64),
 		MaxInputTokens: 256, MaxInputBytes: 4096,
 	}
 	useTokenizer(&policy, pairTokenizer())
@@ -483,6 +483,24 @@ func TestBuildEmbeddingInputsDoesNotLeakFrontmatterOrProvenanceMetadata(t *testi
 	for _, forbidden := range []string{"---", "checksum", evidence.Checksum, evidence.Units[0].ID, policy.LexicalEvidenceFingerprint, policy.Chunk.ContextFingerprint, "Visible heading", "page:", "line:", "byte:"} {
 		assert.NotContains(t, rendered, forbidden)
 	}
+}
+
+func TestBuildEmbeddingInputsAcceptsTokenizerReusingItsResult(t *testing.T) {
+	evidence := testChunkEvidence(t, []sourceChunkUnit{{text: "abcdefgh"}, {text: "ijk"}})
+	policy := testInputPolicy(t, 2, 0)
+	want, err := BuildEmbeddingInputs(evidence, policy, testGenerationLimits())
+	require.NoError(t, err)
+
+	var buffer []TokenBoundary
+	useTokenizer(&policy, &syntheticTokenizer{name: "synthetic-pairs", revision: "v1", monotonic: true,
+		tokenize: func(text string, limit int) ([]TokenBoundary, error) {
+			result, err := pairBoundaries(text, limit)
+			buffer = append(buffer[:0], result...)
+			return buffer, err
+		}})
+	got, err := BuildEmbeddingInputs(evidence, policy, testGenerationLimits())
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 func TestBuildEmbeddingInputsRejectsUnboundedOrNoncanonicalTokenizerOutput(t *testing.T) {
@@ -944,8 +962,13 @@ type sourceChunkUnit struct {
 	tables  []SourceEvidenceTableV1
 }
 
-func testChunkEvidence(t *testing.T, units []sourceChunkUnit) NormalizedEvidenceV1 {
-	t.Helper()
+func testChunkEvidence(tb testing.TB, units []sourceChunkUnit) NormalizedEvidenceV1 {
+	tb.Helper()
+	return testChunkEvidenceWithLimit(tb, units, 4096)
+}
+
+func testChunkEvidenceWithLimit(tb testing.TB, units []sourceChunkUnit, maxTextBytes int) NormalizedEvidenceV1 {
+	tb.Helper()
 	sourceUnits := make([]SourceEvidenceUnitV1, len(units))
 	for index, unit := range units {
 		sourceUnits[index] = SourceEvidenceUnitV1{
@@ -954,10 +977,10 @@ func testChunkEvidence(t *testing.T, units []sourceChunkUnit) NormalizedEvidence
 		}
 	}
 	source := SourceEvidenceV1{ContractVersion: SourceEvidenceContractV1, Completeness: EvidenceComplete, Family: "pdf", UnitKind: EvidenceUnitPage, Units: sourceUnits}
-	policy, err := NewEvidencePolicy(4096)
-	require.NoError(t, err)
+	policy, err := NewEvidencePolicy(maxTextBytes)
+	require.NoError(tb, err)
 	evidence, err := NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return evidence
 }
 
