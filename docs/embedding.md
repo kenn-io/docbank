@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-29
+last_edited: 2026-12-22
 title: Embed in Go
 description: Run Docbank vaults inside a Go application with SQLite or PostgreSQL metadata.
 ---
@@ -509,10 +509,14 @@ reranking match `docbank.ErrMediaSearchInvalid`.
 ## Read exact evidence windows
 
 Call `ReadEvidenceWindow` to read a bounded excerpt from a rendition you have
-already identified. Keep the file's vault, node, content-version, and content
-SHA-256 alongside the attachment, build, and sanitized-Markdown SHA-256
-returned by `Rendition` or document detail metadata, then pass all seven
-identities in an `EvidenceWindowRequest`:
+already identified. To find whether a compatible Markdown rendition already
+exists without starting processing, call `Vault.ResolveRenditions` with a
+profile and either a node and version or a SHA-256 and byte size (see
+[Reuse Markdown across applications](agents/integration.md#reuse-markdown-across-applications)).
+Keep the file's vault, node, content-version, and content SHA-256 alongside the
+attachment, build, and sanitized-Markdown SHA-256 returned by
+`ResolveRenditions`, `Rendition`, or document detail metadata, then pass all
+seven identities in an `EvidenceWindowRequest`:
 
 ```go
 window, err := vault.ReadEvidenceWindow(ctx, docbank.EvidenceWindowRequest{

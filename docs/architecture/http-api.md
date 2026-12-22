@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-16
+last_edited: 2026-12-22
 title: HTTP API
 description: The agent-first HTTP API, with filesystem-shaped endpoints, revision preconditions, and the daemon's error contract.
 ---
@@ -191,7 +191,9 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /search/highlights` | return bounded literal highlight terms for a plain-words query using the live search analyzer | Implemented |
 | `GET\|POST\|DELETE /miss-log` · `PUT /miss-log/{id}/label` · `DELETE /miss-log/{id}` | record, list (`Cache-Control: no-store`), label, delete, or purge private empty-search receipts; browser sessions can only `POST /miss-log` (capped at 64 KiB) | Implemented |
 | `GET /processing/profiles` · `POST /processing/plans` | list executable profiles / preview one source version and its provider disclosures | Implemented |
-| `GET /processing/local/status` · `POST /processing/local/lanes` | read search-by-meaning status (`on`, `off`, `awaiting_restart`, `starting`, `failed`, `unreadable`, plus `provider`, `server`, `reason`, `restart_required`) / report which text and media embedding lanes local setup would move or keep without changing the vault | Implemented |
+| `GET /processing/local/status` · `POST /processing/local/lanes` | read search-by-meaning status (`on`, `off`, `awaiting_restart`, `starting`, `failed`, `unreadable`, plus `provider`, `server`, `reason`, `restart_required`, and optional `photo_setup`: `models_starting`, `models_downloading`, or `provider_unavailable`) / report which text and media embedding lanes local setup would move or keep without changing the vault | Implemented |
+| `POST /processing/image-reader/plans` · `POST /processing/image-reader/setup` | preview or grant consent for an app-managed image reader for photo descriptions | Implemented |
+| `POST /processing/image-reader/pdf/plans` · `POST /processing/image-reader/pdf/setup` | preview or grant separate vault-wide consent to read scanned PDF pages (first 20 pages) with the active image reader | Implemented |
 | `POST /processing/jobs` · `GET /processing/jobs/{id}` | run a reviewed plan with streamed job identity / read aggregate status | Implemented |
 | `POST /processing/consent/grants` · `POST /processing/consent/revocations` | grant reviewed profile consent / revoke this operator's processing consent | Implemented |
 | `GET /renditions/{attachment_id}` · `POST /renditions/select` | stream retained sanitized Markdown by attachment or source selector | Implemented |
@@ -220,7 +222,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `GET /trash` · `POST /trash/empty` `{run, older_than}` | list nodes, grouping photos on paginated requests / report or hard-delete eligible complete groups | Implemented |
 | `POST /gc` `{run}` · `POST /verify` | reclaim unreachable blobs / validate metadata and re-hash all blobs | Implemented |
 | `GET /storage` · `POST /storage/pack` · `POST /storage/repack` | inspect usage / pack loose blobs / compact sparse packs | Implemented |
-| `GET /jobs` | inspect daemon-owned background tasks and terminal failures; a `running` job with `busy: false` is waiting for work or its next run, and clients show it as idle | Implemented |
+| `GET /jobs` | inspect daemon-owned background tasks and terminal failures; a `running` job with `busy: false` is waiting for work or its next run (`checking: true` while a watcher waits to open and scan its folder), and clients show it as idle or checking | Implemented |
 | `GET /watches` | inspect effective watched-inbox configuration and runner state | Implemented |
 | `GET\|PUT /settings` · `POST /settings/restart` · `GET\|POST\|PUT\|DELETE /settings/watches` | read or update machine-local settings (backup folder, date-search time zone, photo map provider), restart Docbank after settings changes (an optional `{"open_window": false}` body restarts without opening a browser window; a missing body or field opens one), or manage saved watched folders (backup folder, map provider, watched folders, and restart are loopback-only). `map_provider` is `off`, `geoapify`, `usgs`, or `custom` for a hand-written `[web.map_tiles]`; `PUT` accepts `off`, `geoapify` with `map_key`, or `usgs`. The key and tile address are never returned, and `map_restart_required` reports a saved map that differs from the running one | Implemented |
 | `GET /providers` · `GET /providers/{name}/vaults` · `POST /providers/{name}/vaults/{vault_id}/cancel-upload` | list configured hosted vault providers, discover vaults on demand, or cancel a pending upload-widening approval | Implemented |
@@ -622,7 +624,8 @@ Read `state` and `failure_code` from a status response. Once accepted, work
 continues under the daemon lifecycle even if your connection closes. If the
 stream ends early, keep the first job ID and call `GET /processing/jobs/{id}`
 to read `job_id`, `state`, `phase`, `embedding_job_ids`, `completed_bindings`,
-and any `failure_code`. Job IDs are lowercase SHA-256 strings.
+`reused_rows`, `provider_calls`, and any `failure_code`. Job IDs are lowercase
+SHA-256 strings.
 
 #### Read a rendition
 

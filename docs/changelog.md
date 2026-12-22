@@ -10,6 +10,69 @@ pre-1.0, so public interfaces may still evolve, but vaults created by v0.9.0 and
 later are within the
 [storage compatibility boundary](architecture/storage.md#released-upgrades).
 
+## Unreleased
+
+### Upgrading
+
+- Opening a v0.20.0–v0.21.0 SQLite vault automatically upgrades the database to
+  schema v52 and keeps a `<database>.schema-v50.bak` backup copy until you
+  remove it while the daemon is stopped. Older binaries cannot open upgraded
+  vaults.
+- Embedded PostgreSQL vaults require closing the vault and running
+  `SetupPostgres` and `GrantPostgresRuntime` as the schema owner before
+  reopening. Semantic search on PostgreSQL now requires `pgvector` 0.8.0 or
+  later (see [Use a PostgreSQL vault](embedding.md#use-a-postgresql-vault));
+  without it, ordinary text search still works.
+- Building from source on Linux now requires SQLite development headers (such
+  as `libsqlite3-dev`).
+- If you run the local `deploy/glmocr` service, rebuild its container image.
+
+### New features
+
+- Semantic search, similar documents, and face matching now use `sqlite-vec`
+  (SQLite) and `pgvector` (PostgreSQL), removing the 512 MiB index cap so large
+  libraries stay searchable with incremental updates.
+- Search photos by meaning locally in **Photos → Meaning** and **Hybrid** when
+  search by meaning is on, with no external image service required (downloads
+  about 650 MB of models on first search).
+- Read text from scanned PDFs (first 20 pages) by turning on **Scanned PDFs**
+  in **Settings → Photo descriptions** when an image reader is available, and
+  let a managing app supply an image reader via `[image_reader]` (see
+  [OCR](usage/document-processing.md#ocr)).
+- Jump straight to any month on the **Photos** timeline without waiting for
+  newer pages to load.
+- Save your draft to a local file when `docbank document edit` hits a revision
+  conflict with `--recover-to <file>`.
+- Check vault readiness in containers with `docbank daemon status --ready` (now
+  the container image's built-in `HEALTHCHECK`), or run Docbank with a watched
+  inbox and optional HTTPS proxy using `deploy/compose` (see
+  [Run with Compose](usage/containers.md#run-with-compose)).
+- Look up whether Docbank already has Markdown for a document without
+  re-converting it via `POST /api/v1/renditions/resolve`, MCP
+  `resolve_rendition`, or Go `Vault.ResolveRenditions`.
+- Reuse existing embeddings across document versions with matching inputs in
+  the same vault instead of re-embedding them.
+- List committed rows from a failed or cancelled package import with
+  `docbank package receipts <package-id>` (see
+  [Check which package rows survived a stopped import](usage/importing.md#check-which-package-rows-survived-a-stopped-import)).
+- Run local image OCR on smaller GPUs, Apple Silicon, or CPUs through
+  `llama.cpp` with `glmocr.LlamaClient` (see
+  [Run GLM-OCR with llama.cpp](document-understanding.md#run-glm-ocr-with-llamacpp)),
+  and build `deploy/glmocr` on `amd64` Linux hosts.
+- Mask individual words in native PDF redaction on Docbank-rendered email PDFs
+  that contain bulleted lists or attachment inventories.
+
+### Bug fixes
+
+- Searching now finds imported email by words in `From` and `Subject`, not just
+  the message body.
+- Photos taken across time zones or in a same-second burst now sort in true
+  capture order.
+- Fixed degraded semantic search results when using `EmbeddingGemma 300M` or
+  `Nemotron 3.5 Embed 1B` on a shared embedding server.
+- A PDF's **Text** tab now keeps showing its extracted page text when built-in
+  search by meaning is enabled.
+
 ## [v0.21.0](https://github.com/kenn-io/docbank/releases/tag/v0.21.0) — 2026-12-14
 
 ### Upgrading

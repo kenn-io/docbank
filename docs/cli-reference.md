@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-16
+last_edited: 2026-12-22
 title: CLI reference
 description: Every docbank command, with its flags, output formats, and error behavior.
 ---
@@ -928,10 +928,11 @@ partial file at the destination.
 
 Existing files stay untouched unless you pass `--overwrite`. Even with
 `--overwrite`, Docbank verifies the replacement before atomically swapping it
-into place, and replaces an existing symlink rather than following it. `--json`
-suppresses progress and returns the node ID, immutable version ID, hash, size,
-and absolute local output path. You can still retrieve a trashed file by its
-stable `id:N` selector while its content version is retained.
+into place, replaces an existing symlink rather than following it, and rejects
+destinations ending in a path separator, `.`, or `..` (pass a filename instead).
+`--json` suppresses progress and returns the node ID, immutable version ID,
+hash, size, and absolute local output path. You can still retrieve a trashed
+file by its stable `id:N` selector while its content version is retained.
 
 ## docbank document put
 
@@ -1559,7 +1560,7 @@ through the daemon.
 | `problems <plan-id> [--after N]` | Read one page of up to 50 frozen unavailable outputs. |
 | `status <job-id>` | Read the current job state once. |
 | `cancel <job-id>` | Request cancellation of active work. |
-| `download <job-id> <local-file> [--overwrite]` | Verify a completed ZIP before saving it locally. |
+| `download <job-id> <local-file> [--overwrite]` | Verify a completed ZIP before saving it locally; `<local-file>` must include a filename (paths ending in a separator, `.`, or `..` are rejected even with `--overwrite`). |
 | `release <job-id>` | Remove a finished job and its retained archive to free a slot. |
 
 Every command accepts `--json`, and downloading a bundle never releases it
@@ -1686,10 +1687,11 @@ embedding fingerprint from `processing plan`. See
 [Watched inboxes](configuration.md#watched-inboxes) for the backfill scope.
 
 `status` accepts a lowercase SHA-256 job ID and reports aggregate state, phase,
-completed embedding bindings, and any failure code without starting new work.
-See [Document processing](usage/document-processing.md) for the full workflow
-and [HTTP consent](architecture/http-api.md#processing-consent) for grants with
-expiry or revocation.
+completed embedding bindings, reused embedding inputs (`reused_rows`),
+embedding provider invocations (`provider_calls`), and any failure code without
+starting new work. See [Document processing](usage/document-processing.md) for
+the full workflow and [HTTP consent](architecture/http-api.md#processing-consent)
+for grants with expiry or revocation.
 
 ## docbank redaction
 
@@ -2246,7 +2248,7 @@ launch intent is recorded, and `idle_timeout` as the effective duration string
 when recorded, while older records omit unavailable fields. Foreground daemons
 report `explicit_start: false` without `idle_timeout`. Depending on the prior
 state, `restart` prints `restarted: ...` or `started (was not running): ...`.
-For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider, an `off` state may include `reason: "consent_withdrawn"`, and `restart_required` is included when a restart is needed. If a damaged runtime record leaves daemon ownership uncertain, the command returns an error rather than reporting that the daemon is stopped.
+For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider, an `off` state may include `reason: "consent_withdrawn"`, `restart_required` is included when a restart is needed, and `photo_setup` reports `models_starting`, `models_downloading`, or `provider_unavailable` while local photo search is setting up (human-readable `daemon status` prints a matching status line). If a damaged runtime record leaves daemon ownership uncertain, the command returns an error rather than reporting that the daemon is stopped.
 
 Data commands start a daemon automatically when needed. Use `daemon start` for
 explicit control, such as inspecting logs before sending data commands. It
