@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"net/http"
+	"path"
+	"slices"
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/docbank/internal/api"
@@ -185,4 +188,32 @@ func (c *Connection) TransferMailboxEML(ctx context.Context, r store.MailboxTran
 		return out, integrityErrorf("EML transfer receipt mismatch")
 	}
 	return out, err
+}
+
+// MailboxDestination resolves the import folder, creating missing parents first.
+func (c *Connection) MailboxDestination(ctx context.Context, dest string) (*api.Node, error) {
+	var missing []string
+	for {
+		dir, err := c.API().ResolvePath(ctx, &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: dest}})
+		if errors.Is(err, store.ErrNotFound) {
+			canonical, err := canonicalDirectoryPath(dest)
+			if err != nil {
+				return nil, err
+			}
+			missing = append(missing, canonical)
+			dest = path.Dir(canonical)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, folder := range slices.Backward(missing) {
+			created, err := c.MkdirPath(ctx, folder)
+			if err != nil {
+				return nil, err
+			}
+			dir = &created
+		}
+		return dir, nil
+	}
 }

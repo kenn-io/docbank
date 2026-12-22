@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -43,10 +42,6 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			if err != nil {
 				return err
 			}
-			dir, err := c.API().ResolvePath(cmd.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: dest}})
-			if err != nil {
-				return err
-			}
 			file, err := os.Open(args[0])
 			if err != nil {
 				return err
@@ -58,6 +53,10 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			}
 			if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > store.MailboxContainerBytes {
 				return store.ErrMailboxLimit
+			}
+			dir, err := c.MailboxDestination(cmd.Context(), dest)
+			if err != nil {
+				return err
 			}
 			hash, err := hashMailboxSource(cmd.Context(), file, info.Size())
 			if err != nil {
