@@ -1650,14 +1650,9 @@ its URL, model, and vector width without `--server`:
 docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>
 ```
 
-If the server requires an API key, add the path, absolute or
-starting with `~/`, of a [secret file](configuration.md#secret-files) that holds it:
-
-Not in the latest release yet
-
-```text
-docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> --embedding-api-key-file <file> [--dry-run --json]
-```
+If the server requires an API key, add `--embedding-api-key-file <file>` with the
+path, absolute or starting with `~/`, of a
+[secret file](configuration.md#secret-files) that holds it.
 
 `faces` previews local face suggestions, downloads any missing runtime and
 model assets, and enables suggestions without a prompt, including faces in
