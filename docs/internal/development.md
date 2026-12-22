@@ -1626,7 +1626,8 @@ The email and page suites below qualify their own native producers.
 The shared Store discovers selected text versions, deduplicates queued blobs,
 returns bounded ready batches, and defers retryable work behind ready items.
 Terminal failures retire their queue entry. Startup seeding queues missing or
-older results without reviving completed failures or purge-suppressed versions.
+older results and retries failures from the old UTF-8-only check. It skips
+other terminal failures and purge-suppressed versions.
 
 `RecordExtraction` keeps the extractor version, exact UTF-8 text, attempt count
 and outcome together. It rejects version downgrades and same-version failures
