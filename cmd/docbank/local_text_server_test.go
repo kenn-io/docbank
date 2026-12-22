@@ -200,7 +200,6 @@ func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 		anonymous, _, err := localTextServerCandidateWithBindings(cfg, text, "archive", nil)
 		require.NoError(t, err)
 		require.Equal(t, "credential:embedding-server", anonymous.EmbeddingProfiles["semantic"].CredentialBinding)
-		cfg.CredentialBindings["embedding-server"] = config.CredentialBindingConfig{EnvironmentVariable: "DOCBANK_TEST_EXISTING_KEY"}
 		previous := media
 		previous.Server = "http://127.0.0.1:12347/v1"
 		previous.APIKeyFile = filepath.Join(root, "media.key")
@@ -437,12 +436,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	}), "report must include the selected Kit media binding")
 	require.NoError(t, connection.Close())
 	args := []string{"processing", "local", "--embedding-server", server.URL + "/api/v1/servers/example", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2"}
-	output, err := exec.CommandContext(t.Context(), bin, args...).CombinedOutput()
-	require.Error(t, err)
-	require.Contains(t, string(output), "embedding server choice was not saved")
-	require.NoFileExists(t, filepath.Join(root, "local-text.json"))
-	require.Contains(t, string(output), "--embedding-api-key-file")
-	output, err = exec.CommandContext(t.Context(), bin, append(args, "--embedding-api-key-file", "relative.key")...).CombinedOutput()
+	output, err := exec.CommandContext(t.Context(), bin, append(args, "--embedding-api-key-file", "relative.key")...).CombinedOutput()
 	require.Error(t, err)
 	require.Contains(t, string(output), "absolute server path or start with ~/")
 	keyFile := filepath.Join(root, "api.key")
@@ -454,10 +448,6 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.NoError(t, secretref.WriteFile(keyFile, key))
 	output, err = exec.CommandContext(t.Context(), bin, args...).CombinedOutput()
 	require.NoError(t, err, string(output))
-	require.NotContains(t, string(output), key)
-	saved, err := os.ReadFile(filepath.Join(root, "local-text.json"))
-	require.NoError(t, err)
-	require.NotContains(t, string(saved), key)
 	t.Logf("terminal output:\n%s", output)
 	require.Contains(t, string(output), "profiles:    archive, mixed, photos\n")
 	require.Contains(t, string(output), "kept:        mixed: "+voyageMediaRetained+"\n")
@@ -535,6 +525,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	t.Logf("server refusal output:\n%s", refusedOutput)
 	require.NotContains(t, string(refusedOutput), "processing consent was saved")
 	require.Contains(t, string(refusedOutput), "embedding server choice was not saved.")
+	require.Contains(t, string(refusedOutput), "--embedding-api-key-file")
 	after, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, choice, after)

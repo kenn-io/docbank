@@ -105,29 +105,25 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/plans", browser, api.LocalTextPlanRequest{Server: "local"})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	server := api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "synthetic-model", EmbeddingDimensions: 2}
-	t.Run("home key file", func(t *testing.T) {
-		require.NoError(t, secretref.WriteFile(filepath.Join(home, "api.key"), "synthetic-secret"))
-		request := server
-		request.EmbeddingAPIKeyFile = "~/api.key"
-		response, body := do(t, ts, http.MethodPost, "/api/v1/processing/local/lanes", nil, request)
-		require.Equal(t, http.StatusOK, response.StatusCode, body)
-	})
 	for _, route := range []string{"plans", "setup"} {
 		t.Run(route+" key requirements", func(t *testing.T) {
-			request := map[string]any{"server": "auto", "embedding_api_key_file": ""}
+			request := map[string]any{"server": "auto", "embedding_api_key_file": "~/missing.key"}
 			if route == "setup" {
 				request["plan_fingerprint"] = plan.Fingerprint
 				request["consent"] = true
 			}
 			response, body := do(t, ts, http.MethodPost, "/api/v1/processing/local/"+route, nil, request)
 			assert.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
-			assert.Contains(t, body, "embedding_api_key_file")
-			request["embedding_api_key_file"] = "~/missing.key"
-			response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/"+route, nil, request)
-			assert.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
 			for _, field := range []string{"embedding_server", "embedding_model", "embedding_dimensions"} {
 				assert.Contains(t, body, field)
 			}
+			request["embedding_api_key_file"] = ""
+			request["embedding_server"] = server.EmbeddingServer
+			request["embedding_model"] = server.EmbeddingModel
+			request["embedding_dimensions"] = server.EmbeddingDimensions
+			response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/"+route, nil, request)
+			assert.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
+			assert.Contains(t, body, "embedding_api_key_file")
 		})
 	}
 	t.Run("invalid embedding key file", func(t *testing.T) {
@@ -170,6 +166,13 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	startupFailure.Store(false)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	t.Run("home key file", func(t *testing.T) {
+		require.NoError(t, secretref.WriteFile(filepath.Join(home, "api.key"), "synthetic-secret"))
+		request := server
+		request.EmbeddingAPIKeyFile = "~/api.key"
+		response, body := do(t, ts, http.MethodPost, "/api/v1/processing/local/lanes", nil, request)
+		require.Equal(t, http.StatusOK, response.StatusCode, body)
+	})
 	response, body = do(t, ts, http.MethodGet, "/api/v1/processing/local/status", nil, nil)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	var status api.LocalTextStatus
