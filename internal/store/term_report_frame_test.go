@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
@@ -137,9 +138,17 @@ func checkTermReportNativeTextProducesFrozenContentDate(t *testing.T, open func(
 	require.Equal(t, int64(1), result.Counts[0].Hits)
 }
 
-func checkTermReportUnconfiguredMatchesMigratedPlainText(t *testing.T, open func(*testing.T) *Store) {
+type termReportFixtureText map[string][]byte
+
+func (texts termReportFixtureText) ReadCapturedRendition(_ context.Context, binding report.TextBinding, _ report.Budget) ([]byte, error) {
+	if binding.ArtifactSHA256 == catalogMarkdownBlobHash {
+		return catalogBlobContents[catalogMarkdownBlobHash], nil
+	}
+	return texts[binding.ArtifactSHA256], nil
+}
+
+func migrateReportNote(t *testing.T, s *Store) Node {
 	t.Helper()
-	s := open(t)
 	ctx := t.Context()
 	text := "synthetic alpha. Document dated 2024-05-06."
 	plainHash := testSHA256([]byte(text))
@@ -153,8 +162,75 @@ func checkTermReportUnconfiguredMatchesMigratedPlainText(t *testing.T, open func
 	require.NoError(t, err)
 	require.NotEmpty(t, migration.LexicalGenerationID)
 
-	// Also publish an unrelated external-profile rendition in the same store to
-	// verify unconfigured reports match only migrated built-in plain text.
+	return plainNode
+}
+
+func checkTermReportAllReadings(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	note := migrateReportNote(t, s)
+	seedRenditionCatalogArtifactBlobs(t, s)
+	pdf, err := s.CreateFile(ctx, s.RootID(), "report.pdf", catalogSourceHash, 20, "application/pdf")
+	require.NoError(t, err)
+	scan, err := s.CreateFile(ctx, s.RootID(), "scan.pdf", catalogSourceHash, 20, "application/pdf")
+	require.NoError(t, err)
+	for i, version := range []string{pdf.CurrentVersionID, scan.CurrentVersionID, note.CurrentVersionID} {
+		profile := catalogProcessingProfileWith(t, false, func(p *document.ProcessingProfileV1) { p.Rendition.Name = []string{"pdf", "empty", "second"}[i] })
+		text := []string{"synthetic markdown", "   ", "synthetic markdown"}[i]
+		build := lexicalSearchBuild(s, profile, profile.Fingerprint, text)
+		if i == 2 {
+			build.SourceSHA256 = note.BlobHash
+		}
+		require.NoError(t, s.StageRenditionBuild(ctx, build))
+		require.NoError(t, publishAttachmentForTest(t, s, RenditionAttachmentRecord{
+			ID: RenditionAttachmentID(build.ID, version, profile.Fingerprint), VaultID: s.VaultID(),
+			ContentVersionID: version, BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339(),
+		}))
+	}
+	email := newEmailFixture(t, s, "report.eml")
+	view, err := s.PublishEmailGeneration(ctx, email.publication)
+	require.NoError(t, err)
+	publication, body := stageEmailBodyWithTextForTest(t, s, view)
+	_, err = s.PublishEmailBody(ctx, publication)
+	require.NoError(t, err)
+	budget := report.NewBudget(8 << 20)
+	defer func() { _ = budget.Close() }()
+	svc := &ReportService{Source: s, Budget: budget, Text: termReportFixtureText{testSHA256(body): body}}
+	request := termFrameRequest()
+	request.Terms[0].Expression = "synthetic"
+	request.Terms[0].Dates = report.DateRange{Start: "1900-01-01", End: "2099-12-31"}
+	frame, err := svc.Prepare(ctx, request)
+	require.NoError(t, err)
+	counts := map[string]int{}
+	for _, binding := range frame.Texts {
+		counts[binding.Document.VersionID]++
+	}
+	require.Equal(t, map[string]int{note.CurrentVersionID: 2, pdf.CurrentVersionID: 1, view.Version.ID: 1}, counts)
+	for _, member := range frame.Members {
+		if member.Identity.VersionID == scan.CurrentVersionID {
+			require.Equal(t, "missing", member.Coverage.SearchState)
+			require.False(t, member.RawMatches[0])
+		} else {
+			require.Equal(t, report.StateComplete, member.Coverage.SearchState)
+			require.True(t, member.RawMatches[0])
+		}
+	}
+	result, err := svc.Finalize(ctx, frame, nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), result.Counts[0].Hits)
+	packet, err := report.BuildBundle(ctx, budget, result)
+	require.NoError(t, err)
+	verification, err := report.VerifyBundle(ctx, budget, bytes.NewReader(packet), int64(len(packet)))
+	require.NoError(t, err)
+	require.True(t, verification.InternallyConsistent)
+}
+
+func checkTermReportUnconfiguredMatchesMigratedPlainText(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	ctx := t.Context()
+	plainNode := migrateReportNote(t, s)
 	versions := seedRenditionCatalogVersions(t, s)
 	external := catalogProcessingProfile(t, false)
 	externalBuild := lexicalSearchBuild(s, external, testSHA256([]byte("external-alpha")), "alpha external")
@@ -167,7 +243,7 @@ func checkTermReportUnconfiguredMatchesMigratedPlainText(t *testing.T, open func
 
 	budget := report.NewBudget(8 << 20)
 	defer func() { _ = budget.Close() }()
-	svc := &ReportService{Source: s, Budget: budget}
+	svc := &ReportService{Source: s, Budget: budget, Text: termReportFixtureText{}}
 	frame, err := svc.Prepare(ctx, termFrameRequest())
 	require.NoError(t, err)
 	require.Equal(t, "rendition", frame.GenerationKind)
@@ -182,16 +258,18 @@ func checkTermReportUnconfiguredMatchesMigratedPlainText(t *testing.T, open func
 	require.Equal(t, []bool{true, false}, plainMember.RawMatches)
 	require.Equal(t, report.StateComplete, plainMember.Coverage.SearchState)
 	for nodeID, member := range byNode {
-		if nodeID == plainNode.ID {
+		if nodeID == plainNode.ID || member.Identity.VersionID == versions[0] {
+			require.Equal(t, []bool{true, false}, member.RawMatches)
+			require.Equal(t, report.StateComplete, member.Coverage.SearchState)
 			continue
 		}
-		require.Equal(t, []bool{false, false}, member.RawMatches, "unconfigured report must not match external profile renditions")
+		require.Equal(t, []bool{false, false}, member.RawMatches)
 		require.Equal(t, "missing", member.Coverage.SearchState)
 	}
 
 	result, err := svc.Finalize(ctx, frame, nil)
 	require.NoError(t, err)
-	require.Equal(t, int64(1), result.Counts[0].Hits)
+	require.Equal(t, int64(2), result.Counts[0].Hits)
 	require.Zero(t, result.Counts[1].Hits)
 	for _, member := range result.Frame.Members {
 		if member.Identity.NodeID == plainNode.ID {

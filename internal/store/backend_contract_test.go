@@ -3052,6 +3052,10 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkTermReportNativeTextProducesFrozenContentDate(t, newPostgresQueryStore)
 		}},
+		{"TermReportAllReadings", func(t *testing.T) { t.Helper(); checkTermReportAllReadings(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkTermReportAllReadings(t, newPostgresQueryStore)
+		}},
 		{"TermReportUnconfiguredMatchesMigratedPlainText", func(t *testing.T) { t.Helper(); checkTermReportUnconfiguredMatchesMigratedPlainText(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkTermReportUnconfiguredMatchesMigratedPlainText(t, newPostgresQueryStore)
