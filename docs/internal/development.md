@@ -2795,8 +2795,9 @@ approvals, token permissions, and secrets remain separate controls.
 
 Merge queue jobs run on Namespace, because one job that waits for a hosted
 runner can hold the queue past its 60-minute limit. Give every job that runs on
-`merge_group` the same `runs-on` expression as `test` in `ci.yml`. Other events
-stay on hosted runners to limit cost. The `linux-4cpu` profile is Ubuntu 24.04, not 26.04. Pull request
+`merge_group` the same `runs-on` expression as `test` in `ci.yml`; `lint` uses
+`linux-8cpu` because it runs out of memory on `linux-4cpu`. Other events stay on
+hosted runners to limit cost. Both profiles are Ubuntu 24.04, not 26.04. Pull request
 checks do not exercise this path; test a change to it on a temporary branch
 that replaces the event checks with constants, then start `ci.yml` manually.
 

@@ -665,7 +665,8 @@ jobs:
     needs: changes
     if: *go-changed
     name: golangci-lint
-    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
+    # Lint runs out of memory on the Namespace linux-4cpu profile.
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 23
     steps:
       - name: Check out repository
