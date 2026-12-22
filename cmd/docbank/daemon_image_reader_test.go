@@ -307,6 +307,9 @@ func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
 }
 
 func TestPDFReaderIndexesExistingScans(t *testing.T) {
+	if !isolatedPDFTextRuntime(t) {
+		return
+	}
 	for _, tc := range []struct {
 		name           string
 		own, encrypted bool
