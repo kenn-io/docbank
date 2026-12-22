@@ -680,7 +680,8 @@ func TestDocumentCatalogPlan(t *testing.T) {
 		t.Run(driver.name, func(t *testing.T) {
 			s := newTestStoreWithDriver(t, driver.driver)
 			assert.Contains(t, explainQueryPlan(t, s, documentCatalogRootSQL(false), s.RootID()), "nodes_live_children")
-			assert.Contains(t, explainQueryPlan(t, s, catalogDirectoryFilesSQL, s.RootID(), 251), "nodes_live_children")
+			query, args := catalogTreeCandidatesSQL([]catalogEntry{{id: s.RootID(), path: "/"}}, 251, nil, false)
+			assert.Contains(t, explainQueryPlan(t, s, query, args...), "nodes_live_children")
 		})
 	}
 }
@@ -705,13 +706,14 @@ func checkDocumentCatalogPlanPostgres(t *testing.T) {
 	// to a narrower non-covering index scan.
 	_, err := setup.ExecContext(t.Context(), "VACUUM ANALYZE documents.nodes")
 	require.NoError(t, err)
+	filesSQL, filesArgs := catalogTreeCandidatesSQL([]catalogEntry{{id: s.RootID(), path: "/"}}, 251, nil, false)
 	for _, tc := range []struct {
 		query string
 		args  []any
 		want  string
 	}{
 		{documentCatalogRootSQL(true), []any{s.RootID()}, "nodes_live_oversized_file_names"},
-		{catalogDirectoryFilesSQL, []any{s.RootID(), 251}, "Index Only Scan using nodes_live_children"},
+		{filesSQL, filesArgs, "Index Only Scan using nodes_live_children"},
 	} {
 		rows, err := s.db.QueryContext(t.Context(), "EXPLAIN "+tc.query, tc.args...)
 		require.NoError(t, err)

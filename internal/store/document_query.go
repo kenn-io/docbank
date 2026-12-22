@@ -413,16 +413,16 @@ func documentCatalogTreeProjection(postgres bool) string {
  ORDER BY d.path,d.node_id,h.profile_fingerprint,h.attachment_id`
 }
 
-// Bound directory probes below MaxWalkDepth so even a single chain fits.
+// Fall back above 192 directories to bound the number of indexed file seeks.
 const maxDocumentCatalogDirectories = 192
 
 // Counting makes PostgreSQL use the partial index when it overestimates oversized names.
-func documentCatalogOversizedNamesSQL(postgres bool) string {
+func documentCatalogOversizedNamesSQL(postgres bool, parent string) string {
 	index := " INDEXED BY nodes_live_oversized_file_names"
 	if postgres {
 		index = ""
 	}
-	return `(SELECT COUNT(*)>0 FROM nodes` + index + ` WHERE parent_id=$1 AND trashed_at IS NULL AND kind='file' AND length(name)>` +
+	return `(SELECT COUNT(*)>0 FROM nodes` + index + ` WHERE parent_id=` + parent + ` AND trashed_at IS NULL AND kind='file' AND length(name)>` +
 		strconv.Itoa(MaxDocumentCatalogNameCharacters) + `)`
 }
 
@@ -430,7 +430,7 @@ func documentCatalogOversizedNamesSQL(postgres bool) string {
 // the indexed oversized-file check in the same snapshot.
 func documentCatalogRootSQL(postgres bool) string {
 	return `SELECT ` + nodeCols + `,COALESCE(child.id,0),COALESCE(child.name,''),
- ` + documentCatalogOversizedNamesSQL(postgres) + `
+ ` + documentCatalogOversizedNamesSQL(postgres, "$1") + `
  FROM ` + nodeFrom + ` LEFT JOIN (SELECT id,name FROM nodes WHERE parent_id=$1 AND trashed_at IS NULL AND kind='dir'
  ORDER BY name LIMIT ` + strconv.Itoa(maxDocumentCatalogDirectories+1) + `) child ON TRUE WHERE n.id=$1`
 }

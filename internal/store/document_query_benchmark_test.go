@@ -127,8 +127,7 @@ func BenchmarkResolveDocumentSummaries(b *testing.B) {
 // BenchmarkDocumentCatalogProcessingHistory includes the processing-state
 // lookup with one shared job and a waiter per document except file 49.
 func BenchmarkDocumentCatalogProcessingHistory(b *testing.B) {
-	for _, corpus := range []struct{ files, folders int }{{100, 0}, {10000, 0}, {10000, 40}} {
-		files := corpus.files
+	for _, files := range []int{100, 10000} {
 		b.Run(fmt.Sprintf("files=%d", files), func(b *testing.B) {
 			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 			require.NoError(b, err)
