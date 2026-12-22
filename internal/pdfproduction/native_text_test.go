@@ -18,8 +18,10 @@ import (
 
 func TestNativeImagesEqualRGBASubimages(t *testing.T) {
 	bounds := image.Rect(2, 31, 6, 34)
-	left := image.NewRGBA(image.Rect(0, 0, 8, 35)).SubImage(bounds).(*image.RGBA)
-	right := image.NewRGBA(image.Rect(1, 30, 10, 35)).SubImage(bounds).(*image.RGBA)
+	left, ok := image.NewRGBA(image.Rect(0, 0, 8, 35)).SubImage(bounds).(*image.RGBA)
+	require.True(t, ok)
+	right, ok := image.NewRGBA(image.Rect(1, 30, 10, 35)).SubImage(bounds).(*image.RGBA)
+	require.True(t, ok)
 	left.Pix[left.PixOffset(bounds.Max.X, bounds.Min.Y)] = 1
 
 	equal, err := nativeImagesEqual(t.Context(), left, right)
