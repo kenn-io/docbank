@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
 )
 
@@ -191,7 +193,8 @@ func normalizeSnapshotMember(value CollectionSnapshotMember, ordinal int) (Colle
 			return CollectionSnapshotMember{}, ErrPackageConflict
 		}
 		roles[roleKey] = true
-		if rep.Status == roleAvailable && (!canonical.IsSHA256Hex(rep.BlobSHA256) || rep.Size < 0) {
+		if rep.Status == roleAvailable && (!canonical.IsSHA256Hex(rep.BlobSHA256) || rep.Size < 0 ||
+			rep.ContentVersionID != "" && validateUUIDv4(rep.ContentVersionID) != nil) {
 			return CollectionSnapshotMember{}, ErrPackageConflict
 		}
 	}
@@ -327,19 +330,106 @@ func (s *Store) sealCollectionSnapshotTx(ctx context.Context, tx *sql.Tx, reques
 	return result, err
 }
 
+// snapshotContentCheck names the retained content that one member or
+// representation claims. Position is the member's index in its batch.
+type snapshotContentCheck struct {
+	Position   int    `json:"position"`
+	VersionID  string `json:"version_id"`
+	NodeID     int64  `json:"node_id"`
+	BlobSHA256 string `json:"blob_sha256"`
+	Size       int64  `json:"size"`
+}
+
+// firstSnapshotMismatch returns the position of the first member with a check
+// that mismatch selects, or -1 when every check matches.
+func firstSnapshotMismatch(ctx context.Context, tx metadataQuerier, checks []snapshotContentCheck, joins, mismatch string, postgres bool) (int, error) {
+	if len(checks) == 0 {
+		return -1, nil
+	}
+	encoded, err := json.Marshal(checks)
+	if err != nil {
+		return 0, err
+	}
+	requested := metadataJSONDialect{postgres: postgres}.recordRows("$1", "r",
+		"position bigint", "version_id text", "node_id bigint", "blob_sha256 text", "size bigint")
+	var position int
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(MIN(r.position),-1) FROM `+requested+` `+joins+` WHERE `+mismatch, string(encoded)).Scan(&position)
+	return position, err
+}
+
+// snapshotPageDocuments returns which of the members' versions have a stored
+// page document.
+func snapshotPageDocuments(ctx context.Context, tx metadataQuerier, members []CollectionSnapshotMember, postgres bool) (map[string]bool, error) {
+	var versions []string
+	for _, member := range members {
+		if member.SourcePageCount > 0 {
+			versions = append(versions, member.ContentVersionID)
+		}
+	}
+	stored := make(map[string]bool)
+	if len(versions) == 0 {
+		return stored, nil
+	}
+	encoded, err := json.Marshal(versions)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT version_id FROM page_documents WHERE version_id IN (SELECT value FROM `+
+		metadataJSONDialect{postgres: postgres}.arrayValues("$1")+`)`, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var version string
+		if err := rows.Scan(&version); err != nil {
+			return nil, err
+		}
+		stored[version] = true
+	}
+	return stored, rows.Err()
+}
+
 func validateSnapshotMembersTx(ctx context.Context, tx metadataQuerier, request SnapshotSealRequest, postgres bool) error {
-	for _, member := range request.Members {
-		var hash string
-		var size int64
-		err := tx.QueryRowContext(ctx, `SELECT blob_hash,size FROM content_versions WHERE version_id=$1 AND node_id=$2`, member.ContentVersionID, member.NodeID).Scan(&hash, &size)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && (hash != member.BlobSHA256 || size != member.Size) {
+	versions := make([]snapshotContentCheck, len(request.Members))
+	var representations []snapshotContentCheck
+	for i, member := range request.Members {
+		versions[i] = snapshotContentCheck{Position: i, VersionID: member.ContentVersionID,
+			NodeID: member.NodeID, BlobSHA256: member.BlobSHA256, Size: member.Size}
+		for _, rep := range member.Representations {
+			if rep.Status == roleAvailable {
+				representations = append(representations, snapshotContentCheck{Position: i,
+					VersionID: rep.ContentVersionID, BlobSHA256: rep.BlobSHA256, Size: rep.Size})
+			}
+		}
+	}
+	badVersion, err := firstSnapshotMismatch(ctx, tx, versions,
+		`LEFT JOIN content_versions v ON v.version_id=r.version_id`,
+		`v.version_id IS NULL OR v.node_id<>r.node_id OR v.blob_hash<>r.blob_sha256 OR v.size<>r.size`, postgres)
+	if err != nil {
+		return err
+	}
+	badRepresentation, err := firstSnapshotMismatch(ctx, tx, representations,
+		`LEFT JOIN blobs b ON b.hash=r.blob_sha256 LEFT JOIN content_versions v ON v.version_id=r.version_id`,
+		`b.hash IS NULL OR b.size<>r.size OR (r.version_id<>'' AND v.version_id IS NULL)`, postgres)
+	if err != nil {
+		return err
+	}
+	pageDocuments, err := snapshotPageDocuments(ctx, tx, request.Members, postgres)
+	if err != nil {
+		return err
+	}
+	// Page checks return their own errors, so report the first failure in
+	// member order: content version, then pages, then representations.
+	for i, member := range request.Members {
+		if i == badVersion {
 			return ErrPackageConflict
 		}
-		if err != nil {
-			return err
-		}
 		if member.SourcePageCount > 0 {
-			pageDocument, pageErr := loadPageDocument(ctx, tx, member.ContentVersionID)
+			pageDocument, pageErr := document.PageDocumentV1{}, ErrNotFound
+			if pageDocuments[member.ContentVersionID] {
+				pageDocument, pageErr = loadPageDocument(ctx, tx, member.ContentVersionID)
+			}
 			if errors.Is(pageErr, ErrNotFound) && snapshotPDFRepresentationValid(member) {
 				pageErr = nil
 			}
@@ -352,27 +442,8 @@ func validateSnapshotMembersTx(ctx context.Context, tx metadataQuerier, request 
 				return ErrPackageConflict
 			}
 		}
-		for _, rep := range member.Representations {
-			if rep.Status != roleAvailable {
-				continue
-			}
-			var size int64
-			err := tx.QueryRowContext(ctx, `SELECT size FROM blobs WHERE hash=$1`, rep.BlobSHA256).Scan(&size)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && size != rep.Size {
-				return ErrPackageConflict
-			}
-			if err != nil {
-				return err
-			}
-			if rep.ContentVersionID != "" {
-				var count int
-				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM content_versions WHERE version_id=$1`, rep.ContentVersionID).Scan(&count); err != nil {
-					return err
-				}
-				if count != 1 {
-					return ErrPackageConflict
-				}
-			}
+		if i == badRepresentation {
+			return ErrPackageConflict
 		}
 	}
 	if len(request.SourceCollectionIDs) == 0 {

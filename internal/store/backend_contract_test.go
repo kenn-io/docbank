@@ -937,6 +937,10 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkExportChunksSealExactVersionsAndRejectChangedRetries(t, newPostgresQueryStore)
 		}},
+		{"ExportSealReportsFirstFailureInMemberOrder", func(t *testing.T) { t.Helper(); checkExportSealReportsFirstFailureInMemberOrder(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkExportSealReportsFirstFailureInMemberOrder(t, newPostgresQueryStore)
+		}},
 		{"ExportPlanFailureRollsBackAdmissionAndAllowsRetry", func(t *testing.T) {
 			t.Helper()
 			checkExportPlanFailureRollsBackAdmissionAndAllowsRetry(t, newTestStore)
@@ -1004,6 +1008,13 @@ var backendSuites = []backendSuite{
 		{"SnapshotSourceCollectionsFreezeMembership", func(t *testing.T) { t.Helper(); checkSnapshotSourceCollectionsFreezeMembership(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkSnapshotSourceCollectionsFreezeMembership(t, newPostgresQueryStore)
+		}},
+		{"SnapshotValidationReportsFirstFailureInMemberOrder", func(t *testing.T) {
+			t.Helper()
+			checkSnapshotValidationReportsFirstFailureInMemberOrder(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkSnapshotValidationReportsFirstFailureInMemberOrder(t, newPostgresQueryStore)
 		}},
 		{"SnapshotSelectedPagesUseVerifiedFullPDF", func(t *testing.T) { t.Helper(); checkSnapshotSelectedPagesUseVerifiedFullPDF(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkSnapshotSelectedPagesUseVerifiedFullPDF(t, newPostgresQueryStore) }},
 		{"SnapshotSourceBatchChecksOverlappingMembershipInOneQuery", func(t *testing.T) {

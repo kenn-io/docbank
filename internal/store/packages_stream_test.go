@@ -26,6 +26,11 @@ func (q *membershipCountingQuerier) QueryContext(ctx context.Context, query stri
 	return q.metadataQuerier.QueryContext(ctx, query, args...)
 }
 
+func (q *membershipCountingQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	q.queries++
+	return q.metadataQuerier.QueryRowContext(ctx, query, args...)
+}
+
 func checkSnapshotSourceBatchChecksOverlappingMembershipInOneQuery(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()

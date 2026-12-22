@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"strconv"
 	"testing"
 	"testing/synctest"
@@ -92,6 +93,48 @@ func TestExportJobsFenceRestartCancelAndPortableAuthority(t *testing.T) {
 	require.NoError(t, s.CleanupExportAuthority(t.Context()))
 	_, err = s.PruneContentVersions(t.Context(), n.ID, next.Revision, VersionPruneSelector{AllPrior: true}, true)
 	require.NoError(t, err)
+}
+
+func checkExportSealReportsFirstFailureInMemberOrder(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := open(t)
+	members := make([]bundle.Member, 4)
+	for i := range members {
+		n, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("member-%d.txt", i), fakeHash(fmt.Sprintf("a%d", i)), int64(i+1), "text/plain")
+		require.NoError(t, err)
+		members[i] = bundle.Member{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size, Revision: n.Revision}
+	}
+	trashed := members[3]
+	_, _, err := s.Trash(t.Context(), trashed.NodeID, trashed.Revision)
+	require.NoError(t, err)
+	members = members[:3]
+	seal := func(members ...bundle.Member) error {
+		_, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: members}, nil)
+		return err
+	}
+	require.NoError(t, seal(members...))
+	unknown, wrongNode, wrongHash, wrongSize, wrongRevision := members[1], members[1], members[1], members[1], members[1]
+	unknown.VersionID = "00000000-0000-4000-8000-000000000001"
+	wrongNode.NodeID = trashed.NodeID
+	wrongHash.SHA256 = members[0].SHA256
+	wrongSize.Size++
+	wrongRevision.Revision++
+	for name, test := range map[string]struct {
+		members []bundle.Member
+		want    error
+	}{
+		"unknown version":          {[]bundle.Member{members[0], unknown}, ErrNotFound},
+		"trashed":                  {[]bundle.Member{members[0], trashed}, ErrNotFound},
+		"another node's version":   {[]bundle.Member{members[0], wrongNode}, bundle.ErrConflict},
+		"wrong hash":               {[]bundle.Member{members[0], wrongHash}, bundle.ErrConflict},
+		"wrong size":               {[]bundle.Member{members[0], wrongSize}, bundle.ErrConflict},
+		"wrong revision":           {[]bundle.Member{members[0], wrongRevision}, bundle.ErrConflict},
+		"conflict before trashed":  {[]bundle.Member{wrongSize, trashed}, bundle.ErrConflict},
+		"unknown before conflicts": {[]bundle.Member{unknown, {NodeID: members[2].NodeID, VersionID: members[2].VersionID, SHA256: members[2].SHA256, Size: 99}}, ErrNotFound},
+	} {
+		require.ErrorIs(t, seal(test.members...), test.want, name)
+	}
 }
 
 func TestExportAdmissionRejectsOversizedUploadBeforeResolution(t *testing.T) {
