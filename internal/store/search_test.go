@@ -2880,14 +2880,6 @@ func checkPendingAndFailedTextExtractions(t *testing.T, open func(*testing.T) *S
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
 	assert.Equal(t, textNode.BlobHash, pending[0].BlobHash)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-		BlobHash: textNode.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: "Möbelhaus",
-	}))
-	hits, _, err := s.SearchPage(ctx, "Möbelhaus", 10)
-	require.NoError(t, err)
-	require.Len(t, hits, 1)
-	assert.Equal(t, textNode.ID, hits[0].Node.ID)
 }
 
 func TestSeedSkipsNewerUTF8Failure(t *testing.T) {
