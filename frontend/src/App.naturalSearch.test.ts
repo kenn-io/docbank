@@ -1389,6 +1389,100 @@ it("retries a failed meaning search by meaning and reranks it again", async () =
   expect((checkbox as HTMLInputElement).checked).toBe(true);
 });
 
+it("reports a failed lookup of the only hit as a failed load, not an empty search", async () => {
+  const searchAction = vi.spyOn(actions, "reportSearch").mockImplementation(() => {});
+  const failure = vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
+  const file = node(2, "report.txt", baseVersion);
+  const options: HarnessOptions = {
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        embedding_bindings: ["embed"],
+      },
+    ],
+    files: [file],
+    baseReport: report("hybrid", [result(file, 1, "tax excerpt")]),
+    nodeFailure: { id: file.id, status: 503 },
+  };
+  const harness = installHarness(options);
+  render(App);
+  await screen.findAllByText("report.txt");
+  await submitSearch("tax form");
+
+  await screen.findByText("Can't load documents");
+  expect(screen.getByText("Error code: 503")).toBeTruthy();
+  expect(screen.queryByText("No matching documents")).toBeNull();
+  expect(failure).toHaveBeenCalledExactlyOnceWith("short-lived", "search", expect.any(Error));
+  expect(searchAction).not.toHaveBeenCalled();
+  expect(harness.misses).toEqual([]);
+
+  delete options.nodeFailure;
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("tax excerpt");
+});
+
+it("says results are incomplete when only some lookups fail", async () => {
+  const kept = node(2, "kept.txt", baseVersion);
+  const lost = node(3, "lost.txt", rerankedVersion);
+  installHarness({
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        embedding_bindings: ["embed"],
+      },
+    ],
+    files: [kept, lost],
+    baseReport: report("hybrid", [result(kept, 1, "kept excerpt"), result(lost, 2, "lost")]),
+    nodeFailure: { id: lost.id, status: 503 },
+  });
+  render(App);
+  await screen.findAllByText("lost.txt");
+  await submitSearch("tax form");
+
+  await screen.findByText("kept excerpt");
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Some matching documents couldn't be loaded. Search again to retry.",
+  );
+});
+
+it("keeps the base results when a reranked document can't be looked up", async () => {
+  const file = node(2, "report.txt", baseVersion);
+  const options: HarnessOptions = {
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        embedding_bindings: ["embed"],
+        reranking_available: true,
+      },
+    ],
+    files: [file],
+    baseReport: report("hybrid", [result(file, 1, "base excerpt")]),
+    rerankReport: report("hybrid", [result(file, 1, "reranked excerpt")], {
+      outcome: "applied",
+      candidate_count: 1,
+    }),
+    rerankPending: true,
+  };
+  const harness = installHarness(options);
+  render(App);
+  await screen.findAllByText("report.txt");
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "Rerank results" }));
+  await submitSearch("tax form");
+  await screen.findByText("base excerpt");
+
+  options.nodeFailure = { id: file.id, status: 503 };
+  harness.resolveRerank(json(options.rerankReport));
+
+  await screen.findByText(/^Reranking failed: .*Base results remain\.$/);
+  expect(screen.getByText("base excerpt")).toBeTruthy();
+});
+
 function searchWithMeaningOff(localText: HarnessOptions["localText"]) {
   const file = node(2, "notes.txt", baseVersion);
   return installHarness({

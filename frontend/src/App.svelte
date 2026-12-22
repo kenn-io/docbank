@@ -2992,7 +2992,7 @@
       const baseReport = await documentSearch(session, baseRequest, controller.signal);
       if (request !== generation || session !== webSession || controller.signal.aborted) return;
       const nodes = new Map<number, Node | undefined>();
-      const baseRows = await hydrateProcessingRows(
+      const { rows: baseRows, failed: baseFailed } = await hydrateProcessingRows(
         baseReport,
         session,
         request,
@@ -3042,6 +3042,17 @@
             : "";
       loading = false;
       searchPending = false;
+      // A name hit already lists its document, so its failed lookup loses nothing.
+      const lost = baseFailed.find((failed) => !nameRows.some((row) => row.node.id === failed.id));
+      if (lost) {
+        // With nothing to list, this is a failed search rather than an empty one.
+        if (baseRows.length === 0 && nameRows.length === 0) {
+          handleLoadFailure(lost.cause, retry);
+          if (submitted) reportFailure(session, "search", lost.cause);
+          return;
+        }
+        error = "Some matching documents couldn't be loaded. Search again to retry.";
+      }
       // The base results are accepted, so the search counts however reranking ends.
       let outcome: { type: string; empty: boolean; receipt: generated.MissLogRequest } = {
         type: baseReport.actual_mode,
@@ -3078,7 +3089,7 @@
           );
           return outcome;
         }
-        const rerankedRows = await hydrateProcessingRows(
+        const { rows: rerankedRows, failed: rerankFailed } = await hydrateProcessingRows(
           reranked,
           session,
           request,
@@ -3094,6 +3105,8 @@
           !naturalRerank
         )
           return outcome;
+        if (rerankFailed.length > 0) throw rerankFailed[0]!.cause;
+        if (lost) error = "";
         applySearchRows(
           withNames(rerankedRows),
           query,
@@ -3284,10 +3297,11 @@
     signal: AbortSignal,
     naturalMode: NaturalSearchMode,
     nodes: Map<number, Node | undefined>,
-  ): Promise<Row[]> {
+  ): Promise<{ rows: Row[]; failed: { id: number; cause: unknown }[] }> {
     const hydrated: Row[] = [];
+    const failed: { id: number; cause: unknown }[] = [];
     for (const result of report.results) {
-      if (request !== generation || session !== webSession || signal.aborted) return [];
+      if (request !== generation || session !== webSession || signal.aborted) break;
       let node = nodes.get(result.node_id);
       try {
         if (!nodes.has(result.node_id)) {
@@ -3296,6 +3310,9 @@
         }
       } catch (cause) {
         if (cause instanceof APIError && cause.status === 401) throw cause;
+        // A document that no longer exists is not a result; any other error hides one.
+        if (!(cause instanceof APIError && cause.status === 404))
+          failed.push({ id: result.node_id, cause });
         nodes.set(result.node_id, undefined);
         continue;
       }
@@ -3316,8 +3333,8 @@
       };
       hydrated.push(row);
     }
-    if (request !== generation || session !== webSession || signal.aborted) return [];
-    return hydrated;
+    // Every caller rechecks that its search is still current before using these.
+    return { rows: hydrated, failed };
   }
 
   function validityReason(
