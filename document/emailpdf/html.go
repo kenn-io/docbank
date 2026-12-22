@@ -242,6 +242,12 @@ func BuildHTML(ctx context.Context, e document.EmailV1, paper string, open OpenA
 	for _, d := range message.Date.Diagnostics {
 		out.WriteString(`<p class="warning">Warning: ` + out.escape(string(d.Code)) + "</p>")
 	}
+	for _, d := range part.Diagnostics {
+		if d.Code == document.EmailDiagnosticCharsetInvalid {
+			out.WriteString(`<p class="warning">Warning: The text encoding was guessed, so some letters may be wrong. Check the original email.</p>`)
+			break
+		}
+	}
 	if kind == document.EmailBodyPlain {
 		out.WriteString("<pre>" + out.escape(string(body)) + "</pre>")
 	} else {

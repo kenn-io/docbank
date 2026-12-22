@@ -183,5 +183,6 @@ func TestHTMLRendersRecoveredBodies(t *testing.T) {
 		got, err := decodedHTML(t, source, "A4")
 		require.NoError(t, err)
 		require.Contains(t, string(got.Bytes), "café”")
+		require.Contains(t, string(got.Bytes), "Warning: The text encoding was guessed")
 	}
 }
