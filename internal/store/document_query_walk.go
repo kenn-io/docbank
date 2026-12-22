@@ -48,7 +48,7 @@ func catalogTreeDirectories(ctx context.Context, tx *sql.Tx, root int64, hasDirs
 }
 
 // Each UNION branch seeks into the live children index and stops at the page limit.
-func catalogTreeCandidatesSQL(dirs []catalogEntry, limit int, boundary *DocumentCatalogPosition, previous bool) (string, []any) {
+func catalogTreeCandidatesSQL(dirs []catalogEntry, limit int, boundary *DocumentCatalogPosition, previous, postgres bool) (string, []any) {
 	op, order := ">", "ASC"
 	if previous {
 		op, order = "<", "DESC"
@@ -59,7 +59,7 @@ func catalogTreeCandidatesSQL(dirs []catalogEntry, limit int, boundary *Document
 		args = append(args, value)
 		return fmt.Sprintf("$%d", len(args))
 	}
-	for i, dir := range dirs {
+	for _, dir := range dirs {
 		prefix := strings.TrimSuffix(dir.path, "/") + "/"
 		// Only ancestors of the cursor need a seek.
 		var suffix string
@@ -70,19 +70,28 @@ func catalogTreeCandidatesSQL(dirs []catalogEntry, limit int, boundary *Document
 				continue
 			}
 		}
+		prefixArg := bind(prefix)
 		parent := bind(dir.id)
 		var seek string
 		if ancestor {
 			seek = " AND (name,id) " + op + " (" + bind(suffix) + "," + bind(boundary.NodeID) + ")"
 		}
-		branch := fmt.Sprintf(`SELECT %d,id,name FROM (SELECT id,name FROM nodes WHERE parent_id=%s AND trashed_at IS NULL AND kind='file'%s ORDER BY kind %s,name %s LIMIT %d) files`, i, parent, seek, order, order, limit)
+		branch := fmt.Sprintf(`SELECT id,%s || name AS path FROM (SELECT id,name FROM nodes WHERE parent_id=%s AND trashed_at IS NULL AND kind='file'%s ORDER BY kind %s,name %s LIMIT %d) files`, prefixArg, parent, seek, order, order, limit)
 		branches = append(branches, branch)
 	}
-	return strings.Join(branches, " UNION ALL "), args
+	if len(branches) == 0 {
+		return "", nil
+	}
+	// Limit the combined result before copying full paths into Go.
+	path := "path"
+	if postgres {
+		path += ` COLLATE "C"`
+	}
+	return fmt.Sprintf("SELECT id,path FROM (%s) candidates ORDER BY %s %s LIMIT %d", strings.Join(branches, " UNION ALL "), path, order, limit), args
 }
 
-func catalogTreeCandidates(ctx context.Context, tx *sql.Tx, dirs []catalogEntry, limit int, boundary *DocumentCatalogPosition, previous bool) ([]catalogEntry, error) {
-	query, args := catalogTreeCandidatesSQL(dirs, limit, boundary, previous)
+func catalogTreeCandidates(ctx context.Context, tx *sql.Tx, dirs []catalogEntry, limit int, boundary *DocumentCatalogPosition, previous, postgres bool) ([]catalogEntry, error) {
+	query, args := catalogTreeCandidatesSQL(dirs, limit, boundary, previous, postgres)
 	if query == "" {
 		return nil, nil
 	}
@@ -93,23 +102,19 @@ func catalogTreeCandidates(ctx context.Context, tx *sql.Tx, dirs []catalogEntry,
 	defer func() { _ = rows.Close() }()
 	var candidates []catalogEntry
 	for rows.Next() {
-		var i int
 		var candidate catalogEntry
-		var name string
-		if err := rows.Scan(&i, &candidate.id, &name); err != nil {
+		if err := rows.Scan(&candidate.id, &candidate.path); err != nil {
 			return nil, fmt.Errorf("reading document catalog children: %w", err)
 		}
-		candidate.path = strings.TrimSuffix(dirs[i].path, "/") + "/" + name
 		candidates = append(candidates, candidate)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading document catalog children: %w", err)
 	}
-	slices.SortFunc(candidates, func(a, b catalogEntry) int { return strings.Compare(a.path, b.path) })
 	if previous {
-		return candidates[max(0, len(candidates)-limit):], nil
+		slices.Reverse(candidates)
 	}
-	return candidates[:min(len(candidates), limit)], nil
+	return candidates, nil
 }
 
 func (s *Store) queryBoundedTreePage(ctx context.Context, tx *sql.Tx, query DocumentCatalogQuery, root int64, hasDirs bool, boundary *DocumentCatalogPosition, traversal DocumentCatalogTraversal) (DocumentCatalogPage, bool, error) {
@@ -119,7 +124,7 @@ func (s *Store) queryBoundedTreePage(ctx context.Context, tx *sql.Tx, query Docu
 		return DocumentCatalogPage{}, false, err
 	}
 	previous := traversal == DocumentCatalogTraversalPrevious
-	candidates, err := catalogTreeCandidates(ctx, tx, dirs, query.PageSize+1, boundary, previous)
+	candidates, err := catalogTreeCandidates(ctx, tx, dirs, query.PageSize+1, boundary, previous, postgres)
 	if err != nil {
 		return DocumentCatalogPage{}, false, err
 	}
@@ -135,7 +140,7 @@ func (s *Store) queryBoundedTreePage(ctx context.Context, tx *sql.Tx, query Docu
 			edge = candidates[len(candidates)-1]
 		}
 		position := DocumentCatalogPosition{Path: edge.path, NodeID: edge.id}
-		witness, err := catalogTreeCandidates(ctx, tx, dirs, 1, &position, !previous)
+		witness, err := catalogTreeCandidates(ctx, tx, dirs, 1, &position, !previous, postgres)
 		if err != nil {
 			return DocumentCatalogPage{}, false, err
 		}

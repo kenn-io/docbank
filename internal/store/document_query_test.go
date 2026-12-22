@@ -680,7 +680,7 @@ func TestDocumentCatalogPlan(t *testing.T) {
 		t.Run(driver.name, func(t *testing.T) {
 			s := newTestStoreWithDriver(t, driver.driver)
 			assert.Contains(t, explainQueryPlan(t, s, documentCatalogRootSQL(false), s.RootID()), "nodes_live_children")
-			query, args := catalogTreeCandidatesSQL([]catalogEntry{{id: s.RootID(), path: "/"}}, 251, nil, false)
+			query, args := catalogTreeCandidatesSQL([]catalogEntry{{id: s.RootID(), path: "/"}}, 251, nil, false, false)
 			assert.Contains(t, explainQueryPlan(t, s, query, args...), "nodes_live_children")
 		})
 	}
@@ -706,7 +706,7 @@ func checkDocumentCatalogPlanPostgres(t *testing.T) {
 	// to a narrower non-covering index scan.
 	_, err := setup.ExecContext(t.Context(), "VACUUM ANALYZE documents.nodes")
 	require.NoError(t, err)
-	filesSQL, filesArgs := catalogTreeCandidatesSQL([]catalogEntry{{id: s.RootID(), path: "/"}}, 251, nil, false)
+	filesSQL, filesArgs := catalogTreeCandidatesSQL([]catalogEntry{{id: s.RootID(), path: "/"}}, 251, nil, false, true)
 	for _, tc := range []struct {
 		query string
 		args  []any
@@ -828,6 +828,21 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	_, err = s.CreateFile(ctx, s.RootID(), "middle", fakeHash("middle"), 1, "text/plain")
 	require.NoError(t, err)
+	t.Run("combined candidate limit", func(t *testing.T) {
+		dirs := []catalogEntry{{id: firstDir.ID, path: "/a"}, {id: lastDir.ID, path: "/z"}}
+		for _, previous := range []bool{false, true} {
+			query, args := catalogTreeCandidatesSQL(dirs, 2, nil, previous, s.postgresSchema != "")
+			rows, err := s.db.QueryContext(ctx, query, args...)
+			require.NoError(t, err)
+			count := 0
+			for rows.Next() {
+				count++
+			}
+			require.NoError(t, rows.Err())
+			require.NoError(t, rows.Close())
+			require.Equal(t, 2, count)
+		}
+	})
 
 	for _, size := range []int{50, 127, 250} {
 		requireCatalogPageMatches(t, s, size)
