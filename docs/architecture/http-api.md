@@ -110,6 +110,15 @@ publishing and retains their hashes for resume. For retention, capacity, and
 retry guarantees, see
 [Mailbox archives](../usage/importing.md#mailbox-archives).
 
+## Package import receipts
+
+`GET /api/v1/packages/by-id/{package_id}/receipts` lists committed rows in
+ascending `row_id` hash order, with their retained content version IDs. Set
+`limit` to 1–250 (default 100) and pass `next_after_row_id` as `after_row_id`
+to continue; the final page can be empty. An unknown package returns 404; a
+malformed cursor returns 422. Page after the import stops, or start
+over then: rows committed during an import may sort before the cursor.
+
 ## Shape
 
 `docbank daemon run` serves the API with [Huma v2](https://huma.rocks) and the

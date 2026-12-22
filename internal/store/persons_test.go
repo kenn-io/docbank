@@ -372,6 +372,10 @@ func checkPeopleRecentIgnoresUnavailablePhotoEvidence(t *testing.T, newStore fun
 			// Older readable evidence ranks Bob when his newest photo is unavailable.
 			older := browsePhotoNode(t, s, "Bob-older.jpg", fakeHash("Bob-older"), "image/jpeg")
 			seedPeopleEvidenceAt(t, s, older.CurrentVersionID, bob.PersonID, "2025-12-01T00:00:00.000000000Z")
+			rows, _, err = s.PeopleByDisplayName(ctx, "", "", "", 10, true, PeopleSearchOptions{RecentFirst: true})
+			require.NoError(t, err)
+			require.Equal(t, bob.PersonID, rows[1].PersonID)
+			require.Equal(t, "2025-12-01T00:00:00.000000000Z", rows[1].RecentRank)
 			rows, _, err = s.PeopleByDisplayName(ctx, "Bo", "", "", 10, true, PeopleSearchOptions{RecentFirst: true})
 			require.NoError(t, err)
 			require.Equal(t, bob.PersonID, rows[0].PersonID)

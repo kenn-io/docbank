@@ -1,7 +1,7 @@
 ---
 title: Importing documents
 description: Import folders, preview large sources, retry partial imports, and keep changing files up to date.
-last_edited: 2026-10-31
+last_edited: 2026-12-16
 ---
 
 # Importing documents
@@ -108,6 +108,24 @@ locally:
    [numbered package import procedure](document-processing.md#package-completed-numbered-pdfs-for-a-recipient)
    to import its PDFs, supplied text, and received labels while preserving the
    sender's numbering.
+
+## Check which package rows survived a stopped import
+
+If a package import fails or you cancel it, copy the `package_id` from
+`docbank package import status <operation-id> --json`. If the import stopped
+before sealing a snapshot, `package members` is empty. List the committed
+receipts and use a `row_id` to read the sender's row.
+
+Not in the latest release yet
+
+```text
+docbank package receipts <package-id> --json
+docbank package record <package-id> <row-id> --json
+```
+
+Each receipt identifies the retained version in `content_version_id`.
+The [package commands](../cli-reference.md#docbank-package) explain how to
+continue through the pages.
 
 ## Import from a URL
 

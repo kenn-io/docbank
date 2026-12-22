@@ -7765,6 +7765,58 @@ func (c *Client) ListPackageMembers(ctx context.Context, options *ListPackageMem
 	return responseParser(ctx, resp)
 }
 
+// ListPackageImportReceipts List committed package import receipts
+func (c *Client) ListPackageImportReceipts(ctx context.Context, options *ListPackageImportReceiptsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListPackageImportReceiptsResponse, error) {
+	var err error
+
+	queryEncoding := map[string]runtime.QueryEncoding{
+		"after_row_id": {Style: "form", Explode: &[]bool{false}[0]},
+		"limit":        {Style: "form", Explode: &[]bool{false}[0]},
+	}
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/packages/by-id/{package_id}/receipts",
+		Method:        "GET",
+		Options:       options,
+		QueryEncoding: queryEncoding,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ListPackageImportReceiptsResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ListPackageImportReceiptsResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ListPackageImportReceiptsResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ListPackageImportReceiptsErrorResponse](resp, "ListPackageImportReceiptsErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/packages/by-id/{package_id}/receipts")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // GetPackageRecord Read one immutable package row
 func (c *Client) GetPackageRecord(ctx context.Context, options *GetPackageRecordRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetPackageRecordResponse, error) {
 	var err error
@@ -23141,6 +23193,44 @@ func (o *ListPackageMembersRequestOptions) GetHeader() (map[string]string, error
 	return nil, nil
 }
 
+// ListPackageImportReceiptsRequestOptions is the options needed to make a request to ListPackageImportReceipts.
+type ListPackageImportReceiptsRequestOptions struct {
+	PathParams *ListPackageImportReceiptsPath
+	Query      *ListPackageImportReceiptsQuery
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ListPackageImportReceiptsRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *ListPackageImportReceiptsRequestOptions) GetQuery() (map[string]any, error) {
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ListPackageImportReceiptsRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *ListPackageImportReceiptsRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // GetPackageRecordRequestOptions is the options needed to make a request to GetPackageRecord.
 type GetPackageRecordRequestOptions struct {
 	PathParams *GetPackageRecordPath
@@ -30341,6 +30431,10 @@ type ListPackageMembersPath struct {
 	PackageID string `json:"package_id"`
 }
 
+type ListPackageImportReceiptsPath struct {
+	PackageID string `json:"package_id"`
+}
+
 type GetPackageRecordPath struct {
 	PackageID string `json:"package_id"`
 	RowID     string `json:"row_id"`
@@ -31360,6 +31454,11 @@ type ListPackageMembersQuery struct {
 	Limit        *int64 `json:"limit,omitempty"`
 }
 
+type ListPackageImportReceiptsQuery struct {
+	AfterRowID *string `json:"after_row_id,omitempty"`
+	Limit      *int64  `json:"limit,omitempty"`
+}
+
 type ListPackageTimelineInputsQuery struct {
 	AfterRowID *string `json:"after_row_id,omitempty"`
 	Limit      *int64  `json:"limit,omitempty"`
@@ -32298,6 +32397,10 @@ type ListPackageCustodiansErrorResponseApplicationProblemPlusJSON500 api.Error
 type ListPackageMembersResponse = api.PackageMemberPage
 
 type ListPackageMembersErrorResponse = Error
+
+type ListPackageImportReceiptsResponse = api.PackageReceiptPage
+
+type ListPackageImportReceiptsErrorResponse = Error
 
 type GetPackageRecordResponse = api.PackageRecord
 
@@ -34241,6 +34344,8 @@ type PDFRedactionUnit = redaction.Unit
 
 type PackageBrowseVolume = api.PackageBrowseVolume
 
+type PackageCommittedReceipt = store.PackageCommittedReceipt
+
 type PackageContainer = api.PackageContainer
 
 type PackageContainerInput struct {
@@ -34282,6 +34387,8 @@ type PackagePage = api.PackagePage
 type PackagePreflight = api.PackagePreflight
 
 type PackagePreflightRequest = api.PackagePreflightRequest
+
+type PackageReceiptPage = api.PackageReceiptPage
 
 type PackageRecord = api.PackageRecord
 

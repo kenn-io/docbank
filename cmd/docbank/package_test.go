@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json/v2"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,21 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/store"
 )
+
+func TestPackageReceiptsCLITextContinuation(t *testing.T) {
+	packageID := uuid.NewString()
+	cursor := strings.Repeat("a", 64)
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/packages/by-id/"+packageID+"/receipts", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.MarshalWrite(w, api.PackageReceiptPage{Items: []store.PackageCommittedReceipt{{RowID: cursor, RowOrdinal: 1, ContentVersionID: "version-1", LoadFile: "records.dat"}}, Limit: 1, NextAfterRowID: cursor}))
+	})
+	out, err := runCLI(t, "package", "receipts", packageID)
+	require.NoError(t, err)
+	require.Equal(t, "1\t"+cursor+"\tversion-1\t\"records.dat\"\nnext_after_row_id: "+cursor+"\n", out)
+}
 
 func TestPackagePreflightCLIUsesDaemonAndReturnsTypedResult(t *testing.T) {
 	dataRoot := setupVaultHome(t)
@@ -119,7 +134,26 @@ func TestPackagePreflightCLIUsesDaemonAndReturnsTypedResult(t *testing.T) {
 	require.NotEmpty(t, members.Items[0].RowID)
 	assert.Equal(t, documentID, members.Items[0].DisplayName)
 
-	out, err = runCLI(t, "package", "record", status.PackageID, members.Items[0].RowID, "--json")
+	out, err = runCLI(t, "package", "receipts", status.PackageID, "--limit", "50", "--json")
+	require.NoError(t, err)
+	var receipts api.PackageReceiptPage
+	require.NoError(t, json.Unmarshal([]byte(out), &receipts))
+	require.Equal(t, 50, receipts.Limit)
+	require.Len(t, receipts.Items, 1)
+	item := receipts.Items[0]
+	require.Equal(t, members.Items[0].RowID, item.RowID)
+	require.Equal(t, members.Items[0].ContentVersionID, item.ContentVersionID)
+
+	out, err = runCLI(t, "package", "receipts", status.PackageID, "--after-row-id", item.RowID, "--json")
+	require.NoError(t, err)
+	var end api.PackageReceiptPage
+	require.NoError(t, json.Unmarshal([]byte(out), &end))
+	require.Equal(t, item.RowID, end.AfterRowID)
+	require.Empty(t, end.Items)
+	_, err = runCLI(t, "package", "receipts", status.PackageID, "--limit", "10")
+	require.ErrorContains(t, err, "--limit must be 50, 100, or 250")
+
+	out, err = runCLI(t, "package", "record", status.PackageID, item.RowID, "--json")
 	require.NoError(t, err)
 	var record api.PackageRecord
 	require.NoError(t, json.Unmarshal([]byte(out), &record))
@@ -144,6 +178,7 @@ func TestPackagePreflightCLIUsesDaemonAndReturnsTypedResult(t *testing.T) {
 		lines int
 	}{
 		{"members", []string{"package", "members", status.PackageID}, `"DOC-\x1b[31mFORGED\x1b[0m"`, 1},
+		{"receipts", []string{"package", "receipts", status.PackageID}, "2\t" + item.RowID + "\t" + item.ContentVersionID + "\t" + `"a\u202e.dat"`, 1},
 		{"record", []string{"package", "record", status.PackageID, record.RowID}, `"a\u202e.dat"`, 2},
 		{"labels", []string{"labels", "lookup", label, "--package", status.PackageID}, `"EXT\x1b]0;FORGED\a"` + "\treceived\t" + `"sender\tset\rFORGED\b\u009b"`, 1},
 	} {
