@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -96,6 +97,23 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/plans", browser, api.LocalTextPlanRequest{Server: "local"})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	server := api.LocalTextPlanRequest{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "synthetic-model", EmbeddingDimensions: 2}
+	t.Run("invalid embedding key file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "api.key")
+		check := func(file, reason string) {
+			t.Helper()
+			request := server
+			request.EmbeddingAPIKeyFile = file
+			response, body := do(t, ts, http.MethodPost, "/api/v1/processing/local/plans", nil, request)
+			require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
+			require.Contains(t, body, reason)
+			require.NotContains(t, body, "synthetic-secret")
+		}
+		check(path, "file is missing")
+		require.NoError(t, os.WriteFile(path, []byte("synthetic-secret"), 0600))
+		check(path+" ", "leading or trailing whitespace")
+		require.NoError(t, os.WriteFile(path, []byte("synthetic-secret invalid"), 0600))
+		check(path, "must contain only the API key")
+	})
 	for _, tc := range []struct {
 		path string
 		body any

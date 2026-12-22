@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/docbank/document/openaicompat"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
 )
 
@@ -95,6 +97,13 @@ func localTextTarget(ctx context.Context, server, endpoint, model string, dimens
 		}
 		if !filepath.IsAbs(keyFile) && !strings.HasPrefix(keyFile, "~/") {
 			return processing.LocalTextTarget{}, NewError(http.StatusUnprocessableEntity, "validation", "Embedding key file must be an absolute server path or start with ~/.")
+		}
+		key, err := config.ReadSecretFile(keyFile)
+		if err != nil {
+			return processing.LocalTextTarget{}, NewError(http.StatusUnprocessableEntity, "validation", "Embedding key file: "+err.Error())
+		}
+		if !openaicompat.ValidSecret(key) {
+			return processing.LocalTextTarget{}, NewError(http.StatusUnprocessableEntity, "validation", "Embedding key file must contain only the API key, using letters, digits, and -._~+/, with = only at the end.")
 		}
 	}
 	return processing.LocalTextTarget{Server: server, EmbeddingServer: endpoint, EmbeddingModel: model, EmbeddingDimensions: dimensions, EmbeddingAPIKeyFile: keyFile}, nil

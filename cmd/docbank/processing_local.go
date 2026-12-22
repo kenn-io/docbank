@@ -12,10 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/processing"
@@ -52,13 +50,6 @@ func newProcessingLocalCommand() *cobra.Command {
 					}
 					keyFile = absolute
 				}
-				key, err := config.ReadSecretFile(keyFile)
-				if err != nil {
-					return usageError(fmt.Errorf("--embedding-api-key-file: %w", err))
-				}
-				if !openaicompat.ValidSecret(key) {
-					return usageError(errors.New("--embedding-api-key-file: file must contain only the API key, using letters, digits, and -._~+/, with = only at the end"))
-				}
 			}
 			request := api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions, EmbeddingAPIKeyFile: keyFile}
 			if dryRun != jsonOutput {
@@ -88,10 +79,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			}
 			if err := applyLocalText(cmd.Context(), *plan); err != nil {
 				if code, _ := daemonconn.ProblemCode(err); plan.Target != nil && code == "embedding_runtime_unavailable" {
-					hint := fmt.Sprintf("The embedding server choice was not saved. Your current setup stays active. Check that %s is running and reachable from this computer, then run this command again.", plan.Target.EmbeddingServer)
-					if keySet {
-						hint += " If the server is running, check that it accepts the key in your --embedding-api-key-file."
-					}
+					hint := fmt.Sprintf("The embedding server choice was not saved. Your current setup stays active. Check that %s is running and reachable from this computer, and check --embedding-api-key-file if the server requires a key.", plan.Target.EmbeddingServer)
 					return withHint(err, hint)
 				}
 				return err
