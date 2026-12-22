@@ -207,6 +207,9 @@ func (c *Connection) MailboxDestination(ctx context.Context, dest, jobID string)
 		if err != nil {
 			return nil, err
 		}
+		if dir.Kind != "dir" {
+			return nil, store.ErrNotDir
+		}
 		if len(missing) == 0 {
 			return dir, nil
 		}

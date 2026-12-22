@@ -114,6 +114,11 @@ func TestMailboxImportRejectsInvalidDestinationBeforeUpload(t *testing.T) {
 	_, err := runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/mail/../archive")
 	require.Error(t, err)
 
+	_, err = runCLI(t, "document", "add", source, "--dest", "/docs")
+	require.NoError(t, err)
+	_, err = runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/docs/synthetic.mbox")
+	require.ErrorIs(t, err, store.ErrNotDir)
+
 	c, err := daemonconn.Ensure(t.Context())
 	require.NoError(t, err)
 	_, err = c.MailboxContainer(t.Context(), "source")
