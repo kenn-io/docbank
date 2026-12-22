@@ -240,9 +240,10 @@ actually removed; packed logical death is pending repack.
 
 ### Change schema
 
-Layouts that never shipped are disposable. v0.9.0 is the first released
-compatibility boundary: incompatible SQLite changes use a tested deterministic
-JSONL cutover from an exact released-schema fixture, not an in-place migration
+Layouts that never reached a release or nightly build are disposable. v0.9.0 is the first released
+compatibility boundary. Nightly schemas recorded on main from version 51 onward
+also require upgrades. Incompatible SQLite changes use a tested deterministic
+JSONL cutover from an exact schema fixture, not an in-place migration
 ladder. Preserve the source database until the rebuilt current database has
 imported and validated logical authority and restored its physical pack catalog.
 
@@ -266,6 +267,9 @@ old record, bump `currentStorageSchemaVersion`, rerun the test against the
 combined layout, and add the new record.
 
 Keep the record after release; the unreleased-version test then skips it.
+Before bumping past a version recorded on main from 51 onward, register it in
+`releasedStorageSchemaVersions` and add its exact fixture and cutover adapter.
+The schema contract and fixture tests enforce this for nightly builds.
 
 Every release's storage schema version belongs in
 `releasedStorageSchemaVersions` in `internal/store/upgrade.go`. The first

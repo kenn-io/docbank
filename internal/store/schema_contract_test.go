@@ -232,6 +232,7 @@ func TestStorageSchemaVersionContract(t *testing.T) {
 	t.Parallel()
 	records, err := loadSchemaContracts("testdata/schema-contracts")
 	require.NoError(t, err)
+	require.NoError(t, checkNightlySchemaCoverage(records, currentStorageSchemaVersion, releasedStorageSchemaVersions))
 	if slices.Contains(releasedStorageSchemaVersions, currentStorageSchemaVersion) {
 		t.Skip("current schema version is released")
 	}
@@ -242,6 +243,23 @@ func TestStorageSchemaVersionContract(t *testing.T) {
 			require.NoError(t, checkSchemaLayout(records, currentStorageSchemaVersion, digest, schemaIndexDigests(t, db)))
 		})
 	}
+}
+
+// Schema records from 51 onward may have reached users through nightly builds.
+func checkNightlySchemaCoverage(records []schemaContract, current int, supported []int) error {
+	for _, record := range records {
+		if record.Version >= 51 && record.Version < current && !slices.Contains(supported, record.Version) {
+			return fmt.Errorf("nightly storage schema %d needs a fixture and cutover adapter before bumping to %d", record.Version, current)
+		}
+	}
+	return nil
+}
+
+func TestNightlySchemaCoverage(t *testing.T) {
+	records := []schemaContract{{Version: 50}, {Version: 51}, {Version: 52}, {Version: 52}, {Version: 53}}
+	require.NoError(t, checkNightlySchemaCoverage(records, 52, []int{51}))
+	require.ErrorContains(t, checkNightlySchemaCoverage(records, 53, []int{51}), "nightly storage schema 52")
+	require.NoError(t, checkNightlySchemaCoverage(records, 53, []int{51, 52}))
 }
 
 func TestStorageSchemaContractRecords(t *testing.T) {
