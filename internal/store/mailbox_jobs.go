@@ -281,10 +281,10 @@ func mailboxJobQuota(ctx context.Context, tx *sql.Tx, owner string, postgres boo
 		return err
 	}
 	if owned >= 2 {
-		return mailboxQuotaError("you already have 2 mailbox imports queued or running; try again when one finishes")
+		return mailboxQuotaError("2 mailbox imports are already queued or running; try again when one finishes")
 	}
 	if all >= 8 {
-		return mailboxQuotaError("8 mailbox imports are already queued or running across all users; try again when one finishes")
+		return ErrMailboxLimit
 	}
 	return nil
 }

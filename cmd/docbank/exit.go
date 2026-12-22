@@ -151,6 +151,8 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	path := canonicalCommandPath(cmd)
 	help := fmt.Sprintf("run %q for flags and examples", path+" --help")
 	switch problem, _ := daemonconn.ProblemCode(err); problem {
+	case "mailbox_limit":
+		return ""
 	case "backup_repository":
 		return `hint: check --repo and repository permissions, or set [backup] repo in $DOCBANK_HOME/config.toml; initialize a new repository with "docbank backup init --repo <dir>"`
 	case "export_capacity":

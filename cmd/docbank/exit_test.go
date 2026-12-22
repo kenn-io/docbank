@@ -5,6 +5,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
 
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
@@ -289,4 +292,16 @@ func TestCommandErrorHint(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, commandErrorHint(tt.cmd, tt.err, tt.code, tt.started)) })
 	}
+}
+
+func TestMailboxLimitHint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_ = json.MarshalWrite(w, api.Error{Status: http.StatusUnprocessableEntity, Code: "mailbox_limit", Detail: "try again when one finishes"})
+	}))
+	t.Cleanup(server.Close)
+	_, err := daemonconn.New(server.URL, "synthetic-key").BeginMailboxJob(t.Context(), store.MailboxJobRequest{ID: "third"})
+	require.ErrorContains(t, err, "mailbox_limit")
+	assert.Empty(t, commandErrorHint(newMailboxCommand(), err, commandExitCode(err, true), true))
 }
