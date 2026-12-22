@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"go.kenn.io/docbank/document"
@@ -174,6 +175,8 @@ func (s *Store) createExportPlan(ctx context.Context, owner string, r bundle.Pla
 		}
 		index := 0
 		csvBytes, directoryBytes := int64(1024), int64(1024)
+		csvCounter := bundle.NewCSVDocumentCounter()
+		paths := make(map[int64]string)
 		volumes := bundle.VolumeCursor{Limits: plan.VolumeLimits}
 		duplicates := bundle.DuplicateCursor{Policy: plan.DuplicatePolicy}
 		write := func(d bundle.Document) error {
@@ -205,7 +208,7 @@ func (s *Store) createExportPlan(ctx context.Context, owner string, r bundle.Pla
 			if plan.MetadataBytes > bundle.MaxMetadataBytes/2-(1<<20) {
 				return bundle.ErrLimit
 			}
-			csvSize, err := bundle.CSVDocumentBytes(d)
+			csvSize, err := csvCounter.DocumentBytes(d)
 			if err != nil {
 				return err
 			}
@@ -259,7 +262,7 @@ func (s *Store) createExportPlan(ctx context.Context, owner string, r bundle.Pla
 					return err
 				}
 				d := bundle.Document{Member: m, Name: input.Name, MediaType: input.MediaType}
-				if err := setExportDocumentPath(ctx, tx, &d); err != nil {
+				if err := setExportDocumentPath(ctx, tx, &d, input.parent, paths); err != nil {
 					return err
 				}
 				role, err := artifact.role()
@@ -272,7 +275,7 @@ func (s *Store) createExportPlan(ctx context.Context, owner string, r bundle.Pla
 				}
 				return write(d)
 			}
-			return resolveExportDocumentRows(ctx, tx, m, r.Roles, publication, write)
+			return resolveExportDocumentRows(ctx, tx, m, r.Roles, publication, paths, write)
 		})
 		if err != nil {
 			return err
@@ -428,13 +431,14 @@ func exportPlanFingerprint(ctx context.Context, q metadataQuerier, p bundle.Plan
 	})
 }
 
-func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Member, policies []bundle.RolePolicy, generation string) (bundle.Document, error) {
+func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Member, policies []bundle.RolePolicy, generation string, paths map[int64]string) (bundle.Document, error) {
 	d := bundle.Document{Member: m, Roles: []bundle.Role{}}
 	var revision int64
 	var trash sql.NullString
 	var hash string
 	var size int64
-	err := q.QueryRowContext(ctx, `SELECT n.name,n.revision,n.trashed_at,v.mime_type,v.blob_hash,v.size FROM nodes n JOIN content_versions v ON v.node_id=n.id WHERE n.id=$1 AND v.version_id=$2`, m.NodeID, m.VersionID).Scan(&d.Name, &revision, &trash, &d.MediaType, &hash, &size)
+	var parent sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT n.parent_id,n.name,n.revision,n.trashed_at,v.mime_type,v.blob_hash,v.size FROM nodes n JOIN content_versions v ON v.node_id=n.id WHERE n.id=$1 AND v.version_id=$2`, m.NodeID, m.VersionID).Scan(&parent, &d.Name, &revision, &trash, &d.MediaType, &hash, &size)
 	if err != nil {
 		return d, err
 	}
@@ -444,7 +448,7 @@ func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Memb
 	if hash != m.SHA256 || size != m.Size || m.Revision != 0 && m.Revision != revision {
 		return d, bundle.ErrConflict
 	}
-	if err := setExportDocumentPath(ctx, q, &d); err != nil {
+	if err := setExportDocumentPath(ctx, q, &d, parent, paths); err != nil {
 		return d, err
 	}
 	base := fmt.Sprintf("documents/%d/%s/", m.NodeID, m.VersionID)
@@ -489,11 +493,25 @@ func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Memb
 	return d, nil
 }
 
-func setExportDocumentPath(ctx context.Context, q metadataQuerier, d *bundle.Document) error {
-	var err error
-	d.Path, err = pathOf(ctx, q, d.NodeID)
-	if err != nil {
-		return err
+func setExportDocumentPath(ctx context.Context, q metadataQuerier, d *bundle.Document, parent sql.NullInt64, paths map[int64]string) error {
+	if !parent.Valid {
+		d.Path = "/"
+	} else {
+		parentPath, ok := paths[parent.Int64]
+		if !ok {
+			var err error
+			parentPath, err = pathOf(ctx, q, parent.Int64)
+			if err != nil {
+				return err
+			}
+			if len(parentPath) <= 4096 {
+				if len(paths) >= 1024 {
+					clear(paths)
+				}
+				paths[parent.Int64] = parentPath
+			}
+		}
+		d.Path = strings.TrimSuffix(parentPath, "/") + "/" + d.Name
 	}
 	if len(d.Path)+len(d.Name) > bundle.MaxMemberBytes/2 {
 		return bundle.ErrLimit
