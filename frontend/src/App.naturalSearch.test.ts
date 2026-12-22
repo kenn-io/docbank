@@ -1575,6 +1575,43 @@ it("keeps the base results when a reranked document can't be looked up", async (
   expect(screen.getByText("base excerpt")).toBeTruthy();
 });
 
+it("keeps the base results when reranking leaves no rows after a failed lookup", async () => {
+  const gone = node(2, "gone.txt", baseVersion);
+  const lost = node(3, "lost.txt", rerankedVersion);
+  const options: HarnessOptions = {
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        embedding_bindings: ["embed"],
+        reranking_available: true,
+      },
+    ],
+    files: [gone],
+    baseReport: report("hybrid", [result(gone, 1, "base excerpt")]),
+    rerankReport: report(
+      "hybrid",
+      [result(gone, 1, "base excerpt"), result(lost, 2, "lost excerpt")],
+      { outcome: "applied", candidate_count: 2 },
+    ),
+    rerankPending: true,
+  };
+  const harness = installHarness(options);
+  render(App);
+  await screen.findAllByText("gone.txt");
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "Rerank results" }));
+  await submitSearch("tax form");
+  await screen.findByText("base excerpt");
+
+  options.files = [];
+  options.nodeFailure = { id: lost.id, status: 503 };
+  harness.resolveRerank(json(options.rerankReport));
+
+  await screen.findByText(/^Reranking failed: .*Base results remain\.$/);
+  expect(screen.getByText("base excerpt")).toBeTruthy();
+});
+
 function searchWithMeaningOff(localText: HarnessOptions["localText"]) {
   const file = node(2, "notes.txt", baseVersion);
   return installHarness({

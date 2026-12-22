@@ -3107,7 +3107,7 @@
           return outcome;
         const rerankLost = unlisted(rerankFailed);
         const dropped = unlisted(rerankFailed.filter(({ id }) => listsDocument(baseRows, id)));
-        if (dropped) throw dropped.cause;
+        if (dropped || (rerankLost && !rerankedRows.length)) throw (dropped ?? rerankLost)!.cause;
         error = rerankLost ? incompleteSearch : error === incompleteSearch ? "" : error;
         applySearchRows(
           withNames(rerankedRows),
