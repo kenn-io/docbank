@@ -71,8 +71,8 @@ func newProcessingLocalCommand() *cobra.Command {
 				if plan.Target != nil {
 					const unsaved = "The embedding server choice was not saved. Your current setup stays active. "
 					switch code, _ := daemonconn.ProblemCode(err); code {
-					case "embedding_credentials_rejected":
-						return withHint(err, unsaved+"Pass --embedding-api-key-file with a file that holds a key the server accepts.")
+					case "embedding_access_refused":
+						return withHint(err, unsaved+"If the server requires a key, pass --embedding-api-key-file with a file that holds a key it accepts. Otherwise, check that the server allows requests from this computer.")
 					case "embedding_runtime_unavailable":
 						return withHint(err, unsaved+fmt.Sprintf("Check that %s is running and reachable from this computer.", plan.Target.EmbeddingServer))
 					}

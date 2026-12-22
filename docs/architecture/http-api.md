@@ -318,9 +318,9 @@ embedding server's API key. The path must be absolute or start with `~/`, and
 the request must come from a loopback peer; other clients get `403`
 (`loopback_only`). If the daemon can't use the file, it returns `422`
 (`validation`) with the reason. If the embedding server answers the setup
-check with `401` or `403`, setup returns `422` (`embedding_credentials_rejected`),
-even when no key was supplied. An unavailable server returns `503`
-(`embedding_runtime_unavailable`).
+check with `401` or `403`, setup returns `422` (`embedding_access_refused`). The
+server may require a different key, or may not allow requests from the daemon
+host. An unavailable server returns `503` (`embedding_runtime_unavailable`).
 
 `GET /processing/profiles` returns an array of executable profiles with `name`,
 `fingerprint`, `rendition`, and `embedding_bindings`. An empty array means no

@@ -463,7 +463,9 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	for _, attempt := range [][]string{args, append(args, "--embedding-api-key-file", wrong)} {
 		output, err := exec.CommandContext(t.Context(), bin, attempt...).CombinedOutput()
 		require.Error(t, err)
-		require.Contains(t, string(output), "embedding_credentials_rejected")
+		require.Contains(t, string(output), "embedding_access_refused")
+		require.Contains(t, string(output), "the embedding server refused access")
+		require.Contains(t, string(output), "allows requests from this computer")
 		require.Contains(t, string(output), "--embedding-api-key-file")
 		require.NotContains(t, string(output), "running and reachable")
 		require.NoFileExists(t, filepath.Join(root, "local-text.json"))
