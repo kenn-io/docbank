@@ -1470,6 +1470,40 @@ it("removes the incomplete-results message once reranking loads every document",
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+it("reranks and keeps the message when a document missing from the base results still fails", async () => {
+  const kept = node(2, "kept.txt", baseVersion);
+  const lost = node(3, "lost.txt", rerankedVersion);
+  installHarness({
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        rendition: true,
+        embedding_bindings: ["embed"],
+        reranking_available: true,
+      },
+    ],
+    files: [kept, lost],
+    baseReport: report("hybrid", [
+      result(kept, 1, "kept excerpt"),
+      result(lost, 2, "lost excerpt"),
+    ]),
+    rerankReport: report(
+      "hybrid",
+      [result(lost, 1, "lost excerpt"), result(kept, 2, "reranked excerpt")],
+      { outcome: "applied", candidate_count: 2 },
+    ),
+    nodeFailure: { id: lost.id, status: 503 },
+  });
+  render(App);
+  await screen.findAllByText("lost.txt");
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "Rerank results" }));
+  await submitSearch("tax form");
+
+  await screen.findByText("reranked excerpt");
+  expect(screen.getByRole("alert").textContent).toContain("couldn't be loaded");
+});
+
 it("reranks without a message when the only failed lookup is listed by name", async () => {
   const named = node(2, "named.txt", baseVersion);
   const other = node(3, "other.txt", rerankedVersion);

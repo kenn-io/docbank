@@ -3021,7 +3021,7 @@
       ];
       // A name hit already lists its document, so its failed lookup loses nothing.
       const unlisted = (failed: { id: number; cause: unknown }[]) =>
-        failed.find((lookup) => !nameRows.some((row) => row.node.id === lookup.id));
+        failed.find((lookup) => !listsDocument(nameRows, lookup.id));
       const lost = unlisted(baseFailed);
       // With nothing to list, this is a failed search rather than an empty one.
       if (lost && baseRows.length === 0 && nameRows.length === 0) {
@@ -3052,8 +3052,7 @@
             : "";
       loading = false;
       searchPending = false;
-      const incomplete = "Some matching documents couldn't be loaded. Search again to retry.";
-      if (lost) error = incomplete;
+      if (lost) error = incompleteSearch;
       // The base results are accepted, so the search counts however reranking ends.
       let outcome: { type: string; empty: boolean; receipt: generated.MissLogRequest } = {
         type: baseReport.actual_mode,
@@ -3107,8 +3106,9 @@
         )
           return outcome;
         const rerankLost = unlisted(rerankFailed);
-        if (rerankLost) throw rerankLost.cause;
-        if (error === incomplete) error = "";
+        const dropped = unlisted(rerankFailed.filter(({ id }) => listsDocument(baseRows, id)));
+        if (dropped) throw dropped.cause;
+        error = rerankLost ? incompleteSearch : error === incompleteSearch ? "" : error;
         applySearchRows(
           withNames(rerankedRows),
           query,
@@ -3290,6 +3290,12 @@
     sortField = view.sortField;
     sortDirection = view.sortDirection;
     selectNode(view.selectedID);
+  }
+
+  const incompleteSearch = "Some matching documents couldn't be loaded. Search again to retry.";
+
+  function listsDocument(rows: Row[], id: number): boolean {
+    return rows.some((row) => row.node.id === id);
   }
 
   async function hydrateProcessingRows(
