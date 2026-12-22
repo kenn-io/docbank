@@ -155,8 +155,10 @@ heads.
 
 After that first migration, a terminal failure from the current plain-text
 extractor remains completed work; restarting or publishing another document's
-text does not queue it again. Missing results still need extraction, queued
-retries keep their schedule, and derivative purge suppressions still apply.
+text does not queue it again. The exception is a failure recorded by an earlier
+release because the file wasn't UTF-8, which a restart queues again. Missing
+results still need extraction, queued retries keep their schedule, and
+derivative purge suppressions still apply.
 When nothing needs publication or repair, opening the vault avoids reading and
 rebuilding all cached text.
 
