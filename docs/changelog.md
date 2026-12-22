@@ -14,128 +14,64 @@ later are within the
 
 ### Upgrading
 
-- Opening a v0.20.0–v0.21.0 SQLite vault automatically upgrades storage schema
-  v50 to v52 through the deterministic JSONL cutover and keeps a
-  `<database>.schema-v50.bak` recovery copy until you remove it while the daemon
-  is stopped. Older binaries refuse schema v52 vaults. Vector indexes now live
-  in `sqlite-vec` tables inside the vault database and rebuild from retained
-  vector sets on first start without calling an embedding provider.
-- Upgrade an embedded PostgreSQL catalog by closing the vault and running
+- Opening a v0.20.0–v0.21.0 SQLite vault automatically upgrades the database to
+  schema v52 and keeps a `<database>.schema-v50.bak` backup copy until you
+  remove it while the daemon is stopped. Older binaries cannot open upgraded
+  vaults.
+- Embedded PostgreSQL vaults require closing the vault and running
   `SetupPostgres` and `GrantPostgresRuntime` as the schema owner before
-  reopening (migrations `000008`–`000010` move vector indexes to `pgvector`,
-  index embedding inputs for reuse, and record package-import failure codes).
-  Semantic search on PostgreSQL now requires `pgvector` 0.8.0 or later and
-  grants on a companion `<schema>_vectors` schema (or a deterministic 57-byte
-  hashed name when `<schema>` exceeds 55 bytes), plus `USAGE` on any custom
-  schema holding the `vector` extension; without them, explicit semantic and
-  similar-document search return `409 vector_backend_unavailable`, automatic and
-  hybrid MCP search fall back to lexical search, and ordinary lexical search
-  continues unchanged. See
-  [Use a PostgreSQL vault](embedding.md#use-a-postgresql-vault).
-- Building from source on Linux now requires the SQLite development header
-  `sqlite3.h` (for example, `libsqlite3-dev`) to compile `sqlite-vec`; macOS
-  and Windows need no extra package. Windows builds now open vaults with the
-  pure-Go `modernc.org/sqlite` adapter instead of `mattn/go-sqlite3`.
-- Starting an export when both retained job slots are full now returns HTTP
-  `409 export_capacity` (and MCP `export_capacity`) instead of
-  `413 export_limit`, reserving `413 export_limit` for genuine size limits. See
-  [Free a finished job slot](usage/export-bundles.md#free-a-finished-job-slot).
-- `docbank document get` and `docbank export download` now reject destinations
-  ending in a path separator, `.`, or `..`, leaving the destination untouched
-  even with `--overwrite`.
-- If you run the local `deploy/glmocr` container service on NVIDIA ARM64
-  (GB10), rebuild its image; the deployment fingerprint is now `ef1d6a22b4e8`.
+  reopening. Semantic search on PostgreSQL now requires `pgvector` 0.8.0 or
+  later (see [Use a PostgreSQL vault](embedding.md#use-a-postgresql-vault));
+  without it, ordinary text search still works.
+- Building from source on Linux now requires SQLite development headers (such
+  as `libsqlite3-dev`).
+- If you run the local `deploy/glmocr` service, rebuild its container image.
 
 ### New features
 
-- Store semantic search, similar-document, and face-matching vector indexes in
-  Kit's `sqlite-vec` (SQLite) and `pgvector` (PostgreSQL) stores instead of a
-  512 MiB-capped in-memory flat blob, supporting incremental updates and
-  libraries past 1,000,000 vector rows (up to 8,192 dimensions on SQLite; up to
-  16,000 half-precision dimensions on PostgreSQL with HNSW through 4,000
-  dimensions and exact search above 4,000, while face matching on PostgreSQL
-  reads exact retained vectors). See
-  [Vector index](architecture/document-processing.md#vector-index).
-- Search photos by meaning locally with **Photos → Meaning** and **Hybrid**
-  when search by meaning is enabled and no external image service is configured
-  (the first image search downloads about 650 MB of models once, falling back
-  to photo details until indexing starts; a configured image service still
-  takes precedence). `GET /api/v1/processing/local/status` and
-  `docbank daemon status` add `photo_setup` (`models_starting`,
-  `models_downloading`, `provider_unavailable`). See
-  [Browse in the web app](usage/photos.md#browse-in-the-web-app).
-- Accept an app-managed image reader via `[image_reader]` (loopback `http://`
-  forwarder with `credential_env` or `credential_file`) for **Settings → Photo
-  descriptions** (any user-configured vision profile takes precedence; changing
-  manager, provider, model, or endpoint requires fresh consent), and read
-  scanned pages (fewer than 20 trimmed characters or any image among each PDF's
-  first 20 pages) via **Scanned PDFs** in **Settings → Photo descriptions**
-  with separate vault-wide consent whenever any image reader is available. See
-  [Image reader from a managing app](configuration.md#image-reader-from-a-managing-app)
-  and [OCR](usage/document-processing.md#ocr).
-- Resolve whether Docbank already holds compatible Markdown for a node/version
-  or SHA-256 and byte size (paging up to 100 live copies via
-  `next_after_node_id`, without starting processing or uploads) with
-  `POST /api/v1/renditions/resolve`, MCP `resolve_rendition`, and Go
-  `Vault.ResolveRenditions`. See
-  [Find existing Markdown](usage/mcp.md#find-existing-markdown) and
-  [Resolve existing Markdown](architecture/http-api.md#resolve-existing-markdown).
-- Reuse retained embedding vectors across document versions in the same vault
-  when the binding, input kind, input fingerprint, compatible vector space
-  policy, ordered rendered inputs (plus keys, headings, and spans when sent to
-  the provider, and media type for original-file inputs) all match;
-  `docbank processing status` and `GET /api/v1/processing/jobs/{id}` now report
-  `reused_rows` (`embedding inputs reused`) and `provider_calls`
-  (`provider calls`).
-- Probe container vault readiness with `docbank daemon status --ready` (exiting
-  `0` once serving, `5` while upgrading, or `1` otherwise without starting a
-  daemon), wired as the container image's built-in `HEALTHCHECK` (10-minute
-  start period), and deploy with a read-only watched inbox and optional Caddy
-  HTTPS proxy using the `deploy/compose` example. See
-  [Run with Compose](usage/containers.md#run-with-compose) and
-  [Probe liveness and readiness](usage/containers.md#probe-liveness-and-readiness).
-- Save changed `docbank document edit` drafts privately on a revision conflict
-  with `--recover-to <local-file>` (to a path that does not yet exist; without
-  the flag, a conflict discards local edits and now says so). See
-  [`docbank document edit`](cli-reference.md#docbank-document-edit).
-- Run local single-image GLM-OCR (PNG, JPEG, WebP) from Go on smaller GPUs,
-  Apple Silicon, or CPUs through a loopback `llama-server` with
-  `glmocr.LlamaClient` (see
+- Semantic search, similar documents, and face matching now use `sqlite-vec`
+  (SQLite) and `pgvector` (PostgreSQL), removing the 512 MiB index cap so large
+  libraries stay searchable with incremental updates.
+- Search photos by meaning locally in **Photos → Meaning** and **Hybrid** when
+  search by meaning is on, with no external image service required (downloads
+  about 650 MB of models on first search).
+- Read text from scanned PDFs (first 20 pages) by turning on **Scanned PDFs**
+  in **Settings → Photo descriptions** when an image reader is available, and
+  let a managing app supply an image reader via `[image_reader]` (see
+  [OCR](usage/document-processing.md#ocr)).
+- Jump straight to any month on the **Photos** timeline without waiting for
+  newer pages to load.
+- Save your draft to a local file when `docbank document edit` hits a revision
+  conflict with `--recover-to <file>`.
+- Check vault readiness in containers with `docbank daemon status --ready` (now
+  the container image's built-in `HEALTHCHECK`), or run Docbank with a watched
+  inbox and optional HTTPS proxy using `deploy/compose` (see
+  [Run with Compose](usage/containers.md#run-with-compose)).
+- Look up whether Docbank already has Markdown for a document without
+  re-converting it via `POST /api/v1/renditions/resolve`, MCP
+  `resolve_rendition`, or Go `Vault.ResolveRenditions`.
+- Reuse existing embeddings across document versions with matching inputs in
+  the same vault instead of re-embedding them.
+- List committed rows from a failed or cancelled package import with
+  `docbank package receipts <package-id>` (see
+  [Check which package rows survived a stopped import](usage/importing.md#check-which-package-rows-survived-a-stopped-import)).
+- Run local image OCR on smaller GPUs, Apple Silicon, or CPUs through
+  `llama.cpp` with `glmocr.LlamaClient` (see
   [Run GLM-OCR with llama.cpp](document-understanding.md#run-glm-ocr-with-llamacpp)),
-  and build the `deploy/glmocr` container image on `amd64` Linux hosts in
-  addition to NVIDIA ARM64 (GB10).
-- Jump straight to an unloaded month on the Photos timeline (with **Show newer
-  photos** to reload from the top), backed by `jump_month` (`YYYY-MM`) on live
-  `capture_time` descending `POST /api/v1/photos/assets/query` requests. See
-  [Browse photo assets over HTTP](usage/photos.md#browse-photo-assets-over-http).
-- Render unordered list bullets in Docbank-generated email PDFs (attachment
-  inventories and HTML `<ul>` lists) as text glyphs instead of vector paths,
-  allowing single-word native redaction masks instead of whole-page masks.
-- List committed package import rows and their retained content version IDs
-  even after a failed or cancelled import without a sealed snapshot using
-  `docbank package receipts <package-id>` and
-  `GET /api/v1/packages/by-id/{package_id}/receipts` (page after the import
-  stops, since rows committed mid-import can sort before the row-ID cursor).
-  See
-  [Check which package rows survived a stopped import](usage/importing.md#check-which-package-rows-survived-a-stopped-import).
+  and build `deploy/glmocr` on `amd64` Linux hosts.
+- Mask individual words in native PDF redaction on Docbank-rendered email PDFs
+  that contain bulleted lists or attachment inventories.
 
 ### Bug fixes
 
-- Imported email (`message/rfc822`) now indexes its outer `From` and `Subject`
-  headers alongside the outer body so searches by sender or subject match
-  (existing email reindexes in the background; other headers stay unindexed,
-  and meaning-only search does not cover email).
-- Photo capture metadata now keeps EXIF `OffsetTimeOriginal` and
-  `SubSecTimeOriginal`, sorting cross-time-zone photos and same-second burst
-  frames in true shutter order (the source metadata extractor moves to v24 and
-  re-extracts existing originals once in the background).
-- Semantic search through a shared embedding server running `EmbeddingGemma
-  300M` or `Nemotron 3.5 Embed 1B` now recognizes the server's full model names
-  and applies each model's required query and passage prefixes instead of
-  degrading search relevance.
-- When built-in search by meaning is enabled (which does not cover PDFs), a
-  PDF's **Text** tab in the web app now keeps showing retained PDF page text
-  instead of showing only **Process…**.
+- Searching now finds imported email by words in `From` and `Subject`, not just
+  the message body.
+- Photos taken across time zones or in a same-second burst now sort in true
+  capture order.
+- Fixed degraded semantic search results when using `EmbeddingGemma 300M` or
+  `Nemotron 3.5 Embed 1B` on a shared embedding server.
+- A PDF's **Text** tab now keeps showing its extracted page text when built-in
+  search by meaning is enabled.
 
 ## [v0.21.0](https://github.com/kenn-io/docbank/releases/tag/v0.21.0) — 2026-12-14
 
