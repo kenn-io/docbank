@@ -171,14 +171,14 @@ func (r *Resolver) walkInventory(ctx context.Context, visit func(string, fs.File
 		}
 		opened, err := r.root.Open(directory)
 		if err != nil {
-			return ErrUnsafeReference
+			return errors.Join(ErrUnsafeReference, err)
 		}
 		defer func() { _ = opened.Close() }()
 		if directory != "." {
-			expected, statErr := r.root.Lstat(directory)
+			expected, statErr := retryInterrupted(func() (os.FileInfo, error) { return r.root.Lstat(directory) })
 			actual, openStatErr := opened.Stat()
 			if statErr != nil || openStatErr != nil || !expected.IsDir() || !actual.IsDir() || !os.SameFile(expected, actual) {
-				return ErrUnsafeReference
+				return errors.Join(ErrUnsafeReference, statErr, openStatErr)
 			}
 		}
 		for {
@@ -191,9 +191,9 @@ func (r *Resolver) walkInventory(ctx context.Context, visit func(string, fs.File
 				if directory != "." {
 					name = directory + "/" + name
 				}
-				info, statErr := r.root.Lstat(name)
+				info, statErr := retryInterrupted(func() (os.FileInfo, error) { return r.root.Lstat(name) })
 				if statErr != nil || info.Mode()&os.ModeSymlink != 0 || (!info.IsDir() && !info.Mode().IsRegular()) {
-					return ErrUnsafeReference
+					return errors.Join(ErrUnsafeReference, statErr)
 				}
 				if err := visit(name, info); err != nil {
 					return err
@@ -208,7 +208,7 @@ func (r *Resolver) walkInventory(ctx context.Context, visit func(string, fs.File
 				return nil
 			}
 			if readErr != nil {
-				return ErrUnsafeReference
+				return errors.Join(ErrUnsafeReference, readErr)
 			}
 		}
 	}
@@ -450,12 +450,12 @@ func (r *Resolver) openName(name string) (*os.File, error) {
 		}
 		next, err := retryInterrupted(func() (*os.Root, error) { return fslink.OpenRootNoFollow(current, part) })
 		if err != nil {
-			return nil, ErrUnsafeReference
+			return nil, errors.Join(ErrUnsafeReference, err)
 		}
 		info, err := retryInterrupted(func() (os.FileInfo, error) { return next.Stat(".") })
 		if err != nil || !os.SameFile(expected, info) {
 			_ = next.Close()
-			return nil, ErrUnsafeReference
+			return nil, errors.Join(ErrUnsafeReference, err)
 		}
 		owned = append(owned, next)
 		current = next
@@ -467,16 +467,16 @@ func (r *Resolver) openName(name string) (*os.File, error) {
 	}
 	before, err := retryInterrupted(func() (os.FileInfo, error) { return current.Lstat(leaf) })
 	if err != nil || !before.Mode().IsRegular() || !os.SameFile(expected, before) {
-		return nil, ErrUnsafeReference
+		return nil, errors.Join(ErrUnsafeReference, err)
 	}
 	file, err := openRootRegular(current, leaf)
 	if err != nil {
-		return nil, ErrUnsafeReference
+		return nil, errors.Join(ErrUnsafeReference, err)
 	}
 	after, err := file.Stat()
 	if err != nil || !after.Mode().IsRegular() || !os.SameFile(expected, after) {
 		_ = file.Close()
-		return nil, ErrUnsafeReference
+		return nil, errors.Join(ErrUnsafeReference, err)
 	}
 	if after.Size() != expected.Size() {
 		_ = file.Close()
