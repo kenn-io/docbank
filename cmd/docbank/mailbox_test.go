@@ -102,3 +102,15 @@ func TestMailboxImportReusesSourceWithSeparateJob(t *testing.T) {
 	require.NotEqual(t, jobs[0].Settings.DestinationID, jobs[2].Settings.DestinationID)
 	require.NotEqual(t, jobs[0].CollectionID, jobs[2].CollectionID)
 }
+
+func TestMailboxImportRejectsInvalidDestinationBeforeUpload(t *testing.T) {
+	setupVaultHome(t)
+	source := writeSourceFile(t, "synthetic.mbox", "From sender@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n")
+	_, err := runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/mail/../archive")
+	require.Error(t, err)
+
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	_, err = c.MailboxContainer(t.Context(), "source")
+	require.ErrorIs(t, err, store.ErrNotFound)
+}

@@ -58,6 +58,14 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			if err != nil {
 				return err
 			}
+			var destinationID int64
+			if !preview {
+				dir, err := c.MailboxDestination(cmd.Context(), dest)
+				if err != nil {
+					return err
+				}
+				destinationID = dir.ID
+			}
 			if id == "" {
 				id = rand.Text()
 			}
@@ -91,11 +99,7 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 					Preview     any    `json:"preview"`
 				}{id, hash, sample})
 			}
-			dir, err := c.MailboxDestination(cmd.Context(), dest)
-			if err != nil {
-				return err
-			}
-			job, err := c.BeginMailboxJob(cmd.Context(), store.MailboxJobRequest{ID: jobID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: dir.ID, LabelTags: labelTags}})
+			job, err := c.BeginMailboxJob(cmd.Context(), store.MailboxJobRequest{ID: jobID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: destinationID, LabelTags: labelTags}})
 			if err != nil {
 				return err
 			}
