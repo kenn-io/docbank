@@ -107,6 +107,21 @@ func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(str
 	}
 }
 
+func retainedMediaServer(profile config.LocalTextSelection, target processing.LocalTextTarget) *config.LocalTextServer {
+	if mediaCapable(target.EmbeddingModel) {
+		return nil
+	}
+	media := profile.Media
+	if mediaCapable(profile.Target.Model) {
+		media = &profile.Target
+	}
+	if media != nil && media.Server == target.EmbeddingServer && target.EmbeddingAPIKeyFile != "" {
+		media = new(*media)
+		media.APIKeyFile = target.EmbeddingAPIKeyFile
+	}
+	return media
+}
+
 func mergeLocalTextTargets(root string, names []string, target processing.LocalTextTarget) (config.LocalTextConfig, error) {
 	previous, err := readLocalText(root)
 	if err != nil {
@@ -118,11 +133,7 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 	}
 	for _, name := range names {
 		profile := choice.Targets[name]
-		if mediaCapable(target.EmbeddingModel) {
-			profile.Media = nil
-		} else if mediaCapable(profile.Target.Model) {
-			profile.Media = new(profile.Target)
-		}
+		profile.Media = retainedMediaServer(profile, target)
 		profile.Target = config.LocalTextServer{Server: target.EmbeddingServer, Model: target.EmbeddingModel, Dimensions: target.EmbeddingDimensions, APIKeyFile: target.EmbeddingAPIKeyFile}
 		choice.Targets[name] = profile
 	}
@@ -270,17 +281,11 @@ func localTextCandidate(cfg config.Config, mode, name, model string) (config.Con
 
 func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (config.Config, []processing.LocalTextRetained, error) {
 	selected := choice.Targets[name]
-	if !mediaCapable(target.EmbeddingModel) {
-		previous := selected.Media
-		if mediaCapable(selected.Target.Model) {
-			previous = &selected.Target
-		}
-		if previous != nil {
-			var err error
-			cfg, _, err = localTextServerCandidateWithBindings(cfg, savedLocalTextTarget(*previous), name, selected.Bindings)
-			if err != nil {
-				return cfg, nil, err
-			}
+	if previous := retainedMediaServer(selected, target); previous != nil {
+		var err error
+		cfg, _, err = localTextServerCandidateWithBindings(cfg, savedLocalTextTarget(*previous), name, selected.Bindings)
+		if err != nil {
+			return cfg, nil, err
 		}
 	}
 	return localTextServerCandidateWithBindings(cfg, target, name, selected.Bindings)
@@ -440,10 +445,8 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	}
 	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: openAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,
 		AllowedCIDRs: []string{"0.0.0.0/0", "::/0"}, ProxyMode: "disabled", ConnectTimeout: config.Duration(10 * time.Second), KeepAlive: config.Duration(30 * time.Second), TLSHandshakeTimeout: config.Duration(10 * time.Second)}
-	var binding string
 	if target.EmbeddingAPIKeyFile != "" {
-		binding = "credential:embedding-server-" + store.LengthPrefixedSHA256(target.EmbeddingAPIKeyFile)[:32]
-		p.CredentialBinding = binding
+		p.CredentialBinding = "credential:embedding-server-" + store.LengthPrefixedSHA256(target.EmbeddingAPIKeyFile)[:32]
 		p.Embedder.APIKey = secretref.Ref{File: target.EmbeddingAPIKeyFile}
 		p.Runtime.Anonymous = false
 	}
@@ -468,7 +471,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	if err != nil {
 		return p, err
 	}
-	profile := openaicompat.Profile{SecretBinding: binding, API: embedconfig.APIKit, Origin: resolved.Runtime.Endpoint, Descriptor: config.EmbeddingDescriptor(resolved, modelInput), ModelInput: modelInput, DeploymentEpoch: resolved.Runtime.DeploymentEpoch, RequestTimeout: resolved.Runtime.RequestTimeout.Std(), MaxBatchItems: resolved.MaxBatchItems, MaxInputBytes: resolved.MaxInputBytes, MaxRequestBytes: resolved.Runtime.MaxRequestBytes, MaxResponseBytes: resolved.MaxResponseBytes, EgressPolicy: providerEgressPolicy(resolved.Runtime.ProviderEgressConfig)}
+	profile := openAIRuntimeProfile(resolved, modelInput)
 	descriptor, _, err := finalizeOpenAIEmbeddingDescriptor(profile)
 	if err != nil {
 		return p, err

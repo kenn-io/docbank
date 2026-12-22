@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"path"
 	"slices"
 	"strconv"
@@ -22,6 +23,9 @@ import (
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 )
+
+// ErrEmbeddingCredentialsRejected means the setup probe received HTTP 401 or 403.
+var ErrEmbeddingCredentialsRejected = errors.New("the embedding server rejected the credentials")
 
 const localTextSkipLimit = 262_144
 
@@ -502,6 +506,9 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 		break
 	}
 	if err != nil {
+		if response, ok := errors.AsType[*openaicompat.ProviderError](err); ok && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
+			return LocalTextPlan{}, ErrEmbeddingCredentialsRejected
+		}
 		return LocalTextPlan{}, fmt.Errorf("%w: %w", ErrEmbeddingRuntimeUnavailable, err)
 	}
 	for _, profile := range plan.Profiles {

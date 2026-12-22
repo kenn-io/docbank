@@ -853,6 +853,7 @@ func fromProcessingError(err error) error {
 		{processing.ErrMediaSearchInvalid, http.StatusUnprocessableEntity, "invalid_media_search",
 			"invalid media search request"},
 		{processing.ErrRenditionRuntimeUnavailable, http.StatusServiceUnavailable, "rendition_runtime_unavailable", "the rendition provider is not ready"},
+		{processing.ErrEmbeddingCredentialsRejected, http.StatusUnprocessableEntity, "embedding_credentials_rejected", processing.ErrEmbeddingCredentialsRejected.Error()},
 		{processing.ErrEmbeddingRuntimeUnavailable, http.StatusServiceUnavailable, "embedding_runtime_unavailable", "the embedding server is unavailable"},
 		{processing.ErrEmbeddingAuthorizationHeld, http.StatusServiceUnavailable, "embedding_authorization_held", processing.ErrEmbeddingAuthorizationHeld.Error()},
 		{processing.ErrRenditionFailed, http.StatusUnprocessableEntity, "rendition_failed", "document rendition failed"},

@@ -68,9 +68,14 @@ func newProcessingLocalCommand() *cobra.Command {
 				return err
 			}
 			if err := applyLocalText(cmd.Context(), *plan); err != nil {
-				if code, _ := daemonconn.ProblemCode(err); plan.Target != nil && code == "embedding_runtime_unavailable" {
-					hint := fmt.Sprintf("The embedding server choice was not saved. Your current setup stays active. Check that %s is running and reachable from this computer. If it requires a key, pass --embedding-api-key-file with a file that holds a key it accepts.", plan.Target.EmbeddingServer)
-					return withHint(err, hint)
+				if plan.Target != nil {
+					const unsaved = "The embedding server choice was not saved. Your current setup stays active. "
+					switch code, _ := daemonconn.ProblemCode(err); code {
+					case "embedding_credentials_rejected":
+						return withHint(err, unsaved+"Pass --embedding-api-key-file with a file that holds a key the server accepts.")
+					case "embedding_runtime_unavailable":
+						return withHint(err, unsaved+fmt.Sprintf("Check that %s is running and reachable from this computer.", plan.Target.EmbeddingServer))
+					}
 				}
 				return err
 			}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
@@ -189,6 +190,19 @@ func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 		require.Equal(t, media, *choice.Targets["photos"].Media)
 		require.Equal(t, media, *choice.Targets["archive"].Media)
 	})
+	t.Run("refresh retained media key on same server", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, saveLocalText(root, config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"archive": {Target: media}}}))
+		text := processing.LocalTextTarget{EmbeddingServer: media.Server, EmbeddingModel: "text-model", EmbeddingDimensions: 2}
+		first, moved := filepath.Join(root, "first.key"), filepath.Join(root, "moved.key")
+		for _, file := range []string{first, moved, ""} {
+			text.EmbeddingAPIKeyFile = file
+			choice, err := mergeLocalTextTargets(root, []string{"archive"}, text)
+			require.NoError(t, err)
+			require.Equal(t, cmp.Or(file, moved), choice.Targets["archive"].Media.APIKeyFile)
+			require.NoError(t, saveLocalText(root, choice))
+		}
+	})
 	t.Run("separate server key files", func(t *testing.T) {
 		root := t.TempDir()
 		cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
@@ -215,6 +229,10 @@ func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 		require.NotEqual(t, textProfile.CredentialBinding, mediaProfile.CredentialBinding)
 		_, err = configureEmbeddingRuntimeBundle(candidate)
 		require.NoError(t, err)
+		text.EmbeddingServer = previous.Server
+		candidate, _, err = localTextServerCandidateWithRetainedMedia(cfg, choice, text, "archive")
+		require.NoError(t, err)
+		require.Equal(t, text.EmbeddingAPIKeyFile, candidate.EmbeddingProfiles["media-kit"].Embedder.APIKey.File)
 	})
 	t.Run("separate text and media servers", func(t *testing.T) {
 		root := t.TempDir()
@@ -371,6 +389,10 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	const key = "synthetic-embedding-token"
 	handler := http.StripPrefix("/api/v1/servers/example", embedserver.Handler(serverTestBackend{}, []string{"gemini-embedding-2"}))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer wrong-key" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer "+key {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -436,6 +458,16 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	}), "report must include the selected Kit media binding")
 	require.NoError(t, connection.Close())
 	args := []string{"processing", "local", "--embedding-server", server.URL + "/api/v1/servers/example", "--embedding-model", "gemini-embedding-2", "--embedding-dimensions", "2"}
+	wrong := filepath.Join(root, "wrong.key")
+	require.NoError(t, secretref.WriteFile(wrong, "wrong-key"))
+	for _, attempt := range [][]string{args, append(args, "--embedding-api-key-file", wrong)} {
+		output, err := exec.CommandContext(t.Context(), bin, attempt...).CombinedOutput()
+		require.Error(t, err)
+		require.Contains(t, string(output), "embedding_credentials_rejected")
+		require.Contains(t, string(output), "--embedding-api-key-file")
+		require.NotContains(t, string(output), "running and reachable")
+		require.NoFileExists(t, filepath.Join(root, "local-text.json"))
+	}
 	output, err := exec.CommandContext(t.Context(), bin, append(args, "--embedding-api-key-file", "relative.key")...).CombinedOutput()
 	require.Error(t, err)
 	require.Contains(t, string(output), "absolute server path or start with ~/")
@@ -525,7 +557,7 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	t.Logf("server refusal output:\n%s", refusedOutput)
 	require.NotContains(t, string(refusedOutput), "processing consent was saved")
 	require.Contains(t, string(refusedOutput), "embedding server choice was not saved.")
-	require.Contains(t, string(refusedOutput), "--embedding-api-key-file")
+	require.NotContains(t, string(refusedOutput), "--embedding-api-key-file")
 	after, err := readLocalText(root)
 	require.NoError(t, err)
 	require.Equal(t, choice, after)

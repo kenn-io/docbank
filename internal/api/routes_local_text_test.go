@@ -63,9 +63,8 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		}
 		setup.CandidateTarget = func(target processing.LocalTextTarget, name string) (*processing.Service, []processing.LocalTextRetained, error) {
 			assert.Equal(t, "~/api.key", target.EmbeddingAPIKeyFile)
-			candidate := *deps
-			configure(&candidate)
-			return candidate.Processing, nil, nil
+			service, err := setup.Candidate("local", name)
+			return service, nil, err
 		}
 		deps.LocalText = setup
 		deps.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
