@@ -179,8 +179,10 @@ func collectionQualityCensusTx(ctx context.Context, q metadataQuerier, id string
 		collection.Coverage.GenerationID = generation
 		collection.Coverage.Counts = &CoverageCounts{}
 	}
-	cte := `WITH ` + CollectionMembershipCTE + `,` + CurrentContentMembershipCTE + `,
- coverage_members AS (SELECT node_id FROM collection_members WHERE ingest_id=?),
+	// Filter inside the membership relation so other collections' provenance is
+	// never read. Duplicate counting below still covers the whole vault.
+	cte := `WITH coverage_members AS (` + collectionMembershipSelect + ` AND p.ingest_id=?),` +
+		CurrentContentMembershipCTE + `,
  ` + processingCoverageCTE() + `,
  duplicate_counts AS (
   SELECT blob_hash,COUNT(*) references_count FROM current_content_members
@@ -212,17 +214,17 @@ func collectionQualityCensusTx(ctx context.Context, q metadataQuerier, id string
 	if err := json.MarshalWrite(hash, collection, json.Deterministic(true)); err != nil {
 		return collectionQualityCensus{}, err
 	}
+	var row collectionQualityRow
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return collectionQualityCensus{}, err
 		}
-		var row collectionQualityRow
 		if err := rows.Scan(&row.NodeID, &row.VersionID, &row.BlobHash, &row.Name, &row.MediaType, &row.ModifiedAt, &row.Size,
 			&row.State, &row.AttachmentID, &row.PublishedAt, &row.BuildID, &row.Completeness, &row.PartialSuccess, &row.Truncated, &row.LexicalSegmentCount, &row.Serving,
 			&row.WaiterID, &row.JobID, &row.WaiterState, &row.JobState, &row.WaiterUpdatedAt, &row.JobUpdatedAt, &row.DuplicateCount); err != nil {
 			return collectionQualityCensus{}, err
 		}
-		if err := json.MarshalWrite(hash, row, json.Deterministic(true)); err != nil {
+		if err := json.MarshalWrite(hash, &row, json.Deterministic(true)); err != nil {
 			return collectionQualityCensus{}, err
 		}
 		if collection.Coverage.Counts != nil {
