@@ -79,6 +79,10 @@ coordinate running processes. You can omit them and `lane-controls.json` from
 backups, and delete them only when no daemon or restore is running. On graceful
 shutdown, `docbank daemon stop` removes its own runtime record.
 
+The runtime record holds the daemon's API key and shutdown token, so Docbank
+writes it readable only by you: mode `0600` inside a `0700` vault directory.
+Other local users cannot read the key even on a shared host.
+
 To capture every retained blob from a verified location, including content held
 only in a secondary store, run `docbank backup create`. You can restore the
 resulting backup without recreating the original store layout.

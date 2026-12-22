@@ -1,10 +1,18 @@
 package daemonconn
 
 import (
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
 	"net"
 	"strconv"
+	"time"
 
+	"go.kenn.io/kit/atomicfile"
 	kitdaemon "go.kenn.io/kit/daemon"
+	"go.kenn.io/kit/safefileio"
 
 	"go.kenn.io/docbank/internal/version"
 )
@@ -74,6 +82,45 @@ func NewRecord(addr, apiKey, token, webAddress string) kitdaemon.RuntimeRecord {
 		rec.Metadata[metaWebAddress] = webAddress
 	}
 	return rec
+}
+
+// WriteRecord publishes rec as the runtime record in root and returns its path.
+// The record carries api_key and shutdown_token, so the file is private to the
+// current user (mode 0600) from the moment it appears. Kit's
+// RuntimeStore.Write publishes 0644, so WriteRecord prepares the directory
+// (mode 0700, current owner) and writes the same record through the same store
+// path and format with a private file. This works around a gap in Kit: delete
+// it once RuntimeStore.Write can publish a private file.
+// A canceled ctx stops the write before it publishes anything.
+func WriteRecord(ctx context.Context, root string, rec kitdaemon.RuntimeRecord) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("write runtime file: %w", err)
+	}
+	if rec.Address == "" {
+		return "", errors.New("runtime address is empty")
+	}
+	if rec.StartedAt.IsZero() {
+		rec.StartedAt = time.Now().UTC()
+	}
+	store := RuntimeStore(root)
+	path, err := store.Path(rec.PID)
+	if err != nil {
+		return "", fmt.Errorf("resolving daemon runtime path: %w", err)
+	}
+	if err := safefileio.EnsurePrivateDir(root); err != nil {
+		return "", fmt.Errorf("prepare runtime dir: %w", err)
+	}
+	body, err := json.Marshal(rec, jsontext.WithIndent("  "))
+	if err != nil {
+		return "", fmt.Errorf("marshal runtime record: %w", err)
+	}
+	if err := atomicfile.WriteFile(path, body, atomicfile.WithPrivate()); err != nil {
+		if errors.Is(err, atomicfile.ErrPublished) {
+			return path, fmt.Errorf("write runtime file: %w", err)
+		}
+		return "", fmt.Errorf("write runtime file: %w", err)
+	}
+	return path, nil
 }
 
 func validWebAddress(address string) bool {

@@ -47,6 +47,17 @@ protocol revision, shutdown token, and effective API key. Process identity preve
 a stale record from targeting a reused PID. The record is runtime state, not
 archive state.
 
+Because the record carries bearer credentials, `daemonconn.WriteRecord` writes
+it owner-only: the vault root is ensured as a `0700` directory owned by the
+current user, and the file is created private (`0600`) before it is published. Kit's own
+`RuntimeStore.Write` publishes `0644` (`daemon/runtime.go`), so docbank does
+not call it for the daemon record; it keeps the same path and JSON shape, and
+readers (`Read`, `List`, discovery) are unchanged. The managed embeddings
+helper's `kit-embed.<pid>.json` is written by kennembed with no metadata and
+holds no credential. A Kit fix would make this wrapper unnecessary:
+`daemon.RuntimeStore.Write` should pass `atomicfile.WithPrivate()` instead of
+`atomicfile.WithPerm(0o644)`.
+
 The daemon always has an API key. An empty configured key means generate a new
 per-run key and publish it in the same-user runtime record; it never means
 unauthenticated. Binds default to loopback. An explicit non-loopback IP
