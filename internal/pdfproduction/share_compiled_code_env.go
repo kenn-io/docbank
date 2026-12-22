@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/gofrs/flock"
 	"github.com/tetratelabs/wazero"
@@ -20,11 +19,8 @@ const codeDirEnv = "DOCBANK_TEST_WASM_CACHE_DIR"
 // process compiles it under a file lock while the others wait, and they then
 // load the compiled code. Call it from TestMain before any test runs.
 func ShareCompiledCodeFromEnv() {
-	if runtime.GOOS == "darwin" {
-		// darwin uses wazero's interpreter, which ignores the on-disk file cache.
-		// Keep the process-local in-memory cache without a cross-process compile lock.
-		return
-	}
+	// Test binaries lack the hardened runtime restrictions of signed macOS releases.
+	newWazeroRuntimeConfig = wazero.NewRuntimeConfig
 	dir := os.Getenv(codeDirEnv)
 	if dir == "" {
 		return
