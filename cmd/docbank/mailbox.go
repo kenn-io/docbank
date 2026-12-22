@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -60,7 +61,7 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			}
 			var destinationID int64
 			if !preview {
-				dir, err := c.MailboxDestination(cmd.Context(), dest)
+				dir, err := c.MailboxDestination(cmd.Context(), dest, cmp.Or(jobID, id))
 				if err != nil {
 					return err
 				}

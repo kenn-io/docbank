@@ -101,6 +101,11 @@ func TestMailboxImportReusesSourceWithSeparateJob(t *testing.T) {
 	require.Equal(t, jobs[0].ContainerID, jobs[2].ContainerID)
 	require.NotEqual(t, jobs[0].Settings.DestinationID, jobs[2].Settings.DestinationID)
 	require.NotEqual(t, jobs[0].CollectionID, jobs[2].CollectionID)
+
+	_, err = runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/other/mail")
+	require.Error(t, err)
+	_, err = runCLI(t, "ls", "/other")
+	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
 func TestMailboxImportRejectsInvalidDestinationBeforeUpload(t *testing.T) {
