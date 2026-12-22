@@ -21,7 +21,7 @@ func BenchmarkBuildEmbeddingInputs(b *testing.B) {
 		name           string
 		units, repeats int
 	}{
-		{"small", 1, 128}, {"medium", 1, 2048}, {"issue", 1, 18900}, {"short_sections", 400, 32},
+		{"small", 1, 128}, {"medium", 1, 2048}, {"issue", 1, 18900}, {"short_sections", 400, 32}, {"many_sections", 2000, 8}, {"multi_page", 40, 512},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			units := make([]sourceChunkUnit, tc.units)
