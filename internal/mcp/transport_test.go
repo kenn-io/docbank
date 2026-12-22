@@ -841,9 +841,13 @@ func (timeoutTestError) Temporary() bool { return true }
 func TestHTTPStartupAcquiresDaemonAndRejectsItsEffectiveRuntimeKey(t *testing.T) {
 	const runtimeKey = "synthetic-effective-runtime-key"
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		if r.Header.Get("X-Api-Key") != runtimeKey {
 			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"status":401,"code":"unauthorized"}`)
+			return
 		}
+		_, _ = io.WriteString(w, `{}`)
 	}))
 	t.Cleanup(daemon.Close)
 	for _, test := range []struct {
