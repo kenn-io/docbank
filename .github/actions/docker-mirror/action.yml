@@ -5,6 +5,11 @@ runs:
   steps:
     - shell: bash
       run: |
+        # Namespace runners have no systemd to restart Docker with.
+        if [ ! -d /run/systemd/system ]; then
+          echo "systemd is not running; keeping the runner's Docker registry settings"
+          exit 0
+        fi
         sudo mkdir -p /etc/docker
         if [ -f /etc/docker/daemon.json ]; then
           sudo cat /etc/docker/daemon.json | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' > "$RUNNER_TEMP/daemon.json"

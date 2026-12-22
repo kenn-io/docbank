@@ -64,7 +64,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'release-commands')) }}
     name: Released commands
-    runs-on: ubuntu-26.04
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 10
     steps:
       - name: Check out repository
@@ -185,7 +185,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'docs')) }}
     name: Public documentation
-    runs-on: ubuntu-26.04
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 16
     env:
       DOWNLOAD_RETRY: kit-retry 3 5
@@ -289,7 +289,7 @@ jobs:
     env:
       DOWNLOAD_RETRY: kit-retry 3 5
     name: Web application
-    runs-on: ubuntu-26.04
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 12
     steps:
       - name: Check out repository
@@ -320,7 +320,7 @@ jobs:
 
   released-schemas:
     name: Released storage schemas
-    runs-on: ubuntu-26.04
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 10
     steps:
       - name: Check out full repository history
@@ -349,7 +349,7 @@ jobs:
     env:
       DOWNLOAD_RETRY: kit-retry 3 5
     name: Browser reports and original exports
-    runs-on: ubuntu-26.04
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -437,7 +437,7 @@ jobs:
     needs: changes
     if: &go-changed ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
     name: Linux tests
-    runs-on: ubuntu-26.04
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 38
     steps:
       - name: Check out repository
@@ -665,7 +665,8 @@ jobs:
     needs: changes
     if: *go-changed
     name: golangci-lint
-    runs-on: ubuntu-26.04
+    # Lint runs out of memory on the Namespace linux-4cpu profile.
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 23
     steps:
       - name: Check out repository
