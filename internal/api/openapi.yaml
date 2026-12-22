@@ -8922,6 +8922,11 @@ components:
       type: object
     LocalTextApplyRequest:
       additionalProperties: false
+      dependentRequired:
+        embedding_api_key_file:
+          - embedding_server
+          - embedding_model
+          - embedding_dimensions
       properties:
         $schema:
           description: A URL to the JSON Schema for this object.
@@ -8933,6 +8938,7 @@ components:
         consent:
           type: boolean
         embedding_api_key_file:
+          minLength: 1
           type: string
         embedding_dimensions:
           format: int64
@@ -9070,6 +9076,11 @@ components:
         name: api
     LocalTextPlanRequest:
       additionalProperties: false
+      dependentRequired:
+        embedding_api_key_file:
+          - embedding_server
+          - embedding_model
+          - embedding_dimensions
       properties:
         $schema:
           description: A URL to the JSON Schema for this object.
@@ -9079,6 +9090,7 @@ components:
           readOnly: true
           type: string
         embedding_api_key_file:
+          minLength: 1
           type: string
         embedding_dimensions:
           format: int64

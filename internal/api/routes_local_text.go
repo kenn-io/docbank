@@ -29,7 +29,7 @@ type LocalTextStatus struct {
 type LocalTextPlanRequest struct {
 	Server string `json:"server" enum:"auto,local"`
 
-	EmbeddingAPIKeyFile string `json:"embedding_api_key_file,omitempty"`
+	EmbeddingAPIKeyFile string `json:"embedding_api_key_file,omitempty" minLength:"1" dependentRequired:"embedding_server,embedding_model,embedding_dimensions"`
 	EmbeddingServer     string `json:"embedding_server,omitempty"`
 	EmbeddingModel      string `json:"embedding_model,omitempty"`
 	EmbeddingDimensions int    `json:"embedding_dimensions,omitempty"`
@@ -40,7 +40,7 @@ type LocalTextApplyRequest struct {
 	PlanFingerprint string `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	Consent         bool   `json:"consent"`
 
-	EmbeddingAPIKeyFile string `json:"embedding_api_key_file,omitempty"`
+	EmbeddingAPIKeyFile string `json:"embedding_api_key_file,omitempty" minLength:"1" dependentRequired:"embedding_server,embedding_model,embedding_dimensions"`
 	EmbeddingServer     string `json:"embedding_server,omitempty"`
 	EmbeddingModel      string `json:"embedding_model,omitempty"`
 	EmbeddingDimensions int    `json:"embedding_dimensions,omitempty"`

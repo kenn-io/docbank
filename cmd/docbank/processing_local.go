@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -39,17 +38,8 @@ func newProcessingLocalCommand() *cobra.Command {
 					return usageError(errors.New("--server cannot be combined with --embedding-server"))
 				}
 			}
-			if keySet {
-				if strings.TrimSpace(keyFile) == "" {
-					return usageError(errors.New("--embedding-api-key-file needs a file path"))
-				}
-				if !strings.HasPrefix(keyFile, "~/") {
-					absolute, err := filepath.Abs(keyFile)
-					if err != nil {
-						return usageError(errors.New("cannot resolve --embedding-api-key-file"))
-					}
-					keyFile = absolute
-				}
+			if keySet && strings.TrimSpace(keyFile) == "" {
+				return usageError(errors.New("--embedding-api-key-file needs a file path"))
 			}
 			request := api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions, EmbeddingAPIKeyFile: keyFile}
 			if dryRun != jsonOutput {

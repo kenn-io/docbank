@@ -4081,6 +4081,7 @@ export interface LocalTextApplyRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   consent: boolean;
+  /** @minLength 1 */
   embedding_api_key_file?: string;
   embedding_dimensions?: number;
   embedding_model?: string;
@@ -4122,6 +4123,7 @@ export const LocalTextPlanRequestServer = {
 export interface LocalTextPlanRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /** @minLength 1 */
   embedding_api_key_file?: string;
   embedding_dimensions?: number;
   embedding_model?: string;

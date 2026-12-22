@@ -32,6 +32,7 @@ import (
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/kennembed/embedserver"
+	"go.kenn.io/kit/secretref"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -204,8 +205,8 @@ func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 		previous.Server = "http://127.0.0.1:12347/v1"
 		previous.APIKeyFile = filepath.Join(root, "media.key")
 		text.EmbeddingAPIKeyFile = filepath.Join(root, "text.key")
-		require.NoError(t, os.WriteFile(previous.APIKeyFile, []byte("media-key"), 0600))
-		require.NoError(t, os.WriteFile(text.EmbeddingAPIKeyFile, []byte("text-key"), 0600))
+		require.NoError(t, secretref.WriteFile(previous.APIKeyFile, "media-key"))
+		require.NoError(t, secretref.WriteFile(text.EmbeddingAPIKeyFile, "text-key"))
 		choice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"archive": {Target: previous}}}
 		candidate, _, err := localTextServerCandidateWithRetainedMedia(cfg, choice, text, "archive")
 		require.NoError(t, err)
@@ -441,13 +442,16 @@ func TestLocalTextServerDaemonRestart(t *testing.T) {
 	require.Contains(t, string(output), "embedding server choice was not saved")
 	require.NoFileExists(t, filepath.Join(root, "local-text.json"))
 	require.Contains(t, string(output), "--embedding-api-key-file")
+	output, err = exec.CommandContext(t.Context(), bin, append(args, "--embedding-api-key-file", "relative.key")...).CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(output), "absolute server path or start with ~/")
 	keyFile := filepath.Join(root, "api.key")
 	args = append(args, "--embedding-api-key-file", keyFile)
 	output, err = exec.CommandContext(t.Context(), bin, args...).CombinedOutput()
 	require.Error(t, err)
 	require.Contains(t, string(output), "file is missing")
 	require.NoFileExists(t, filepath.Join(root, "local-text.json"))
-	require.NoError(t, os.WriteFile(keyFile, []byte(key+"\n"), 0600))
+	require.NoError(t, secretref.WriteFile(keyFile, key))
 	output, err = exec.CommandContext(t.Context(), bin, args...).CombinedOutput()
 	require.NoError(t, err, string(output))
 	require.NotContains(t, string(output), key)
