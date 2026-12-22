@@ -101,7 +101,7 @@ func (*nilTokenizer) Tokenize(string, int) ([]TokenBoundary, error) {
 	panic("typed nil tokenizer must not be called")
 }
 
-func testModelInput(t *testing.T) ModelInputContract {
+func testModelInput(t testing.TB) ModelInputContract {
 	t.Helper()
 	contract, err := NewModelInputContract(ModelInputContractConfig{
 		Profile: ModelInputProfileCustom, CompatibilityID: "synthetic-space",
@@ -112,7 +112,7 @@ func testModelInput(t *testing.T) ModelInputContract {
 	return contract
 }
 
-func testInputPolicy(t *testing.T, budget, overlap int) InputPolicy {
+func testInputPolicy(t testing.TB, budget, overlap int) InputPolicy {
 	t.Helper()
 	policy := InputPolicy{
 		Chunk: EmbeddingChunkPolicyV1{

@@ -142,7 +142,7 @@ func BuildEmbeddingInputs(evidence NormalizedEvidenceV1, policy InputPolicy, lim
 		Version: EmbeddingInputGenerationVersion, EvidenceChecksum: evidence.Checksum, Chunk: policy.Chunk,
 		ModelInputFingerprint: policy.ModelInput.Fingerprint, LexicalEvidenceFingerprint: policy.LexicalEvidenceFingerprint,
 		MaxInputTokens: policy.MaxInputTokens, MaxInputBytes: policy.MaxInputBytes,
-		Inputs: make([]GeneratedEmbeddingInput, 0, min(limits.MaxInputs, len(tokens))),
+		Inputs: make([]GeneratedEmbeddingInput, 0, min(limits.MaxInputs, len(tokens), len(evidence.Units)+len(tokens)/(policy.Chunk.MaxTokens-policy.Chunk.OverlapTokens))),
 	}
 	if policy.Chunk.Formatter == RenditionChunkHeadingsFormatter {
 		result.Version = EmbeddingInputGenerationHeadingsVersion
@@ -242,6 +242,7 @@ func tokenizeEvidence(evidence NormalizedEvidenceV1, tokenizer Tokenizer) ([]emb
 		if err := validateTokenBoundaries(unitTokens, runeCount, remaining); err != nil {
 			return nil, nil, fmt.Errorf("tokenize evidence unit %d: %w", unitIndex, err)
 		}
+		tokens = slices.Grow(tokens, len(unitTokens))
 		base := len(tokens)
 		unitEnd := base + len(unitTokens)
 		cuts := naturalRuneEnds(unit, runeCount)
