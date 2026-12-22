@@ -129,23 +129,30 @@ func (s *Store) ListDocuments(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	root, dirs, route, err := s.documentCatalogRoute(ctx, tx, normalized, boundary)
-	if err != nil {
+	var root Node
+	var dirs []catalogEntry
+	walk := false
+	if !normalized.SourcePresent && normalized.PathPrefix == "/" &&
+		normalized.Sort == DocumentCatalogSortPath && normalized.Direction == DocumentCatalogDirectionAscending {
+		root, dirs, walk, err = documentCatalogRoot(ctx, tx, s.rootID, s.postgresSchema != "")
+	} else {
+		root, err = s.nodeByPath(ctx, tx, normalized.PathPrefix)
+	}
+	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNotDir) {
 		return DocumentCatalogPage{}, fmt.Errorf("resolving document catalog prefix: %w", err)
 	}
 	var page DocumentCatalogPage
 	served := false
-	switch route {
-	case catalogRouteFlat:
+	switch {
+	case walk && boundary == nil:
+		if page, served, err = s.queryBoundedTreePage(ctx, tx, normalized, root.ID, dirs); err != nil {
+			return DocumentCatalogPage{}, err
+		}
+	case walk && len(dirs) == 0:
 		served = true
 		if page, err = s.queryFlatCatalogPage(ctx, tx, normalized, root.ID, boundary, traversal); err != nil {
 			return DocumentCatalogPage{}, err
 		}
-	case catalogRouteBounded:
-		if page, served, err = s.queryBoundedTreePage(ctx, tx, normalized, root.ID, dirs); err != nil {
-			return DocumentCatalogPage{}, err
-		}
-	case catalogRouteSubtree:
 	}
 	if !served {
 		args := append(documentCatalogArgs(root.ID, normalized.PathPrefix), normalized.SourcePresent)
@@ -162,39 +169,6 @@ func (s *Store) ListDocuments(
 		return DocumentCatalogPage{}, fmt.Errorf("closing document catalog page: %w", err)
 	}
 	return page, nil
-}
-
-type catalogRoute int
-
-const (
-	catalogRouteSubtree catalogRoute = iota
-	catalogRouteBounded
-	catalogRouteFlat
-)
-
-// documentCatalogRoute resolves the query's root and chooses how to read its
-// page. A missing or non-directory prefix takes the subtree query.
-func (s *Store) documentCatalogRoute(
-	ctx context.Context, tx *sql.Tx, query DocumentCatalogQuery, boundary *DocumentCatalogPosition,
-) (root Node, dirs []catalogEntry, route catalogRoute, err error) {
-	walk := false
-	if !query.SourcePresent && query.PathPrefix == "/" &&
-		query.Sort == DocumentCatalogSortPath && query.Direction == DocumentCatalogDirectionAscending {
-		root, dirs, walk, err = documentCatalogRoot(ctx, tx, s.rootID, s.postgresSchema != "")
-	} else {
-		root, err = s.nodeByPath(ctx, tx, query.PathPrefix)
-	}
-	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNotDir) {
-		return root, nil, catalogRouteSubtree, err
-	}
-	switch {
-	case walk && boundary == nil:
-		return root, dirs, catalogRouteBounded, nil
-	case walk && len(dirs) == 0:
-		return root, dirs, catalogRouteFlat, nil
-	default:
-		return root, dirs, catalogRouteSubtree, nil
-	}
 }
 
 // ResolveDocumentSummaries resolves an ordered bounded set of exact

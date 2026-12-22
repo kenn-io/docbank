@@ -13,19 +13,18 @@ type catalogEntry struct {
 	path string
 }
 
-func (s *Store) queryFlatCatalogPage(ctx context.Context, tx *sql.Tx, query DocumentCatalogQuery, root int64, boundary *DocumentCatalogPosition, traversal DocumentCatalogTraversal) (DocumentCatalogPage, error) {
+func flatDocumentCatalogPageSQL(postgres bool, traversal DocumentCatalogTraversal) string {
 	order, op := "ASC", ">"
 	if traversal == DocumentCatalogTraversalPrevious {
 		order, op = "DESC", "<"
 	}
-	postgres := s.postgresSchema != ""
-	rows, err := tx.QueryContext(ctx, `WITH page AS (
+	return `WITH page AS (
  SELECT n.id AS node_id,cv.version_id AS content_version_id,'/'||n.name AS path,n.name,
  COALESCE(cv.mime_type,'') AS media_type,cv.size,n.modified_at
  FROM nodes n JOIN content_versions cv ON cv.node_id=n.id AND cv.version_id=n.current_version_id
- WHERE n.parent_id=$1 AND n.kind='file' AND n.trashed_at IS NULL AND (n.name,n.id) `+op+` ($2,$3)
- ORDER BY n.name `+order+`,n.id `+order+` LIMIT $4
- ) SELECT `+documentCatalogProjection(postgres)+`,FALSE,
+ WHERE n.parent_id=$1 AND n.kind='file' AND n.trashed_at IS NULL AND (n.name,n.id) ` + op + ` ($2,$3)
+ ORDER BY n.name ` + order + `,n.id ` + order + ` LIMIT $4
+ ) SELECT ` + documentCatalogProjection(postgres) + `,FALSE,
  EXISTS(SELECT 1 FROM nodes n JOIN content_versions cv ON cv.node_id=n.id AND cv.version_id=n.current_version_id
  WHERE n.parent_id=$1 AND n.kind='file' AND n.trashed_at IS NULL AND (n.name,n.id)<(SELECT name,node_id FROM page ORDER BY name ASC,node_id ASC LIMIT 1)),
  EXISTS(SELECT 1 FROM nodes n JOIN content_versions cv ON cv.node_id=n.id AND cv.version_id=n.current_version_id
@@ -33,7 +32,12 @@ func (s *Store) queryFlatCatalogPage(ctx context.Context, tx *sql.Tx, query Docu
  FROM (SELECT 1) seed LEFT JOIN page d ON TRUE
  LEFT JOIN rendition_heads h ON h.content_version_id=d.content_version_id
  LEFT JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
- ORDER BY d.name `+order+`,d.node_id `+order+`,h.profile_fingerprint,h.attachment_id`, root, strings.TrimPrefix(boundary.Path, "/"), boundary.NodeID, query.PageSize)
+ ORDER BY d.name ` + order + `,d.node_id ` + order + `,h.profile_fingerprint,h.attachment_id`
+}
+
+func (s *Store) queryFlatCatalogPage(ctx context.Context, tx *sql.Tx, query DocumentCatalogQuery, root int64, boundary *DocumentCatalogPosition, traversal DocumentCatalogTraversal) (DocumentCatalogPage, error) {
+	rows, err := tx.QueryContext(ctx, flatDocumentCatalogPageSQL(s.postgresSchema != "", traversal),
+		root, strings.TrimPrefix(boundary.Path, "/"), boundary.NodeID, query.PageSize)
 	if err != nil {
 		return DocumentCatalogPage{}, fmt.Errorf("querying flat document catalog page: %w", err)
 	}

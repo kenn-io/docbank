@@ -681,6 +681,14 @@ func TestDocumentCatalogPlan(t *testing.T) {
 			s := newTestStoreWithDriver(t, driver.driver)
 			assert.Contains(t, explainQueryPlan(t, s, documentCatalogRootSQL(false), s.RootID()), "nodes_live_children")
 			assert.Contains(t, explainQueryPlan(t, s, catalogDirectoryFilesSQL, s.RootID(), 251), "nodes_live_children")
+			for traversal, op := range map[DocumentCatalogTraversal]string{
+				DocumentCatalogTraversalNext: ">", DocumentCatalogTraversalPrevious: "<",
+			} {
+				plan := explainQueryPlan(t, s, flatDocumentCatalogPageSQL(false, traversal), s.RootID(), "file", 1, 50)
+				assert.Contains(t, plan, "live_sibling_names (parent_id=? AND name"+op+"?)")
+				assert.Contains(t, plan, "nodes_live_children (parent_id=? AND kind=? AND name<?)")
+				assert.Contains(t, plan, "nodes_live_children (parent_id=? AND kind=? AND name>?)")
+			}
 		})
 	}
 }
@@ -748,16 +756,25 @@ func requireCatalogPageMatches(t *testing.T, s *Store, size int) {
 	require.Equal(t, want, got)
 }
 
-func requireCatalogCursorRoute(t *testing.T, s *Store, path string, want catalogRoute) {
+// Compare a cursor page with the recursive query over the same catalog.
+func requireCatalogCursorMatches(t *testing.T, s *Store, boundary *DocumentCatalogPosition) {
 	t.Helper()
-	tx, err := s.db.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	ctx := t.Context()
+	query, err := NormalizeDocumentCatalogQuery(DocumentCatalogQuery{PageSize: 2})
 	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
-	query, err := NormalizeDocumentCatalogQuery(DocumentCatalogQuery{})
-	require.NoError(t, err)
-	_, _, got, err := s.documentCatalogRoute(t.Context(), tx, query, &DocumentCatalogPosition{Path: path, Value: path, NodeID: 1})
-	require.NoError(t, err)
-	require.Equal(t, want, got, path)
+	for _, traversal := range []DocumentCatalogTraversal{DocumentCatalogTraversalNext, DocumentCatalogTraversalPrevious} {
+		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		want, err := s.queryDocumentCatalogPage(ctx, tx, query, boundary, traversal, append(documentCatalogArgs(s.RootID(), "/"), false))
+		require.NoError(t, err)
+		require.NoError(t, tx.Rollback())
+		got, err := s.ListDocuments(ctx, query, boundary, traversal)
+		require.NoError(t, err)
+		require.Equal(t, want.Items, got.Items, boundary.Path)
+		require.Equal(t, want.HasPrevious, got.HasPrevious, boundary.Path)
+		require.Equal(t, want.HasNext, got.HasNext, boundary.Path)
+	}
 }
 
 func TestDocumentCatalogBoundedTreePage(t *testing.T) {
@@ -792,24 +809,8 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	}
 	first, err := s.ListDocuments(ctx, DocumentCatalogQuery{PageSize: 1}, nil, DocumentCatalogTraversalNext)
 	require.NoError(t, err)
-	requireCatalogCursorRoute(t, s, "/root-100", catalogRouteFlat)
-	requireCatalogCursorRoute(t, s, "/gone/x", catalogRouteFlat)
 	for _, path := range []string{"/B", "/root-100", "/missing", "/é", "/zzz", "/gone/x"} {
-		for _, traversal := range []DocumentCatalogTraversal{DocumentCatalogTraversalNext, DocumentCatalogTraversalPrevious} {
-			query, err := NormalizeDocumentCatalogQuery(DocumentCatalogQuery{PageSize: 2})
-			require.NoError(t, err)
-			boundary := &DocumentCatalogPosition{Path: path, Value: path, NodeID: 1}
-			tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-			require.NoError(t, err)
-			want, err := s.queryDocumentCatalogPage(ctx, tx, query, boundary, traversal, append(documentCatalogArgs(s.RootID(), "/"), false))
-			require.NoError(t, err)
-			require.NoError(t, tx.Rollback())
-			page, err := s.ListDocuments(ctx, query, boundary, traversal)
-			require.NoError(t, err)
-			require.Equal(t, want.Items, page.Items)
-			require.Equal(t, want.HasPrevious, page.HasPrevious)
-			require.Equal(t, want.HasNext, page.HasNext)
-		}
+		requireCatalogCursorMatches(t, s, &DocumentCatalogPosition{Path: path, Value: path, NodeID: 1})
 	}
 	cursorFile, err := s.CreateFile(ctx, s.RootID(), "cursor-test", fakeHash("cursor-test"), 1, "text/plain")
 	require.NoError(t, err)
@@ -821,20 +822,7 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 			_, _, err = s.Trash(ctx, cursorFile.ID, cursorFile.Revision)
 			require.NoError(t, err)
 		}
-		for _, traversal := range []DocumentCatalogTraversal{DocumentCatalogTraversalNext, DocumentCatalogTraversalPrevious} {
-			query, err := NormalizeDocumentCatalogQuery(DocumentCatalogQuery{PageSize: 2})
-			require.NoError(t, err)
-			tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-			require.NoError(t, err)
-			want, err := s.queryDocumentCatalogPage(ctx, tx, query, boundary, traversal, append(documentCatalogArgs(s.RootID(), "/"), false))
-			require.NoError(t, err)
-			require.NoError(t, tx.Rollback())
-			got, err := s.ListDocuments(ctx, query, boundary, traversal)
-			require.NoError(t, err)
-			require.Equal(t, want.Items, got.Items)
-			require.Equal(t, want.HasPrevious, got.HasPrevious)
-			require.Equal(t, want.HasNext, got.HasNext)
-		}
+		requireCatalogCursorMatches(t, s, boundary)
 	}
 	for _, tc := range []struct {
 		name     string
@@ -866,7 +854,6 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	lastDir, err := s.Mkdir(ctx, s.RootID(), "z")
 	require.NoError(t, err)
-	requireCatalogCursorRoute(t, s, "/root-100", catalogRouteSubtree)
 	for i := range 255 {
 		name := fmt.Sprintf("file-%03d", i)
 		_, err = s.CreateFile(ctx, firstDir.ID, name, fakeHash(name), 1, "text/plain")
