@@ -1,10 +1,14 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -20,7 +24,7 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	t.Parallel()
 	var startupFailure, saveFailure atomic.Bool
 	startupFailure.Store(true)
-	ts, _ := newTestServer(t, func(deps *api.Deps) {
+	ts, live := newTestServer(t, func(deps *api.Deps) {
 		renderer, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 		require.NoError(t, err)
 		provider := newProcessingTestEmbeddingProvider(t)
@@ -57,6 +61,25 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		deps.LocalText = setup
 		deps.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
 			return api.LocalTextStatus{DownloadBytes: 295000000}, nil
+		}
+	})
+	t.Run("remote key file", func(t *testing.T) {
+		for _, route := range []string{"plans", "lanes", "setup"} {
+			body := map[string]any{"server": "auto", "embedding_server": "https://example.test/v1", "embedding_model": "model", "embedding_dimensions": 2, "embedding_api_key_file": filepath.Join(t.TempDir(), "key")}
+			if route == "setup" {
+				body["consent"] = true
+				body["plan_fingerprint"] = strings.Repeat("a", 64)
+			}
+			data, err := json.Marshal(body)
+			require.NoError(t, err)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/processing/local/"+route, bytes.NewReader(data))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Api-Key", testAPIKey)
+			req.RemoteAddr = "192.0.2.45:12345"
+			rec := httptest.NewRecorder()
+			live.Server.Handler().ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusForbidden, rec.Code, route)
+			assert.Contains(t, rec.Body.String(), `"code":"loopback_only"`, route)
 		}
 	})
 	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/local/plans", nil, api.LocalTextPlanRequest{Server: "local"})

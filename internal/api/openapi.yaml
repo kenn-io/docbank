@@ -8932,6 +8932,8 @@ components:
           type: string
         consent:
           type: boolean
+        embedding_api_key_file:
+          type: string
         embedding_dimensions:
           format: int64
           type: integer
@@ -9076,6 +9078,8 @@ components:
           format: uri
           readOnly: true
           type: string
+        embedding_api_key_file:
+          type: string
         embedding_dimensions:
           format: int64
           type: integer
@@ -9172,6 +9176,8 @@ components:
     LocalTextTarget:
       additionalProperties: false
       properties:
+        embedding_api_key_file:
+          type: string
         embedding_dimensions:
           format: int64
           type: integer

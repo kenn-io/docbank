@@ -188,6 +188,34 @@ func TestLocalTextServerRetainsUnselectedProfiles(t *testing.T) {
 		require.Equal(t, media, *choice.Targets["photos"].Media)
 		require.Equal(t, media, *choice.Targets["archive"].Media)
 	})
+	t.Run("separate server key files", func(t *testing.T) {
+		root := t.TempDir()
+		cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+		cfg = addSyntheticVoyageMedia(t, root, cfg)
+		recipe := cfg.ProcessingProfiles["archive"]
+		recipe.Embeddings = append(recipe.Embeddings, "media")
+		cfg.ProcessingProfiles["archive"] = recipe
+		text := processing.LocalTextTarget{EmbeddingServer: "http://127.0.0.1:12346/v1", EmbeddingModel: "text-model", EmbeddingDimensions: 2}
+		anonymous, _, err := localTextServerCandidateWithBindings(cfg, text, "archive", nil)
+		require.NoError(t, err)
+		require.Equal(t, "credential:embedding-server", anonymous.EmbeddingProfiles["semantic"].CredentialBinding)
+		cfg.CredentialBindings["embedding-server"] = config.CredentialBindingConfig{EnvironmentVariable: "DOCBANK_TEST_EXISTING_KEY"}
+		previous := media
+		previous.Server = "http://127.0.0.1:12347/v1"
+		previous.APIKeyFile = filepath.Join(root, "media.key")
+		text.EmbeddingAPIKeyFile = filepath.Join(root, "text.key")
+		require.NoError(t, os.WriteFile(previous.APIKeyFile, []byte("media-key"), 0600))
+		require.NoError(t, os.WriteFile(text.EmbeddingAPIKeyFile, []byte("text-key"), 0600))
+		choice := config.LocalTextConfig{Targets: map[string]config.LocalTextSelection{"archive": {Target: previous}}}
+		candidate, _, err := localTextServerCandidateWithRetainedMedia(cfg, choice, text, "archive")
+		require.NoError(t, err)
+		textProfile, mediaProfile := candidate.EmbeddingProfiles["semantic"], candidate.EmbeddingProfiles["media-kit"]
+		require.Equal(t, text.EmbeddingAPIKeyFile, textProfile.Embedder.APIKey.File)
+		require.Equal(t, previous.APIKeyFile, mediaProfile.Embedder.APIKey.File)
+		require.NotEqual(t, textProfile.CredentialBinding, mediaProfile.CredentialBinding)
+		_, err = configureEmbeddingRuntimeBundle(candidate)
+		require.NoError(t, err)
+	})
 	t.Run("separate text and media servers", func(t *testing.T) {
 		root := t.TempDir()
 		oldTarget := config.LocalTextServer{Server: "http://server-b.example/v1", Model: "text-model", Dimensions: 2}
@@ -332,6 +360,86 @@ func addSyntheticVoyageMedia(t *testing.T, root string, cfg config.Config) confi
 	recipe.RetainProviderMarkdown = false
 	cfg.ProcessingProfiles["photos"] = recipe
 	return cfg
+}
+
+func TestLocalTextServerAPIKeyFile(t *testing.T) {
+	bin := buildDocbank(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	t.Setenv("DO_NOT_TRACK", "1")
+	t.Setenv("DOCBANK_TEST_SOURCE_KEY", "synthetic")
+	const key = "synthetic-embedding-token"
+	handler := embedserver.Handler(serverTestBackend{}, []string{"text-model"})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	root := t.TempDir()
+	t.Setenv("DOCBANK_HOME", root)
+	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "source-revision", "prefix-free", "DOCBANK_TEST_SOURCE_KEY")
+	writeDaemonEmbeddingConfig(t, root, cfg)
+	t.Cleanup(func() { _, _ = daemonconn.Stop(context.WithoutCancel(t.Context()), root) })
+	output, err := exec.CommandContext(t.Context(), bin, "daemon", "start").CombinedOutput()
+	require.NoError(t, err, string(output))
+	waitForDaemon(t, root)
+	connection, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	layout, err := home.Resolve()
+	require.NoError(t, err)
+	catalog, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	rootID := catalog.RootID()
+	require.NoError(t, catalog.Close())
+	const before = "synthetic import"
+	receipt, err := connection.Upload(t.Context(), rootID, "before.txt", "text/plain", fmt.Sprintf("%x", sha256.Sum256([]byte(before))), int64(len(before)), strings.NewReader(before))
+	require.NoError(t, err)
+	selector := api.ProcessingSelector{Profile: "archive", NodeID: receipt.Node.ID, ContentVersionID: receipt.Node.CurrentVersionID}
+	review, err := connection.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
+	require.NoError(t, err)
+	_, err = connection.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: review.Fingerprint}})
+	require.NoError(t, err)
+	require.NoError(t, connection.Close())
+	args := []string{"processing", "local", "--embedding-server", server.URL, "--embedding-model", "text-model", "--embedding-dimensions", "2"}
+	output, err = exec.CommandContext(t.Context(), bin, args...).CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(output), "embedding server choice was not saved")
+	saved := filepath.Join(root, "local-text.json")
+	require.NoFileExists(t, saved)
+	path := filepath.Join(root, "api.key")
+	require.NoError(t, os.WriteFile(path, []byte(key+"\n"), 0600))
+	output, err = exec.CommandContext(t.Context(), bin, append(args, "--embedding-api-key-file", path)...).CombinedOutput()
+	require.NoError(t, err, string(output))
+	require.NotContains(t, string(output), key)
+	data, err := os.ReadFile(saved)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), key)
+	choice, err := readLocalText(root)
+	require.NoError(t, err)
+	require.Equal(t, path, choice.Targets["archive"].Target.APIKeyFile)
+	_, err = daemonconn.Stop(t.Context(), root)
+	require.NoError(t, err)
+	stop := startServe(t)
+	defer stop()
+	waitForDaemon(t, root)
+	connection, err = daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	defer connection.Close()
+	text := "lease renewal document"
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	textReceipt, err := connection.Upload(t.Context(), rootID, "new.txt", "text/plain", hash, int64(len(text)), strings.NewReader(text))
+	require.NoError(t, err)
+	settleDaemon(t)
+	textResults, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: "archive", Query: "lease renewal", Mode: "semantic", Limit: 2, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+	require.NoError(t, err)
+	var textIDs []int64
+	for _, item := range textResults.Results {
+		textIDs = append(textIDs, item.NodeID)
+	}
+	require.Contains(t, textIDs, textReceipt.Node.ID)
 }
 
 func TestLocalTextServerDaemonRestart(t *testing.T) {
@@ -556,6 +664,9 @@ func TestLocalTextServerFlags(t *testing.T) {
 		args []string
 		want string
 	}{
+		{[]string{"--embedding-api-key-file", "key"}, "must be provided together"},
+		{[]string{"--embedding-server", "http://example.test", "--embedding-model", "model", "--embedding-dimensions", "2", "--embedding-api-key-file="}, "--embedding-api-key-file"},
+		{[]string{"--embedding-server", "http://example.test", "--embedding-model", "model", "--embedding-dimensions", "2", "--embedding-api-key-file", filepath.Join(t.TempDir(), "missing")}, "--embedding-api-key-file"},
 		{[]string{"--embedding-server", "http://example.test"}, "must be provided together"},
 		{[]string{"--embedding-server", "http://example.test", "--embedding-model", "model", "--embedding-dimensions", "2", "--server", "auto"}, "cannot be combined"},
 	} {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -11,8 +12,10 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/processing"
@@ -20,7 +23,7 @@ import (
 )
 
 func newProcessingLocalCommand() *cobra.Command {
-	var server, embeddingServer, embeddingModel string
+	var server, embeddingServer, embeddingModel, keyFile string
 	var embeddingDimensions int
 	var dryRun, jsonOutput bool
 	cmd := &cobra.Command{Use: "local", Short: "Set up vault-wide text indexing or an embedding server", Args: cobra.NoArgs,
@@ -29,7 +32,8 @@ func newProcessingLocalCommand() *cobra.Command {
 			if server != "auto" && server != "local" {
 				return usageError(errors.New("--server must be auto or local"))
 			}
-			if cmd.Flags().Changed("embedding-server") || cmd.Flags().Changed("embedding-model") || cmd.Flags().Changed("embedding-dimensions") {
+			keySet := cmd.Flags().Changed("embedding-api-key-file")
+			if keySet || cmd.Flags().Changed("embedding-server") || cmd.Flags().Changed("embedding-model") || cmd.Flags().Changed("embedding-dimensions") {
 				if embeddingServer == "" || embeddingModel == "" || embeddingDimensions <= 0 {
 					return usageError(errors.New("--embedding-server, --embedding-model, and --embedding-dimensions must be provided together"))
 				}
@@ -37,11 +41,31 @@ func newProcessingLocalCommand() *cobra.Command {
 					return usageError(errors.New("--server cannot be combined with --embedding-server"))
 				}
 			}
+			if keySet {
+				if strings.TrimSpace(keyFile) == "" {
+					return usageError(errors.New("--embedding-api-key-file requires a path"))
+				}
+				if !strings.HasPrefix(keyFile, "~/") {
+					absolute, err := filepath.Abs(keyFile)
+					if err != nil {
+						return usageError(errors.New("cannot resolve --embedding-api-key-file"))
+					}
+					keyFile = absolute
+				}
+				key, err := config.ReadSecretFile(keyFile)
+				if err != nil {
+					return usageError(fmt.Errorf("--embedding-api-key-file: %w", err))
+				}
+				if !openaicompat.ValidSecret(key) {
+					return usageError(errors.New("--embedding-api-key-file contains an invalid bearer token"))
+				}
+			}
+			request := api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions, EmbeddingAPIKeyFile: keyFile}
 			if dryRun != jsonOutput {
 				return usageError(errors.New("--dry-run and --json must be provided together"))
 			}
 			if dryRun {
-				return reportLocalTextLanes(cmd, api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions})
+				return reportLocalTextLanes(cmd, request)
 			}
 			c, err := daemonconn.Ensure(cmd.Context())
 			if err != nil {
@@ -49,7 +73,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			}
 			closeClient := sync.OnceValue(c.Close)
 			defer func() { _ = closeClient() }()
-			plan, err := c.API().PlanLocalText(cmd.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: server, EmbeddingServer: embeddingServer, EmbeddingModel: embeddingModel, EmbeddingDimensions: embeddingDimensions}})
+			plan, err := c.API().PlanLocalText(cmd.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &request})
 			if err != nil {
 				return err
 			}
@@ -64,7 +88,11 @@ func newProcessingLocalCommand() *cobra.Command {
 			}
 			if err := applyLocalText(cmd.Context(), *plan); err != nil {
 				if code, _ := daemonconn.ProblemCode(err); plan.Target != nil && code == "embedding_runtime_unavailable" {
-					return withHint(err, fmt.Sprintf("The embedding server choice was not saved. Your current setup stays active. Check that %s is running and reachable from this computer, then run this command again.", plan.Target.EmbeddingServer))
+					hint := fmt.Sprintf("The embedding server choice was not saved. Your current setup stays active. Check that %s is running and reachable from this computer, then run this command again.", plan.Target.EmbeddingServer)
+					if keySet {
+						hint += " Check that the server accepts the key."
+					}
+					return withHint(err, hint)
 				}
 				return err
 			}
@@ -90,6 +118,7 @@ func newProcessingLocalCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "print JSON lane report with --dry-run")
 	cmd.Flags().StringVar(&server, "server", "auto", "embedding server: auto or local")
 	cmd.Flags().StringVar(&embeddingServer, "embedding-server", "", "embedding server URL")
+	cmd.Flags().StringVar(&keyFile, "embedding-api-key-file", "", "private file containing the embedding server API key")
 	cmd.Flags().StringVar(&embeddingModel, "embedding-model", "", "embedding model")
 	cmd.Flags().IntVar(&embeddingDimensions, "embedding-dimensions", 0, "embedding dimensions")
 	return cmd
@@ -127,6 +156,7 @@ func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (retErr error) 
 	defer func() { retErr = errors.Join(retErr, c.Close()) }()
 	body := &api.LocalTextApplyRequest{Server: plan.Server, PlanFingerprint: plan.Fingerprint, Consent: true}
 	if plan.Target != nil {
+		body.EmbeddingAPIKeyFile = plan.Target.EmbeddingAPIKeyFile
 		body.EmbeddingServer, body.EmbeddingModel, body.EmbeddingDimensions = plan.Target.EmbeddingServer, plan.Target.EmbeddingModel, plan.Target.EmbeddingDimensions
 	}
 	_, err = c.API().ApplyLocalText(ctx, &apiclient.ApplyLocalTextRequestOptions{Body: body})

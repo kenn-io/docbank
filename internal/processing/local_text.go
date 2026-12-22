@@ -34,6 +34,7 @@ func (e *LocalTextRetainedError) Error() string { return strings.Join(e.Reasons,
 
 type LocalTextTarget struct {
 	Server              string `json:"server"`
+	EmbeddingAPIKeyFile string `json:"embedding_api_key_file,omitempty"`
 	EmbeddingServer     string `json:"embedding_server"`
 	EmbeddingModel      string `json:"embedding_model"`
 	EmbeddingDimensions int    `json:"embedding_dimensions"`
