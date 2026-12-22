@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -123,4 +125,26 @@ func TestMailboxImportRejectsInvalidDestinationBeforeUpload(t *testing.T) {
 	require.NoError(t, err)
 	_, err = c.MailboxContainer(t.Context(), "source")
 	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestMailboxDestinationsShareNewParent(t *testing.T) {
+	setupVaultHome(t)
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+
+	const imports = 8
+	errs := make([]error, imports)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range imports {
+		wg.Go(func() {
+			<-start
+			_, errs[i] = c.MailboxDestination(t.Context(), fmt.Sprintf("/shared/%d", i/2), "")
+		})
+	}
+	close(start)
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
 }

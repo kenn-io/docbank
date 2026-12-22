@@ -232,6 +232,10 @@ func (c *Connection) createMailboxDestination(ctx context.Context, missing []str
 	for _, folder := range slices.Backward(missing) {
 		var err error
 		dir, err = c.MkdirPath(ctx, folder)
+		if errors.Is(err, store.ErrExists) {
+			// Another import created it first.
+			return c.MailboxDestination(ctx, missing[0], jobID)
+		}
 		if err != nil {
 			return nil, err
 		}
