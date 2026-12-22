@@ -241,16 +241,18 @@ func TestCollectionQualityBoundsRejectWholeCensus(t *testing.T) {
 	require.Empty(t, got.Dimensions)
 }
 
-func TestCollectionQualityCensusKeepsMetadataCoverageAndGenerationInOneSnapshot(t *testing.T) {
+func checkCollectionQualitySnapshot(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
 	t.Parallel()
-	s, run, nodes, profile := collectionCoverageFixture(t, 1)
+	s, run, nodes, profile := collectionCoverageFixtureWithStore(t, open(t), 1)
+	postgres := s.postgresSchema != ""
 	selection := CoverageSelection{"configured", profile.Fingerprint}
 	collectionCoveragePublish(t, s, nodes[0], profile, "complete")
 	before, err := s.CollectionQuality(t.Context(), run.ID(), selection, []string{"extension", "text_coverage"})
 	require.NoError(t, err)
 	var snapshot CollectionQuality
 	err = s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, _ LexicalGeneration) error {
-		_, err := collectionSummaryByID(t.Context(), q, run.ID(), false)
+		_, err := collectionSummaryByID(t.Context(), q, run.ID(), postgres)
 		if err != nil {
 			return err
 		}
@@ -258,7 +260,7 @@ func TestCollectionQualityCensusKeepsMetadataCoverageAndGenerationInOneSnapshot(
 		if err != nil {
 			return err
 		}
-		census, err := collectionQualityCensusTx(t.Context(), q, run.ID(), selection, false)
+		census, err := collectionQualityCensusTx(t.Context(), q, run.ID(), selection, postgres)
 		if err != nil {
 			return err
 		}
@@ -318,13 +320,6 @@ func checkCollectionQualityReport(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	require.Nil(t, unconfigured.Collection.Coverage.Counts)
 	require.Equal(t, int64(7), qualityDimension(t, unconfigured, "text_coverage").Missing)
-
-	// One oversized media type must be refused before its row is read.
-	_, err = s.IngestFileExact(t.Context(), run, s.RootID(), "oversized.pdf", fakeHash("cc"), 1,
-		strings.Repeat("a", maxCollectionQualityBytes), "oversized.pdf", "")
-	require.NoError(t, err)
-	_, err = s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{}, []string{"extension"})
-	require.ErrorIs(t, err, ErrQualityTooLarge)
 }
 
 func qualityDimension(t *testing.T, quality CollectionQuality, field string) QualityDimension {

@@ -2731,6 +2731,7 @@ var backendSuites = []backendSuite{
 	}},
 	{name: "sources", postgres: "native operations", scope: "Provenance, collections, labels and related photo/event effects.", scenarios: []backendScenario{
 		{"CollectionQualityReport", func(t *testing.T) { t.Helper(); checkCollectionQualityReport(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkCollectionQualityReport(t, newPostgresQueryStore) }},
+		{"CollectionQualitySnapshot", func(t *testing.T) { t.Helper(); checkCollectionQualitySnapshot(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkCollectionQualitySnapshot(t, newPostgresQueryStore) }},
 		{"ProvenancePhotoEffects", nil, checkProvenancePhotoEffectsPostgres},
 		{"ProvenanceInvalidation", nil, checkProvenanceInvalidationPostgres},
 		{"ImportReadSnapshots", nil, checkImportReadSnapshotsPostgres},

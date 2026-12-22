@@ -106,20 +106,15 @@ func (s *Store) CollectionQuality(ctx context.Context, id string, selection Cove
 			retErr = errors.Join(ErrQualityUnavailable, ctx.Err(), retErr)
 		}
 	}()
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	err = s.withReadTx(ctx, func(tx *sql.Tx) error {
+		census, err := collectionQualityCensusTx(ctx, tx, id, selection, s.postgresSchema != "")
+		if err != nil {
+			return err
+		}
+		result, err = aggregateCollectionQuality(ctx, census, fields)
+		return err
+	})
 	if err != nil {
-		return CollectionQuality{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	census, err := collectionQualityCensusTx(ctx, tx, id, selection, s.postgresSchema != "")
-	if err != nil {
-		return CollectionQuality{}, err
-	}
-	result, err = aggregateCollectionQuality(ctx, census, fields)
-	if err != nil {
-		return CollectionQuality{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return CollectionQuality{}, err
 	}
 	return result, nil
