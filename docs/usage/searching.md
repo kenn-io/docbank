@@ -664,9 +664,9 @@ Text can be UTF-8, UTF-16 that starts with a byte-order mark (the two bytes
 Windows writes at the start of a "Unicode" text file), or Windows-1252, the
 Western European encoding Excel can use for CSV files. A file without a mark is
 read as UTF-8 if all of it is valid, and otherwise entirely as Windows-1252.
-Non-English words in other encodings are garbled in the index. The stored file
-never changes. Files that earlier releases skipped because they weren't UTF-8
-are retried when the daemon restarts.
+Non-English words in other encodings are garbled in the index. Files that
+earlier releases skipped because they weren't UTF-8 are retried when the daemon
+restarts.
 
 A separate `extract:email` job handles files imported as `message/rfc822`. It
 preserves the raw message and canonical MIME inventory, then indexes the outer
