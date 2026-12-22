@@ -307,9 +307,6 @@ func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
 }
 
 func TestPDFReaderIndexesExistingScans(t *testing.T) {
-	if !isolatedPDFTextRuntime(t) {
-		return
-	}
 	for _, tc := range []struct {
 		name           string
 		own, encrypted bool
@@ -317,6 +314,9 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 		{"managed", false, false}, {"own reader", true, false}, {"encrypted", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if !isolatedPDFTextRuntime(t) {
+				return
+			}
 			provider := newReaderServer(t, imageReaderKey, "SCANNEEDLE")
 			t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
 			root := t.TempDir()
