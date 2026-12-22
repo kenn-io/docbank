@@ -191,7 +191,6 @@ func TestSupportsTextExtractionMIME(t *testing.T) {
 		"text/x-shellscript",
 		"text/x-sh",
 		"application/x-subrip",
-		"application/x-srt",
 		"text/x-srt",
 	} {
 		require.True(t, SupportsTextExtractionMIME(mediaType), "expected %q to support text extraction", mediaType)

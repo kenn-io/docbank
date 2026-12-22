@@ -48,7 +48,7 @@ func SupportsTextExtractionMIME(value string) bool {
 		mediaType == "application/xml" || mediaType == "application/yaml" ||
 		mediaType == "application/x-tex" || mediaType == "application/x-ruby" ||
 		mediaType == "application/x-shellscript" || mediaType == "application/x-sh" ||
-		mediaType == "application/x-subrip" || mediaType == "application/x-srt"
+		mediaType == "application/x-subrip"
 }
 
 func markTextSearchableVersionTx(ctx context.Context, tx *sql.Tx, versionID, mimeType string) error {
