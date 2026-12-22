@@ -780,6 +780,51 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	}
 	first, err := s.ListDocuments(ctx, DocumentCatalogQuery{PageSize: 1}, nil, DocumentCatalogTraversalNext)
 	require.NoError(t, err)
+	for _, path := range []string{"/B", "/root-100", "/missing", "/é", "/zzz"} {
+		for _, traversal := range []DocumentCatalogTraversal{DocumentCatalogTraversalNext, DocumentCatalogTraversalPrevious} {
+			query, err := NormalizeDocumentCatalogQuery(DocumentCatalogQuery{PageSize: 2})
+			require.NoError(t, err)
+			boundary := &DocumentCatalogPosition{Path: path, Value: path, NodeID: 1}
+			tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+			require.NoError(t, err)
+			want, err := s.queryDocumentCatalogPage(ctx, tx, query, boundary, traversal, append(documentCatalogArgs(s.RootID(), "/"), false))
+			require.NoError(t, err)
+			got, err := s.queryFlatCatalogPage(ctx, tx, query, s.RootID(), boundary, traversal)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			require.NoError(t, tx.Rollback())
+			page, err := s.ListDocuments(ctx, query, boundary, traversal)
+			require.NoError(t, err)
+			require.Equal(t, want.Items, page.Items)
+			require.Equal(t, want.HasPrevious, page.HasPrevious)
+			require.Equal(t, want.HasNext, page.HasNext)
+		}
+	}
+	cursorFile, err := s.CreateFile(ctx, s.RootID(), "cursor-test", fakeHash("cursor-test"), 1, "text/plain")
+	require.NoError(t, err)
+	boundary := &DocumentCatalogPosition{Path: "/cursor-test", Value: "/cursor-test", NodeID: cursorFile.ID}
+	cursorFile, _, err = s.Move(ctx, cursorFile.ID, s.RootID(), "cursor-moved", cursorFile.Revision)
+	require.NoError(t, err)
+	for _, deleted := range []bool{false, true} {
+		if deleted {
+			_, _, err = s.Trash(ctx, cursorFile.ID, cursorFile.Revision)
+			require.NoError(t, err)
+		}
+		for _, traversal := range []DocumentCatalogTraversal{DocumentCatalogTraversalNext, DocumentCatalogTraversalPrevious} {
+			query, err := NormalizeDocumentCatalogQuery(DocumentCatalogQuery{PageSize: 2})
+			require.NoError(t, err)
+			tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+			require.NoError(t, err)
+			want, err := s.queryDocumentCatalogPage(ctx, tx, query, boundary, traversal, append(documentCatalogArgs(s.RootID(), "/"), false))
+			require.NoError(t, err)
+			require.NoError(t, tx.Rollback())
+			got, err := s.ListDocuments(ctx, query, boundary, traversal)
+			require.NoError(t, err)
+			require.Equal(t, want.Items, got.Items)
+			require.Equal(t, want.HasPrevious, got.HasPrevious)
+			require.Equal(t, want.HasNext, got.HasNext)
+		}
+	}
 	for _, tc := range []struct {
 		name     string
 		query    DocumentCatalogQuery

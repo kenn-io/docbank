@@ -132,7 +132,7 @@ func (s *Store) ListDocuments(
 	var root Node
 	var dirs []catalogEntry
 	walk := false
-	if boundary == nil && !normalized.SourcePresent && normalized.PathPrefix == "/" &&
+	if !normalized.SourcePresent && normalized.PathPrefix == "/" &&
 		normalized.Sort == DocumentCatalogSortPath && normalized.Direction == DocumentCatalogDirectionAscending {
 		root, dirs, walk, err = documentCatalogRoot(ctx, tx, s.rootID, s.postgresSchema != "")
 	} else {
@@ -142,10 +142,17 @@ func (s *Store) ListDocuments(
 		return DocumentCatalogPage{}, fmt.Errorf("resolving document catalog prefix: %w", err)
 	}
 	var page DocumentCatalogPage
-	if walk {
+	if walk && boundary != nil && len(dirs) == 0 && !strings.Contains(strings.TrimPrefix(boundary.Path, "/"), "/") {
+		page, err = s.queryFlatCatalogPage(ctx, tx, normalized, root.ID, boundary, traversal)
+		if err != nil {
+			return DocumentCatalogPage{}, err
+		}
+	} else if walk && boundary == nil {
 		if page, walk, err = s.queryBoundedTreePage(ctx, tx, normalized, root.ID, dirs); err != nil {
 			return DocumentCatalogPage{}, err
 		}
+	} else {
+		walk = false
 	}
 	if !walk {
 		args := append(documentCatalogArgs(root.ID, normalized.PathPrefix), normalized.SourcePresent)
