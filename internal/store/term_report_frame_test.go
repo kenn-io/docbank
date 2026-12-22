@@ -205,8 +205,11 @@ func checkTermReportAllReadings(t *testing.T, open func(*testing.T) *Store) {
 	counts := map[string]int{}
 	for _, binding := range frame.Texts {
 		counts[binding.Document.VersionID]++
+		if binding.Document.VersionID == note.CurrentVersionID {
+			require.NotNil(t, binding.Native)
+		}
 	}
-	require.Equal(t, map[string]int{note.CurrentVersionID: 2, pdf.CurrentVersionID: 1, view.Version.ID: 1}, counts)
+	require.Equal(t, map[string]int{note.CurrentVersionID: 1, pdf.CurrentVersionID: 1, view.Version.ID: 1}, counts)
 	for _, member := range frame.Members {
 		if member.Identity.VersionID == scan.CurrentVersionID {
 			require.Equal(t, "missing", member.Coverage.SearchState)

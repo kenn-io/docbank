@@ -85,6 +85,9 @@ func registerTermReportRoutes(api huma.API, d Deps, gate *OperationGate, cache *
 		return &store.ReportService{Source: d.Store,
 			Text: store.CapturedReportTextReader{Open: d.Blobs.OpenStreamContext},
 			Coverage: func(context.Context) (report.CoverageSelection, error) {
+				if profile == "" {
+					return report.CoverageSelection{Configuration: "unconfigured"}, nil
+				}
 				selection, err := selectCollectionProfile(d, profile, false)
 				if err != nil {
 					return report.CoverageSelection{}, err

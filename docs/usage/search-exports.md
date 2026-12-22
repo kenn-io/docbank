@@ -25,9 +25,9 @@ original files or complete retained text instead, use
 2. Under **Options**, choose **All documents** or **Selected imports**. If you
    started from a workspace selection, the drawer opens with a fixed
    **Selected documents (N)** scope that covers only those displayed versions,
-   without pulling in other query matches or attachments. When more than one
-   processing profile is configured, enter the profile's name in the
-   **Processing profile** field. Exporting reads existing text and does not
+   without pulling in other query matches or attachments. Leave **Processing profile** blank
+   to include searchable text across profiles, or enter a profile name to
+   use only that profile's text. Exporting reads existing text and does not
    start document processing.
 3. Add your search expressions with an inclusive start and end date for each
    row, and choose **Simple** or **Advanced** [query syntax](searching.md).
@@ -213,7 +213,7 @@ are the required fields and optional controls:
 | --- | --- |
 | `version` | Must be `1`. |
 | `all_documents`, `collection_ids`, `selected_documents` | Choose exactly one scope: `all_documents: true`, a nonempty collection ID list, or the selected-document object below. Use `all_documents: false` for either list scope. |
-| `profile` | Configured processing profile name. Required when several profiles exist. Omission returns `invalid_profile`. A sole configured profile is selected automatically. With none configured, a report searches the same text as [ordinary search](searching.md). A document can have several stored versions of its text, such as built-in extraction and OCR; the report looks for dates in all of them, and [equally preferred dates that conflict](#read-the-counts-and-coverage) need your review. |
+| `profile` | Optional processing profile name. Omit it to include searchable text across profiles. Enter a configured name to use only that profile's text. |
 | `timezone` | Required IANA timezone, such as `UTC` or `America/New_York`. `Local` is rejected. Cutoffs are literal calendar dates in this zone. Advanced [document date terms](searching.md#find-documents-by-their-own-date) use this zone unless a saved scope pinned its own, and skip sensitive dates. A date term needs `UTC` or a zone name containing `/`; `EST` returns `400 invalid_timezone`, while other terms still accept it. |
 | `source_timezone` | Optional source timezone for timestamps that omit one. |
 | `numeric_date_order` | Optional `MDY` or `DMY` interpretation of ambiguous numeric dates. Omit to leave ambiguity unresolved. |

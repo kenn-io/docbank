@@ -501,6 +501,9 @@ func readTermReportLegacyPlainText(ctx context.Context, q metadataQuerier, info 
 func readTermReportRendition(ctx context.Context, q metadataQuerier, info termReportVersion,
 	index int, coverage CoverageSelection, generationID string, budget report.Budget, frame *report.Frame, postgres bool,
 ) error {
+	if frame.Members[index].Coverage.SearchState == report.StateComplete {
+		return nil
+	}
 	query := `SELECT h.profile_fingerprint,h.attachment_id,a.build_id,b.source_sha256,b.markdown_checksum,
  x.artifact_id,x.blob_hash,x.size,x.checksum
  FROM rendition_heads h
@@ -512,49 +515,35 @@ func readTermReportRendition(ctx context.Context, q metadataQuerier, info termRe
 		WHERE h.content_version_id=$3`
 	args := []any{generationID, catalogArtifactSanitizedMarkdown, info.identity.VersionID}
 	if coverage.ProfileFingerprint != "" {
-		query += " AND h.profile_fingerprint=$4 ORDER BY x.artifact_id LIMIT 1"
+		query += " AND h.profile_fingerprint=$4"
 		args = append(args, coverage.ProfileFingerprint)
 	} else {
-		query += " AND " + renditionHasSearchableTextSQL("b.build_id", postgres) + " ORDER BY h.profile_fingerprint,x.artifact_id"
+		query += " AND " + renditionHasSearchableTextSQL("b.build_id", postgres)
 	}
-	rows, err := q.QueryContext(ctx, query, args...)
+	query += " ORDER BY x.size DESC, h.profile_fingerprint, x.artifact_id LIMIT 1"
+	binding := report.TextBinding{Kind: "rendition", Document: info.identity, NodeRevision: info.revision, GenerationID: generationID, ArtifactRole: catalogArtifactSanitizedMarkdown}
+	var sourceHash, markdownHash, artifactChecksum string
+	err := q.QueryRowContext(ctx, query, args...).Scan(&binding.ProfileFingerprint,
+		&binding.AttachmentID, &binding.BuildID, &sourceHash, &markdownHash,
+		&binding.ArtifactID, &binding.ArtifactSHA256, &binding.Size, &artifactChecksum)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	seen := make(map[string]bool)
-	if n := len(frame.Texts); n > 0 {
-		last := frame.Texts[n-1]
-		if last.Document.VersionID == info.identity.VersionID && last.Native != nil {
-			seen[last.Native.TextSHA256] = true
-		}
+	if sourceHash != info.identity.SHA256 || binding.ArtifactSHA256 != markdownHash ||
+		binding.ArtifactSHA256 != artifactChecksum || binding.Size < 0 {
+		return ErrRenditionTextUnavailable
 	}
-	for rows.Next() {
-		binding := report.TextBinding{Kind: "rendition", Document: info.identity, NodeRevision: info.revision, GenerationID: generationID, ArtifactRole: catalogArtifactSanitizedMarkdown}
-		var sourceHash, markdownHash, artifactChecksum string
-		err := rows.Scan(&binding.ProfileFingerprint,
-			&binding.AttachmentID, &binding.BuildID, &sourceHash, &markdownHash,
-			&binding.ArtifactID, &binding.ArtifactSHA256, &binding.Size, &artifactChecksum)
-		if err != nil {
-			return err
-		}
-		if sourceHash != info.identity.SHA256 || binding.ArtifactSHA256 != markdownHash ||
-			binding.ArtifactSHA256 != artifactChecksum || binding.Size < 0 {
-			return ErrRenditionTextUnavailable
-		}
-		if seen[markdownHash] {
-			continue
-		}
-		seen[markdownHash] = true
-		if binding.Size > 16<<20 {
-			return fmt.Errorf("%w: rendition text exceeds per-document report limit", report.ErrReportLimit)
-		}
-		if _, err := budget.Reserve(ctx, 1024); err != nil {
-			return err
-		}
-		binding.RenditionID = binding.ArtifactID
-		frame.Texts = append(frame.Texts, binding)
-		frame.Members[index].Coverage.SearchState = report.StateComplete
+	if binding.Size > 16<<20 {
+		return fmt.Errorf("%w: rendition text exceeds per-document report limit", report.ErrReportLimit)
 	}
-	return rows.Err()
+	if _, err := budget.Reserve(ctx, 1024); err != nil {
+		return err
+	}
+	binding.RenditionID = binding.ArtifactID
+	frame.Texts = append(frame.Texts, binding)
+	frame.Members[index].Coverage.SearchState = report.StateComplete
+	return nil
 }
