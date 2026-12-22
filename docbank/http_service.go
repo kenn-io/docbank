@@ -109,7 +109,7 @@ func (s *HTTPService) Routes() []HTTPRoute {
 func (s *HTTPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := s.vault.begin(r.Context()); err != nil {
 		status := http.StatusServiceUnavailable
-		if !errors.Is(err, ErrClosed) {
+		if !errors.Is(err, ErrClosed) && !errors.Is(err, ErrOwnershipLost) {
 			status = http.StatusRequestTimeout
 		}
 		http.Error(w, http.StatusText(status), status)

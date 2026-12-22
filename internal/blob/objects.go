@@ -1,0 +1,297 @@
+package blob
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"go.kenn.io/kit/objectstore"
+	"go.kenn.io/kit/pack"
+	"go.kenn.io/kit/packstore"
+)
+
+const (
+	objectOwnershipKey    = "ownership.json"
+	objectContentPrefix   = "objects/"
+	maxObjectMarkerBytes  = 64 << 10
+	objectInventoryPage   = 1000
+	objectRemovalDeadline = 30 * time.Second
+)
+
+// ErrObjectStorageUnsupported reports physical maintenance that needs local
+// files, requested on a vault whose primary storage is an object store.
+var ErrObjectStorageUnsupported = errors.New("operation needs local primary storage; this vault uses an object store")
+
+// Objects is an immutable object store that can hold a vault's primary
+// content. Publish must refuse to replace an existing key. Kit's local, S3, and
+// Google Cloud Storage object stores satisfy it.
+type Objects interface {
+	objectstore.ReadStore
+	ListPage(ctx context.Context, prefix, token string, limit int) (objectstore.Page, error)
+	Publish(ctx context.Context, key string, src io.ReadSeeker, size int64, digest [32]byte) (objectstore.Receipt, error)
+	Delete(ctx context.Context, key, revision string) error
+}
+
+func objectKey(hash packstore.Hash) string {
+	return objectContentPrefix + hash.String()[:2] + "/" + hash.String()
+}
+
+// ReadObjectOwnership returns the marker that binds objects to one catalog, or
+// an error wrapping objectstore.ErrNotFound when nothing claimed them.
+func ReadObjectOwnership(ctx context.Context, objects Objects) (_ packstore.Ownership, retErr error) {
+	body, meta, err := objectstore.Open(ctx, objects, objectOwnershipKey)
+	if err != nil {
+		return packstore.Ownership{}, fmt.Errorf("reading object storage ownership: %w", err)
+	}
+	defer func() { retErr = errors.Join(retErr, body.Close()) }()
+	if meta.Size > maxObjectMarkerBytes {
+		return packstore.Ownership{}, fmt.Errorf("object storage ownership marker has %d bytes: %w", meta.Size, packstore.ErrPhysicalCorrupt)
+	}
+	encoded, err := io.ReadAll(io.LimitReader(body, maxObjectMarkerBytes))
+	if err != nil {
+		return packstore.Ownership{}, fmt.Errorf("reading object storage ownership: %w", err)
+	}
+	ownership, err := packstore.ParseOwnership(encoded)
+	if err != nil {
+		return packstore.Ownership{}, fmt.Errorf("parsing object storage ownership: %w", err)
+	}
+	return ownership, nil
+}
+
+// ClaimObjects writes the marker that binds an empty object store to one
+// catalog. The marker is never replaced.
+func ClaimObjects(ctx context.Context, objects Objects, ownership packstore.Ownership) error {
+	page, err := objects.ListPage(ctx, "", "", 1)
+	if err != nil {
+		return fmt.Errorf("checking object storage is empty: %w", err)
+	}
+	if len(page.Objects) != 0 {
+		return fmt.Errorf("object storage already holds %q; use an empty prefix", page.Objects[0].Key)
+	}
+	encoded, err := packstore.MarshalOwnership(ownership)
+	if err != nil {
+		return fmt.Errorf("encoding object storage ownership: %w", err)
+	}
+	if _, err := objects.Publish(ctx, objectOwnershipKey, bytes.NewReader(encoded), int64(len(encoded)), sha256.Sum256(encoded)); err != nil {
+		return fmt.Errorf("claiming object storage: %w", err)
+	}
+	return nil
+}
+
+// CheckObjectOwnership refuses objects another catalog owns.
+func CheckObjectOwnership(ctx context.Context, objects Objects, expected packstore.Ownership) error {
+	actual, err := ReadObjectOwnership(ctx, objects)
+	if err != nil {
+		return err
+	}
+	if actual != expected {
+		return fmt.Errorf("object storage marker does not match the catalog: %w", packstore.ErrStoreFenced)
+	}
+	return nil
+}
+
+// NewWithObjects constructs the store for a catalog whose primary content is in
+// objects. scratchDir holds uploads in progress and nothing durable.
+func NewWithObjects(
+	ctx context.Context, catalog primaryLocationCatalog, scratchDir string, objects Objects, registry *Registry,
+) (*Store, error) {
+	if err := CheckObjectOwnership(ctx, objects, catalog.PrimaryOwnership()); err != nil {
+		return nil, err
+	}
+	primary := objectPrimary{objects: objects}
+	reader, err := packstore.NewMultiStore(
+		orderedResolver{resolver: catalog, primaryID: catalog.PrimaryStoreID(), registry: registry},
+		orderedRegistry{primaryID: catalog.PrimaryStoreID(), primary: primary, secondaries: registry},
+		packstore.MultiStoreOptions{Limits: StorageLimits()},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("creating object storage reader: %w", err)
+	}
+	return &Store{
+		dir: scratchDir, catalog: catalog, reader: reader, objects: &primary,
+		coordinator: packstore.NewCoordinator(), registry: registry,
+	}, nil
+}
+
+// objectPrimary reads and writes a vault's primary content in an object store.
+type objectPrimary struct{ objects Objects }
+
+// OpenLoose streams one object and verifies its digest at the end.
+func (p objectPrimary) OpenLoose(
+	ctx context.Context, expected packstore.Hash, location packstore.LooseLocation,
+) (packstore.VerifiedReadCloser, int64, error) {
+	if location.Encoding != packstore.LooseEncodingRaw {
+		return nil, 0, fmt.Errorf("%w: object storage holds only raw content", packstore.ErrStoreUnavailable)
+	}
+	body, meta, err := objectstore.Open(ctx, p.objects, objectKey(expected))
+	if err != nil {
+		return nil, 0, classifyObjectError("opening object", err)
+	}
+	if meta.Size != location.StoredSize || meta.Size != location.LogicalSize {
+		return nil, 0, errors.Join(
+			fmt.Errorf("object %s has %d bytes, expected %d: %w", expected, meta.Size, location.LogicalSize, packstore.ErrPhysicalCorrupt),
+			body.Close())
+	}
+	return &verifiedObject{body: body, expected: expected, remaining: meta.Size, digest: sha256.New()}, meta.Size, nil
+}
+
+// OpenPack refuses packed content, which object storage never holds.
+func (objectPrimary) OpenPack(context.Context, packstore.Hash, packstore.IndexEntry) (packstore.VerifiedReadCloser, int64, error) {
+	return nil, 0, fmt.Errorf("%w: object storage holds no packs", packstore.ErrStoreUnavailable)
+}
+
+func classifyObjectError(operation string, err error) error {
+	if errors.Is(err, objectstore.ErrNotFound) {
+		return fmt.Errorf("%s: %w", operation, errors.Join(packstore.ErrPhysicalMissing, os.ErrNotExist, err))
+	}
+	return fmt.Errorf("%s: %w", operation, errors.Join(packstore.ErrStoreUnavailable, err))
+}
+
+// write stages r under scratchDir to learn its identity, then publishes it.
+func (p objectPrimary) write(ctx context.Context, scratchDir string, r io.Reader) (_ WriteReceipt, retErr error) {
+	staged, err := os.CreateTemp(scratchDir, "object-*")
+	if err != nil {
+		return WriteReceipt{}, fmt.Errorf("staging object: %w", err)
+	}
+	defer func() {
+		retErr = errors.Join(retErr, staged.Close(), os.Remove(staged.Name()))
+	}()
+	sha, md5 := sha256.New(), NewMD5Digest()
+	buffered := bufio.NewWriterSize(staged, 1<<20)
+	size, err := io.Copy(io.MultiWriter(buffered, sha, md5),
+		io.LimitReader(contextReader{ctx: ctx, reader: r}, MaxIngestBytes+1))
+	if err := errors.Join(err, buffered.Flush()); err != nil {
+		return WriteReceipt{}, fmt.Errorf("staging object: %w", err)
+	}
+	if size > MaxIngestBytes {
+		return WriteReceipt{}, fmt.Errorf("staging object: content exceeds %d bytes", MaxIngestBytes)
+	}
+	hash, err := packstore.ParseHash(hex.EncodeToString(sha.Sum(nil)))
+	if err != nil {
+		return WriteReceipt{}, fmt.Errorf("identifying object: %w", err)
+	}
+	receipt := WriteReceipt{
+		Hash: hash.String(), MD5: md5.MD5(), Size: size, StoredSize: size, Encoding: packstore.LooseEncodingRaw,
+	}
+	meta, err := p.objects.Inspect(ctx, objectKey(hash))
+	switch {
+	case err == nil && meta.Size == size:
+		return receipt, nil
+	case err == nil:
+		return WriteReceipt{}, fmt.Errorf("object %s has %d bytes, expected %d: %w", hash, meta.Size, size, packstore.ErrPhysicalCorrupt)
+	case !errors.Is(err, objectstore.ErrNotFound):
+		return WriteReceipt{}, classifyObjectError("checking object", err)
+	}
+	if _, err := p.objects.Publish(ctx, objectKey(hash), staged, size, [32]byte(sha.Sum(nil))); err != nil {
+		return WriteReceipt{}, fmt.Errorf("publishing object %s: %w", hash, err)
+	}
+	receipt.Created = true
+	return receipt, nil
+}
+
+// remove deletes the object seen now. A caller proves nothing refers to it.
+func (p objectPrimary) remove(ctx context.Context, hash packstore.Hash) (present bool, _ error) {
+	key := objectKey(hash)
+	meta, err := p.objects.Inspect(ctx, key)
+	if errors.Is(err, objectstore.ErrNotFound) {
+		return false, nil
+	}
+	if err == nil {
+		err = p.objects.Delete(ctx, key, meta.Revision)
+	}
+	if err != nil {
+		return false, fmt.Errorf("removing object %s: %w", hash, err)
+	}
+	return true, nil
+}
+
+func (p objectPrimary) list(ctx context.Context) (map[string]LooseInventory, error) {
+	out := map[string]LooseInventory{}
+	for token := ""; ; {
+		page, err := p.objects.ListPage(ctx, objectContentPrefix, token, objectInventoryPage)
+		if err != nil {
+			return nil, fmt.Errorf("listing objects: %w", err)
+		}
+		for _, object := range page.Objects {
+			shard, name, ok := strings.Cut(strings.TrimPrefix(object.Key, objectContentPrefix), "/")
+			if ok && validHash(name) && name[:2] == shard {
+				out[name] = LooseInventory{StoredBytes: object.Size, Files: 1}
+			}
+		}
+		if page.NextToken == "" {
+			return out, nil
+		}
+		token = page.NextToken
+	}
+}
+
+// verifiedObject returns io.EOF only after every byte matched the digest.
+type verifiedObject struct {
+	body      io.ReadCloser
+	expected  packstore.Hash
+	remaining int64
+	digest    hash.Hash
+	terminal  error
+	verified  bool
+	closed    bool
+}
+
+func (r *verifiedObject) Read(p []byte) (int, error) {
+	if r.terminal != nil {
+		return 0, r.terminal
+	}
+	if r.remaining == 0 {
+		return 0, r.finish()
+	}
+	n, err := r.body.Read(p[:min(int64(len(p)), r.remaining)])
+	_, _ = r.digest.Write(p[:n])
+	r.remaining -= int64(n)
+	if err != nil && (r.remaining != 0 || !errors.Is(err, io.EOF)) {
+		if errors.Is(err, io.EOF) {
+			err = fmt.Errorf("object %s ended early: %w", r.expected, packstore.ErrPhysicalCorrupt)
+		}
+		r.terminal = err
+		return n, err
+	}
+	return n, nil
+}
+
+func (r *verifiedObject) finish() error {
+	r.verified = hex.EncodeToString(r.digest.Sum(nil)) == r.expected.String()
+	r.terminal = io.EOF
+	if !r.verified {
+		r.terminal = fmt.Errorf("object %s has different content: %w", r.expected, packstore.ErrPhysicalCorrupt)
+	}
+	return r.terminal
+}
+
+func (r *verifiedObject) Verify() error {
+	if _, err := io.Copy(io.Discard, r); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (r *verifiedObject) Verified() bool { return r.verified }
+
+func (r *verifiedObject) Close() error {
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	err := r.body.Close()
+	if !r.verified && r.terminal == nil {
+		r.terminal = pack.ErrVerificationIncomplete
+		err = errors.Join(r.terminal, err)
+	}
+	return err
+}

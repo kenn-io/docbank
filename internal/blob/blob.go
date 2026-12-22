@@ -62,6 +62,9 @@ type Store struct {
 	coordinator *packstore.Coordinator
 	compression packstore.LooseCompressionOptions
 	registry    *Registry
+	// objects holds primary content when it is not on the local disk. The
+	// local writer, primary backend, and maintainer are then nil.
+	objects *objectPrimary
 
 	locationLocksMu sync.Mutex
 	locationLocks   map[string]*locationLock
@@ -111,6 +114,9 @@ func (s *Store) releaseLocationRef(key string, lock *locationLock) {
 
 // ReadBackend returns one runtime-bound physical backend by stable store ID.
 func (s *Store) ReadBackend(id packstore.StoreID) (packstore.ReadBackend, bool) {
+	if catalog, ok := s.catalog.(primaryLocationCatalog); ok && s.objects != nil && id == catalog.PrimaryStoreID() {
+		return *s.objects, true
+	}
 	if catalog, ok := s.catalog.(primaryLocationCatalog); ok &&
 		id == catalog.PrimaryStoreID() && s.readBackend != nil {
 		// The built-in primary has implicit vault ownership rather than an
@@ -225,6 +231,8 @@ type Options struct {
 	// Registry supplies daemon-loaded secondary bindings. Nil preserves the
 	// embedded single-primary default.
 	Registry *Registry
+	// Objects holds primary content outside the local disk when set.
+	Objects Objects
 }
 
 // ManagedOptions returns the standalone daemon's physical storage policy.
@@ -501,6 +509,10 @@ func validHash(hash string) bool {
 	return err == nil
 }
 
+// UsesObjects reports whether primary content is in an object store. Physical
+// maintenance of local files is then unavailable, and Maintainer returns nil.
+func (s *Store) UsesObjects() bool { return s.objects != nil }
+
 // Maintainer returns the shared physical lifecycle engine.
 func (s *Store) Maintainer() *packstore.Maintainer { return s.maintainer }
 
@@ -511,6 +523,9 @@ func (s *Store) Maintainer() *packstore.Maintainer { return s.maintainer }
 func (s *Store) RepackWithCatalog(
 	ctx context.Context, catalog packstore.Catalog, opts packstore.RepackOptions,
 ) (stats packstore.RepackStats, retErr error) {
+	if s.objects != nil {
+		return stats, ErrObjectStorageUnsupported
+	}
 	deferred := &deferredRetirementCatalog{Catalog: catalog}
 	maintainer, err := packstore.NewMaintainer(deferred, s.layout, packstore.MaintainerOptions{
 		Coordinator: s.coordinator,
@@ -621,6 +636,9 @@ func (s *Store) WriteDetailedContext(ctx context.Context, r io.Reader) (WriteRec
 	if err := ctx.Err(); err != nil {
 		return WriteReceipt{}, fmt.Errorf("writing blob: %w", err)
 	}
+	if s.objects != nil {
+		return s.objects.write(ctx, s.tmpDir(), r)
+	}
 	opts := packstore.WriteOptions{
 		Durability:  packstore.DurablePublication,
 		Dedup:       packstore.VerifyTypeAndSize,
@@ -711,6 +729,9 @@ func (s *Store) repairContext(
 	ctx context.Context, hash string, size int64, trusted io.Reader,
 	compression packstore.LooseCompressionOptions,
 ) (WriteReceipt, error) {
+	if s.objects != nil {
+		return WriteReceipt{}, ErrObjectStorageUnsupported
+	}
 	parsed, err := packstore.ParseHash(hash)
 	if err != nil {
 		return WriteReceipt{}, fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
@@ -908,6 +929,10 @@ func (s *Store) Remove(hash string) error {
 	if err != nil {
 		return fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
 	}
+	if s.objects != nil {
+		_, err := s.removeObject(parsed)
+		return err
+	}
 	if err := s.loose.Remove(parsed, packstore.DurableRemoval); err != nil {
 		return fmt.Errorf("removing blob %s: %w", hash, err)
 	}
@@ -921,6 +946,9 @@ func (s *Store) RemoveIfExists(hash string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
 	}
+	if s.objects != nil {
+		return s.removeObject(parsed)
+	}
 	present := 0
 	for _, path := range []string{s.layout.LoosePath(parsed), s.layout.CompressedLoosePath(parsed)} {
 		if _, statErr := os.Lstat(path); statErr == nil {
@@ -933,6 +961,16 @@ func (s *Store) RemoveIfExists(hash string) (int, error) {
 		return 0, err
 	}
 	return present, nil
+}
+
+func (s *Store) removeObject(hash packstore.Hash) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), objectRemovalDeadline)
+	defer cancel()
+	present, err := s.objects.remove(ctx, hash)
+	if present {
+		return 1, err
+	}
+	return 0, err
 }
 
 // LooseInventory records the complete physical footprint of every canonical
@@ -952,6 +990,9 @@ type LooseInventory struct {
 func (s *Store) ListDetailed(ctx context.Context) (map[string]LooseInventory, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if s.objects != nil {
+		return s.objects.list(ctx)
 	}
 	shards, err := os.ReadDir(s.dir)
 	if err != nil {

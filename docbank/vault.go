@@ -146,6 +146,9 @@ type Vault struct {
 	processingErrMu   sync.Mutex
 	processingErr     error
 	emailSpoolParent  string
+	// owned is set when a PostgreSQL lock, not the root's, makes this process
+	// the vault's only owner.
+	owned *store.PostgresVaultLock
 
 	lifecycle    store.WaitRWMutex
 	mutation     store.WaitRWMutex
@@ -303,7 +306,9 @@ func openVaultWithCatalog(
 	blobOptions.Registry = blob.NewRegistry(ctx, metadata.VaultID(), bindings, specs)
 	packCatalog := store.NewPackCatalog(metadata)
 	var blobs *blob.Store
-	if metadata.SQLiteDriver() == nil {
+	if blobOptions.Objects != nil {
+		blobs, err = blob.NewWithObjects(ctx, packCatalog, layout.BlobsDir(), blobOptions.Objects, blobOptions.Registry)
+	} else if metadata.SQLiteDriver() == nil {
 		blobs, err = blob.NewExistingWithOptions(packCatalog, layout.BlobsDir(), blobOptions)
 	} else {
 		blobs, err = blob.NewWithOptions(packCatalog, layout.BlobsDir(), blobOptions)
@@ -551,7 +556,11 @@ func (v *Vault) Close() error {
 	v.processingErrMu.Lock()
 	workerErr := v.processingErr
 	v.processingErrMu.Unlock()
-	return errors.Join(workerErr, v.blobs.Close(), v.metadata.Close(), v.spoolLock.Release(), v.lock.Release(), v.root.Close())
+	closeErr := errors.Join(workerErr, v.blobs.Close(), v.metadata.Close(), v.spoolLock.Release(), v.lock.Release(), v.root.Close())
+	if v.owned != nil {
+		closeErr = errors.Join(closeErr, v.owned.Release())
+	}
+	return closeErr
 }
 
 // SQLiteDriver reports the adapter selected for this vault. PostgreSQL vaults
@@ -1112,6 +1121,9 @@ func (v *Vault) RepairContent(
 		return RepairReceipt{}, err
 	}
 	defer v.lifecycle.RUnlock()
+	if v.blobs.UsesObjects() {
+		return RepairReceipt{}, ErrObjectStorageUnsupported
+	}
 	if trusted == nil {
 		return RepairReceipt{}, errors.New("docbank trusted repair reader is required")
 	}
@@ -1693,6 +1705,9 @@ func (v *Vault) Pack(ctx context.Context, opts PackOptions) (PackReport, error) 
 		return PackReport{}, err
 	}
 	defer v.lifecycle.RUnlock()
+	if v.blobs.UsesObjects() {
+		return PackReport{}, ErrObjectStorageUnsupported
+	}
 	if err := v.preservation.Lock(ctx); err != nil {
 		return PackReport{}, err
 	}
@@ -1717,6 +1732,10 @@ func (v *Vault) begin(ctx context.Context) error {
 	if v.closed {
 		v.lifecycle.RUnlock()
 		return ErrClosed
+	}
+	if v.owned != nil && v.owned.Held().Err() != nil {
+		v.lifecycle.RUnlock()
+		return ErrOwnershipLost
 	}
 	return nil
 }

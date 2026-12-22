@@ -80,6 +80,10 @@ later are within the
   and build `deploy/glmocr` on `amd64` Linux hosts.
 - Mask individual words in native PDF redaction on Docbank-rendered email PDFs
   that contain bulleted lists or attachment inventories.
+- Keep document content for an embedded PostgreSQL vault in Google Cloud
+  Storage or Amazon S3 with `InitializePostgresObjects` and
+  `OpenPostgresObjects` (see
+  [Keep content in an object store](embedding.md#keep-content-in-an-object-store)).
 
 ### Improvements
 
