@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,6 +26,9 @@ import (
 
 const packageSuppliedTextMaxBytes = 4 << 20
 const packageSuppliedTextCredential = "credential:" + "package-local"
+
+// Media types the format catalog omits still name these families.
+var topLevelEvidenceFamilies = map[string]string{"audio": "audio", "image": "image", "video": "video"}
 
 // PublishPackageSuppliedText attaches one sender-provided text rendition to
 // the exact primary content version. A text-only record uses its supplied text
@@ -333,5 +337,5 @@ func suppliedTextNativeFormat(mediaType string) string {
 			return format.Family
 		}
 	}
-	return "text"
+	return cmp.Or(topLevelEvidenceFamilies[strings.Split(mediaType, "/")[0]], "text")
 }
