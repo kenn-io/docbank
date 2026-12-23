@@ -3,6 +3,7 @@ package mailbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 )
 
@@ -56,6 +57,9 @@ func (s *Service) Preview(ctx context.Context, owner, id, dialect string) (_ Pre
 				break
 			}
 			if err != nil {
+				if c.Format == "zip" {
+					err = fmt.Errorf("ZIP entry %q: %w", entry.Name, err)
+				}
 				return out, errors.Join(err, stream.Close())
 			}
 			if closeErr := m.Close(); closeErr != nil {

@@ -40,7 +40,8 @@ Docbank defaults to the `mboxrd` dialect. For `mboxo` files, pass
 Before publishing any message from a Google Takeout ZIP, the background job
 verifies the entire archive. It refuses unsafe paths, symlinks, bad CRCs, and
 excessive expanded data, never extracts files to a caller-selected directory,
-and skips empty mailbox entries. When you resume a job, Docbank reuses the
+and skips empty mailbox entries and the `__MACOSX` and `._` files that macOS
+adds to a ZIP. When you resume a job, Docbank reuses the
 verified entry hashes and continues after the last committed message, though
 compressed entries still require decompression through that position.
 
@@ -52,7 +53,10 @@ pending, and canceled occurrences, and a partial report with an unscanned tail
 is not a completed import. To fetch another receipts page, pass the last
 returned ordinal as `--after`.
 
-Source labels stay in occurrence provenance. To assign existing Docbank tags
+Source labels stay in occurrence provenance. Docbank decodes encoded headers
+and keeps commas inside quoted labels. A message keeps at most 100 labels of up
+to 256 bytes each; it is still imported, and the `reason` in its receipt says
+how many labels were not kept. To assign existing Docbank tags
 during import, opt in with `--label-tag 'Project=existing-tag-id'`. Label
 mappings are job settings and cannot be changed, and all mapped tags must exist
 when a job starts or resumes. A queued or running job prevents deletion of its

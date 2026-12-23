@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -147,7 +148,9 @@ func zipDirectory(r io.ReaderAt, size int64, limits ArchiveLimits) (*zip.Reader,
 		}
 		size := int64(f.UncompressedSize64) //nolint:gosec // Bounded by EntryBytes above.
 		total += size
-		if !f.FileInfo().IsDir() && strings.EqualFold(path.Ext(f.Name), ".mbox") {
+		// macOS adds "__MACOSX/" and "._" metadata files when it packs a folder.
+		metadata := strings.HasPrefix(path.Base(clean), "._") || slices.Contains(strings.Split(clean, "/"), "__MACOSX")
+		if !f.FileInfo().IsDir() && !metadata && strings.EqualFold(path.Ext(f.Name), ".mbox") {
 			entries = append(entries, Entry{Index: i, Name: name, Size: size, File: f})
 		}
 	}

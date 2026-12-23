@@ -160,6 +160,9 @@ func (s *Service) runJob(ctx context.Context, j store.MailboxJob, segmentMessage
 			}
 		}()
 		if err = errors.Join(scanErr, stream.Close()); err != nil {
+			if c.Format == "zip" {
+				err = fmt.Errorf("ZIP entry %q: %w", entry.Name, err)
+			}
 			return err
 		}
 		if finished {
