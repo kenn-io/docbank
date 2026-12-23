@@ -133,12 +133,13 @@ describe("browser authentication", () => {
 
   it("preserves U+FEFF and rejects padded tag receipts", async () => {
     const id = "11111111-1111-4111-8111-111111111111";
-    const name = "\ufefftax";
+    const name = "\ufefftax filing";
+    const input = " " + name + "\u00a0";
     const fetchMock = vi.spyOn(globalThis, "fetch");
     for (const operation of ["create", "rename"]) {
       const create = operation === "create";
       const save = () =>
-        create ? createTag("session", name + " ") : renameTag("session", id, 1, name + " ");
+        create ? createTag("session", input) : renameTag("session", id, 1, input);
       const reply = (name: string) =>
         Response.json(
           { id, name, revision: create ? 1 : 2, assignment_count: 0 },
@@ -191,8 +192,8 @@ describe("browser authentication", () => {
       );
     });
 
-    await createTag("session", " tax\u00a0");
-    await renameTag("session", tagID, 1, " tax filing ");
+    await createTag("session", "tax");
+    await renameTag("session", tagID, 1, "tax filing");
     await deleteTag("session", tagID, 2);
 
     expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
