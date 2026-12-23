@@ -543,8 +543,9 @@ failed permanently or needs your attention end admission quietly, and imports
 stay accepted.
 
 If the daemon stops after importing a version but before queueing it, the next
-start queues it using the watch's current profile. The file's profile must have
-had consent at import, unless Docbank couldn't check it then. The current one
+start queues it using the watch's current profile unless you rename or remove
+the watch. The file's profile must have had consent at import, unless Docbank
+couldn't check it then. The current one
 must have consent now, and the document must not have been edited since, or be in
 the trash when the daemon starts.
 

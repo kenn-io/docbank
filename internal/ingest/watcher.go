@@ -1180,11 +1180,8 @@ func (w *Watcher) retryAdmissions(ctx context.Context, scan bool) error {
 		if now.Before(pending.next) && (!scan || pending.delay != 0) {
 			continue
 		}
-		if err := ctx.Err(); err != nil {
-			if busy {
-				jobs.ReportBusy(ctx, false)
-			}
-			return err
+		if ctx.Err() != nil {
+			break
 		}
 		if !busy {
 			jobs.ReportBusy(ctx, true)
@@ -1206,11 +1203,14 @@ func (w *Watcher) retryAdmissions(ctx context.Context, scan bool) error {
 			w.worked = true
 		}
 	}
-	w.clearAdmissions(ctx, settled)
+	// Record completed retries even if shutdown interrupted the pass.
+	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobs.DrainTimeout)
+	defer cancel()
+	w.clearAdmissions(drain, settled)
 	if busy {
 		jobs.ReportBusy(ctx, false)
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (w *Watcher) nextAdmissionRetry() <-chan time.Time {

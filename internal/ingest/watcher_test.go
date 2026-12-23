@@ -1473,6 +1473,32 @@ func TestWatcherMarksUpdatedDocumentByCurrentName(t *testing.T) {
 	require.Equal(t, "report.pdf", pending[0].Name)
 }
 
+func TestWatcherShutdownKeepsOnlyUnqueuedImports(t *testing.T) {
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"a.txt": "first", "b.txt": "second"})
+	cfg := config.WatchConfig{Name: "inbox", Source: source, Destination: "/archive"}
+	w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	w.QueueImport = func(context.Context, string, string) bool { return true }
+	w.AfterImport = func(context.Context, store.Node) error { return errors.New("queue unavailable") }
+	require.NoError(t, w.scan(t.Context(), openWatcherRoot(t, w)))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var queued int64
+	w.AfterImport = func(_ context.Context, node store.Node) error {
+		queued = node.ID
+		cancel()
+		return nil
+	}
+	require.ErrorIs(t, w.Run(ctx), context.Canceled)
+	require.NotZero(t, queued)
+	pending, err := ing.Store.PendingWatchImports(t.Context(), cfg.Name)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.NotEqual(t, queued, pending[0].ID)
+}
+
 func TestWatcherResumesPendingImports(t *testing.T) {
 	unavailable := errors.New("queue unavailable")
 	for _, tc := range []struct {
