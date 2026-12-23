@@ -306,8 +306,8 @@ func ensureReadyVault(cmd *cobra.Command) (*daemonconn.Connection, error) {
 		}
 		if !upgrading {
 			_ = c.Close()
-			if waiting && daemonconn.IsTransportError(err) && ctx.Err() == nil {
-				return nil, fmt.Errorf("the vault upgrade did not finish (lost contact with the daemon); check the daemon logs for the cause: %w", err)
+			if waiting && ctx.Err() == nil {
+				return nil, fmt.Errorf("the vault upgrade did not finish; check the daemon logs for the cause: %w", err)
 			}
 			return nil, err
 		}
