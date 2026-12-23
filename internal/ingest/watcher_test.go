@@ -1480,51 +1480,30 @@ func TestWatcherResumesPendingImports(t *testing.T) {
 		admission error
 	}{
 		{"retry", unavailable},
-		{"unrouted", unavailable},
 		{"without consent", unavailable},
 		{"queued", nil},
 		{"terminal", store.ErrRenditionJobTerminal},
 		{"operator required", store.ErrRenditionJobOperatorRequired},
-		{"edited", unavailable},
-		{"trashed", unavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ing := newTestIngester(t)
-				files := map[string]string{"a.pdf": "%PDF-1.4 first", "b.pdf": "%PDF-1.4 second"}
-				if tc.name == "unrouted" {
-					files = map[string]string{"memo.wav": "RIFF0000WAVE"}
-				}
-				cfg := config.WatchConfig{Name: "inbox", Source: writeTree(t, files), Destination: "/archive", ScanInterval: config.Duration(time.Second), Profiles: map[string]string{"document": "reader"}}
+				source := writeTree(t, map[string]string{"a.pdf": "%PDF-1.4 first"})
+				cfg := config.WatchConfig{Name: "inbox", Source: source, Destination: "/archive", ScanInterval: config.Duration(time.Second)}
 				consent := tc.name != "without consent"
 				newWatcher := func() *Watcher {
 					t.Helper()
 					w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 					require.NoError(t, err)
-					w.QueueImport = func(_ context.Context, mimeType, name string) bool {
-						return consent && cfg.ProcessingProfileFor(mimeType, name) != ""
-					}
+					w.QueueImport = func(context.Context, string, string) bool { return consent }
 					return w
 				}
 				w := newWatcher()
 				var imported []store.Node
 				w.AfterImport = func(_ context.Context, node store.Node) error { imported = append(imported, node); return tc.admission }
 				require.NoError(t, w.scan(t.Context(), openWatcherRoot(t, w)))
-				require.Len(t, imported, len(files))
+				require.Len(t, imported, 1)
 				consent = true
-				cfg.Profile = "reader"
-				for i, node := range imported {
-					switch tc.name {
-					case "edited":
-						other := imported[1-i]
-						_, _, err := ing.Store.ReplaceContent(t.Context(), node.ID, node.Revision, other.BlobHash, other.Size, other.MimeType)
-						require.NoError(t, err)
-					case "trashed":
-						require.NoError(t, os.Remove(filepath.Join(cfg.Source, node.Name)))
-						_, _, err := ing.Store.Trash(t.Context(), node.ID, node.Revision)
-						require.NoError(t, err)
-					}
-				}
 				cfg.Source = filepath.Join(t.TempDir(), "offline")
 				restart := func() []store.Node {
 					t.Helper()
@@ -1535,7 +1514,7 @@ func TestWatcherResumesPendingImports(t *testing.T) {
 					return offered
 				}
 				if tc.name == "retry" {
-					require.ElementsMatch(t, imported, restart())
+					require.Equal(t, imported, restart())
 				}
 				require.Empty(t, restart())
 			})

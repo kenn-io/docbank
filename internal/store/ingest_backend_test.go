@@ -294,4 +294,18 @@ func checkPendingWatchImports(t *testing.T, s *Store) {
 	check(updated)
 	require.NoError(t, s.ClearPendingWatchImports(ctx, []Node{updated}))
 	check()
+
+	edited, err := s.IngestFileExactTagged(ctx, run, s.RootID(), "edited.txt", fakeHash("c1"), 4, "text/plain", "edited.txt", "", nil, true)
+	require.NoError(t, err)
+	check(edited)
+	_, _, err = s.ReplaceContent(ctx, edited.ID, edited.Revision, fakeHash("c2"), 8, "text/plain")
+	require.NoError(t, err)
+	check()
+
+	trashed, err := s.IngestFileExactTagged(ctx, run, s.RootID(), "trashed.txt", fakeHash("c1"), 4, "text/plain", "trashed.txt", "", nil, true)
+	require.NoError(t, err)
+	check(trashed)
+	_, _, err = s.Trash(ctx, trashed.ID, trashed.Revision)
+	require.NoError(t, err)
+	check()
 }
