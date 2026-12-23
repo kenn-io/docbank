@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
 )
@@ -72,7 +71,13 @@ func retainedTextCitation(
 	if suppressed {
 		return RetainedText{}, document.ErrCitationUnavailable
 	}
-	build, err := loadRenditionBuildView(ctx, tx, attachment.BuildID, true)
+	legacy, err := cachedLegacyPlainTextProfile()
+	if err != nil {
+		return RetainedText{}, err
+	}
+	metadataOnly := attachment.Profile.RenditionRequestFingerprint != legacy.RenditionRequestFingerprint ||
+		attachment.Profile.EvidenceLexicalFingerprint != legacy.EvidenceLexicalFingerprint
+	build, err := loadRenditionBuildView(ctx, tx, attachment.BuildID, metadataOnly)
 	if err != nil {
 		return RetainedText{}, err
 	}
@@ -84,12 +89,6 @@ func retainedTextCitation(
 	}
 	if err := validateRenditionArtifactRolesForProfile(attachment.Profile, build); err != nil {
 		return RetainedText{}, err
-	}
-	if build.ProviderOperationID == legacyPlainTextProvider {
-		build, err = loadRenditionBuild(ctx, tx, build.ID)
-		if err != nil {
-			return RetainedText{}, err
-		}
 	}
 	return build.RetainedText()
 }
@@ -115,7 +114,7 @@ func (build RenditionBuildRecord) RetainedText() (RetainedText, error) {
 			}
 			data = append(data, segment.Text...)
 		}
-		if !utf8.Valid(data) || fmt.Sprintf("%x", sha256.Sum256(data)) != build.MarkdownChecksum {
+		if fmt.Sprintf("%x", sha256.Sum256(data)) != build.MarkdownChecksum {
 			return RetainedText{}, document.ErrCitationIntegrity
 		}
 		return RetainedText{Size: int64(len(data)), Inline: data}, nil

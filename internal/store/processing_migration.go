@@ -380,10 +380,6 @@ func revokeStaleLegacyPlainTextHeadsTx(
 			head.versionID, profileFingerprint, head.attachmentID); err != nil {
 			return fmt.Errorf("revoking stale legacy rendition head %s: %w", head.attachmentID, err)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM rendition_attachments
-			WHERE attachment_id=$1`, head.attachmentID); err != nil {
-			return fmt.Errorf("removing stale legacy rendition attachment %s: %w", head.attachmentID, err)
-		}
 	}
 	return nil
 }
