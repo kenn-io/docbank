@@ -41,7 +41,9 @@ func TestBackupRestoreInterruptWarnsBeforeRetry(t *testing.T) {
 			require.NoError(t, child.Start())
 			select {
 			case <-started:
-				assert.NoError(t, child.Process.Signal(os.Interrupt))
+				if err := child.Process.Signal(os.Interrupt); err != nil {
+					t.Errorf("interrupt restore: %v", err)
+				}
 			case <-ctx.Done():
 				t.Error("restore request never reached the daemon")
 			}
