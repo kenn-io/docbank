@@ -1,8 +1,12 @@
 package query
 
 import (
+	"errors"
 	"testing"
 	_ "time/tzdata"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDocumentDateRange(t *testing.T) {
@@ -32,4 +36,11 @@ func TestDocumentDateTimezoneValidation(t *testing.T) {
 			t.Errorf("%q: %v", tc.zone, err)
 		}
 	}
+}
+
+func TestDocumentDatePartialDateReason(t *testing.T) {
+	_, _, err := ParseDocumentDate("2025-07")
+	date, ok := errors.AsType[*DateError](err)
+	require.True(t, ok)
+	assert.Equal(t, `"2025-07" is not a date; write a full day as YYYY-MM-DD`, date.Err.Error())
 }

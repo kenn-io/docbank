@@ -68,11 +68,10 @@ func ParseDocumentDate(value string) (string, string, error) {
 	if !found {
 		to = from
 	}
-	if _, err := civil.ParseDate(from); err != nil {
-		return "", "", &DateError{Code: "invalid_date", Err: err}
-	}
-	if _, err := civil.ParseDate(to); err != nil {
-		return "", "", &DateError{Code: "invalid_date", Err: err}
+	for _, date := range []string{from, to} {
+		if _, err := civil.ParseDate(date); err != nil {
+			return "", "", &DateError{Code: "invalid_date", Err: fmt.Errorf("%q is not a date; write a full day as YYYY-MM-DD", date)}
+		}
 	}
 	if from > to {
 		return "", "", &DateError{Code: "invalid_date", Err: errors.New("date range is reversed")}
