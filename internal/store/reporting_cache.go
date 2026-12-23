@@ -275,7 +275,10 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 		return nil, err
 	}
 	if result.FallbackLeftOut > 0 {
-		warning := fmt.Sprintf("Matching documents left out of at least one term's counts: %d. Docbank dated them by when they were imported or recorded, which is outside that term's date range. Reports ignore file modification dates.", result.FallbackLeftOut)
+		warning := "1 matching document wasn't counted. It has no date of its own, and it was added to Docbank outside the date range."
+		if result.FallbackLeftOut > 1 {
+			warning = fmt.Sprintf("%d matching documents weren't counted. They have no dates of their own, and they were added to Docbank outside the date range.", result.FallbackLeftOut)
+		}
 		result.Frame.Coverage.Warnings = append(result.Frame.Coverage.Warnings, warning)
 	}
 	bundle, err := report.BuildBundle(ctx, artifactScope, result)

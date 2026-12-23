@@ -335,7 +335,7 @@ or unusable dates into precise ones.
 
 Reports ignore file modification dates. When an import or recorded date puts
 matching documents outside a term's date range, the CLI and web app show a
-warning with how many were left out. Each document counts once, even if it
+warning with how many weren't counted. Each document counts once, even if it
 missed several ranges or was counted for another term. The ZIP's manifest
 includes this warning.
 
