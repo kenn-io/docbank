@@ -72,6 +72,7 @@ try {
     const env = {
       ...process.env,
       CGO_ENABLED: cgo,
+      DOCBANK_FIXED_EPOCH: undefined,
       DOCBANK_TELEMETRY_ENABLED: "0",
       DOCBANK_SCREENSHOT_BINARY: binary,
       DOCBANK_REDACTION_REVIEW_INSPECTOR: inspector,
