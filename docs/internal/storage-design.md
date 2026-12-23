@@ -838,9 +838,10 @@ Package imports select the receipt by its unique package and record key.
 Mailbox transfers select the receipt whose target content version has the
 highest node revision.
 
-Only schemas that actually shipped receive readers and exact fixtures.
-Unreleased development layouts are disposable; there is no speculative
-`ALTER TABLE` ledger, downgrade matrix, or compatibility decoder for them.
+Released schemas and schemas recorded on main from version 51 onward receive
+readers and exact fixtures because nightly builds can write vaults with them.
+Unmerged development layouts are disposable. There is no speculative
+`ALTER TABLE` ledger or downgrade matrix.
 
 ## Extension constraints
 

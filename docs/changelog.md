@@ -18,6 +18,9 @@ later are within the
   schema v52 and keeps a `<database>.schema-v50.bak` backup copy until you
   remove it while the daemon is stopped. Older binaries cannot open upgraded
   vaults.
+- Nightly SQLite vaults on schema v51 also upgrade to v52 and retain a
+  `<database>.schema-v51.bak` recovery copy until you remove it while the daemon
+  is stopped.
 - Embedded PostgreSQL vaults require closing the vault and running
   `SetupPostgres` and `GrantPostgresRuntime` as the schema owner before
   reopening. Semantic search on PostgreSQL now requires `pgvector` 0.8.0 or

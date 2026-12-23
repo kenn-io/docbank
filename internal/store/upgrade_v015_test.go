@@ -39,14 +39,18 @@ var schemaV0170SQL string
 //go:embed testdata/schema-v0.20.0.sql
 var schemaV0200SQL string
 
-// releasedSchemaFixtures holds the exact schema.sql of every release from
-// v0.15.0 on, keyed by storage schema version.
+//go:embed testdata/schema-nightly-v51.sql
+var schemaNightlyV51SQL string
+
+// releasedSchemaFixtures holds exact schemas for releases from v0.15.0 on and
+// supported nightly schemas, keyed by storage schema version.
 var releasedSchemaFixtures = map[int]string{
 	28: schemaV0150SQL,
 	29: schemaV0151SQL,
 	41: schemaV0160SQL,
 	48: schemaV0170SQL,
 	50: schemaV0200SQL,
+	51: schemaNightlyV51SQL,
 }
 
 // firstFixtureStorageSchemaVersion is the oldest schema in
@@ -287,6 +291,43 @@ func TestUpgradeReleasedV0200KeepsSchema50State(t *testing.T) {
 			}
 			assert.Equal(t, released.String(), upgraded.String(), "schema 50 state survives the upgrade unchanged")
 			require.NoError(t, s.ValidateMetadata(ctx))
+		})
+	}
+}
+
+func TestUpgradeNightlyV51WithVectorIndex(t *testing.T) {
+	t.Parallel()
+	for _, driver := range v090UpgradeDrivers() {
+		t.Run(driver.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "docbank.db")
+			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaNightlyV51SQL, 51)
+			docs := newVectorIndexDocuments(t, func(*testing.T) *Store { return legacy }, 1)
+			vectors := docs.vectors([2]float32{1, 0})
+			published := publishVectorIndexForTest(t, legacy, docs.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
+			require.Equal(t, 1, published.RowCount)
+			var indexedRows int
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_store_chunks`).Scan(&indexedRows))
+			require.Equal(t, 1, indexedRows)
+			view, err := legacy.OpenVectorIndexView(t.Context(), published)
+			require.NoError(t, err)
+			neighbors, err := view.Search(t.Context(), vectorIndexQuery(1, 0), 1)
+			require.NoError(t, err)
+			require.Equal(t, docs.rows, neighborRows(neighbors))
+			require.NoError(t, db.Close())
+
+			s, err := Open(t.Context(), path, driver.driver)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, s.Close()) }()
+			require.FileExists(t, path+".schema-v51.bak")
+			source, err := s.CaptureVectorIndexSource(t.Context(), docs.space)
+			require.NoError(t, err)
+			require.Len(t, source.Members, 1)
+			published = publishVectorIndexForTest(t, s, docs.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
+			view, err = s.OpenVectorIndexView(t.Context(), published)
+			require.NoError(t, err)
+			neighbors, err = view.Search(t.Context(), vectorIndexQuery(1, 0), 1)
+			require.NoError(t, err)
+			assert.Equal(t, docs.rows, neighborRows(neighbors))
 		})
 	}
 }
