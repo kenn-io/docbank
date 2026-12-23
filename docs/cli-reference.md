@@ -183,8 +183,8 @@ diagnostics before starting an import.
 accepts a file with or without a byte order mark, and `utf-8-bom` requires one.
 The page map and each supplied text file can use another encoding. A byte order
 mark decides. Without one, Docbank uses the first of these that reads the whole
-file: the `--encoding` value, UTF-8, then Windows-1252. A UTF-16 value applies
-only to files that contain NUL bytes, as UTF-16 text does. So with
+file: the `--encoding` value, UTF-8, then Windows-1252. With a UTF-16
+value, a file that starts without NUL bytes is tried as UTF-8 first. With
 `--encoding windows-1252`, a UTF-8 file without a mark is read as Windows-1252.
 
 Paths in the load files can start with `.\` or `./`. Docbank refuses absolute

@@ -55,8 +55,8 @@ func Decoder(name string) (func(io.Reader) io.Reader, error) {
 // FileEncoding finds the encoding of one package file, which can differ from
 // the encoding declared for the load file. A byte order mark decides. Without
 // one, the first of the declared encoding, UTF-8 and Windows-1252 that reads
-// the whole file applies. UTF-16 text without a mark holds NUL bytes, so a
-// declared UTF-16 applies only to files that start with some.
+// the whole file applies. A declared UTF-16 comes after UTF-8 for a file that
+// starts without NUL bytes, because UTF-16 text almost always holds some.
 func FileEncoding(declared string, file *io.SectionReader) (string, error) {
 	head := make([]byte, validationReadSize)
 	n, err := file.ReadAt(head, 0)
@@ -76,6 +76,10 @@ func FileEncoding(declared string, file *io.SectionReader) (string, error) {
 		candidates = []string{declared}
 	case declared == "windows-1252":
 		candidates = []string{declared, encodingNameUTF8}
+	case strings.HasPrefix(declared, "utf-16"):
+		// Without NUL bytes this is a plain companion file, which reads as UTF-8,
+		// or UTF-16 text that has no Latin characters.
+		candidates = []string{encodingNameUTF8, declared, "windows-1252"}
 	}
 	for _, name := range candidates {
 		decode, err := Decoder(name)

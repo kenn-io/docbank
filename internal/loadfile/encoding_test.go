@@ -158,6 +158,7 @@ func TestFileEncodingIsFoundForEachFile(t *testing.T) {
 		{"BOM decides", "utf-8", "\xff\xfeA\x00", "utf-16le"},
 		{"plain page map beside UTF-16", "utf-16le", "A,B\n", "utf-8"},
 		{"UTF-16 without BOM", "utf-16le", "A\x00", "utf-16le"},
+		{"UTF-16 without BOM or Latin text", "utf-16le", "\xe5\x65\x2c\x67", "utf-16le"},
 		{"plain file beside UTF-8 BOM", "utf-8-bom", "A", "utf-8"},
 		{"declared wins when both read", "windows-1252", "\xc3\xa9", "windows-1252"},
 		{"Windows-1252 text", "utf-8", "sender\x92s", "windows-1252"},
