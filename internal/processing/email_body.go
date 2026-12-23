@@ -352,13 +352,18 @@ func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.Ema
 			if err != nil || strings.TrimSpace(text) == "" {
 				return err
 			}
+			separator := ""
 			if out.Len() > 0 {
-				if out.Len()+len(text)+2 > emailBodyMaxBytes {
-					return nil
-				}
-				out.WriteString("\n\n")
+				separator = "\n\n"
 			}
-			out.WriteString(text)
+			length := int64(out.Len() + len(separator) + len(text))
+			if path != selected.PartPath {
+				// Leave room for the selected body, wherever it comes in the message.
+				length += int64(len("\n\n")) + selected.Display.Size
+			}
+			if length <= emailBodyMaxBytes {
+				out.WriteString(separator + text)
+			}
 			return nil
 		}
 		versions := children[path]
