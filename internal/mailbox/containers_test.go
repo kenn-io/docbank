@@ -29,7 +29,7 @@ func mailboxFixture(t *testing.T, drivers ...docsqlite.Driver) *Service {
 func mailboxFixtureWithStore(t *testing.T, s *store.Store, dir string) *Service {
 	t.Helper()
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	b, err := blob.New(store.NewPackCatalog(s), filepath.Join(dir, "blobs"))
+	b, err := blob.NewWithOptions(store.NewPackCatalog(s), filepath.Join(dir, "blobs"), blob.ManagedOptions())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, b.Close()) })
 	return &Service{Store: s, Blobs: b, Spool: dir}

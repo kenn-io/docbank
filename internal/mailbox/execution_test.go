@@ -31,6 +31,21 @@ func queuedArchive(t *testing.T, f *Service, raw []byte, format string) store.Ma
 	return r
 }
 
+func TestMailboxImportContinuesAfterCompressedMessage(t *testing.T) {
+	ctx := t.Context()
+	f := mailboxFixture(t)
+	first := separator + "Subject: Minutes\n\n" + strings.Repeat("Project update for March.\n", 400)
+	second := separator + "Subject: Lunch\n\nFriday at noon.\n"
+	queuedArchive(t, f, []byte(first+second), "mbox")
+	job, err := f.Store.ClaimMailboxJob(ctx)
+	require.NoError(t, err)
+	require.NoError(t, f.RunJob(ctx, job))
+	job, err = f.Store.MailboxJob(ctx, "one", job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "complete", job.State)
+	require.Equal(t, int64(2), job.Imported)
+}
+
 func TestMailboxEmptyZIPEntriesDoNotHideMessages(t *testing.T) {
 	checkMailboxEmptyZIPEntriesDoNotHideMessages(t, mailboxFixture(t))
 }

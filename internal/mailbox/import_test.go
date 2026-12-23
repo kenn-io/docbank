@@ -202,6 +202,23 @@ func checkMailboxMalformedEntryReportsPartialCommittedWork(t *testing.T, f *Serv
 	require.False(t, got.ScannedTail)
 }
 
+func TestMailboxTransferReplacesWithCompressedMessage(t *testing.T) {
+	f := mailboxFixture(t)
+	ctx := t.Context()
+	require.NoError(t, f.Store.RegisterMailboxArchive(ctx, store.MailboxArchive{ID: "external", Owner: "one", Description: "Synthetic"}))
+	raw := []byte("Subject: Minutes\n\nDraft.\n")
+	request := store.MailboxTransferRequest{ArchiveID: "external", Reference: "one", SHA256: hashBytes(raw), Size: int64(len(raw)), Settings: "v1", DestinationID: f.Store.RootID(), Name: "message.eml"}
+	first, err := f.Transfer(ctx, "one", request, bytes.NewReader(raw))
+	require.NoError(t, err)
+	raw = append(raw, strings.Repeat("Project update for March.\n", 400)...)
+	request.SHA256, request.Size = hashBytes(raw), int64(len(raw))
+	request.ExpectedRevision = &first.TargetRevision
+	next, err := f.Transfer(ctx, "one", request, bytes.NewReader(raw))
+	require.NoError(t, err)
+	require.Equal(t, first.Target.NodeID, next.Target.NodeID)
+	require.Equal(t, request.SHA256, next.Target.SHA256)
+}
+
 func TestMailboxTransferMaintenanceFence(t *testing.T) {
 	f := mailboxFixture(t)
 	ctx := t.Context()

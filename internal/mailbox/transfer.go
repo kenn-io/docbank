@@ -84,15 +84,17 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 			if _, err := source.Seek(0, io.SeekStart); err != nil {
 				return err
 			}
-			if err := s.stageBlob(ctx, source, request.SHA256, request.Size); err != nil {
+			physical, err := s.stageBlob(ctx, source, request.SHA256, request.Size)
+			if err != nil {
 				return err
 			}
+			p.Physical = []store.BlobPhysical{physical}
 			for _, a := range decoded.Artifacts() {
 				reader, err := decoded.OpenArtifact(ctx, a.PartPath, string(a.Reference.Role))
 				if err != nil {
 					return err
 				}
-				stageErr := s.stageBlob(ctx, reader, a.Reference.SHA256, a.Reference.Size)
+				_, stageErr := s.stageBlob(ctx, reader, a.Reference.SHA256, a.Reference.Size)
 				if err = errors.Join(stageErr, reader.Close()); err != nil {
 					return err
 				}
@@ -101,29 +103,29 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 			if commit != nil {
 				return s.Store.CommitMailboxOccurrence(ctx, commit.job.ID, commit.job.Claim, commit.occurrence, &p)
 			}
-			var err error
 			receipt, err = s.Store.PublishMailboxTransfer(ctx, p)
 			return err
 		})
 	})
 	return receipt, err
 }
-func (s *Service) stageBlob(ctx context.Context, r io.Reader, hash string, size int64) error {
+func (s *Service) stageBlob(ctx context.Context, r io.Reader, hash string, size int64) (store.BlobPhysical, error) {
 	wr, err := s.Blobs.WriteDetailedContext(ctx, io.LimitReader(r, size+1))
 	if err != nil {
-		return err
+		return store.BlobPhysical{}, err
 	}
 	enc, err := wr.EncodingName()
 	if err != nil {
-		return err
+		return store.BlobPhysical{}, err
 	}
-	if err = s.Store.RecordBlob(ctx, wr.Hash, wr.Size, store.BlobPhysical{Encoding: enc, StoredBytes: wr.StoredSize, PackEligible: wr.PackEligible, Created: wr.Created}); err != nil {
-		return err
+	physical := store.BlobPhysical{Encoding: enc, StoredBytes: wr.StoredSize, PackEligible: wr.PackEligible, Created: wr.Created}
+	if err = s.Store.RecordBlob(ctx, wr.Hash, wr.Size, physical); err != nil {
+		return store.BlobPhysical{}, err
 	}
 	if wr.Hash != hash || wr.Size != size {
-		return store.ErrMailboxConflict
+		return store.BlobPhysical{}, store.ErrMailboxConflict
 	}
-	return nil
+	return physical, nil
 }
 
 func messageLabels(ctx context.Context, decoded *emailmime.Result) ([]string, error) {
