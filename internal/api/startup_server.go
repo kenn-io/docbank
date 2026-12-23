@@ -43,7 +43,7 @@ const upgradingPage = `<!doctype html>
 </head>
 <body>
   <h1>Upgrading your vault</h1>
-  <p>This page opens when it's done.</p>
+  <p>Docbank opens here when it's done.</p>
   <script src="{{reload}}"></script>
 </body>
 </html>
