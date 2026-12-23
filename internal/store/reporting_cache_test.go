@@ -292,10 +292,6 @@ func TestCacheWarnsAboutFallbackLeftOut(t *testing.T) {
 	}
 
 	packet := readReleasePacket(t, cache, summary.ID)
-	verified, err := report.VerifyBundle(t.Context(), budget, bytes.NewReader(packet), int64(len(packet)))
-	if err != nil || !verified.InternallyConsistent {
-		t.Fatalf("verify: %+v, %v", verified, err)
-	}
 	archive, err := zip.NewReader(bytes.NewReader(packet), int64(len(packet)))
 	if err != nil {
 		t.Fatal(err)

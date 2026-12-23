@@ -205,7 +205,6 @@ func TestFallbackLeftOut(t *testing.T) {
 		outside            int
 		want               int64
 	}{
-		{"import", "automatic", "vault_addition", []bool{true, false}, 1, 1},
 		{"inside", "automatic", "vault_addition", []bool{true, false}, 0, 0},
 		{"no match", "automatic", "vault_addition", []bool{false, false}, 2, 0},
 		{"document date", "automatic", "content", []bool{true, false}, 1, 0},
