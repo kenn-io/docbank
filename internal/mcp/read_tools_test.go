@@ -400,7 +400,10 @@ func TestReadToolMapsSanitizedDaemonDomainErrors(t *testing.T) {
 		name, tool, code string
 		arguments        map[string]any
 		status           int
+		failProfileList  bool
 	}{
+		{name: "unknown plan profile when listing fails", tool: "get_processing_plan", code: "processing_profile_unavailable", status: http.StatusUnprocessableEntity, failProfileList: true,
+			arguments: map[string]any{"node_id": 7, "content_version_id": testVersionID, "profile": "missing"}},
 		{name: "unknown plan profile", tool: "get_processing_plan", code: "processing_profile_unavailable", status: http.StatusUnprocessableEntity,
 			arguments: map[string]any{"node_id": 7, "content_version_id": testVersionID, "profile": "missing"}},
 		{name: "unknown coverage profile", tool: "get_processing_coverage", code: "processing_profile_unavailable", status: http.StatusUnprocessableEntity,
@@ -422,6 +425,10 @@ func TestReadToolMapsSanitizedDaemonDomainErrors(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			daemon := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 				if request.URL.Path == "/api/v1/processing/profiles" {
+					if test.failProfileList {
+						http.Error(response, "raw-provider-response", http.StatusInternalServerError)
+						return
+					}
 					writeReadToolProfiles(t, response)
 					return
 				}
@@ -442,7 +449,9 @@ func TestReadToolMapsSanitizedDaemonDomainErrors(t *testing.T) {
 			assert.Contains(t, string(encoded), `"code":"`+test.code+`"`)
 			assert.NotContains(t, string(encoded), "/synthetic/path")
 			assert.NotContains(t, string(encoded), "raw-provider-response")
-			if test.code == "processing_profile_unavailable" {
+			if test.failProfileList {
+				assert.Contains(t, string(encoded), "The requested processing profile is unavailable.")
+			} else if test.code == "processing_profile_unavailable" {
 				assert.Contains(t, string(encoded), "Available processing profiles: local")
 			}
 			if strings.HasPrefix(test.code, "hidden_") {
