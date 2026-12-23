@@ -193,8 +193,7 @@ func normalizeSnapshotMember(value CollectionSnapshotMember, ordinal int) (Colle
 			return CollectionSnapshotMember{}, ErrPackageConflict
 		}
 		roles[roleKey] = true
-		if rep.Status == roleAvailable && (!canonical.IsSHA256Hex(rep.BlobSHA256) || rep.Size < 0 ||
-			rep.ContentVersionID != "" && validateUUIDv4(rep.ContentVersionID) != nil) {
+		if rep.Status == roleAvailable && (!canonical.IsSHA256Hex(rep.BlobSHA256) || rep.Size < 0) {
 			return CollectionSnapshotMember{}, ErrPackageConflict
 		}
 	}
@@ -374,33 +373,38 @@ func snapshotPageDocuments(ctx context.Context, tx metadataQuerier, members []Co
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT version_id FROM page_documents WHERE version_id IN (SELECT value FROM `+
+	keys, err := pageMetadataKeys(ctx, tx, `SELECT version_id FROM page_documents WHERE version_id IN (SELECT value FROM `+
 		metadataJSONDialect{postgres: postgres}.arrayValues("$1")+`)`, string(encoded))
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var version string
-		if err := rows.Scan(&version); err != nil {
-			return nil, err
-		}
+	for _, version := range keys {
 		stored[version] = true
 	}
-	return stored, rows.Err()
+	return stored, nil
 }
 
 func validateSnapshotMembersTx(ctx context.Context, tx metadataQuerier, request SnapshotSealRequest, postgres bool) error {
 	versions := make([]snapshotContentCheck, len(request.Members))
 	var representations []snapshotContentCheck
+	malformedRepresentation := -1
 	for i, member := range request.Members {
 		versions[i] = snapshotContentCheck{Position: i, VersionID: member.ContentVersionID,
 			NodeID: member.NodeID, BlobSHA256: member.BlobSHA256, Size: member.Size}
 		for _, rep := range member.Representations {
-			if rep.Status == roleAvailable {
-				representations = append(representations, snapshotContentCheck{Position: i,
-					VersionID: rep.ContentVersionID, BlobSHA256: rep.BlobSHA256, Size: rep.Size})
+			if rep.Status != roleAvailable {
+				continue
 			}
+			// A malformed ID names no version, and PostgreSQL rejects JSON text
+			// that holds a NUL.
+			if rep.ContentVersionID != "" && validateUUIDv4(rep.ContentVersionID) != nil {
+				if malformedRepresentation < 0 {
+					malformedRepresentation = i
+				}
+				continue
+			}
+			representations = append(representations, snapshotContentCheck{Position: i,
+				VersionID: rep.ContentVersionID, BlobSHA256: rep.BlobSHA256, Size: rep.Size})
 		}
 	}
 	badVersion, err := firstSnapshotMismatch(ctx, tx, versions,
@@ -442,7 +446,7 @@ func validateSnapshotMembersTx(ctx context.Context, tx metadataQuerier, request 
 				return ErrPackageConflict
 			}
 		}
-		if i == badRepresentation {
+		if i == badRepresentation || i == malformedRepresentation {
 			return ErrPackageConflict
 		}
 	}

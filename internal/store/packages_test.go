@@ -177,13 +177,14 @@ func checkSnapshotValidationReportsFirstFailureInMemberOrder(t *testing.T, newSt
 		node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("member-%d.pdf", i), fakeHash(fmt.Sprintf("a%d", i)), int64(100+i), "application/pdf")
 		require.NoError(t, err)
 		occurrence := fmt.Sprintf("%032x", i+1)
-		native := CollectionSnapshotRepresentation{OccurrenceID: occurrence, Role: "native", Status: roleAvailable,
+		native := CollectionSnapshotRepresentation{OccurrenceID: occurrence, Role: "native", Status: roleAvailable, TextAuthority: "none",
 			ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size,
 			MediaType: "application/pdf", VerifiedPageCount: 2}
 		image := native
 		image.Role, image.ContentVersionID, image.VerifiedPageCount = "page_image", "", 0
-		missing := CollectionSnapshotRepresentation{OccurrenceID: occurrence, Role: "text", Status: "missing"}
-		members[i] = CollectionSnapshotMember{OccurrenceID: occurrence, NodeID: node.ID,
+		missing := CollectionSnapshotRepresentation{OccurrenceID: occurrence, Role: "text", Status: "missing", TextAuthority: "none"}
+		members[i] = CollectionSnapshotMember{Ordinal: i + 1, OccurrenceID: occurrence, NodeID: node.ID,
+			FamilyID: occurrence, DisplayName: node.Name, FrozenFieldsJSON: "{}", DocumentKind: "pdf",
 			ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size,
 			SourcePageCount: 2, SelectedPDFSHA256: node.BlobHash,
 			Representations: []CollectionSnapshotRepresentation{image, missing, native}}
@@ -202,6 +203,7 @@ func checkSnapshotValidationReportsFirstFailureInMemberOrder(t *testing.T, newSt
 	const unknownVersion = "00000000-0000-4000-8000-000000000001"
 	badVersion := func(m *CollectionSnapshotMember) { m.ContentVersionID = unknownVersion }
 	badImage := func(m *CollectionSnapshotMember) { m.Representations[0].Size++ }
+	malformedImage := func(m *CollectionSnapshotMember) { m.Representations[0].ContentVersionID = "bad\x00id" }
 	// Without a verified PDF representation, a member needs a page document.
 	noPages := func(m *CollectionSnapshotMember) { m.Representations[2].VerifiedPageCount++ }
 	type changes map[int][]func(*CollectionSnapshotMember)
@@ -216,6 +218,9 @@ func checkSnapshotValidationReportsFirstFailureInMemberOrder(t *testing.T, newSt
 		"unknown representation blob":    {changes{1: {func(m *CollectionSnapshotMember) { m.Representations[0].BlobSHA256 = fakeHash("ff") }}}, ErrPackageConflict},
 		"wrong representation size":      {changes{3: {badImage}}, ErrPackageConflict},
 		"unknown representation version": {changes{1: {func(m *CollectionSnapshotMember) { m.Representations[0].ContentVersionID = unknownVersion }}}, ErrPackageConflict},
+		"malformed representation":       {changes{1: {malformedImage}, 2: {noPages}}, ErrPackageConflict},
+		"pages before malformed":         {changes{1: {noPages, malformedImage}}, ErrNotFound},
+		"earlier pages before malformed": {changes{1: {noPages}, 2: {malformedImage}}, ErrNotFound},
 		"no page document":               {changes{1: {noPages}}, ErrNotFound},
 		"version before pages":           {changes{1: {badVersion, noPages}}, ErrPackageConflict},
 		"pages before representations":   {changes{1: {noPages, badImage}}, ErrNotFound},
@@ -230,9 +235,15 @@ func checkSnapshotValidationReportsFirstFailureInMemberOrder(t *testing.T, newSt
 				edit(&changed[i])
 			}
 		}
-		_, err := validate(changed)
+		id, err := newUUIDv4()
+		require.NoError(t, err)
+		_, err = s.SealCollectionSnapshot(t.Context(), SnapshotSealRequest{SnapshotID: id, Members: changed})
 		require.ErrorIs(t, err, test.want, name)
 	}
+	id, err := newUUIDv4()
+	require.NoError(t, err)
+	_, err = s.SealCollectionSnapshot(t.Context(), SnapshotSealRequest{SnapshotID: id, Members: members})
+	require.NoError(t, err)
 }
 
 func checkSnapshotSelectedPagesUseVerifiedFullPDF(t *testing.T, newStore func(*testing.T) *Store) {

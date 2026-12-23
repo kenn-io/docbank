@@ -15,10 +15,7 @@ import (
 	"go.kenn.io/docbank/internal/canonical"
 )
 
-const (
-	exportFailedState      = "failed"
-	exportMemberCheckBatch = 1_000
-)
+const exportFailedState = "failed"
 
 // ExportMemberHash shares the snapshot membership algorithm. Multiple retained
 // versions of a node are distinct members; ordering is numeric node then version.
@@ -255,7 +252,7 @@ func (s *Store) createExportSource(ctx context.Context, owner string, r bundle.S
 	}
 	if err == nil {
 		err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
-			return sealExportMembers(ctx, tx, owner, &source, members, s.postgresSchema != "")
+			return s.sealExportMembers(ctx, tx, owner, &source, members)
 		})
 	}
 	if err != nil {
@@ -336,7 +333,7 @@ func checkExportMembers(ctx context.Context, tx *sql.Tx, members []bundle.Member
 	return bundle.ErrConflict
 }
 
-func sealExportMembers(ctx context.Context, tx *sql.Tx, owner string, source *bundle.Source, members []bundle.Member, postgres bool) error {
+func (s *Store) sealExportMembers(ctx context.Context, tx *sql.Tx, owner string, source *bundle.Source, members []bundle.Member) error {
 	if err := validateExportMembers(members); err != nil {
 		return err
 	}
@@ -370,9 +367,10 @@ func sealExportMembers(ctx context.Context, tx *sql.Tx, owner string, source *bu
 	}
 	defer func() { _ = stmt.Close() }()
 	var total int64
+	batch := s.exportChunkMembers()
 	for i, m := range members {
-		if i%exportMemberCheckBatch == 0 {
-			if err := checkExportMembers(ctx, tx, members[i:min(i+exportMemberCheckBatch, len(members))], postgres); err != nil {
+		if i%batch == 0 {
+			if err := checkExportMembers(ctx, tx, members[i:min(i+batch, len(members))], s.postgresSchema != ""); err != nil {
 				return err
 			}
 		}
@@ -493,7 +491,7 @@ func (s *Store) SealExportSource(ctx context.Context, owner, id string) (bundle.
 			}
 			members = append(members, chunk...)
 		}
-		return sealExportMembers(ctx, tx, owner, &source, members, s.postgresSchema != "")
+		return s.sealExportMembers(ctx, tx, owner, &source, members)
 	})
 	return source, err
 }

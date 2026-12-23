@@ -99,6 +99,7 @@ func checkExportSealReportsFirstFailureInMemberOrder(t *testing.T, open func(*te
 	t.Helper()
 	t.Parallel()
 	s := open(t)
+	s.exportChunkSize = 2
 	members := make([]bundle.Member, 4)
 	for i := range members {
 		n, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("member-%d.txt", i), fakeHash(fmt.Sprintf("a%d", i)), int64(i+1), "text/plain")
@@ -120,6 +121,8 @@ func checkExportSealReportsFirstFailureInMemberOrder(t *testing.T, open func(*te
 	wrongHash.SHA256 = members[0].SHA256
 	wrongSize.Size++
 	wrongRevision.Revision++
+	wrongLast := members[2]
+	wrongLast.Size++
 	for name, test := range map[string]struct {
 		members []bundle.Member
 		want    error
@@ -131,10 +134,15 @@ func checkExportSealReportsFirstFailureInMemberOrder(t *testing.T, open func(*te
 		"wrong size":               {[]bundle.Member{members[0], wrongSize}, bundle.ErrConflict},
 		"wrong revision":           {[]bundle.Member{members[0], wrongRevision}, bundle.ErrConflict},
 		"conflict before trashed":  {[]bundle.Member{wrongSize, trashed}, bundle.ErrConflict},
+		"trashed in later batch":   {[]bundle.Member{members[0], members[1], trashed}, ErrNotFound},
+		"conflict in later batch":  {[]bundle.Member{members[0], members[1], wrongLast}, bundle.ErrConflict},
 		"unknown before conflicts": {[]bundle.Member{unknown, {NodeID: members[2].NodeID, VersionID: members[2].VersionID, SHA256: members[2].SHA256, Size: 99}}, ErrNotFound},
 	} {
 		require.ErrorIs(t, seal(test.members...), test.want, name)
 	}
+	var stored int
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM export_members`).Scan(&stored))
+	require.Equal(t, len(members), stored, "failed seals keep no members")
 }
 
 func TestExportAdmissionRejectsOversizedUploadBeforeResolution(t *testing.T) {

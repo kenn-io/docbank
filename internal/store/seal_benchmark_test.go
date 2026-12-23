@@ -23,10 +23,7 @@ func BenchmarkSeal(b *testing.B) {
 	})
 	b.Run("postgres", func(b *testing.B) {
 		setup, cfg, login := pgstoretest.NewDatabase(b)
-		s, err := OpenPostgres(b.Context(), login, cfg, b.TempDir())
-		require.NoError(b, err)
-		b.Cleanup(func() { require.NoError(b, s.Close()) })
-		benchmarkSeal(b, s, setup)
+		benchmarkSeal(b, openPostgresStore(b, cfg.SchemaOwner, login), setup)
 	})
 }
 
@@ -54,8 +51,13 @@ func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
 		for b.Loop() {
 			_, err := stream.Seek(0, io.SeekStart)
 			require.NoError(b, err)
-			_, err = s.SealCollectionSnapshotStream(b.Context(), SnapshotSealHeader{SnapshotID: uuid.New().String()}, stream)
+			sealed, err := s.SealCollectionSnapshotStream(b.Context(), SnapshotSealHeader{SnapshotID: uuid.New().String()}, stream)
 			require.NoError(b, err)
+
+			b.StopTimer()
+			_, err = s.db.ExecContext(b.Context(), `DELETE FROM collection_snapshots WHERE snapshot_id=$1`, sealed.SnapshotID)
+			require.NoError(b, err)
+			b.StartTimer()
 		}
 	})
 

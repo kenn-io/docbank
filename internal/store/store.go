@@ -102,7 +102,7 @@ type Store struct {
 	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu    sync.Mutex
 	photoHiddenSessions      map[string]time.Time
-	exportChunkSize          int // Test override; zero uses bundle.ChunkMembers.
+	exportChunkSize          int // Test override for upload chunks and seal checks; zero uses bundle.ChunkMembers.
 	maxPeopleInputRows       int // Test override; zero uses document.MaxPersonEdgesPerVersion+1.
 	maxSearchSourceFenceIDs  int // Test override; zero uses MaxSearchSourceFenceIDs.
 	maxOpenPersonCandidates  int // Test override; zero uses maxOpenPersonCandidates.
