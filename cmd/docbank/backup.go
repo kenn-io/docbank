@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -373,9 +376,11 @@ The target must be empty unless --overwrite.`,
 		if len(args) == 1 {
 			opts.SnapshotID = args[0]
 		}
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
 		var report api.BackupRestoreReport
 		if backupRestoreJSON {
-			response, requestErr := c.API().RestoreBackupSnapshot(cmd.Context(), &apiclient.RestoreBackupSnapshotRequestOptions{Body: &apiclient.RestoreBackupSnapshotBody{Repo: new(opts.Repo), Target: opts.Target, SnapshotID: new(opts.SnapshotID), Overwrite: new(opts.Overwrite), Jobs: new(int64(opts.Jobs)), ForceUnlock: new(opts.ForceUnlock), StoreMap: new(opts.StoreMap)}})
+			response, requestErr := c.API().RestoreBackupSnapshot(ctx, &apiclient.RestoreBackupSnapshotRequestOptions{Body: &apiclient.RestoreBackupSnapshotBody{Repo: new(opts.Repo), Target: opts.Target, SnapshotID: new(opts.SnapshotID), Overwrite: new(opts.Overwrite), Jobs: new(int64(opts.Jobs)), ForceUnlock: new(opts.ForceUnlock), StoreMap: new(opts.StoreMap)}})
 			err = daemonconn.RestoreRequestError(requestErr)
 			if err == nil {
 				report = *response
@@ -388,7 +393,7 @@ The target must be empty unless --overwrite.`,
 			}
 			renderer := newBackupProgressRenderer(cmd.ErrOrStderr(), mode)
 			defer renderer.finish()
-			report, err = c.BackupRestoreStream(cmd.Context(), opts, renderer.handle)
+			report, err = c.BackupRestoreStream(ctx, opts, renderer.handle)
 		}
 		if err != nil {
 			return err
