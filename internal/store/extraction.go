@@ -647,11 +647,11 @@ func convertForHTMLCopiesTx(ctx context.Context, tx *sql.Tx, result *ExtractionR
 	return true, nil
 }
 
+// A purged HTML copy still determines which text to check against the purge.
 func hasHTMLCopyTx(ctx context.Context, tx *sql.Tx, blobHash string) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT COALESCE(v.mime_type, '') FROM content_versions v
 		JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id
-		JOIN text_searchable_versions sv ON sv.version_id=v.version_id
 		WHERE v.blob_hash=$1
 		  AND (lower(n.name) LIKE '%.html' OR lower(n.name) LIKE '%.htm' OR n.name NOT LIKE '%.%')`, blobHash)
 	if err != nil {
