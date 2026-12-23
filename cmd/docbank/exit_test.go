@@ -174,7 +174,9 @@ func TestRunProcessRefusesMistakenArguments(t *testing.T) {
 		_, err := runCLI(t, args...)
 		require.NoError(t, err, args)
 	}
-	state := func(t *testing.T) (all string) {
+	state := func(t *testing.T) string {
+		t.Helper()
+		var all strings.Builder
 		for _, args := range [][]string{
 			{"document", "tree", "/"},
 			{"document", "versions", "list", "/inbox/keep.txt", "--json"},
@@ -182,9 +184,9 @@ func TestRunProcessRefusesMistakenArguments(t *testing.T) {
 		} {
 			out, err := runCLI(t, args...)
 			require.NoError(t, err, args)
-			all += out
+			all.WriteString(out)
 		}
-		return all
+		return all.String()
 	}
 	before := state(t)
 	require.Contains(t, before, "old.txt")

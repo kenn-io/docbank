@@ -75,7 +75,9 @@ func resolveSetupAgents(flags *pflag.FlagSet) error {
 		}
 	}
 	if value, ok := flags.Lookup("agent").Value.(pflag.SliceValue); ok && len(names) > 0 {
-		return value.Replace(names)
+		if err := value.Replace(names); err != nil {
+			return fmt.Errorf("setting --agent: %w", err)
+		}
 	}
 	return nil
 }
