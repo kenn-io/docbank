@@ -97,6 +97,18 @@ var packagePreflightCmd = &cobra.Command{
 		if _, err = fmt.Fprintf(cmd.OutOrStdout(), "preflight %s: %d records, %d pages, blocking=%t\n", result.PreflightID, result.Records, result.Pages, result.Blocking); err != nil {
 			return fmt.Errorf("writing package preflight: %w", err)
 		}
+		for _, diagnostic := range result.Diagnostics {
+			if diagnostic.Severity == "warning" {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "warning: %s\n", diagnostic.Detail); err != nil {
+					return fmt.Errorf("writing package warning: %w", err)
+				}
+			}
+		}
+		if remaining := result.DiagnosticCount - len(result.Diagnostics); remaining > 0 {
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%d more diagnostics not shown\n", remaining); err != nil {
+				return fmt.Errorf("writing package diagnostic count: %w", err)
+			}
+		}
 		return nil
 	},
 }

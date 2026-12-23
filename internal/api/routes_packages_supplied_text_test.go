@@ -105,15 +105,15 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	volume := filepath.Join(root, "VOL001")
 	require.NoError(t, os.Mkdir(volume, 0o700))
 	const nativeB = "\x00\x01\x02\x03"
-	const suppliedB = "Synthetic supplied text B\n"
+	const suppliedB = "\x00\x04\x05\x06"
 	files := map[string]string{
 		"A.txt":          "Synthetic native document A\n",
 		"A-supplied.txt": "Synthetic supplied text A\n",
 		"B.bin":          nativeB,
-		"B-supplied.txt": suppliedB,
+		"B-supplied.bin": suppliedB,
 		"records.dat": "þDOCIDþ\x14þNATIVEþ\x14þTEXTþ\r\n" +
 			"þDOC-Aþ\x14þA.txtþ\x14þA-supplied.txtþ\r\n" +
-			"þDOC-Bþ\x14þB.binþ\x14þB-supplied.txtþ\r\n",
+			"þDOC-Bþ\x14þB.binþ\x14þB-supplied.binþ\r\n",
 	}
 	for name, content := range files {
 		require.NoError(t, os.WriteFile(filepath.Join(volume, name), []byte(content), 0o600))
@@ -139,8 +139,7 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	})
 	require.NoError(t, err)
 	_, err = worker.ProcessOnce(ctx)
-	// Both B representations are staged before supplied-text indexing rejects
-	// the unsupported native type. No worker error is injected by this test.
+	// Neither staged version of B can serve as the search result.
 	require.ErrorContains(t, err, "unsupported native media type")
 	statusResponse := srv.get(t, "/api/v1/packages/imports/"+request.OperationID)
 	require.Equal(t, http.StatusOK, statusResponse.Code, statusResponse.Body.String())
@@ -158,7 +157,7 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	_, err = catalog.PackageImportHead(ctx, job.PackageID, secondKey)
 	require.ErrorIs(t, err, store.ErrNotFound)
 	occurrence := store.PackageOccurrenceID(job.PackageID, secondKey)
-	for _, suffix := range []string{"-00-native.bin", "-01-supplied_text.txt"} {
+	for _, suffix := range []string{"-00-native.bin", "-01-supplied_text.bin"} {
 		_, err = catalog.NodeByPath(ctx, "/"+job.PackageID+"/"+occurrence+suffix)
 		require.ErrorIs(t, err, store.ErrNotFound, "unreceipted documents must be removed")
 	}

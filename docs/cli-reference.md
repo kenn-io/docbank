@@ -175,9 +175,7 @@ Import a review production as one auditable package. `preflight` validates a
 directory holding the DAT or CSV load file, an optional OPT or LFP page map,
 and the referenced original documents, images, and supplied text. It reports
 diagnostics and keeps a short-lived preflight ID. Resolve any blocking
-diagnostics before starting an import. Without `--map`, Docbank recognizes the
-[column names listed in the web guide](usage/web.md#import-load-files). An
-`unmapped_file` warning names a column whose files won't be imported.
+diagnostics before starting an import.
 
 `import` starts a durable job from that preflight. While the job runs, keep the
 source unchanged. The daemon verifies files against their preflight SHA-256

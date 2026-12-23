@@ -48,14 +48,14 @@ func TestPackageSuppliedTextRejectsUnsupportedNativeBeforePublication(t *testing
 	_, err := PublishPackageSuppliedText(t.Context(), f.catalog, f.blobs,
 		uuid.NewString(), "row-2", source, source, "utf-8")
 	require.ErrorContains(t, err, "unsupported native media type")
-	// A valid distinct text version still cannot authorize this native.
 	textNode := storeFile(t, f.catalog, f.blobs, "sender.txt", []byte("unicorn text"), "text/plain")
 	textVersion := mustVersion(t, f.catalog, textNode.CurrentVersionID)
 	_, err = PublishPackageSuppliedText(t.Context(), f.catalog, f.blobs,
 		uuid.NewString(), "row-2", source, textVersion, "utf-8")
-	require.ErrorContains(t, err, "unsupported native media type")
+	require.NoError(t, err)
 	hits := mustSearchPage(t, f.catalog, "unicorn")
-	require.Empty(t, hits)
+	require.Len(t, hits, 1)
+	require.Equal(t, textVersion.ID, hits[0].Node.CurrentVersionID)
 }
 
 func TestPackageImportIndexesTextSeparatelyForSpreadsheet(t *testing.T) {

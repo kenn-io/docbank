@@ -325,27 +325,3 @@ func TestValidateExplicitMappingWarning(t *testing.T) {
 	assert.Contains(t, diagnostics[0].Detail, "TEXTLINK")
 	assert.NotContains(t, diagnostics[0].Detail, "rename the column")
 }
-
-func TestValidateConflictingFileColumns(t *testing.T) {
-	resolver, err := NewResolver(t.Context(), syntheticRoot(t), nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
-	volumes := []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}}
-	records := []Record{{DocID: "DOC-A", Fields: []Field{
-		{Column: "TEXT", Raw: "TEXT/DOC-A.txt"},
-		{Column: "TEXTLINK", Ordinal: 1, Raw: "VOL001/TEXT/DOC-A.txt"},
-		{Column: "TEXTPRECEDENCE", Ordinal: 2, Raw: "TEXT/DOC-B.txt"},
-		{Column: "NATIVE", Ordinal: 3, Raw: "NATIVES/DOC-A.pdf"},
-		{Column: "NATIVELINK", Ordinal: 4, Raw: "TEXT/DOC-B.txt"},
-	}}}
-	_, err = ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
-	require.NoError(t, err)
-	NormalizeFileReferences(records, volumes)
-	files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records})
-	require.NoError(t, err)
-	require.Len(t, files, 5)
-	require.Len(t, diagnostics, 2)
-	assert.False(t, Blocking(diagnostics))
-	assert.Equal(t, "TEXTPRECEDENCE", diagnostics[0].Column)
-	assert.Equal(t, "NATIVELINK", diagnostics[1].Column)
-}

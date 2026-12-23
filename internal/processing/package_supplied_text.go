@@ -48,18 +48,10 @@ func suppliedTextSourceFormat(value string) (family, mediaType, filename string,
 
 var errUnindexableSuppliedText = errors.New("supplied text was not indexed")
 
-// PublishPackageSuppliedText attaches one sender-provided text rendition to
-// the exact primary content version. A text-only record uses its supplied text
-// as both source and text; a native and its supplied text retain separate
-// immutable versions. Publication decodes the text without extracting the source.
+// PublishPackageSuppliedText indexes sender-provided text against the primary
+// version when supported, or against the text version otherwise.
 func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs *blob.Store,
 	packageID, occurrenceID string, sourceVersion, textVersion store.ContentVersion, encoding string,
-) (string, error) {
-	return prepareAndPublishSuppliedText(ctx, catalog, blobs, packageID, occurrenceID, sourceVersion, textVersion, encoding, false)
-}
-
-func prepareAndPublishSuppliedText(ctx context.Context, catalog *store.Store, blobs *blob.Store,
-	packageID, occurrenceID string, sourceVersion, textVersion store.ContentVersion, encoding string, allowTextFallback bool,
 ) (string, error) {
 	if catalog == nil || blobs == nil {
 		return "", errors.New("supplied-text publication requires catalog and blob stores")
@@ -81,7 +73,7 @@ func prepareAndPublishSuppliedText(ctx context.Context, catalog *store.Store, bl
 		return "", errors.New("package supplied-text versions changed")
 	}
 	family, mediaType, filename, err := suppliedTextSourceFormat(sealedSource.MimeType)
-	if err != nil && allowTextFallback && sealedSource.ID != sealedText.ID {
+	if err != nil && sealedSource.ID != sealedText.ID {
 		sealedSource = sealedText
 		family, mediaType, filename, err = suppliedTextSourceFormat(sealedSource.MimeType)
 	}
@@ -358,18 +350,11 @@ func readSuppliedText(ctx context.Context, blobs *blob.Store, sealedText store.C
 	if err := errors.Join(readErr, stream.Close()); err != nil {
 		return nil, err
 	}
-	if err := suppliedTextIndexError(decoded); err != nil {
-		return nil, err
-	}
-	return decoded, nil
-}
-
-func suppliedTextIndexError(decoded []byte) error {
 	if len(decoded) > packageSuppliedTextMaxBytes {
-		return fmt.Errorf("%w: decoded text exceeds 4 MiB", errUnindexableSuppliedText)
+		return nil, fmt.Errorf("%w: decoded text exceeds 4 MiB", errUnindexableSuppliedText)
 	}
 	if strings.TrimSpace(string(decoded)) == "" {
-		return fmt.Errorf("%w: text is empty", errUnindexableSuppliedText)
+		return nil, fmt.Errorf("%w: text is empty", errUnindexableSuppliedText)
 	}
-	return nil
+	return decoded, nil
 }

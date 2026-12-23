@@ -187,41 +187,21 @@ func warnFileColumns(ctx context.Context, in ValidateInput, volumes map[string]V
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		first := make(map[string]Field)
 		for _, field := range record.Fields {
 			key := sourceColumn{record.LoadFile, field.Ordinal}
-			if field.Raw == "" {
+			if field.Canonical != "" || field.Raw == "" {
+				continue
+			}
+			if warned[key] || (!strings.ContainsAny(field.Raw, `/\`) && (rootPrefix == "" || in.Resolver.inventory[rootPrefix+field.Raw] == nil)) {
 				continue
 			}
 			ref := FileRef{RelPath: field.Raw}
-			var d Diagnostic
-			switch field.Canonical {
-			case "loadfile.file.native", "loadfile.file.supplied_text":
-				previous, ok := first[field.Canonical]
-				if !ok {
-					first[field.Canonical] = field
-					continue
-				}
-				other := FileRef{RelPath: previous.Raw}
-				normalizeReference(&other, in.Volumes, volumes)
-				normalizeReference(&ref, in.Volumes, volumes)
-				if warned[key] || (other.Volume == ref.Volume && other.RelPath == ref.RelPath) {
-					continue
-				}
-				d = packageDiagnostic("conflicting_file_columns", record, fmt.Sprintf("Columns %q and %q name different files for the same role. Docbank keeps both references.", previous.Column, field.Column))
-			case "":
-				if warned[key] || (!strings.ContainsAny(field.Raw, `/\`) && (rootPrefix == "" || in.Resolver.inventory[rootPrefix+field.Raw] == nil)) {
-					continue
-				}
-				normalizeReference(&ref, in.Volumes, volumes)
-				name, err := in.Resolver.nameFor(volumes[ref.Volume], ref.RelPath)
-				if err != nil || imported[name] || !in.Resolver.inventory[name].Mode().IsRegular() {
-					continue
-				}
-				d = packageDiagnostic("unmapped_file", record, fmt.Sprintf("Column %q refers to a file Docbank won't import. If you used a --map file, map the column there. Otherwise, rename it in the load file to NATIVELINK for original documents or TEXTLINK for extracted text.", field.Column))
-			default:
+			normalizeReference(&ref, in.Volumes, volumes)
+			name, err := in.Resolver.nameFor(volumes[ref.Volume], ref.RelPath)
+			if err != nil || imported[name] || !in.Resolver.inventory[name].Mode().IsRegular() {
 				continue
 			}
+			d := packageDiagnostic("unmapped_file", record, fmt.Sprintf("Column %q refers to a file Docbank won't import. If you used a --map file, map the column there. Otherwise, rename it in the load file to NATIVELINK for original documents or TEXTLINK for extracted text.", field.Column))
 			d.Column, d.Severity = field.Column, "warning"
 			if err := addDiagnostic(d); err != nil {
 				return err

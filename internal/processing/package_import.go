@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -734,8 +733,13 @@ func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, pack
 		if err != nil {
 			return nil, err
 		}
-		generation, err := w.publishSuppliedText(ctx, packageID, occurrenceID, encoding, sourceVersion, textVersion)
-		if err != nil {
+		var generation string
+		if err := w.cfg.Mutate(ctx, func() error {
+			var publishErr error
+			generation, publishErr = PublishPackageSuppliedText(ctx, w.cfg.Catalog, w.cfg.Blobs,
+				packageID, occurrenceID, sourceVersion, textVersion, encoding)
+			return publishErr
+		}); err != nil {
 			if errors.Is(err, errUnindexableSuppliedText) {
 				ref := record.Files[rep.Ordinal]
 				gaps = append(gaps, fmt.Sprintf("%s/%s: %v", ref.Volume, ref.RelPath, err))
@@ -753,17 +757,6 @@ func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, pack
 		rep.LexicalGenerationID = generation
 	}
 	return gaps, nil
-}
-
-func (w *PackageImportWorker) publishSuppliedText(ctx context.Context, packageID, occurrenceID, encoding string, sourceVersion, textVersion store.ContentVersion) (string, error) {
-	var generation string
-	err := w.cfg.Mutate(ctx, func() error {
-		var publishErr error
-		generation, publishErr = prepareAndPublishSuppliedText(ctx, w.cfg.Catalog, w.cfg.Blobs,
-			packageID, occurrenceID, sourceVersion, textVersion, encoding, true)
-		return publishErr
-	})
-	return generation, err
 }
 
 func (w *PackageImportWorker) importRecord(ctx context.Context, job store.PackageImportJob, pkg store.Package,
@@ -848,9 +841,13 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		member.Representations = append(member.Representations, representation)
 	}
 	for _, role := range []string{"native", "produced_pdf", "supplied_text", "page_image"} {
-		found := slices.ContainsFunc(member.Representations, func(rep store.CollectionSnapshotRepresentation) bool {
-			return rep.Role == role
-		})
+		found := false
+		for _, rep := range member.Representations {
+			if rep.Role == role {
+				found = true
+				break
+			}
+		}
 		if !found {
 			member.Representations = append(member.Representations,
 				store.CollectionSnapshotRepresentation{OccurrenceID: occurrence, Role: role,

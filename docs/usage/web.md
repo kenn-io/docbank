@@ -725,11 +725,6 @@ Uppercase and lowercase both work:
 | Path to the original document | `NATIVE`, `NATIVEFILE`, `NATIVEPATH`, `NATIVELINK`, `NATIVE LINK` |
 | Path to the document's extracted text | `TEXT`, `TEXTPATH`, `TEXTLINK`, `TEXT LINK`, `TEXTPRECEDENCE` |
 
-If another column lists files in the ZIP, the preview shows an `unmapped_file`
-warning. You can still import, but Docbank won't import files from that column.
-To include them, rename the column in the DAT or CSV to a name from the table,
-then upload the ZIP again.
-
 With **Index package-supplied text** on, you can search the extracted text. If
 the original is a spreadsheet or another format besides PDF, TIFF, plain text,
 or JSON, search results show the text file instead of the original.
