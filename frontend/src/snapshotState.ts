@@ -8,19 +8,19 @@ import {
   type SnapshotPage,
 } from "./snapshots.js";
 
+const missingTagPrefix = "unknown tag reference: ";
+
 export class MissingTagError extends APIError {
   constructor(query: Query, cause: APIError) {
     const span = querySelection(query.text, cause.position);
     // The span covers only the value; the field before it is what the user sees and edits.
     const field = span && (/[a-z_]+:\s*$/i.exec(query.text.slice(0, span.start))?.[0] ?? "");
-    const { tag_ids = [], exclude_tag_ids = [] } = query.filters;
-    const keys = [tag_ids.length && '"tag_ids"', exclude_tag_ids.length && '"exclude_tag_ids"'];
-    const goal =
-      tag_ids.length + exclude_tag_ids.length === 1 ? "remove it" : "clear the tag filters";
+    const id = cause.message.slice(missingTagPrefix.length);
+    const key = query.filters.exclude_tag_ids?.includes(id) ? "exclude_tag_ids" : "tag_ids";
     super(
       span
         ? `This search uses a tag that was deleted or renamed. In the search box, remove or replace “${field}${query.text.slice(span.start, span.end)}”, then search again.`
-        : `This search filters by a tag that was deleted. To ${goal}, choose Filter, open More, and delete ${keys.filter(Boolean).join(" and ")} from Filters JSON.`,
+        : `This search filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${id}" in "${key}" in Filters JSON.`,
       cause.status,
       cause.code,
       cause.position,
@@ -100,8 +100,9 @@ export class SnapshotSession {
         started.epoch,
         error instanceof APIError &&
           error.status === 422 &&
-          (error.code === "invalid_query" || error.code === "unknown_query_reference") &&
-          error.message === "unknown tag reference"
+          error.code === "invalid_query" &&
+          ((error.message === "unknown tag reference" && error.position) ||
+            error.message.startsWith(missingTagPrefix))
           ? new MissingTagError(started.query, error)
           : error,
         this.accepted ?? {

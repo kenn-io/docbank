@@ -701,15 +701,18 @@ it.each([
   [
     { text: "", filters: { tag_ids: [tagID] } },
     undefined,
-    'This search filters by a tag that was deleted. To remove it, choose Filter, open More, and delete "tag_ids" from Filters JSON.',
+    `This search filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${tagID}" in "tag_ids" in Filters JSON.`,
   ],
   [
     {
       text: "",
-      filters: { tag_ids: [tagID], exclude_tag_ids: ["44444444-4444-4444-8444-444444444444"] },
+      filters: {
+        tag_ids: ["44444444-4444-4444-8444-444444444444"],
+        exclude_tag_ids: [tagID, "55555555-5555-4555-8555-555555555555"],
+      },
     },
     undefined,
-    'This search filters by a tag that was deleted. To clear the tag filters, choose Filter, open More, and delete "tag_ids" and "exclude_tag_ids" from Filters JSON.',
+    `This search filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${tagID}" in "exclude_tag_ids" in Filters JSON.`,
   ],
   [
     { text: "lease AND tag:legal", syntax: "advanced" },
@@ -724,7 +727,11 @@ it.each([
     fetch.mockImplementation(async (input, init) => {
       if (String(input) === "/api/v1/workspace/queries")
         return Response.json(
-          { code: "invalid_query", detail: "unknown tag reference", position },
+          {
+            code: "invalid_query",
+            detail: position ? "unknown tag reference" : `unknown tag reference: ${tagID}`,
+            position,
+          },
           { status: 422 },
         );
       return backend(input, init);

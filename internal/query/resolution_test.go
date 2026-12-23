@@ -191,6 +191,15 @@ func TestResolveQueryUnknownReferencesPositionOnlyExpressionOperands(t *testing.
 	}
 }
 
+func TestResolveQueryIdentifiesMissingTagID(t *testing.T) {
+	input := lexicalQuery("root")
+	input.Filters.ExcludeTagIDs = []string{tagID}
+	_, err := ResolveQuery(t.Context(), input, resolverFunc(func(context.Context, ReferenceKind, string, bool) (Reference, error) {
+		return Reference{}, ErrUnknownReference
+	}))
+	assert.Equal(t, "unknown tag reference: "+tagID, requireExpressionError(t, input.Text, err).Message)
+}
+
 func TestResolveQueryPropagatesBackendErrorIdentity(t *testing.T) {
 	backendErr := errors.New("backend unavailable")
 	_, err := ResolveQuery(context.Background(), lexicalQuery(`tag:red`), resolverFunc(func(context.Context, ReferenceKind, string, bool) (Reference, error) {
