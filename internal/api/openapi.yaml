@@ -22523,6 +22523,8 @@ components:
           type: string
         id:
           type: string
+        imports_only:
+          type: boolean
         observed_at:
           format: date-time
           type: string
