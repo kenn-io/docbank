@@ -522,6 +522,40 @@ func TestWatcherRequiresMinimumSourceAgeAfterRestart(t *testing.T) {
 	assert.Equal(t, int64(1), node.Revision)
 }
 
+func TestWatcherBatchRetriesOnlyChangedSource(t *testing.T) {
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"a.txt": "same", "b.txt": "old", "c.txt": "same"})
+	changed := filepath.Join(source, "b.txt")
+	rewrite := false
+	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+		Name: "batch", Source: source, Destination: "/archive",
+		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+	}, func(_ context.Context, fn func() error) error {
+		if rewrite {
+			rewrite = false
+			require.NoError(t, os.WriteFile(changed, []byte("new version"), 0o600))
+		}
+		return fn()
+	}, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, watcher)
+	var imported []string
+	watcher.AfterImport = func(_ context.Context, node store.Node) error {
+		imported = append(imported, node.Name)
+		return nil
+	}
+	now := time.Now()
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now))
+	rewrite = true
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now.Add(time.Second)))
+	require.Equal(t, []string{"a.txt", "c.txt"}, imported)
+	_, err = ing.Store.NodeByPath(t.Context(), "/archive/b.txt")
+	require.ErrorIs(t, err, store.ErrNotFound)
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now.Add(2*time.Second)))
+	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, now.Add(3*time.Second)))
+	require.Equal(t, []string{"a.txt", "c.txt", "b.txt"}, imported)
+}
+
 func TestWatcherRetriesFileThatDisappearsBeforeIngest(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"document.txt": "ready"})
@@ -1529,25 +1563,21 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 	}
 	at := time.Unix(1_700_000_000, 0)
-	var completed int
 	scanFresh := func() {
 		t.Helper()
-		watcher, err := NewWatcher(ing, t.TempDir(), cfg, func(ctx context.Context, fn func() error) error {
-			err := fn()
-			if err == nil {
-				completed++
-			}
-			return err
-		}, slog.New(slog.DiscardHandler))
+		watcher, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 		require.NoError(t, err)
 		root := openWatcherRoot(t, watcher)
 		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
 		at = at.Add(10 * time.Second)
 		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
+		require.Len(t, watcher.observations, len(paths))
+		for _, observation := range watcher.observations {
+			require.True(t, observation.processed)
+		}
 		at = at.Add(time.Second)
 	}
 	scanFresh()
-	require.Equal(t, 5, completed)
 	edited := paths[0]
 	destination := "/archive/" + filepath.Base(edited)
 	before, err := ing.Store.NodeByPath(t.Context(), destination)
@@ -1555,7 +1585,6 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 
 	restore := blockStaging(t, fixture.staging)
 	scanFresh()
-	require.Equal(t, 10, completed)
 	unchanged, err := ing.Store.NodeByPath(t.Context(), destination)
 	require.NoError(t, err)
 	assert.Equal(t, before, unchanged)
@@ -1604,7 +1633,11 @@ func TestWatcherVaultPermissionDoesNotReportSourceAccess(t *testing.T) {
 
 func TestWatcherMutationPermissionDoesNotReportSourceAccess(t *testing.T) {
 	ing := newTestIngester(t)
-	source := writeTree(t, map[string]string{"a.txt": "first", "b.txt": "second"})
+	files := map[string]string{"a.txt": "first"}
+	for i := range localBatchSize {
+		files[fmt.Sprintf("b%02d.txt", i)] = "second"
+	}
+	source := writeTree(t, files)
 	var mutations int
 	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
 		Name: "inbox", Source: source, Destination: "/archive", CaptureOnChange: true,

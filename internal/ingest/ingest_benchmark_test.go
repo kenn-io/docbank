@@ -3,9 +3,11 @@ package ingest
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,43 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
 )
+
+func BenchmarkFolderWatchFirstImport(b *testing.B) {
+	source := b.TempDir()
+	for i := range 200 {
+		content := fmt.Sprintf("%04d", i) + strings.Repeat("x", 58*1024-4)
+		require.NoError(b, os.WriteFile(filepath.Join(source, fmt.Sprintf("%04d.txt", i)), []byte(content), 0o600))
+	}
+	for b.Loop() {
+		b.StopTimer()
+		vault := b.TempDir()
+		s, err := store.Open(b.Context(), filepath.Join(vault, "docbank.db"))
+		require.NoError(b, err)
+		blobs, err := blob.NewWithOptions(store.NewPackCatalog(s), filepath.Join(vault, "blobs"), blob.ManagedOptions())
+		require.NoError(b, err)
+		w, err := NewWatcher(&Ingester{Store: s, Blobs: blobs}, vault, config.WatchConfig{
+			Name: "benchmark", Source: source, Destination: "/archive",
+			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(b, err)
+		root, err := w.openRoot(b.Context())
+		require.NoError(b, err)
+		now := time.Now()
+		require.NoError(b, scanWatcherAt(b.Context(), w, root, now))
+		b.StartTimer()
+		err = scanWatcherAt(b.Context(), w, root, now.Add(time.Second))
+		b.StopTimer()
+		require.NoError(b, err)
+		require.Len(b, w.observations, 200)
+		for _, observation := range w.observations {
+			require.True(b, observation.processed)
+		}
+		require.NoError(b, root.Close())
+		require.NoError(b, blobs.Close())
+		require.NoError(b, s.Close())
+		b.StartTimer()
+	}
+}
 
 // BenchmarkFolderWatchIdleTick holds file count constant to isolate the cost of
 // unchanged bytes from the per-file observation cost on periodic scans.

@@ -34,28 +34,10 @@ func (files *filesystemIngest) flush(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var workers sync.WaitGroup
-	for i := range pending {
+	prepareBatch(pending, func(i int) (localFileContent, error) {
 		file := &pending[i]
-		if file.err != nil {
-			continue
-		}
-		workers.Go(func() {
-			file.content, file.err = files.ing.prepareLocalFileWith(
-				ctx, func() (*os.File, error) { return openBatchSource(file.openPath) },
-				file.sourcePath, progress, nil,
-			)
-		})
-	}
-	workers.Wait()
-	// Publication order can differ from input order. An earlier duplicate may
-	// need a later writer's verified receipt to restore missing authority.
-	created := make(map[string]store.BlobPhysical, len(pending))
-	for _, file := range pending {
-		if file.err == nil && file.content.physical.Created {
-			created[file.content.hash] = file.content.physical
-		}
-	}
+		return files.ing.prepareLocalFileWith(ctx, func() (*os.File, error) { return openBatchSource(file.openPath) }, file.sourcePath, progress, nil)
+	})
 	defer func() {
 		// Cancellation can leave prepared files that never reached a transaction.
 		for _, file := range pending {
@@ -73,9 +55,6 @@ func (files *filesystemIngest) flush(
 		var resolution store.IngestDirectoryResolution
 		err := file.err
 		if err == nil {
-			if physical, ok := created[file.content.hash]; ok {
-				file.content.physical = physical
-			}
 			if file.replacement != nil {
 				added, resolution, err = files.recordReplacement(
 					ctx, file.parent, file.sourcePath, file.content, file.replacement,
@@ -93,4 +72,34 @@ func (files *filesystemIngest) flush(
 		}
 	}
 	return nil
+}
+
+const localBatchSize = 32
+
+func prepareBatch(pending []pendingLocalFile, prepare func(int) (localFileContent, error)) {
+	var workers sync.WaitGroup
+	for i := range pending {
+		file := &pending[i]
+		if file.err != nil {
+			continue
+		}
+		workers.Go(func() {
+			file.content, file.err = prepare(i)
+		})
+	}
+	workers.Wait()
+	// Publication order can differ from input order. An earlier duplicate may
+	// need a later writer's verified receipt to restore missing authority.
+	created := make(map[string]store.BlobPhysical, len(pending))
+	for _, file := range pending {
+		if file.err == nil && file.content.physical.Created {
+			created[file.content.hash] = file.content.physical
+		}
+	}
+	for i := range pending {
+		file := &pending[i]
+		if physical, ok := created[file.content.hash]; ok {
+			file.content.physical = physical
+		}
+	}
 }

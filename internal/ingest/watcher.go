@@ -54,6 +54,10 @@ func (ing *Ingester) ingestWatchedFile(
 	defer func() {
 		retErr = mutationCleanupResult(retErr, ing.cleanupLoose(ctx, content.hash))
 	}()
+	return ing.recordWatchedFile(ctx, watchName, destination, sourceRef, content, tags)
+}
+
+func (ing *Ingester) recordWatchedFile(ctx context.Context, watchName, destination, sourceRef string, content localFileContent, tags []string) (result WatchResult, err error) {
 	existing, _, changed, err := ing.Store.SyncWatchedContent(
 		ctx, watchName, sourceRef,
 		content.hash, content.size, content.mimeType, content.physical,
@@ -1259,14 +1263,31 @@ func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watc
 		} else {
 			deferred = possibleRenameTargets(w.observations, inventory)
 		}
+		var pending []pendingWatch
 		for _, rel := range inventory.order {
-			entry := inventory.files[rel]
 			if _, skip := deferred[rel]; skip {
 				continue
 			}
-			if err := w.processObservation(ctx, watchSource{root: root, ref: rel}, entry.state, entry.observedAt, seen, hints); err != nil && !onlyUnavailableTags(err) {
-				return false, err
+			entry := inventory.files[rel]
+			source := watchSource{root: root, ref: rel}
+			observation, ready, err := w.settleObservation(ctx, source, entry.state, entry.observedAt, seen, hints)
+			if ready {
+				pending = append(pending, pendingWatch{source: source, state: entry.state, observation: observation})
 			}
+			if len(pending) == localBatchSize || err != nil {
+				if flushErr := w.flushWatch(ctx, pending, seen); flushErr != nil {
+					return false, flushErr
+				}
+				pending = pending[:0]
+			}
+			if err != nil {
+				if err := w.finishObservation(ctx, rel, entry.state, observation, seen, WatchResult{}, err); err != nil {
+					return false, err
+				}
+			}
+		}
+		if err := w.flushWatch(ctx, pending, seen); err != nil {
+			return false, err
 		}
 		if !inventory.complete {
 			// Unseen paths may only be unreadable: keep their accepted evidence
@@ -1708,7 +1729,7 @@ func (w *Watcher) scanDirectory(
 	return nil
 }
 
-func (w *Watcher) processObservation(ctx context.Context, source watchSource, state watchFileState, observedAt time.Time, seen map[string]struct{}, hints watchScanHints) error {
+func (w *Watcher) settleObservation(ctx context.Context, source watchSource, state watchFileState, observedAt time.Time, seen map[string]struct{}, hints watchScanHints) (watchObservation, bool, error) {
 	rel := source.ref
 	fingerprint := state.fingerprint
 	var err error
@@ -1735,32 +1756,112 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 			w.observations[rel] = observation
 		}
 	}
-	var result WatchResult
+
 	if err == nil {
 		minimumAge := w.config.MinimumAge.Std()
 		if observation.processed || observedAt.Before(observation.retryAt) {
-			return nil
+			return observation, false, nil
 		}
 		if (!w.immediate && !w.config.CaptureOnChange && observedAt.Sub(observation.stableSince) < w.config.SettleTime.Std()) ||
 			(minimumAge > 0 && observedAt.Sub(time.Unix(0, fingerprint.modTime)) < minimumAge) {
-			return nil
-		}
-		w.reportWork(ctx)
-		defer jobs.ReportBusy(ctx, false)
-		if w.process != nil {
-			err = w.process(ctx, rel, &observation, source.open)
-		} else {
-			err = w.mutateVault(ctx, func() error {
-				return w.ing.Blobs.WithMutation(ctx, func() error {
-					var writeErr error
-					result, writeErr = w.ing.ingestWatchedFile(
-						ctx, w.config.Name, w.config.Destination, rel, fingerprint, source.open, w.config.Tags,
-					)
-					return writeErr
-				})
-			})
+			return observation, false, nil
 		}
 	}
+	return observation, err == nil, err
+}
+
+func (w *Watcher) processObservation(ctx context.Context, source watchSource, state watchFileState, observedAt time.Time, seen map[string]struct{}, hints watchScanHints) error {
+	observation, ready, err := w.settleObservation(ctx, source, state, observedAt, seen, hints)
+	if ready {
+		w.reportWork(ctx)
+		defer jobs.ReportBusy(ctx, false)
+		err = w.process(ctx, source.ref, &observation, source.open)
+	} else if err == nil {
+		return nil
+	}
+	return w.finishObservation(ctx, source.ref, state, observation, seen, WatchResult{}, err)
+}
+
+type pendingWatch struct {
+	source      watchSource
+	state       watchFileState
+	observation watchObservation
+	result      WatchResult
+}
+
+func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map[string]struct{}) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	w.reportWork(ctx)
+	defer jobs.ReportBusy(ctx, false)
+	cfg := w.config
+	pending := make([]pendingLocalFile, len(batch))
+	n := 0
+	err := w.mutateVault(ctx, func() error {
+		return w.ing.Blobs.WithMutation(ctx, func() (retErr error) {
+			if len(batch) == 1 {
+				f := &batch[0]
+				f.result, retErr = w.ing.ingestWatchedFile(ctx, cfg.Name, cfg.Destination, f.source.ref, f.state.fingerprint, f.source.open, cfg.Tags)
+				n = 1
+				return retErr
+			}
+			prepareBatch(pending, func(i int) (localFileContent, error) {
+				f := &batch[i]
+				ref, err := w.ing.admitWatchedSource(ctx, cfg.Name, cfg.Destination, f.source.ref, cfg.Tags)
+				if err != nil {
+					return localFileContent{}, err
+				}
+				return w.ing.prepareLocalFileWith(ctx, f.source.open, ref, nil, &f.state.fingerprint)
+			})
+			// Clean up even the files beyond the first fatal error.
+			defer func() {
+				for _, file := range pending[n:] {
+					if file.content.hash != "" {
+						retErr = errors.Join(retErr, w.ing.cleanupLoose(ctx, file.content.hash))
+					}
+				}
+			}()
+			for i := range batch {
+				file := &pending[i]
+				// A peer may have delayed this commit after the read completed.
+				if file.err == nil {
+					file.err = checkFolderSource(batch[i].state.fingerprint, batch[i].source.open)
+				}
+				if file.err == nil {
+					batch[i].result, file.err = w.ing.recordWatchedFile(ctx, cfg.Name, cfg.Destination, batch[i].source.ref, file.content, cfg.Tags)
+				}
+				if file.content.hash != "" {
+					file.err = mutationCleanupResult(file.err, w.ing.cleanupLoose(ctx, file.content.hash))
+				}
+				n++
+				if file.err != nil && !onlyUnavailableTags(file.err) && !retryWatchObservation(file.err) {
+					return file.err
+				}
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		if n == 0 {
+			n = 1
+		}
+		pending[n-1].err = err
+	}
+	// Admission can take the mutation gate itself. Release it before callbacks.
+	for i, f := range batch[:n] {
+		if err := w.finishObservation(ctx, f.source.ref, f.state, f.observation, seen, f.result, pending[i].err); err != nil && !onlyUnavailableTags(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func retryWatchObservation(err error) bool {
+	return errors.Is(err, ErrSourceChanged) || errors.Is(err, ErrRetryLater) || transientWatchObservationError(err)
+}
+
+func (w *Watcher) finishObservation(ctx context.Context, rel string, state watchFileState, observation watchObservation, seen map[string]struct{}, result WatchResult, err error) error {
 	if access, ok := errors.AsType[*SourceAccessError](err); ok && w.reject != nil &&
 		!errors.Is(err, ErrSourceChanged) &&
 		(!transientWatchObservationError(err) || w.reportsHeldEntry(err)) {
@@ -1780,8 +1881,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 		w.observations[rel] = observation
 		return nil
 	}
-	if errors.Is(err, ErrSourceChanged) || errors.Is(err, ErrRetryLater) ||
-		transientWatchObservationError(err) {
+	if retryWatchObservation(err) {
 		if w.immediate {
 			return err
 		}
