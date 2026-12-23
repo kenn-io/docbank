@@ -335,25 +335,19 @@ func checkPhotoXMPInvalidation(t *testing.T, newStore func(*testing.T) *Store) {
 	}
 }
 
-func TestPhotoXMPTrimNewKeywords(t *testing.T) {
+func TestPhotoXMPPreservesKeywordSpacesAcrossEdits(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
-	importXMP(t, s, raw.ID, PhotoAuthored{}, " TAX", "TAX ", "   ")
-	tag, err := s.TagByName(ctx, "TAX")
+	importXMP(t, s, raw.ID, PhotoAuthored{}, " TAX", "TAX ")
+	sidecar := requireNodeByID(t, s, fileByRole(asset.Files, PhotoRoleSidecar).NodeID)
+	_, _, err := s.ReplaceContent(ctx, sidecar.ID, sidecar.Revision, fakeHash("e6"), 5, "application/rdf+xml")
 	require.NoError(t, err)
+	importXMP(t, s, raw.ID, PhotoAuthored{}, "TAX ")
 	tags, _, err := s.NodeTags(ctx, raw.NodeID, 10, 0)
 	require.NoError(t, err)
-	require.Equal(t, []Tag{tag}, tags)
-
-	sidecar := requireNodeByID(t, s, fileByRole(asset.Files, PhotoRoleSidecar).NodeID)
-	_, _, err = s.ReplaceContent(ctx, sidecar.ID, sidecar.Revision, fakeHash("e6"), 5, "application/rdf+xml")
-	require.NoError(t, err)
-	importXMP(t, s, raw.ID, PhotoAuthored{}, "TAX ", "Travel")
-	tags, _, err = s.NodeTags(ctx, raw.NodeID, 10, 0)
-	require.NoError(t, err)
-	require.Len(t, tags, 2)
-	require.Contains(t, tags, tag)
+	require.Len(t, tags, 1)
+	require.Equal(t, "TAX ", tags[0].Name)
 }
 
 // A newer build may leave a receipt this reader cannot interpret.

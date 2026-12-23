@@ -1097,7 +1097,9 @@ function parseRenditionFrontmatter(
 
 function normalizeNewTagName(name: string): string {
   // Match Go's strings.TrimSpace: JS trim() also strips U+FEFF.
-  return name.normalize("NFC").replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  return name
+    .normalize("NFC")
+    .replace(/^\p{White_Space}+|(?<!\p{White_Space})\p{White_Space}+$/gu, "");
 }
 
 export async function createTag(session: string, name: string): Promise<Tag> {
