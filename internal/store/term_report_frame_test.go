@@ -47,6 +47,19 @@ func TestTermReportRenditionTextLimit(t *testing.T) {
 	_, err := s.MaterializeTermReportFrame(t.Context(), termFrameRequest(),
 		report.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}, budget, budget)
 	require.ErrorIs(t, err, report.ErrReportLimit)
+
+	other := catalogProcessingProfile(t, true)
+	small := lexicalSearchBuild(s, other, fakeHash("95"), "Synthetic report")
+	require.NoError(t, s.StageRenditionBuild(t.Context(), small))
+	require.NoError(t, publishAttachmentForTest(t, s, RenditionAttachmentRecord{
+		ID: catalogAttachmentSecond, VaultID: s.VaultID(), ContentVersionID: versions[0],
+		BuildID: small.ID, Profile: other, AttachedAt: "2026-08-22T10:02:00.000000000Z",
+	}))
+	frame, err := s.MaterializeTermReportFrame(t.Context(), termFrameRequest(),
+		report.CoverageSelection{Configuration: "unconfigured"}, budget, budget)
+	require.NoError(t, err)
+	require.Len(t, frame.Texts, 1)
+	require.Equal(t, small.ID, frame.Texts[0].BuildID)
 }
 
 func checkTermReportFrozenGenerationAndCurrentVersions(t *testing.T, open func(*testing.T) *Store) {

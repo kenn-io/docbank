@@ -495,6 +495,8 @@ func readTermReportLegacyPlainText(ctx context.Context, q metadataQuerier, info 
 	return nil
 }
 
+const maxReportRenditionBytes = 16 << 20
+
 // readTermReportRendition captures the entire authority tuple while the lexical
 // generation and metadata snapshot are held. Physical reads later use only this
 // immutable artifact hash, never a live rendition head.
@@ -525,7 +527,7 @@ func readTermReportRendition(ctx context.Context, q metadataQuerier, info termRe
 	} else {
 		query += " AND " + renditionHasSearchableTextSQL("b.build_id", postgres)
 	}
-	query += " ORDER BY x.size DESC, h.profile_fingerprint, x.artifact_id LIMIT 1"
+	query += fmt.Sprintf(" ORDER BY (x.size > %d), x.size DESC, h.profile_fingerprint, x.artifact_id LIMIT 1", maxReportRenditionBytes)
 	binding := report.TextBinding{Kind: "rendition", Document: info.identity, NodeRevision: info.revision, GenerationID: generationID, ArtifactRole: catalogArtifactSanitizedMarkdown}
 	var sourceHash, markdownHash, artifactChecksum string
 	err := q.QueryRowContext(ctx, query, args...).Scan(&binding.ProfileFingerprint,
@@ -541,7 +543,7 @@ func readTermReportRendition(ctx context.Context, q metadataQuerier, info termRe
 		binding.ArtifactSHA256 != artifactChecksum || binding.Size < 0 {
 		return ErrRenditionTextUnavailable
 	}
-	if binding.Size > 16<<20 {
+	if binding.Size > maxReportRenditionBytes {
 		return fmt.Errorf("%w: rendition text exceeds per-document report limit", report.ErrReportLimit)
 	}
 	if _, err := budget.Reserve(ctx, 1024); err != nil {
