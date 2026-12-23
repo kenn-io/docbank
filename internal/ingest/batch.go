@@ -89,10 +89,10 @@ func prepareBatch(pending []pendingLocalFile, prepare func(int) (localFileConten
 	}
 	workers.Wait()
 	// Publication order can differ from input order. An earlier duplicate may
-	// need a later writer's verified receipt to restore missing authority.
+	// need a later writer's verified receipt even if its source changed afterward.
 	created := make(map[string]store.BlobPhysical, len(pending))
 	for _, file := range pending {
-		if file.err == nil && file.content.physical.Created {
+		if file.content.physical.Created && (file.err == nil || errors.Is(file.err, ErrSourceChanged)) {
 			created[file.content.hash] = file.content.physical
 		}
 	}

@@ -94,23 +94,17 @@ func TestAddRecoversMissingAuthorityWhenLaterInputPublishesFirst(t *testing.T) {
 				Replace: tc.replace,
 			})
 			require.NoError(t, err)
+			names := []string{"first.txt", "later.txt"}
 			if tc.sourceChanged {
-				require.Len(t, report.Failed, 2)
-				require.ErrorIs(t, report.Failed[0].Err, store.ErrPhysicalAuthorityMissing)
-				require.ErrorIs(t, report.Failed[1].Err, ErrSourceChanged)
-				assert.Zero(t, report.Added)
-				_, err = ing.Store.PhysicalContent(t.Context(), hash)
-				require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
-				return
-			}
-			require.Empty(t, report.Failed)
-			if tc.existing {
-				assert.Equal(t, 1, report.Added)
-				assert.Equal(t, 1, report.Skipped)
+				require.Len(t, report.Failed, 1)
+				require.ErrorIs(t, report.Failed[0].Err, ErrSourceChanged)
+				names = names[:1]
 			} else {
-				assert.Equal(t, 2, report.Added)
+				require.Empty(t, report.Failed)
 			}
-			for _, name := range []string{"first.txt", "later.txt"} {
+			assert.Equal(t, tc.existing, report.Skipped == 1)
+			assert.Equal(t, len(names), report.Added+report.Skipped)
+			for _, name := range names {
 				node, err := ing.Store.NodeByPath(t.Context(), "/recovered/"+name)
 				require.NoError(t, err)
 				assert.Equal(t, hash, node.BlobHash)

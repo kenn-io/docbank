@@ -534,12 +534,7 @@ func TestWatcherQueuesCommittedBatchOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var queued []string
-	watcher.AfterImport = func(ctx context.Context, node store.Node) error {
-		require.NoError(t, ctx.Err())
-		queued = append(queued, node.Name)
-		cancel()
-		return nil
-	}
+	watcher.AfterImport = queueOnCancel(t, cancel, &queued)
 	now := time.Now()
 	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
 	err = scanWatcherAt(ctx, watcher, root, now.Add(time.Second))
@@ -547,6 +542,23 @@ func TestWatcherQueuesCommittedBatchOnCancel(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 	}
 	require.Equal(t, []string{"a.txt", "b.txt"}, queued)
+}
+
+func queueOnCancel(t *testing.T, cancel context.CancelFunc, queued *[]string) func(context.Context, store.Node) error {
+	var first time.Time
+	return func(ctx context.Context, node store.Node) error {
+		require.NoError(t, ctx.Err())
+		deadline, bounded := ctx.Deadline()
+		require.True(t, bounded)
+		if first.IsZero() {
+			require.LessOrEqual(t, time.Until(deadline), jobs.DrainTimeout)
+			first = deadline
+		}
+		require.Equal(t, first, deadline)
+		*queued = append(*queued, node.Name)
+		cancel()
+		return nil
+	}
 }
 
 func TestWatcherBatchRetriesOnlyChangedSource(t *testing.T) {

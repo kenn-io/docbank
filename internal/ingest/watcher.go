@@ -1806,16 +1806,26 @@ func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map
 		batch = batch[:1]
 		pending[0].err = err
 	}
-	// Admission can take the mutation gate itself. Release it before callbacks.
+	if firstErr := w.finishBatch(ctx, batch, pending, seen); firstErr != nil || !recorded {
+		return firstErr
+	}
+	return err
+}
+
+func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending []pendingLocalFile, seen map[string]struct{}) error {
+	// Give all committed files one drain window after releasing the mutation gate.
+	admission, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobs.DrainTimeout)
+	defer cancel()
 	var firstErr error
 	for i, f := range batch {
-		err := w.finishObservation(ctx, f.source.ref, f.state, f.observation, seen, f.result, pending[i].err)
+		finishCtx := ctx
+		if pending[i].err == nil {
+			finishCtx = admission
+		}
+		err := w.finishObservation(finishCtx, f.source.ref, f.state, f.observation, seen, f.result, pending[i].err)
 		if err != nil && firstErr == nil && !onlyUnavailableTags(err) {
 			firstErr = err
 		}
-	}
-	if recorded && firstErr == nil {
-		return err
 	}
 	return firstErr
 }
@@ -1861,7 +1871,7 @@ func (w *Watcher) finishObservation(ctx context.Context, rel string, state watch
 		return fmt.Errorf("ingesting %q: %w", rel, w.ingestDenied(err))
 	}
 	if w.process == nil && result.Outcome != WatchSkipped && w.AfterImport != nil {
-		if err := w.AfterImport(context.WithoutCancel(ctx), result.Node); err != nil {
+		if err := w.AfterImport(ctx, result.Node); err != nil {
 			if w.admissions == nil {
 				w.admissions = make(map[int64]pendingAdmission)
 			}
