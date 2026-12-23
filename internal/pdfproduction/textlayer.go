@@ -245,12 +245,15 @@ func validateBoundPixels(img image.Image, a PageArtifact, r redaction.Recipe) er
 	return nil
 }
 
-func runPlacement(run redaction.Run, page redaction.Page) redaction.Box {
+func runPlacement(run redaction.Run, page redaction.Page, version string) redaction.Box {
 	if len(run.Boxes) == 0 {
 		// A whitespace-only run has no source ink.
 		return redaction.Box{Page: page.Number, FrameSHA256: page.FrameSHA256, X1: min(page.Width, 1000), Y1: min(page.Height, 1000)}
 	}
 	bounds := run.Boxes[0]
+	if version != writerVersion {
+		return bounds
+	}
 	for _, box := range run.Boxes[1:] {
 		bounds.X0 = min(bounds.X0, box.X0)
 		bounds.Y0 = min(bounds.Y0, box.Y0)
