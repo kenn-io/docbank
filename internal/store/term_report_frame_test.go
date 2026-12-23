@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/report"
+	"go.kenn.io/kit/packstore"
 )
 
 func termFrameRequest() report.Request {
@@ -44,9 +45,17 @@ func TestTermReportRenditionTextLimit(t *testing.T) {
 		"2026-08-22T10:01:00.000000000Z", testSHA256([]byte("large-rendition-generation"))))
 	budget := report.NewBudget(64 << 20)
 	defer func() { _ = budget.Close() }()
-	_, err := s.MaterializeTermReportFrame(t.Context(), termFrameRequest(),
+	named := termFrameRequest()
+	named.Profile = "selected"
+	_, err := s.MaterializeTermReportFrame(t.Context(), named,
 		report.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}, budget, budget)
 	require.ErrorIs(t, err, report.ErrReportLimit)
+
+	frame, err := s.MaterializeTermReportFrame(t.Context(), termFrameRequest(),
+		report.CoverageSelection{Configuration: "unconfigured"}, budget, budget)
+	require.NoError(t, err)
+	require.Empty(t, frame.Texts)
+	require.Equal(t, "missing", frame.Members[0].Coverage.SearchState)
 
 	other := catalogProcessingProfile(t, true)
 	small := lexicalSearchBuild(s, other, fakeHash("95"), "Synthetic report")
@@ -55,7 +64,7 @@ func TestTermReportRenditionTextLimit(t *testing.T) {
 		ID: catalogAttachmentSecond, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: small.ID, Profile: other, AttachedAt: "2026-08-22T10:02:00.000000000Z",
 	}))
-	frame, err := s.MaterializeTermReportFrame(t.Context(), termFrameRequest(),
+	frame, err = s.MaterializeTermReportFrame(t.Context(), termFrameRequest(),
 		report.CoverageSelection{Configuration: "unconfigured"}, budget, budget)
 	require.NoError(t, err)
 	require.Len(t, frame.Texts, 1)
@@ -153,11 +162,12 @@ func checkTermReportNativeTextProducesFrozenContentDate(t *testing.T, open func(
 
 type termReportFixtureText map[string][]byte
 
-func (texts termReportFixtureText) ReadCapturedRendition(_ context.Context, binding report.TextBinding, _ report.Budget) ([]byte, error) {
-	if binding.ArtifactSHA256 == catalogMarkdownBlobHash {
-		return catalogBlobContents[catalogMarkdownBlobHash], nil
+func (texts termReportFixtureText) open(_ context.Context, hash string) (packstore.VerifiedReadCloser, int64, error) {
+	text, found := texts[hash]
+	if !found {
+		text = catalogBlobContents[hash]
 	}
-	return texts[binding.ArtifactSHA256], nil
+	return &verifiedTestStream{Reader: bytes.NewReader(text)}, int64(len(text)), nil
 }
 
 func checkTermReportAllReadings(t *testing.T, open func(*testing.T) *Store) {
@@ -211,7 +221,9 @@ func checkTermReportAllReadings(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	budget := report.NewBudget(8 << 20)
 	defer func() { _ = budget.Close() }()
-	svc := &ReportService{Source: s, Budget: budget, Text: termReportFixtureText{testSHA256(body): body, scanHash: scanText}}
+	svc := &ReportService{Source: s, Budget: budget, Text: CapturedReportTextReader{
+		Open: termReportFixtureText{testSHA256(body): body, scanHash: scanText}.open,
+	}}
 	request := termFrameRequest()
 	request.Terms[0].Expression = "synthetic"
 	request.Terms[0].Dates = report.DateRange{Start: "1900-01-01", End: "2099-12-31"}

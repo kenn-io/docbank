@@ -541,6 +541,11 @@ func readTermReportRendition(ctx context.Context, q metadataQuerier, info termRe
 		return ErrRenditionTextUnavailable
 	}
 	if binding.Size > maxReportRenditionBytes {
+		// Without a named profile, one huge document must not fail the report.
+		// Its terms still match; the text stays missing because dates can't be read from it.
+		if matchProfile == nil {
+			return nil
+		}
 		return fmt.Errorf("%w: rendition text exceeds per-document report limit", report.ErrReportLimit)
 	}
 	if _, err := budget.Reserve(ctx, 1024); err != nil {

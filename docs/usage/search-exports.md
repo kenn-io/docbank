@@ -321,8 +321,10 @@ original family evidence.
 
 Without a named profile, a term can match any stored version of a document's
 text, but Docbank reads text dates from only one: the plain text if the document
-has it, otherwise the largest version. A date that appears only in another
-version is not considered.
+has it, otherwise the largest version within 16 MiB. A date that appears only in
+another version is not considered. If no version fits, terms still match the
+document, but the report lists its text as missing and dates it from other
+evidence. With a named profile, such a document stops the report.
 
 When picking a date for a document, Docbank prefers source evidence suited to
 the document kind, then labeled document dates, and finally source metadata and
