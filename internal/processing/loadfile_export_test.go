@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -138,6 +139,28 @@ func TestLoadFileExportNativeUsesImportedExtension(t *testing.T) {
 	const native = "VOL001/NATIVE/DOC000001.csv"
 	require.Contains(t, string(readLoadFileZIPEntry(t, archive.Bytes(), "VOL001/DATA.CSV")), native)
 	require.Equal(t, content, readLoadFileZIPEntry(t, archive.Bytes(), native))
+}
+
+func TestLoadFileExportNativeUsesPageImageWhenNativeIsMissing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	source := buildPackageImportPages(t, sqlitePackageImportCatalog, 1, true, 1, false, "", nil)
+	require.NoError(t, os.Remove(filepath.Join(source.Root, "VOL001", "A.txt")))
+	page, err := os.ReadFile(filepath.Join(source.Root, "VOL001", "A-1.tif"))
+	require.NoError(t, err)
+	worker, err := NewPackageImportWorker(source.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(ctx)
+	require.NoError(t, err)
+	pkg := mustPackage(t, source)
+	var archive bytes.Buffer
+	_, err = WriteLoadFileExport(ctx, source.Catalog, source.Blobs, LoadFileExportRequest{
+		SnapshotID: pkg.SnapshotID, ProfileID: "export-csv-natives-v1",
+	}, &archive)
+	require.NoError(t, err)
+	const native = "VOL001/NATIVE/DOC000001.tif"
+	require.Contains(t, string(readLoadFileZIPEntry(t, archive.Bytes(), "VOL001/DATA.CSV")), native)
+	require.Equal(t, page, readLoadFileZIPEntry(t, archive.Bytes(), native))
 }
 
 func TestLoadFileExportNativeRequiresWholeDocument(t *testing.T) {

@@ -154,8 +154,8 @@ func (s *Store) PackageSourcePath(ctx context.Context, versionID string) (string
 	var original string
 	err := s.db.QueryRowContext(ctx, `SELECT p.original_path
 		FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity
-		JOIN packages k ON k.ingest_id=p.ingest_id
-		WHERE b.content_version_id=$1 AND p.supersedes IS NULL
+		JOIN ingests i ON i.id=p.ingest_id AND i.source_kind='package:loadfile'
+		WHERE b.content_version_id=$1
 		ORDER BY p.identity LIMIT 1`, versionID).Scan(&original)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil

@@ -531,17 +531,17 @@ func buildLoadFileRecord(ctx context.Context, catalog *store.Store, blobs *blob.
 	if slices.Contains(exportProfile.RequiredRoles, "native") ||
 		(slices.Contains(exportProfile.OptionalRoles, "native") && !partialPages) {
 		rep := firstRepresentation(available["native"])
-		hash, size := member.BlobSHA256, member.Size
+		versionID, hash, size := member.ContentVersionID, member.BlobSHA256, member.Size
 		extension := safeExportExtension(member.DisplayName, ".bin")
 		if rep != nil {
-			hash, size = rep.BlobSHA256, rep.Size
-			original, err := catalog.PackageSourcePath(ctx, rep.ContentVersionID)
-			if err != nil {
-				return loadfile.Record{}, nil, nil, nil, nil, err
-			}
-			extension = safeExportExtension(original, exportMediaExtension(rep.MediaType, extension))
+			versionID, hash, size = rep.ContentVersionID, rep.BlobSHA256, rep.Size
+			extension = exportMediaExtension(rep.MediaType, extension)
 		}
-		relPath := "NATIVE/" + crosswalk.DocumentID + extension
+		original, err := catalog.PackageSourcePath(ctx, versionID)
+		if err != nil {
+			return loadfile.Record{}, nil, nil, nil, nil, err
+		}
+		relPath := "NATIVE/" + crosswalk.DocumentID + safeExportExtension(original, extension)
 		values[9] = loadFileExportVolume + "/" + relPath
 		addBlob("native", relPath, hash, size, 0, 0)
 	}
