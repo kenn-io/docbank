@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import App from "./App.svelte";
-import { canonicalQuery, parseQuery } from "./query.js";
+import { refreshDefinitionViews } from "./savedQueries.js";
+import { canonicalQuery, highlightSetFingerprint, parseQuery, type HighlightSet } from "./query.js";
 import type { SnapshotPage, SnapshotRow } from "./snapshots.js";
 
 afterEach(() => {
@@ -104,8 +105,23 @@ it("inspects and downloads a frozen snapshot version under separately labeled li
     "",
     `/#web_session=synthetic&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
   );
+  const payload: HighlightSet = { v: 1, terms: [{ text: "evidence", color: "#ffcc00" }] };
+  const highlights = {
+    id: "44444444-4444-4444-8444-444444444444",
+    name: "Review terms",
+    description: "",
+    kind: "highlight_set",
+    payload,
+    fingerprint: await highlightSetFingerprint(payload),
+    revision: 1,
+    created_at: page.created_at,
+    updated_at: page.created_at,
+  };
+  let items: (typeof highlights)[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
+    if (url === "/api/v1/saved-queries?limit=1000&offset=0&kind=highlight_set")
+      return Response.json({ items, total: items.length, limit: 1000, offset: 0 });
     if (url === "/api/v1/path?path=%2F") return Response.json(root);
     if (url === "/api/v1/nodes/1/children?limit=1000&offset=0")
       return Response.json({
@@ -117,6 +133,22 @@ it("inspects and downloads a frozen snapshot version under separately labeled li
       });
     if (url === "/api/v1/tags?limit=1000&offset=0")
       return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
+    if (url === "/api/v1/renditions/text")
+      return Response.json({
+        state: "unconfigured",
+        source: {
+          node_id: row.node_id,
+          revision: liveNode.revision,
+          version_id: selectedVersion,
+          blob_hash: selectedHash,
+          size: bytes.length,
+          media_type: row.mime_type,
+        },
+        profile: { name: "", configuration: "unconfigured", fingerprint: "" },
+        generation_id: "",
+        attachment_id: "",
+        build_id: "",
+      });
     if (url === "/api/v1/queries/parse")
       return Response.json({
         query,
@@ -192,6 +224,16 @@ it("inspects and downloads a frozen snapshot version under separately labeled li
   await fireEvent.click(screen.getByRole("button", { name: "Search" }));
 
   expect(await screen.findByText("Pinned historical evidence")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("tab", { name: "Text" }));
+  expect(screen.queryByTitle("Saved highlight set")).toBeNull();
+  items = [highlights];
+  await refreshDefinitionViews("synthetic");
+  await fireEvent.click(await screen.findByTitle("Saved highlight set"));
+  await fireEvent.click(screen.getByRole("option", { name: "Review terms" }));
+  expect(screen.getByText("evidence").closest("mark")).toBeTruthy();
+  items = [];
+  await refreshDefinitionViews("synthetic");
+  expect(screen.queryByTitle("Saved highlight set")).toBeNull();
   const download = screen.getByRole("button", { name: "Download" });
   expect(download.closest("header")?.querySelector("h2")?.textContent).toBe("historical.txt");
   expect(screen.getByRole("region", { name: "Saved tags" })).toBeTruthy();
