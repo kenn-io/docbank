@@ -14,14 +14,14 @@ export class MissingTagError extends APIError {
   constructor(query: Query, cause: APIError) {
     const span = querySelection(query.text, cause.position);
     // The span covers only the value; the field before it is what the user sees and edits.
-    const field = span && (/[a-z_]+:\s*$/i.exec(query.text.slice(0, span.start))?.[0] ?? "");
+    const field =
+      span && (/[^]*\b((?:tag|saved)\s*:)/i.exec(query.text.slice(0, span.start))?.[1] ?? "");
     const id = cause.message.slice(missingTagPrefix.length);
     const key = query.filters.exclude_tag_ids?.includes(id) ? "exclude_tag_ids" : "tag_ids";
     super(
-      (span
-        ? `This search can't run because “${field}${query.text.slice(span.start, span.end)}” uses a tag that was deleted or renamed. In the search box, replace it with another tag, or remove it and any AND, OR, or NOT joining it.`
-        : `This search can't run because it filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${id}" in "${key}" in Filters JSON.`) +
-        " In Searches, also fix any saved search that uses this tag (Rename, then Edit as JSON), or it will fail again.",
+      span
+        ? `This search can't run because “${field}${query.text.slice(span.start, span.end)}” uses a tag that was deleted or renamed. Replace the deleted tag, or remove it and any AND, OR, or NOT joining it, where it's written: in the search box or, if the quoted term starts with “saved:”, inside that saved search (Searches, Rename, then Edit as JSON), keeping the “saved:” term. In Searches, also fix any saved search that uses this tag, or it will fail again.`
+        : `This search can't run because it filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${id}" in "${key}" in Filters JSON. In Searches, also fix any saved search that uses this tag (Rename, then Edit as JSON), or it will fail again.`,
       cause.status,
       cause.code,
       cause.position,

@@ -701,7 +701,7 @@ it.each([
   [
     { text: "", filters: { tag_ids: [tagID] } },
     undefined,
-    `This search can't run because it filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${tagID}" in "tag_ids" in Filters JSON.`,
+    `This search can't run because it filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${tagID}" in "tag_ids" in Filters JSON. In Searches, also fix any saved search that uses this tag (Rename, then Edit as JSON), or it will fail again.`,
   ],
   [
     {
@@ -712,17 +712,27 @@ it.each([
       },
     },
     undefined,
-    `This search can't run because it filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${tagID}" in "exclude_tag_ids" in Filters JSON.`,
+    `This search can't run because it filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${tagID}" in "exclude_tag_ids" in Filters JSON. In Searches, also fix any saved search that uses this tag (Rename, then Edit as JSON), or it will fail again.`,
   ],
   [
     { text: "lease AND tag:legal", syntax: "advanced" },
     { offset: 14, end: 19 },
-    "This search can't run because “tag:legal” uses a tag that was deleted or renamed. In the search box, replace it with another tag, or remove it and any AND, OR, or NOT joining it.",
+    "This search can't run because “tag:legal” uses a tag that was deleted or renamed. Replace the deleted tag, or remove it and any AND, OR, or NOT joining it, where it's written: in the search box or, if the quoted term starts with “saved:”, inside that saved search (Searches, Rename, then Edit as JSON), keeping the “saved:” term. In Searches, also fix any saved search that uses this tag, or it will fail again.",
+  ],
+  [
+    { text: "tag:(legal OR nothing)", syntax: "advanced" },
+    { offset: 5, end: 10 },
+    "This search can't run because “tag:legal” uses a tag that was deleted or renamed. Replace the deleted tag, or remove it and any AND, OR, or NOT joining it, where it's written: in the search box or, if the quoted term starts with “saved:”, inside that saved search (Searches, Rename, then Edit as JSON), keeping the “saved:” term. In Searches, also fix any saved search that uses this tag, or it will fail again.",
+  ],
+  [
+    { text: "name:lease AND tag:((kept OR nothing) AND NOT legal)", syntax: "advanced" },
+    { offset: 46, end: 51 },
+    "This search can't run because “tag:legal” uses a tag that was deleted or renamed. Replace the deleted tag, or remove it and any AND, OR, or NOT joining it, where it's written: in the search box or, if the quoted term starts with “saved:”, inside that saved search (Searches, Rename, then Edit as JSON), keeping the “saved:” term. In Searches, also fix any saved search that uses this tag, or it will fail again.",
   ],
   [
     { text: "lease AND saved:chosen", syntax: "advanced" },
     { offset: 16, end: 22 },
-    "This search can't run because “saved:chosen” uses a tag that was deleted or renamed. In the search box, replace it with another tag, or remove it and any AND, OR, or NOT joining it.",
+    "This search can't run because “saved:chosen” uses a tag that was deleted or renamed. Replace the deleted tag, or remove it and any AND, OR, or NOT joining it, where it's written: in the search box or, if the quoted term starts with “saved:”, inside that saved search (Searches, Rename, then Edit as JSON), keeping the “saved:” term. In Searches, also fix any saved search that uses this tag, or it will fail again.",
   ],
 ] as const)(
   "says how to fix a saved search whose tag is gone: %j",
@@ -743,11 +753,7 @@ it.each([
     });
     await fireEvent.click(await screen.findByRole("button", { name: "Searches" }));
     await fireEvent.click(await screen.findByRole("button", { name: "Run Newest" }));
-    expect(
-      await screen.findByText(
-        `${message} In Searches, also fix any saved search that uses this tag (Rename, then Edit as JSON), or it will fail again.`,
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText(message)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   },
 );
