@@ -288,6 +288,8 @@ func NewServer(d Deps) *Server {
 
 	registerMissLogRoutes(humaAPI, d)
 	registerReadRoutes(humaAPI, d) // Task 5 (stat-by-id lands in this task)
+	zipEntries := newZIPDirectories(d.Blobs)
+	registerZIPRoutes(humaAPI, d, zipEntries)
 	registerCollectionRoutes(humaAPI, d, g)
 	registerPeopleRebuildRoutes(humaAPI, d, g)
 	registerCollectionQualityRoutes(humaAPI, d)
@@ -376,7 +378,7 @@ func NewServer(d Deps) *Server {
 	registerTelemetryEvents(mux, d.TelemetryCapture)
 	registerWebUpload(mux, d.Cfg.Web.Enabled, d.WebURL, d, g, s.webSessions)
 	registerOriginalDownload(humaAPI, d, s.webDownloads)
-	registerWebDownload(mux, d.Cfg.Web.Enabled, d, s.webDownloads, s.hostedStaging, s.webSessions, s.termReports)
+	registerWebDownload(mux, d.Cfg.Web.Enabled, d, s.webDownloads, s.hostedStaging, s.webSessions, s.termReports, zipEntries)
 
 	queryHandler := photoHiddenMiddleware(http.Handler(mux))
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

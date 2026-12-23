@@ -8,7 +8,6 @@ import (
 	"image/png"
 	"io"
 	"os"
-	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -56,11 +55,7 @@ func readRedactionPDFPages(t *testing.T, data []byte) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	baseConfig := wazero.NewRuntimeConfig()
-	if runtime.GOOS == "darwin" {
-		baseConfig = wazero.NewRuntimeConfigInterpreter()
-	}
-	runtimeConfig := baseConfig.
+	runtimeConfig := wazero.NewRuntimeConfig().
 		WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesExceptionHandling).
 		WithMemoryLimitPages(8192).WithCloseOnContextDone(true)
 	pool, err := webassembly.Init(webassembly.Config{

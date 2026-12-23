@@ -32,7 +32,9 @@ original files or complete retained text instead, use
 3. Add your search expressions with an inclusive start and end date for each
    row, and choose **Simple** or **Advanced** [query syntax](searching.md).
 4. If needed, adjust the report timezone and coverage under **Options**, then
-   select **Create report**.
+   select **Create report**. If some documents lack searchable text, **Create
+   report** explains how to open **Options** and choose **Count available text**
+   (or, for a revised report, names the earlier report to reuse as a draft).
 5. If any dates need review, select **Review dates**, inspect the evidence, and
    enter a reason for each choice. When you interpret a date, provide both a
    date and a source timezone. When you finish, select
@@ -44,8 +46,9 @@ same search restores the terms you typed with fresh dates. The draft clears once
 the report runs or you choose **Cancel**.
 
 The vault automatically keeps the latest 100 requests and their compact
-outcomes under **Recent reports**. You can select **Use as draft** to copy an
-earlier request without its previous date choices. Drafts for selected
+outcomes (including each report's date range) under **Recent reports**. You can
+select **Use as draft** to copy an earlier request without its previous date
+choices. Drafts for selected
 documents keep their exact version identities even if the workspace refreshes,
 and a rename or move alone does not invalidate that content identity.
 

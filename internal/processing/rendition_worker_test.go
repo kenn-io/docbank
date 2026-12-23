@@ -536,6 +536,33 @@ func TestRenditionWorkerBuildSaveStopsOnFencedClaim(t *testing.T) {
 	require.Equal(t, 1, provider.calls)
 }
 
+func TestRenditionWorkerWakesOnEnqueue(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	fixture.profile = workerProcessingProfile(t, provider.Descriptor())
+	request := workerJobRequest(fixture.versionID, fixture.profile, provider.Descriptor())
+	grantWorkerConsent(t, fixture.catalog, request)
+	synctest.Test(t, func(t *testing.T) {
+		worker, err := NewRenditionWorker(RenditionWorkerConfig{
+			Catalog: fixture.catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
+			Gate: newTestOperationGate(), Owner: "rendition-wake", LeaseDuration: time.Minute,
+			IdleDelay: time.Second, Wake: fixture.catalog.RenditionQueued(),
+		})
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		require.NoError(t, supervisor.StartWorker("process:renditions", worker.Run))
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		synctest.Wait()
+		job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
+		require.NoError(t, err)
+		synctest.Wait()
+		current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.RenditionJobCompleted, current.State)
+	})
+}
+
 func TestRenditionWorkerTransientCatalogRetryCancelsCleanly(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)

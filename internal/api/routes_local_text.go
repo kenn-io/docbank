@@ -3,8 +3,12 @@ package api
 import (
 	"context"
 	"net/http"
+	"path/filepath"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/docbank/document/openaicompat"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
 )
 
@@ -25,6 +29,7 @@ type LocalTextStatus struct {
 type LocalTextPlanRequest struct {
 	Server string `json:"server" enum:"auto,local"`
 
+	EmbeddingAPIKeyFile string `json:"embedding_api_key_file,omitempty" minLength:"1" dependentRequired:"embedding_server,embedding_model,embedding_dimensions"`
 	EmbeddingServer     string `json:"embedding_server,omitempty"`
 	EmbeddingModel      string `json:"embedding_model,omitempty"`
 	EmbeddingDimensions int    `json:"embedding_dimensions,omitempty"`
@@ -35,6 +40,7 @@ type LocalTextApplyRequest struct {
 	PlanFingerprint string `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
 	Consent         bool   `json:"consent"`
 
+	EmbeddingAPIKeyFile string `json:"embedding_api_key_file,omitempty" minLength:"1" dependentRequired:"embedding_server,embedding_model,embedding_dimensions"`
 	EmbeddingServer     string `json:"embedding_server,omitempty"`
 	EmbeddingModel      string `json:"embedding_model,omitempty"`
 	EmbeddingDimensions int    `json:"embedding_dimensions,omitempty"`
@@ -84,6 +90,25 @@ func localTextPlanWithSize(ctx context.Context, d Deps, target processing.LocalT
 	return body, nil
 }
 
+func localTextTarget(ctx context.Context, server, endpoint, model string, dimensions int, keyFile string) (processing.LocalTextTarget, error) {
+	if keyFile != "" {
+		if err := requireLoopbackPeer(ctx, "Embedding key files require a loopback connection."); err != nil {
+			return processing.LocalTextTarget{}, err
+		}
+		if !filepath.IsAbs(keyFile) && !strings.HasPrefix(keyFile, "~/") {
+			return processing.LocalTextTarget{}, NewError(http.StatusUnprocessableEntity, "validation", "Embedding key file must be an absolute server path or start with ~/.")
+		}
+		key, err := config.ReadSecretFile(keyFile)
+		if err != nil {
+			return processing.LocalTextTarget{}, NewError(http.StatusUnprocessableEntity, "validation", "Embedding key file: "+err.Error())
+		}
+		if !openaicompat.ValidSecret(key) {
+			return processing.LocalTextTarget{}, NewError(http.StatusUnprocessableEntity, "validation", "Embedding key file must contain only the API key, using letters, digits, and -._~+/, with = only at the end.")
+		}
+	}
+	return processing.LocalTextTarget{Server: server, EmbeddingServer: endpoint, EmbeddingModel: model, EmbeddingDimensions: dimensions, EmbeddingAPIKeyFile: keyFile}, nil
+}
+
 func registerLocalTextRoutes(api huma.API, d Deps) {
 	type statusOutput struct{ Body LocalTextStatus }
 	huma.Register(api, huma.Operation{OperationID: "getLocalTextStatus", Method: http.MethodGet,
@@ -109,7 +134,11 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			if d.LocalText == nil {
 				return nil, processingUnavailable()
 			}
-			plan, err := localTextPlanWithSize(ctx, d, processing.LocalTextTarget{Server: input.Body.Server, EmbeddingServer: input.Body.EmbeddingServer, EmbeddingModel: input.Body.EmbeddingModel, EmbeddingDimensions: input.Body.EmbeddingDimensions})
+			target, err := localTextTarget(ctx, input.Body.Server, input.Body.EmbeddingServer, input.Body.EmbeddingModel, input.Body.EmbeddingDimensions, input.Body.EmbeddingAPIKeyFile)
+			if err != nil {
+				return nil, err
+			}
+			plan, err := localTextPlanWithSize(ctx, d, target)
 			if err != nil {
 				return nil, fromProcessingError(err)
 			}
@@ -127,7 +156,11 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			if d.LocalText == nil {
 				return nil, processingUnavailable()
 			}
-			report, err := d.LocalText.ReportLanes(ctx, processing.LocalTextTarget{Server: input.Body.Server, EmbeddingServer: input.Body.EmbeddingServer, EmbeddingModel: input.Body.EmbeddingModel, EmbeddingDimensions: input.Body.EmbeddingDimensions})
+			target, err := localTextTarget(ctx, input.Body.Server, input.Body.EmbeddingServer, input.Body.EmbeddingModel, input.Body.EmbeddingDimensions, input.Body.EmbeddingAPIKeyFile)
+			if err != nil {
+				return nil, err
+			}
+			report, err := d.LocalText.ReportLanes(ctx, target)
 			if err != nil {
 				return nil, fromProcessingError(err)
 			}
@@ -149,7 +182,11 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			if !input.Body.Consent {
 				return nil, fromProcessingError(processing.ErrConsentRequired)
 			}
-			plan, err := d.LocalText.ApplyTarget(ctx, processing.LocalTextTarget{Server: input.Body.Server, EmbeddingServer: input.Body.EmbeddingServer, EmbeddingModel: input.Body.EmbeddingModel, EmbeddingDimensions: input.Body.EmbeddingDimensions}, input.Body.PlanFingerprint)
+			target, err := localTextTarget(ctx, input.Body.Server, input.Body.EmbeddingServer, input.Body.EmbeddingModel, input.Body.EmbeddingDimensions, input.Body.EmbeddingAPIKeyFile)
+			if err != nil {
+				return nil, err
+			}
+			plan, err := d.LocalText.ApplyTarget(ctx, target, input.Body.PlanFingerprint)
 			if err != nil {
 				return nil, fromProcessingError(err)
 			}

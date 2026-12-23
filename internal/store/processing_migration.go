@@ -269,12 +269,13 @@ func (s *Store) migrateLegacyPlainTextTx(
 	}
 
 	queued := make(map[string]struct{})
+	singleBlob := blobHash != ""
 	for blobHash := range selectedByBlob {
-		_, migrated := eligible[blobHash]
-		if migrated {
-			if _, err := tx.ExecContext(ctx,
-				`DELETE FROM text_extraction_queue WHERE blob_hash=$1`, blobHash,
-			); err != nil {
+		if _, migrated := eligible[blobHash]; migrated {
+			if !singleBlob {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM text_extraction_queue WHERE blob_hash=$1`, blobHash); err != nil {
 				return LegacyMigrationReport{}, fmt.Errorf("clearing migrated legacy plain-text work: %w", err)
 			}
 			continue
@@ -294,8 +295,7 @@ func (s *Store) migrateLegacyPlainTextTx(
 			continue
 		}
 		queued[blobHash] = struct{}{}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO text_extraction_queue(blob_hash,next_attempt_at) VALUES($1,$2)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO text_extraction_queue(blob_hash,next_attempt_at) VALUES($1,$2)
 			ON CONFLICT(blob_hash) DO NOTHING`, blobHash, nowRFC3339(),
 		); err != nil {
 			return LegacyMigrationReport{}, fmt.Errorf("queueing legacy plain-text repair for %s: %w", blobHash, err)

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -77,11 +79,14 @@ func TestMailboxUploadReusesMatchingChunks(t *testing.T) {
 
 func TestMailboxImportReusesSourceWithSeparateJob(t *testing.T) {
 	setupVaultHome(t)
-	_, err := runCLI(t, "mkdir", "/Second")
-	require.NoError(t, err)
 	source := writeSourceFile(t, "synthetic.mbox", "From sender@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n")
+	_, err := runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/cases/Second", "--preview")
+	require.NoError(t, err)
+	_, err = runCLI(t, "ls", "/cases")
+	require.ErrorIs(t, err, store.ErrNotFound)
+
 	var jobs []store.MailboxJob
-	for _, flags := range [][]string{{}, {}, {"--job-id", "second", "--dest", "/Second"}} {
+	for _, flags := range [][]string{{}, {}, {"--job-id", "second", "--dest", "/cases/Second"}} {
 		command := newMailboxCommand()
 		var out bytes.Buffer
 		command.SetOut(&out)
@@ -98,4 +103,48 @@ func TestMailboxImportReusesSourceWithSeparateJob(t *testing.T) {
 	require.Equal(t, jobs[0].ContainerID, jobs[2].ContainerID)
 	require.NotEqual(t, jobs[0].Settings.DestinationID, jobs[2].Settings.DestinationID)
 	require.NotEqual(t, jobs[0].CollectionID, jobs[2].CollectionID)
+
+	_, err = runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/other/mail")
+	require.Error(t, err)
+	_, err = runCLI(t, "ls", "/other")
+	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestMailboxImportRejectsInvalidDestinationBeforeUpload(t *testing.T) {
+	setupVaultHome(t)
+	source := writeSourceFile(t, "synthetic.mbox", "From sender@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n")
+	_, err := runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/mail/../archive")
+	require.Error(t, err)
+
+	_, err = runCLI(t, "document", "add", source, "--dest", "/docs")
+	require.NoError(t, err)
+	_, err = runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/docs/synthetic.mbox")
+	require.ErrorIs(t, err, store.ErrNotDir)
+
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	_, err = c.MailboxContainer(t.Context(), "source")
+	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestMailboxDestinationsShareNewParent(t *testing.T) {
+	setupVaultHome(t)
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+
+	const imports = 8
+	errs := make([]error, imports)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range imports {
+		wg.Go(func() {
+			<-start
+			_, errs[i] = c.MailboxDestination(t.Context(), fmt.Sprintf("/shared/%d", i/2), "")
+		})
+	}
+	close(start)
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
 }

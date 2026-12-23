@@ -946,7 +946,7 @@ func startRenditionWorker(
 	worker, err := processing.NewRenditionWorker(processing.RenditionWorkerConfig{
 		Catalog: s, Blobs: blobs, Runtime: runtimes, Gate: gate,
 		Owner: fmt.Sprintf("daemon-rendition-worker-%d", index), LeaseDuration: 5 * time.Minute,
-		IdleDelay: time.Second, Logger: logger, Clock: renditionWorkerClock,
+		Wake: s.RenditionQueued(), IdleDelay: time.Second, Logger: logger, Clock: renditionWorkerClock,
 	})
 	if err != nil {
 		return fmt.Errorf("configuring rendition worker: %w", err)

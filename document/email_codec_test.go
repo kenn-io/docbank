@@ -108,7 +108,7 @@ func TestEmailBodyProfileIsCanonicalAndRecipeBound(t *testing.T) {
 	current, err := EmailBodyProfileV1(recipe)
 	require.NoError(t, err)
 	require.Equal(t, 18, current.Rendition.MaxUnits)
-	for _, revision := range []int{-1, 0, 6} {
+	for _, revision := range []int{-1, 0, 7} {
 		recipe.ImplementationRevision = revision
 		_, err = EmailBodyProfileV1(recipe)
 		require.ErrorContains(t, err, "unsupported")

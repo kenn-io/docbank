@@ -22,6 +22,7 @@ import (
 	xdraw "golang.org/x/image/draw"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/blob"
 )
 
 const (
@@ -130,7 +131,7 @@ func ProduceVisualPreviewForRecipe(
 		SourceSHA256:    target.SourceSHA256,
 		Recipe:          recipe,
 	}
-	if err := verifySeekableSource(ctx, source, target.SourceSHA256, target.Size); err != nil {
+	if err := blob.VerifySeekableSource(ctx, source, target.SourceSHA256, target.Size); err != nil {
 		return VisualPreviewProduct{}, sourceContentUnavailable(
 			fmt.Errorf("verifying visual preview source: %w", err))
 	}
