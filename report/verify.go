@@ -190,6 +190,15 @@ func verifyFrameEvidence(ctx context.Context, budget Budget, frame Frame) error 
 		}
 	}
 	groups := newRelationGroups()
+	reps, err := RecordIndexes(frame.Members)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidPacket, err)
+	}
+	for i, rep := range reps {
+		if i != rep {
+			groups.join(frame.Members[i].Identity, frame.Members[rep].Identity)
+		}
+	}
 	for _, relation := range frame.Relations {
 		if relation.Parent.NodeID <= 0 || relation.Child.NodeID <= 0 ||
 			!validSHA256(relation.Parent.SHA256) || !validSHA256(relation.Child.SHA256) ||
@@ -326,7 +335,7 @@ func VerifyBundle(ctx context.Context, budget Budget, input io.Reader, size int6
 		if dates[i].Document != item.Identity {
 			return Verification{}, ErrInvalidPacket
 		}
-		frame.Members[i] = Member{Identity: item.Identity, Kind: item.Kind, FamilyID: item.FamilyID,
+		frame.Members[i] = Member{RecordID: item.RecordID, RequiredText: item.RequiredText, Identity: item.Identity, Kind: item.Kind, FamilyID: item.FamilyID,
 			CollectionWitnesses: item.CollectionWitnesses, Coverage: item.Coverage,
 			Selection: item.Selection, RawMatches: item.RawMatches, Eligible: item.Eligible,
 			Hits: item.Hits, Candidates: dates[i].Candidates}

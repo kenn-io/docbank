@@ -135,23 +135,10 @@ func Calculate(ctx context.Context, budget Budget, frame Frame) (_ Result, err e
 		if dateErr != nil {
 			return Result{}, fmt.Errorf("member %d has invalid selected date: %w", index, dateErr)
 		}
-		included, leftOut := false, false
 		for row := range request.Terms {
 			eligible := !date.Before(dateStarts[row]) && !date.After(dateEnds[row])
 			result.Frame.Members[index].Eligible[row] = eligible
 			result.Frame.Members[index].Hits[row] = eligible && member.RawMatches[row]
-			if eligible {
-				included = true
-				chargeCoverageMember(&result.Frame.RowCoverage[row], member)
-			} else if member.RawMatches[row] {
-				leftOut = true
-			}
-		}
-		if leftOut && member.Selection.Mode == "automatic" && isFallbackDate(member.Selection) {
-			result.FallbackLeftOut++
-		}
-		if included {
-			chargeCoverageMember(&result.Frame.Coverage, member)
 		}
 	}
 	for _, relation := range frame.Relations {
@@ -162,12 +149,69 @@ func Calculate(ctx context.Context, budget Budget, frame Frame) (_ Result, err e
 		}
 	}
 
+	reps, err := RecordIndexes(frame.Members)
+	if err != nil {
+		return Result{}, err
+	}
+	counted := make([]*Member, memberCount)
+	required := make([]bool, memberCount)
+	for i, m := range result.Frame.Members {
+		rep := reps[i]
+		if request.SelectedDocuments != nil || m.RecordID == "" {
+			counted[i] = &result.Frame.Members[i]
+			continue
+		}
+		record := counted[rep]
+		if record == nil {
+			if _, err := scratch.Reserve(ctx, int64(512+2*terms)); err != nil {
+				return Result{}, err
+			}
+			record = new(Member)
+			counted[rep] = record
+			*record = result.Frame.Members[rep]
+			record.RawMatches = make([]bool, terms)
+			record.Hits = make([]bool, terms)
+			record.Coverage.SearchState = "missing"
+		}
+		if m.RequiredText && !required[rep] {
+			required[rep] = true
+			record.Coverage.SearchState = StateComplete
+		}
+		if m.RequiredText && m.Coverage.SearchState != StateComplete || !required[rep] && m.Coverage.SearchState == StateComplete {
+			record.Coverage.SearchState = m.Coverage.SearchState
+		}
+		if m.Coverage.FamilyState != StateComplete {
+			record.Coverage.FamilyState = m.Coverage.FamilyState
+		}
+		for row, hit := range m.RawMatches {
+			if hit {
+				record.RawMatches[row] = true
+				record.Hits[row] = record.Eligible[row]
+			}
+		}
+	}
 	hitCount := make([]int, memberCount)
-	for index, member := range result.Frame.Members {
-		for _, hit := range member.Hits {
+	for index, member := range counted {
+		if member == nil {
+			continue
+		}
+		included, leftOut := false, false
+		for row, hit := range member.Hits {
+			if member.Eligible[row] {
+				included = true
+				chargeCoverageMember(&result.Frame.RowCoverage[row], *member)
+			} else if member.RawMatches[row] {
+				leftOut = true
+			}
 			if hit {
 				hitCount[index]++
 			}
+		}
+		if leftOut && member.Selection.Mode == "automatic" && isFallbackDate(member.Selection) {
+			result.FallbackLeftOut++
+		}
+		if included {
+			chargeCoverageMember(&result.Frame.Coverage, *member)
 		}
 	}
 	for row := range request.Terms {
@@ -175,7 +219,10 @@ func Calculate(ctx context.Context, budget Budget, frame Frame) (_ Result, err e
 			return Result{}, err
 		}
 		flags := make([]familyFlags, len(families))
-		for index, member := range result.Frame.Members {
+		for index, member := range counted {
+			if member == nil {
+				continue
+			}
 			if index%1024 == 0 {
 				if err := ctx.Err(); err != nil {
 					return Result{}, err
@@ -199,7 +246,10 @@ func Calculate(ctx context.Context, budget Budget, frame Frame) (_ Result, err e
 				family.competitor = true
 			}
 		}
-		for index, member := range result.Frame.Members {
+		for index, member := range counted {
+			if member == nil {
+				continue
+			}
 			if !member.Eligible[row] {
 				continue
 			}
@@ -235,4 +285,28 @@ func chargeCoverageMember(coverage *Coverage, member Member) {
 
 func isFallbackDate(selection DateSelection) bool {
 	return selection.Reason == "vault_addition" || selection.Reason == "recorded_fallback"
+}
+
+// RecordIndexes maps each file to its representative, including for family grouping.
+func RecordIndexes(members []Member) ([]int, error) {
+	byVersion := make(map[string]int)
+	for i, m := range members {
+		if m.RecordID != "" && m.RecordID == m.Identity.VersionID {
+			byVersion[m.RecordID] = i
+		}
+	}
+	reps := make([]int, len(members))
+	for i, m := range members {
+		reps[i] = i
+		if m.RecordID != "" {
+			rep, ok := byVersion[m.RecordID]
+			if !ok {
+				return nil, errors.New("missing report record representative")
+			}
+			reps[i] = rep
+		} else if m.RequiredText {
+			return nil, errors.New("required text lacks a report record")
+		}
+	}
+	return reps, nil
 }

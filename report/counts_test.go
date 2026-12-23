@@ -235,3 +235,24 @@ func TestFallbackLeftOut(t *testing.T) {
 		})
 	}
 }
+
+func TestCountsRequireSuppliedText(t *testing.T) {
+	frame := oracleFrame()
+	frame.Members = frame.Members[:2]
+	frame.Relations = nil
+	for i := range frame.Members {
+		frame.Members[i].RecordID = "v1"
+	}
+	frame.Members[1].RequiredText = true
+	frame.Members[1].Coverage.SearchState = "missing"
+	budget := NewBudget(1 << 20)
+	defer func() { _ = budget.Close() }()
+	result, err := Calculate(t.Context(), budget, frame)
+	if err != nil || result.Frame.Coverage.MissingText != 1 || result.Counts[0].UniqueHits != 0 || result.Counts[1].Hits != 1 || result.Frame.Members[0].Hits[1] {
+		t.Fatalf("coverage=%+v counts=%+v err=%v", result.Frame.Coverage, result.Counts, err)
+	}
+	frame.Members[1].RecordID = "absent"
+	if _, err := Calculate(t.Context(), budget, frame); err == nil {
+		t.Fatal("accepted missing representative")
+	}
+}

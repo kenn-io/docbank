@@ -136,10 +136,12 @@ func readTermReportFamilies(ctx context.Context, q metadataQuerier, budget repor
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	if len(keys) == 0 {
-		return nil
-	}
 	groups := newTermRelationGroups()
+	for _, m := range frame.Members {
+		if m.RecordID != "" && m.RecordID != m.Identity.VersionID {
+			groups.join(m.RecordID, m.Identity.VersionID)
+		}
+	}
 	incomplete := make(map[string]bool)
 	childParents := make(map[string]int)
 	var publication emailDocumentPublicationRecord

@@ -142,6 +142,8 @@ type CollectionWitness struct {
 // Member is one frozen document with retained evidence and one bit per term in
 // RawMatches, Eligible, and Hits. Calculate derives the latter two slices.
 type Member struct {
+	RecordID            string              `json:"record_id,omitempty"`
+	RequiredText        bool                `json:"required_text,omitzero"`
 	Coverage            MemberCoverage      `json:"coverage"`
 	Identity            Identity            `json:"identity"`
 	Kind                string              `json:"kind"`

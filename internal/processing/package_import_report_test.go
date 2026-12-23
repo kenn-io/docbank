@@ -1,0 +1,127 @@
+package processing
+
+import (
+	"bytes"
+	"testing"
+	_ "time/tzdata"
+
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/report"
+)
+
+func TestPackageTermReport(t *testing.T) {
+	t.Parallel()
+	checkPackageTermReport(t, sqlitePackageImportCatalog)
+}
+
+func postgresPackageReportCatalog(t *testing.T, _ string) *store.Store {
+	t.Helper()
+	return postgresProcessingStore(t)
+}
+
+func TestPackageTermReportPostgres(t *testing.T) {
+	t.Parallel()
+	checkPackageTermReport(t, postgresPackageReportCatalog)
+}
+
+func importReportRecords(t *testing.T, open openPackageImportCatalog, families ...loadfile.Family) *packageImportTestEnv {
+	t.Helper()
+	env := buildPackageImportPages(t, open, 3, false, 0, true, "", nil, packageReportDates, families...)
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "complete", mustPackage(t, env).State)
+	for i, content := range env.Contents {
+		for _, data := range [][]byte{content, []byte("Synthetic supplied text " + string(rune('A'+i)) + "\n")} {
+			require.NoError(t, env.Catalog.RecordExtraction(t.Context(), store.ExtractionResult{BlobHash: packageImportTestHash(data), Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: string(data)}))
+		}
+	}
+	_, err = env.Catalog.MigrateLegacyPlainText(t.Context())
+	require.NoError(t, err)
+	return env
+}
+
+func packageReportRequest(term string) report.Request {
+	return report.Request{Version: 1, AllDocuments: true, Timezone: "UTC", CoverageMode: "available_only", Terms: []report.Term{{Number: 1, Expression: term, Syntax: "simple", Dates: report.DateRange{Start: "1900-01-01", End: "2099-12-31"}}}}
+}
+
+func packageReport(t *testing.T, env *packageImportTestEnv, req report.Request) report.Result {
+	t.Helper()
+	ctx := t.Context()
+	budget := report.NewBudget(32 << 20)
+	defer func() { _ = budget.Close() }()
+	svc := store.ReportService{Source: env.Catalog, Budget: budget, Text: store.CapturedReportTextReader{Open: env.Blobs.OpenStreamContext}}
+	frame, err := svc.Prepare(ctx, req)
+	require.NoError(t, err)
+	result, err := svc.Finalize(ctx, frame, nil)
+	require.NoError(t, err)
+	packet, err := report.BuildBundle(ctx, budget, result)
+	require.NoError(t, err)
+	check, err := report.VerifyBundle(ctx, budget, bytes.NewReader(packet), int64(len(packet)))
+	require.NoError(t, err)
+	require.True(t, check.InternallyConsistent)
+	return result
+}
+
+func checkPackageTermReport(t *testing.T, open openPackageImportCatalog) {
+	t.Helper()
+	env := importReportRecords(t, open)
+	req := packageReportRequest("synthetic")
+	all := packageReport(t, env, req)
+	require.Len(t, all.Frame.Members, 6)
+	require.Len(t, all.Frame.Texts, 6)
+	for _, m := range all.Frame.Members {
+		require.True(t, m.Hits[0])
+		require.NotEmpty(t, m.RecordID)
+	}
+	counts := all.Counts[0]
+	require.Equal(t, int64(3), counts.Hits)
+	require.Equal(t, int64(3), counts.UniqueHits)
+	require.Equal(t, int64(3), counts.UniqueFamilies)
+	req.AllDocuments = false
+	req.CollectionIDs = []string{mustPackage(t, env).IngestID}
+	req.Terms[0].Expression = "supplied"
+	require.Equal(t, int64(3), packageReport(t, env, req).Counts[0].Hits)
+	req = packageReportRequest("synthetic")
+	req.AllDocuments = false
+	nodes, err := env.Catalog.Children(t.Context(), env.Catalog.RootID())
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+	nodes, err = env.Catalog.Children(t.Context(), nodes[0].ID)
+	require.NoError(t, err)
+	require.Len(t, nodes, 6)
+	req.CollectionIDs = nil
+	req.SelectedDocuments = &report.SelectedDocuments{}
+	for _, n := range nodes {
+		req.SelectedDocuments.Documents = append(req.SelectedDocuments.Documents, report.Identity{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash})
+	}
+	req.Terms[0].Expression = "synthetic"
+	require.Equal(t, int64(6), packageReport(t, env, req).Counts[0].Hits)
+}
+
+func packageReportDates(records []loadfile.Record, mapping *loadfile.Mapping) {
+	for i := range records {
+		add := func(column, key, value string, ordinal int) {
+			claim, _ := loadfile.ParseTimeClaim(value, loadfile.Profile{})
+			records[i].Fields = append(records[i].Fields, loadfile.Field{Column: column, Canonical: key, Ordinal: ordinal, Raw: value, Value: loadfile.Value{Kind: "time", Time: &claim}})
+		}
+		add("DATESENT", "loadfile.date.sent", "2024-03-01", 1)
+		add("PRIVATE_DATE", "loadfile.date.document", "2020-01-01", 2)
+		if i == 0 {
+			add("TIMESENT", "loadfile.time.sent", "2024-03-01T00:30:00Z", 3)
+		}
+		if i == 2 {
+			add("TIMESENT", "loadfile.time.sent", "2024-03-01T00:30:00", 3)
+		}
+		if i == 1 {
+			add("PRIVATE_TIME", "loadfile.time.sent", "2024-03-01T00:30:00Z", 4)
+		}
+	}
+	mapping.Columns = []loadfile.MappingColumn{
+		{Source: "PRIVATE_DATE", SourceOrdinal: new(2), Canonical: new("loadfile.date.document"), Sensitive: true},
+		{Source: "PRIVATE_TIME", SourceOrdinal: new(4), Canonical: new("loadfile.time.sent"), Sensitive: true},
+	}
+}
