@@ -698,27 +698,40 @@ it("drops a Sort by change that a saved search replaced", async () => {
 });
 
 it.each([
-  ["invalid_query", { text: "", filters: { tag_ids: [tagID] } }, undefined, tagID],
   [
-    "unknown_query_reference",
-    { text: "tag:legal", syntax: "advanced" },
-    { offset: 0, end: 9 },
-    "tag:legal",
+    { text: "", filters: { tag_ids: [tagID] } },
+    undefined,
+    'This search filters by a tag that was deleted. To remove it, choose Filter, open More, and delete "tag_ids" from Filters JSON.',
+  ],
+  [
+    {
+      text: "",
+      filters: { tag_ids: [tagID], exclude_tag_ids: ["44444444-4444-4444-8444-444444444444"] },
+    },
+    undefined,
+    'This search filters by a tag that was deleted. To clear the tag filters, choose Filter, open More, and delete "tag_ids" and "exclude_tag_ids" from Filters JSON.',
+  ],
+  [
+    { text: "lease AND tag:legal", syntax: "advanced" },
+    { offset: 14, end: 19 },
+    "This search uses a tag that was deleted or renamed. In the search box, remove or replace “tag:legal”, then search again.",
   ],
 ] as const)(
-  "explains a missing saved tag instead of retrying %s",
-  async (code, query, position, filter) => {
+  "says how to fix a saved search whose tag is gone: %j",
+  async (query, position, message) => {
     const fetch = startWithFolder(canonicalQuery(parseQuery(JSON.stringify(query))));
     const backend = fetch.getMockImplementation()!;
     fetch.mockImplementation(async (input, init) => {
       if (String(input) === "/api/v1/workspace/queries")
-        return Response.json({ code, detail: "unknown tag reference", position }, { status: 422 });
+        return Response.json(
+          { code: "invalid_query", detail: "unknown tag reference", position },
+          { status: 422 },
+        );
       return backend(input, init);
     });
     await fireEvent.click(await screen.findByRole("button", { name: "Searches" }));
     await fireEvent.click(await screen.findByRole("button", { name: "Run Newest" }));
-    const alert = await screen.findByText(/Remove or replace/);
-    expect(alert.textContent).toContain(filter);
+    expect(await screen.findByText(message)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   },
 );

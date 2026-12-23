@@ -11,16 +11,16 @@ import {
 export class MissingTagError extends APIError {
   constructor(query: Query, cause: APIError) {
     const span = querySelection(query.text, cause.position);
-    const term = span && query.text.slice(span.start, span.end);
-    const filters = query.filters;
-    const ids = [...(filters.tag_ids ?? []), ...(filters.exclude_tag_ids ?? [])];
-    const filter = term
-      ? `“${term}”`
-      : ids.length === 1
-        ? `the tag filter for ${ids[0]}`
-        : "the missing tag filter";
+    // The span covers only the value; the field before it is what the user sees and edits.
+    const field = span && (/[a-z_]+:\s*$/i.exec(query.text.slice(0, span.start))?.[0] ?? "");
+    const { tag_ids = [], exclude_tag_ids = [] } = query.filters;
+    const keys = [tag_ids.length && '"tag_ids"', exclude_tag_ids.length && '"exclude_tag_ids"'];
+    const goal =
+      tag_ids.length + exclude_tag_ids.length === 1 ? "remove it" : "clear the tag filters";
     super(
-      `This search uses a tag that no longer exists. Remove or replace ${filter} before running it again.`,
+      span
+        ? `This search uses a tag that was deleted or renamed. In the search box, remove or replace “${field}${query.text.slice(span.start, span.end)}”, then search again.`
+        : `This search filters by a tag that was deleted. To ${goal}, choose Filter, open More, and delete ${keys.filter(Boolean).join(" and ")} from Filters JSON.`,
       cause.status,
       cause.code,
       cause.position,
