@@ -55,7 +55,9 @@ func (f *pdfReportFixture) capture(t *testing.T, request report.Request) (report
 	packet := filepath.Join(t.TempDir(), "report.zip")
 	out := mustCLI(t, "search-export", "create", "--input",
 		writeSourceFile(t, "request.json", string(encoded)), "--output", packet)
-	parentID := reportIDFromOutput(t, out)
+	idPattern := regexp.MustCompile(`\b[0-9a-f]{48}\b`)
+	parentID := idPattern.FindString(out)
+	require.NotEmpty(t, parentID, out)
 	parent := showReport(t, parentID)
 	require.Equal(t, "needs_review", parent.State, "%+v", parent)
 	require.EqualValues(t, 1, parent.UnresolvedDates)
@@ -92,19 +94,12 @@ func (f *pdfReportFixture) capture(t *testing.T, request report.Request) (report
 	require.NoError(t, err)
 	out = mustCLI(t, "search-export", "revise", parentID, "--choices",
 		writeSourceFile(t, "choices.json", string(encoded)), "--output", packet)
-	child := showReport(t, reportIDFromOutput(t, out))
+	child := showReport(t, idPattern.FindString(out))
 	require.Equal(t, parentID, child.ParentID)
 	require.Equal(t, parent.ExpiresAt, child.ExpiresAt)
 	require.Equal(t, parent, showReport(t, parentID), "review must leave the parent unchanged")
 	f.assertReport(t, child, packet)
 	return child, packet
-}
-
-func reportIDFromOutput(t *testing.T, output string) string {
-	t.Helper()
-	id := regexp.MustCompile(`\b[0-9a-f]{48}\b`).FindString(output)
-	require.NotEmpty(t, id, output)
-	return id
 }
 
 func showReport(t *testing.T, id string) report.Summary {

@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -160,7 +161,9 @@ func captureFamilyCLI(t *testing.T, request report.Request) familyReportObservat
 	packet := filepath.Join(t.TempDir(), "report.zip")
 	out := mustCLI(t, "search-export", "create", "--input",
 		writeSourceFile(t, "request.json", string(encoded)), "--output", packet)
-	return familyReportObservation{summary: showReport(t, reportIDFromOutput(t, out)), packet: packet}
+	id := regexp.MustCompile(`\b[0-9a-f]{48}\b`).FindString(out)
+	require.NotEmpty(t, id, out)
+	return familyReportObservation{summary: showReport(t, id), packet: packet}
 }
 
 func verifyFamilyPackets(t *testing.T, paths ...string) {
