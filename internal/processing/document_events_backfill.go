@@ -216,9 +216,6 @@ func drainRestoreEvents(ctx context.Context, catalog restoreEventCatalog) error 
 			break
 		}
 		if len(targets) == 0 {
-			if firstFailure == nil {
-				return nil
-			}
 			break
 		}
 		// Leave rolled-back pages pending for the normal per-version retry drain.
@@ -226,6 +223,9 @@ func drainRestoreEvents(ctx context.Context, catalog restoreEventCatalog) error 
 			firstFailure = err
 		}
 		after = backfill.Key(targets[len(targets)-1])
+	}
+	if firstFailure == nil || ctx.Err() != nil {
+		return firstFailure
 	}
 	slog.WarnContext(ctx, "retrying pending timeline entries individually", "error", firstFailure)
 	if err := backfill.Run(ctx); err != nil {

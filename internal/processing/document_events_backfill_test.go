@@ -3,6 +3,7 @@ package processing
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,6 +16,20 @@ import (
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
+
+//nolint:paralleltest // Replaces the process-wide default logger.
+func TestDocumentEventRestoreCancellationDoesNotWarnAboutRetries(t *testing.T) {
+	catalog := openDocumentEventTestStore(t)
+	var logged strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, drainRestoreEvents(ctx, catalog), context.Canceled)
+	require.NotContains(t, logged.String(), "retrying pending timeline entries individually")
+}
 
 func TestDocumentEventRestoreDrainPublishesAnEmptyVault(t *testing.T) {
 	t.Parallel()
