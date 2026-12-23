@@ -180,8 +180,8 @@ func TestPDFTextPageReadFailures(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			p, err := New(Profile{MaxDocumentBytes: 1 << 20, MaxPages: 2})
 			require.NoError(t, err)
-			p.readPage = func(context.Context, []byte, int, int64, int) (pdfproduction.PDFTextPage, error) {
-				return pdfproduction.PDFTextPage{}, test.err
+			p.readPages = func(context.Context, []byte, int, int64, int, func(pdfproduction.PDFTextPage) (int, error)) error {
+				return test.err
 			}
 			upload := newTestUpload(mediatest.PDFTextPages([]string{"sample"}, false))
 			_, err = p.Render(t.Context(), upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))

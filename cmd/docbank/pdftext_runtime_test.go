@@ -264,9 +264,6 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 	prepared, err := daemon.PrepareNativePDF(ctx, processing.RedactionPreparationRequest{Selection: store.PageBinding{NodeID: redactionNode.ID, Revision: redactionNode.Revision, Source: document.PageSource{VersionID: redactionNode.CurrentVersionID, SHA256: redactionNode.BlobHash, Size: redactionNode.Size}}})
 	require.NoError(t, err)
 	require.Equal(t, "SECRET KEEP SECRET", prepared.Map.Text)
-	status, err = daemon.ProcessingStatus(ctx, first.Job.ID)
-	require.NoError(t, err)
-	require.Equal(t, "running", status.State)
 
 	plain, err := daemon.API().ResolvePath(ctx, &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/concurrent/ordinary.txt"}})
 	require.NoError(t, err)
@@ -278,9 +275,6 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 	plainStatus, err := daemon.ProcessingStatus(ctx, plainJob.ID)
 	require.NoError(t, err)
 	require.Equal(t, "completed", plainStatus.State)
-	status, err = daemon.ProcessingStatus(ctx, first.Job.ID)
-	require.NoError(t, err)
-	require.Equal(t, "running", status.State)
 
 	_, err = stream.Next()
 	require.NoError(t, err)

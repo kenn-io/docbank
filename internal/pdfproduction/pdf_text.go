@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"math"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -18,6 +19,7 @@ import (
 )
 
 // PDFTextPolicy binds extraction behavior to the pinned engine and resource policy.
+// Keep per-page-lease in the fingerprint so existing profiles and indexed text stay valid.
 const PDFTextPolicy = "pdftext/v1:count-before-get;native-zero-omissions;empty-text-omissions;remove-U+FFFE-and-controls-except-LF-CR-tab;literal-markdown;per-page-lease;memory=512MiB;execution=60s;rss=1GiB;text-only-admission;" + wasmSHA256
 
 // PDFTextPage contains the native character count before any text normalization.
@@ -27,27 +29,43 @@ type PDFTextPage struct {
 	Text       string
 }
 
-// ReadPDFTextPage opens verified bytes in a fresh bounded runtime. Waiting for
-// another job's lease uses the caller's context; execution gets the page deadline.
-func ReadPDFTextPage(ctx context.Context, data []byte, index int, maxPages int64, maxBytes int) (result PDFTextPage, resultErr error) {
+// ReadPDFTextPages visits consecutive pages starting at first. The visitor returns
+// the next page's byte limit. Resume at the next unread page after the lease ends.
+func ReadPDFTextPages(ctx context.Context, data []byte, first int, maxPages int64, maxBytes int, visit func(PDFTextPage) (int, error)) error {
+	return readPDFTextPages(ctx, data, first, maxPages, maxBytes, time.Second, visit)
+}
+
+func readPDFTextPages(ctx context.Context, data []byte, first int, maxPages int64, maxBytes int, hold time.Duration, visit func(PDFTextPage) (int, error)) (resultErr error) {
 	e, err := openPageSession(ctx)
 	if err != nil {
-		return result, err
+		return err
 	}
 	defer func() { resultErr = errors.Join(resultErr, e.Close()) }()
-	err = e.withInstanceContext(ctx, func(_ context.Context, instance pdfium.Pdfium) error {
+	started := time.Now()
+	return e.withInstanceContext(ctx, func(ctx context.Context, instance pdfium.Pdfium) error {
 		doc, pages, err := openPDF(instance, data, maxPages)
 		if err != nil {
 			return err
 		}
-		if index < 0 || index >= pages {
+		if first < 0 || first >= pages {
 			return errors.New("PDF text page limit exceeded")
 		}
-		result, err = pageText(instance, doc, index, maxBytes)
-		result.Pages = pages
-		return err
+		for index := first; index < pages; index++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			page, err := pageText(instance, doc, index, maxBytes)
+			if err != nil {
+				return err
+			}
+			page.Pages = pages
+			maxBytes, err = visit(page)
+			if err != nil || time.Since(started) >= hold {
+				return err
+			}
+		}
+		return nil
 	})
-	return result, err
 }
 
 func normalizePDFText(text string) string {
