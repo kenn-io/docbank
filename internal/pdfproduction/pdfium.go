@@ -589,6 +589,11 @@ func (e *pdfiumEngine) withInstanceContext(ctx context.Context, fn func(context.
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(e.recipe.PageTimeoutSeconds)*time.Second)
 	defer cancel()
+	return e.runInstance(ctx, fn)
+}
+
+// runInstance uses the caller's execution budget for the lifetime of the WASM instance.
+func (e *pdfiumEngine) runInstance(ctx context.Context, fn func(context.Context, pdfium.Pdfium) error) (resultErr error) {
 	ctx, stop, err := watchRSS(ctx, e.recipe.QualifiedPeakRSSBytes, e.rssRead)
 	if err != nil {
 		return err

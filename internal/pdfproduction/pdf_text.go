@@ -42,7 +42,14 @@ func readPDFTextPages(ctx context.Context, data []byte, first int, maxPages int6
 	}
 	defer func() { resultErr = errors.Join(resultErr, e.Close()) }()
 	started := time.Now()
-	return e.withInstanceContext(ctx, func(ctx context.Context, instance pdfium.Pdfium) error {
+	// WASM retains its initialization context. Renew the timer between pages
+	// without replacing that context or extending the caller's deadline.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	budget := time.Duration(e.recipe.PageTimeoutSeconds) * time.Second
+	timer := time.AfterFunc(budget, func() { cancel(context.DeadlineExceeded) })
+	defer timer.Stop()
+	return e.runInstance(ctx, func(ctx context.Context, instance pdfium.Pdfium) error {
 		doc, pages, err := openPDF(instance, data, maxPages)
 		if err != nil {
 			return err
@@ -51,6 +58,9 @@ func readPDFTextPages(ctx context.Context, data []byte, first int, maxPages int6
 			return errors.New("PDF text page limit exceeded")
 		}
 		for index := first; index < pages; index++ {
+			if index != first {
+				timer.Reset(budget)
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -60,6 +70,9 @@ func readPDFTextPages(ctx context.Context, data []byte, first int, maxPages int6
 			}
 			page.Pages = pages
 			maxBytes, err = visit(page)
+			if !timer.Stop() {
+				return errors.Join(context.DeadlineExceeded, err)
+			}
 			if err != nil || time.Since(started) >= hold {
 				return err
 			}

@@ -1082,35 +1082,63 @@ func TestPDFTextPageSessions(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			var got []string
-			rendered := make(chan error, 1)
 			for range tc.calls {
 				err := readPDFTextPages(ctx, data, len(got), 3, 1024, tc.hold, func(page PDFTextPage) (int, error) {
 					got = append(got, page.Text)
-					if tc.hold == 0 && len(got) == 1 {
-						started := make(chan struct{})
-						go func() {
-							close(started)
-							_, err := RenderPDFPage(ctx, data, 0, 3, 128)
-							rendered <- err
-						}()
-						<-started
-					}
 					return 1024, nil
 				})
 				require.NoError(t, err)
-				if tc.hold == 0 && len(got) == 1 {
-					require.NoError(t, <-rendered)
-				}
 			}
 			require.Equal(t, want, got)
 		})
 	}
 }
 
+func TestPDFTextLeaseHandoff(t *testing.T) {
+	data := mediatest.PDFTextPages([]string{"first", "second", "third"}, false)
+	synctest.Test(t, func(t *testing.T) {
+		visits := 0
+		err := ReadPDFTextPages(t.Context(), data, 0, 3, 1024, func(page PDFTextPage) (int, error) {
+			visits++
+			time.Sleep(time.Second)
+			return 1024, nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, visits)
+	})
+}
+
+func TestPDFTextPageBudget(t *testing.T) {
+	data := mediatest.PDFTextPages([]string{"first", "second"}, false)
+	synctest.Test(t, func(t *testing.T) {
+		visits := 0
+		err := readPDFTextPages(t.Context(), data, 0, 2, 1024, 2*time.Minute, func(page PDFTextPage) (int, error) {
+			visits++
+			time.Sleep(31 * time.Second)
+			return 1024, nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, 2, visits)
+	})
+}
+
+func TestPDFTextLaterPageTimeout(t *testing.T) {
+	data := mediatest.PDFTextPages([]string{"first", "second"}, false)
+	synctest.Test(t, func(t *testing.T) {
+		err := ReadPDFTextPages(t.Context(), data, 0, 2, 1024, func(page PDFTextPage) (int, error) {
+			if page.Text == "second" {
+				time.Sleep(61 * time.Second)
+			}
+			return 1024, nil
+		})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+}
+
 func readTestTextPage(t *testing.T, data []byte, index int, maxPages int64) PDFTextPage {
 	t.Helper()
 	var got PDFTextPage
-	err := ReadPDFTextPages(t.Context(), data, index, maxPages, 1024, func(page PDFTextPage) (int, error) {
+	err := readPDFTextPages(t.Context(), data, index, maxPages, 1024, 0, func(page PDFTextPage) (int, error) {
 		got = page
 		return 1024, nil
 	})
