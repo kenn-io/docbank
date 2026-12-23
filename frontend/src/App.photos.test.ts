@@ -3337,7 +3337,8 @@ it("discards shared photo Undo when signing into a replacement web session", asy
 });
 
 // Opens Metadata over a vault with more keywords than one catalog page, loads the second page,
-// and opens the keyword list. `hold` makes the next first-page read wait until `release` is called.
+// and opens the keyword list. `hold` makes the next first-page read wait until `release` is called,
+// and later reads report the last keyword in use.
 async function openKeywordsPastFirstPage() {
   visit("/photos", { height: 200 });
   stubPhotoTimeline();
@@ -3360,7 +3361,10 @@ async function openKeywordsPastFirstPage() {
         return Response.json({ items: catalog, total: 3 });
       }
       if (url === "/api/v1/tags?limit=1000&offset=2")
-        return Response.json({ items: [last], total: 3 });
+        return Response.json({
+          items: [hold.active ? { ...last, revision: 2, assignment_count: 7 } : last],
+          total: 3,
+        });
     },
   });
   render(App);
@@ -3403,8 +3407,16 @@ it("keeps the open keyword list and every loaded page through a live pass", asyn
   expect(picker.getAttribute("aria-expanded")).toBe("true");
   hold.release!();
   await act(() => pass);
+  // The pass does not wait for the keyword read, so wait for the count that only it can bring.
+  await waitFor(() =>
+    expect(
+      within(within(inspector).getByRole("option", { name: /Beyond the first page/ })).getByText(
+        "7",
+        { exact: true },
+      ),
+    ).toBeTruthy(),
+  );
   expect(picker.getAttribute("aria-expanded")).toBe("true");
-  expect(within(inspector).getByRole("option", { name: /Beyond the first page/ })).toBeTruthy();
 });
 
 it("guards a Hidden draft while a status failure conceals its workspace", async () => {
