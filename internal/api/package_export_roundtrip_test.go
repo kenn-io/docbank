@@ -21,9 +21,6 @@ import (
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
-	"golang.org/x/text/encoding"
-	"golang.org/x/text/encoding/charmap"
-	"golang.org/x/text/encoding/unicode"
 )
 
 func TestPackageExportProfilesThroughPublicPreflightAndImport(t *testing.T) {
@@ -217,44 +214,25 @@ func TestPackageExportSelectedPDFThroughPublicImport(t *testing.T) {
 	}
 }
 
-func TestPackageExportDecodesSuppliedText(t *testing.T) {
+func TestPackageExportPreservesSuppliedText(t *testing.T) {
 	t.Parallel()
-	for name, codec := range map[string]encoding.Encoding{
-		"utf-8":        encoding.Nop,
-		"utf-16le":     unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM),
-		"windows-1252": charmap.Windows1252,
-	} {
-		t.Run(name, func(t *testing.T) {
-			source, catalog := newPackageTestServer(t)
-			root := syntheticPackageRoot(t)
-			dat := "þDOCIDþ\x14þNATIVEþ\x14þTEXTþ\r\n" +
-				"þDOC-Aþ\x14þNATIVES/DOC-A.pdfþ\x14þA.txtþ\r\n" +
-				"þDOC-Bþ\x14þNATIVES/DOC-B.pdfþ\x14þB.txtþ\r\n"
-			volume := filepath.Join(root, "VOL001")
-			opt, err := os.ReadFile(filepath.Join(volume, "DATA", "ab-package.opt"))
-			require.NoError(t, err)
-			first := "café contract"
-			if name == "utf-8" {
-				first = ""
-			}
-			for path, content := range map[string]string{"DATA/ab-package.dat": dat, "DATA/ab-package.opt": string(opt), "A.txt": first} {
-				data, err := codec.NewEncoder().Bytes([]byte(content))
-				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(filepath.Join(volume, path), data, 0o600))
-			}
-			second := "café"
-			if name == "utf-8" {
-				second = "original\x81"
-			}
-			wantSecond := second
-			if name == "utf-16le" {
-				second = "\ufeff" + second
-			}
-			require.NoError(t, os.WriteFile(filepath.Join(volume, "B.txt"), []byte(second), 0o600))
-			pkg, _ := importEncodedExportFixture(t, source, catalog, root, "dat-concordance-v1", nil, name)
+	source, catalog := newPackageTestServer(t)
+	root := syntheticPackageRoot(t)
+	dat := "þDOCIDþ\x14þNATIVEþ\x14þTEXTþ\r\n" +
+		"þDOC-Aþ\x14þNATIVES/DOC-A.pdfþ\x14þA.txtþ\r\n" +
+		"þDOC-Bþ\x14þNATIVES/DOC-B.pdfþ\x14þB.txtþ\r\n"
+	volume := filepath.Join(root, "VOL001")
+	require.NoError(t, os.WriteFile(filepath.Join(volume, "DATA", "ab-package.dat"), []byte(dat), 0o600))
+	const utf8Text = "café contract"
+	const windows1252Text = "caf\xe9"
+	require.NoError(t, os.WriteFile(filepath.Join(volume, "A.txt"), []byte(utf8Text), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(volume, "B.txt"), []byte(windows1252Text), 0o600))
+	pkg, _ := importExportFixture(t, source, catalog, root, "dat-concordance-v1", nil)
+	for _, profile := range []string{"export-csv-natives-v1", "export-dat-opt-images-v1"} {
+		t.Run(profile, func(t *testing.T) {
 			var archive bytes.Buffer
-			_, err = processing.WriteLoadFileExport(t.Context(), catalog.Store, catalog.Blobs,
-				processing.LoadFileExportRequest{SnapshotID: pkg.SnapshotID, SourcePackageID: pkg.PackageID, ProfileID: "export-csv-natives-v1"}, &archive)
+			_, err := processing.WriteLoadFileExport(t.Context(), catalog.Store, catalog.Blobs,
+				processing.LoadFileExportRequest{SnapshotID: pkg.SnapshotID, SourcePackageID: pkg.PackageID, ProfileID: profile}, &archive)
 			require.NoError(t, err)
 			extracted, err := loadfile.ExtractZIP(t.Context(), bytes.NewReader(archive.Bytes()), int64(archive.Len()))
 			require.NoError(t, err)
@@ -268,7 +246,7 @@ func TestPackageExportDecodesSuppliedText(t *testing.T) {
 				require.NoError(t, err)
 				texts = append(texts, string(content))
 			}
-			require.ElementsMatch(t, []string{first, wantSecond}, texts)
+			require.ElementsMatch(t, []string{utf8Text, windows1252Text}, texts)
 		})
 	}
 }
@@ -371,13 +349,8 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 // or preflight row in the destination vault.
 func importExportFixture(t *testing.T, srv *testServer, catalog *testStore, root, profile string, mapping []byte) (store.Package, []store.CollectionSnapshotMember) {
 	t.Helper()
-	return importEncodedExportFixture(t, srv, catalog, root, profile, mapping, "utf-8")
-}
-
-func importEncodedExportFixture(t *testing.T, srv *testServer, catalog *testStore, root, profile string, mapping []byte, encoding string) (store.Package, []store.CollectionSnapshotMember) {
-	t.Helper()
 	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
-		SourceKind: "root", SourceRef: root, Profile: profile, Encoding: encoding, Mapping: mapping,
+		SourceKind: "root", SourceRef: root, Profile: profile, Encoding: "utf-8", Mapping: mapping,
 	}))
 	preview := decodeRecorded[api.PackagePreflight](t, http.StatusOK, response)
 	require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
