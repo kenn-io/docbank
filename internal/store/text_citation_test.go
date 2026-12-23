@@ -1,6 +1,8 @@
 package store
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 	"uuid"
@@ -158,4 +160,20 @@ func TestRetainedTextCitationSuppression(t *testing.T) {
 	require.ErrorIs(t, err, document.ErrCitationUnavailable)
 	_, err = s.RetainedTextCitation(t.Context(), otherCitation)
 	require.NoError(t, err, "purge must not deny the unaffected shared attachment")
+}
+
+func TestRetainedTextChecksLegacySegments(t *testing.T) {
+	t.Parallel()
+	build := RenditionBuildRecord{
+		ProviderOperationID: legacyPlainTextProvider,
+		MarkdownChecksum:    fmt.Sprintf("%x", sha256.Sum256([]byte("one\ntwo"))),
+		LexicalSegments:     []RenditionLexicalSegmentRecord{{Text: "one\n"}, {Text: "two"}},
+	}
+	text, err := build.RetainedText()
+	require.NoError(t, err)
+	require.Equal(t, "one\ntwo", string(text.Inline))
+
+	build.LexicalSegments = build.LexicalSegments[:1]
+	_, err = build.RetainedText()
+	require.ErrorIs(t, err, document.ErrCitationIntegrity)
 }
