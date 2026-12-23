@@ -326,10 +326,14 @@ func TestSanitizedTextPositionsAcrossMaskAndLines(t *testing.T) {
 			if _, err := exec.LookPath("pdftotext"); err != nil {
 				t.Skip("optional Poppler unavailable")
 			}
-			cmd := exec.CommandContext(t.Context(), "pdftotext", "-bbox", "-", "-")
-			cmd.Stdin = bytes.NewReader(out.Bytes())
-			data, err := cmd.Output()
-			require.NoError(t, err)
+			help, _ := exec.CommandContext(t.Context(), "pdftotext", "-h").CombinedOutput()
+			if !strings.Contains(string(help), "-bbox ") {
+				t.Skip("installed pdftotext lacks Poppler's -bbox option")
+			}
+			file := filepath.Join(t.TempDir(), "sanitized.pdf")
+			require.NoError(t, os.WriteFile(file, out.Bytes(), 0600))
+			data, err := exec.CommandContext(t.Context(), "pdftotext", "-bbox", file, "-").CombinedOutput()
+			require.NoError(t, err, "%s", data)
 			var doc struct {
 				Words []struct {
 					Text  string  `xml:",chardata"`
