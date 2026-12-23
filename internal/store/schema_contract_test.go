@@ -15,6 +15,7 @@ import (
 
 	"github.com/sqlc-dev/meyer/lexer"
 	"github.com/sqlc-dev/meyer/token"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/canonical"
@@ -233,9 +234,6 @@ func TestStorageSchemaVersionContract(t *testing.T) {
 	records, err := loadSchemaContracts("testdata/schema-contracts")
 	require.NoError(t, err)
 	require.NoError(t, checkNightlySchemaCoverage(records, currentStorageSchemaVersion, releasedStorageSchemaVersions))
-	if slices.Contains(releasedStorageSchemaVersions, currentStorageSchemaVersion) {
-		t.Skip("current schema version is released")
-	}
 	for _, driver := range v090UpgradeDrivers() {
 		t.Run(driver.name, func(t *testing.T) {
 			db := schemaContractDB(t, driver.driver, schemaSQL)
@@ -253,6 +251,26 @@ func checkNightlySchemaCoverage(records []schemaContract, current int, supported
 		}
 	}
 	return nil
+}
+
+// A fixture stands in for the vaults users already have, so its layout must be
+// the one main recorded for that version. This catches a fixture saved after
+// the change that bumps the version, and a second record that would approve a
+// changed layout for a registered version.
+func TestReleasedSchemaFixturesMatchContracts(t *testing.T) {
+	t.Parallel()
+	records, err := loadSchemaContracts("testdata/schema-contracts")
+	require.NoError(t, err)
+	for _, record := range records {
+		fixture, registered := releasedSchemaFixtures[record.Version]
+		if !registered {
+			continue
+		}
+		for _, driver := range v090UpgradeDrivers() {
+			digest := schemaCatalogDigest(t, schemaContractDB(t, driver.driver, fixture))
+			assert.Equal(t, record.Digest, digest, "%s: the fixture for schema %d must have the layout main recorded; copy schema.sql from main before the bump", driver.name, record.Version)
+		}
+	}
 }
 
 func TestNightlySchemaCoverage(t *testing.T) {
