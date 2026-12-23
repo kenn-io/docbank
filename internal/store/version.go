@@ -529,8 +529,9 @@ func (s watchSourceState) Matches(hash string, size int64) bool {
 
 // WatchedTarget pairs the live file name with the last content seen by the watch.
 type WatchedTarget struct {
-	Name string
 	watchSourceState
+
+	Name string
 }
 
 // WatchTarget resolves a watched source before preparing its content.

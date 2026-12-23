@@ -97,7 +97,7 @@ func (s *Store) PendingWatchImports(ctx context.Context, watch string) ([]Node, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var nodes []Node
 	for rows.Next() {
 		n, err := scanNode(rows)
