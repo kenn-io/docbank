@@ -2718,10 +2718,18 @@ files and a disk makes each sync wait. The tests still make every sync. The
 directory stays the same between runs, so `go test` can reuse cached results.
 The wrapper also names a new directory in `DOCBANK_TEST_WASM_CACHE_DIR`. The
 `TestMain` of each package whose tests render PDFs calls
-`pdfiumtest.ShareCompiledCode`: the first test process compiles PDFium there
+`pdfproduction.ShareCompiledCodeFromEnv`: the first test process compiles PDFium there
 under a file lock, and the other processes load the compiled code. Add the
 call to a package whose tests start rendering PDFs. The CLI tests share one built
 `docbank` binary the same way.
+
+On macOS, that call also makes the test process run PDFium with wazero's
+compiler, even when no directory is named. macOS releases use wazero's slower
+interpreter, because the hardened runtime blocks compiled code. In
+`internal/pdfproduction`, `TestPDFiumInterpreterModeRenderTextAndVerify` renders,
+reads text and verifies a PDF with the interpreter on every platform, and
+`TestWazeroRuntimeConfigForOS` checks that macOS selects it. CLI tests that run
+the built `docbank` binary also use the interpreter on macOS.
 
 To run selected tests, pass packages and a Go test name pattern, for example:
 `make test TEST_PACKAGES=./internal/store TEST_RUN='^TestImportMetadata'`.
