@@ -70,7 +70,7 @@ func ParseDocumentDate(value string) (string, string, error) {
 	}
 	for _, date := range []string{from, to} {
 		if _, err := civil.ParseDate(date); err != nil {
-			return "", "", &DateError{Code: "invalid_date", Err: fmt.Errorf("%q is not a date; write a full day as YYYY-MM-DD", date)}
+			return "", "", &DateError{Code: "invalid_date", Err: fmt.Errorf("%q is not a real calendar day; write an existing date as YYYY-MM-DD", date)}
 		}
 	}
 	if from > to {

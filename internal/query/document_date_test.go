@@ -42,5 +42,5 @@ func TestDocumentDatePartialDateReason(t *testing.T) {
 	_, _, err := ParseDocumentDate("2025-07")
 	date, ok := errors.AsType[*DateError](err)
 	require.True(t, ok)
-	assert.Equal(t, `"2025-07" is not a date; write a full day as YYYY-MM-DD`, date.Err.Error())
+	assert.Equal(t, `"2025-07" is not a real calendar day; write an existing date as YYYY-MM-DD`, date.Err.Error())
 }
