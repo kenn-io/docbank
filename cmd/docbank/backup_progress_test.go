@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -51,6 +52,48 @@ func TestBackupRestoreInterruptWarnsBeforeRetry(t *testing.T) {
 			require.Contains(t, stderr.String(), "check the target before retrying")
 		})
 	}
+}
+
+func TestBackupRestoreSecondSignalStopsBlockedOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.Process.Signal cannot deliver os.Interrupt on Windows")
+	}
+	binary := buildDocbank(t)
+	disconnected := make(chan struct{})
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		// A stage label larger than the unread stderr pipe blocks the renderer.
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = io.WriteString(w, `{"type":"progress","progress":{"stage":"`+strings.Repeat("x", 2<<20)+`"}}`+"\n")
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+		close(disconnected)
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, binary, "backup", "restore", "--target", t.TempDir(), "--progress=plain")
+	stderr, err := child.StderrPipe()
+	require.NoError(t, err)
+	require.NoError(t, child.Start())
+	defer func() {
+		if child.ProcessState == nil {
+			cancel()
+			_ = child.Wait()
+		}
+	}()
+	_, err = io.ReadFull(stderr, make([]byte, 1))
+	require.NoError(t, err)
+	require.NoError(t, child.Process.Signal(os.Interrupt))
+	select {
+	case <-disconnected:
+	case <-ctx.Done():
+		t.Fatal("first interrupt did not cancel the restore request")
+	}
+	require.NoError(t, child.Process.Signal(syscall.SIGTERM))
+	require.Error(t, child.Wait())
+	status, ok := child.ProcessState.Sys().(syscall.WaitStatus)
+	require.True(t, ok)
+	require.Equal(t, syscall.SIGTERM, status.Signal())
 }
 
 func TestBackupProgressRendererPlain(t *testing.T) {

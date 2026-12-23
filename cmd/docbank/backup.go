@@ -377,11 +377,16 @@ The target must be empty unless --overwrite.`,
 		if len(args) == 1 {
 			opts.SnapshotID = args[0]
 		}
-		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		interrupt, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		// Restore default signal handling after the first interrupt so a
-		// second one can exit even if writing progress is blocked.
-		stopWatching := context.AfterFunc(ctx, stop)
+		ctx, cancel := context.WithCancel(cmd.Context())
+		defer cancel()
+		// Restore default signal handling before disconnecting so a second
+		// interrupt can exit even if writing progress is blocked.
+		stopWatching := context.AfterFunc(interrupt, func() {
+			stop()
+			cancel()
+		})
 		defer stopWatching()
 		var report api.BackupRestoreReport
 		if backupRestoreJSON {
