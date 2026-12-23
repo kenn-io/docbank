@@ -93,24 +93,30 @@ func ReportFound(ctx context.Context) {
 // early. Idle waits only on a timer and channels, so it runs on fake time in a
 // synctest bubble.
 func Idle(ctx context.Context, delay time.Duration, found bool) error {
-	return IdleUntil(ctx, delay, found, nil)
+	return IdleUntil(ctx, delay, found, nil).Err
+}
+
+// IdleResult reports whether the wake channel ended the wait.
+type IdleResult struct {
+	Woke bool
+	Err  error
 }
 
 // IdleUntil also ends the idle wait when work arrives.
-func IdleUntil(ctx context.Context, delay time.Duration, found bool, wake <-chan struct{}) error {
+func IdleUntil(ctx context.Context, delay time.Duration, found bool, wake <-chan struct{}) IdleResult {
 	settle, resume := Park(ctx, found)
 	defer resume()
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return IdleResult{Err: ctx.Err()}
 	case <-wake:
-		return nil
+		return IdleResult{Woke: true}
 	case <-timer.C:
-		return nil
+		return IdleResult{}
 	case <-settle:
-		return nil
+		return IdleResult{}
 	}
 }
 

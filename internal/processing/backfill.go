@@ -102,9 +102,6 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 		var err error
 		if !settled {
 			targets, err = b.List(ctx, cursor, b.Page)
-			if b.Wake != nil && len(targets) > 0 {
-				lastScan = time.Now()
-			}
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -137,18 +134,21 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 			// Only a completed scan reports no work to Settle. Targets in retry
 			// backoff become ready only with time.
 			jobs.ReportRetryPending(ctx, len(retries) > 0)
-			// Batch arrivals for one idle delay after a productive scan.
+			// Batch arrivals for one idle delay after a wake.
 			wake := b.Wake
 			delay := retries.waitDelay(b.now(), idleDelay)
 			if remaining := b.IdleDelay - time.Since(lastScan); wake != nil && remaining > 0 {
 				delay = min(delay, remaining)
 				wake = nil
 			}
-			if err := jobs.IdleUntil(ctx, delay, passFound, wake); err != nil {
-				return err
+			wait := jobs.IdleUntil(ctx, delay, passFound, wake)
+			if wait.Err != nil {
+				return wait.Err
 			}
-			passFound = false
-			passSucceeded = false
+			if wait.Woke {
+				lastScan = time.Now()
+			}
+			passFound, passSucceeded = false, false
 			idleDelay = min(idleDelay*2, maxIdleDelay)
 			continue
 		}

@@ -581,6 +581,35 @@ func retryKeys(retries backfillRetrySet) []string {
 	return keys
 }
 
+func TestBackfillBatchesEmptyWakeScans(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wake := make(chan struct{}, 1)
+		var batch batchScan
+		lane := batch.lane(wake)
+		lane.List = func(context.Context, string, int) ([]string, error) {
+			batch.scans.Add(1)
+			return nil, nil
+		}
+		go func() { _ = lane.Run(ctx) }()
+		synctest.Wait()
+		batch.revision.Add(1) // An unrelated write triggers the next scheduled scan.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, int32(2), batch.scans.Load())
+		for range 2 {
+			batch.revision.Add(1) // Oversized PDFs signal but yield no targets.
+			wake <- struct{}{}
+			synctest.Wait()
+			require.Equal(t, int32(3), batch.scans.Load())
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, int32(4), batch.scans.Load())
+	})
+}
+
 func TestBackfillWakesAfterIdleAndBatchesArrivals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

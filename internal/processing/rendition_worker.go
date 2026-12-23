@@ -367,7 +367,7 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 			found = true
 			continue
 		}
-		if err := jobs.IdleUntil(ctx, worker.idleDelay, found, worker.wake); err != nil {
+		if err := jobs.IdleUntil(ctx, worker.idleDelay, found, worker.wake).Err; err != nil {
 			return err
 		}
 		found = false
