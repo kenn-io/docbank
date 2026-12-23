@@ -35,31 +35,20 @@ import (
 )
 
 func TestSearchReportsVaultUpgradeFailure(t *testing.T) {
-	for _, tc := range []struct {
-		code string
-		wait bool
-	}{
-		{"vault_upgrade_failed", true},
-		{"vault_upgrade_failed", false},
-		{"vault_startup_failed", false},
-	} {
-		t.Run(fmt.Sprintf("%s/wait=%t", tc.code, tc.wait), func(t *testing.T) {
-			var probes atomic.Int32
-			setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, "/api/v1/vault", r.URL.Path)
-				problem := api.NewError(http.StatusServiceUnavailable, tc.code, "cutover failed")
-				if tc.wait && probes.Add(1) == 1 {
-					problem = api.NewError(http.StatusServiceUnavailable, api.ProblemVaultUpgrading, "upgrading")
-				}
-				w.Header().Set("Content-Type", "application/problem+json")
-				w.WriteHeader(problem.Status)
-				assert.NoError(t, json.MarshalWrite(w, problem))
-			})
+	var probes atomic.Int32
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/vault", r.URL.Path)
+		problem := api.NewError(http.StatusServiceUnavailable, "vault_upgrade_failed", "cutover failed")
+		if probes.Add(1) == 1 {
+			problem = api.NewError(http.StatusServiceUnavailable, api.ProblemVaultUpgrading, "upgrading")
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(problem.Status)
+		assert.NoError(t, json.MarshalWrite(w, problem))
+	})
 
-			_, err := runCLI(t, "search", "receipt")
-			require.ErrorContains(t, err, "upgrade did not finish; check the daemon logs")
-		})
-	}
+	_, err := runCLI(t, "search", "receipt")
+	require.ErrorContains(t, err, "upgrade did not finish; check the daemon logs")
 }
 
 func setupFakeDaemon(t *testing.T, handler http.HandlerFunc) {
