@@ -1207,11 +1207,17 @@
     .term-head {
       display: none;
     }
-    .term-row > span:first-child {
+    .term-row > span {
       grid-column: 1 / -1;
     }
-    .term-row > span:nth-child(3) {
+    .term-row > span:nth-child(3):has(+ span:not(:empty)) {
       grid-column: 1;
+    }
+    .term-row > span:nth-child(4) {
+      grid-column: 2;
+    }
+    .term-row > span:empty {
+      display: none;
     }
     .term-row :global(.kit-select-dropdown) {
       max-width: none;
