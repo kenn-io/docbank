@@ -2795,11 +2795,19 @@ approvals, token permissions, and secrets remain separate controls.
 
 Merge queue jobs run on Namespace, because one job that waits for a hosted
 runner can hold the queue past its 60-minute limit. Give every job that runs on
-`merge_group` the same `runs-on` expression as `test` in `ci.yml`; `lint` uses
-`linux-8cpu` because it runs out of memory on `linux-4cpu`. Other events stay on
-hosted runners to limit cost. Both profiles are Ubuntu 24.04, not 26.04. Pull request
-checks do not exercise this path; test a change to it on a temporary branch
-that replaces the event checks with constants, then start `ci.yml` manually.
+`merge_group` the same `runs-on` expression as `docs` in `ci.yml`. Other events
+stay on hosted runners to limit cost. Both Linux profiles are Ubuntu 24.04, not
+26.04. Pull request checks do not exercise this path; test a change to it on a
+temporary branch that replaces the event checks with constants, then start
+`ci.yml` manually.
+
+`test` and `lint` use `linux-8cpu`, which has 16 GB of memory like a hosted
+runner, because they run out of memory on `linux-4cpu` (8 GB). `test` also keeps
+Go to four packages at a time; the default of one per CPU runs out of memory on
+`linux-8cpu` too. Low memory can also appear as `package source changed after
+preflight` or `package_reference_unsafe` in package tests: Namespace's overlay
+file system can renumber directories when the kernel reclaims memory, and
+package imports treat a renumbered directory as replaced.
 
 Every PR runs the full CI suite before it can join the merge queue, and every
 push to `main` runs it again. A merge group therefore runs only the Linux checks

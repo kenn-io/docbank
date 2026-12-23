@@ -437,8 +437,12 @@ jobs:
     needs: changes
     if: &go-changed ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
     name: Linux tests
-    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
+    runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 38
+    env:
+      # Go tests one package per CPU by default. Eight at once run out of memory
+      # on the Namespace linux-8cpu profile; four match the hosted runner.
+      GOFLAGS: -trimpath -p=4
     steps:
       - name: Check out repository
         uses: actions/checkout@v7.0.1
