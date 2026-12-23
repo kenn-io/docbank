@@ -136,14 +136,31 @@ func newDocumentPeopleInputs(versionID string) DocumentPeopleInputs {
 }
 
 func validateDocumentPeopleInputSize(input DocumentPeopleInputs) (DocumentPeopleInputs, error) {
+	_, err := input.canonicalBytes()
+	if err != nil && !errors.Is(err, ErrPeopleInputsTooLarge) {
+		return DocumentPeopleInputs{}, err
+	}
+	return input, err
+}
+
+func (input DocumentPeopleInputs) canonicalBytes() ([]byte, error) {
 	raw, err := canonical.Marshal(input)
 	if err != nil {
-		return DocumentPeopleInputs{}, fmt.Errorf("encoding document people inputs: %w", err)
+		return nil, fmt.Errorf("encoding document people inputs: %w", err)
 	}
 	if len(raw) > maxDocumentPeopleInputsBytes {
-		return input, ErrPeopleInputsTooLarge
+		return nil, ErrPeopleInputsTooLarge
 	}
-	return input, nil
+	return raw, nil
+}
+
+func (input DocumentPeopleInputs) Digest() (string, error) {
+	raw, err := input.canonicalBytes()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func (s *Store) loadDocumentPeopleInputsTx(ctx context.Context, tx *sql.Tx, input *DocumentPeopleInputs) error {
@@ -523,9 +540,6 @@ func (s *Store) PublishDocumentPeoplePage(ctx context.Context, targets []Documen
 		for _, target := range targets {
 			input := newDocumentPeopleInputs(target.ContentVersionID)
 			if err := s.loadDocumentPeopleInputsTx(ctx, tx, &input); err != nil {
-				return err
-			}
-			if _, err := validateDocumentPeopleInputSize(input); err != nil {
 				return err
 			}
 			p, err := resolve(input)

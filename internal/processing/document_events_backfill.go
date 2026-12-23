@@ -159,7 +159,14 @@ func NewDocumentEventBackfill(
 	return backfill
 }
 
-func publishRestorePage(ctx context.Context, catalog *store.Store, targets []store.DocumentEventTarget) error {
+type restoreEventCatalog interface {
+	DocumentEventCatalog
+	BumpDocumentEventInputEpoch(context.Context, string) (int64, error)
+	PublishDocumentEventPage(context.Context, string, []store.DocumentEventPublication) error
+	DocumentEventRebuildCoverage(context.Context) (store.DocumentEventCoverage, error)
+}
+
+func publishRestorePage(ctx context.Context, catalog restoreEventCatalog, targets []store.DocumentEventTarget) error {
 	page := make([]store.DocumentEventPublication, 0, len(targets))
 	for _, target := range targets {
 		item, err := prepareDocumentEventTarget(ctx, catalog, target)
@@ -175,31 +182,14 @@ func publishRestorePage(ctx context.Context, catalog *store.Store, targets []sto
 
 // RebuildDocumentEvents synchronously invalidates and drains every retained
 // version. Restore callers only succeed when no target remains incomplete.
-func RebuildDocumentEvents(ctx context.Context, catalog *store.Store) error {
+func RebuildDocumentEvents(ctx context.Context, catalog restoreEventCatalog) error {
 	if _, err := catalog.BumpDocumentEventInputEpoch(
 		ctx, DocumentEventsDeriverFingerprint,
 	); err != nil {
 		return err
 	}
-	backfill := NewDocumentEventBackfill(catalog, nil, nil)
-	backfill.DrainOnce = true
-	// Derive outside the writer transaction. On failure, let the normal drain
-	// retry remaining targets individually so one bad record cannot block its peers.
-	for after := ""; ; {
-		targets, err := backfill.List(ctx, after, backfill.Page)
-		if err != nil {
-			return err
-		}
-		if len(targets) == 0 {
-			break
-		}
-		if publishRestorePage(ctx, catalog, targets) != nil {
-			if err := backfill.Run(ctx); err != nil {
-				return err
-			}
-			break
-		}
-		after = backfill.Key(targets[len(targets)-1])
+	if err := drainRestoreEvents(ctx, catalog); err != nil {
+		return err
 	}
 	coverage, err := catalog.DocumentEventRebuildCoverage(ctx)
 	if err != nil {
@@ -213,4 +203,33 @@ func RebuildDocumentEvents(ctx context.Context, catalog *store.Store) error {
 
 func documentEventRestoreIncomplete(coverage store.DocumentEventCoverage) bool {
 	return coverage.Pending+coverage.Failed != 0
+}
+
+func drainRestoreEvents(ctx context.Context, catalog restoreEventCatalog) error {
+	backfill := NewDocumentEventBackfill(catalog, nil, nil)
+	backfill.DrainOnce = true
+	var firstFailure error
+	for after := ""; ; {
+		targets, err := backfill.List(ctx, after, backfill.Page)
+		if err != nil {
+			firstFailure = errors.Join(firstFailure, err)
+			break
+		}
+		if len(targets) == 0 {
+			if firstFailure == nil {
+				return nil
+			}
+			break
+		}
+		// Leave rolled-back pages pending for the normal per-version retry drain.
+		if err := publishRestorePage(ctx, catalog, targets); err != nil && firstFailure == nil {
+			firstFailure = err
+		}
+		after = backfill.Key(targets[len(targets)-1])
+	}
+	slog.WarnContext(ctx, "retrying pending timeline entries individually", "error", firstFailure)
+	if err := backfill.Run(ctx); err != nil {
+		return errors.Join(firstFailure, err)
+	}
+	return nil
 }

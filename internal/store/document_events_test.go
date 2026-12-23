@@ -367,3 +367,14 @@ func TestPublishDocumentEventPageRollsBackStaleTarget(t *testing.T) {
 		require.Equal(t, item.Canonical, view.Generation.CanonicalJSON)
 	}
 }
+
+func TestPublishDocumentEventsValidatesBeforeOpeningWriter(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	require.NoError(t, s.Close())
+	target := DocumentEventTarget{InputEpoch: 1}
+	_, err := s.PublishDocumentEvents(t.Context(), target, fakeHash("f1"), fakeHash("a1"), nil)
+	assert.ErrorContains(t, err, "validating document events")
+	err = s.PublishDocumentEventPage(t.Context(), fakeHash("f1"), []DocumentEventPublication{{Target: target, InputsSHA256: fakeHash("a1")}})
+	assert.ErrorContains(t, err, "validating document events")
+}

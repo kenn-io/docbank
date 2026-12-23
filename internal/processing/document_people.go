@@ -2,8 +2,6 @@ package processing
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +10,6 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -168,14 +165,13 @@ func backfillDocumentPeopleTarget(ctx context.Context, catalog DocumentPeopleCat
 }
 
 func resolveDocumentPeoplePublication(input store.DocumentPeopleInputs) (store.DocumentPeoplePublication, error) {
-	raw, err := canonical.Marshal(input)
+	digest, err := input.Digest()
 	if err != nil {
 		return store.DocumentPeoplePublication{}, err
 	}
 	people, report := ResolveDocumentPeople(input)
-	digest := sha256.Sum256(raw)
 	return store.DocumentPeoplePublication{
-		People: people, Resolution: report, InputsSHA256: hex.EncodeToString(digest[:]),
+		People: people, Resolution: report, InputsSHA256: digest,
 		ResolverFingerprint: DocumentPeopleResolverFingerprint, NodeID: input.NodeID,
 		BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
 	}, nil

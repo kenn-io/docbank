@@ -62,13 +62,11 @@ func (s *Store) PublishDocumentEvents(
 	deriverFingerprint, inputsSHA256 string,
 	canonical []byte,
 ) (DocumentEventGeneration, error) {
-	var generation DocumentEventGeneration
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		var err error
-		generation, err = s.validateAndPublishDocumentEventsTx(ctx, tx, target, deriverFingerprint, inputsSHA256, canonical)
-		return err
-	})
-	return generation, err
+	write, err := s.prepareEventWrite(target, deriverFingerprint, inputsSHA256, canonical)
+	if err != nil {
+		return DocumentEventGeneration{}, err
+	}
+	return s.commitEventWrite(ctx, write)
 }
 
 // DocumentEventPublication holds a derived record and the evidence it was built from.
@@ -83,47 +81,70 @@ func (s *Store) PublishDocumentEventPage(ctx context.Context, fingerprint string
 	if len(page) == 0 {
 		return nil
 	}
+	return s.publishEventPage(ctx, fingerprint, page)
+}
+
+type eventWrite func(context.Context, *sql.Tx) (DocumentEventGeneration, error)
+
+func (s *Store) commitEventWrite(ctx context.Context, write eventWrite) (DocumentEventGeneration, error) {
+	var generation DocumentEventGeneration
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		generation, err = write(ctx, tx)
+		return err
+	})
+	return generation, err
+}
+
+func (s *Store) publishEventPage(ctx context.Context, fingerprint string, page []DocumentEventPublication) error {
+	writes := make([]eventWrite, len(page))
+	for i, item := range page {
+		write, err := s.prepareEventWrite(item.Target, fingerprint, item.InputsSHA256, item.Canonical)
+		if err != nil {
+			return fmt.Errorf("validating document events for %s: %w", item.Target.ContentVersionID, err)
+		}
+		writes[i] = write
+	}
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		for _, item := range page {
-			if _, err := s.validateAndPublishDocumentEventsTx(ctx, tx, item.Target, fingerprint, item.InputsSHA256, item.Canonical); err != nil {
-				return fmt.Errorf("publishing document events for %s: %w", item.Target.ContentVersionID, err)
+		for i, write := range writes {
+			if _, err := write(ctx, tx); err != nil {
+				return fmt.Errorf("publishing document events for %s: %w", page[i].Target.ContentVersionID, err)
 			}
 		}
 		return nil
 	})
 }
 
-func (s *Store) validateAndPublishDocumentEventsTx(
-	ctx context.Context, tx *sql.Tx, target DocumentEventTarget,
-	deriverFingerprint, inputsSHA256 string, canonical []byte,
-) (DocumentEventGeneration, error) {
+func (s *Store) prepareEventWrite(target DocumentEventTarget, deriverFingerprint, inputsSHA256 string, canonical []byte) (eventWrite, error) {
 	if err := validateCatalogSHA256(deriverFingerprint, "document event deriver fingerprint"); err != nil {
-		return DocumentEventGeneration{}, err
+		return nil, err
 	}
 	if err := validateCatalogSHA256(inputsSHA256, "document event inputs digest"); err != nil {
-		return DocumentEventGeneration{}, err
+		return nil, err
 	}
 	if target.InputEpoch <= 0 {
-		return DocumentEventGeneration{}, errors.New("document event target input epoch must be positive")
+		return nil, errors.New("document event target input epoch must be positive")
 	}
 	record, checksum, err := document.DecodeDocumentEventsV1(canonical)
 	if err != nil {
-		return DocumentEventGeneration{}, fmt.Errorf("validating document events: %w", err)
+		return nil, fmt.Errorf("validating document events: %w", err)
 	}
 	if record.VaultUID != s.VaultID() {
-		return DocumentEventGeneration{}, errors.New("document event record belongs to a different vault")
+		return nil, errors.New("document event record belongs to a different vault")
 	}
 	if record.ContentVersionID != target.ContentVersionID {
-		return DocumentEventGeneration{}, errors.New("document event record belongs to a different content version")
+		return nil, errors.New("document event record belongs to a different content version")
 	}
 	if record.DocumentKind != DocumentEventKindForMIMEType(target.MIMEType) {
-		return DocumentEventGeneration{}, errors.New("document event record does not match the immutable content kind")
+		return nil, errors.New("document event record does not match the immutable content kind")
 	}
 	generationID := document.DocumentEventGenerationID(s.VaultID(), target.ContentVersionID,
 		record.ContractVersion, deriverFingerprint, inputsSHA256)
 
-	return s.publishDocumentEventsTx(ctx, tx, target, deriverFingerprint,
-		inputsSHA256, generationID, checksum, canonical, record)
+	return func(ctx context.Context, tx *sql.Tx) (DocumentEventGeneration, error) {
+		return s.publishDocumentEventsTx(ctx, tx, target, deriverFingerprint,
+			inputsSHA256, generationID, checksum, canonical, record)
+	}, nil
 }
 
 // invalidateDocumentEventsForVersionsTx is the transaction seam for callers

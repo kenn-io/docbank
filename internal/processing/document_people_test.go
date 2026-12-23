@@ -253,3 +253,11 @@ func TestDocumentPeopleResolutionDoesNotAssertRetiredPerson(t *testing.T) {
 	output, _ := ResolveDocumentPeople(input)
 	require.Empty(t, output.Edges)
 }
+
+func TestResolveDocumentPeoplePublicationRejectsOversizedInputs(t *testing.T) {
+	t.Parallel()
+	_, err := resolveDocumentPeoplePublication(store.DocumentPeopleInputs{
+		Actors: []store.DocumentPeopleActor{{EvidenceID: strings.Repeat("x", 8<<20)}},
+	})
+	require.ErrorIs(t, err, store.ErrPeopleInputsTooLarge)
+}

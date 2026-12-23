@@ -717,3 +717,46 @@ func TestWideEmailOffsetSearchUsesWrittenDate(t *testing.T) {
 		}
 	}
 }
+
+type restoreFailureCatalog struct {
+	*store.Store
+	failList bool
+	pages    int
+}
+
+func (c *restoreFailureCatalog) MissingDocumentEventTargetsAfter(ctx context.Context, fingerprint, after string, limit int) ([]store.DocumentEventTarget, error) {
+	if c.failList {
+		c.failList = false
+		return nil, errors.New("temporary listing failure")
+	}
+	return c.Store.MissingDocumentEventTargetsAfter(ctx, fingerprint, after, limit)
+}
+
+func (c *restoreFailureCatalog) PublishDocumentEventPage(ctx context.Context, fingerprint string, page []store.DocumentEventPublication) error {
+	c.pages++
+	if c.pages == 1 {
+		return errors.New("temporary page failure")
+	}
+	return c.Store.PublishDocumentEventPage(ctx, fingerprint, page)
+}
+
+func TestDocumentEventRestoreRetries(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"listing", "page"} {
+		t.Run(name, func(t *testing.T) {
+			c := &restoreFailureCatalog{Store: openDocumentEventTestStore(t), failList: name == "listing"}
+			if !c.failList {
+				for i := range 26 {
+					file := string(rune('a'+i)) + ".txt"
+					node, err := c.CreateFile(t.Context(), c.RootID(), file, testDigest(file), 1, "text/plain")
+					require.NoError(t, err)
+					publishDocumentEventTestMetadata(t, c.Store, node.BlobHash, file, nil)
+				}
+			}
+			require.NoError(t, RebuildDocumentEvents(t.Context(), c))
+			if name == "page" {
+				require.Equal(t, 2, c.pages)
+			}
+		})
+	}
+}
