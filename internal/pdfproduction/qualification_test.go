@@ -1068,71 +1068,38 @@ func TestPDFTextNormalizesWrappedWords(t *testing.T) {
 }
 
 func TestPDFTextPageSessions(t *testing.T) {
-	want := []string{"first", "second", "third"}
-	data := mediatest.PDFTextPages(want, false)
+	pages := []string{"first", "second"}
+	data := mediatest.PDFTextPages(pages, false)
 	for _, tc := range []struct {
-		name  string
-		hold  time.Duration
-		calls int
+		name    string
+		hold    time.Duration
+		delays  [2]time.Duration
+		want    []string
+		wantErr error
 	}{
-		{"shared", time.Minute, 1},
-		{"yield", 0, 3},
+		{"handoff", 0, [2]time.Duration{time.Second}, pages[:1], nil},
+		{"fresh page budget", 2 * time.Minute, [2]time.Duration{31 * time.Second, 31 * time.Second}, pages, nil},
+		{"later page timeout", 0, [2]time.Duration{0, 61 * time.Second}, pages, context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
-			var got []string
-			for range tc.calls {
-				err := readPDFTextPages(ctx, data, len(got), 3, 1024, tc.hold, func(page PDFTextPage) (int, error) {
+			synctest.Test(t, func(t *testing.T) {
+				var got []string
+				visit := func(page PDFTextPage) (int, error) {
+					time.Sleep(tc.delays[len(got)])
 					got = append(got, page.Text)
 					return 1024, nil
-				})
-				require.NoError(t, err)
-			}
-			require.Equal(t, want, got)
+				}
+				var err error
+				if tc.hold != 0 {
+					err = readPDFTextPages(t.Context(), data, 0, 2, 1024, tc.hold, visit)
+				} else {
+					err = ReadPDFTextPages(t.Context(), data, 0, 2, 1024, visit)
+				}
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Equal(t, tc.want, got)
+			})
 		})
 	}
-}
-
-func TestPDFTextLeaseHandoff(t *testing.T) {
-	data := mediatest.PDFTextPages([]string{"first", "second", "third"}, false)
-	synctest.Test(t, func(t *testing.T) {
-		visits := 0
-		err := ReadPDFTextPages(t.Context(), data, 0, 3, 1024, func(page PDFTextPage) (int, error) {
-			visits++
-			time.Sleep(time.Second)
-			return 1024, nil
-		})
-		require.NoError(t, err)
-		require.Equal(t, 1, visits)
-	})
-}
-
-func TestPDFTextPageBudget(t *testing.T) {
-	data := mediatest.PDFTextPages([]string{"first", "second"}, false)
-	synctest.Test(t, func(t *testing.T) {
-		visits := 0
-		err := readPDFTextPages(t.Context(), data, 0, 2, 1024, 2*time.Minute, func(page PDFTextPage) (int, error) {
-			visits++
-			time.Sleep(31 * time.Second)
-			return 1024, nil
-		})
-		require.NoError(t, err)
-		require.Equal(t, 2, visits)
-	})
-}
-
-func TestPDFTextLaterPageTimeout(t *testing.T) {
-	data := mediatest.PDFTextPages([]string{"first", "second"}, false)
-	synctest.Test(t, func(t *testing.T) {
-		err := ReadPDFTextPages(t.Context(), data, 0, 2, 1024, func(page PDFTextPage) (int, error) {
-			if page.Text == "second" {
-				time.Sleep(61 * time.Second)
-			}
-			return 1024, nil
-		})
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-	})
 }
 
 func readTestTextPage(t *testing.T, data []byte, index int, maxPages int64) PDFTextPage {

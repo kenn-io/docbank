@@ -282,6 +282,9 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 	plainStatus, err := daemon.ProcessingStatus(ctx, plainJob.ID)
 	require.NoError(t, err)
 	require.Equal(t, "completed", plainStatus.State)
+	status, err = daemon.ProcessingStatus(ctx, first.Job.ID)
+	require.NoError(t, err)
+	require.Equal(t, "running", status.State)
 
 	_, err = stream.Next()
 	require.NoError(t, err)
