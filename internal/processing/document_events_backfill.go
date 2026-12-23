@@ -161,9 +161,9 @@ func NewDocumentEventBackfill(
 
 type restoreEventCatalog interface {
 	DocumentEventCatalog
-	BumpDocumentEventInputEpoch(context.Context, string) (int64, error)
-	PublishDocumentEventPage(context.Context, string, []store.DocumentEventPublication) error
-	DocumentEventRebuildCoverage(context.Context) (store.DocumentEventCoverage, error)
+	BumpDocumentEventInputEpoch(ctx context.Context, fingerprint string) (int64, error)
+	PublishDocumentEventPage(ctx context.Context, fingerprint string, page []store.DocumentEventPublication) error
+	DocumentEventRebuildCoverage(ctx context.Context) (store.DocumentEventCoverage, error)
 }
 
 func publishRestorePage(ctx context.Context, catalog restoreEventCatalog, targets []store.DocumentEventTarget) error {

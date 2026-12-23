@@ -374,7 +374,7 @@ func TestPublishDocumentEventsValidatesBeforeOpeningWriter(t *testing.T) {
 	require.NoError(t, s.Close())
 	target := DocumentEventTarget{InputEpoch: 1}
 	_, err := s.PublishDocumentEvents(t.Context(), target, fakeHash("f1"), fakeHash("a1"), nil)
-	assert.ErrorContains(t, err, "validating document events")
+	require.ErrorContains(t, err, "validating document events")
 	err = s.PublishDocumentEventPage(t.Context(), fakeHash("f1"), []DocumentEventPublication{{Target: target, InputsSHA256: fakeHash("a1")}})
 	assert.ErrorContains(t, err, "validating document events")
 }

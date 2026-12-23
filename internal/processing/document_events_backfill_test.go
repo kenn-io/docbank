@@ -720,6 +720,7 @@ func TestWideEmailOffsetSearchUsesWrittenDate(t *testing.T) {
 
 type restoreFailureCatalog struct {
 	*store.Store
+
 	failList bool
 	pages    int
 }
