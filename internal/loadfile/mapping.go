@@ -120,7 +120,7 @@ func DecodeMapping(raw []byte, columns []string) (Mapping, string, error) {
 		return Mapping{}, "", invalidMapping("custodian_column %q must name one unambiguous source column", mapping.CustodianColumn)
 	}
 	for volume, root := range mapping.VolumeRoots {
-		if volume == "" || !portableRelativeRoot(root) {
+		if !portableRelativeRoot(volume) || !portableRelativeRoot(root) {
 			return Mapping{}, "", invalidMapping("volume root %q=%q is not a portable relative path", volume, root)
 		}
 	}

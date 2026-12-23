@@ -473,8 +473,13 @@ func checkPackageReceipts(t *testing.T, srv *testServer, catalog *testStore, pac
 func TestPackageImportPreservesRepeatedImageKeysAcrossPages(t *testing.T) {
 	t.Parallel()
 	srv, catalog := newPackageTestServer(t)
+	root := syntheticPackageRoot(t)
+	opt := filepath.Join(root, "VOL001", "DATA", "ab-package.opt")
+	raw, err := os.ReadFile(opt)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(opt, []byte(strings.Replace(string(raw), "IMAGES", "VOL001\\IMAGES", 1)), 0o600))
 	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
-		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: syntheticPackageRoot(t),
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
 	}))
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var preview api.PackagePreflight
