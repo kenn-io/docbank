@@ -230,9 +230,11 @@ startup query, so an unversioned v0.9 binary fails closed rather than silently
 writing with obsolete storage rules.
 
 The recovery copy is named `<database>.v0.9.0.bak` for a v0.9.0 source and
-`<database>.schema-v28.bak` for a v0.15.0 source. If v0.15.1 refused your vault
-with `schema version 28 has no supported JSONL cutover`, open it with v0.15.2
-or later to complete the upgrade.
+`<database>.schema-v<N>.bak` for later released schemas (for example,
+`<database>.schema-v28.bak` for v0.15.0 or `<database>.schema-v50.bak` for
+v0.20.0–v0.21.0). If v0.15.1 refused your vault with
+`schema version 28 has no supported JSONL cutover`, open it with v0.15.2 or
+later to complete the upgrade.
 
 The recovery copy holds private vault metadata and inherits the vault's
 owner-private boundary. Keep it until you verify both the upgraded vault and a

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-16
+last_edited: 2026-12-22
 title: CLI reference
 description: Every docbank command, with its flags, output formats, and error behavior.
 ---
@@ -144,8 +144,9 @@ docbank email mailbox transfer <message.eml> --archive ID --reference REF [--des
 Imports stream caller-selected files to the daemon, and their upload progress
 goes to stderr. Output is JSON. `watch` prints newline-delimited job snapshots
 until the job reaches a terminal state. Canceling `watch` closes the observer
-without stopping the job; to stop the import itself, run `cancel`. Pass
-`--preview` to retain a verified source without importing messages. Receipt
+without stopping the job; to stop the import itself, run `cancel`. `import`
+creates missing `--dest` folders. Pass `--preview` to retain a verified source
+without creating folders or importing messages. Receipt
 pages contain at most 100 occurrences, and you can pass the final ordinal as
 `--after` to read the next page.
 
@@ -196,8 +197,6 @@ If you reuse the same preflight and import options with `--operation-id`, a
 retry returns the original job. Use `list`, `show`, `members`, and `record` to
 browse retained packages and their immutable rows, with page limits of 50, 100,
 or 250.
-
-Not in the latest release yet
 
 ```text
 docbank package receipts <package-id> [--after-row-id ID] [--limit 50|100|250] [--json]
@@ -928,10 +927,11 @@ partial file at the destination.
 
 Existing files stay untouched unless you pass `--overwrite`. Even with
 `--overwrite`, Docbank verifies the replacement before atomically swapping it
-into place, and replaces an existing symlink rather than following it. `--json`
-suppresses progress and returns the node ID, immutable version ID, hash, size,
-and absolute local output path. You can still retrieve a trashed file by its
-stable `id:N` selector while its content version is retained.
+into place, replaces an existing symlink rather than following it, and rejects
+destinations ending in a path separator, `.`, or `..` (pass a filename instead).
+`--json` suppresses progress and returns the node ID, immutable version ID,
+hash, size, and absolute local output path. You can still retrieve a trashed
+file by its stable `id:N` selector while its content version is retained.
 
 ## docbank document put
 
@@ -966,8 +966,6 @@ versioned operation while sharing the existing blob.
 
 ## docbank document edit
 
-Not in the latest release yet
-
 ```text
 docbank document edit <path-or-id> [--editor <command>] [--mime-type <type>] [--progress auto|bar|plain] [--recover-to <local-file>]
 ```
@@ -983,8 +981,9 @@ wait, such as `VISUAL='code --wait'`.
 Use `--recover-to <local-file>` to save changed edits privately if a revision
 conflict occurs. The destination must not exist, and its parent must be writable.
 The command never overwrites the destination and still exits 4. If saving fails,
-the error identifies the staged draft; remove it after copying it. Other failures
-do not recover the draft.
+the error identifies the staged draft; remove it after copying it. Without
+`--recover-to`, a revision conflict with changed edits states that local edits
+were discarded. Other failures do not recover the draft.
 
 After the editor exits cleanly, Docbank hashes the staged file. If its bytes
 and media type did not change, Docbank reports the existing version without
@@ -1560,7 +1559,7 @@ through the daemon.
 | `problems <plan-id> [--after N]` | Read one page of up to 50 frozen unavailable outputs. |
 | `status <job-id>` | Read the current job state once. |
 | `cancel <job-id>` | Request cancellation of active work. |
-| `download <job-id> <local-file> [--overwrite]` | Verify a completed ZIP before saving it locally. |
+| `download <job-id> <local-file> [--overwrite]` | Verify a completed ZIP before saving it locally; `<local-file>` must include a filename (paths ending in a separator, `.`, or `..` are rejected even with `--overwrite`). |
 | `release <job-id>` | Remove a finished job and its retained archive to free a slot. |
 
 Every command accepts `--json`, and downloading a bundle never releases it
@@ -1592,7 +1591,7 @@ the version 1 request format, date choices, counts, and retention limits.
 ```
 docbank processing vision-fingerprints [--task <descriptor-id>] --model <model> --trust-boundary <boundary> --endpoint <origin> --deployment-fingerprint <sha256>
 docbank processing local [--server auto|local] [--dry-run --json]
-docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> [--dry-run --json]
+docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> [--embedding-api-key-file <file>] [--dry-run --json]
 docbank processing faces
 docbank processing profiles [--json]
 docbank processing probe --profile <name> --seeds <dir> [--overwrite]
@@ -1651,6 +1650,10 @@ its URL, model, and vector width without `--server`:
 docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width>
 ```
 
+If the server requires an API key, add `--embedding-api-key-file <file>` with the
+path, absolute or starting with `~/`, of a
+[secret file](configuration.md#secret-files) that holds it.
+
 `faces` previews local face suggestions, downloads any missing runtime and
 model assets, and enables suggestions without a prompt, including faces in
 Hidden photos. If an older text embeddings server needs a restart, stop the
@@ -1687,10 +1690,11 @@ embedding fingerprint from `processing plan`. See
 [Watched inboxes](configuration.md#watched-inboxes) for the backfill scope.
 
 `status` accepts a lowercase SHA-256 job ID and reports aggregate state, phase,
-completed embedding bindings, and any failure code without starting new work.
-See [Document processing](usage/document-processing.md) for the full workflow
-and [HTTP consent](architecture/http-api.md#processing-consent) for grants with
-expiry or revocation.
+completed embedding bindings, reused embedding inputs (`reused_rows`),
+embedding provider invocations (`provider_calls`), and any failure code without
+starting new work. See [Document processing](usage/document-processing.md) for
+the full workflow and [HTTP consent](architecture/http-api.md#processing-consent)
+for grants with expiry or revocation.
 
 ## docbank redaction
 
@@ -2221,14 +2225,9 @@ mode. See [Backup and restore](usage/backup.md) for the procedure.
 docbank daemon run
 docbank daemon start
 docbank daemon status [--json]
+docbank daemon status --ready
 docbank daemon restart
 docbank daemon stop
-```
-
-Not in the latest release yet
-
-```sh
-docbank daemon status --ready
 ```
 
 | Command | Behavior |
@@ -2247,7 +2246,7 @@ launch intent is recorded, and `idle_timeout` as the effective duration string
 when recorded, while older records omit unavailable fields. Foreground daemons
 report `explicit_start: false` without `idle_timeout`. Depending on the prior
 state, `restart` prints `restarted: ...` or `started (was not running): ...`.
-For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider, an `off` state may include `reason: "consent_withdrawn"`, and `restart_required` is included when a restart is needed. If a damaged runtime record leaves daemon ownership uncertain, the command returns an error rather than reporting that the daemon is stopped.
+For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider, an `off` state may include `reason: "consent_withdrawn"`, `restart_required` is included when a restart is needed, and `photo_setup` reports `models_starting`, `models_downloading`, or `provider_unavailable` while local photo search is setting up (human-readable `daemon status` prints a matching status line). If a damaged runtime record leaves daemon ownership uncertain, the command returns an error rather than reporting that the daemon is stopped.
 
 Data commands start a daemon automatically when needed. Use `daemon start` for
 explicit control, such as inspecting logs before sending data commands. It

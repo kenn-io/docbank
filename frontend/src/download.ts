@@ -13,6 +13,12 @@ export interface DownloadProgress {
   total: number;
 }
 
+/** One entry of a stored ZIP version, as named by the archive listing. */
+export interface ZIPEntryAuthority {
+  path: string;
+  size: number;
+}
+
 export interface PreparedDownload {
   url: string;
   name: string;
@@ -37,6 +43,7 @@ interface DownloadAuthority {
   hosted?: HostedVaultTarget;
   PDFProfile?: string;
   PDFAttachment?: string;
+  entry?: ZIPEntryAuthority;
   nodeID: number;
   revision: number;
   name?: string;
@@ -46,13 +53,16 @@ interface DownloadAuthority {
 }
 
 export type DownloadPurpose = "native" | "preview";
-export type VerifiedPreview =
+// An archive entry's preview also reports the SHA-256 its bytes were checked against.
+export type VerifiedPreview = (
   | { kind: "text"; text: string; mediaType: string }
-  | { kind: "image" | "pdf"; url: string; mediaType: string };
+  | { kind: "image" | "pdf"; url: string; mediaType: string }
+) & { sha256?: string };
 
 const previewTextMaxBytes = 16 * 1024 * 1024;
 const previewImageMaxBytes = 32 * 1024 * 1024;
 const previewPDFMaxBytes = 64 * 1024 * 1024;
+const entryHint = "Fetch it through the HTTP API to read and cite it.";
 
 export async function prepareEmailPDFDownload(
   session: string,
@@ -164,6 +174,7 @@ export async function prepareExactDownload(
   signal: AbortSignal,
   onprogress: (progress: DownloadProgress) => void,
   hosted?: HostedVaultTarget,
+  entry?: ZIPEntryAuthority,
 ): Promise<PreparedDownload> {
   if (
     source.nodeID < 1 ||
@@ -179,6 +190,7 @@ export async function prepareExactDownload(
     session,
     {
       hosted,
+      entry,
       nodeID: source.nodeID,
       revision: authorizationRevision,
       versionID: source.versionID,
@@ -216,6 +228,7 @@ async function prepareDownload(
       size: authority.size,
       email_pdf_profile: authority.PDFProfile,
       email_pdf_attachment: authority.PDFAttachment,
+      ...(authority.entry ? { zip_entry: authority.entry.path } : {}),
       ...(purpose === "preview" ? { purpose: "preview" } : {}),
     },
     { session, signal, headers: { Accept: "application/x-ndjson" } },
@@ -247,7 +260,11 @@ async function prepareDownload(
           throw new Error(message);
         }
         if (event.phase === "progress") {
-          const progress = validateProgress(event, authority.size, received);
+          const progress = validateProgress(
+            event,
+            authority.entry?.size ?? authority.size,
+            received,
+          );
           received = progress.received;
           onprogress(progress);
           continue;
@@ -300,8 +317,11 @@ export async function readVerifiedPreview(
   signal: AbortSignal,
   onprogress: (progress: DownloadProgress) => void,
   hosted?: HostedVaultTarget,
+  entry?: ZIPEntryAuthority,
 ): Promise<VerifiedPreview> {
-  const eligibility = previewEligibility(source.mimeType, source.size);
+  // An entry's type is known only from the staged file, so it is judged on arrival.
+  let eligibility = entry ? undefined : previewEligibility(source.mimeType, source.size);
+  const size = entry?.size ?? source.size;
   let prepared: PreparedDownload | undefined;
   try {
     prepared = await prepareExactDownload(
@@ -312,30 +332,49 @@ export async function readVerifiedPreview(
       signal,
       onprogress,
       hosted,
+      entry,
     );
     const response = await sessionResponse<Response>(prepared.url, {
       session,
-      headers: { Accept: source.mimeType || "application/octet-stream" },
+      headers: { Accept: entry ? "*/*" : source.mimeType || "application/octet-stream" },
       signal,
     });
-    validatePreviewHeaders(response.headers, source, eligibility.mediaType);
-    const bytes = await readExactBody(response, source.size, signal);
+    if (!eligibility) {
+      try {
+        eligibility = previewEligibility(response.headers.get("Content-Type") ?? "", size);
+      } catch {
+        throw new Error(`This entry can't be previewed in the browser. ${entryHint}`);
+      }
+    }
+    // The ticket's hash is the entry's own, announced by the daemon once it had checked the archive.
+    const expected = { versionID: source.versionID, blobHash: prepared.blobHash, size };
+    validatePreviewHeaders(response.headers, entry ? expected : source, eligibility.mediaType);
+    const bytes = await readExactBody(response, size, signal);
     const computedHash = bytesToHex(sha256(bytes));
-    if (computedHash !== source.blobHash || !digestHeaderMatches(response.headers, computedHash)) {
+    if (
+      computedHash !== (entry ? prepared.blobHash : source.blobHash) ||
+      !digestHeaderMatches(response.headers, computedHash)
+    ) {
       throw new Error("The received preview disagreed with the selected document.");
     }
+    const verified = entry ? { sha256: computedHash } : {};
     if (eligibility.kind === "text") {
-      return { kind: "text", text: decodePreviewText(bytes), mediaType: eligibility.mediaType };
+      return {
+        kind: "text",
+        text: decodePreviewText(bytes),
+        mediaType: eligibility.mediaType,
+        ...verified,
+      };
     }
     const url = URL.createObjectURL(
       new Blob([Uint8Array.from(bytes).buffer], {
         type: eligibility.mediaType,
       }),
     );
-    return { kind: eligibility.kind, url, mediaType: eligibility.mediaType };
+    return { kind: eligibility.kind, url, mediaType: eligibility.mediaType, ...verified };
   } catch (cause) {
     if (prepared) await cancelPreparedDownload(session, prepared).catch(() => undefined);
-    throw cause;
+    throw entry ? entryPreviewFailure(cause) : cause;
   }
 }
 
@@ -352,6 +391,16 @@ function decodePreviewText(bytes: Uint8Array<ArrayBuffer>): string {
   } catch {
     return new TextDecoder("windows-1252").decode(bytes);
   }
+}
+
+// The daemon words its refusals for a document version; an entry has no download to fall back on.
+function entryPreviewFailure(cause: unknown): unknown {
+  if (cause instanceof APIError && cause.code === "preview_unsupported") {
+    return new Error(
+      `This entry has no browser preview, only text, PNG, JPEG, WebP and PDF. ${entryHint}`,
+    );
+  }
+  return cause;
 }
 
 export function previewEligibility(
@@ -408,7 +457,11 @@ export function previewEligibility(
   throw new Error("This file has no preview. Download the verified original.");
 }
 
-function validatePreviewHeaders(headers: Headers, source: SelectedSource, mediaType: string): void {
+function validatePreviewHeaders(
+  headers: Headers,
+  source: Pick<SelectedSource, "versionID" | "blobHash" | "size">,
+  mediaType: string,
+): void {
   const receivedType = headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (
     headers.get("X-Docbank-Content-Version") !== source.versionID ||
@@ -496,16 +549,20 @@ function validateReady(event: DownloadEvent, authority: DownloadAuthority): Prep
   const versionID = event.version_id;
   const blobHash = event.blob_hash;
   const url = event.url;
+  // An entry is named by the archive's authority but verified by its own size and hash.
+  const size = authority.entry?.size ?? authority.size;
   if (
-    (event.received ?? 0) !== authority.size ||
-    event.total !== authority.size ||
+    (event.received ?? 0) !== size ||
+    event.total !== size ||
     typeof name !== "string" ||
     typeof versionID !== "string" ||
     typeof blobHash !== "string" ||
     typeof url !== "string" ||
-    (authority.name !== undefined && name !== authority.name) ||
+    (authority.entry
+      ? !name || !/^[0-9a-f]{64}$/.test(blobHash)
+      : (authority.name !== undefined && name !== authority.name) ||
+        blobHash !== authority.blobHash) ||
     versionID !== authority.versionID ||
-    blobHash !== authority.blobHash ||
     !url?.startsWith("/api/daemon/web-download/file?ticket=")
   ) {
     throw new Error("The verified download disagreed with the selected document.");

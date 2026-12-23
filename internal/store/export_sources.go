@@ -251,7 +251,9 @@ func (s *Store) createExportSource(ctx context.Context, owner string, r bundle.S
 		}
 	}
 	if err == nil {
-		err = s.withStorageTx(ctx, func(tx *sql.Tx) error { return sealExportMembers(ctx, tx, owner, &source, members) })
+		err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+			return s.sealExportMembers(ctx, tx, owner, &source, members)
+		})
 	}
 	if err != nil {
 		// The durable reservation is retained, including after caller cancellation.
@@ -291,7 +293,47 @@ func validateExportMembers(members []bundle.Member) error {
 	return nil
 }
 
-func sealExportMembers(ctx context.Context, tx *sql.Tx, owner string, source *bundle.Source, members []bundle.Member) error {
+// checkExportMembers compares members with their retained versions and live
+// nodes, and reports the first failure in member order.
+func checkExportMembers(ctx context.Context, tx *sql.Tx, members []bundle.Member, postgres bool) error {
+	type check struct {
+		Position  int    `json:"position"`
+		VersionID string `json:"version_id"`
+		NodeID    int64  `json:"node_id"`
+		SHA256    string `json:"sha256"`
+		Size      int64  `json:"size"`
+		Revision  int64  `json:"revision"`
+	}
+	checks := make([]check, len(members))
+	for i, m := range members {
+		checks[i] = check{i, m.VersionID, m.NodeID, m.SHA256, m.Size, m.Revision}
+	}
+	encoded, err := json.Marshal(checks)
+	if err != nil {
+		return err
+	}
+	requested := metadataJSONDialect{postgres: postgres}.recordRows("$1", "r",
+		"position bigint", "version_id text", "node_id bigint", "sha256 text", "size bigint", "revision bigint")
+	var missing bool
+	err = tx.QueryRowContext(ctx, `SELECT n.id IS NULL OR n.trashed_at IS NOT NULL FROM `+requested+`
+		LEFT JOIN content_versions v ON v.version_id=r.version_id
+		LEFT JOIN nodes n ON n.id=v.node_id
+		WHERE n.id IS NULL OR n.trashed_at IS NOT NULL OR v.node_id<>r.node_id OR v.blob_hash<>r.sha256
+			OR v.size<>r.size OR (r.revision<>0 AND n.revision<>r.revision)
+		ORDER BY r.position LIMIT 1`, string(encoded)).Scan(&missing)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if missing {
+		return ErrNotFound
+	}
+	return bundle.ErrConflict
+}
+
+func (s *Store) sealExportMembers(ctx context.Context, tx *sql.Tx, owner string, source *bundle.Source, members []bundle.Member) error {
 	if err := validateExportMembers(members); err != nil {
 		return err
 	}
@@ -325,22 +367,12 @@ func sealExportMembers(ctx context.Context, tx *sql.Tx, owner string, source *bu
 	}
 	defer func() { _ = stmt.Close() }()
 	var total int64
-	for _, m := range members {
-		var nodeID, revision, size int64
-		var hash string
-		var trash sql.NullString
-		err = tx.QueryRowContext(ctx, `SELECT v.node_id,v.blob_hash,v.size,n.revision,n.trashed_at FROM content_versions v JOIN nodes n ON n.id=v.node_id WHERE v.version_id=$1`, m.VersionID).Scan(&nodeID, &hash, &size, &revision, &trash)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if trash.Valid {
-			return ErrNotFound
-		}
-		if nodeID != m.NodeID || hash != m.SHA256 || size != m.Size || m.Revision != 0 && m.Revision != revision {
-			return bundle.ErrConflict
+	batch := s.exportChunkMembers()
+	for i, m := range members {
+		if i%batch == 0 {
+			if err := checkExportMembers(ctx, tx, members[i:min(i+batch, len(members))], s.postgresSchema != ""); err != nil {
+				return err
+			}
 		}
 		raw, e := canonical.Marshal(m)
 		if e != nil {
@@ -459,7 +491,7 @@ func (s *Store) SealExportSource(ctx context.Context, owner, id string) (bundle.
 			}
 			members = append(members, chunk...)
 		}
-		return sealExportMembers(ctx, tx, owner, &source, members)
+		return s.sealExportMembers(ctx, tx, owner, &source, members)
 	})
 	return source, err
 }

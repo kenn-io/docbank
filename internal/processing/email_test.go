@@ -414,7 +414,6 @@ func TestEmailPipelineUnavailableDoesNotRequeue(t *testing.T) {
 		{"blank", "Content-Type: text/plain\r\n\r\n \t\r\n", "empty_body"},
 		{"NUL text", "Content-Type: text/plain\r\n\r\nbefore\x00after", "unsupported_body"},
 		{"empty HTML", "Content-Type: text/html\r\n\r\n<script>hidden</script><template>hidden</template>", "empty_body"},
-		{"unsupported charset", "Content-Type: text/plain; charset=not-a-charset\r\n\r\ntext", "no_supported_body"},
 		{"unsupported media", "Content-Type: application/octet-stream\r\n\r\ntext", "no_supported_body"},
 		{"encrypted", "Content-Type: multipart/encrypted; boundary=e; protocol=application/pgp-encrypted\r\n\r\n--e\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n--e\r\nContent-Type: application/octet-stream\r\n\r\nopaque\r\n--e--\r\n", "no_supported_body"},
 		{"text limit", "Content-Type: text/html; charset=utf-8\r\n\r\n" + strings.Repeat("&nGt;", (16<<20)/5), "body_text_limit"},

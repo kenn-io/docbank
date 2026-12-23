@@ -342,10 +342,12 @@ keeps the supplied form free of invented values.
 
 ### Supplied caption timing limits
 
-If any cue ends after the recording's measured duration, even by one
-millisecond, the `supplied-captions` profile rejects the entire caption file.
-It preserves the supplied times without rounding, clipping, or adding a
-tolerance. Check that the captions match that recording before you import them.
+When a cue starts before the recording ends but finishes after it, the
+`supplied-captions` profile ends that cue at the recording's measured duration
+in the transcript. All other cue times stay as supplied, and the imported
+caption file is unchanged. If any cue starts at or after the end of the
+recording, the profile rejects the entire caption file. Check that the captions
+match that recording before you import them.
 
 ## Run Mistral OCR safely
 

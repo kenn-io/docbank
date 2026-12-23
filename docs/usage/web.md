@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-15
+last_edited: 2026-12-22
 title: Web application
 description: Find, read, organize, and export documents in the local, authenticated web app.
 ---
@@ -917,6 +917,22 @@ not that the browser or operating system completed its final save. Use
 `docbank document get` when automation needs a durable receipt after private
 staging, file sync, atomic publication, and parent-directory sync.
 
+## Browse a ZIP
+
+Select a ZIP in a local vault and open **Preview**. Docbank verifies the
+archive and lists names, sizes and dates one page at a time. Select a file to
+preview eligible text, images or PDFs. Choose **Back to archive** to return
+to the list. Browsing leaves the vault unchanged.
+
+Once the preview verifies, copy the archive version ID, entry path and entry
+SHA-256 together to cite the file. The hash covers that file alone. You can
+also [verify an entry through the HTTP API](../architecture/http-api.md#content-identity-and-verification-evidence)
+when its type or size prevents a browser preview.
+
+Directories, encrypted files, unsupported compression methods and duplicate
+paths after sanitization cannot be opened. Each open verifies the whole
+archive, so a small file inside a large ZIP can take time to appear.
+
 ## Inspect immutable versions
 
 To inspect retained versions without losing your current folder, search
@@ -1000,7 +1016,10 @@ at its next launch instead and shows its address here. If setup fails, choose
 precedence over shared choices.
 
 To search, enter a word or phrase in the search box and press **Enter**.
-Results can match a live document name or verified extracted text. The results
+Results can match a live document name or verified extracted text. When search
+by meaning fails to load matching documents, the app shows the error (or lists
+the remaining matches under a notice that some could not be loaded) instead of
+reporting no matches. The results
 heading shows the count, each row shows the name with its folder beneath, and
 the **Match** column identifies which one matched. Use **Previous** and
 **Next** in the inspector to step through the results. Name matches keep their
@@ -1099,8 +1118,11 @@ work, a quiet **Nothing running** line sits above the worker list. The list
 below shows every worker and its status, and offers pause controls for idle
 workers. Queued operations stay in that list until they start.
 
-A worker waiting for work shows **Idle**, and the header counts only work in
-progress. Watched inboxes show their
+A worker waiting for work shows **Idle**, a watcher waiting to open or first
+scan its folder shows **Checking** (and if folder access is refused, the error
+explains how to allow access and restart Docbank), and the header counts only
+work in progress. If the folder is missing at startup, the error says to check
+the path or reconnect the drive, then restart Docbank. Watched inboxes show their
 [configured tags](../configuration.md#watched-inboxes), and a missing tag
 appears beside the configured tags separately from any worker error.
 
@@ -1156,10 +1178,11 @@ rewrite eligible sparse packs and retire their old files.
 
 Choose **Settings** in the sidebar, or link to a section at
 `/settings#backups`, `/settings#date-search`, `/settings#photos`,
-`/settings#search-by-meaning`, `/settings#watched-folders`, or
-`/settings#protected-folders`. Each change saves when you make it. **Photos →
-Maps**, **Search by meaning**, and **Watched folders** changes take effect after
-restarting Docbank; other changes take effect immediately.
+`/settings#search-by-meaning`, `/settings#photo-descriptions`,
+`/settings#watched-folders`, or `/settings#protected-folders`. Each change saves
+when you make it. **Photos → Maps**, **Search by meaning**, and **Watched
+folders** changes take effect after restarting Docbank; other changes take
+effect immediately.
 
 - **Backups.** Enter a folder and choose **Set up folder**. Docbank creates a
   backup repository there, or opens the one already there, and saves the
@@ -1180,6 +1203,16 @@ restarting Docbank; other changes take effect immediately.
   (no key required), or **Off**; hand-written `[web.map_tiles]` settings appear
   as **Custom (config.toml)**. Choose **Save** and **Restart Docbank** to apply
   map changes.
+- **Photo descriptions.** Approve an image reader supplied by a managing app
+  through `[image_reader]` so Docbank can describe existing and new photos
+  (sent as 512-pixel copies); changing the manager, provider, model, or
+  endpoint asks for approval again. Whenever any image reader is available
+  (managed or configured in `config.toml`), this section also offers **Scanned
+  PDFs** with separate vault-wide consent to send scanned pages (fewer than 20
+  trimmed characters or any image) among the first 20 pages of existing and new
+  PDFs as images for searchable text. See
+  [Image reader from a managing app](../configuration.md#image-reader-from-a-managing-app)
+  and [OCR](document-processing.md#ocr).
 - **Watched folders.** Add, edit, or remove local import folders without editing
   `[[watch]]` in `config.toml` by hand, then choose **Restart Docbank** to apply
   the change. Removing a folder leaves its archived documents in place. A reused

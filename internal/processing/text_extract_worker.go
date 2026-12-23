@@ -25,7 +25,7 @@ const (
 	TextExtractorVersion = int64(1)
 
 	// MaxExtractTextBytes bounds both memory and SQLite/FTS growth for one document.
-	MaxExtractTextBytes        = int64(16 << 20)
+	MaxExtractTextBytes        = store.MaxExtractTextBytes
 	textExtractBatchSize       = 64
 	textExtractSeedBatchSize   = 256
 	textExtractDefaultInterval = 2 * time.Second

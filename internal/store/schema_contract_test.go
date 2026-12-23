@@ -15,6 +15,7 @@ import (
 
 	"github.com/sqlc-dev/meyer/lexer"
 	"github.com/sqlc-dev/meyer/token"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/canonical"
@@ -232,9 +233,7 @@ func TestStorageSchemaVersionContract(t *testing.T) {
 	t.Parallel()
 	records, err := loadSchemaContracts("testdata/schema-contracts")
 	require.NoError(t, err)
-	if slices.Contains(releasedStorageSchemaVersions, currentStorageSchemaVersion) {
-		t.Skip("current schema version is released")
-	}
+	require.NoError(t, checkNightlySchemaCoverage(records, currentStorageSchemaVersion, releasedStorageSchemaVersions))
 	for _, driver := range v090UpgradeDrivers() {
 		t.Run(driver.name, func(t *testing.T) {
 			db := schemaContractDB(t, driver.driver, schemaSQL)
@@ -242,6 +241,44 @@ func TestStorageSchemaVersionContract(t *testing.T) {
 			require.NoError(t, checkSchemaLayout(records, currentStorageSchemaVersion, digest, schemaIndexDigests(t, db)))
 		})
 	}
+}
+
+// Schema records from 51 onward may have reached users through nightly builds.
+func checkNightlySchemaCoverage(records []schemaContract, current int, supported []int) error {
+	for _, record := range records {
+		if record.Version >= 51 && record.Version < current && !slices.Contains(supported, record.Version) {
+			return fmt.Errorf("nightly storage schema %d needs a fixture and cutover adapter before bumping to %d", record.Version, current)
+		}
+	}
+	return nil
+}
+
+// A fixture stands in for the vaults users already have, so its layout must be
+// the one main recorded for that version. This catches a fixture saved after
+// the change that bumps the version, and a second record that would approve a
+// changed layout for a registered version.
+func TestReleasedSchemaFixturesMatchContracts(t *testing.T) {
+	t.Parallel()
+	records, err := loadSchemaContracts("testdata/schema-contracts")
+	require.NoError(t, err)
+	for _, record := range records {
+		fixture, registered := releasedSchemaFixtures[record.Version]
+		if !registered {
+			continue
+		}
+		for _, driver := range v090UpgradeDrivers() {
+			digest := schemaCatalogDigest(t, schemaContractDB(t, driver.driver, fixture))
+			assert.Equal(t, record.Digest, digest, "%s: the fixture for schema %d must have the layout main recorded; copy schema.sql from main before the bump", driver.name, record.Version)
+		}
+	}
+}
+
+func TestNightlySchemaCoverage(t *testing.T) {
+	t.Parallel()
+	records := []schemaContract{{Version: 50}, {Version: 51}, {Version: 52}, {Version: 52}, {Version: 53}}
+	require.NoError(t, checkNightlySchemaCoverage(records, 52, []int{51}))
+	require.ErrorContains(t, checkNightlySchemaCoverage(records, 53, []int{51}), "nightly storage schema 52")
+	require.NoError(t, checkNightlySchemaCoverage(records, 53, []int{51, 52}))
 }
 
 func TestStorageSchemaContractRecords(t *testing.T) {

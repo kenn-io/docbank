@@ -82,7 +82,7 @@ it("polls the selected job until it finishes and then stops", async () => {
   await vi.advanceTimersByTimeAsync(5000);
   expect(request).toHaveBeenCalledTimes(2);
 });
-it("keeps a separate import identity when starting again after an error", async () => {
+async function previewMailbox(entryCount: number) {
   const requests: { id: string; container_id: string }[] = [];
   vi.spyOn(mailbox, "uploadMailboxArchive").mockResolvedValue({
     id: "source",
@@ -95,7 +95,13 @@ it("keeps a separate import identity when starting again after an error", async 
   });
   vi.spyOn(api, "sessionJSON").mockImplementation(async (path, options) => {
     if (path.endsWith("/preview"))
-      return { dialect: "mboxrd", entry_count: 1, entries: [], samples: [], has_more: false };
+      return {
+        dialect: "mboxrd",
+        entry_count: entryCount,
+        entries: [],
+        samples: [],
+        has_more: true,
+      };
     if (path.endsWith("/jobs")) {
       requests.push(JSON.parse(options.body as string));
       throw new Error("Try starting again");
@@ -107,6 +113,18 @@ it("keeps a separate import identity when starting again after an error", async 
     target: { files: [new File(["abc"], "mail.mbox")] },
   });
   await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
+  return requests;
+}
+it.each([
+  [1, "1 mailbox file"],
+  [2, "2 mailbox files"],
+] as const)("shows the mailbox file count: %i", async (count, label) => {
+  await previewMailbox(count);
+  const preview = await screen.findByRole("region", { name: "Import preview" });
+  expect(preview.textContent?.replace(/\s+/g, " ")).toContain(`${label} · mboxrd`);
+});
+it("keeps a separate import identity when starting again after an error", async () => {
+  const requests = await previewMailbox(1);
   await fireEvent.click(await screen.findByRole("button", { name: "Import messages" }));
   await screen.findByRole("alert");
   await fireEvent.click(screen.getByRole("button", { name: "Import messages" }));
