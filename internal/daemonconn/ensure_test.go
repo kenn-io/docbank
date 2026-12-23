@@ -564,8 +564,7 @@ func TestEnsureWebWaitsForVaultUpgrade(t *testing.T) {
 	var probes atomic.Int32
 	rec := NewRecord("", "key", "token", "")
 	server := daemonTestServer(t, rec, version.Version, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Connection", "close")
-		if probe := probes.Add(1); probe <= 2 {
+		if probe := probes.Add(1); probe <= 3 {
 			code := api.ProblemVaultUpgrading
 			if probe == 1 {
 				code = "vault_upgrade_failed"
@@ -585,15 +584,12 @@ func TestEnsureWebWaitsForVaultUpgrade(t *testing.T) {
 	code, _ := ProblemCode(err)
 	require.Equal(t, "vault_upgrade_failed", code)
 
-	// A proven socket cannot reconnect. Use a fresh client so closing each
-	// response lets fake time advance without an idle socket read.
-
-	synctest.Test(t, func(t *testing.T) {
-		ready, err := New(server.URL, "key").WaitForVault(t.Context(), io.Discard)
-		require.NoError(t, err)
-		require.NoError(t, ready.Close())
-	})
-	assert.Equal(t, int32(3), probes.Load())
+	// The verified TCP connection must stay open across retries. Its idle
+	// read prevents synctest's clock from advancing.
+	ready, err := EnsureWeb(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, ready.Close())
+	assert.Equal(t, int32(4), probes.Load())
 }
 
 func TestEnsureWebReplacesWebIncapableDaemon(t *testing.T) {
