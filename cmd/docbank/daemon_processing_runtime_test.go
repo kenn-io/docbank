@@ -453,6 +453,7 @@ func epubRuntimeConfig(t *testing.T, maxBytes int64, maxUnits int) config.Config
 }
 
 func TestEPUBRuntimeDescriptorAndLimits(t *testing.T) {
+	expected := epubRuntimeConfig(t, 500<<20, 1).RenditionProfiles["epub"]
 	for _, test := range []struct {
 		name   string
 		change func(*config.RenditionProfileConfig)
@@ -460,9 +461,9 @@ func TestEPUBRuntimeDescriptorAndLimits(t *testing.T) {
 	}{
 		{"500 MiB boundary", func(*config.RenditionProfileConfig) {}, ""},
 		{"above 500 MiB", func(p *config.RenditionProfileConfig) { p.MaxDocumentBytes++ }, "max document bytes"},
-		{"stale fingerprint", func(p *config.RenditionProfileConfig) { p.DescriptorFingerprint = strings.Repeat("0", 64) }, "descriptor differs"},
-		{"wrong provider", func(p *config.RenditionProfileConfig) { p.DescriptorID = "plaintext.in-process-v1" }, "descriptor differs"},
-		{"wrong trust", func(p *config.RenditionProfileConfig) { p.TrustBoundary = "operator_network" }, "descriptor differs"},
+		{"stale fingerprint", func(p *config.RenditionProfileConfig) { p.DescriptorFingerprint = strings.Repeat("0", 64) }, `descriptor differs from portable binding; expected descriptor_fingerprint = "` + expected.DescriptorFingerprint + `"`},
+		{"wrong provider", func(p *config.RenditionProfileConfig) { p.DescriptorID = "plaintext.in-process-v1" }, `expected descriptor_id = "` + expected.DescriptorID + `"`},
+		{"wrong trust", func(p *config.RenditionProfileConfig) { p.TrustBoundary = "operator_network" }, `expected trust_boundary = "` + expected.TrustBoundary + `"`},
 		{"changed byte limit", func(p *config.RenditionProfileConfig) { p.MaxDocumentBytes-- }, "descriptor differs"},
 		{"changed unit limit", func(p *config.RenditionProfileConfig) { p.MaxUnits++ }, "descriptor differs"},
 		{"unknown adapter", func(p *config.RenditionProfileConfig) { p.AdapterContract = "missing/v1" }, "skip"},
