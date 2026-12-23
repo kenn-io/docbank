@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -759,6 +760,38 @@ func TestDaemonStatusUnavailableSchedule(t *testing.T) {
 	var status map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &status))
 	assert.NotContains(t, status, "idle_timeout")
+}
+
+func TestStartOutputBoundsStalledBackupReads(t *testing.T) {
+	for _, stalled := range []string{"/api/v1/backup/schedule", "/api/v1/settings"} {
+		t.Run(stalled, func(t *testing.T) {
+			var reached atomic.Bool
+			setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case stalled:
+					reached.Store(true)
+					<-r.Context().Done()
+				case "/api/v1/backup/schedule":
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("ETag", `"1"`)
+					assert.NoError(t, json.MarshalWrite(w, api.BackupSchedule{EffectiveIntervalSeconds: 3600, EffectiveKeepLast: 1, Revision: 1}))
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			records, err := daemonconn.RuntimeStore(os.Getenv("DOCBANK_HOME")).List()
+			require.NoError(t, err)
+			require.Len(t, records, 1)
+			records[0].Metadata[daemonconn.MetaIdleTimeout] = "30m0s"
+			// Only ends a hang; the command's own limit must end the read first.
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			out := startOutput(ctx, records[0])
+			require.NoError(t, ctx.Err(), "the stalled read was not bounded")
+			assert.True(t, reached.Load())
+			assert.Contains(t, out, "Idle exit unknown")
+		})
+	}
 }
 
 func TestDaemonStatusFolderWatch(t *testing.T) {

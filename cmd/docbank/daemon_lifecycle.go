@@ -256,7 +256,8 @@ func scheduledBackups(ctx context.Context, rec kitdaemon.RuntimeRecord) (active,
 	if err != nil {
 		return false, false
 	}
-	defer func() { _ = connection.Close() }()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer func() { cancel(); _ = connection.Close() }()
 	schedule, err := connection.BackupSchedule(ctx)
 	if err != nil || schedule.EffectiveIntervalSeconds <= 0 {
 		return false, err == nil
@@ -266,8 +267,7 @@ func scheduledBackups(ctx context.Context, rec kitdaemon.RuntimeRecord) (active,
 	if err != nil || settings == nil {
 		return false, false
 	}
-	cfg := config.BackupConfig{Repo: settings.BackupFolder, Interval: config.Duration(time.Duration(schedule.EffectiveIntervalSeconds) * time.Second), KeepLast: schedule.EffectiveKeepLast}
-	return cfg.ValidateSchedule() == nil, true
+	return config.BackupConfig{Repo: settings.BackupFolder, Interval: config.Duration(time.Duration(schedule.EffectiveIntervalSeconds) * time.Second), KeepLast: schedule.EffectiveKeepLast}.ValidateSchedule() == nil, true
 }
 
 var daemonStopCmd = &cobra.Command{
