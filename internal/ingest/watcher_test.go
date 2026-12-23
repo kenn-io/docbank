@@ -1450,6 +1450,29 @@ func TestWatcherRenameAndEditBeforeFirstScanKeepsNode(t *testing.T) {
 	assert.Equal(t, 2, total)
 }
 
+func TestWatcherMarksUpdatedDocumentByCurrentName(t *testing.T) {
+	ctx := t.Context()
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"draft.txt": "first"})
+	cfg := config.WatchConfig{Name: "inbox", Source: source, Destination: "/archive"}
+	w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, w)
+	require.NoError(t, w.scan(ctx, root))
+	node, err := ing.Store.NodeByPath(ctx, "/archive/draft.txt")
+	require.NoError(t, err)
+	_, _, err = ing.Store.Move(ctx, node.ID, ing.Store.RootID(), "report.pdf", node.Revision)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "draft.txt"), []byte("updated contents"), 0o644))
+	w.QueueImport = func(_ context.Context, _, name string) bool { return name == "report.pdf" }
+	w.AfterImport = func(context.Context, store.Node) error { return errors.New("queue unavailable") }
+	require.NoError(t, w.scan(ctx, root))
+	pending, err := ing.Store.PendingWatchImports(ctx, cfg.Name)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, "report.pdf", pending[0].Name)
+}
+
 func TestWatcherResumesPendingImports(t *testing.T) {
 	unavailable := errors.New("queue unavailable")
 	for _, tc := range []struct {
@@ -1502,21 +1525,13 @@ func TestWatcherResumesPendingImports(t *testing.T) {
 						require.NoError(t, err)
 					}
 				}
+				cfg.Source = filepath.Join(t.TempDir(), "offline")
 				restart := func() []store.Node {
 					t.Helper()
 					w := newWatcher()
 					var offered []store.Node
 					w.AfterImport = func(_ context.Context, node store.Node) error { offered = append(offered, node); return nil }
-					ctx, cancel := context.WithCancel(t.Context())
-					defer cancel()
-					scans := 0
-					err := w.run(ctx, openWatcherRoot(t, w), func() {
-						scans++
-						if scans == 2 {
-							cancel()
-						}
-					})
-					require.ErrorIs(t, err, context.Canceled)
+					require.ErrorContains(t, w.Run(t.Context()), "opening watch")
 					return offered
 				}
 				if tc.name == "retry" {

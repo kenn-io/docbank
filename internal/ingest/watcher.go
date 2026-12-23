@@ -94,15 +94,16 @@ func (ing *Ingester) admitWatchedSource(
 	if err := validateVirtualDestination(destination); err != nil {
 		return "", err
 	}
-	if recorded, err := ing.Store.HasWatchSource(ctx, watchName, sourceRef); err != nil || recorded {
-		return sourceRef, err
+	target, err := ing.Store.WatchTarget(ctx, watchName, sourceRef)
+	if !errors.Is(err, store.ErrNotFound) {
+		return target.Name, err
 	}
 	for _, name := range tags {
 		if _, err := ing.Store.ResolveWatchTag(ctx, name); err != nil {
 			return "", err
 		}
 	}
-	return sourceRef, nil
+	return path.Base(sourceRef), nil
 }
 
 func validateVirtualDestination(destination string) error {
@@ -449,6 +450,21 @@ func (w *Watcher) mutateVault(ctx context.Context, fn func() error) error {
 // Run scans immediately, then at the configured interval until cancellation.
 func (w *Watcher) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
+	if w.process == nil && w.AfterImport != nil {
+		nodes, err := w.ing.Store.PendingWatchImports(ctx, w.config.Name)
+		if err != nil {
+			return fmt.Errorf("loading pending watch imports: %w", err)
+		}
+		for _, node := range nodes {
+			if w.admissions == nil {
+				w.admissions = make(map[int64]pendingAdmission)
+			}
+			w.admissions[node.ID] = pendingAdmission{node: node, marked: true}
+		}
+		if err := w.retryAdmissions(ctx, false); err != nil {
+			return err
+		}
+	}
 	jobs.ReportChecking(ctx, true)
 	root, err := w.openRoot(ctx)
 	jobs.ReportChecking(ctx, false)
@@ -462,18 +478,6 @@ func (w *Watcher) Run(ctx context.Context) error {
 // run serializes startup, periodic reconciliation, and event-hint scans. The
 // collector only records bounded hints; it never starts ingestion work.
 func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) error {
-	if w.process == nil && w.AfterImport != nil {
-		nodes, err := w.ing.Store.PendingWatchImports(ctx, w.config.Name)
-		if err != nil {
-			return fmt.Errorf("loading pending watch imports: %w", err)
-		}
-		for _, node := range nodes {
-			if w.admissions == nil {
-				w.admissions = make(map[int64]pendingAdmission)
-			}
-			w.admissions[node.ID] = pendingAdmission{node: node, marked: true}
-		}
-	}
 	var source watchNotificationSource
 	degraded := false
 	blocked := false
@@ -1797,6 +1801,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 }
 
 type pendingWatch struct {
+	targetName  string
 	queue       bool
 	source      watchSource
 	state       watchFileState
@@ -1817,17 +1822,18 @@ func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map
 		return w.ing.Blobs.WithMutation(ctx, func() error {
 			prepareBatch(pending, func(i int) (localFileContent, error) {
 				f := &batch[i]
-				ref, err := w.ing.admitWatchedSource(ctx, cfg.Name, cfg.Destination, f.source.ref, cfg.Tags)
+				name, err := w.ing.admitWatchedSource(ctx, cfg.Name, cfg.Destination, f.source.ref, cfg.Tags)
 				if err != nil {
 					return localFileContent{}, err
 				}
-				return w.ing.prepareLocalFileWith(ctx, f.source.open, ref, nil, &f.state.fingerprint)
+				f.targetName = name
+				return w.ing.prepareLocalFileWith(ctx, f.source.open, f.source.ref, nil, &f.state.fingerprint)
 			})
 			for i := range batch {
 				file := &pending[i]
 				if file.err == nil {
 					ref := batch[i].source.ref
-					batch[i].queue = w.QueueImport != nil && w.QueueImport(ctx, file.content.mimeType, path.Base(ref))
+					batch[i].queue = w.QueueImport != nil && w.QueueImport(ctx, file.content.mimeType, batch[i].targetName)
 					batch[i].result, file.err = w.ing.recordWatchedFile(ctx, cfg.Name, cfg.Destination, ref, file.content, cfg.Tags, batch[i].queue)
 				}
 				if file.content.hash != "" {

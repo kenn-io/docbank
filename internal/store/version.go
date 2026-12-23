@@ -523,13 +523,10 @@ type watchSourceState struct {
 	size     int64
 }
 
-// HasWatchSource reports whether a watch has recorded sourceRef to a live file.
-func (s *Store) HasWatchSource(ctx context.Context, watchName, sourceRef string) (bool, error) {
-	_, _, err := watchTargetTx(ctx, s.db, watchName, sourceRef, s.postgresSchema != "")
-	if errors.Is(err, ErrNotFound) {
-		return false, nil
-	}
-	return err == nil, err
+// WatchTarget returns the live file whose content a watched edit replaces.
+func (s *Store) WatchTarget(ctx context.Context, watchName, sourceRef string) (Node, error) {
+	_, node, err := watchTargetTx(ctx, s.db, watchName, sourceRef, s.postgresSchema != "")
+	return node, err
 }
 
 // watchTargetTx resolves a recorded watched source to the live file its edits replace.

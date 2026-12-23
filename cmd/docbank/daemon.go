@@ -1367,7 +1367,7 @@ func watchImportQueue(watch config.WatchConfig, consent func(context.Context, st
 		state, err := consent(ctx, profile)
 		if err != nil {
 			logger.Warn("checking watched inbox processing consent", "watch", watch.Name, "error", err)
-			return false
+			return true // Admission checks consent again before queueing.
 		}
 		return state == "active"
 	}

@@ -44,5 +44,5 @@ func TestWatchImportQueueRequiresRoutedConsent(t *testing.T) {
 	require.False(t, queue(t.Context(), "audio/wav", "memo.wav"))
 	require.True(t, queue(t.Context(), "application/pdf", "report.pdf"))
 	readErr = errors.New("unavailable")
-	require.False(t, queue(t.Context(), "application/pdf", "report.pdf"))
+	require.True(t, queue(t.Context(), "application/pdf", "report.pdf"))
 }

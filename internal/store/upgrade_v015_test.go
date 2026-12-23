@@ -189,9 +189,11 @@ func TestUpgradeReleasedV0170KeepsLocalState(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
 			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0170SQL, 48)
-			run, err := legacy.BeginIngest(ctx, "watch", "archive")
+			run, err := legacy.beginIngest(ctx, "watch", "archive", false)
 			require.NoError(t, err)
-			_, err = legacy.IngestFileExact(ctx, run, legacy.RootID(), "note.txt", fakeHash("c1"), 4, "text/plain", "note.txt", "")
+			note, err := legacy.IngestFileExact(ctx, run, legacy.RootID(), "note.txt", fakeHash("c1"), 4, "text/plain", "note.txt", "")
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size) VALUES('archive','note.txt',?,?,?)`, note.ID, note.BlobHash, note.Size)
 			require.NoError(t, err)
 			gone := WatchPresenceScan{ListedDirs: []string{""}}
 			require.NoError(t, legacy.ReconcileWatchSourcePresence(ctx, "archive", gone, time.Date(2026, 10, 30, 9, 0, 0, 0, time.UTC)))
