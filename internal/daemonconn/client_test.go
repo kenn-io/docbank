@@ -82,6 +82,7 @@ type serverRequests struct {
 
 type pauseAfterFlush struct {
 	http.ResponseWriter
+
 	done <-chan struct{}
 }
 
