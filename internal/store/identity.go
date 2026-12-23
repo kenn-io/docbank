@@ -43,9 +43,17 @@ func validateUUIDv4(value string) error {
 // never use this path.
 var screenshotID func(string) string
 
-func newDisplayUUID(kind string) (string, error) {
+// NewDisplayUUID returns a UUIDv4 for a catalog entity. Under the screenshots
+// build with DOCBANK_SCREENSHOT_SEED set, it draws from a deterministic per-kind
+// sequence instead of crypto/rand. Tokens, keys, leases, and claims must never
+// use this path.
+func NewDisplayUUID(kind string) (string, error) {
 	if screenshotID != nil {
 		return screenshotID(kind), nil
 	}
 	return newUUIDv4()
+}
+
+func newDisplayUUID(kind string) (string, error) {
+	return NewDisplayUUID(kind)
 }

@@ -528,7 +528,7 @@ func (s *Store) photoAssetCreateTx(ctx context.Context, tx *sql.Tx, nodeID int64
 // insertPhotoAssetTx writes a singleton asset for a node whose eligibility,
 // role, and kind the caller has already settled.
 func (s *Store) insertPhotoAssetTx(ctx context.Context, tx *sql.Tx, nodeID int64, role, kind string) (PhotoAsset, error) {
-	now := nowRFC3339()
+	now := catalogTimestamp()
 	assetID, err := newDisplayUUID("photo")
 	if err != nil {
 		return PhotoAsset{}, fmt.Errorf("allocating photo asset ID: %w", err)

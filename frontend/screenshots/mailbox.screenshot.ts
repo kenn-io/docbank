@@ -1,4 +1,11 @@
-import { seedOperationIDs, fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
+import {
+  seedOperationIDs,
+  fixedTempDir,
+  fixedWriteFile,
+  screenshot,
+  expect,
+  test,
+} from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile, stat } from "node:fs/promises";
@@ -83,7 +90,7 @@ test.describe("mailbox import screenshot", () => {
     const archive = takeout(source);
     sourceHash = createHash("sha256").update(source).digest("hex");
     archiveHash = createHash("sha256").update(archive).digest("hex");
-    await writeFile(zipPath, archive, { mode: 0o600 });
+    await fixedWriteFile(zipPath, archive, { mode: 0o600 });
     webURL = await docbank(["web", "--no-browser"]);
     const url = new URL(webURL);
     if (

@@ -1,4 +1,12 @@
-import { fixedTempDir, screenshot, expect, test, type Locator, type Page } from "./fixed-inputs";
+import {
+  fixedTempDir,
+  fixedWriteFile,
+  screenshot,
+  expect,
+  test,
+  type Locator,
+  type Page,
+} from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -274,39 +282,43 @@ trust_boundary = "local_process"
     const longReports = path.join(workspace, "synthetic", "Long Reports");
     await mkdir(reports, { recursive: true, mode: 0o700 });
     await mkdir(longReports, { recursive: true, mode: 0o700 });
-    await writeFile(
+    await fixedWriteFile(
       path.join(reports, "quarterly-tax-report.txt"),
       "Synthetic quarterly tax report for screenshot validation.\n",
       { mode: 0o600 },
     );
-    await writeFile(
+    await fixedWriteFile(
       path.join(reports, "filing-checklist.md"),
       "# Filing checklist\n\n- Review totals\n- Confirm signatures\n",
       { mode: 0o600 },
     );
-    await writeFile(
+    await fixedWriteFile(
       path.join(reports, "supporting-schedule.csv"),
       "category,amount\nSynthetic revenue,125000\nSynthetic expense,42000\n",
       { mode: 0o600 },
     );
     await Promise.all(
       Array.from({ length: 100 }, (_, index) =>
-        writeFile(
+        fixedWriteFile(
           path.join(longReports, `document-${String(index).padStart(3, "0")}.txt`),
           `Extended listing fixture document ${index}.\n`,
           { mode: 0o600 },
         ),
       ),
     );
-    await writeFile(
+    await fixedWriteFile(
       path.join(reports, "résumé-日本語.txt"),
       "Internationalized metadata download proof.\n",
       { mode: 0o600 },
     );
     const archiveReference = path.join(workspace, "synthetic", "archive-reference.txt");
-    await writeFile(archiveReference, "Synthetic remote-only reference for storage status.\n", {
-      mode: 0o600,
-    });
+    await fixedWriteFile(
+      archiveReference,
+      "Synthetic remote-only reference for storage status.\n",
+      {
+        mode: 0o600,
+      },
+    );
 
     await runDocbank(["add", reports, "--dest", "/", "--progress", "plain"]);
     await runDocbank(["add", longReports, "--dest", "/", "--progress", "plain"]);
@@ -350,7 +362,7 @@ trust_boundary = "local_process"
       },
     );
     const revisedReport = path.join(workspace, "synthetic", "revised-quarterly-tax-report.txt");
-    await writeFile(revisedReport, "Synthetic quarterly tax report with reviewed totals.\n", {
+    await fixedWriteFile(revisedReport, "Synthetic quarterly tax report with reviewed totals.\n", {
       mode: 0o600,
     });
     await runDocbank(["put", revisedReport, "/Reports/quarterly-tax-report.txt"]);
@@ -845,7 +857,7 @@ trust_boundary = "local_process"
     await mkdir(longReports, { recursive: true, mode: 0o700 });
     await Promise.all(
       Array.from({ length: 100 }, (_, index) =>
-        writeFile(
+        fixedWriteFile(
           path.join(longReports, `document-${String(index).padStart(3, "0")}.txt`),
           `Extended listing fixture document ${index}.\n`,
           { mode: 0o600 },

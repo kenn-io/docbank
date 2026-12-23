@@ -1,5 +1,6 @@
 import { test as base, type BrowserContext, type Locator, type Page } from "@playwright/test";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export {
@@ -72,6 +73,31 @@ export async function screenshot(
     style:
       "* { scroll-behavior: auto !important; transition: none !important; } :focus { outline: none !important; }",
   });
+}
+
+export function fixedUUID(label: string): string {
+  if (!process.env.DOCBANK_FIXED_EPOCH) return randomUUID();
+  const bytes = createHash("sha256").update(`screenshot-uuid/${label}`).digest().subarray(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+// Synthetic fixture files ingested with `docbank add` record their filesystem
+// mtime in provenance and audit chains; pin mtimes to the fixed epoch during
+// documentation captures so host wall-clock time never leaks into vault state.
+export async function fixedWriteFile(
+  filePath: Parameters<typeof writeFile>[0],
+  data: Parameters<typeof writeFile>[1],
+  options?: Parameters<typeof writeFile>[2],
+): Promise<void> {
+  await writeFile(filePath, data, options);
+  const epoch = process.env.DOCBANK_FIXED_EPOCH;
+  if (epoch && typeof filePath === "string") {
+    const at = new Date(Date.parse(epoch));
+    await utimes(filePath, at, at);
+  }
 }
 
 // The mailbox, snapshot and export clients choose their own operation IDs.

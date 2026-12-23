@@ -46,6 +46,7 @@ export default defineConfig({
     colorScheme: "dark",
     trace: "off",
     timezoneId: "UTC",
+    locale: "en-US",
     reducedMotion: "reduce",
     launchOptions: {
       args: ["--disable-gpu", "--disable-partial-raster", "--num-raster-threads=1"],
@@ -59,6 +60,7 @@ export default defineConfig({
         viewport: { width: 1440, height: 960 },
         deviceScaleFactor: Number(process.env.DOCBANK_SCREENSHOT_SCALE ?? 1),
         colorScheme: "dark",
+        locale: "en-US",
       },
     },
   ],

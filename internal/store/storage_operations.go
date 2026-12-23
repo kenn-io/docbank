@@ -107,7 +107,7 @@ func createStorageOperationTx(ctx context.Context, tx *sql.Tx, input StorageOper
 	if err != nil {
 		return StorageOperation{}, err
 	}
-	id, err := newUUIDv4()
+	id, err := newDisplayUUID("storage_operation")
 	if err != nil {
 		return StorageOperation{}, fmt.Errorf("creating storage operation identity: %w", err)
 	}

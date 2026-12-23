@@ -1,6 +1,6 @@
-import { fixedTempDir, screenshot, expect, test } from "./fixed-inputs";
+import { fixedTempDir, fixedWriteFile, screenshot, expect, test } from "./fixed-inputs";
 import { execFile } from "node:child_process";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -37,7 +37,7 @@ test("complete query validation uses the real compiler without executing", async
       searches.push(request.url());
   });
   try {
-    await writeFile(
+    await fixedWriteFile(
       path.join(workspace, "manual.txt"),
       "Synthetic field manual and archive notes.\n",
       { mode: 0o600 },

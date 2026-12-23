@@ -126,14 +126,22 @@ func AdmitPackageImport(ctx context.Context, d Deps, g PackageMutationGate, owne
 		if beginErr != nil {
 			return beginErr
 		}
-		pkg := store.PackageRequest{PackageID: uuid.NewString(), Direction: "received", State: "importing",
+		packageID, beginErr := store.NewDisplayUUID("package")
+		if beginErr != nil {
+			return beginErr
+		}
+		jobID, beginErr := store.NewDisplayUUID("package_import_job")
+		if beginErr != nil {
+			return beginErr
+		}
+		pkg := store.PackageRequest{PackageID: packageID, Direction: "received", State: "importing",
 			PackageName: request.Name, PartyLabel: request.Party, IngestID: run.ID(),
 			ProfileSHA256: preview.ProfileSHA256, ProfileJSON: preview.ProfileJSON,
 			MappingSHA256: preview.MappingSHA256, MappingJSON: preview.MappingJSON,
 			ManifestSHA256: preview.ManifestSHA256, ManifestBlobSHA256: preview.ManifestBlobSHA256,
 			Volumes: volumes}
 		admitted, beginErr = d.Store.AdmitPackageImport(ctx, run, pkg, store.PackageImportJobRequest{
-			ID: uuid.NewString(), Owner: owner, OperationID: request.OperationID,
+			ID: jobID, Owner: owner, OperationID: request.OperationID,
 			RequestSHA256: requestHash, PreflightID: preview.PreflightID,
 			PackageID: pkg.PackageID, JobJSON: jobJSON,
 		})

@@ -131,7 +131,7 @@ func (s *Store) mkdirNodeTx(
 	if err != nil {
 		return Node{}, err
 	}
-	operationID, err := newUUIDv4()
+	operationID, err := newDisplayUUID("operation")
 	if err != nil {
 		return Node{}, err
 	}

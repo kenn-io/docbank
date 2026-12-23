@@ -141,13 +141,13 @@ func (s *Store) prepareAuditedTrash(
 		}
 		priorNodes[nodeID] = prior
 	}
-	operationID, err := newUUIDv4()
+	operationID, err := newDisplayUUID("operation")
 	if err != nil {
 		return snapshot, err
 	}
 	snapshot = auditedTrashSnapshot{
 		authority: authority, scope: scope, nodeSequence: nodeSequence,
-		operationID: operationID, recordedAt: nowRFC3339(),
+		operationID: operationID, recordedAt: catalogTimestamp(),
 		priorNodes: priorNodes, priorSubtree: priorSubtree,
 		priorPaths: priorPaths, subtreeIDs: subtreeIDs,
 	}
