@@ -591,9 +591,10 @@ The tool uses lexical search, so it needs no embedding provider. It rejects
 
 `find_conflicts` compares money in the same currency, percentages written as `%`
 or `percent`, and durations in the same unit from minutes through years.
-Sentences must match exactly after lowercasing, collapsing whitespace, and
-masking the figure and its unit, and each sentence must contain exactly one
-figure. A second figure, including a date, makes the sentence ambiguous. The
+Percentages keep their sign, so `-7%` conflicts with `7%`; `±` percentages and
+signed money or durations are not compared. Sentences must match exactly after
+lowercasing, collapsing whitespace, and masking the figure and its unit, and
+each sentence must contain exactly one figure. A second figure, including a date, makes the sentence ambiguous. The
 text outside the figure and its unit must contain at least one letter. Headings,
 titles, and neighbouring paragraphs sit outside the match, so sentences that
 differ only in that context can appear as conflicts to inspect. List items

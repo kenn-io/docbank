@@ -147,12 +147,12 @@ func comparisonValue(figure normalizedFigure, after string) (kind, unit, value, 
 		return "", "", "", ""
 	}
 	if number, ok := strings.CutSuffix(figure.text, "%"); ok {
-		if value = decimalValue(number); value != "" {
+		if value = percentValue(number); value != "" {
 			return "percent", "%", value, ""
 		}
 		return "", "", "", ""
 	}
-	value = decimalValue(figure.text)
+	value = percentValue(figure.text)
 	if value == "" {
 		return "", "", "", ""
 	}
@@ -170,9 +170,29 @@ func comparisonValue(figure normalizedFigure, after string) (kind, unit, value, 
 		return "percent", "%", value, suffix
 	}
 	unit = strings.TrimSuffix(unit, "s")
+	if decimalValue(figure.text) == "" {
+		return "", "", "", "" // Only percentages are compared with a sign.
+	}
 	switch unit {
 	case "minute", "hour", "day", "week", "month", "year":
 		return "duration", unit, value, suffix
 	}
 	return "", "", "", ""
+}
+
+// percentValue keeps a minus sign, so -7% and 7% differ. A ± figure has no single value.
+func percentValue(number string) string {
+	sign := ""
+	if rest, ok := strings.CutPrefix(number, "+"); ok {
+		number = rest
+	} else if rest, ok := strings.CutPrefix(number, "-"); ok {
+		sign, number = "-", rest
+	} else if rest, ok := strings.CutPrefix(number, "\u2212"); ok {
+		sign, number = "-", rest
+	}
+	value := decimalValue(number)
+	if value == "" || value == "0" {
+		return value
+	}
+	return sign + value
 }
