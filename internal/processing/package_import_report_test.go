@@ -81,10 +81,23 @@ func checkPackageTermReport(t *testing.T, open openPackageImportCatalog) {
 	require.Equal(t, int64(3), counts.Hits)
 	require.Equal(t, int64(3), counts.UniqueHits)
 	require.Equal(t, int64(3), counts.UniqueFamilies)
+	req.SourceTimezone = "America/New_York"
+	req.Terms[0].Dates = report.DateRange{Start: "2024-03-01", End: "2024-03-31"}
+	require.Equal(t, int64(3), packageReport(t, env, req).Counts[0].Hits)
 	req.AllDocuments = false
 	req.CollectionIDs = []string{mustPackage(t, env).IngestID}
 	req.Terms[0].Expression = "supplied"
-	require.Equal(t, int64(3), packageReport(t, env, req).Counts[0].Hits)
+	march := packageReport(t, env, req)
+	require.Equal(t, int64(3), march.Counts[0].Hits)
+	for _, m := range march.Frame.Members {
+		for _, c := range m.Candidates {
+			require.NotContains(t, []string{"PRIVATE_DATE", "PRIVATE_TIME"}, c.SourceField)
+		}
+	}
+	req.Timezone = "America/New_York"
+	require.Equal(t, int64(2), packageReport(t, env, req).Counts[0].Hits)
+	req.SourceTimezone = "UTC"
+	require.Equal(t, int64(1), packageReport(t, env, req).Counts[0].Hits)
 	req = packageReportRequest("synthetic")
 	req.AllDocuments = false
 	nodes, err := env.Catalog.Children(t.Context(), env.Catalog.RootID())
@@ -108,10 +121,11 @@ func packageReportDates(records []loadfile.Record, mapping *loadfile.Mapping) {
 			claim, _ := loadfile.ParseTimeClaim(value, loadfile.Profile{})
 			records[i].Fields = append(records[i].Fields, loadfile.Field{Column: column, Canonical: key, Ordinal: ordinal, Raw: value, Value: loadfile.Value{Kind: "time", Time: &claim}})
 		}
-		add("DATESENT", "loadfile.date.sent", "2024-03-01", 1)
+		dates := []string{"2024-03-01T00:30:00Z", "2024-03-01", "2024-03-01T00:30:00"}
+		add("DATESENT", "loadfile.date.sent", dates[i], 1)
 		add("PRIVATE_DATE", "loadfile.date.document", "2020-01-01", 2)
 		if i == 0 {
-			add("TIMESENT", "loadfile.time.sent", "2024-03-01T00:30:00Z", 3)
+			add("TIMESENT", "loadfile.time.sent", "2024-03-01T18:30:00Z", 3)
 		}
 		if i == 2 {
 			add("TIMESENT", "loadfile.time.sent", "2024-03-01T00:30:00", 3)

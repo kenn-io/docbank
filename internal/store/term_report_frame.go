@@ -173,8 +173,14 @@ func (s *Store) MaterializeTermReportFrame(
 				}
 			}
 		}
-		if _, err := readTermPackageRecords(ctx, q, budget, &frame, postgres); err != nil {
+		records, err := readTermPackageRecords(ctx, q, budget, &frame, postgres)
+		if err != nil {
 			return err
+		}
+		for _, r := range records {
+			if err := r.addDates(&frame); err != nil {
+				return err
+			}
 		}
 		if err := readTermReportFamilies(ctx, q, budget, &frame, postgres); err != nil {
 			return err

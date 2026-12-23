@@ -181,15 +181,41 @@ func (c *ReportCache) Revise(ctx context.Context, owner, id string, service *Rep
 		return report.Summary{}, errors.Join(ErrReportInvalidRevision, err)
 	}
 	frame := shared.value
+	reps, err := report.RecordIndexes(frame.Members)
+	if err != nil {
+		c.releaseFrame(shared)
+		return report.Summary{}, err
+	}
+	records := make(map[report.Identity]report.Identity)
+	for i, m := range frame.Members {
+		if frame.Request.SelectedDocuments == nil && reps[i] != i {
+			records[m.Identity] = frame.Members[reps[i]].Identity
+		}
+	}
+	key := func(id report.Identity) report.Identity {
+		if rep, ok := records[id]; ok {
+			return rep
+		}
+		return id
+	}
+	seen := make(map[report.Identity]bool)
+	for _, choice := range choices {
+		id := key(choice.Document)
+		if seen[id] {
+			c.releaseFrame(shared)
+			return report.Summary{}, errors.Join(ErrReportInvalidRevision, report.ErrInvalidChoice)
+		}
+		seen[id] = true
+	}
 	choiceIndex := make(map[report.Identity]int, len(mergedChoices))
 	for index, choice := range mergedChoices {
-		choiceIndex[choice.Document] = index
+		choiceIndex[key(choice.Document)] = index
 	}
 	for _, choice := range choices {
-		if index, exists := choiceIndex[choice.Document]; exists {
+		if index, exists := choiceIndex[key(choice.Document)]; exists {
 			mergedChoices[index] = choice
 		} else {
-			choiceIndex[choice.Document] = len(mergedChoices)
+			choiceIndex[key(choice.Document)] = len(mergedChoices)
 			mergedChoices = append(mergedChoices, choice)
 		}
 	}
@@ -244,18 +270,12 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 		_ = artifactScope.Close()
 		entry.scope = nil
 		entry.summary.State = "needs_review"
-		choiceByDocument := make(map[report.Identity]*report.DateChoice, len(entry.choices))
-		for i := range entry.choices {
-			choiceByDocument[entry.choices[i].Document] = &entry.choices[i]
+		selected, unresolved, dateErr := report.SelectMemberDates(ctx, frame.Members, frame.Request)
+		if !errors.Is(dateErr, report.ErrAmbiguousDate) {
+			return nil, dateErr
 		}
-		for i, member := range frame.Members {
-			selection, err := report.SelectDate(member.Kind, member.Candidates,
-				choiceByDocument[member.Identity], frame.Request)
-			entry.selected[i] = selection
-			if err != nil {
-				entry.summary.UnresolvedDates++
-			}
-		}
+		entry.selected = selected
+		entry.summary.UnresolvedDates = unresolved
 		if err := checkSummaryLimit(entry.summary); err != nil {
 			return nil, err
 		}

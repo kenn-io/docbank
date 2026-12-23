@@ -58,9 +58,9 @@ func verifyFrameEvidence(ctx context.Context, budget Budget, frame Frame) error 
 	}
 	identities := make(map[int64]Identity, len(frame.Members))
 	memberIndex := make(map[Identity]int, len(frame.Members))
-	choices := make(map[Identity]*DateChoice, len(request.DateChoices))
-	for i := range request.DateChoices {
-		choices[request.DateChoices[i].Document] = &request.DateChoices[i]
+	selections, _, err := SelectMemberDates(ctx, frame.Members, request)
+	if err != nil && !(errors.Is(err, ErrUnusableDate) && request.CoverageMode == "available_only") {
+		return fmt.Errorf("%w: date decision: %w", ErrInvalidPacket, err)
 	}
 	for i, member := range frame.Members {
 		if err := ctx.Err(); err != nil {
@@ -110,18 +110,9 @@ func verifyFrameEvidence(ctx context.Context, budget Budget, frame Frame) error 
 			}
 			candidateIDs[candidate.ID] = true
 		}
-		choice := choices[member.Identity]
-		delete(choices, member.Identity)
-		selection, err := SelectDate(member.Kind, member.Candidates, choice, request)
-		if errors.Is(err, ErrUnusableDate) && request.CoverageMode == "available_only" && member.Selection.Date == "" {
-			continue
+		if selections[i] != member.Selection {
+			return fmt.Errorf("%w: date decision differs for member %d", ErrInvalidPacket, i)
 		}
-		if err != nil || selection != member.Selection {
-			return fmt.Errorf("%w: date decision differs for member %d: %w", ErrInvalidPacket, i, err)
-		}
-	}
-	if len(choices) != 0 {
-		return fmt.Errorf("%w: date choice targets absent member", ErrInvalidPacket)
 	}
 	fieldBudget := budget.Child()
 	defer func() { _ = fieldBudget.Close() }()

@@ -318,3 +318,52 @@ func TestCacheWarnsAboutFallbackLeftOut(t *testing.T) {
 		t.Fatalf("manifest warnings=%v", manifest.Coverage.Warnings)
 	}
 }
+
+func TestCacheRecordDateChoices(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	budget := report.NewBudget(16 << 20)
+	defer func() { _ = budget.Close() }()
+	cache := NewReportCache(func() time.Time { return now }, budget)
+	defer cache.InvalidateAll()
+	members := []report.Member{testMember(), testMember()}
+	members[1].Identity.NodeID = 2
+	members[1].Identity.VersionID = "v2"
+	for i := range members {
+		members[i].RecordID = "v1"
+		members[i].FamilyID = "v1"
+	}
+	fields := []report.RawDateField{}
+	for i, value := range []string{"2024-05-06", "2024-06-07", "2024-07-08"} {
+		fields = append(fields, report.RawDateField{Document: members[i/2].Identity, Namespace: "loadfile", Key: "loadfile.date.sent", SourceField: string(rune('A' + i)), Raw: value, Normalized: value, Precision: "date", GenerationID: "row", GenerationSHA256: strings.Repeat("b", 64)})
+	}
+	svc := &ReportService{Source: frameSourceFunc(func(_ context.Context, request report.Request, selection report.CoverageSelection, _, _ report.Budget) (report.Frame, error) {
+		return report.Frame{VaultID: "synthetic-vault", GenerationKind: "native", ObservedAt: now, Request: request, CoverageSelection: selection, Members: members, RawDateFields: fields}, nil
+	})}
+	first, err := cache.Create(t.Context(), "owner", svc, testRequest())
+	if err != nil || first.UnresolvedDates != 1 {
+		t.Fatalf("first=%+v err=%v", first, err)
+	}
+	candidates, err := report.AdaptDateFields(t.Context(), budget, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var choices []report.DateChoice
+	for _, i := range []int{0, 2} {
+		c := candidates[i]
+		choices = append(choices, report.DateChoice{Document: c.Document, CandidateID: c.ID, EvidenceSHA256: c.Locator.EvidenceSHA256, Reason: "Reviewed source", Action: "select"})
+	}
+	if _, err := cache.Revise(t.Context(), "owner", first.ID, svc, choices); !errors.Is(err, report.ErrInvalidChoice) {
+		t.Fatalf("two choices: %v", err)
+	}
+	for i, c := range choices {
+		first, err = cache.Revise(t.Context(), "owner", first.ID, svc, []report.DateChoice{c})
+		if err != nil || first.State != "complete" {
+			t.Fatalf("revision=%+v err=%v", first, err)
+		}
+		page, err := cache.Dates(t.Context(), "owner", first.ID, report.DatePageRequest{Limit: 10})
+		if err != nil || len(page.Members) != 2 || page.Members[i].Choice == nil || page.Members[1-i].Choice != nil || page.Members[1-i].Selection.CandidateID != c.CandidateID {
+			t.Fatalf("page=%+v err=%v", page, err)
+		}
+	}
+}

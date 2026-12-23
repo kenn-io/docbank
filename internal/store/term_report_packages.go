@@ -120,3 +120,38 @@ func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget repor
 	}
 	return records, rows.Err()
 }
+
+func (record termPackageRecord) addDates(frame *report.Frame) error {
+	if len(record.captured) == 0 || record.member.FrozenFieldsJSON == "" {
+		return nil
+	}
+	var fields []PackageFrozenField
+	if err := json.Unmarshal([]byte(record.member.FrozenFieldsJSON), &fields); err != nil {
+		return err
+	}
+	for _, f := range fields {
+		field := f.Field
+		claim := field.Value.Time
+		if f.Sensitive || claim == nil || claim.DateValue == "" {
+			continue
+		}
+		if report.LoadFileDateRole(field.Canonical) == "" {
+			continue
+		}
+		raw := report.RawDateField{Namespace: "loadfile", Key: field.Canonical, SourceField: field.Column, Raw: field.Raw, Normalized: claim.DateValue, Precision: claim.Precision, GenerationID: record.member.OccurrenceID, GenerationSHA256: record.checksum}
+		if claim.UTCKey != nil {
+			raw.Normalized = *claim.UTCKey
+		}
+		if claim.TimezoneKind == "named" {
+			raw.Timezone = claim.ZoneText
+		}
+		for _, i := range record.captured {
+			if frame.Request.SelectedDocuments == nil && i != record.representativeIndex {
+				continue
+			}
+			raw.Document = frame.Members[i].Identity
+			frame.RawDateFields = append(frame.RawDateFields, raw)
+		}
+	}
+	return nil
+}

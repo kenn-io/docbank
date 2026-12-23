@@ -57,3 +57,12 @@ func TestDateFieldsRejectSensitiveUnfilteredEvidence(t *testing.T) {
 		t.Fatal("accepted date evidence that had not passed disclosure filtering")
 	}
 }
+
+func TestLoadFileDateRoles(t *testing.T) {
+	for key, want := range map[string]string{"document": "document_date", "sent": "sent", "received": "received", "created": "created"} {
+		role, class := classifyRawDateField(RawDateField{Namespace: "loadfile", Key: "loadfile.date." + key, SourceField: "Custom column"})
+		if role != want || class != "source_metadata" {
+			t.Errorf("%s: got %s/%s", key, role, class)
+		}
+	}
+}

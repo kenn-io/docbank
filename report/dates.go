@@ -1,6 +1,7 @@
 package report
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -36,12 +37,92 @@ func (*AmbiguousDateError) Unwrap() error { return ErrAmbiguousDate }
 // SelectDate applies the report-specific creation date policy to one frozen
 // document. A reviewed choice may deliberately select a different semantic role.
 func SelectDate(kind string, candidates []DateCandidate, choice *DateChoice, request Request) (DateSelection, error) {
+	return selectDate(kind, [][]DateCandidate{candidates}, choice, request)
+}
+
+// SelectMemberDates resolves each record once and returns decisions in file order.
+func SelectMemberDates(ctx context.Context, members []Member, request Request) (selections []DateSelection, unresolved int64, err error) {
+	reps, err := RecordIndexes(members)
+	if err != nil {
+		return nil, 0, err
+	}
+	choices := make(map[Identity]*DateChoice)
+	for i := range request.DateChoices {
+		c := &request.DateChoices[i]
+		choices[c.Document] = c
+	}
+	decisions := make(map[int]*DateChoice)
+	others := make(map[int][][]DateCandidate)
+	for i, m := range members {
+		if request.SelectedDocuments != nil {
+			reps[i] = i
+		}
+		rep := reps[i]
+		if i != rep {
+			if others[rep] == nil {
+				others[rep] = [][]DateCandidate{members[rep].Candidates}
+			}
+			others[rep] = append(others[rep], m.Candidates)
+		}
+		if c := choices[m.Identity]; c != nil {
+			if decisions[rep] != nil {
+				return nil, 0, ErrInvalidChoice
+			}
+			decisions[rep] = c
+			delete(choices, m.Identity)
+		}
+	}
+	if len(choices) != 0 {
+		return nil, 0, fmt.Errorf("%w: choice targets an absent document", ErrStaleChoice)
+	}
+	selections = make([]DateSelection, len(members))
+	var problem error
+	for i, m := range members {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		if reps[i] != i {
+			continue
+		}
+		sets := others[i]
+		if sets == nil {
+			sets = [][]DateCandidate{m.Candidates}
+		}
+		selections[i], err = selectDate(m.Kind, sets, decisions[i], request)
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrAmbiguousDate):
+			problem = err
+			unresolved++
+		case errors.Is(err, ErrUnusableDate):
+			if problem == nil {
+				problem = err
+			}
+			unresolved++
+		default:
+			return nil, 0, err
+		}
+	}
+	for i, rep := range reps {
+		selections[i] = selections[rep]
+	}
+	return selections, unresolved, problem
+}
+
+func selectDate(kind string, sets [][]DateCandidate, choice *DateChoice, request Request) (DateSelection, error) {
 	zone, err := time.LoadLocation(request.Timezone)
 	if err != nil || request.Timezone == "" {
 		return DateSelection{}, fmt.Errorf("invalid report timezone %q", request.Timezone)
 	}
 	if choice != nil {
-		return selectReviewedDate(candidates, *choice, request, zone)
+		for _, candidates := range sets {
+			for _, c := range candidates {
+				if c.Document == choice.Document {
+					return selectReviewedDate(candidates, *choice, request, zone)
+				}
+			}
+		}
+		return selectReviewedDate(nil, *choice, request, zone)
 	}
 	type winner struct {
 		candidate DateCandidate
@@ -50,20 +131,25 @@ func SelectDate(kind string, candidates []DateCandidate, choice *DateChoice, req
 	}
 	var winners []winner
 	bestTier := 99
-	for _, candidate := range candidates {
-		tier := automaticDateTier(kind, candidate)
-		if tier < 0 || tier > bestTier {
-			continue
+	for file, candidates := range sets {
+		for _, candidate := range candidates {
+			tier := 2 * automaticDateTier(kind, candidate)
+			if file != 0 {
+				tier++
+			}
+			if tier < 0 || tier > bestTier {
+				continue
+			}
+			date, err := normalizeCandidateDate(candidate, request, zone, "")
+			if err != nil {
+				continue
+			}
+			if tier < bestTier {
+				bestTier = tier
+				winners = winners[:0]
+			}
+			winners = append(winners, winner{candidate: candidate, date: date, tier: tier})
 		}
-		date, err := normalizeCandidateDate(candidate, request, zone, "")
-		if err != nil {
-			continue
-		}
-		if tier < bestTier {
-			bestTier = tier
-			winners = winners[:0]
-		}
-		winners = append(winners, winner{candidate: candidate, date: date, tier: tier})
 	}
 	if len(winners) == 0 {
 		return DateSelection{}, ErrUnusableDate
@@ -104,30 +190,42 @@ func automaticDateTier(kind string, candidate DateCandidate) int {
 			}
 		default:
 			if candidate.Role == "authored" {
-				return 0
+				return 5
 			}
-			if candidate.Role == "created" {
-				return 1
+			if candidate.Role == dateRoleCreated {
+				return 6
 			}
 		}
-		if candidate.Role == "created" || candidate.Role == "authored" {
-			return 4
+		if candidate.Role == dateRoleCreated || candidate.Role == "authored" {
+			return 9
 		}
 	case "content":
 		if candidate.Role == "document_date" {
-			return 2
+			return 7
 		}
 	case "source_metadata":
-		if candidate.Role == "authored" || candidate.Role == "created" {
-			return 4
+		if candidate.SourceNamespace == "loadfile" {
+			switch candidate.Role {
+			case "document_date":
+				return 1
+			case "sent":
+				return 2
+			case "received":
+				return 3
+			case dateRoleCreated:
+				return 4
+			}
+		}
+		if candidate.Role == "authored" || candidate.Role == dateRoleCreated {
+			return 9
 		}
 	case "vault_addition":
 		if candidate.Role == "imported" {
-			return 5
+			return 10
 		}
 	case "vault_observation":
 		if candidate.Role == "vault_recorded" || candidate.Role == "observed" {
-			return 6
+			return 11
 		}
 	}
 	return -1

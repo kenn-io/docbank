@@ -168,3 +168,48 @@ func TestDateReviewRejectsTrailingNumericGarbage(t *testing.T) {
 		t.Fatalf("accepted malformed source tokens: %v", err)
 	}
 }
+
+func TestLoadFileDatePriority(t *testing.T) {
+	candidates := []DateCandidate{
+		{ID: "email", SourceClass: "native", Role: "sent", Value: "2024-02-01"},
+		{ID: "document", SourceClass: "source_metadata", SourceNamespace: "loadfile", Role: "document_date", Value: "2024-02-02"},
+		{ID: "sent", SourceClass: "source_metadata", SourceNamespace: "loadfile", Role: "sent", Value: "2024-02-03"},
+		{ID: "received", SourceClass: "source_metadata", SourceNamespace: "loadfile", Role: "received", Value: "2024-02-04"},
+		{ID: "created", SourceClass: "source_metadata", SourceNamespace: "loadfile", Role: "created", Value: "2024-02-05"},
+		{ID: "pdf", SourceClass: "native", Role: "created", Value: "2024-02-06"},
+	}
+	for i, c := range candidates {
+		kind := "other"
+		if i == 0 {
+			kind = "email"
+		}
+		got, err := SelectDate(kind, candidates[i:], nil, Request{Timezone: "UTC"})
+		if err != nil || got.CandidateID != c.ID {
+			t.Fatalf("want %s, got %+v, %v", c.ID, got, err)
+		}
+	}
+}
+
+func TestRecordDateEvidence(t *testing.T) {
+	frame := oracleFrame()
+	files := frame.Members[:2]
+	for i := range files {
+		files[i].RecordID = "v2"
+		files[i].Candidates = make([]DateCandidate, 140)
+	}
+	check := func(want string) {
+		t.Helper()
+		selected, _, err := SelectMemberDates(t.Context(), files, frame.Request)
+		if err != nil || selected[0].Date != want || selected[1] != selected[0] {
+			t.Fatalf("want %s, got %+v, %v", want, selected, err)
+		}
+	}
+	files[0].Candidates[0] = DateCandidate{ID: "text", SourceClass: "content", Role: "document_date", Value: "2024-03-01"}
+	check("2024-03-01")
+	files[0].Candidates[1] = DateCandidate{ID: "pdf", SourceClass: "native", Role: "created", Value: "2024-04-01"}
+	files[1].Candidates[0] = DateCandidate{ID: "native", SourceClass: "native", Role: "created", Value: "2024-05-01"}
+	check("2024-05-01")
+	files[1].Kind = "email"
+	files[1].Candidates[1] = DateCandidate{ID: "sent", SourceClass: "native", Role: "sent", Value: "2024-06-01"}
+	check("2024-06-01")
+}
