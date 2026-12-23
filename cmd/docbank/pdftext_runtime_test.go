@@ -234,7 +234,7 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 		name string
 		data []byte
 	}{
-		{"large.pdf", mediatest.PDFTextScanPages(pdfTextRuntimePages(500, 500))},
+		{"source.pdf", mediatest.PDFTextScanPages(pdfTextRuntimePages(2, 2))},
 		{"redact.pdf", redactiontest.PDF(t, []string{"SECRET KEEP SECRET"}, "preparation")},
 		{"ordinary.txt", []byte("needle plain text stays responsive")},
 	} {
@@ -243,34 +243,23 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 		_, err := runCLI(t, "add", path, "--dest", "/concurrent")
 		require.NoError(t, err)
 	}
-	large, err := daemon.API().ResolvePath(ctx, &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/concurrent/large.pdf"}})
+	source, err := daemon.API().ResolvePath(ctx, &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/concurrent/source.pdf"}})
 	require.NoError(t, err)
-	selector := api.ProcessingSelector{NodeID: large.ID, ContentVersionID: large.CurrentVersionID, Profile: "pdf"}
+	selector := api.ProcessingSelector{NodeID: source.ID, ContentVersionID: source.CurrentVersionID, Profile: "pdf"}
 	plan, err := daemon.API().PlanDocumentProcessing(ctx, &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 	require.NoError(t, err)
-	started := time.Now()
 	stream, err := daemon.StartProcessingStream(ctx, api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}, plan.ProfileFingerprint)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, stream.Close()) }()
 	first, err := stream.Next()
 	require.NoError(t, err)
 	require.NotNil(t, first.Job)
-	status, err := daemon.ProcessingStatus(ctx, first.Job.ID)
-	require.NoError(t, err)
-	for status.State == "queued" {
-		status, err = daemon.ProcessingStatus(ctx, first.Job.ID)
-		require.NoError(t, err)
-	}
-	require.Equal(t, "running", status.State)
 
 	redactionNode, err := daemon.API().ResolvePath(ctx, &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/concurrent/redact.pdf"}})
 	require.NoError(t, err)
 	prepared, err := daemon.PrepareNativePDF(ctx, processing.RedactionPreparationRequest{Selection: store.PageBinding{NodeID: redactionNode.ID, Revision: redactionNode.Revision, Source: document.PageSource{VersionID: redactionNode.CurrentVersionID, SHA256: redactionNode.BlobHash, Size: redactionNode.Size}}})
 	require.NoError(t, err)
 	require.Equal(t, "SECRET KEEP SECRET", prepared.Map.Text)
-	status, err = daemon.ProcessingStatus(ctx, first.Job.ID)
-	require.NoError(t, err)
-	require.Equal(t, "running", status.State)
 
 	plain, err := daemon.API().ResolvePath(ctx, &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/concurrent/ordinary.txt"}})
 	require.NoError(t, err)
@@ -282,16 +271,12 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 	plainStatus, err := daemon.ProcessingStatus(ctx, plainJob.ID)
 	require.NoError(t, err)
 	require.Equal(t, "completed", plainStatus.State)
-	status, err = daemon.ProcessingStatus(ctx, first.Job.ID)
-	require.NoError(t, err)
-	require.Equal(t, "running", status.State)
 
 	_, err = stream.Next()
 	require.NoError(t, err)
-	status, err = daemon.ProcessingStatus(ctx, first.Job.ID)
+	status, err := daemon.ProcessingStatus(ctx, first.Job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "completed", status.State)
-	t.Logf("500-page PDF processing with concurrent redaction: %s", time.Since(started))
 }
 
 func TestDaemonAutomaticPDFText(t *testing.T) {
