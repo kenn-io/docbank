@@ -417,13 +417,6 @@ func validateWatchSettings(cfg config.WatchConfig) (exclusions, error) {
 
 const watchAccessHint = "Docbank can't read part of this watched folder. Allow access to it (on macOS: System Settings > Privacy & Security > Files & Folders), then restart Docbank to resume the watch."
 
-func (w *Watcher) sourceRootError(err error) error {
-	if w.process == nil && errors.Is(err, fs.ErrNotExist) {
-		return jobs.WithSummary(err, "Source folder not found. Check the path or reconnect the drive.")
-	}
-	return w.sourceDenied(err)
-}
-
 func (w *Watcher) sourceDenied(err error) error {
 	if w.process == nil && errors.Is(err, fs.ErrPermission) {
 		return jobs.WithSummary(fmt.Errorf("%w. %s", err, watchAccessHint), watchAccessHint)
@@ -677,8 +670,11 @@ func (w *Watcher) waitForCheckoutSeparation(ctx context.Context, root string) ([
 func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	root, err := filepath.EvalSymlinks(w.config.Source)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			err = jobs.WithSummary(err, "Source folder not found. Check the path or reconnect the drive, then restart Docbank.")
+		}
 		return nil, fmt.Errorf("opening watch %q source %q: %w",
-			w.config.Name, w.config.Source, w.sourceRootError(err))
+			w.config.Name, w.config.Source, w.sourceDenied(err))
 	}
 	root, err = filepath.Abs(root)
 	if err != nil {
@@ -686,7 +682,7 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	}
 	info, err := os.Stat(root)
 	if err != nil {
-		return nil, fmt.Errorf("checking watch %q source: %w", w.config.Name, w.sourceRootError(err))
+		return nil, fmt.Errorf("checking watch %q source: %w", w.config.Name, w.sourceDenied(err))
 	}
 	if !info.IsDir() {
 		return nil, fmt.Errorf("watch %q source %q is not a directory", w.config.Name, root)
@@ -729,7 +725,7 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	}
 	descriptor, err := os.OpenRoot(root)
 	if err != nil {
-		return nil, fmt.Errorf("pinning watch %q source: %w", w.config.Name, w.sourceRootError(err))
+		return nil, fmt.Errorf("pinning watch %q source: %w", w.config.Name, w.sourceDenied(err))
 	}
 	success := false
 	defer func() {

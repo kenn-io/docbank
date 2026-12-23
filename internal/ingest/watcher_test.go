@@ -1652,7 +1652,7 @@ func TestWatcherMissingSourceSummary(t *testing.T) {
 		snapshot := s.Snapshot()[0]
 		assert.Equal(t, jobs.StatusFailed, snapshot.Status)
 		assert.Contains(t, snapshot.Error, "missing")
-		assert.Equal(t, "Source folder not found. Check the path or reconnect the drive.", snapshot.ErrorSummary)
+		assert.Equal(t, "Source folder not found. Check the path or reconnect the drive, then restart Docbank.", snapshot.ErrorSummary)
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }
