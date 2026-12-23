@@ -51,20 +51,46 @@ ID `epub.in-process-v1`. Set `max_document_bytes` from 1 through 524288000 and
 `disclose_filename`. For supported packages and virtual-unit counting, see
 [local EPUB extraction](../document-understanding.md#extract-epub-locally).
 
-To find `descriptor_fingerprint`:
+To add the profile and find its `descriptor_fingerprint`:
 
-1. Set a placeholder in the rendition profile:
+1. Add this block to `config.toml` and set your limits. Every field except
+   `disclose_filename` is required. The zeroes are a placeholder that step 3
+   replaces. The other repeated-digit fingerprints are placeholders for your
+   policy identities. Local extractors use no credential, so `credential:none`
+   needs no `[credential_bindings]` entry.
 
     ```toml
+    [rendition_profiles.epub]
+    adapter_contract = "docbank-epub-rendition/v1"
+    descriptor_id = "epub.in-process-v1"
     descriptor_fingerprint = "0000000000000000000000000000000000000000000000000000000000000000"
+    authorization_fingerprint = "1111111111111111111111111111111111111111111111111111111111111111"
+    deployment_fingerprint = "2222222222222222222222222222222222222222222222222222222222222222"
+    disclosure_fingerprint = "3333333333333333333333333333333333333333333333333333333333333333"
+    upload_options_fingerprint = "4444444444444444444444444444444444444444444444444444444444444444"
+    credential_binding = "credential:none"
+    trust_boundary = "local_process"
+    disclose_filename = false
+    requested_artifacts = ["structured_evidence"]
+    max_document_bytes = 16777216
+    max_response_bytes = 16777216
+    max_units = 1000
     ```
 
 2. Run `docbank daemon restart`. The daemon refuses to start and reports the
    expected value.
 3. Copy that value into `descriptor_fingerprint` and restart again.
 
-The fingerprint depends on both limits. If you change either one, restart and
-copy the newly reported value.
+The fingerprint depends on `max_document_bytes` and `max_units`. If you change
+either one, restart and copy the newly reported value.
+
+For another local extractor, use the same block and steps with a different
+profile name and these values:
+
+| Extractor | `adapter_contract` | `descriptor_id` | Limits |
+| --- | --- | --- | --- |
+| PDF text | `docbank-pdftext-rendition/v1` | `pdftext.in-process-v1` | `max_units` is the page limit, from 1 through 100000 |
+| Plain text | `docbank-plaintext-rendition/v1` | `plaintext.in-process-v1` | `max_document_bytes` is at most 16777216; `max_units` does not affect the fingerprint |
 
 ## Local PDF text rendition
 
