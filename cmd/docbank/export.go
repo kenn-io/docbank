@@ -210,15 +210,20 @@ include one that another client started.`,
 			return writeCLIJSON(cmd.OutOrStdout(), jobs)
 		}
 		if len(jobs.Items) == 0 {
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), "no retained export jobs")
-			return err
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), "no retained export jobs"); err != nil {
+				return fmt.Errorf("writing export jobs: %w", err)
+			}
+			return nil
 		}
 		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
 		_, _ = fmt.Fprintln(w, "JOB\tSTATE\tCREATED\tEXPIRES\tBYTES")
 		for _, job := range jobs.Items {
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\n", job.ID, job.State, job.CreatedAt, job.ExpiresAt, job.CompletedBytes)
 		}
-		return w.Flush()
+		if err := w.Flush(); err != nil {
+			return fmt.Errorf("writing export jobs: %w", err)
+		}
+		return nil
 	},
 }
 

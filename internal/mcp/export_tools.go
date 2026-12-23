@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -197,11 +198,12 @@ func exportCapacityResult(ctx context.Context, lease *daemonLease, err error) (*
 	if err != nil || len(jobs.Items) == 0 {
 		return nil, false
 	}
-	message := domainErrorMessage("export_capacity") + " Your jobs:"
-	for _, job := range jobs.Items {
-		message += fmt.Sprintf(" %s (%s, expires %s)", job.ID, job.State, job.ExpiresAt)
+	names := make([]string, len(jobs.Items))
+	for i, job := range jobs.Items {
+		names[i] = fmt.Sprintf("%s (%s, expires %s)", job.ID, job.State, job.ExpiresAt)
 	}
-	return toolErrorResult(toolErrorOutput{Code: "export_capacity", Message: message})
+	return toolErrorResult(toolErrorOutput{Code: "export_capacity",
+		Message: domainErrorMessage("export_capacity") + " Your jobs: " + strings.Join(names, ", ") + "."})
 }
 
 func getExportStatus(ctx context.Context, lease *daemonLease, raw []byte) (exportJobOutput, error) {
