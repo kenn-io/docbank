@@ -37,11 +37,11 @@ func newTemplateDatabase(t *testing.T) (*sql.DB, string, *pgx.ConnConfig) {
 
 // openPostgresStore opens a Store in the "documents" schema through the
 // runtime login settings from newTemplateDatabase.
-func openPostgresStore(t *testing.T, owner string, login *pgx.ConnConfig) *Store {
-	t.Helper()
-	s, err := OpenPostgres(t.Context(), login, pgschema.Config{Schema: "documents", SchemaOwner: owner}, t.TempDir())
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+func openPostgresStore(tb testing.TB, owner string, login *pgx.ConnConfig) *Store {
+	tb.Helper()
+	s, err := OpenPostgres(tb.Context(), login, pgschema.Config{Schema: "documents", SchemaOwner: owner}, tb.TempDir())
+	require.NoError(tb, err)
+	tb.Cleanup(func() { require.NoError(tb, s.Close()) })
 	return s
 }
 
