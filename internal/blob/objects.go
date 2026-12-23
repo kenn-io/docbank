@@ -108,7 +108,7 @@ func NewWithObjects(
 	if err := CheckObjectOwnership(ctx, objects, catalog.PrimaryOwnership()); err != nil {
 		return nil, err
 	}
-	primary := &objectPrimary{objects: objects}
+	primary := &objectPrimary{objects: objects, catalog: catalog}
 	reader, err := packstore.NewMultiStore(
 		orderedResolver{resolver: catalog, primaryID: catalog.PrimaryStoreID(), registry: registry},
 		orderedRegistry{primaryID: catalog.PrimaryStoreID(), primary: primary, secondaries: registry},
@@ -124,7 +124,12 @@ func NewWithObjects(
 }
 
 // objectPrimary reads and writes a vault's primary content in an object store.
-type objectPrimary struct{ objects Objects }
+// Each request costs a network round trip, so it asks the store only what the
+// catalog cannot answer.
+type objectPrimary struct {
+	objects Objects
+	catalog packstore.LocationResolver
+}
 
 // OpenLoose streams one object and verifies its digest at the end.
 func (p *objectPrimary) OpenLoose(
@@ -133,16 +138,67 @@ func (p *objectPrimary) OpenLoose(
 	if location.Encoding != packstore.LooseEncodingRaw {
 		return nil, 0, fmt.Errorf("%w: object storage holds only raw content", packstore.ErrStoreUnavailable)
 	}
-	body, meta, err := objectstore.Open(ctx, p.objects, objectKey(expected))
+	size := location.LogicalSize
+	if size == 0 {
+		// An empty object has no range to open.
+		if err := p.check(ctx, expected, 0); err != nil {
+			return nil, 0, err
+		}
+		return &verifiedObject{body: io.NopCloser(strings.NewReader("")), expected: expected, digest: sha256.New()}, 0, nil
+	}
+	body, err := p.objects.OpenRange(ctx, objectKey(expected), "", 0, size)
 	if err != nil {
+		// A range past the end of a shortened object does not open either.
+		if damaged := p.check(ctx, expected, size); damaged != nil {
+			return nil, 0, damaged
+		}
 		return nil, 0, classifyObjectError("opening object", err)
 	}
-	if meta.Size != location.StoredSize || meta.Size != location.LogicalSize {
-		return nil, 0, errors.Join(
-			fmt.Errorf("object %s has %d bytes, expected %d: %w", expected, meta.Size, location.LogicalSize, packstore.ErrPhysicalCorrupt),
-			body.Close())
+	return &verifiedObject{body: body, expected: expected, remaining: size, digest: sha256.New()}, size, nil
+}
+
+// check reports an object that is missing, unreachable, or the wrong size.
+func (p *objectPrimary) check(ctx context.Context, hash packstore.Hash, size int64) error {
+	meta, err := p.objects.Inspect(ctx, objectKey(hash))
+	if err != nil {
+		return classifyObjectError("checking object", err)
 	}
-	return &verifiedObject{body: body, expected: expected, remaining: meta.Size, digest: sha256.New()}, meta.Size, nil
+	if meta.Size != size {
+		return fmt.Errorf("object %s has %d bytes, expected %d: %w", hash, meta.Size, size, packstore.ErrPhysicalCorrupt)
+	}
+	return nil
+}
+
+// OpenRangeContext opens length bytes at offset of catalog-authorized content
+// that has the given size. It does not check them against the content's hash,
+// which covers the whole content.
+func (s *Store) OpenRangeContext(ctx context.Context, hash string, size, offset, length int64) (io.ReadCloser, error) {
+	parsed, err := packstore.ParseHash(hash)
+	if err != nil {
+		return nil, fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
+	}
+	if s.objects != nil {
+		if body, err := s.objects.objects.OpenRange(ctx, objectKey(parsed), "", offset, length); err == nil {
+			return body, nil
+		}
+		// Opening the whole content tries every copy and names the problem.
+	}
+	// Streaming to the offset reads the content once without a local copy.
+	// Seekable opens copy and verify the whole decoded content first.
+	reader, actual, err := s.OpenStreamContext(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	if actual != size {
+		return nil, errors.Join(fmt.Errorf("blob %s has %d bytes, expected %d: %w", hash, actual, size, packstore.ErrPhysicalCorrupt), reader.Close())
+	}
+	if _, err := io.CopyN(io.Discard, reader, offset); err != nil {
+		return nil, errors.Join(fmt.Errorf("reading blob %s to its offset: %w", hash, err), reader.Close())
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(reader, length), reader}, nil
 }
 
 // OpenPack refuses packed content, which object storage never holds.
@@ -241,14 +297,20 @@ func (p *objectPrimary) publish(ctx context.Context, staged *Staged) (WriteRecei
 	if err != nil {
 		return WriteReceipt{}, fmt.Errorf("identifying object: %w", err)
 	}
-	meta, err := p.objects.Inspect(ctx, objectKey(hash))
-	switch {
-	case err == nil && meta.Size == receipt.Size:
-		return receipt, nil
-	case err == nil:
-		return WriteReceipt{}, fmt.Errorf("object %s has %d bytes, expected %d: %w", hash, meta.Size, receipt.Size, packstore.ErrPhysicalCorrupt)
-	case !errors.Is(err, objectstore.ErrNotFound):
-		return WriteReceipt{}, classifyObjectError("checking object", err)
+	recorded, err := p.catalog.ResolveLocations(ctx, hash)
+	if err != nil {
+		return WriteReceipt{}, fmt.Errorf("checking recorded content: %w", err)
+	}
+	if recorded.Member {
+		// Storing it again would read all of it back. Look first, and store it
+		// only if something outside Docbank removed it.
+		err := p.check(ctx, hash, receipt.Size)
+		if err == nil {
+			return receipt, nil
+		}
+		if !errors.Is(err, objectstore.ErrNotFound) {
+			return WriteReceipt{}, err
+		}
 	}
 	if _, err := p.objects.Publish(ctx, objectKey(hash), staged.file, receipt.Size, staged.digest); err != nil {
 		return WriteReceipt{}, fmt.Errorf("publishing object %s: %w", hash, err)

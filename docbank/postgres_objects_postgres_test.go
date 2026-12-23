@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -190,12 +192,17 @@ func TestObjectVaultReportsDamagedContentPostgres(t *testing.T) {
 	require.NoError(t, err)
 	hash := created.Computed.SHA256
 	path := filepath.Join(v.dir, "objects", hash[:2], hash)
-	require.NoError(t, os.WriteFile(path, []byte("other document"), 0o600))
-
-	report, err := vault.Verify(t.Context(), VerifyOptions{})
-	require.NoError(t, err)
-	require.Len(t, report.Problems, 1)
-	require.Equal(t, hash, report.Problems[0].Hash)
+	for name, damage := range map[string]func() error{
+		"changed": func() error { return os.WriteFile(path, []byte("other document"), 0o600) },
+		"cut off": func() error { return os.WriteFile(path, []byte("first"), 0o600) },
+		"missing": func() error { return os.Remove(path) },
+	} {
+		require.NoError(t, damage(), name)
+		report, err := vault.Verify(t.Context(), VerifyOptions{})
+		require.NoError(t, err, name)
+		require.Len(t, report.Problems, 1, name)
+		require.Equal(t, hash, report.Problems[0].Hash, name)
+	}
 }
 
 func TestObjectVaultHasOneOwnerPostgres(t *testing.T) {
@@ -296,16 +303,45 @@ func TestObjectVaultBacksUpPostgres(t *testing.T) {
 	checkEmbeddedContent(t, restored, "/notes.txt", created.Node.ID, "first document")
 }
 
-// publishHook runs after once, after the next object is published.
+// publishHook runs after once, after the next object is published. It also
+// notes each request the vault makes.
 type publishHook struct {
 	ObjectStore
 
-	after func()
+	after    func()
+	mu       sync.Mutex
+	requests []string
+}
+
+func (h *publishHook) notef(format string, args ...any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.requests = append(h.requests, fmt.Sprintf(format, args...))
+}
+
+// made returns the requests since the last call.
+func (h *publishHook) made() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	made := h.requests
+	h.requests = nil
+	return made
+}
+
+func (h *publishHook) Inspect(ctx context.Context, key string) (objectstore.Metadata, error) {
+	h.notef("inspect")
+	return h.ObjectStore.Inspect(ctx, key) //nolint:wrapcheck // The vault must see the store's own error.
+}
+
+func (h *publishHook) OpenRange(ctx context.Context, key, revision string, offset, length int64) (io.ReadCloser, error) {
+	h.notef("read %d bytes at %d", length, offset)
+	return h.ObjectStore.OpenRange(ctx, key, revision, offset, length) //nolint:wrapcheck // The vault must see the store's own error.
 }
 
 func (h *publishHook) Publish(
 	ctx context.Context, key string, src io.ReadSeeker, size int64, digest [32]byte,
 ) (objectstore.Receipt, error) {
+	h.notef("store %d bytes", size)
 	receipt, err := h.ObjectStore.Publish(ctx, key, src, size, digest)
 	if after := h.after; after != nil {
 		h.after = nil
@@ -370,6 +406,106 @@ func TestObjectVaultFailedWriteLeavesTheNextOwnersContentPostgres(t *testing.T) 
 	checkEmbeddedContent(t, next, "/next.txt", recorded.Node.ID, data)
 }
 
+// uploadFile sends content parts times in one request and returns the status.
+func uploadFile(
+	ctx context.Context, t *testing.T, service http.Handler, name, content string, declared ContentIdentity, parts int,
+) int {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for range parts {
+		part, err := writer.CreateFormFile("file", name)
+		require.NoError(t, err)
+		_, err = part.Write([]byte(content))
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/uploads?parent_path=/inbox&name="+name, &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	request.Header.Set("X-Docbank-Blob-Hash", declared.SHA256)
+	request.Header.Set("X-Docbank-Blob-Size", strconv.FormatInt(declared.Size, 10))
+	response := httptest.NewRecorder()
+	service.ServeHTTP(deadlineRecorder{response}, request)
+	return response.Code
+}
+
+func TestObjectVaultAcceptsAnUploadWhileAnotherIsStoredPostgres(t *testing.T) {
+	t.Parallel()
+	ownerDB, owner := pgtest.NewDatabase(t)
+	v := newObjectVault(t, ownerDB, owner, "documents")
+	hook := &publishHook{ObjectStore: v.objects}
+	v.objects = hook
+	vault, err := v.open(t.Context(), filepath.Join(t.TempDir(), "root"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	service, err := vault.NewHTTPService(HTTPServiceOptions{Capabilities: []HTTPCapability{HTTPUpload}})
+	require.NoError(t, err)
+	upload := func(name, content string) int {
+		return uploadFile(t.Context(), t, service, name, content, contentIdentity([]byte(content)), 1)
+	}
+
+	// The second upload starts and finishes while the first is still storing the
+	// same content. Both name a folder that does not exist yet.
+	hook.after = func() { require.Equal(t, http.StatusCreated, upload("second.txt", "shared content")) }
+	require.Equal(t, http.StatusCreated, upload("first.txt", "shared content"))
+	for _, path := range []string{"/inbox/first.txt", "/inbox/second.txt"} {
+		node, err := vault.Stat(t.Context(), path)
+		require.NoError(t, err)
+		checkEmbeddedContent(t, vault, path, node.ID, "shared content")
+	}
+	require.Len(t, v.contents(t), 1)
+}
+
+func TestObjectVaultMakesFewRequestsPostgres(t *testing.T) {
+	t.Parallel()
+	const data = "0123456789"
+	ownerDB, owner := pgtest.NewDatabase(t)
+	v := newObjectVault(t, ownerDB, owner, "documents")
+	hook := &publishHook{ObjectStore: v.objects}
+	v.objects = hook
+	vault, err := v.open(t.Context(), filepath.Join(t.TempDir(), "root"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	service, err := vault.NewHTTPService(HTTPServiceOptions{Capabilities: []HTTPCapability{HTTPRead}})
+	require.NoError(t, err)
+	// This media type has no text to extract, so nothing reads in the background.
+	create := func(path string) PutReceipt {
+		receipt, err := vault.Create(t.Context(), path, strings.NewReader(data),
+			CreateOptions{Expected: contentIdentity([]byte(data)), MediaType: "application/octet-stream"})
+		require.NoError(t, err)
+		return receipt
+	}
+	read := func(version, bytes string) string {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/versions/"+version+"/content", nil)
+		if bytes != "" {
+			request.Header.Set("Range", "bytes="+bytes)
+		}
+		response := httptest.NewRecorder()
+		service.ServeHTTP(response, request)
+		return response.Body.String()
+	}
+	hook.made()
+
+	created := create("/first.bin")
+	require.Equal(t, []string{"store 10 bytes"}, hook.made())
+	create("/copy.bin")
+	require.Equal(t, []string{"inspect"}, hook.made(), "stored content is not sent again")
+	require.Equal(t, data, read(created.Version.ID, ""))
+	require.Equal(t, []string{"read 10 bytes at 0"}, hook.made())
+	require.Equal(t, "78", read(created.Version.ID, "7-8"))
+	require.Equal(t, []string{"read 2 bytes at 7"}, hook.made())
+	_, err = vault.Stat(t.Context(), "/first.bin")
+	require.NoError(t, err)
+	require.Empty(t, hook.made(), "the catalog answers everything but content")
+
+	// Adding a document again restores content that something else removed.
+	hash := created.Computed.SHA256
+	require.NoError(t, os.Remove(filepath.Join(v.dir, "objects", hash[:2], hash)))
+	create("/again.bin")
+	require.Equal(t, []string{"inspect", "store 10 bytes"}, hook.made())
+	require.Equal(t, data, read(created.Version.ID, ""))
+}
+
 func TestObjectVaultKeepsNothingFromARefusedUploadPostgres(t *testing.T) {
 	t.Parallel()
 	ownerDB, owner := pgtest.NewDatabase(t)
@@ -390,22 +526,7 @@ func TestObjectVaultKeepsNothingFromARefusedUploadPostgres(t *testing.T) {
 	})
 	require.NoError(t, err)
 	upload := func(ctx context.Context, content string, declared ContentIdentity, parts int) int {
-		var body bytes.Buffer
-		writer := multipart.NewWriter(&body)
-		for range parts {
-			part, err := writer.CreateFormFile("file", "new.txt")
-			require.NoError(t, err)
-			_, err = part.Write([]byte(content))
-			require.NoError(t, err)
-		}
-		require.NoError(t, writer.Close())
-		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/uploads?parent_path=/inbox&name=new.txt", &body)
-		request.Header.Set("Content-Type", writer.FormDataContentType())
-		request.Header.Set("X-Docbank-Blob-Hash", declared.SHA256)
-		request.Header.Set("X-Docbank-Blob-Size", strconv.FormatInt(declared.Size, 10))
-		response := httptest.NewRecorder()
-		service.ServeHTTP(deadlineRecorder{response}, request)
-		return response.Code
+		return uploadFile(ctx, t, service, "new.txt", content, declared, parts)
 	}
 	identity := func(content string) ContentIdentity { return contentIdentity([]byte(content)) }
 

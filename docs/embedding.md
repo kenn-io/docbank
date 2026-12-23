@@ -150,6 +150,13 @@ write stores nothing. If a write fails after Docbank publishes the content, for
 example because the database connection drops, the object stays and nothing
 refers to it. Storing the same content again uses it.
 
+The object store holds only document content. Everything else, such as folders,
+names, and search, comes from PostgreSQL. Adding a new document takes one
+upload to the store, and opening a document takes one download. An HTTP request
+for a byte range fetches only that range. HTTP uploads to one vault can run at
+the same time, while calls to `Create` and `Put` on one vault still run one
+after another.
+
 `Pack`, `Repack`, `GarbageCollect`, `RepairContent`, and loose compression need
 local files. Those methods return `ErrObjectStorageUnsupported`, and opening
 with loose compression enabled fails. `CreateBackup` works. `RestorePostgres`
@@ -288,8 +295,8 @@ the uploaded bytes:
 
 ```go
 CommitUpload: func(ctx context.Context, commit func() error) error {
-    mu.Lock()
-    defer mu.Unlock()
+    mu.RLock()
+    defer mu.RUnlock()
     allowed, err := canStillUpload(ctx)
     if err != nil {
         return err
@@ -300,6 +307,11 @@ CommitUpload: func(ctx context.Context, commit func() error) error {
     return commit()
 },
 ```
+
+Here `mu` is a `sync.RWMutex`, and code that withdraws access takes `mu.Lock()`.
+When a vault keeps its content in an object store, uploads can run at the same
+time and `commit` includes sending the content to the store. An exclusive lock
+here would make uploads wait for each other.
 
 The service marks every response as a download a browser may not sniff or run
 by setting `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`,

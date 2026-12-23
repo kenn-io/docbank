@@ -508,7 +508,31 @@ func (v *Vault) startProcessingWorker(ctx context.Context, run func(context.Cont
 
 type embeddedMutationGate struct{ vault *Vault }
 
+// MutateContext runs one change to the vault. On the local disk changes wait
+// for each other, because the cleanup after a refused write can delete content
+// that another write is about to record. Nothing deletes from an object store,
+// and storing there takes a network request, so changes overlap and only the
+// catalog puts their transactions in order.
 func (gate embeddedMutationGate) MutateContext(ctx context.Context, fn func() error) error {
+	if !gate.vault.blobs.UsesObjects() {
+		return gate.exclusive(ctx, fn)
+	}
+	if err := gate.vault.mutation.RLock(ctx); err != nil {
+		return err
+	}
+	defer gate.vault.mutation.RUnlock()
+	return fn()
+}
+
+func (gate embeddedMutationGate) MaintainContext(ctx context.Context, fn func() error) error {
+	return gate.exclusive(ctx, fn)
+}
+
+func (gate embeddedMutationGate) CaptureContext(ctx context.Context, fn func() error) error {
+	return gate.exclusive(ctx, fn)
+}
+
+func (gate embeddedMutationGate) exclusive(ctx context.Context, fn func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -520,14 +544,6 @@ func (gate embeddedMutationGate) MutateContext(ctx context.Context, fn func() er
 		return err
 	}
 	return fn()
-}
-
-func (gate embeddedMutationGate) MaintainContext(ctx context.Context, fn func() error) error {
-	return gate.MutateContext(ctx, fn)
-}
-
-func (gate embeddedMutationGate) CaptureContext(ctx context.Context, fn func() error) error {
-	return gate.MutateContext(ctx, fn)
 }
 
 // Close waits for active operations and readers, then releases storage and

@@ -154,16 +154,8 @@ func streamContentVersionRange(ctx context.Context, d Deps, version store.Conten
 	if err != nil {
 		return nil, NewError(http.StatusRequestedRangeNotSatisfiable, "invalid_content_range", "content byte range is invalid or unsatisfiable")
 	}
-	// Streaming to the offset reads each blob once without materializing it.
-	// Seekable opens copy and verify the whole decoded blob first.
-	reader, size, err := d.Blobs.OpenStreamContext(ctx, version.BlobHash)
-	if err == nil && size == version.Size {
-		_, err = io.CopyN(io.Discard, reader, start)
-	}
-	if err != nil || size != version.Size {
-		if reader != nil {
-			_ = reader.Close()
-		}
+	reader, err := d.Blobs.OpenRangeContext(ctx, version.BlobHash, version.Size, start, end-start)
+	if err != nil {
 		return nil, NewError(http.StatusInternalServerError, "internal", "opening content byte range failed (run docbank verify)")
 	}
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
@@ -173,7 +165,7 @@ func streamContentVersionRange(ctx context.Context, d Deps, version store.Conten
 		hctx.SetHeader("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end-1, version.Size))
 		hctx.SetStatus(http.StatusPartialContent)
 		digest := sha256.New()
-		if n, err := io.Copy(io.MultiWriter(hctx.BodyWriter(), digest), io.LimitReader(reader, end-start)); err == nil && n == end-start {
+		if n, err := io.Copy(io.MultiWriter(hctx.BodyWriter(), digest), reader); err == nil && n == end-start {
 			hctx.SetHeader("Content-Digest", contentDigest(digest.Sum(nil)))
 		}
 	}}, nil
