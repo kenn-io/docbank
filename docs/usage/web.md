@@ -917,6 +917,22 @@ not that the browser or operating system completed its final save. Use
 `docbank document get` when automation needs a durable receipt after private
 staging, file sync, atomic publication, and parent-directory sync.
 
+## Browse a ZIP
+
+Select a ZIP in a local vault and open **Preview**. Docbank verifies the
+archive and lists names, sizes and dates one page at a time. Select a file to
+preview eligible text, images or PDFs. Choose **Back to archive** to return
+to the list. Browsing leaves the vault unchanged.
+
+Once the preview verifies, copy the archive version ID, entry path and entry
+SHA-256 together to cite the file. The hash covers that file alone. You can
+also [verify an entry through the HTTP API](../architecture/http-api.md#content-identity-and-verification-evidence)
+when its type or size prevents a browser preview.
+
+Directories, encrypted files, unsupported compression methods and duplicate
+paths after sanitization cannot be opened. Each open verifies the whole
+archive, so a small file inside a large ZIP can take time to appear.
+
 ## Inspect immutable versions
 
 To inspect retained versions without losing your current folder, search
