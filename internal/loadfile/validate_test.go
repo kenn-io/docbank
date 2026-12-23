@@ -344,6 +344,24 @@ func TestFamilyCycleDiagnosticsAreDeterministicAndNameOnlyCycleMembers(t *testin
 	assert.Equal(t, []string{"row-a", "row-b"}, []string{first[0].RowID, first[1].RowID})
 }
 
+func TestValidateUnmappedFilePaths(t *testing.T) {
+	resolver, err := NewResolver(t.Context(), syntheticRoot(t), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	for _, raw := range []string{`TEXT\DOC-B.txt`, `\VOL001\TEXT\DOC-B.txt`, "/VOL001/TEXT/DOC-B.txt"} {
+		t.Run(raw, func(t *testing.T) {
+			_, diagnostics, err := Validate(t.Context(), ValidateInput{
+				Resolver: resolver,
+				Volumes:  []Volume{{Name: "VOL002", DeclaredRoot: "VOL002"}, {Name: "VOL001", DeclaredRoot: "VOL001"}},
+				Records:  []Record{{DocID: "A", Fields: []Field{{Column: "OTHER", Raw: raw}}}},
+			})
+			require.NoError(t, err)
+			require.Len(t, diagnostics, 1)
+			assert.Equal(t, "unmapped_file", diagnostics[0].Code)
+		})
+	}
+}
+
 func TestValidateExplicitMappingWarning(t *testing.T) {
 	resolver, err := NewResolver(t.Context(), syntheticRoot(t), nil)
 	require.NoError(t, err)

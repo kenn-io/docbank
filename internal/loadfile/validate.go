@@ -186,9 +186,10 @@ func warnFileColumns(ctx context.Context, in ValidateInput, volumes map[string]V
 		ordinal int
 	}
 	warned := make(map[sourceColumn]bool)
-	folded := make(map[string]Volume, len(volumes))
+	roots := make(map[string]string, len(volumes))
 	for name, volume := range volumes {
-		folded[strings.ToLower(name)] = volume
+		root := strings.ReplaceAll(in.Resolver.volumeRoot(volume), `\`, "/")
+		roots[strings.ToLower(name)] = strings.ToLower(root) + "/"
 	}
 	for _, record := range in.Records {
 		if err := ctx.Err(); err != nil {
@@ -199,14 +200,7 @@ func warnFileColumns(ctx context.Context, in ValidateInput, volumes map[string]V
 			if field.Canonical != "" || field.Raw == "" || warned[key] {
 				continue
 			}
-			ref := FileRef{RelPath: strings.ToLower(field.Raw)}
-			normalizeReference(&ref, in.Volumes, folded)
-			volume, ok := folded[strings.ToLower(ref.Volume)]
-			if !ok {
-				continue
-			}
-			root := strings.ReplaceAll(in.Resolver.volumeRoot(volume), `\`, "/")
-			if !unimported[strings.ToLower(root)+"/"+ref.RelPath] {
+			if !matchesUnimportedFile(field.Raw, roots, unimported) {
 				continue
 			}
 			d := packageDiagnostic("unmapped_file", record, fmt.Sprintf("Column %q refers to a file Docbank won't import. If you used a --map file, map the column there. Otherwise, rename it in the load file to NATIVELINK for original documents or TEXTLINK for extracted text.", field.Column))
@@ -218,6 +212,20 @@ func warnFileColumns(ctx context.Context, in ValidateInput, volumes map[string]V
 		}
 	}
 	return nil
+}
+
+func matchesUnimportedFile(raw string, roots map[string]string, unimported map[string]bool) bool {
+	path := strings.TrimLeft(slashPath(strings.ToLower(raw)), "/")
+	first, rest, found := strings.Cut(path, "/")
+	if root, known := roots[first]; found && known {
+		return unimported[root+rest]
+	}
+	for _, root := range roots {
+		if unimported[root+path] {
+			return true
+		}
+	}
+	return false
 }
 
 func packageDiagnostic(code string, record Record, detail string) Diagnostic {
