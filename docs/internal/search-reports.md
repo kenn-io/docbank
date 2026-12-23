@@ -58,11 +58,14 @@ gate protects physical evidence while the store captures metadata and the
 service reads the exact retained text named by that capture. It does not
 freeze ordinary metadata changes for the report's lifetime.
 
-A request without a profile matches terms against all searchable text; no
-profile is selected for it, even when only one is configured. Capture binds at
-most one text per document for date extraction: migrated plain text first, then
-the largest searchable rendition. A named profile limits both matching and date
-extraction to its text.
+A request without a profile matches terms against all searchable text, even
+when a default profile resolves. Capture binds at most one text per document for
+date extraction: migrated plain text first, then the largest searchable
+rendition. Only a named profile limits matching and date extraction to its text.
+
+`text_coverage:` predicates need one profile. Without a named one they use the
+sole eligible default; PDF page profiles are not eligible. With no eligible
+default, or several, the request must name a profile or it is refused.
 
 Preparation extracts date candidates, then discards full text. The combined
 candidate limit applies after metadata, fallback, and text candidates have
