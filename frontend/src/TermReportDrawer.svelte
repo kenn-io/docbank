@@ -565,18 +565,21 @@
     const observed = `${rangeText(active.terms)} report run ${formatDate(active.observed_at)}`;
     const epoch = generation;
     const selected = Object.values(choices);
-    if (!selected.length || selected.some((choice) => !choice.reason.trim())) {
-      error = "Choose evidence and give a reason for each reviewed date.";
-      return;
-    }
-    if (
-      selected.some(
+    const unexplained = selected.find((choice) => !choice.reason.trim());
+    const unfinished =
+      unexplained ??
+      selected.find(
         (choice) =>
           choice.action === "interpret" &&
           (!choice.reviewed_date?.trim() || !choice.reviewed_timezone?.trim()),
-      )
-    ) {
-      error = "Enter a reviewed date and source timezone for each interpreted date.";
+      );
+    if (unfinished) {
+      const node = unfinished.document.node_id;
+      // Review dates reloads only the first page, but keeps choices made on later ones.
+      const listed = review.some((member) => member.document.node_id === node);
+      error = `${unexplained ? "Give a reason" : "Enter a reviewed date and source timezone"} for document ${node}.${
+        listed ? "" : " Select Load more dates to show it."
+      }`;
       return;
     }
     busy = true;
