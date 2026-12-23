@@ -4,15 +4,12 @@ import { startTelemetryReporting } from "./app-opened.js";
 const settle = () => vi.advanceTimersByTimeAsync(0);
 
 function respond(status: number): Response {
-  return new Response(
-    JSON.stringify(
-      status === 202
-        ? { status: "disabled" }
-        : { status, title: status === 401 ? "Unauthorized" : "Service Unavailable" },
-    ),
+  return Response.json(
+    status === 202
+      ? { status: "disabled" }
+      : { status, title: status === 401 ? "Unauthorized" : "Service Unavailable" },
     {
       status,
-      headers: { "Content-Type": "application/json" },
     },
   );
 }

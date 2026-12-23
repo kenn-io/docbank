@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"image/color"
@@ -232,15 +231,10 @@ func TestServeAllowsMissingWatchSourceWithFilesystemStore(t *testing.T) {
 	require.NoError(t, os.WriteFile(configPath, []byte(binding), 0o600))
 	t.Setenv("DOCBANK_HOME", home)
 	stop := startServe(t)
-	out, err := runCLI(t, "storage", "add", "archive", "--binding", "archive", "--json")
-	require.NoError(t, err)
-	var preview api.BlobStorePreview
-	require.NoError(t, json.Unmarshal([]byte(out), &preview))
-	_, err = runCLI(t, "storage", "add", "--run", "--token", preview.PreviewToken)
-	require.NoError(t, err)
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
-	_, err = connection.API().AddSettingsWatch(t.Context(), &apiclient.AddSettingsWatchRequestOptions{Body: &config.WatchSettings{
+	preview := cliJSON[api.BlobStorePreview](t, "storage", "add", "archive", "--binding", "archive", "--json")
+	mustCLI(t, "storage", "add", "--run", "--token", preview.PreviewToken)
+	connection := daemonClient(t)
+	_, err := connection.API().AddSettingsWatch(t.Context(), &apiclient.AddSettingsWatchRequestOptions{Body: &config.WatchSettings{
 		Name: "inbox", Source: filepath.Join(t.TempDir(), "missing"), Destination: "/inbox",
 		Tags: []string{}, Exclude: []string{}, ExcludePatterns: []string{}, DefaultExcludes: true,
 	}})
@@ -267,48 +261,18 @@ func TestServeLocksExistingAncestorBeforeCreatingVault(t *testing.T) {
 		"daemon startup must not create a nested root beneath a restore-owned target")
 }
 
-func TestServeServesAndShutsDownGracefully(t *testing.T) {
+func TestServeOwnsTheVaultUntilGracefulShutdown(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("DOCBANK_HOME", dir)
 
 	stop := startServe(t)
 	// Discover via the runtime record like a real client would.
-	waitForDaemon(t, dir)
-
-	// Second daemon on the same vault must refuse.
-	err := runServe(context.Background())
-	require.Error(t, err)
-
-	embeddedConfig := docbank.Config{Root: t.TempDir(),
-		Processing: docbank.ProcessingOptions{SpoolDirectory: filepath.Join(dir, "blobs", "tmp")}}
-	embedded, err := docbank.New(t.Context(), embeddedConfig)
-	if embedded != nil {
-		t.Cleanup(func() { require.NoError(t, embedded.Close()) })
-	}
-	require.ErrorIs(t, err, docbank.ErrProcessingSpoolLocked)
-
-	stop()
-	// Record removed on shutdown.
-	recs, err := daemonconn.RuntimeStore(dir).List()
-	require.NoError(t, err)
-	assert.Empty(t, recs)
-	embedded, err = docbank.New(t.Context(), embeddedConfig)
-	require.NoError(t, err)
-	require.NoError(t, embedded.Close())
-}
-
-// TestServeRequiresKeyEvenWhenConfigIsKeyless is the regression test for the
-// keyless-loopback finding: an unconfigured api_key must not mean
-// "unauthenticated," even though it's still valid to leave api_key unset on
-// a loopback bind. The daemon must generate an ephemeral key and require it
-// on every authenticated route regardless of who's asking.
-func TestServeRequiresKeyEvenWhenConfigIsKeyless(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("DOCBANK_HOME", dir)
-
-	startServe(t)
 	rec := waitForDaemon(t, dir)
 
+	// The keyless-loopback regression: an unconfigured api_key must not mean
+	// "unauthenticated", though leaving it unset on a loopback bind is valid.
+	// The daemon generates an ephemeral key and requires it on every
+	// authenticated route regardless of who's asking.
 	// No X-Api-Key at all: any local OS user reaching the loopback port
 	// without a key must be refused, not silently served.
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+rec.Address+"/api/v1/nodes/1", nil)
@@ -329,22 +293,36 @@ func TestServeRequiresKeyEvenWhenConfigIsKeyless(t *testing.T) {
 	require.NoError(t, err)
 	_ = resp.Body.Close()
 	assert.NotEqual(t, http.StatusUnauthorized, resp.StatusCode)
-}
 
-func TestServeDiscoveryUsesStableProcessIdentity(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("DOCBANK_HOME", dir)
-	startServe(t)
-	rec := waitForDaemon(t, dir)
+	// Second daemon on the same vault must refuse.
+	err = runServe(context.Background())
+	require.Error(t, err)
+
+	embeddedConfig := docbank.Config{Root: t.TempDir(),
+		Processing: docbank.ProcessingOptions{SpoolDirectory: filepath.Join(dir, "blobs", "tmp")}}
+	embedded, err := docbank.New(t.Context(), embeddedConfig)
+	if embedded != nil {
+		t.Cleanup(func() { require.NoError(t, embedded.Close()) })
+	}
+	require.ErrorIs(t, err, docbank.ErrProcessingSpoolLocked)
 
 	// Older records also carried a wall-clock estimate. In containers it can
 	// change between reads even though the kernel process identity is unchanged.
 	rec.Metadata["create_time"] = "1"
-	_, err := daemonconn.RuntimeStore(dir).Write(rec)
+	_, err = daemonconn.RuntimeStore(dir).Write(rec)
 	require.NoError(t, err)
 
 	_, err = runCLI(t, "ls", "/")
 	require.NoError(t, err, "a CLI read must reuse the running daemon")
+
+	stop()
+	// Record removed on shutdown.
+	recs, err := daemonconn.RuntimeStore(dir).List()
+	require.NoError(t, err)
+	assert.Empty(t, recs)
+	embedded, err = docbank.New(t.Context(), embeddedConfig)
+	require.NoError(t, err)
+	require.NoError(t, embedded.Close())
 }
 
 // Fresh SQLite initialization and shutdown can each exceed ten seconds on busy

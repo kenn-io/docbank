@@ -21,12 +21,11 @@ func newRemoteRecordingTestService(
 	origins map[string]MediaOriginPolicy,
 ) *Service {
 	t.Helper()
-	service, err := NewService(t.Context(), ServiceConfig{
+	service := mustService(t, ServiceConfig{
 		Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(),
 		SpoolDirectory: t.TempDir(), Principal: principal, MediaMaxBytes: maximum,
 		MediaOrigins: origins, MediaTokenKey: [32]byte{1},
 	})
-	require.NoError(t, err)
 	return service
 }
 
@@ -73,8 +72,7 @@ func checkRemoteRecordingManualReference(t *testing.T, open publicationFixtureFa
 	require.Equal(t, "https://recordings.invalid/share/call?clip=1", canonicalURL)
 	require.Equal(t, "https://recordings.invalid", origin)
 
-	first, err := service.SubmitRemoteRecording(t.Context(), request)
-	require.NoError(t, err)
+	first := mustSubmitRecording(t, service, request)
 	require.Equal(t, "unsupported", first.Outcome)
 	require.Equal(t, "unprocessed", first.CoverageState)
 	require.Equal(t, "succeeded", first.OperationState)
@@ -84,13 +82,11 @@ func checkRemoteRecordingManualReference(t *testing.T, open publicationFixtureFa
 	secondRequest.OperationID = uuid.New().String()
 	secondRequest.CanonicalURL = "https://recordings.invalid:443/share/call?clip=1#another"
 	secondRequest.Occurrence.Ref = "call-b"
-	second, err := service.SubmitRemoteRecording(t.Context(), secondRequest)
-	require.NoError(t, err)
+	second := mustSubmitRecording(t, service, secondRequest)
 	require.Equal(t, first.SourceID, second.SourceID)
 	require.NotEqual(t, first.OccurrenceID, second.OccurrenceID)
 
-	status, err := service.MediaStatus(t.Context(), first.SourceID)
-	require.NoError(t, err)
+	status := mustMediaStatus(t, service, first.SourceID)
 	require.Equal(t, "unsupported", status.Outcome)
 	require.Empty(t, status.SourceVersionID)
 	require.Empty(t, status.ContentVersionID)
@@ -109,12 +105,10 @@ func checkRemoteRecordingManualReference(t *testing.T, open publicationFixtureFa
 		"https://recordings.invalid/legacy", "", "legacy")
 	legacyRequest.ProviderHint = "synthetic"
 	legacyRequest.CredentialBinding = "legacy-binding"
-	legacy, err := legacyService.SubmitRemoteRecording(t.Context(), legacyRequest)
-	require.NoError(t, err)
+	legacy := mustSubmitRecording(t, legacyService, legacyRequest)
 	require.Equal(t, "access_required", legacy.Outcome)
 	restarted := newRemoteRecordingTestService(t, fixture, "operator:legacy", 0, nil)
-	replayed, err := restarted.SubmitRemoteRecording(t.Context(), legacyRequest)
-	require.NoError(t, err)
+	replayed := mustSubmitRecording(t, restarted, legacyRequest)
 	require.Equal(t, legacy, replayed)
 }
 
@@ -135,12 +129,10 @@ func TestRemoteRecordingCanonicalURLIdentity(t *testing.T) {
 		{"trailing dot", "https://example.com./", "https://example.com/", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			first, err := service.SubmitRemoteRecording(t.Context(), remoteRecordingTestRequest(
+			first := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 				uuid.New().String(), tc.first, tc.first, tc.name+"-first"))
-			require.NoError(t, err)
-			second, err := service.SubmitRemoteRecording(t.Context(), remoteRecordingTestRequest(
+			second := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 				uuid.New().String(), tc.second, tc.second, tc.name+"-second"))
-			require.NoError(t, err)
 			if tc.same {
 				require.Equal(t, first.SourceID, second.SourceID)
 			} else {
@@ -164,16 +156,14 @@ func checkRemoteRecordingManualImport(t *testing.T, open publicationFixtureFacto
 	service := newRemoteRecordingTestService(t, fixture, "operator:manual", 0, remoteRecordingTestOrigins())
 	request := remoteRecordingTestRequest(uuid.New().String(),
 		"https://recordings.invalid/call?token=synthetic-secret", "", "call")
-	retained, err := service.SubmitRemoteRecording(t.Context(), request)
-	require.NoError(t, err)
+	retained := mustSubmitRecording(t, service, request)
 	require.Equal(t, "access_required", retained.Outcome)
 
 	raw := mediatest.WAV()
 	identity := processingSHA256(raw)
 	artifactRequest := remoteRecordingTestArtifact(uuid.New().String(), retained.SourceID,
 		retained.OccurrenceID, "call.wav", "audio/wav", identity, int64(len(raw)), raw)
-	imported, err := service.ImportRecordingArtifact(t.Context(), artifactRequest)
-	require.NoError(t, err)
+	imported := mustImportRecordingArtifact(t, service, artifactRequest)
 	require.Equal(t, "content_available", imported.Outcome)
 	require.Equal(t, "unprocessed", imported.CoverageState)
 	require.Equal(t, "succeeded", imported.OperationState)
@@ -185,35 +175,29 @@ func checkRemoteRecordingManualImport(t *testing.T, open publicationFixtureFacto
 
 	replayedRequest := artifactRequest
 	replayedRequest.Content = bytes.NewReader(raw)
-	replayed, err := service.ImportRecordingArtifact(t.Context(), replayedRequest)
-	require.NoError(t, err)
+	replayed := mustImportRecordingArtifact(t, service, replayedRequest)
 	require.Equal(t, imported, replayed)
 
 	rediscovered := request
 	rediscovered.OperationID = uuid.New().String()
-	var rediscoveredReceipt MediaReceipt
-	rediscoveredReceipt, err = service.SubmitRemoteRecording(t.Context(), rediscovered)
-	require.NoError(t, err)
+	rediscoveredReceipt := mustSubmitRecording(t, service, rediscovered)
 	require.Equal(t, retained.SourceID, rediscoveredReceipt.SourceID)
 	require.Equal(t, retained.OccurrenceID, rediscoveredReceipt.OccurrenceID)
-	status, err := service.MediaStatus(t.Context(), retained.SourceID)
-	require.NoError(t, err)
+	status := mustMediaStatus(t, service, retained.SourceID)
 	require.Equal(t, imported.SourceVersionID, status.SourceVersionID)
 
 	caption := []byte("WEBVTT\n\n00:00.000 --> 00:00.010\nsynthetic caption\n")
 	captionIdentity := processingSHA256(caption)
-	captionReceipt, err := service.ImportRecordingArtifact(t.Context(), MediaArtifactRequest{
+	captionReceipt := mustImportRecordingArtifact(t, service, MediaArtifactRequest{
 		OperationID: uuid.New().String(), SourceID: retained.SourceID, OccurrenceID: retained.OccurrenceID,
 		Kind: "caption", Origin: "supplied", Filename: "call.vtt", MediaType: "text/vtt",
 		SHA256: captionIdentity, ByteLength: int64(len(caption)), Content: bytes.NewReader(caption),
 	})
-	require.NoError(t, err)
 	require.Equal(t, imported.SourceVersionID, captionReceipt.SourceVersionID)
 	require.Equal(t, "unprocessed", captionReceipt.CoverageState)
 	require.NotEmpty(t, captionReceipt.SuppliedInputID)
 
-	status, err = service.MediaStatus(t.Context(), retained.SourceID)
-	require.NoError(t, err)
+	status = mustMediaStatus(t, service, retained.SourceID)
 	require.Equal(t, "content_available", status.Outcome)
 	require.Equal(t, imported.SourceVersionID, status.SourceVersionID)
 	require.Equal(t, imported.ContentVersionID, status.ContentVersionID)
@@ -236,9 +220,8 @@ func checkRemoteRecordingManualIsolation(t *testing.T, open publicationFixtureFa
 	t.Helper()
 	fixture := open(t)
 	service := newRemoteRecordingTestService(t, fixture, "operator:isolation", 0, remoteRecordingTestOrigins())
-	retained, err := service.SubmitRemoteRecording(t.Context(), remoteRecordingTestRequest(
+	retained := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 		uuid.New().String(), "https://recordings.invalid/isolation", "", "first"))
-	require.NoError(t, err)
 	second, err := service.DeclareMediaOccurrence(t.Context(), uuid.New().String(), retained.SourceID,
 		MediaOccurrenceInput{Ref: "second", Revision: "1", Filename: "second.wav"})
 	require.NoError(t, err)
@@ -247,14 +230,12 @@ func checkRemoteRecordingManualIsolation(t *testing.T, open publicationFixtureFa
 	secondRaw := append([]byte(nil), firstRaw...)
 	secondRaw[len(secondRaw)-1]++
 	firstHash, secondHash := processingSHA256(firstRaw), processingSHA256(secondRaw)
-	firstImport, err := service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
+	firstImport := mustImportRecordingArtifact(t, service, remoteRecordingTestArtifact(
 		uuid.New().String(), retained.SourceID, retained.OccurrenceID, "first.wav", "audio/wav",
 		firstHash, int64(len(firstRaw)), firstRaw))
-	require.NoError(t, err)
-	secondImport, err := service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
+	secondImport := mustImportRecordingArtifact(t, service, remoteRecordingTestArtifact(
 		uuid.New().String(), retained.SourceID, second.OccurrenceID, "second.wav", "audio/wav",
 		secondHash, int64(len(secondRaw)), secondRaw))
-	require.NoError(t, err)
 	require.NotEqual(t, firstImport.SourceVersionID, secondImport.SourceVersionID)
 
 	changed, err := service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
@@ -269,17 +250,15 @@ func checkRemoteRecordingManualIsolation(t *testing.T, open publicationFixtureFa
 		firstHash, int64(len(firstRaw)), firstRaw))
 	require.ErrorIs(t, err, store.ErrNotFound)
 
-	mismatched, err := service.SubmitRemoteRecording(t.Context(), remoteRecordingTestRequest(
+	mismatched := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 		uuid.New().String(), "https://recordings.invalid/mismatched", "", "mismatched"))
-	require.NoError(t, err)
 	_, err = service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
 		uuid.New().String(), retained.SourceID, mismatched.OccurrenceID, "mismatch.wav", "audio/wav",
 		firstHash, int64(len(firstRaw)), firstRaw))
 	require.ErrorIs(t, err, store.ErrNotFound)
 
-	revoked, err := service.SubmitRemoteRecording(t.Context(), remoteRecordingTestRequest(
+	revoked := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 		uuid.New().String(), "https://recordings.invalid/revoked", "", "revoked"))
-	require.NoError(t, err)
 	_, err = service.RevokeMediaOccurrence(t.Context(), uuid.New().String(), revoked.OccurrenceID, "1")
 	require.NoError(t, err)
 	_, err = service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
@@ -287,9 +266,8 @@ func checkRemoteRecordingManualIsolation(t *testing.T, open publicationFixtureFa
 		firstHash, int64(len(firstRaw)), firstRaw))
 	require.ErrorIs(t, err, store.ErrNotFound)
 
-	racing, err := service.SubmitRemoteRecording(t.Context(), remoteRecordingTestRequest(
+	racing := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 		uuid.New().String(), "https://recordings.invalid/racing", "", "racing"))
-	require.NoError(t, err)
 	raceCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	var wait sync.WaitGroup
@@ -343,14 +321,13 @@ func TestRemoteRecordingManualBounds(t *testing.T) {
 			fixture := newPublicationFixture(t)
 			service := newRemoteRecordingTestService(t, fixture, "operator:bounds", test.maximum,
 				remoteRecordingTestOrigins())
-			retained, err := service.SubmitRemoteRecording(t.Context(), remoteRecordingTestRequest(
+			retained := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 				uuid.New().String(), "https://recordings.invalid/bounds/"+test.name, "", test.name))
-			require.NoError(t, err)
 			digest := test.expectedHash
 			if digest == "" {
 				digest = processingSHA256(test.content)
 			}
-			_, err = service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
+			_, err := service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
 				uuid.New().String(), retained.SourceID, retained.OccurrenceID, test.filename,
 				test.mediaType, digest, test.length, test.content))
 			require.Error(t, err)
@@ -363,10 +340,9 @@ func TestRemoteRecordingManualBounds(t *testing.T) {
 	fixture := newPublicationFixture(t)
 	service := newRemoteRecordingTestService(t, fixture, "operator:duration", int64(len(overlong))+1,
 		remoteRecordingTestOrigins())
-	retained, err := service.SubmitRemoteRecording(t.Context(), remoteRecordingTestRequest(
+	retained := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 		uuid.New().String(), "https://recordings.invalid/overlong", "", "overlong"))
-	require.NoError(t, err)
-	_, err = service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
+	_, err := service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
 		uuid.New().String(), retained.SourceID, retained.OccurrenceID, "overlong.wav", "audio/wav",
 		processingSHA256(overlong), int64(len(overlong)), overlong))
 	require.Error(t, err)
@@ -375,14 +351,12 @@ func TestRemoteRecordingManualBounds(t *testing.T) {
 
 	fixture = newPublicationFixture(t)
 	service = newRemoteRecordingTestService(t, fixture, "operator:mp3", maximum, remoteRecordingTestOrigins())
-	retained, err = service.SubmitRemoteRecording(t.Context(), remoteRecordingTestRequest(
+	retained = mustSubmitRecording(t, service, remoteRecordingTestRequest(
 		uuid.New().String(), "https://recordings.invalid/parameters", "", "parameters"))
-	require.NoError(t, err)
 	identity := processingSHA256(mp3)
-	accepted, err := service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
+	accepted := mustImportRecordingArtifact(t, service, remoteRecordingTestArtifact(
 		uuid.New().String(), retained.SourceID, retained.OccurrenceID, "parameters.mp3",
 		"audio/mpeg; charset=synthetic", identity, int64(len(mp3)), mp3))
-	require.NoError(t, err)
 	require.Equal(t, "content_available", accepted.Outcome)
 	require.NotEmpty(t, accepted.ContentVersionID)
 	require.Zero(t, service.mediaStagedBytes)
@@ -398,11 +372,9 @@ func checkRemoteRecordingManualStatus(t *testing.T, open publicationFixtureFacto
 	fixture := open(t)
 	service := newRemoteRecordingTestService(t, fixture, "operator:status-remote", 0,
 		remoteRecordingTestOrigins())
-	retained, err := service.SubmitRemoteRecording(t.Context(), remoteRecordingTestRequest(
+	retained := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 		uuid.New().String(), "https://recordings.invalid/status", "", "status-a"))
-	require.NoError(t, err)
-	initial, err := service.MediaStatus(t.Context(), retained.SourceID)
-	require.NoError(t, err)
+	initial := mustMediaStatus(t, service, retained.SourceID)
 	require.Equal(t, "access_required", initial.Outcome)
 	require.Empty(t, initial.SourceVersionID)
 	require.Empty(t, initial.ContentVersionID)
@@ -414,14 +386,12 @@ func checkRemoteRecordingManualStatus(t *testing.T, open publicationFixtureFacto
 	secondRaw := append([]byte(nil), firstRaw...)
 	secondRaw[len(secondRaw)-1]++
 	firstHash, secondHash := processingSHA256(firstRaw), processingSHA256(secondRaw)
-	firstImport, err := service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
+	firstImport := mustImportRecordingArtifact(t, service, remoteRecordingTestArtifact(
 		uuid.New().String(), retained.SourceID, retained.OccurrenceID, "status-a.wav", "audio/wav",
 		firstHash, int64(len(firstRaw)), firstRaw))
-	require.NoError(t, err)
-	secondImport, err := service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
+	secondImport := mustImportRecordingArtifact(t, service, remoteRecordingTestArtifact(
 		uuid.New().String(), retained.SourceID, second.OccurrenceID, "status-b.wav", "audio/wav",
 		secondHash, int64(len(secondRaw)), secondRaw))
-	require.NoError(t, err)
 
 	firstTranscript := importRemoteTranscript(t, service, retained.SourceID, retained.OccurrenceID,
 		firstImport.SourceVersionID, "first exact transcript")
@@ -429,8 +399,7 @@ func checkRemoteRecordingManualStatus(t *testing.T, open publicationFixtureFacto
 		secondImport.SourceVersionID, "second exact transcript")
 	queueRemoteAttempt(t, fixture.catalog, service, retained.SourceID, firstImport, firstTranscript,
 		"first-attempt", "succeeded")
-	status, err := service.MediaStatus(t.Context(), retained.SourceID)
-	require.NoError(t, err)
+	status := mustMediaStatus(t, service, retained.SourceID)
 	require.Equal(t, secondImport.SourceVersionID, status.SourceVersionID)
 	require.Equal(t, "unprocessed", status.CoverageState)
 
@@ -440,8 +409,7 @@ func checkRemoteRecordingManualStatus(t *testing.T, open publicationFixtureFacto
 		secondTranscript, "second-failed", "queued")
 	_, err = fixture.catalog.FailMediaProcessing(t.Context(), failedRetry.OperationID, service.principal)
 	require.NoError(t, err)
-	status, err = service.MediaStatus(t.Context(), retained.SourceID)
-	require.NoError(t, err)
+	status = mustMediaStatus(t, service, retained.SourceID)
 	require.Equal(t, failedRetry.OperationID, status.OperationID)
 	require.Equal(t, "failed", status.OperationState)
 	require.Equal(t, "transcribed", status.CoverageState)
@@ -463,18 +431,14 @@ func checkRemoteRecordingEqualBytesKeepTranscriptBindingsBySource(t *testing.T, 
 	service := newRemoteRecordingTestService(t, fixture, "operator:equal-bytes", 0, nil)
 	raw := mediatest.WAV()
 	hash := processingSHA256(raw)
-	first, err := service.SubmitRemoteRecording(t.Context(), remoteRecordingTestRequest(
+	first := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 		uuid.New().String(), "https://private.invalid/a", "https://recordings.invalid/a", "a"))
-	require.NoError(t, err)
-	second, err := service.SubmitRemoteRecording(t.Context(), remoteRecordingTestRequest(
+	second := mustSubmitRecording(t, service, remoteRecordingTestRequest(
 		uuid.New().String(), "https://private.invalid/b", "https://recordings.invalid/b", "b"))
-	require.NoError(t, err)
-	firstImport, err := service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
+	firstImport := mustImportRecordingArtifact(t, service, remoteRecordingTestArtifact(
 		uuid.New().String(), first.SourceID, first.OccurrenceID, "a.wav", "audio/wav", hash, int64(len(raw)), raw))
-	require.NoError(t, err)
-	secondImport, err := service.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
+	secondImport := mustImportRecordingArtifact(t, service, remoteRecordingTestArtifact(
 		uuid.New().String(), second.SourceID, second.OccurrenceID, "b.wav", "audio/wav", hash, int64(len(raw)), raw))
-	require.NoError(t, err)
 	require.NotEqual(t, firstImport.ContentVersionID, secondImport.ContentVersionID)
 	secondTranscript := importRemoteTranscript(t, service, second.SourceID, second.OccurrenceID,
 		secondImport.SourceVersionID, "second source transcript")
@@ -502,12 +466,11 @@ func importRemoteTranscript(
 ) string {
 	t.Helper()
 	content := []byte(text + "\n")
-	receipt, err := service.ImportRecordingArtifact(t.Context(), MediaArtifactRequest{
+	receipt := mustImportRecordingArtifact(t, service, MediaArtifactRequest{
 		OperationID: uuid.New().String(), SourceID: sourceID, OccurrenceID: occurrenceID,
 		Kind: "transcript", Origin: "supplied", Filename: "transcript.txt", MediaType: "text/plain",
 		SHA256: processingSHA256(content), ByteLength: int64(len(content)), Content: bytes.NewReader(content),
 	})
-	require.NoError(t, err)
 	require.Equal(t, sourceVersionID, receipt.SourceVersionID)
 	return receipt.SuppliedInputID
 }
@@ -533,8 +496,7 @@ func assertNoRemoteOriginal(
 	t *testing.T, fixture publicationFixture, service *Service, sourceID, digest string,
 ) {
 	t.Helper()
-	status, err := service.MediaStatus(t.Context(), sourceID)
-	require.NoError(t, err)
+	status := mustMediaStatus(t, service, sourceID)
 	require.Empty(t, status.SourceVersionID)
 	require.Empty(t, status.ContentVersionID)
 	node, err := fixture.catalog.NodeByPath(t.Context(), "/media/"+sourceID+"/"+digest+".wav")

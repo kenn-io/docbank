@@ -35,9 +35,8 @@ func TestInspectActualTextMustMatchGlyphText(t *testing.T) {
 			}
 			content := "BT /F1 24 Tf 72 720 Td (ab) Tj ET BT /F1 24 Tf 72 680 Td " + span + glyph + "ET"
 			data := redactiontest.FontPDF(content, font, cmap)
-			frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+			frame := mustPageFrame(t, document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
 				SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-			require.NoError(t, err)
 			pages, err := InspectNativeText(t.Context(), Source{Reader: bytes.NewReader(data), Size: int64(len(data)),
 				SHA256: sum(data), StagingDirectory: t.TempDir()}, []document.PageFrameV1{frame}, nil)
 			require.NoError(t, err)
@@ -63,9 +62,8 @@ func TestInspectVerifiedActualTextKeepsGlyphBoxes(t *testing.T) {
 	const font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
 	inspect := func(content string) []NativeGlyph {
 		data := redactiontest.FontPDF(content, font, "")
-		frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+		frame := mustPageFrame(t, document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
 			SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-		require.NoError(t, err)
 		pages, err := InspectNativeText(t.Context(), Source{Reader: bytes.NewReader(data), Size: int64(len(data)),
 			SHA256: sum(data), StagingDirectory: t.TempDir()}, []document.PageFrameV1{frame}, nil)
 		require.NoError(t, err)
@@ -101,8 +99,7 @@ func TestAlignChromiumLigatureWords(t *testing.T) {
 		Action:   "redact",
 		Selector: redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &span},
 	}
-	plan, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{decision}, QualifiedRecipe())
-	require.NoError(t, err)
+	plan := mustResolve(t, m, []redaction.Decision{decision}, QualifiedRecipe())
 	redacted, err := redaction.Text(plan)
 	require.NoError(t, err)
 	require.Contains(t, string(redacted), "Contact the\r\n[REDACTED] before Friday.")
@@ -120,9 +117,8 @@ func TestInspectLigatureLettersShareOneGlyph(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cmap := "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <" + tc.unicode + "> endbfchar"
 			data := redactiontest.FontPDF("BT /F1 24 Tf 72 720 Td (o) Tj (A) Tj (ce) Tj ET", font, cmap)
-			frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+			frame := mustPageFrame(t, document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
 				SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-			require.NoError(t, err)
 			pages, err := InspectNativeText(t.Context(), Source{Reader: bytes.NewReader(data), Size: int64(len(data)),
 				SHA256: sum(data), StagingDirectory: t.TempDir()}, []document.PageFrameV1{frame}, nil)
 			require.NoError(t, err)

@@ -98,29 +98,17 @@ it("inspects and downloads a frozen snapshot version under separately labeled li
     created_at: "2026-09-01T12:00:00Z",
     modified_at: "2026-09-11T12:30:00Z",
   };
-  const json = (value: unknown) =>
-    new Response(JSON.stringify(value), {
-      headers: { "Content-Type": "application/json" },
-    });
   const preparedBodies: unknown[] = [];
   history.replaceState(
     null,
     "",
     `/#web_session=synthetic&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
   );
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
-    if (url === "/api/v1/path?path=%2F") return json(root);
+    if (url === "/api/v1/path?path=%2F") return Response.json(root);
     if (url === "/api/v1/nodes/1/children?limit=1000&offset=0")
-      return json({
+      return Response.json({
         directory: root,
         items: [],
         total: 0,
@@ -128,19 +116,19 @@ it("inspects and downloads a frozen snapshot version under separately labeled li
         offset: 0,
       });
     if (url === "/api/v1/tags?limit=1000&offset=0")
-      return json({ items: [], total: 0, limit: 1000, offset: 0 });
+      return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
     if (url === "/api/v1/queries/parse")
-      return json({
+      return Response.json({
         query,
         query_fingerprint: page.query_fingerprint,
         dependencies: [],
       });
-    if (url === "/api/v1/workspace/queries") return json(page);
-    if (url === "/api/v1/nodes/7") return json(liveNode);
+    if (url === "/api/v1/workspace/queries") return Response.json(page);
+    if (url === "/api/v1/nodes/7") return Response.json(liveNode);
     if (url.startsWith("/api/v1/nodes/7/versions?"))
-      return json({ items: [], total: 0, limit: 1000, offset: 0 });
+      return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
     if (url === "/api/v1/nodes/7/tags?limit=1000&offset=0")
-      return json({
+      return Response.json({
         items: [
           {
             id: "44444444-4444-4444-8444-444444444444",
@@ -154,7 +142,7 @@ it("inspects and downloads a frozen snapshot version under separately labeled li
         offset: 0,
       });
     if (url === "/api/v1/audit/status?node_id=7")
-      return json({
+      return Response.json({
         enabled: false,
         vault_id: "vault",
         operation_sequence_high_water: 0,

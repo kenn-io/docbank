@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/kenn-io/kennembed/embedserver"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -32,7 +33,6 @@ import (
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
-	"go.kenn.io/kit/kennembed/embedserver"
 	"go.kenn.io/kit/secretref"
 
 	"github.com/stretchr/testify/assert"

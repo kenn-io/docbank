@@ -45,9 +45,7 @@ func createSavedQuery(t *testing.T, baseURL, name, payload string) (api.SavedQue
 			`{"name":%q,"description":"Synthetic definition","kind":"query","payload":%s}`,
 			name, payload,
 		))
-	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
-	var saved api.SavedQuery
-	require.NoError(t, json.Unmarshal([]byte(body), &saved))
+	saved := decodeReply[api.SavedQuery](t, http.StatusCreated, resp, body)
 	return saved, resp.Header.Get("ETag")
 }
 
@@ -105,17 +103,13 @@ func TestSavedQueryHTTPRequestBodyBounds(t *testing.T) {
 
 		resp, responseBody := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/saved-queries",
 			map[string]string{"X-Api-Key": testAPIKey}, body)
-		require.Equal(t, http.StatusCreated, resp.StatusCode, responseBody)
-		var created api.SavedQuery
-		require.NoError(t, json.Unmarshal([]byte(responseBody), &created))
+		created := decodeReply[api.SavedQuery](t, http.StatusCreated, resp, responseBody)
 
 		resp, responseBody = rawJSONRequest(t, ts.URL, http.MethodPatch,
 			"/api/v1/saved-queries/"+created.ID,
 			map[string]string{"X-Api-Key": testAPIKey, "If-Match": `"1"`},
 			`{"name":"Bounded rename"}`)
-		require.Equal(t, http.StatusOK, resp.StatusCode, responseBody)
-		var patched api.SavedQuery
-		require.NoError(t, json.Unmarshal([]byte(responseBody), &patched))
+		patched := decodeReply[api.SavedQuery](t, http.StatusOK, resp, responseBody)
 		assert.Equal(t, "Bounded rename", patched.Name)
 		assert.EqualValues(t, 2, patched.Revision)
 	})
@@ -199,9 +193,7 @@ func TestSavedQueryHTTPRoundTripPaginationAndFences(t *testing.T) {
 	resp, body = rawJSONRequest(t, ts.URL, http.MethodGet,
 		"/api/v1/saved-queries?kind=query&limit=1&offset=0",
 		map[string]string{"X-Api-Key": testAPIKey}, "")
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var page api.SavedQueryPage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.SavedQueryPage](t, http.StatusOK, resp, body)
 	assert.Equal(t, 1, page.Total)
 	assert.Equal(t, 1, page.Limit)
 	assert.Zero(t, page.Offset)
@@ -307,9 +299,7 @@ func TestSavedQueryHTTPNormalizesDuplicateFilterSetsAndAcceptsOptionalNulls(t *t
 		"/api/v1/saved-queries/"+deduplicated.ID,
 		map[string]string{"X-Api-Key": testAPIKey, "If-Match": etag},
 		`{"payload":`+duplicatePayload+`}`)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var after api.SavedQuery
-	require.NoError(t, json.Unmarshal([]byte(body), &after))
+	after := decodeReply[api.SavedQuery](t, http.StatusOK, resp, body)
 	assert.EqualValues(t, 1, after.Revision, "canonical duplicate-set no-op must keep its revision")
 	assert.Equal(t, deduplicated.Payload, after.Payload)
 	assert.Equal(t, deduplicated.Fingerprint, after.Fingerprint)
@@ -326,9 +316,7 @@ func TestSavedQueryHTTPNormalizesNamesBeforeApplyingUTF8ByteLimit(t *testing.T) 
 	resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/saved-queries",
 		map[string]string{"X-Api-Key": testAPIKey},
 		fmt.Sprintf(`{"name":%q,"kind":"query","payload":{}}`, decomposed))
-	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
-	var created api.SavedQuery
-	require.NoError(t, json.Unmarshal([]byte(body), &created))
+	created := decodeReply[api.SavedQuery](t, http.StatusCreated, resp, body)
 	assert.Equal(t, normalized, created.Name)
 
 	resp, body = rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/saved-queries",
@@ -346,9 +334,7 @@ func TestSavedQueryHTTPNormalizesNamesBeforeApplyingUTF8ByteLimit(t *testing.T) 
 		"/api/v1/saved-queries/"+patchTarget.ID,
 		map[string]string{"X-Api-Key": testAPIKey, "If-Match": patchETag},
 		fmt.Sprintf(`{"name":%q}`, decomposed))
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var patched api.SavedQuery
-	require.NoError(t, json.Unmarshal([]byte(body), &patched))
+	patched := decodeReply[api.SavedQuery](t, http.StatusOK, resp, body)
 	assert.Equal(t, normalized, patched.Name)
 	assert.EqualValues(t, 2, patched.Revision)
 
@@ -368,9 +354,7 @@ func TestSavedQueryHTTPNormalizesNamesBeforeApplyingUTF8ByteLimit(t *testing.T) 
 	resp, body = rawJSONRequest(t, ts.URL, http.MethodGet,
 		"/api/v1/saved-queries/"+patchTarget.ID,
 		map[string]string{"X-Api-Key": testAPIKey}, "")
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var afterRejectedPatch api.SavedQuery
-	require.NoError(t, json.Unmarshal([]byte(body), &afterRejectedPatch))
+	afterRejectedPatch := decodeReply[api.SavedQuery](t, http.StatusOK, resp, body)
 	assert.Equal(t, patched, afterRejectedPatch)
 }
 
@@ -383,9 +367,7 @@ func TestSavedQueryHTTPDefaultsOmittedHighlightVersionOnCreateAndPatch(t *testin
 	resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/saved-queries",
 		map[string]string{"X-Api-Key": testAPIKey},
 		`{"name":"Omitted version","kind":"highlight_set","payload":`+omitted+`}`)
-	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
-	var omittedRecord api.SavedQuery
-	require.NoError(t, json.Unmarshal([]byte(body), &omittedRecord))
+	omittedRecord := decodeReply[api.SavedQuery](t, http.StatusCreated, resp, body)
 	const canonical = `{"terms":[{"color":"#123abc","text":"omitted version"}],"v":1}`
 	if got := string(omittedRecord.Payload); got != canonical {
 		t.Fatalf("canonical omitted-version payload = %s, want %s", got, canonical)
@@ -394,9 +376,7 @@ func TestSavedQueryHTTPDefaultsOmittedHighlightVersionOnCreateAndPatch(t *testin
 	resp, body = rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/saved-queries",
 		map[string]string{"X-Api-Key": testAPIKey},
 		`{"name":"Explicit version","kind":"highlight_set","payload":`+explicit+`}`)
-	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
-	var explicitRecord api.SavedQuery
-	require.NoError(t, json.Unmarshal([]byte(body), &explicitRecord))
+	explicitRecord := decodeReply[api.SavedQuery](t, http.StatusCreated, resp, body)
 	assert.Equal(t, explicitRecord.Payload, omittedRecord.Payload)
 	assert.Equal(t, explicitRecord.Fingerprint, omittedRecord.Fingerprint)
 
@@ -404,9 +384,7 @@ func TestSavedQueryHTTPDefaultsOmittedHighlightVersionOnCreateAndPatch(t *testin
 		"/api/v1/saved-queries/"+explicitRecord.ID,
 		map[string]string{"X-Api-Key": testAPIKey, "If-Match": `"1"`},
 		`{"payload":`+omitted+`}`)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var patched api.SavedQuery
-	require.NoError(t, json.Unmarshal([]byte(body), &patched))
+	patched := decodeReply[api.SavedQuery](t, http.StatusOK, resp, body)
 	assert.EqualValues(t, 1, patched.Revision)
 	assert.Equal(t, explicitRecord, patched)
 }
@@ -449,9 +427,7 @@ func TestSavedQueryHTTPRejectsMalformedOrOversizeFilterSetsWithoutMutation(t *te
 			resp, body = rawJSONRequest(t, ts.URL, http.MethodGet,
 				"/api/v1/saved-queries/"+created.ID,
 				map[string]string{"X-Api-Key": testAPIKey}, "")
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var after api.SavedQuery
-			require.NoError(t, json.Unmarshal([]byte(body), &after))
+			after := decodeReply[api.SavedQuery](t, http.StatusOK, resp, body)
 			assert.Equal(t, created, after)
 		})
 	}
@@ -459,9 +435,7 @@ func TestSavedQueryHTTPRejectsMalformedOrOversizeFilterSetsWithoutMutation(t *te
 	resp, body := rawJSONRequest(t, ts.URL, http.MethodGet,
 		"/api/v1/saved-queries?limit=100&offset=0",
 		map[string]string{"X-Api-Key": testAPIKey}, "")
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var page api.SavedQueryPage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.SavedQueryPage](t, http.StatusOK, resp, body)
 	assert.Equal(t, 1, page.Total)
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, created, page.Items[0])
@@ -527,9 +501,7 @@ func TestSavedQueryHTTPRejectsInvalidRequestsWithoutMutation(t *testing.T) {
 	resp, body := rawJSONRequest(t, ts.URL, http.MethodGet,
 		"/api/v1/saved-queries?limit=100&offset=0",
 		map[string]string{"X-Api-Key": testAPIKey}, "")
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var page api.SavedQueryPage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.SavedQueryPage](t, http.StatusOK, resp, body)
 	assert.Equal(t, 1, page.Total)
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, created, page.Items[0])
@@ -580,16 +552,12 @@ func TestSavedQueryHTTPRejectsMutationsAfterAuditEnrollmentAndKeepsReads(t *test
 	resp, body := rawJSONRequest(t, ts.URL, http.MethodGet,
 		"/api/v1/saved-queries/"+created.ID,
 		map[string]string{"X-Api-Key": testAPIKey}, "")
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var after api.SavedQuery
-	require.NoError(t, json.Unmarshal([]byte(body), &after))
+	after := decodeReply[api.SavedQuery](t, http.StatusOK, resp, body)
 	assert.Equal(t, created, after)
 	resp, body = rawJSONRequest(t, ts.URL, http.MethodGet,
 		"/api/v1/saved-queries?limit=100&offset=0",
 		map[string]string{"X-Api-Key": testAPIKey}, "")
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var page api.SavedQueryPage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.SavedQueryPage](t, http.StatusOK, resp, body)
 	assert.Equal(t, 1, page.Total)
 }
 
@@ -610,9 +578,7 @@ func TestBrowserSessionAllowsOnlyExactSavedQueryRoutes(t *testing.T) {
 	resp, body = rawJSONRequest(t, ts.URL, http.MethodPost,
 		"/api/v1/saved-queries", webHeaders,
 		`{"name":"Browser search","kind":"query","payload":{"text":"browser"}}`)
-	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
-	var saved api.SavedQuery
-	require.NoError(t, json.Unmarshal([]byte(body), &saved))
+	saved := decodeReply[api.SavedQuery](t, http.StatusCreated, resp, body)
 
 	resp, body = rawJSONRequest(t, ts.URL, http.MethodGet,
 		"/api/v1/saved-queries?kind=query&limit=100&offset=0", webHeaders, "")

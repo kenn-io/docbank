@@ -14,21 +14,19 @@ func TestBackupExcludesTheProjectionButShipsBindings(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
 	version, target := ingestDocumentEventTarget(t, source, "bound.txt", "a1")
-	_, err := source.db.ExecContext(t.Context(), `INSERT INTO document_event_state(
+	mustExec(t, source.db, `INSERT INTO document_event_state(
 		singleton,contract_version,deriver_fingerprint,input_epoch,publication_epoch,updated_at
 	) VALUES(1,?,?,?,?,?)`, document.DocumentEventsContractV1, fakeHash("f1"), 1, 1,
 		"2020-01-01T00:00:00Z")
-	require.NoError(t, err)
 	record := documentEventRecord(t, source.VaultID(), version.ID, "b1")
-	_, err = source.PublishDocumentEvents(t.Context(), target, fakeHash("f1"),
+	_, err := source.PublishDocumentEvents(t.Context(), target, fakeHash("f1"),
 		requireDocumentEventInputsSHA256(t, source, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	sourceBindings, err := source.ProvenanceVersionBindings(t.Context(), version.ID)
 	require.NoError(t, err)
 	require.Len(t, sourceBindings, 1)
 
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+	exported := exportMetadata(t, source)
 	for _, derivedType := range []string{
 		"document_event_state",
 		"document_event_generation",
@@ -40,10 +38,10 @@ func TestBackupExcludesTheProjectionButShipsBindings(t *testing.T) {
 		"document_event_dirty",
 		"document_event_attempt",
 	} {
-		assert.NotContains(t, exported.String(), `"type":"`+derivedType+`"`)
+		assert.NotContains(t, string(exported), `"type":"`+derivedType+`"`)
 	}
 
-	lines := bytes.Split(bytes.TrimSpace(exported.Bytes()), []byte{'\n'})
+	lines := bytes.Split(bytes.TrimSpace(exported), []byte{'\n'})
 	provenanceIndex, bindingIndex, bindingCount := -1, -1, 0
 	for index, line := range lines {
 		var header struct {
@@ -62,8 +60,7 @@ func TestBackupExcludesTheProjectionButShipsBindings(t *testing.T) {
 	assert.Equal(t, provenanceIndex+1, bindingIndex,
 		"bindings must immediately follow provenance records")
 
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	restored := restoreMetadata(t, exported)
 	bindings, err := restored.ProvenanceVersionBindings(t.Context(), version.ID)
 	require.NoError(t, err)
 	assert.Equal(t, sourceBindings, bindings)
@@ -80,14 +77,12 @@ func TestBackupExcludesTheProjectionButShipsBindings(t *testing.T) {
 func TestPristineCheckRefusesAnExistingProjection(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+	exported := exportMetadata(t, source)
 
 	target := newTestStore(t)
-	_, err := target.db.ExecContext(t.Context(), `INSERT INTO document_event_state(
+	mustExec(t, target.db, `INSERT INTO document_event_state(
 		singleton,contract_version,deriver_fingerprint,input_epoch,publication_epoch,updated_at
 	) VALUES(1,'document-events/v1','test',1,1,'2020-01-01T00:00:00Z')`)
-	require.NoError(t, err)
-	err = target.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes()))
+	err := target.ImportMetadata(t.Context(), bytes.NewReader(exported))
 	require.ErrorContains(t, err, "metadata import target is not pristine")
 }

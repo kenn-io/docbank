@@ -56,18 +56,16 @@ func TestReviewCaptureRejectsNewerDescriptor(t *testing.T) {
 	t.Parallel()
 	s, _, source := newPublishedVectorIndexFixture(t)
 	// Simulate a retained descriptor written by a newer contract.
-	_, err := s.db.ExecContext(t.Context(), `DROP TRIGGER embedding_vector_spaces_immutable_update`)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_vector_spaces
+	mustExec(t, s.db, `DROP TRIGGER embedding_vector_spaces_immutable_update`)
+	mustExec(t, s.db, `UPDATE embedding_vector_spaces
 		SET descriptor_json=replace(descriptor_json,'"contract_version":1','"contract_version":999')
 		WHERE vector_space_id=?`, source.VectorSpaceID)
-	require.NoError(t, err)
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		_, err := loadVectorSpaceTx(t.Context(), tx, source.VectorSpaceID)
 		require.ErrorContains(t, err, "embedding descriptor contract version")
 		return nil
 	}))
-	_, err = s.CaptureVectorIndexSource(t.Context(), source.VectorSpaceID)
+	_, err := s.CaptureVectorIndexSource(t.Context(), source.VectorSpaceID)
 	require.ErrorContains(t, err, "embedding descriptor contract version")
 }
 
@@ -101,19 +99,13 @@ func TestVectorIndexSourceRejectsFuturePreview(t *testing.T) {
 			`DROP TRIGGER visual_preview_generations_immutable_update`,
 			`DROP TRIGGER embedding_sets_immutable_update`,
 		} {
-			_, err = tx.ExecContext(t.Context(), query)
-			require.NoError(t, err)
+			mustExec(t, tx, query)
 		}
-		_, err = tx.ExecContext(t.Context(), `UPDATE visual_preview_heads SET generation_id=? WHERE generation_id=?`, previewID, preview.GenerationID)
-		require.NoError(t, err)
-		_, err = tx.ExecContext(t.Context(), `UPDATE visual_preview_generations SET generation_id=?,canonical_result=?,checksum=?,contract_version='visual-preview/v999' WHERE generation_id=?`, previewID, canonical, checksum, preview.GenerationID)
-		require.NoError(t, err)
-		_, err = tx.ExecContext(t.Context(), `INSERT INTO embedding_input_generations SELECT ?,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,profile_fingerprint,?,tokenizer_fingerprint,chunk_policy_fingerprint,formatter_fingerprint,attachment_context_fingerprint,attachment_id,input_count,created_at,admission_origin FROM embedding_input_generations WHERE generation_id=?`, generationID, checksum, record.InputGeneration.ID)
-		require.NoError(t, err)
-		_, err = tx.ExecContext(t.Context(), `INSERT INTO embedding_generation_inputs SELECT ?,input_id,input_order,rendered_checksum FROM embedding_generation_inputs WHERE generation_id=?`, generationID, record.InputGeneration.ID)
-		require.NoError(t, err)
-		_, err = tx.ExecContext(t.Context(), `UPDATE embedding_sets SET input_generation_id=? WHERE embedding_set_id=?`, generationID, record.ID)
-		require.NoError(t, err)
+		mustExec(t, tx, `UPDATE visual_preview_heads SET generation_id=? WHERE generation_id=?`, previewID, preview.GenerationID)
+		mustExec(t, tx, `UPDATE visual_preview_generations SET generation_id=?,canonical_result=?,checksum=?,contract_version='visual-preview/v999' WHERE generation_id=?`, previewID, canonical, checksum, preview.GenerationID)
+		mustExec(t, tx, `INSERT INTO embedding_input_generations SELECT ?,generation_blob_hash,generation_encoded_size,generation_checksum,source_version_id,profile_fingerprint,?,tokenizer_fingerprint,chunk_policy_fingerprint,formatter_fingerprint,attachment_context_fingerprint,attachment_id,input_count,created_at,admission_origin FROM embedding_input_generations WHERE generation_id=?`, generationID, checksum, record.InputGeneration.ID)
+		mustExec(t, tx, `INSERT INTO embedding_generation_inputs SELECT ?,input_id,input_order,rendered_checksum FROM embedding_generation_inputs WHERE generation_id=?`, generationID, record.InputGeneration.ID)
+		mustExec(t, tx, `UPDATE embedding_sets SET input_generation_id=? WHERE embedding_set_id=?`, generationID, record.ID)
 		_, err = visualPreviewGenerationByRecipeTx(t.Context(), tx, record.ContentVersionID, fingerprints.GridRecipe)
 		require.ErrorContains(t, err, "visual preview failed canonical identity validation")
 		return nil
@@ -126,8 +118,7 @@ func TestOpenBootstrapsMissingVectorMembershipEpochs(t *testing.T) {
 	t.Parallel()
 	s, _, source := newPublishedVectorIndexFixture(t)
 	// Default-branch vaults at the current schema version predate this derived table.
-	_, err := s.db.ExecContext(t.Context(), `DROP TABLE vector_membership_epochs`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DROP TABLE vector_membership_epochs`)
 	require.NoError(t, s.Close())
 	reopened, err := Open(t.Context(), s.path, s.driver)
 	require.NoError(t, err)
@@ -225,13 +216,11 @@ func TestVectorIndexProjectionStateIsExcludedFromPortableMetadata(t *testing.T) 
 		require.Positive(t, count, "the source vault must hold %s rows for the export to leave out", table)
 	}
 
-	var metadata bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &metadata))
-	assert.NotContains(t, metadata.String(), "vector_index_generation")
-	assert.NotContains(t, metadata.String(), record.ID)
+	metadata := exportMetadata(t, s)
+	assert.NotContains(t, string(metadata), "vector_index_generation")
+	assert.NotContains(t, string(metadata), record.ID)
 
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes())))
+	restored := restoreMetadata(t, metadata)
 	for _, table := range append(tables, "vector_index_reader_leases") {
 		var count int
 		require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+table).Scan(&count))
@@ -402,8 +391,7 @@ func TestVectorIndexAcquisitionRejectsTrashedMembership(t *testing.T) {
 	require.NoError(t, err)
 	var nodeID int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id FROM nodes WHERE current_version_id=?`, record.ContentVersionID).Scan(&nodeID))
-	_, _, err = s.Trash(t.Context(), nodeID, UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, s, nodeID, UnconditionalRev)
 	_, err = s.AcquireVectorIndexGeneration(t.Context(), source.VectorSpaceID, "after-trash", now, time.Minute)
 	require.ErrorIs(t, err, ErrNotFound)
 }
@@ -496,7 +484,7 @@ func checkVectorIndexSourceCaptureMatchesPerMemberRule(t *testing.T, open func(*
 	f := seedImageEmbeddingCatalog(t, open(t), document.EmbeddingInputOriginalFile, document.EmbeddingInputRenditionChunk, document.EmbeddingInputImage)
 	image, _ := f.publish(t)
 	s := f.s
-	var err error
+
 	space := image.VectorSpace.ID
 	publish := func(record EmbeddingSetRecord) EmbeddingSetRecord {
 		record.VectorSpace.Descriptor = f.request.Descriptor
@@ -526,16 +514,13 @@ func checkVectorIndexSourceCaptureMatchesPerMemberRule(t *testing.T, open func(*
 		if i == 0 {
 			sourceHash = catalogSourceHash
 		}
-		node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("source-%d.pdf", i), sourceHash, 20, "application/pdf")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), fmt.Sprintf("source-%d.pdf", i), sourceHash, 20, "application/pdf")
 		originals[i] = publish(embeddingSetFixture(t.Context(), s, node.CurrentVersionID, f.request.Profile.Fingerprint, document.EmbeddingInputOriginalFile, "required", ""))
 		if i == 1 {
-			_, _, err = s.Trash(t.Context(), node.ID, UnconditionalRev)
-			require.NoError(t, err)
+			mustTrash(t, s, node.ID, UnconditionalRev)
 		}
 		if i == 2 {
-			_, _, err = s.ReplaceContent(t.Context(), node.ID, UnconditionalRev, hashVectorIndexTest("replacement"), 20, "application/pdf")
-			require.NoError(t, err)
+			mustReplace(t, s, node.ID, UnconditionalRev, hashVectorIndexTest("replacement"), 20, "application/pdf")
 		}
 	}
 	check("live original with trashed and replaced heads", image.ID, originals[0].ID)
@@ -550,23 +535,18 @@ func checkVectorIndexSourceCaptureMatchesPerMemberRule(t *testing.T, open func(*
 
 	photos := make([]EmbeddingSetRecord, 2)
 	for i := range photos {
-		node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("source-%d.jpg", i), hashVectorIndexTest(fmt.Sprintf("photo-%d", i)), 20, "image/jpeg")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), fmt.Sprintf("source-%d.jpg", i), hashVectorIndexTest(fmt.Sprintf("photo-%d", i)), 20, "image/jpeg")
 		photos[i], _ = f.forNode(t, node).publish(t)
 		if i == 0 {
 			require.NoError(t, s.SetupPhotoHidden(t.Context(), "synthetic-passcode"))
-			asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
-			require.NoError(t, err)
-			_, err = s.SetPhotoAssetHidden(t.Context(), asset.ID, asset.Revision, true)
-			require.NoError(t, err)
+			asset := mustAssetOf(t, s, node.ID)
+			mustHideAsset(t, s, asset.ID, asset.Revision, true)
 		} else {
-			_, _, err = s.Trash(t.Context(), node.ID, UnconditionalRev)
-			require.NoError(t, err)
+			mustTrash(t, s, node.ID, UnconditionalRev)
 		}
 	}
 	check("mixed space with visible hidden and trashed photos", image.ID, originals[0].ID, chunk.ID)
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM rendition_heads WHERE attachment_id=$1`, attachment.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM rendition_heads WHERE attachment_id=$1`, attachment.ID)
 	check("removed rendition head", image.ID, originals[0].ID)
 }
 
@@ -621,10 +601,8 @@ func TestVectorIndexSourceFenceRecapturesAfterMembershipWrites(t *testing.T) {
 			if name == "head replace" {
 				target = original
 			}
-			content, err := s.ContentVersionByID(t.Context(), target.ContentVersionID)
-			require.NoError(t, err)
-			asset, err := s.PhotoAssetForNode(t.Context(), f.node.ID)
-			require.NoError(t, err)
+			content := mustVersion(t, s, target.ContentVersionID)
+			asset := mustAssetOf(t, s, f.node.ID)
 			var preview VisualPreviewGeneration
 			switch name {
 			case "head publish":
@@ -641,6 +619,7 @@ func TestVectorIndexSourceFenceRecapturesAfterMembershipWrites(t *testing.T) {
 				}))
 				exec(`DELETE FROM visual_preview_generations WHERE content_version_id=?`, target.ContentVersionID)
 			case "photo file link":
+				var err error
 				asset, err = s.DetachPhotoFile(t.Context(), asset.ID, asset.Revision, *asset.DisplayFileID, PhotoDetachOptions{})
 				require.NoError(t, err)
 			}
@@ -744,8 +723,7 @@ func TestVectorIndexSourceMemoSurvivesUnrelatedWrites(t *testing.T) {
 	profile := embeddingCatalogProfile(t)
 	other := embeddingSetFixture(t.Context(), s, version, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	require.NotEqual(t, source.VectorSpaceID, other.VectorSpace.ID)
-	asset, err := s.PhotoAssetForNode(t.Context(), f.node.ID)
-	require.NoError(t, err)
+	asset := mustAssetOf(t, s, f.node.ID)
 	for _, name := range []string{"other space", "unembedded photo", "identical publication", "same display"} {
 		t.Run(name, func(t *testing.T) {
 			switch name {
@@ -756,8 +734,7 @@ func TestVectorIndexSourceMemoSurvivesUnrelatedWrites(t *testing.T) {
 					SetID: other.ID, VectorSpaceID: other.VectorSpace.ID, ProcessingProfileFingerprint: other.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
 				}))
 			case "unembedded photo":
-				_, err := s.CreateFile(t.Context(), s.RootID(), "unembedded.jpg", hashVectorIndexTest("unembedded-photo"), 20, "image/jpeg")
-				require.NoError(t, err)
+				mustFile(t, s, s.RootID(), "unembedded.jpg", hashVectorIndexTest("unembedded-photo"), 20, "image/jpeg")
 			case "identical publication":
 				require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
 					FencingToken: 1, Key: EmbeddingHeadKey{ContentVersionID: image.ContentVersionID, BindingID: image.BindingID, InputKind: image.InputKind},
@@ -783,8 +760,7 @@ func TestVectorIndexSourceMemoSurvivesUnrelatedWrites(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, source.ManifestChecksum, after.ManifestChecksum)
 		before := captures.Load()
-		_, err = s.db.ExecContext(t.Context(), `DELETE FROM visual_preview_generations WHERE generation_id=?`, preview.GenerationID)
-		require.NoError(t, err)
+		mustExec(t, s.db, `DELETE FROM visual_preview_generations WHERE generation_id=?`, preview.GenerationID)
 		require.Equal(t, source.ManifestChecksum, memoVectorSourceChecksum(t, s, source.VectorSpaceID))
 		require.Equal(t, before, captures.Load(), "deleting an unrelated preview must reuse the memo")
 	})
@@ -810,8 +786,7 @@ func TestVectorIndexSourceMemoSurvivesUnrelatedWrites(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, before.ManifestChecksum, after.ManifestChecksum)
 		captured = captures.Load()
-		_, err = s.db.ExecContext(t.Context(), `DELETE FROM rendition_heads WHERE attachment_id=?`, attachment.ID)
-		require.NoError(t, err)
+		mustExec(t, s.db, `DELETE FROM rendition_heads WHERE attachment_id=?`, attachment.ID)
 		require.Equal(t, before.ManifestChecksum, memoVectorSourceChecksum(t, s, other.VectorSpace.ID))
 		require.Equal(t, captured, captures.Load(), "original-file embeddings must ignore rendition deletion")
 		require.NoError(t, publishRenditionForTest(t, s, attachment, embeddingCatalogTime, hashVectorIndexTest("unrelated-lexical-republication")))
@@ -834,8 +809,7 @@ func TestVectorIndexSourceMemoSurvivesUnrelatedWrites(t *testing.T) {
 			`DELETE FROM photo_files WHERE asset_id=?`,
 		} {
 			captured := captures.Load()
-			_, err := s.db.ExecContext(t.Context(), query, asset.ID)
-			require.NoError(t, err)
+			mustExec(t, s.db, query, asset.ID)
 			require.Equal(t, before.ManifestChecksum, memoVectorSourceChecksum(t, s, original.VectorSpace.ID))
 			require.Equal(t, captured, captures.Load(), "original-file embeddings must ignore photo metadata")
 			after, err := s.CaptureVectorIndexSource(t.Context(), original.VectorSpace.ID)
@@ -879,8 +853,7 @@ func TestVectorIndexSourceMemoKeepsNewerSnapshot(t *testing.T) {
 		old, err := s.captureVectorIndexSourceTx(t.Context(), tx, image.VectorSpace.ID)
 		require.NoError(t, err)
 		require.Equal(t, before.ManifestChecksum, old.ManifestChecksum)
-		_, _, err = s.Trash(t.Context(), f.node.ID, UnconditionalRev)
-		require.NoError(t, err)
+		mustTrash(t, s, f.node.ID, UnconditionalRev)
 		after := memoVectorSourceChecksum(t, s, image.VectorSpace.ID)
 		require.NotEqual(t, before.ManifestChecksum, after)
 		checksum, err := s.vectorIndexSourceChecksumTx(t.Context(), tx, image.VectorSpace.ID)

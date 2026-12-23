@@ -40,8 +40,7 @@ func checkFindBatesArtifactsReturnsCandidatesForExactlyOneSelector(t *testing.T,
 	t.Parallel()
 	s := newStore(t)
 	artifact, member := seedBatesSearchArtifact(t, s)
-	person, err := s.CreatePerson(t.Context(), "Synthetic Keeper", "operator")
-	require.NoError(t, err)
+	person := mustPerson(t, s, "Synthetic Keeper", "operator")
 	assignment, err := s.SetCustodian(t.Context(), CustodianRequest{Scope: CustodianScope{Kind: "document",
 		NodeID: member.NodeID, ContentVersionID: member.ContentVersionID}, PersonID: person.PersonID,
 		RawLabel: "Synthetic Keeper", Rank: "primary", Basis: "operator_assigned", SourceRef: "test", IfMatchRevision: 1})

@@ -82,18 +82,14 @@ func TestBatesPlanPreviewsWithoutStampingAnything(t *testing.T) {
 	nsBody, err := json.Marshal(api.BatesNamespaceRequest{Prefix: "OUR", Padding: 6})
 	require.NoError(t, err)
 	created := srv.call(t, http.MethodPost, "/api/v1/bates/namespaces", string(nsBody), nil)
-	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
-	var ns api.BatesNamespace
-	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &ns))
+	ns := decodeRecorded[api.BatesNamespace](t, http.StatusCreated, created)
 	request := api.BatesPlanRequest{NamespaceID: ns.NamespaceID, SnapshotID: snapshot.SnapshotID,
 		Prefix: "OUR", Padding: 6, StartAt: 41, Pages: pages}
 	body, err := json.Marshal(request)
 	require.NoError(t, err)
 	before := tableCounts(t, s)
 	first := srv.call(t, http.MethodPost, "/api/v1/bates/preview", string(body), nil)
-	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
-	var plan api.BatesPlan
-	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &plan))
+	plan := decodeRecorded[api.BatesPlan](t, http.StatusOK, first)
 	require.True(t, plan.StampedNothing)
 	require.Empty(t, plan.AllocationID)
 	require.NotContains(t, first.Body.String(), "allocation_id")
@@ -115,9 +111,7 @@ func TestBatesPlanPreviewsWithoutStampingAnything(t *testing.T) {
 	reserveBody, err := json.Marshal(reserve)
 	require.NoError(t, err)
 	reserved := srv.call(t, http.MethodPost, "/api/v1/bates/allocations", string(reserveBody), nil)
-	require.Equal(t, http.StatusCreated, reserved.Code, reserved.Body.String())
-	var allocation api.BatesAllocation
-	require.NoError(t, json.Unmarshal(reserved.Body.Bytes(), &allocation))
+	allocation := decodeRecorded[api.BatesAllocation](t, http.StatusCreated, reserved)
 	require.Equal(t, "OUR000041", allocation.Labels[0].Label)
 	digest, err := recipe.SHA256()
 	require.NoError(t, err)
@@ -160,9 +154,7 @@ func TestBatesPlanPreviewsWithoutStampingAnything(t *testing.T) {
 	shortNamespace, err := json.Marshal(api.BatesNamespaceRequest{Prefix: "OVR", Padding: 1})
 	require.NoError(t, err)
 	shortCreated := srv.call(t, http.MethodPost, "/api/v1/bates/namespaces", string(shortNamespace), nil)
-	require.Equal(t, http.StatusCreated, shortCreated.Code, shortCreated.Body.String())
-	var short api.BatesNamespace
-	require.NoError(t, json.Unmarshal(shortCreated.Body.Bytes(), &short))
+	short := decodeRecorded[api.BatesNamespace](t, http.StatusCreated, shortCreated)
 	overflowBody, err := json.Marshal(api.BatesReserveRequest{OperationID: uuid.NewString(),
 		SnapshotID: snapshot.SnapshotID, Recipe: batesTestRecipe(short, 9), Pages: pages})
 	require.NoError(t, err)
@@ -170,9 +162,7 @@ func TestBatesPlanPreviewsWithoutStampingAnything(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, overflow.Code, overflow.Body.String())
 	require.Contains(t, overflow.Body.String(), "bates_overflow")
 	list := srv.get(t, "/api/v1/bates/namespaces?limit=1")
-	require.Equal(t, http.StatusOK, list.Code, list.Body.String())
-	var page api.BatesNamespacePage
-	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &page))
+	page := decodeRecorded[api.BatesNamespacePage](t, http.StatusOK, list)
 	require.Equal(t, 2, page.Total)
 	require.Len(t, page.Items, 1)
 	require.NotEmpty(t, page.NextCursor)
@@ -212,9 +202,7 @@ func TestBatesReserveRefusesSourcesTheStamperRejects(t *testing.T) {
 	srv, s := newPackageTestServer(t)
 	snapshot, pages := seedBatesSnapshotWith(t, s, batesAnnotatedPDF)
 	created := srv.call(t, http.MethodPost, "/api/v1/bates/namespaces", `{"prefix":"ANN","padding":6}`, nil)
-	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
-	var ns api.BatesNamespace
-	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &ns))
+	ns := decodeRecorded[api.BatesNamespace](t, http.StatusCreated, created)
 	body, err := json.Marshal(api.BatesReserveRequest{OperationID: uuid.NewString(), SnapshotID: snapshot.SnapshotID,
 		Recipe: batesTestRecipe(ns, 1), Pages: pages})
 	require.NoError(t, err)
@@ -226,9 +214,7 @@ func TestBatesReserveRefusesSourcesTheStamperRejects(t *testing.T) {
 	require.Contains(t, rejected.Body.String(), "flatten annotations")
 	preview := srv.call(t, http.MethodPost, "/api/v1/bates/preview",
 		`{"namespace_id":"`+ns.NamespaceID+`","snapshot_id":"`+snapshot.SnapshotID+`","start_at":0}`, nil)
-	require.Equal(t, http.StatusOK, preview.Code, preview.Body.String())
-	var plan api.BatesPlan
-	require.NoError(t, json.Unmarshal(preview.Body.Bytes(), &plan))
+	plan := decodeRecorded[api.BatesPlan](t, http.StatusOK, preview)
 	require.Equal(t, int64(1), plan.StartSequence, "a refused reservation must not consume numbers")
 }
 
@@ -309,9 +295,7 @@ func TestBatesCandidateRouteRequiresOneSelectorAndReturnsBoundedCandidates(t *te
 	multiple := srv.get(t, "/api/v1/bates/exports/candidates?bates_label=A&custodian_label=B&limit=10")
 	require.Equal(t, http.StatusUnprocessableEntity, multiple.Code, multiple.Body.String())
 	found := srv.get(t, "/api/v1/bates/exports/candidates?bates_label=NONE000001&limit=10")
-	require.Equal(t, http.StatusOK, found.Code, found.Body.String())
-	var page api.BatesCandidatePage
-	require.NoError(t, json.Unmarshal(found.Body.Bytes(), &page))
+	page := decodeRecorded[api.BatesCandidatePage](t, http.StatusOK, found)
 	require.Empty(t, page.Items)
 }
 
@@ -348,9 +332,7 @@ func TestBatesReadRecordedStampEngine(t *testing.T) {
 		StoredBytes: written.StoredSize, PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created})
 	require.NoError(t, err)
 	response := srv.get(t, "/api/v1/bates/exports/"+allocation.AllocationID)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var receipt api.BatesExport
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &receipt))
+	receipt := decodeRecorded[api.BatesExport](t, http.StatusOK, response)
 	require.JSONEq(t, string(encoded), string(receipt.Recipe))
 	response = srv.get(t, "/api/v1/bates/exports/"+allocation.AllocationID+"/content")
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())

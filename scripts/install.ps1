@@ -1,8 +1,6 @@
 # Install the latest docbank release on 64-bit Windows.
 # Usage: irm https://docbank.ai/install.ps1 | iex
 
-$ErrorActionPreference = 'Stop'
-
 $repo = 'kenn-io/docbank'
 $binaryName = 'docbank.exe'
 
@@ -137,6 +135,9 @@ function Assert-ZipLayout([string]$Path) {
 }
 
 function Install-Docbank {
+    $ErrorActionPreference = 'Stop'
+    # Windows PowerShell 5.1 spends most of the download rendering progress.
+    $ProgressPreference = 'SilentlyContinue'
     if ($PSVersionTable.PSVersion.Major -lt 5) {
         throw 'PowerShell 5.0 or later is required'
     }
@@ -154,9 +155,8 @@ function Install-Docbank {
         "https://github.com/$repo/releases/download/$version"
     }
     $installDirectory = Get-InstallDirectory
-    New-Item -ItemType Directory -Path $installDirectory -Force | Out-Null
     # The PATH entry added below has to work from any folder.
-    $installDirectory = Convert-Path -LiteralPath $installDirectory
+    $installDirectory = (New-Item -ItemType Directory -Path $installDirectory -Force).FullName
     $destination = Join-Path $installDirectory $binaryName
     if (Test-Path -LiteralPath $destination -PathType Container) {
         throw "$destination is a folder; move or remove it, then run the installer again"
@@ -188,12 +188,22 @@ function Install-Docbank {
 
         $staged = Join-Path $installDirectory ".docbank-install-$([guid]::NewGuid()).exe"
         Copy-Item -LiteralPath $source -Destination $staged
+        # Windows can rename a running executable but can't overwrite it.
+        $previous = $null
         try {
-            Move-Item -LiteralPath $staged -Destination $destination -Force
+            if ([IO.File]::Exists($destination)) {
+                [IO.File]::Move($destination, "$staged.old")
+                $previous = "$staged.old"
+            }
+            [IO.File]::Move($staged, $destination)
         } catch {
-            throw "could not replace $destination; stop any running Docbank daemon and retry: $_"
+            if ($previous) { [IO.File]::Move($previous, $destination) }
+            throw "could not replace $destination; close any program using it and retry: $_"
         }
         $staged = $null
+        # A running daemon may keep its old binary locked until a later install.
+        Get-ChildItem -LiteralPath $installDirectory -Filter '.docbank-install-*.exe.old' -File -Force -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
 
         Write-Info "Installed $destination"
         if (-not (Test-EnvBool 'DOCBANK_NO_MODIFY_PATH')) {

@@ -30,8 +30,7 @@ func TestQualifiedFontGlyphInventory(t *testing.T) {
 	total, inked := 0, 0
 	for name, glyphs := range inventory {
 		t.Run(name, func(t *testing.T) {
-			engine, err := NewPDFium(QualifiedRecipe())
-			require.NoError(t, err)
+			engine := mustPDFium(t, QualifiedRecipe())
 			defer func() { require.NoError(t, engine.Close()) }()
 			native, ok := engine.(*pdfiumEngine)
 			require.True(t, ok)

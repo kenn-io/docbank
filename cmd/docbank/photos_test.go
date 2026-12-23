@@ -15,39 +15,31 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/daemonconn"
+
 	"go.kenn.io/docbank/internal/store"
 )
 
 func TestPhotosCLIEnrollsAddedImage(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "synthetic-image.jpeg", string(mediatest.JPEG(2, 2, color.White)))
-	_, err := runCLI(t, "add", source, "--dest", "/inbox")
-	require.NoError(t, err)
-	c, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
-	node, err := c.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/inbox/synthetic-image.jpeg"}})
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/inbox")
+	c := daemonClient(t)
+	node := resolveNode(t, c, "/inbox/synthetic-image.jpeg")
 	assetFromNode, err := c.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 	for _, selector := range []string{assetFromNode.ID, "id:" + strconv.FormatInt(node.ID, 10), "/inbox/synthetic-image.jpeg"} {
 		out, err := runCLI(t, "photos", "assets", "inspect", selector)
 		require.NoError(t, err, selector)
-		var asset api.PhotoAsset
-		require.NoError(t, json.Unmarshal([]byte(out), &asset))
+		asset := decodeJSON[api.PhotoAsset](t, out)
 		assert.Equal(t, assetFromNode.ID, asset.ID, selector)
 		assert.Equal(t, int64(1), asset.Revision)
 		require.Len(t, asset.Files, 1)
 		assert.Equal(t, node.ID, asset.Files[0].NodeID)
 	}
 
-	_, err = runCLI(t, "rm", "/inbox/synthetic-image.jpeg")
-	require.NoError(t, err)
-	out, err := runCLI(t, "photos", "assets", "inspect", "id:"+strconv.FormatInt(node.ID, 10))
-	require.NoError(t, err, out)
-	var trashed api.PhotoAsset
-	require.NoError(t, json.Unmarshal([]byte(out), &trashed))
+	mustCLI(t, "rm", "/inbox/synthetic-image.jpeg")
+	out := mustCLI(t, "photos", "assets", "inspect", "id:"+strconv.FormatInt(node.ID, 10))
+	trashed := decodeJSON[api.PhotoAsset](t, out)
 	assert.Equal(t, assetFromNode.ID, trashed.ID)
 	_, err = runCLI(t, "photos", "assets", "inspect", "/inbox/synthetic-image.jpeg")
 	require.Error(t, err)
@@ -56,49 +48,28 @@ func TestPhotosCLIEnrollsAddedImage(t *testing.T) {
 func TestPhotosCLIWorkflow(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "workflow-image.jpeg", string(mediatest.JPEG(2, 2, color.White)))
-	_, err := runCLI(t, "add", source, "--dest", "/inbox")
-	require.NoError(t, err)
-	c, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
-	node, err := c.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/inbox/workflow-image.jpeg"}})
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/inbox")
+	c := daemonClient(t)
+	node := resolveNode(t, c, "/inbox/workflow-image.jpeg")
 	asset, err := c.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 
-	inspect, err := runCLI(t, "photos", "assets", "inspect", asset.ID)
-	require.NoError(t, err)
-	var inspected api.PhotoAsset
-	require.NoError(t, json.Unmarshal([]byte(inspect), &inspected))
+	inspected := cliJSON[api.PhotoAsset](t, "photos", "assets", "inspect", asset.ID)
 	assert.Equal(t, asset.ID, inspected.ID)
 
-	display, err := runCLI(t, "photos", "assets", "display", asset.ID)
-	require.NoError(t, err)
-	var displayed api.PhotoAsset
-	require.NoError(t, json.Unmarshal([]byte(display), &displayed))
+	displayed := cliJSON[api.PhotoAsset](t, "photos", "assets", "display", asset.ID)
 	assert.Equal(t, asset.Revision, displayed.Revision)
 
-	settingsOutput, err := runCLI(t, "photos", "settings", "show")
-	require.NoError(t, err)
-	var settings api.PhotoSettings
-	require.NoError(t, json.Unmarshal([]byte(settingsOutput), &settings))
-	reset, err := runCLI(t, "photos", "settings", "reset")
-	require.NoError(t, err)
-	var resetSettings api.PhotoSettings
-	require.NoError(t, json.Unmarshal([]byte(reset), &resetSettings))
+	settings := cliJSON[api.PhotoSettings](t, "photos", "settings", "show")
+	resetSettings := cliJSON[api.PhotoSettings](t, "photos", "settings", "reset")
 	assert.Equal(t, settings.Revision, resetSettings.Revision)
 
-	excludedOutput, err := runCLI(t, "photos", "assets", "exclude", asset.ID, "--revision", strconv.FormatInt(asset.Revision, 10))
-	require.NoError(t, err)
-	var excluded api.PhotoAsset
-	require.NoError(t, json.Unmarshal([]byte(excludedOutput), &excluded))
+	excluded := cliJSON[api.PhotoAsset](t, "photos", "assets", "exclude", asset.ID, "--revision", strconv.FormatInt(asset.Revision, 10))
 	assert.NotNil(t, excluded.ExcludedAt)
 	_, err = runCLI(t, "photos", "assets", "exclude", asset.ID, "--excluded=false", "--revision", strconv.FormatInt(asset.Revision, 10))
 	require.ErrorIs(t, err, store.ErrStaleRevision)
 	assert.Equal(t, exitStale, commandExitCode(err, true))
-	promotedOutput, err := runCLI(t, "photos", "assets", "promote", "/inbox/workflow-image.jpeg")
-	require.NoError(t, err)
-	var promoted api.PhotoAsset
-	require.NoError(t, json.Unmarshal([]byte(promotedOutput), &promoted))
+	promoted := cliJSON[api.PhotoAsset](t, "photos", "assets", "promote", "/inbox/workflow-image.jpeg")
 	assert.Equal(t, asset.ID, promoted.ID)
 	assert.Nil(t, promoted.ExcludedAt)
 }
@@ -175,15 +146,9 @@ func TestPhotoImportAmbiguitiesReachJobsShow(t *testing.T) {
 	for name, body := range map[string]string{"IMG_0001.ARW": "raw-one", "IMG_0001.DNG": "raw-two", "IMG_0001.JPG": "jpeg"} {
 		require.NoError(t, os.WriteFile(filepath.Join(source, name), []byte(body), 0o600))
 	}
-	output, err := runCLI(t, "photos", "import", source, "/photos", "--json")
-	require.NoError(t, err, output)
-	var accepted api.StorageOperation
-	require.NoError(t, json.Unmarshal([]byte(output), &accepted))
+	accepted := cliJSON[api.StorageOperation](t, "photos", "import", source, "/photos", "--json")
 	settleDaemon(t)
-	shown, err := runCLI(t, "jobs", "show", accepted.ID, "--json")
-	require.NoError(t, err)
-	var completed api.StorageOperation
-	require.NoError(t, json.Unmarshal([]byte(shown), &completed))
+	completed := cliJSON[api.StorageOperation](t, "jobs", "show", accepted.ID, "--json")
 	require.Equal(t, "completed", completed.State)
 	receiptJSON, err := json.Marshal(completed.Receipt)
 	require.NoError(t, err)
@@ -197,15 +162,12 @@ func TestPhotoImportAmbiguitiesReachJobsShow(t *testing.T) {
 
 func TestPhotosCLIBurstGap(t *testing.T) {
 	_ = setupVaultHome(t)
-	output, err := runCLI(t, "photos", "settings", "set", "image", "--burst-gap-seconds", "5")
-	require.NoError(t, err)
-	var settings api.PhotoSettings
-	require.NoError(t, json.Unmarshal([]byte(output), &settings))
+	settings := cliJSON[api.PhotoSettings](t, "photos", "settings", "set", "image", "--burst-gap-seconds", "5")
 	require.Equal(t, 5, settings.BurstGapSeconds)
 	require.NotNil(t, settings.Preference)
 	require.Equal(t, "image", *settings.Preference)
 
-	_, err = runCLI(t, "photos", "settings", "set", "--burst-gap-seconds", "31")
+	_, err := runCLI(t, "photos", "settings", "set", "--burst-gap-seconds", "31")
 	require.Error(t, err)
 	require.Equal(t, exitUsage, commandExitCode(err, true))
 	require.ErrorContains(t, err, "burst gap must be 1 to 30 seconds")
@@ -236,16 +198,12 @@ func TestPhotosCLISettingsRejectsInvalidArguments(t *testing.T) {
 
 func TestPhotosCLIHiddenUnlockLifetime(t *testing.T) {
 	setupSettingsHome(t)
-	_, err := runCLI(t, "photos", "settings", "set", "image")
-	require.NoError(t, err)
-	out, err := runCLI(t, "photos", "settings", "set", "hidden_unlock_lifetime", "15m")
-	require.NoError(t, err)
-	var settings api.PhotoSettings
-	require.NoError(t, json.Unmarshal([]byte(out), &settings))
+	mustCLI(t, "photos", "settings", "set", "image")
+	out := mustCLI(t, "photos", "settings", "set", "hidden_unlock_lifetime", "15m")
+	settings := decodeJSON[api.PhotoSettings](t, out)
 	require.Equal(t, new(int64(900)), settings.HiddenUnlockLifetimeSeconds)
 	require.Equal(t, new("image"), settings.Preference, "a lifetime change keeps the display preference")
-	out, err = runCLI(t, "photos", "settings", "reset", "hidden_unlock_lifetime")
-	require.NoError(t, err)
+	out = mustCLI(t, "photos", "settings", "reset", "hidden_unlock_lifetime")
 	settings = api.PhotoSettings{}
 	require.NoError(t, json.Unmarshal([]byte(out), &settings))
 	require.Nil(t, settings.HiddenUnlockLifetimeSeconds)
@@ -254,10 +212,8 @@ func TestPhotosCLIHiddenUnlockLifetime(t *testing.T) {
 
 func TestBackupScheduleCLIOverrides(t *testing.T) {
 	setupSettingsHome(t)
-	_, err := runCLI(t, "photos", "settings", "set", "image")
-	require.NoError(t, err)
-	client, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
+	mustCLI(t, "photos", "settings", "set", "image")
+	client := daemonClient(t)
 	for _, step := range []struct {
 		args              []string
 		interval          *int64
@@ -285,8 +241,7 @@ func TestBackupScheduleCLIOverrides(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			var schedule api.BackupSchedule
-			require.NoError(t, json.Unmarshal([]byte(out), &schedule))
+			schedule := decodeJSON[api.BackupSchedule](t, out)
 			require.Equal(t, step.interval, schedule.IntervalSeconds)
 			require.Equal(t, step.keep, schedule.KeepLast)
 			require.Equal(t, step.effectiveInterval, schedule.EffectiveIntervalSeconds)

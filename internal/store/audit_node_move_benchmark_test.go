@@ -20,10 +20,8 @@ func BenchmarkAuditedMove(b *testing.B) {
 				ctx := b.Context()
 				projects, _, err := s.MkdirPath(ctx, "/Projects")
 				require.NoError(b, err)
-				work, err := s.Mkdir(ctx, projects.ID, "Work")
-				require.NoError(b, err)
-				kept, err := s.Mkdir(ctx, s.RootID(), "Kept")
-				require.NoError(b, err)
+				work := mustDir(b, s, projects.ID, "Work")
+				kept := mustDir(b, s, s.RootID(), "Kept")
 				require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 					for folder := range 100 {
 						dir, err := s.mkdirTx(ctx, tx, s.RootID(), fmt.Sprintf("folder-%03d", folder), "2026-01-01T00:00:00.000000000Z")

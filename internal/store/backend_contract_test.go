@@ -937,6 +937,10 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkExportChunksSealExactVersionsAndRejectChangedRetries(t, newPostgresQueryStore)
 		}},
+		{"ExportSealReportsFirstFailureInMemberOrder", func(t *testing.T) { t.Helper(); checkExportSealReportsFirstFailureInMemberOrder(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkExportSealReportsFirstFailureInMemberOrder(t, newPostgresQueryStore)
+		}},
 		{"ExportPlanFailureRollsBackAdmissionAndAllowsRetry", func(t *testing.T) {
 			t.Helper()
 			checkExportPlanFailureRollsBackAdmissionAndAllowsRetry(t, newTestStore)
@@ -1004,6 +1008,13 @@ var backendSuites = []backendSuite{
 		{"SnapshotSourceCollectionsFreezeMembership", func(t *testing.T) { t.Helper(); checkSnapshotSourceCollectionsFreezeMembership(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkSnapshotSourceCollectionsFreezeMembership(t, newPostgresQueryStore)
+		}},
+		{"SnapshotValidationReportsFirstFailureInMemberOrder", func(t *testing.T) {
+			t.Helper()
+			checkSnapshotValidationReportsFirstFailureInMemberOrder(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkSnapshotValidationReportsFirstFailureInMemberOrder(t, newPostgresQueryStore)
 		}},
 		{"SnapshotSelectedPagesUseVerifiedFullPDF", func(t *testing.T) { t.Helper(); checkSnapshotSelectedPagesUseVerifiedFullPDF(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkSnapshotSelectedPagesUseVerifiedFullPDF(t, newPostgresQueryStore) }},
 		{"SnapshotSourceBatchChecksOverlappingMembershipInOneQuery", func(t *testing.T) {
@@ -2045,6 +2056,7 @@ var backendSuites = []backendSuite{
 	}},
 	{name: "text-extraction", postgres: "native operations", scope: "Plain-text queue discovery, retries, results and rendition authority publication; excludes ranked search and recovery.", scenarios: []backendScenario{
 		{"PDFTextDiscovery", func(t *testing.T) { t.Helper(); checkPDFTextDiscovery(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPDFTextDiscovery(t, newPostgresQueryStore) }},
+		{"HTMLDiscovery", func(t *testing.T) { t.Helper(); checkHTMLDiscovery(t, newTestStore(t)) }, func(t *testing.T) { t.Helper(); checkHTMLDiscovery(t, newPostgresQueryStore(t)) }},
 		{"TextPublication", nil, checkTextPublicationPostgres},
 		{"TextChangedResult", nil, checkTextChangedResultPostgres},
 		{"TextPublicationRollback", nil, checkTextPublicationRollbackPostgres},
@@ -2735,6 +2747,7 @@ var backendSuites = []backendSuite{
 		{"IngestObservationCurrentVersionAndLabel", func(t *testing.T) { t.Helper(); checkIngestObservationCurrentVersionAndLabel(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkIngestObservationCurrentVersionAndLabel(t, newPostgresQueryStore) }},
 		{"PlannedIngest", nil, checkPlannedIngestPostgres},
 		{"WatchAndPush", nil, checkWatchAndPushPostgres},
+		{"PendingWatchImports", func(t *testing.T) { t.Helper(); checkPendingWatchImports(t, newTestStore(t)) }, func(t *testing.T) { t.Helper(); checkPendingWatchImports(t, newPostgresQueryStore(t)) }},
 	}},
 	{name: "sources", postgres: "native operations", scope: "Provenance, collections, labels and related photo/event effects.", scenarios: []backendScenario{
 		{"ProvenancePhotoEffects", nil, checkProvenancePhotoEffectsPostgres},
@@ -3052,9 +3065,9 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkTermReportNativeTextProducesFrozenContentDate(t, newPostgresQueryStore)
 		}},
-		{"TermReportUnconfiguredMatchesMigratedPlainText", func(t *testing.T) { t.Helper(); checkTermReportUnconfiguredMatchesMigratedPlainText(t, newTestStore) }, func(t *testing.T) {
+		{"TermReportAllReadings", func(t *testing.T) { t.Helper(); checkTermReportAllReadings(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
-			checkTermReportUnconfiguredMatchesMigratedPlainText(t, newPostgresQueryStore)
+			checkTermReportAllReadings(t, newPostgresQueryStore)
 		}},
 		{"TermReportMatchesSelectedProcessingProfile", func(t *testing.T) { t.Helper(); checkTermReportMatchesSelectedProcessingProfile(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()

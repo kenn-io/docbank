@@ -1082,6 +1082,9 @@ function installSelectionBackend(rootHasFiles = true) {
     if (url === "/api/v1/tags?limit=1000&offset=0") {
       return json({ items: [tax], total: 1, limit: 1000, offset: 0 });
     }
+    if (url === `/api/v1/tags/${tax.id}` && init?.method === "PATCH") {
+      return json({ ...tax, name: "taxes", revision: 2 });
+    }
     if (url.startsWith("/api/v1/audit/status?node_id=")) {
       return json({ enabled: false, scopes: [] });
     }
@@ -1090,7 +1093,7 @@ function installSelectionBackend(rootHasFiles = true) {
     }
     if (url === `/api/v1/tags/${tax.id}/nodes?limit=1000&offset=0&live_only=true`) {
       return json({
-        items: [reports, alpha, rootFile].map((node) => ({
+        items: [alpha, reports, rootFile].map((node) => ({
           node,
           path: node.path ?? (node.parent_id === 1 ? `/${node.name}` : `/Reports/${node.name}`),
         })),
@@ -1796,6 +1799,7 @@ it("sorts a tag by full path until a sort is picked", async () => {
       .getAllByRole("cell", { name: /^\/(readme\.txt|Reports\/alpha\.txt)$/ })
       .map((cell) => cell.getAttribute("aria-label")),
   ).toEqual(["/readme.txt", "/Reports/alpha.txt"]);
+  expect(await screen.findByLabelText("Folder details for Reports")).toBeTruthy();
 });
 
 it("keeps the picked sort when browser storage can't save it", async () => {
@@ -1812,6 +1816,8 @@ it("keeps the picked sort when browser storage can't save it", async () => {
   await clickHeader(/Size/);
   await openReports();
   expect(sortOf(/Size/)).toBe("descending");
+  // Largest first, so the last file the server lists is the first one shown and selected.
+  expect(await screen.findByLabelText("Document details for gamma.txt")).toBeTruthy();
 });
 
 it("returns to search results after opening All files", async () => {
@@ -1835,6 +1841,41 @@ it("returns to search results after opening All files", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Back to previous directory" }));
   await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
   expect(search.value).toBe("alpha");
+});
+
+it("reruns the submitted search, not unsubmitted text, after Back and a tag rename", async () => {
+  prepareSelectionApp();
+  const { fetchMock } = installSelectionBackend();
+  render(App);
+  await screen.findByRole("cell", { name: "Reports" });
+  const search = screen.getByRole("searchbox", { name: "Search documents" }) as HTMLInputElement;
+  const searched = () =>
+    fetchMock.mock.calls
+      .map(([url]) => new URL(String(url), location.href))
+      .filter((url) => url.pathname === "/api/v1/search")
+      .map((url) => url.searchParams.get("q"));
+  await searchFor("March");
+  await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
+  await fireEvent.input(search, { target: { value: "April" } });
+
+  const nav = screen.getByRole("navigation", { name: "Docbank navigation" });
+  await fireEvent.click(within(nav).getByRole("button", { name: "All files" }));
+  await screen.findByRole("cell", { name: "Reports" });
+  await fireEvent.click(screen.getByRole("button", { name: "Back to previous directory" }));
+  await screen.findByRole("cell", { name: "/Reports/alpha.txt" });
+  expect(searched()).toEqual(["March", "March"]);
+
+  await fireEvent.click(
+    screen.getByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+  );
+  await fireEvent.click(screen.getByRole("button", { name: "Manage tags" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename tag tax" }));
+  await fireEvent.input(screen.getByRole("textbox", { name: "Rename tax" }), {
+    target: { value: "taxes" },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Save renamed tag tax" }));
+  await waitFor(() => expect(searched()).toEqual(["March", "March", "March"]));
+  expect(search.value).toBe("April");
 });
 
 it("shows search results as a count with name and folder, without Add", async () => {
@@ -2042,6 +2083,7 @@ function installKeyboardBackend(
   let reportsReads = 0;
   let rootReads = 0;
   let tagReads = 0;
+  let zetaTagReads = 0;
   const writes: Array<{ url: string; method: string; revision: string | null }> = [];
   let resolveMutation: ((response: Response) => void) | undefined;
   const delayedMutation = new Promise<Response>((resolve) => {
@@ -2093,8 +2135,10 @@ function installKeyboardBackend(
     }
     if (/^\/api\/v1\/nodes\/\d+\/tags\?limit=1000&offset=0$/.test(url)) {
       tagReads += 1;
-      if (mutation === "same-node-race") {
-        if (tagReads === 1) {
+      // The Reports folder is selected first, so the race counts only reads for zeta.txt.
+      if (mutation === "same-node-race" && url.startsWith("/api/v1/nodes/10/")) {
+        zetaTagReads += 1;
+        if (zetaTagReads === 1) {
           return json({ items: [reviewed], total: 1, limit: 1000, offset: 0 });
         }
         return delayedTagReload;
@@ -2189,6 +2233,12 @@ function installKeyboardBackend(
   };
 }
 
+// The folder shows Reports first, so tests that act on a file pick it.
+async function selectZeta() {
+  await fireEvent.click(await screen.findByRole("cell", { name: "zeta.txt" }));
+  await screen.findByLabelText("Document details for zeta.txt");
+}
+
 async function configureFirstTagHotkey(): Promise<void> {
   await fireEvent.click(screen.getByRole("button", { name: "Keyboard shortcuts and tag hotkeys" }));
   const slot = screen.getByRole("combobox", {
@@ -2206,7 +2256,7 @@ it("navigates the displayed page, keeps checkbox selection independent, and acti
   render(App);
 
   await screen.findByRole("cell", { name: "alpha.txt" });
-  await screen.findByLabelText("Document details for zeta.txt");
+  await selectZeta();
   const requestsAtBoundary = backend.getRootReads();
 
   await fireEvent.keyDown(window, { key: "k" });
@@ -2263,7 +2313,7 @@ it("scrolls the table viewport past the selection dock when navigating rows by k
   render(App);
 
   await screen.findByRole("cell", { name: "alpha.txt" });
-  await screen.findByLabelText("Document details for zeta.txt");
+  await selectZeta();
 
   // Select alpha.txt so the selection dock mounts.
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select alpha.txt" }));
@@ -2300,7 +2350,7 @@ it("persists a vault-scoped tag binding and applies it only to the inspected fil
   const backend = installKeyboardBackend();
   render(App);
 
-  await screen.findByRole("cell", { name: "zeta.txt" });
+  await selectZeta();
   await configureFirstTagHotkey();
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select alpha.txt" }));
   await fireEvent.keyDown(window, { key: "1" });
@@ -2330,7 +2380,7 @@ it("blocks hidden document actions on the Imports page", async () => {
     return original(input, init);
   });
   render(App);
-  await screen.findByLabelText("Document details for zeta.txt");
+  await selectZeta();
   await configureFirstTagHotkey();
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select zeta.txt" }));
   await fireEvent.click(screen.getByRole("button", { name: "Imports" }));
@@ -2428,7 +2478,8 @@ it.each(["click", "Enter"] as const)(
     prepareKeyboardApp();
     const backend = installKeyboardBackend("same-node-race");
     render(App);
-    const cell = await screen.findByRole("cell", { name: "zeta.txt" });
+    await selectZeta();
+    const cell = screen.getByRole("cell", { name: "zeta.txt" });
     await waitFor(() =>
       expect(screen.getByRole("group", { name: "Assigned tags" }).textContent).toContain(
         "reviewed",
@@ -3144,7 +3195,7 @@ it("shows stale tag conflicts without retrying", async () => {
   const backend = installKeyboardBackend("stale");
   render(App);
 
-  await screen.findByRole("cell", { name: "zeta.txt" });
+  await selectZeta();
   await configureFirstTagHotkey();
   await fireEvent.keyDown(window, { key: "1" });
 
@@ -3159,7 +3210,7 @@ it("waits for a pending tag shortcut before opening tag editors with updated tag
   const backend = installKeyboardBackend("pending");
   render(App);
 
-  await screen.findByRole("cell", { name: "zeta.txt" });
+  await selectZeta();
   await configureFirstTagHotkey();
   const manage = screen.getByRole("button", { name: "Add tag" });
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select zeta.txt" }));
@@ -3186,7 +3237,7 @@ it("suppresses repeated pending tag writes and discards completion after selecti
   const backend = installKeyboardBackend("pending");
   render(App);
 
-  await screen.findByRole("cell", { name: "zeta.txt" });
+  await selectZeta();
   await configureFirstTagHotkey();
   await fireEvent.keyDown(window, { key: "1" });
   await fireEvent.keyDown(window, { key: "1", repeat: true });
@@ -3206,7 +3257,7 @@ it("discards pending tag completion after the session is locked", async () => {
   const backend = installKeyboardBackend("pending");
   render(App);
 
-  await screen.findByRole("cell", { name: "zeta.txt" });
+  await selectZeta();
   await configureFirstTagHotkey();
   await fireEvent.keyDown(window, { key: "1" });
   await fireEvent.click(screen.getByRole("button", { name: "Lock web session" }));
@@ -3234,7 +3285,8 @@ it.each(["click", "Enter"] as const)(
     const backend = installKeyboardBackend("same-node-race");
     render(App);
 
-    const nameCell = await screen.findByRole("cell", { name: "zeta.txt" });
+    await selectZeta();
+    const nameCell = screen.getByRole("cell", { name: "zeta.txt" });
     await waitFor(() =>
       expect(screen.getByRole("group", { name: "Assigned tags" }).textContent).toContain(
         "reviewed",
@@ -3264,7 +3316,8 @@ it.each(["click", "Enter"] as const)(
       method: "DELETE",
       revision: "4",
     });
-    expect(backend.getTagReads()).toBe(1);
+    // One read for the folder selected first, and one for zeta.txt.
+    expect(backend.getTagReads()).toBe(2);
   },
 );
 
@@ -3294,6 +3347,7 @@ it("blocks tag shortcuts when inspected live content has changed", async () => {
     return originalFetch(input, init);
   });
   render(App);
+  await selectZeta();
   await screen.findByText(/Refresh the current view before using document actions\./);
   await fireEvent.keyDown(window, { key: "1" });
   expect(backend.writes).toEqual([]);
@@ -3367,6 +3421,7 @@ it("refreshes open audit history when a pending tag change completes", async () 
     return originalFetch(input, init);
   });
   render(App);
+  await selectZeta();
   await waitFor(() =>
     expect(screen.getByRole("button", { name: "Add tag" }).hasAttribute("disabled")).toBe(false),
   );

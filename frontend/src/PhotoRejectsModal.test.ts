@@ -8,22 +8,9 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 it("shows counts, mixed pairs, batch limits, and the unavailable selected scope", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
   const photos = new Photos("scoped", vi.fn());
   photos.selection.selectedIDs = new Set(["photo-1"]);
   photos.authored.targets = [preparedPhoto(1), preparedPhoto(2), preparedPhoto(3)];

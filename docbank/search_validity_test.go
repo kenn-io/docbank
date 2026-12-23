@@ -9,9 +9,7 @@ import (
 
 func TestSearchDocumentsValidity(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	old, err := vault.Put(t.Context(), "/renewal.txt", strings.NewReader("synthetic original"), PutOptions{MediaType: "text/plain"})
 	require.NoError(t, err)
 	replacement, err := vault.Put(t.Context(), "/replacement.txt", strings.NewReader("synthetic replacement"), PutOptions{MediaType: "text/plain"})

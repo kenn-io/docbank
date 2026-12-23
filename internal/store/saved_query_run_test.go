@@ -47,8 +47,7 @@ func TestSavedQueryRunRechecksPreserveResolverErrors(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorIs(t, s.recheckSavedQueryRunDependencies(canceled, tx, dependencies), context.Canceled)
 
-	_, err = tx.ExecContext(t.Context(), `DELETE FROM saved_queries WHERE id=?`, definition.ID)
-	require.NoError(t, err)
+	mustExec(t, tx, `DELETE FROM saved_queries WHERE id=?`, definition.ID)
 	_, err = s.insertSavedQueryRunTx(t.Context(), tx, definition.ID, definition.Revision, SnapshotProjection{}, SnapshotPage{})
 	require.ErrorIs(t, err, ErrStaleRevision)
 	require.ErrorIs(t, s.recheckSavedQueryRunDependencies(t.Context(), tx, dependencies), ErrStaleRevision)
@@ -62,8 +61,7 @@ func TestSavedQueryRunRechecksPreserveResolverErrors(t *testing.T) {
 func TestSavedQueryRunMaterializesBeforeEnteringMutationGate(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "member.txt", fakeHash("receipt-gate"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "member.txt", fakeHash("receipt-gate"), 1, "text/plain")
 	definition, err := s.CreateSavedQuery(t.Context(), "root", "", SavedQueryKindQuery, []byte(`{}`))
 	require.NoError(t, err)
 	var materializedRows int64
@@ -90,8 +88,7 @@ func TestSavedQueryRunUsesSavedDefinitionAndRetainsComparisonReceipts(t *testing
 	for _, driverCase := range walkTestDrivers() {
 		t.Run(driverCase.name, func(t *testing.T) {
 			s := newTestStoreWithDriver(t, driverCase.driver)
-			_, err := s.CreateFile(t.Context(), s.RootID(), "first.txt", fakeHash("saved-run-first"), 7, "text/plain")
-			require.NoError(t, err)
+			mustFile(t, s, s.RootID(), "first.txt", fakeHash("saved-run-first"), 7, "text/plain")
 			browsePhotoNode(t, s, "visible.jpg", browseHash("saved-run-visible"), "image/jpeg")
 			browsePhotoNode(t, s, "second.jpg", browseHash("saved-run-second-photo"), "image/jpeg")
 			definition, err := s.CreateSavedQuery(t.Context(), "Everything", "", SavedQueryKindQuery, []byte(`{}`))
@@ -131,8 +128,7 @@ func TestSavedQueryRunUsesSavedDefinitionAndRetainsComparisonReceipts(t *testing
 			assert.Equal(t, definition.Fingerprint, photoPage.QueryFingerprint)
 			assert.Empty(t, photoFirst.PreviousRunID)
 
-			_, err = s.CreateFile(t.Context(), s.RootID(), "second.txt", fakeHash("saved-run-second"), 11, "text/plain")
-			require.NoError(t, err)
+			mustFile(t, s, s.RootID(), "second.txt", fakeHash("saved-run-second"), 11, "text/plain")
 			second, _, err := service.RunSaved(t.Context(), "owner", definition.ID, definition.Revision, SnapshotRequest{}, nil)
 			require.NoError(t, err)
 			assert.Equal(t, int64(4), second.Total)
@@ -203,8 +199,7 @@ func TestSavedQueryRunRejectsStaleDefinitionAndChangedDependencyWithoutReceiptOr
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := newTestStore(t)
-			_, err := s.CreateFile(t.Context(), s.RootID(), "member.txt", fakeHash("saved-run-stale"), 1, "text/plain")
-			require.NoError(t, err)
+			mustFile(t, s, s.RootID(), "member.txt", fakeHash("saved-run-stale"), 1, "text/plain")
 			definition, mutate := test.create(t, s)
 			entered := make(chan struct{}, 1)
 			release := make(chan struct{})
@@ -243,8 +238,7 @@ func TestSavedQueryRunRejectsStaleDefinitionAndChangedDependencyWithoutReceiptOr
 func TestSavedQueryRunConcurrentReceiptsFormOnePreviousRunChain(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "member.txt", fakeHash("saved-run-concurrent"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "member.txt", fakeHash("saved-run-concurrent"), 1, "text/plain")
 	definition, err := s.CreateSavedQuery(t.Context(), "root", "", SavedQueryKindQuery, []byte(`{}`))
 	require.NoError(t, err)
 	service := newQuerySnapshotService(s, querySnapshotServiceOptions{HMACKey: bytes.Repeat([]byte{0x44}, 32)})

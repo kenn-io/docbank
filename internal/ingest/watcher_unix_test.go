@@ -25,8 +25,7 @@ func TestWatchSourcePresenceSymlinkEvidence(t *testing.T) {
 		ing := newTestIngester(t)
 		source := writeTree(t, map[string]string{"sub/draft.md": "first"})
 		cfg := config.WatchConfig{Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true, ScanInterval: config.Duration(time.Second)}
-		w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
+		w := mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 		require.NoError(t, w.scan(t.Context(), openWatcherRoot(t, w)))
 		ref := "sub/draft.md"
 		if ancestor {
@@ -34,8 +33,7 @@ func TestWatchSourcePresenceSymlinkEvidence(t *testing.T) {
 		}
 		require.NoError(t, os.RemoveAll(filepath.Join(source, filepath.FromSlash(ref))))
 		require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(source, filepath.FromSlash(ref))))
-		w, err = NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
+		w = mustWatcher(t, ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 		require.NoError(t, w.scan(t.Context(), openWatcherRoot(t, w)))
 		fence, err := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
 		require.NoError(t, err)
@@ -51,11 +49,10 @@ func TestWatcherDoesNotFollowSwappedDirectoryAncestor(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"sub/inside.txt": "inside"})
 	outside := writeTree(t, map[string]string{"outside.txt": "outside"})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "confined", Source: source, Destination: "/inbox",
 		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	t0 := time.Now()
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
@@ -75,7 +72,7 @@ func TestWatcherDoesNotFollowSwappedDirectoryAncestor(t *testing.T) {
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(time.Second)))
 	assert.True(t, swapped)
 	assert.Empty(t, watcher.observations)
-	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/outside.txt")
+	_, err := ing.Store.NodeByPath(t.Context(), "/inbox/outside.txt")
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
@@ -95,12 +92,11 @@ func TestWatcherAliasCheckPrunesUnreadableExcludedDirectory(t *testing.T) {
 		t.Skip("test account can read mode-000 directories")
 	}
 
-	watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, newTestIngester(t), t.TempDir(), config.WatchConfig{
 		Name: "excluded-private", Source: source, Destination: "/inbox",
 		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 		Exclude: []string{"private"},
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root, err := watcher.openRoot(t.Context())
 	require.NoError(t, err)
 	require.NoError(t, root.Close())
@@ -114,10 +110,9 @@ func TestWatcherFolderAccessRefusal(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				source, vault := writeTree(t, map[string]string{"file.txt": "content"}), t.TempDir()
-				watcher, err := NewWatcher(newTestIngester(t), vault, config.WatchConfig{
+				watcher := mustWatcher(t, newTestIngester(t), vault, config.WatchConfig{
 					Name: "access", Source: source, Destination: "/archive", ScanInterval: config.Duration(time.Second),
 				}, runTestMutation, slog.New(slog.DiscardHandler))
-				require.NoError(t, err)
 				blocked := source
 				switch scenario {
 				case "vault":
@@ -165,10 +160,9 @@ func TestWatcherUnreadableFileAccessSummary(t *testing.T) {
 		blocked := filepath.Join(source, "unreadable.txt")
 		require.NoError(t, os.Chmod(blocked, 0))
 		t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o600)) })
-		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{
+		watcher := mustWatcher(t, newTestIngester(t), t.TempDir(), config.WatchConfig{
 			Name: "access", Source: source, Destination: "/archive", ScanInterval: config.Duration(time.Second),
 		}, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
 		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		require.NoError(t, s.Start("watch:access", watcher.Run))
 		synctest.Wait()
@@ -187,10 +181,9 @@ func TestWatcherFileAccessLostAfterObservation(t *testing.T) {
 		source := writeTree(t, map[string]string{"first.txt": "first", "second.txt": "second"})
 		blocked := filepath.Join(source, "second.txt")
 		t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o600)) })
-		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{
+		watcher := mustWatcher(t, newTestIngester(t), t.TempDir(), config.WatchConfig{
 			Name: "access", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 		}, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
 		watcher.AfterImport = func(_ context.Context, node store.Node) error {
 			return os.Chmod(blocked, 0)
 		}
@@ -213,10 +206,9 @@ func TestWatcherHeldFolderRefusalFailsAfterAdmissionDrains(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		source := writeTree(t, map[string]string{"file.txt": "content"})
-		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{
+		watcher := mustWatcher(t, newTestIngester(t), t.TempDir(), config.WatchConfig{
 			Name: "access", Source: source, Destination: "/archive", ScanInterval: config.Duration(time.Second),
 		}, runTestMutation, slog.New(slog.DiscardHandler))
-		require.NoError(t, err)
 		fail := true
 		watcher.AfterImport = func(context.Context, store.Node) error {
 			if fail {

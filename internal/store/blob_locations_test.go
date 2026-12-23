@@ -45,11 +45,9 @@ func TestResolveBlobLocationsUsesStoreScopedAuthority(t *testing.T) {
 		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	)
 	require.NoError(t, err)
-	_, err = s.CreateFile(
-		t.Context(), s.RootID(), "report.txt", hash.String(), 20, "text/plain",
+	mustFile(t, s, s.RootID(), "report.txt", hash.String(), 20, "text/plain",
 		BlobPhysical{Encoding: looseEncodingZstd, StoredBytes: 9, PackEligible: true},
 	)
-	require.NoError(t, err)
 
 	resolution, err := s.ResolveBlobLocations(t.Context(), hash)
 	require.NoError(t, err)

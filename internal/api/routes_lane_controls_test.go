@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"context"
-	"encoding/json/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -37,9 +36,7 @@ func TestLaneControlRoutesAndReadonlyJobs(t *testing.T) {
 	resp, body = do(t, ts, http.MethodPut, path, map[string]string{"If-Match": "1"}, request)
 	require.Equal(t, http.StatusPreconditionFailed, resp.StatusCode, body)
 	resp, body = get(t, ts, "/api/v1/jobs", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var listed api.JobList
-	require.NoError(t, json.Unmarshal([]byte(body), &listed))
+	listed := decodeReply[api.JobList](t, http.StatusOK, resp, body)
 	require.Len(t, listed.Items, 2)
 	for _, job := range listed.Items {
 		switch job.Name {
@@ -108,10 +105,7 @@ func TestStorageJobControlsFollowOperationState(t *testing.T) {
 			if !active {
 				require.NoError(t, s.FinishStorageOperation(t.Context(), operation.ID, state, "{}", "", time.Now().Add(time.Hour)))
 			}
-			resp, body := get(t, ts, "/api/v1/jobs", nil)
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var listed api.JobList
-			require.NoError(t, json.Unmarshal([]byte(body), &listed))
+			listed := getJSON[api.JobList](t, ts, "/api/v1/jobs")
 			require.Len(t, listed.Items, 1)
 			job := listed.Items[0]
 			assert.Equal(t, state == store.StorageOperationRunning, job.Busy)
@@ -141,9 +135,7 @@ func TestJobListSurvivesBrokenLaneControls(t *testing.T) {
 	require.NoError(t, os.WriteFile(controls, []byte("{"), 0o600))
 
 	resp, body := get(t, ts, "/api/v1/jobs", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var listed api.JobList
-	require.NoError(t, json.Unmarshal([]byte(body), &listed))
+	listed := decodeReply[api.JobList](t, http.StatusOK, resp, body)
 	assert.Contains(t, listed.LaneControlsError, "decoding lane controls")
 	require.Len(t, listed.Items, 1)
 	assert.Equal(t, operation.ID, listed.Items[0].OperationID)

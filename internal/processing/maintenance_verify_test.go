@@ -19,8 +19,7 @@ import (
 func TestVerifyReportsDamagedRedundantLocation(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	metadata, err := store.Open(t.Context(), filepath.Join(root, "metadata.db"))
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, filepath.Join(root, "metadata.db"))
 	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
 	secondary, err := metadata.PrepareSecondaryBlobStore(
 		"archive", "filesystem", "archive",
@@ -62,21 +61,16 @@ func TestVerifyReportsDamagedRedundantLocation(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 
 	content := []byte("verify every authority")
-	written, err := blobs.WriteDetailedContext(
-		t.Context(), bytes.NewReader(content),
-	)
-	require.NoError(t, err)
+	written := mustWriteBlob(t, blobs, bytes.NewReader(content))
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
-	file, err := metadata.CreateFile(
-		t.Context(), metadata.RootID(), "document.txt",
+	file := mustFile(t, metadata, metadata.RootID(), "document.txt",
 		written.Hash, written.Size, "text/plain",
 		store.BlobPhysical{
 			Encoding: encoding, StoredBytes: written.StoredSize,
 			PackEligible: written.PackEligible, Created: written.Created,
 		},
 	)
-	require.NoError(t, err)
 	plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
 		TargetNodeID: file.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: secondary.ID,

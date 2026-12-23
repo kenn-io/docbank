@@ -43,15 +43,12 @@ const query: Query = {
   filters: {},
   sort: { field: "path", direction: "asc" },
 };
-const json = (value: unknown) =>
-  new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
 
 afterEach(() => {
   cleanup();
   history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 it.each(["live", "query page", "missing identity"])(
@@ -62,18 +59,6 @@ it.each(["live", "query page", "missing identity"])(
       "",
       `/#web_session=synthetic&web_upload_secret=proof${mode === "query page" ? `&query=${encodeURIComponent(JSON.stringify(query))}` : ""}`,
     );
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value: vi.fn(),
-    });
     let current = { ...first };
     const other = {
       ...second,
@@ -84,10 +69,16 @@ it.each(["live", "query page", "missing identity"])(
     const fingerprint = `sha256:${createHash("sha256").update(canonicalQuery(query)).digest("hex")}`;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
-      if (url === "/api/v1/path?path=%2F") return json(root);
+      if (url === "/api/v1/path?path=%2F") return Response.json(root);
       if (url === "/api/v1/nodes/1000/children?limit=1000&offset=0") {
         listings++;
-        return json({ directory: root, items: [current, other], total: 2, limit: 1000, offset: 0 });
+        return Response.json({
+          directory: root,
+          items: [current, other],
+          total: 2,
+          limit: 1000,
+          offset: 0,
+        });
       }
       if (
         url.startsWith("/api/v1/tags?") ||
@@ -96,15 +87,20 @@ it.each(["live", "query page", "missing identity"])(
         url.startsWith("/api/v1/saved-queries?") ||
         /^\/api\/v1\/nodes\/\d+\/tags\?/.test(url)
       )
-        return json({ items: [], total: 0, limit: 1000, offset: 0 });
-      if (url.startsWith("/api/v1/audit/status?")) return json({ enabled: false, scopes: [] });
+        return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
+      if (url.startsWith("/api/v1/audit/status?"))
+        return Response.json({ enabled: false, scopes: [] });
       if (url === "/api/v1/queries/parse")
-        return json({ query, query_fingerprint: fingerprint, dependencies: [] });
+        return Response.json({ query, query_fingerprint: fingerprint, dependencies: [] });
       if (url === "/api/v1/queries/highlights")
-        return json({ query_fingerprint: fingerprint, dependencies: [], terms: ["alpha"] });
-      if (url === "/api/v1/nodes/1") return json(current);
+        return Response.json({
+          query_fingerprint: fingerprint,
+          dependencies: [],
+          terms: ["alpha"],
+        });
+      if (url === "/api/v1/nodes/1") return Response.json(current);
       if (url === "/api/v1/renditions/text")
-        return json({
+        return Response.json({
           state: "unconfigured",
           source: {
             node_id: 1,
@@ -120,7 +116,7 @@ it.each(["live", "query page", "missing identity"])(
           build_id: "",
         });
       if (url === "/api/v1/workspace/queries")
-        return json({
+        return Response.json({
           query,
           dependencies: [],
           query_fingerprint: fingerprint,
@@ -171,7 +167,7 @@ it.each(["live", "query page", "missing identity"])(
       if (url === "/api/v1/search-exports" && init?.method === "POST") {
         const request = JSON.parse(String(init.body)) as Request;
         submitted.push(request);
-        return json({
+        return Response.json({
           id: "a".repeat(48),
           state: "complete",
           observed_at: root.created_at,

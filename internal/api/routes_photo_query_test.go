@@ -177,9 +177,7 @@ func TestPhotoBrowseRouteContract(t *testing.T) {
 	_, err = s.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: store.PhotoAuthoredPatch{Rotation: new(90), Rating: new(4), Flag: new("pick")}})
 	require.NoError(t, err)
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{"filters":{"kinds":["photo"]}}`), PageSize: 1})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var page api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 	require.Equal(t, int64(2), page.Total)
 	require.Len(t, page.Items, 1)
 	require.NotEmpty(t, page.NextCursor)
@@ -189,9 +187,7 @@ func TestPhotoBrowseRouteContract(t *testing.T) {
 	require.Equal(t, "pending", page.Items[0].Quality.State)
 	require.Contains(t, body, `"signals":null`)
 	mapResponse, mapBody := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{"filters":{"kinds":["photo"]}}`), PageSize: 1, Projection: "map"})
-	require.Equal(t, http.StatusOK, mapResponse.StatusCode, mapBody)
-	var compact api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(mapBody), &compact))
+	compact := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, mapResponse, mapBody)
 	require.Empty(t, compact.Items)
 	require.Len(t, compact.MapItems, 1)
 	require.Equal(t, page.Total, compact.Total)
@@ -230,9 +226,7 @@ func TestPhotoBrowseRouteContract(t *testing.T) {
 	require.Equal(t, new(85.0), row.FocalLengthMM)
 	require.Equal(t, new(int64(6)), row.Orientation)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{"filters":{"kinds":["photo"]}}`), PageSize: 1, Cursor: page.NextCursor})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var second api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &second))
+	second := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 	require.Equal(t, int64(2), second.Total)
 	require.NotEqual(t, page.Items[0].AssetID, second.Items[0].AssetID)
 	require.Empty(t, second.NextCursor)
@@ -305,9 +299,7 @@ func TestPhotoBrowseRouteContract(t *testing.T) {
 	}
 	rankedRequest := api.PhotoBrowseRequest{Query: api.QueryPayload(`{"text":"jpg","sort":{"field":"relevance","direction":"desc"}}`), PageSize: 1, Facets: []string{"camera", "year"}}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, rankedRequest)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var ranked api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &ranked))
+	ranked := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 	require.Len(t, ranked.Facets, 2)
 	require.True(t, ranked.RelevanceAvailable)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{"syntax":"advanced","text":"camera:A*"}`)})
@@ -324,15 +316,11 @@ func TestPhotoBrowseCursorAfterLongName(t *testing.T) {
 	}
 	request := api.PhotoBrowseRequest{Query: api.QueryPayload(`{"sort":{"field":"name","direction":"asc"}}`), PageSize: 1}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var first api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &first))
+	first := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 	require.NotEmpty(t, first.NextCursor)
 	request.Cursor = first.NextCursor
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var second api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &second))
+	second := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 	require.Len(t, second.Items, 1)
 	require.NotEqual(t, first.Items[0].AssetID, second.Items[0].AssetID)
 	require.Empty(t, second.NextCursor)
@@ -341,21 +329,14 @@ func TestPhotoBrowseCursorAfterLongName(t *testing.T) {
 func TestReadPhotoPreviewVerifiedBytes(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
-	sourceHash, sourceSize, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic source JPEG"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.jpg", sourceHash, sourceSize, "image/jpeg")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "synthetic.jpg", "synthetic source JPEG", "image/jpeg")
 	asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 	generation, data, previewHash := publishTestPhotoPreview(t, s, node)
 	queryResponse, queryBody := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{}`)})
-	require.Equal(t, http.StatusOK, queryResponse.StatusCode, queryBody)
-	var library api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(queryBody), &library))
+	library := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, queryResponse, queryBody)
 	queryResponse, queryBody = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{}`), Projection: "map"})
-	require.Equal(t, http.StatusOK, queryResponse.StatusCode, queryBody)
-	var mapped api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(queryBody), &mapped))
+	mapped := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, queryResponse, queryBody)
 	require.Equal(t, library.Items[0].Previews.Grid, mapped.MapItems[0].Previews.Grid)
 	require.Equal(t, "ready", mapped.MapItems[0].Previews.Grid.State)
 	path := "/api/v1/photos/assets/" + asset.ID + "/previews/" + generation.GenerationID
@@ -397,9 +378,7 @@ func TestReadPhotoPreviewVerifiedBytes(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, response.StatusCode, body)
 
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{}`)})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var page api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 	require.Equal(t, path, page.Items[0].Previews.Grid.URL)
 	require.Equal(t, previewHash, page.Items[0].Previews.Grid.SHA256)
 	blobPath := filepath.Join(s.BlobsDir, previewHash[:2], previewHash)
@@ -502,16 +481,12 @@ func TestPreparePhotoPreviewEligibilityAndReuse(t *testing.T) {
 	path := "/api/v1/photos/assets/" + asset.ID + "/preview"
 	request := api.PreparePhotoPreviewRequest{ContentVersionID: node.CurrentVersionID, Size: "fit"}
 	response, body := do(t, ts, http.MethodPost, path, nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var first api.PhotoPreviewSlot
-	require.NoError(t, json.Unmarshal([]byte(body), &first))
+	first := decodeReply[api.PhotoPreviewSlot](t, http.StatusOK, response, body)
 	require.Equal(t, "ready", first.State)
 	require.NotEmpty(t, first.GenerationID)
 	require.NotEmpty(t, first.URL)
 	response, body = do(t, ts, http.MethodPost, path, nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var second api.PhotoPreviewSlot
-	require.NoError(t, json.Unmarshal([]byte(body), &second))
+	second := decodeReply[api.PhotoPreviewSlot](t, http.StatusOK, response, body)
 	require.Equal(t, first, second)
 	response, body = do(t, ts, http.MethodPost, strings.Replace(path, asset.ID, "12345678-1234-1123-8123-123456789abc", 1), nil, request)
 	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
@@ -544,9 +519,7 @@ func TestPreparePhotoPreviewEligibilityAndReuse(t *testing.T) {
 	}
 	require.NoError(t, os.WriteFile(sourcePath, source, 0o600))
 	response, body = do(t, ts, http.MethodPost, path, nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var large api.PhotoPreviewSlot
-	require.NoError(t, json.Unmarshal([]byte(body), &large))
+	large := decodeReply[api.PhotoPreviewSlot](t, http.StatusOK, response, body)
 	require.Equal(t, "ready", large.State)
 	asset, err = s.SetPhotoAssetExcluded(t.Context(), asset.ID, asset.Revision, true)
 	require.NoError(t, err)
@@ -628,10 +601,7 @@ func TestPhotoBrowseBrowserCoordinatesRequireTiles(t *testing.T) {
 			_, err = s.PublishSourceMetadata(t.Context(), node.BlobHash, testHash("synthetic gps metadata"), canonical)
 			require.NoError(t, err)
 			headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-			resp, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", headers, api.PhotoBrowseRequest{Query: api.QueryPayload(`{}`), Projection: "map"})
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var compact api.PhotoBrowsePage
-			require.NoError(t, json.Unmarshal([]byte(body), &compact))
+			compact := doJSON[api.PhotoBrowsePage](t, ts, http.MethodPost, "/api/v1/photos/assets/query", headers, api.PhotoBrowseRequest{Query: api.QueryPayload(`{}`), Projection: "map"}, http.StatusOK)
 			require.Len(t, compact.MapItems, 1)
 			if enabled {
 				require.Equal(t, new(0.0), compact.MapItems[0].Latitude)
@@ -665,16 +635,12 @@ func TestPhotoBrowseRowsCarryFileModifiedTime(t *testing.T) {
 	_, err = s.IngestFileExact(t.Context(), run, s.RootID(), "wallpaper.jpg", testHash("wallpaper"), 10, "image/jpeg", "/shots/wallpaper.jpg", "2024-03-05T10:00:00Z")
 	require.NoError(t, err)
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{}`)})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var page api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, resp, body)
 	require.Len(t, page.Items, 1)
 	require.Nil(t, page.Items[0].CaptureTime)
 	require.Equal(t, new("2024-03-05T10:00:00Z"), page.Items[0].FileModifiedTime)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{}`), Projection: "map"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var compact api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &compact))
+	compact := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, resp, body)
 	require.Len(t, compact.MapItems, 1)
 	require.Equal(t, new("2024-03-05T10:00:00Z"), compact.MapItems[0].FileModifiedTime)
 }
@@ -735,9 +701,7 @@ func TestSourcePhotoPreviewPreparationAndAccess(t *testing.T) {
 				grant = "person_id=" + person.PersonID
 			}
 			response, body := do(t, ts, http.MethodPost, preparePath, headers, request)
-			require.Equal(t, http.StatusOK, response.StatusCode, body)
-			var slot api.PhotoPreviewSlot
-			require.NoError(t, json.Unmarshal([]byte(body), &slot))
+			slot := decodeReply[api.PhotoPreviewSlot](t, http.StatusOK, response, body)
 			require.Equal(t, "ready", slot.State)
 			readPath := "/api/v1/photos/assets/" + asset.ID + "/previews/" + slot.GenerationID
 			response, body = get(t, ts, readPath, headers)
@@ -811,9 +775,7 @@ func TestLookupPhotoFlags(t *testing.T) {
 				}
 				return
 			}
-			require.Equal(t, http.StatusOK, response.StatusCode, body)
-			var result api.PhotoFlagsResponse
-			require.NoError(t, json.Unmarshal([]byte(body), &result))
+			result := decodeReply[api.PhotoFlagsResponse](t, http.StatusOK, response, body)
 			require.Equal(t, []store.PhotoFlagRow{{AssetID: liveID, Flag: ""}}, result.Items)
 		})
 	}
@@ -941,9 +903,7 @@ func TestPhotoQueryFallsBackToMetadataWhenProviderStallsPastBuildDeadline(t *tes
 		response := httptest.NewRecorder()
 		catalog.Server.Handler().ServeHTTP(response, request)
 		require.EqualValues(t, 1, stalled.queryCalls.Load())
-		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-		var page api.PhotoBrowsePage
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+		page := decodeRecorded[api.PhotoBrowsePage](t, http.StatusOK, response)
 		require.Equal(t, mode, page.RequestedMode)
 		require.Equal(t, "lexical", page.ActualMode)
 		require.Equal(t, "provider_unavailable", page.FallbackReason)
@@ -972,9 +932,7 @@ func TestPhotoFallbackCursorSurvivesProviderRecovery(t *testing.T) {
 	request := api.PhotoBrowseRequest{Query: api.QueryPayload(fmt.Sprintf(`{"mode":%q,"text":"sunset","sort":{"field":"name","direction":"asc"}}`, mode)), PageSize: 50}
 	unavailable.Store(true)
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var first api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &first))
+	first := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 	require.Equal(t, "provider_unavailable", first.FallbackReason)
 	require.NotEmpty(t, first.SnapshotID, "fallback retains relevance order across pages")
 	require.NotEmpty(t, first.NextCursor)
@@ -994,9 +952,7 @@ func TestPhotoFallbackCursorSurvivesProviderRecovery(t *testing.T) {
 	request.SnapshotID = ""
 	request.Cursor = ""
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var recovered api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &recovered))
+	recovered := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 	require.Equal(t, mode, recovered.ActualMode)
 	require.NotEmpty(t, recovered.SnapshotID)
 }
@@ -1006,9 +962,7 @@ func TestPhotoSnapshotHTTPForwardsHiddenScope(t *testing.T) {
 	ts, _ := newTestServer(t, nil)
 	request := api.PhotoBrowseRequest{Query: api.QueryPayload(`{"mode":"semantic","text":"sunset"}`), PageSize: 1}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var first api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &first))
+	first := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 	require.NotEmpty(t, first.SnapshotID)
 	request.SnapshotID, request.Hidden = first.SnapshotID, true
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, request)
@@ -1042,9 +996,7 @@ func TestPhotoRankedCursorRequiresSnapshotOrUsesHiddenFallback(t *testing.T) {
 			}
 			request := api.PhotoBrowseRequest{Hidden: hidden, Query: api.QueryPayload(`{"syntax":"advanced","text":"name:cursor","sort":{"field":"name","direction":"asc"}}`), PageSize: 1}
 			response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", headers, request)
-			require.Equal(t, http.StatusOK, response.StatusCode, body)
-			var page api.PhotoBrowsePage
-			require.NoError(t, json.Unmarshal([]byte(body), &page))
+			page := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 			require.NotEmpty(t, page.NextCursor)
 			request.Query = api.QueryPayload(`{"mode":"semantic","syntax":"advanced","text":"name:cursor","sort":{"field":"name","direction":"asc"}}`)
 			request.Cursor = page.NextCursor
@@ -1073,9 +1025,7 @@ func TestPhotoJumpRejectsIncompatibleRequests(t *testing.T) {
 	query := api.QueryPayload(`{"sort":{"field":"capture_time","direction":"desc"}}`)
 	semantic := api.QueryPayload(`{"mode":"semantic","text":"photo","sort":{"field":"capture_time","direction":"desc"}}`)
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: query, PageSize: 1})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var page api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 	require.NotEmpty(t, page.NextCursor)
 	cursor := page.NextCursor
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: semantic, PageSize: 1})

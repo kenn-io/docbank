@@ -33,28 +33,20 @@ func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 		renderer.textForSource = true
 		fixture, original := newLocalTextBackfillFixture(t, renderer, provider)
 		source := original.Service
-		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-		require.NoError(t, err)
-		indexed, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "indexed.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-		require.NoError(t, err)
+		indexed := storeFile(t, fixture.catalog, fixture.blobs, "indexed.pdf", mediatest.PDF(), "application/pdf")
 		selector := Selector{Profile: "pdf", NodeID: indexed.ID, ContentVersionID: indexed.CurrentVersionID}
-		plan, err := source.Plan(t.Context(), selector)
-		require.NoError(t, err)
-		_, err = source.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-		require.NoError(t, err)
+		plan := mustPlan(t, source, selector)
+		mustStart(t, source, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 		request := SearchRequest{Profile: "pdf", Query: "synthetic", Mode: "semantic", Limit: 10, AllLive: &store.SearchOptions{}}
-		before, err := source.Search(t.Context(), request)
-		require.NoError(t, err)
+		before := mustSearch(t, source, request)
 		require.Len(t, before.Results, 1)
 		saved := "previous-profile"
 		setup := newLocalTextMoveSetup(t, source, &saved)
 		move, err := setup.Plan(t.Context(), "local")
 		require.NoError(t, err)
 		require.Contains(t, move.VectorEffect, "processes 2 documents before setup returns")
-		pending, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(append(mediatest.PDF(), []byte("\n% pending document")...)))
-		require.NoError(t, err)
-		_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "pending.pdf", pending.Hash, pending.Size, "application/pdf", processingBlobPhysical(t, pending))
-		require.NoError(t, err)
+		pending := mustWriteBlob(t, fixture.blobs, bytes.NewReader(append(mediatest.PDF(), []byte("\n% pending document")...)))
+		mustFile(t, fixture.catalog, fixture.catalog.RootID(), "pending.pdf", pending.Hash, pending.Size, "application/pdf", processingBlobPhysical(t, pending))
 		failing.Store(true)
 		_, err = setup.Apply(t.Context(), "local", move.Fingerprint)
 		require.ErrorIs(t, err, ErrConsentSaved)
@@ -62,8 +54,7 @@ func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 		require.Equal(t, "previous-profile", saved)
 		require.Positive(t, attempts.Load())
 		failing.Store(false)
-		after, err := source.Search(t.Context(), request)
-		require.NoError(t, err)
+		after := mustSearch(t, source, request)
 		require.Len(t, after.Results, 1)
 		require.Equal(t, before.Results[0].Document, after.Results[0].Document)
 	})
@@ -73,12 +64,10 @@ func TestLocalTextServerProbesMovedBinding(t *testing.T) {
 	t.Parallel()
 	descriptor := embeddingWorkerDescriptor(t)
 	descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
-	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
-	require.NoError(t, err)
+	descriptor = mustEmbeddingDescriptor(t, descriptor)
 	retainedDescriptor := descriptor
 	retainedDescriptor.ModelRevision, retainedDescriptor.Fingerprint = "retained", ""
-	retainedDescriptor, err = document.NewEmbeddingDescriptor(retainedDescriptor)
-	require.NoError(t, err)
+	retainedDescriptor = mustEmbeddingDescriptor(t, retainedDescriptor)
 	var movedCalls, retainedCalls atomic.Int64
 	moved := localTextEmbeddingProvider{descriptor: descriptor, embed: func(context.Context) error {
 		movedCalls.Add(1)
@@ -89,12 +78,9 @@ func TestLocalTextServerProbesMovedBinding(t *testing.T) {
 		return nil
 	}}
 	fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t), moved)
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-	require.NoError(t, err)
-	node, err := fixture.catalog.NodeByID(t.Context(), version.NodeID)
-	require.NoError(t, err)
-	_, _, err = fixture.catalog.Trash(t.Context(), node.ID, node.Revision)
-	require.NoError(t, err)
+	version := mustVersion(t, fixture.catalog, fixture.versionID)
+	node := mustNode(t, fixture.catalog, version.NodeID)
+	mustTrash(t, fixture.catalog, node.ID, node.Revision)
 	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
 	saved := false
 	var consent []store.ProviderOperationAuthorizationRequest
@@ -153,8 +139,7 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 				}
 				descriptor := embeddingWorkerDescriptor(t)
 				descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
-				descriptor, err := document.NewEmbeddingDescriptor(descriptor)
-				require.NoError(t, err)
+				descriptor = mustEmbeddingDescriptor(t, descriptor)
 				var calls atomic.Int64
 				provider := localTextEmbeddingProvider{descriptor: descriptor, embed: func(context.Context) error {
 					if calls.Add(1) > 1 || tc.probe {
@@ -163,14 +148,10 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 					return nil
 				}}
 				fixture, original := newLocalTextBackfillFixture(t, renderer, provider)
-				written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-				require.NoError(t, err)
-				version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-				require.NoError(t, err)
-				node, err := fixture.catalog.NodeByID(t.Context(), version.NodeID)
-				require.NoError(t, err)
-				_, _, err = fixture.catalog.ReplaceContent(t.Context(), node.ID, node.Revision, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-				require.NoError(t, err)
+				written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(mediatest.PDF()))
+				version := mustVersion(t, fixture.catalog, fixture.versionID)
+				node := mustNode(t, fixture.catalog, version.NodeID)
+				mustReplace(t, fixture.catalog, node.ID, node.Revision, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
 				source := original.Service
 				saved := false
 				setup := &LocalTextSetup{Service: source, Selected: "pdf"}

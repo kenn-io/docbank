@@ -57,9 +57,10 @@ jobs:
               - scripts/install.sh
               - scripts/install.ps1
               - scripts/docs/**
-              # The job never reads docs/internal.
-              - docs/*
-              - docs/!(internal)/**
+              # The job never reads docs/internal or the changelog. Exclude the
+              # changelog twice: a trailing /** also matches the file itself.
+              - docs/!(changelog.md)
+              - docs/!(internal|changelog.md)/**
               - website/**
 
   # This compares docs with the latest release, so a new release can change the
@@ -684,26 +685,15 @@ jobs:
           save-owner: "true"
           extra-path: ~/.cache/golangci-lint
 
-      - name: Reject timing suppressions
-        run: make check-timing-suppressions
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
 
-      - name: Run golangci-lint
-        uses: step-security/golangci-lint-action@v9.3.0
-        with:
-          version: v2.15.0
-          # The job's Go cache group carries the analysis cache; the action's own key never refreshes.
-          skip-cache: true
+      - name: Build golangci-lint
+        run: |
+          GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make lint-workflow-retries
+          kit-retry 3 5 make custom-gcl
 
-      # Reuse the binary the action built; a second action step would build it for Windows.
-      - name: Run golangci-lint for Windows
-        env:
-          GOOS: windows
-        run: ./custom-gcl run ./...
-
-      - name: Run golangci-lint for macOS
-        env:
-          GOOS: darwin
-        run: ./custom-gcl run ./...
+      - name: Run golangci-lint for Linux, Windows, and macOS
+        run: make lint-ci LINT_GOOS=linux,windows,darwin
 
       - name: Save Go caches
         uses: $/.github/actions/go-cache-save

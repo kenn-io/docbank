@@ -3,9 +3,11 @@ package ingest
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,53 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
 )
+
+func newBenchmarkVault(b *testing.B) (string, *Ingester, func()) {
+	b.Helper()
+	vault := b.TempDir()
+	s, err := store.Open(b.Context(), filepath.Join(vault, "docbank.db"))
+	require.NoError(b, err)
+	blobs, err := blob.NewWithOptions(store.NewPackCatalog(s), filepath.Join(vault, "blobs"), blob.ManagedOptions())
+	require.NoError(b, err)
+	return vault, &Ingester{Store: s, Blobs: blobs}, func() {
+		blobErr := blobs.Close()
+		storeErr := s.Close()
+		require.NoError(b, blobErr)
+		require.NoError(b, storeErr)
+	}
+}
+
+func BenchmarkFolderWatchFirstImport(b *testing.B) {
+	source := b.TempDir()
+	for i := range 200 {
+		content := fmt.Sprintf("%04d", i) + strings.Repeat("x", 58*1024-4)
+		require.NoError(b, os.WriteFile(filepath.Join(source, fmt.Sprintf("%04d.txt", i)), []byte(content), 0o600))
+	}
+	for b.Loop() {
+		b.StopTimer()
+		vault, ing, closeVault := newBenchmarkVault(b)
+		w, err := NewWatcher(ing, vault, config.WatchConfig{
+			Name: "benchmark", Source: source, Destination: "/archive",
+			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		require.NoError(b, err)
+		root, err := w.openRoot(b.Context())
+		require.NoError(b, err)
+		now := time.Now()
+		require.NoError(b, scanWatcherAt(b.Context(), w, root, now))
+		b.StartTimer()
+		err = scanWatcherAt(b.Context(), w, root, now.Add(time.Second))
+		b.StopTimer()
+		require.NoError(b, err)
+		require.Len(b, w.observations, 200)
+		for _, observation := range w.observations {
+			require.True(b, observation.processed)
+		}
+		require.NoError(b, root.Close())
+		closeVault()
+		b.StartTimer()
+	}
+}
 
 // BenchmarkFolderWatchIdleTick holds file count constant to isolate the cost of
 // unchanged bytes from the per-file observation cost on periodic scans.
@@ -27,7 +76,7 @@ func BenchmarkFolderWatchIdleTick(b *testing.B) {
 				require.NoError(b, os.WriteFile(filepath.Join(source, fmt.Sprintf("file-%04d.bin", i)), content, 0o600))
 			}
 			processed := 0
-			scanner, err := NewFolderScanner(config.WatchConfig{
+			scanner := mustFolderScanner(b, config.WatchConfig{
 				Name: "benchmark", Source: source, Destination: "/archive",
 				SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 			}, func(ctx context.Context, file FolderFile) error {
@@ -38,7 +87,6 @@ func BenchmarkFolderWatchIdleTick(b *testing.B) {
 				b.Fatalf("rejected %s: %v", ref, err)
 				return err
 			})
-			require.NoError(b, err)
 			now := time.Now()
 			scanner.watcher.now = func() time.Time { return now }
 			root, err := scanner.openRoot()
@@ -50,8 +98,7 @@ func BenchmarkFolderWatchIdleTick(b *testing.B) {
 			require.Equal(b, 64, processed)
 			b.ReportAllocs()
 			for b.Loop() {
-				complete, err := scanner.watcher.scanWithHints(b.Context(), root, watchScanHints{Reconcile: true})
-				require.NoError(b, err)
+				complete := mustScanWithHints(b, scanner.watcher, root, watchScanHints{Reconcile: true})
 				require.True(b, complete)
 				require.Equal(b, 64, processed)
 			}
@@ -90,23 +137,14 @@ func BenchmarkAddPaths(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				b.StopTimer()
-				vault := b.TempDir()
-				s, err := store.Open(b.Context(), filepath.Join(vault, "docbank.db"))
-				require.NoError(b, err)
-				blobs, err := blob.NewWithOptions(store.NewPackCatalog(s),
-					filepath.Join(vault, "blobs"), blob.ManagedOptions())
-				require.NoError(b, err)
-				ing := &Ingester{Store: s, Blobs: blobs}
+				_, ing, closeVault := newBenchmarkVault(b)
 				b.StartTimer()
 				report, err := ing.AddPaths(b.Context(), []string{source}, "/inbox")
 				b.StopTimer()
-				closeErr := blobs.Close()
-				storeErr := s.Close()
+				closeVault()
 				require.NoError(b, err)
 				require.Empty(b, report.Failed)
 				require.Equal(b, tc.files, report.Added)
-				require.NoError(b, closeErr)
-				require.NoError(b, storeErr)
 				b.StartTimer()
 			}
 		})

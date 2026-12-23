@@ -1516,7 +1516,7 @@ describe("HostedVaultWorkspace regressions", () => {
       if (url.endsWith("/api/v1/nodes/3")) return Response.json(leafFile);
       if (url.endsWith("/api/v1/nodes/4")) return Response.json(rootFile);
       if (url.endsWith("/api/v1/nodes/3/verify")) {
-        return Response.json({ verified: true, blob_hash: leafFile.blob_hash, size: 10 });
+        return Response.json({ verified: true, version_id: versionUUID });
       }
       if (url.includes("/versions")) {
         return Response.json({ items: [], total: 0, limit: 5, offset: 0 });
@@ -1533,7 +1533,12 @@ describe("HostedVaultWorkspace regressions", () => {
   }
 
   it("keeps open subfolder and verify badge on re-discovery prop updates and hides Back after breadcrumb to root", async () => {
-    const calls = mockWorkspaceFetch();
+    let loadDetails!: (response: Response) => void;
+    const calls = mockWorkspaceFetch((url) =>
+      url.endsWith("/api/v1/nodes/3")
+        ? new Promise<Response>((resolve) => (loadDetails = resolve))
+        : null,
+    );
     const { rerender } = render(HostedVaultWorkspace, {
       session: "sess",
       vault: hostedTarget,
@@ -1571,6 +1576,16 @@ describe("HostedVaultWorkspace regressions", () => {
     expect(within(table).getByText("q4.txt")).toBeTruthy();
     expect(screen.getByText("Integrity verified")).toBeTruthy();
     expect(calls.filter((u) => u.endsWith("/api/v1/path?path=%2F"))).toHaveLength(1);
+
+    // Details arriving late show a replaced file, which nobody has verified.
+    loadDetails(
+      Response.json({
+        ...leafFile,
+        current_version_id: "22222222-2222-4222-8222-222222222222",
+        revision: 3,
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText("Integrity verified")).toBeNull());
 
     // Jump back to root via breadcrumb: Back button disappears cleanly (no stale stack).
     await fireEvent.click(screen.getByRole("button", { name: "Team Vault" }));

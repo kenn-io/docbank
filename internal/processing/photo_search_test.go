@@ -19,11 +19,10 @@ func newMixedImageTextProfileService(t *testing.T, f *photoDescriptionFixture, x
 	image.Name = "image"
 	portable := x.portable
 	portable.Embeddings = []document.EmbeddingBindingV1{image, original}
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Principal: "synthetic-operator", Scope: "document-processing", Profiles: map[string]ProfileConfig{"mixed": {Profile: portable, EmbeddingProviders: map[string]document.EmbeddingProvider{
+	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Principal: "synthetic-operator", Scope: "document-processing", Profiles: map[string]ProfileConfig{"mixed": {Profile: portable, EmbeddingProviders: map[string]document.EmbeddingProvider{
 		image.Name:    &embeddingWorkerProvider{runtime: x.fake.runtime, binding: image.Name, descriptor: x.descriptor},
 		original.Name: &embeddingWorkerProvider{runtime: x.fake.runtime, binding: original.Name, descriptor: x.fake.descriptor},
 	}}}})
-	require.NoError(t, err)
 	return service, original.Name, image.Name
 }
 
@@ -56,8 +55,7 @@ func TestDocumentSearchSelectsTextBindingInMixedProfile(t *testing.T) {
 	t.Parallel()
 	t.Run("image-only profile", func(t *testing.T) {
 		x := newImageEmbeddingService(t, newPhotoDescriptionFixture(t))
-		report, err := x.service.Search(t.Context(), SearchRequest{Profile: "images", Query: "unmatchednebula", Mode: "hybrid", Fence: SourceFence{VaultUID: x.f.catalog.VaultID(), ContentVersionIDs: []string{x.f.node.CurrentVersionID}}})
-		require.NoError(t, err)
+		report := mustSearch(t, x.service, SearchRequest{Profile: "images", Query: "unmatchednebula", Mode: "hybrid", Fence: SourceFence{VaultUID: x.f.catalog.VaultID(), ContentVersionIDs: []string{x.f.node.CurrentVersionID}}})
 		require.Equal(t, "hybrid", string(report.RequestedMode))
 		require.Equal(t, "lexical", string(report.ActualMode))
 		require.Empty(t, report.Results)

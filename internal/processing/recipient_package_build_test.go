@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/document/redaction"
-	"go.kenn.io/docbank/internal/canonical"
+
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
@@ -27,13 +27,11 @@ func recipientBuildFixture(t *testing.T) (preparationFixture, RedactionRenderReq
 	ctx := t.Context()
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(ctx, f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{
 		Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6},
 	}}}
-	review, err := BuildRedactionReview(prep, masks, 1, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
+	review := mustRedactionReview(t, prep, masks, 1, pdfproduction.QualifiedRecipe())
 	ns, err := f.catalog.EnsureBatesNamespace(ctx, "HANDOFF", "", 6)
 	require.NoError(t, err)
 	r, err := f.service.ReserveNumberedPDF(ctx, NumberedReservationRequest{
@@ -58,14 +56,12 @@ func TestBuildRecipientPackageChecksRetainedPDF(t *testing.T) {
 	require.NoError(t, err)
 	recipe, err := BuildNumberedRecipe(uuid.MustParse(f.catalog.VaultID()), ns, 1, review)
 	require.NoError(t, err)
-	encoded, err := canonical.Marshal(recipe)
-	require.NoError(t, err)
+	encoded := mustCanonical(t, recipe)
 	// The recorded bytes and manifest agree, but the PDF has no redaction or footer.
 	// Publication storage trusts its caller's verification; packaging must check again.
 	source, _, err := f.blobs.OpenStreamContext(ctx, request.Preparation.Selection.Source.SHA256)
 	require.NoError(t, err)
-	written, err := f.blobs.WriteDetailedContext(ctx, source)
-	require.NoError(t, err)
+	written := mustWriteBlob(t, f.blobs, source)
 	require.NoError(t, source.Close())
 	_, err = f.catalog.PublishBatesArtifact(ctx, store.BatesArtifactPublication{
 		ArtifactID: allocation.AllocationID, AllocationID: allocation.AllocationID,
@@ -89,8 +85,7 @@ func TestBuildRecipientPackage(t *testing.T) {
 	require.ErrorIs(t, err, ErrRecipientPackageNotPublished)
 	artifact, err := f.service.PublishNumberedPDF(ctx, request, runtime)
 	require.NoError(t, err)
-	_, _, err = f.catalog.Trash(ctx, f.request.Selection.NodeID, store.UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, f.catalog, f.request.Selection.NodeID, store.UnconditionalRev)
 	_, err = f.catalog.TrashEmpty(ctx, 0, true)
 	require.NoError(t, err)
 
@@ -208,8 +203,7 @@ func TestBuildRecipientPackageMultipleDocuments(t *testing.T) {
 	secondMasks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{
 		Kind: "text", MapSHA256: first.Preparation.Map.SHA256, Span: &redaction.Span{Start: 12, End: 18},
 	}}}
-	secondReview, err := BuildRedactionReview(first.Preparation, secondMasks, 1, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
+	secondReview := mustRedactionReview(t, first.Preparation, secondMasks, 1, pdfproduction.QualifiedRecipe())
 	ns, err := f.catalog.EnsureBatesNamespace(ctx, "HANDOFF", "", 6)
 	require.NoError(t, err)
 	secondRes, err := f.service.ReserveNumberedPDF(ctx, NumberedReservationRequest{
@@ -283,12 +277,10 @@ func TestBuildRecipientPackageMultipleDocuments(t *testing.T) {
 	require.NoError(t, err)
 	recipe, err := BuildNumberedRecipe(uuid.MustParse(f.catalog.VaultID()), ns, 20, review)
 	require.NoError(t, err)
-	encoded, err := canonical.Marshal(recipe)
-	require.NoError(t, err)
+	encoded := mustCanonical(t, recipe)
 	source, _, err := f.blobs.OpenStreamContext(ctx, first.Preparation.Selection.Source.SHA256)
 	require.NoError(t, err)
-	written, err := f.blobs.WriteDetailedContext(ctx, source)
-	require.NoError(t, err)
+	written := mustWriteBlob(t, f.blobs, source)
 	require.NoError(t, source.Close())
 	_, err = f.catalog.PublishBatesArtifact(ctx, store.BatesArtifactPublication{
 		ArtifactID: allocation.AllocationID, AllocationID: allocation.AllocationID,

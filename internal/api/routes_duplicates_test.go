@@ -70,9 +70,7 @@ func TestDuplicatesHTTPCurrentIdentityAndHistoricalBoundary(t *testing.T) {
 		require.True(t, ref.IsCurrent)
 	}
 	resp, body = get(t, ts, "/api/v1/content-references?sha256="+first.BlobHash, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var retained api.ContentReferencePage
-	require.NoError(t, json.Unmarshal([]byte(body), &retained))
+	retained := decodeReply[api.ContentReferencePage](t, http.StatusOK, resp, body)
 	require.Equal(t, 4, retained.Total, "historical and trash lookup remains separate and complete")
 }
 
@@ -85,9 +83,7 @@ func TestDuplicateByHashHTTPReturnsOnlyTheExactCurrentGroup(t *testing.T) {
 	createFileWithContent(t, ts, s, "/other-b.txt", "other duplicate")
 
 	resp, body := get(t, ts, fmt.Sprintf("/api/v1/duplicates/by-hash?sha256=%s&size=%d", first.BlobHash, first.Size), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var group api.DuplicateContextGroup
-	require.NoError(t, json.Unmarshal([]byte(body), &group))
+	group := decodeReply[api.DuplicateContextGroup](t, http.StatusOK, resp, body)
 	require.Equal(t, first.BlobHash, group.SHA256)
 	require.Equal(t, 2, group.ReferenceCount)
 	require.Equal(t, []int64{first.ID, second.ID}, []int64{
@@ -164,10 +160,7 @@ func TestDuplicatesHTTPCollectionLabelsKeepImportIdentity(t *testing.T) {
 	label := "Synthetic review"
 	first := importCollection(t, ts.URL, ts.Client(), "alpha.txt", "shared import content", &label)
 	second := importCollection(t, ts.URL, ts.Client(), "beta.txt", "shared import content", nil)
-	resp, body := get(t, ts, "/api/v1/duplicates", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var page api.DuplicatePage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := getJSON[api.DuplicatePage](t, ts, "/api/v1/duplicates")
 	require.Equal(t, 1, page.Total)
 	require.Len(t, page.Items, 1)
 	require.Len(t, page.Items[0].References, 2)
@@ -187,9 +180,7 @@ func TestDuplicatesHTTPEmptyPopulationAndBackendFailure(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
 	resp, body := get(t, ts, "/api/v1/duplicates", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var page api.DuplicatePage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.DuplicatePage](t, http.StatusOK, resp, body)
 	require.NotNil(t, page.Items)
 	require.Empty(t, page.Items)
 	require.Zero(t, page.Total)

@@ -90,8 +90,7 @@ func TestDATScannerHonoursQualifiersMultilineAndLeadingZeros(t *testing.T) {
 	p := mustProfile(t, "dat-concordance-v1")
 	p.Encoding = "windows-1252"
 
-	records, diagnostics, err := ParseDAT(bytes.NewReader(raw), p)
-	require.NoError(t, err)
+	records, diagnostics := mustParseDAT(t, bytes.NewReader(raw), p)
 	assert.Empty(t, diagnostics)
 	require.Len(t, records, 2)
 	assert.Equal(t, 2, records[0].RowOrdinal)
@@ -106,18 +105,16 @@ func TestDATScannerHonoursQualifiersMultilineAndLeadingZeros(t *testing.T) {
 	assert.Equal(t, []int{0, 1, 2, 3, 4}, fieldOrdinals(records[0]))
 
 	p.Encoding = "iso-8859-1"
-	latinRecords, _, err := ParseDAT(bytes.NewReader(raw), p)
-	require.NoError(t, err)
+	latinRecords, _ := mustParseDAT(t, bytes.NewReader(raw), p)
 	assert.Equal(t, "\u0080 alpha", latinRecords[0].Fields[4].Raw)
 
 	p.Encoding = "utf-8"
-	_, _, err = ParseDAT(bytes.NewReader(raw), p)
+	_, _, err := ParseDAT(bytes.NewReader(raw), p)
 	require.ErrorIs(t, err, ErrMalformedInput)
 
 	utf8Raw, err := charmap.Windows1252.NewDecoder().Bytes(raw)
 	require.NoError(t, err)
-	utf8Records, _, err := ParseDAT(bytes.NewReader(utf8Raw), p)
-	require.NoError(t, err)
+	utf8Records, _ := mustParseDAT(t, bytes.NewReader(utf8Raw), p)
 	assert.Equal(t, "a þb", utf8Records[1].Fields[2].Raw)
 }
 
@@ -249,8 +246,7 @@ func TestLoadfileScannersRejectOversizedDeclaredHeadersBeforeReading(t *testing.
 
 func TestDATScannerMapsNewlineMarkerInBareFields(t *testing.T) {
 	p := headerlessProfile(t, "dat-concordance-v1", 1)
-	records, diagnostics, err := ParseDAT(strings.NewReader("®first\nmiddle®last\n"), p)
-	require.NoError(t, err)
+	records, diagnostics := mustParseDAT(t, strings.NewReader("®first\nmiddle®last\n"), p)
 	assert.Empty(t, diagnostics)
 	require.Len(t, records, 2)
 	assert.Equal(t, "\nfirst", records[0].Fields[0].Raw)
@@ -269,8 +265,7 @@ func TestDATScannerTreatsCRLFAsARowTerminatorOnlyOutsideQualifiedFields(t *testi
 		{name: "qualified lone CR data", raw: "A\x14þB\rCþ\n", wantFirst: "A", wantSecond: "B\rC"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			records, diagnostics, err := ParseDAT(strings.NewReader(tc.raw), p)
-			require.NoError(t, err)
+			records, diagnostics := mustParseDAT(t, strings.NewReader(tc.raw), p)
 			assert.Empty(t, diagnostics)
 			require.Len(t, records, 1)
 			require.Len(t, records[0].Fields, 2)
@@ -284,8 +279,7 @@ func TestDATScannerTreatsCRLFAsARowTerminatorOnlyOutsideQualifiedFields(t *testi
 		declared.Field = '\r'
 		declared.Qualifier = '"'
 		declared.NewlineInField = 0
-		records, diagnostics, err := ParseDAT(strings.NewReader("A\r\n"), declared)
-		require.NoError(t, err)
+		records, diagnostics := mustParseDAT(t, strings.NewReader("A\r\n"), declared)
 		assert.Empty(t, diagnostics)
 		require.Len(t, records, 1)
 		require.Len(t, records[0].Fields, 2)
@@ -444,8 +438,7 @@ func readLoadfileFixture(t *testing.T, name string) []byte {
 
 func mustProfile(t *testing.T, id string) Profile {
 	t.Helper()
-	p, err := ReadProfile(id)
-	require.NoError(t, err)
+	p := mustReadProfile(t, id)
 	return p
 }
 

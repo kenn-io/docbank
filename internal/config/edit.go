@@ -12,6 +12,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/creachadair/tomledit"
 	"github.com/creachadair/tomledit/parser"
+	"github.com/creachadair/tomledit/scanner"
 	"go.kenn.io/kit/atomicfile"
 )
 
@@ -36,7 +37,7 @@ func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string, ma
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	doc, err := tomledit.Parse(bytes.NewReader(data))
+	doc, err := parseSettings(data)
 	if err != nil {
 		return nil, fmt.Errorf("parsing settings: %w", err)
 	}
@@ -97,6 +98,53 @@ func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string, ma
 	}
 	data, _, err = renderSettings(root, doc)
 	return data, err
+}
+
+// parseSettings parses a config file for editing. tomledit drops the comment
+// that ends a [[...]] heading line, so this reads those comments back from the
+// tokens. Its line numbers cannot locate them: they skip multi-line strings.
+func parseSettings(data []byte) (*tomledit.Document, error) {
+	doc, err := tomledit.Parse(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("reading TOML: %w", err)
+	}
+	var arrays []*tomledit.Section
+	for _, section := range doc.Sections {
+		if section.IsArray {
+			arrays = append(arrays, section)
+		}
+	}
+	// first and second are the tokens that start the current top-level line.
+	var first, second scanner.Token
+	next, depth := 0, 0
+	tokens := scanner.New(bytes.NewReader(data))
+	for tokens.Next() == nil {
+		token := tokens.Token()
+		switch token {
+		case scanner.Newline, scanner.Comment: // A comment takes its line break.
+			if depth == 0 {
+				if first == scanner.LBracket && second == scanner.LBracket {
+					if token == scanner.Comment {
+						arrays[next].Trailer = string(tokens.Text())
+					}
+					next++
+				}
+				first, second = scanner.Invalid, scanner.Invalid
+			}
+			continue
+		case scanner.LBracket, scanner.LInline:
+			depth++
+		case scanner.RBracket, scanner.RInline:
+			depth--
+		default:
+		}
+		if first == scanner.Invalid {
+			first = token
+		} else if second == scanner.Invalid {
+			second = token
+		}
+	}
+	return doc, nil
 }
 
 // firstFold finds the first entry with key, matching names the way the

@@ -91,12 +91,10 @@ func TestBackupCleanupCLIPreservesPartialErrorReports(t *testing.T) {
 				}
 				if asJSON {
 					if command == "forget" {
-						var got api.BackupForgetReport
-						require.NoError(t, json.Unmarshal([]byte(out), &got))
+						got := decodeJSON[api.BackupForgetReport](t, out)
 						assert.Equal(t, forget, got)
 					} else {
-						var got api.BackupPruneReport
-						require.NoError(t, json.Unmarshal([]byte(out), &got))
+						got := decodeJSON[api.BackupPruneReport](t, out)
 						assert.Equal(t, prune, got)
 					}
 				} else if command == "forget" {

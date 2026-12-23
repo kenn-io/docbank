@@ -86,14 +86,12 @@ func TestEmailDocumentsProcessingClassifiesInvalidAndStaleRequests(t *testing.T)
 			require.ErrorIs(t, err, ErrInvalidEmailDocumentRequest)
 		})
 	}
-	_, err = s.db.ExecContext(t.Context(), `CREATE TRIGGER fail_email_job BEFORE INSERT ON rendition_jobs BEGIN SELECT RAISE(ABORT,'synthetic job write failure'); END`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `CREATE TRIGGER fail_email_job BEFORE INSERT ON rendition_jobs BEGIN SELECT RAISE(ABORT,'synthetic job write failure'); END`)
 	_, err = s.RequestEmailDocumentProcessing(t.Context(), request)
 	require.ErrorContains(t, err, "synthetic job write failure")
 	require.NotErrorIs(t, err, ErrInvalidEmailDocumentRequest)
 	require.NotErrorIs(t, err, ErrEmailDocumentConflict)
-	_, _, err = s.ReplaceContent(t.Context(), child.NodeID, UnconditionalRev, fakeHash("ed"), 3, "text/plain")
-	require.NoError(t, err)
+	mustReplace(t, s, child.NodeID, UnconditionalRev, fakeHash("ed"), 3, "text/plain")
 	_, err = s.RequestEmailDocumentProcessing(t.Context(), request)
 	require.ErrorIs(t, err, ErrEmailDocumentConflict)
 	require.ErrorIs(t, err, ErrRenditionJobStaleAuthority)
@@ -147,8 +145,7 @@ func checkEmailDocumentsProcessingReportsServingRenditionOutcomes(t *testing.T, 
 			require.NoError(t, err)
 			receipt, err := s.PublishEmailDocuments(t.Context(), attachmentRequest(t, s, view, "rendition-status"))
 			require.NoError(t, err)
-			child, err := s.NodeByID(t.Context(), receipt.Relations[0].Child.NodeID)
-			require.NoError(t, err)
+			child := mustNode(t, s, receipt.Relations[0].Child.NodeID)
 			require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 				for _, hash := range []string{catalogEvidenceBlobHash, catalogMarkdownBlobHash} {
 					if err := s.EnsureBlobTx(t.Context(), tx, hash, int64(len(catalogBlobContents[hash]))); err != nil {
@@ -163,9 +160,7 @@ func checkEmailDocumentsProcessingReportsServingRenditionOutcomes(t *testing.T, 
 			request.ExecutionIdentity.Upload.ByteLength = child.Size
 			request.ExecutionIdentity.Authorization.SourceSHA256 = child.BlobHash
 			request.ExecutionIdentity.Authorization.SourceBytes = child.Size
-			grantRenditionJobConsent(t, s, request)
-			job, waiter, err := s.EnqueueRenditionJob(t.Context(), request)
-			require.NoError(t, err)
+			job, waiter := queueRendition(t, s, request)
 			at := time.Now().UTC().Add(time.Second)
 			claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "email-status-worker", at, time.Minute)
 			require.NoError(t, err)
@@ -189,8 +184,7 @@ func checkEmailDocumentsProcessingReportsServingRenditionOutcomes(t *testing.T, 
 			_, err = s.PublishRenditionJob(t.Context(), claim, at.Add(4*time.Second))
 			require.NoError(t, err)
 			// Relations retain exact historical versions after the ordinary child changes.
-			_, _, err = s.ReplaceContent(t.Context(), child.ID, child.Revision, fakeHash("ce"), 3, "text/plain")
-			require.NoError(t, err)
+			mustReplace(t, s, child.ID, child.Revision, fakeHash("ce"), 3, "text/plain")
 			page, err := s.EmailDocumentRelations(t.Context(), document.EmailDocumentRelationQuery{ChildVersionID: child.CurrentVersionID})
 			require.NoError(t, err)
 			want := "partial"
@@ -220,8 +214,7 @@ func checkEmailDocumentsRepublishReleasedReceiptReportsConflict(t *testing.T, op
 	require.ErrorContains(t, err, receipt.OperationID)
 	_, err = s.EmailDocumentPublication(t.Context(), receipt.OperationID)
 	require.ErrorIs(t, err, ErrNotFound)
-	_, err = s.ContentVersionByID(t.Context(), receipt.Relations[0].Child.VersionID)
-	require.NoError(t, err)
+	mustVersion(t, s, receipt.Relations[0].Child.VersionID)
 	page, err := s.EmailDocumentRelations(t.Context(), document.EmailDocumentRelationQuery{ParentVersionID: view.Version.ID})
 	require.NoError(t, err)
 	require.Empty(t, page.Items)

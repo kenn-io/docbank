@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"context"
-	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -27,9 +26,7 @@ func TestSavedPhotoRunsPreserveIdentityAndSkipUnneededEmbedding(t *testing.T) {
 		ts, _, observer := photoObservedFixture(t)
 		saved, etag := createSavedQuery(t, ts.URL, "Synthetic saved photo query", `{"mode":"semantic","text":"sunset","sort":{"field":"name","direction":"asc"}}`)
 		response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/saved-queries/"+saved.ID+"/runs", map[string]string{"X-Api-Key": testAPIKey, "If-Match": etag}, `{"photos":true}`)
-		require.Equal(t, http.StatusOK, response.StatusCode, body)
-		var result api.SavedQueryRunResult
-		require.NoError(t, json.Unmarshal([]byte(body), &result))
+		result := decodeReply[api.SavedQueryRunResult](t, http.StatusOK, response, body)
 		require.Equal(t, saved.Fingerprint, result.Run.QueryFingerprint)
 		require.Equal(t, "semantic", result.Snapshot.RequestedMode)
 		require.Equal(t, "semantic", result.Snapshot.ActualMode)

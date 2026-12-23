@@ -20,41 +20,34 @@ func checkPhotoReviewRepresentatives(t *testing.T, newStore func(*testing.T) *St
 	ids := burstPhotos(t, s, 3)
 	request := bestShotRequest(t, s, ids)
 	request.Decision = "all"
-	receipt, err := s.DecidePhotoStack(ctx, request)
-	require.NoError(t, err)
+	receipt := mustDecideStack(t, s, request)
 	for _, id := range ids {
-		asset, err := s.PhotoAssetByID(ctx, id)
-		require.NoError(t, err)
+		asset := mustAsset(t, s, id)
 		require.Equal(t, "pick", asset.Files[0].Flag)
 	}
-	_, err = s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
-	require.NoError(t, err)
+	mustUndoAuthored(t, s, receipt.ReceiptID)
 	choose := func(id string) PhotoAuthoredReceipt {
 		request := bestShotRequest(t, s, ids)
 		request.Decision, request.CurrentID = "representative", id
-		receipt, err := s.DecidePhotoStack(ctx, request)
-		require.NoError(t, err)
+		receipt := mustDecideStack(t, s, request)
 		return receipt
 	}
 	first := choose(ids[0])
 	second := choose(ids[1])
 	require.EqualValues(t, 1, *first.Representatives[0].After)
 	require.EqualValues(t, 2, *second.Representatives[0].After)
-	undo, err := s.UndoPhotoAuthored(ctx, second.ReceiptID)
-	require.NoError(t, err)
+	undo := mustUndoAuthored(t, s, second.ReceiptID)
 	require.Nil(t, undo.Representatives[0].After)
 	third := choose(ids[1])
 	require.EqualValues(t, 3, *third.Representatives[0].After, "undo never reuses an issued rank")
-	_, err = s.UndoPhotoAuthored(ctx, undo.ReceiptID)
+	_, err := s.UndoPhotoAuthored(ctx, undo.ReceiptID)
 	require.ErrorIs(t, err, ErrStaleRevision)
 	for _, id := range ids {
-		asset, err := s.PhotoAssetByID(ctx, id)
-		require.NoError(t, err)
+		asset := mustAsset(t, s, id)
 		require.Empty(t, asset.Files[0].Flag, "representative choices leave file flags alone")
 	}
 	// Asset revisions participate in the export input even when flags did not change.
-	_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Rating: new(3)}})
-	require.NoError(t, err)
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Rating: new(3)}})
 	file := bestShotPreparation(t, s, ids[:1]).Targets[0].FileID
 	work, run, err := s.ClassifyPhotoXMP(ctx, file)
 	require.NoError(t, err)
@@ -74,14 +67,12 @@ func checkPhotoReviewRepresentatives(t *testing.T, newStore func(*testing.T) *St
 	require.NoError(t, err)
 	require.True(t, run)
 	require.Contains(t, xmpTargets(t, s), target)
-	_, err = s.UndoPhotoAuthored(ctx, choice.ReceiptID)
-	require.NoError(t, err)
+	mustUndoAuthored(t, s, choice.ReceiptID)
 	require.Contains(t, xmpTargets(t, s), target)
 	seedInitialAuditAuthority(t, s, s.RootID())
 	audited := choose(ids[2])
 	checkRetentionMetadata(t, s)
-	_, err = s.UndoPhotoAuthored(ctx, audited.ReceiptID)
-	require.NoError(t, err)
+	mustUndoAuthored(t, s, audited.ReceiptID)
 	checkRetentionMetadata(t, s)
 }
 
@@ -93,10 +84,8 @@ func checkPhotoReviewHidden(t *testing.T, newStore func(*testing.T) *Store) {
 	ids := burstPhotos(t, s, 2)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	for _, id := range ids {
-		asset, err := s.PhotoAssetByID(ctx, id)
-		require.NoError(t, err)
-		_, err = s.SetPhotoAssetHidden(ctx, id, asset.Revision, true)
-		require.NoError(t, err)
+		asset := mustAsset(t, s, id)
+		mustHideAsset(t, s, id, asset.Revision, true)
 	}
 	groups, unavailable, _, _, err := s.PhotoStackGroups(ctx, ids, true, "")
 	require.ErrorIs(t, err, ErrHiddenLocked)
@@ -118,9 +107,7 @@ func checkPhotoReviewHidden(t *testing.T, newStore func(*testing.T) *Store) {
 	require.ErrorIs(t, err, ErrHiddenLocked)
 	_, err = s.DecidePhotoStack(unlocked, request)
 	require.ErrorIs(t, err, ErrHiddenLocked)
-	token, _, err = s.UnlockPhotoHidden(ctx, "synthetic-passcode")
-	require.NoError(t, err)
-	unlocked = WithPhotoHiddenToken(ctx, token)
+	unlocked = unlockedContext(ctx, t, s, "synthetic-passcode")
 	_, err = s.UndoPhotoAuthored(unlocked, receipt.ReceiptID)
 	require.NoError(t, err)
 	for _, id := range ids {
@@ -151,8 +138,7 @@ func checkPhotoReviewRollbackPostgres(t *testing.T) {
 			var undoID string
 			if operation == "undo" {
 				request.Decision = "representative"
-				receipt, err := s.DecidePhotoStack(ctx, request)
-				require.NoError(t, err)
+				receipt := mustDecideStack(t, s, request)
 				undoID = receipt.ReceiptID
 			}
 			before := bestShotPreparation(t, s, ids)
@@ -191,8 +177,7 @@ func checkPhotoReviewSnapshotPostgres(t *testing.T) {
 	t.Parallel()
 	s := newPostgresQueryStore(t)
 	ids := burstPhotos(t, s, 2)
-	asset, err := s.PhotoAssetByID(t.Context(), ids[1])
-	require.NoError(t, err)
+	asset := mustAsset(t, s, ids[1])
 	var writeErr error
 	reader := postgresSnapshotReader(t, s, func() {
 		_, writeErr = s.SetPhotoAssetExcluded(t.Context(), asset.ID, asset.Revision, true)
@@ -219,8 +204,7 @@ func checkPhotoReviewRetainedVectorsPostgres(t *testing.T) {
 	require.NoError(t, err)
 	f := seedImageEmbeddingCatalog(t, source)
 	ctx := t.Context()
-	run, err := f.s.BeginIngest(ctx, "cli", "synthetic vector grouping")
-	require.NoError(t, err)
+	run := mustIngestRun(t, f.s, "cli", "synthetic vector grouping")
 	var ids []string
 	index := newCursorIndexFixture(f)
 	for i := range 2 {
@@ -244,8 +228,7 @@ func checkPhotoReviewRetainedVectorsPostgres(t *testing.T) {
 	require.Empty(t, events, "photo browsing must not emit photo change signals for temporary vector reader leases")
 	request := bestShotRequest(t, s, ids)
 	request.Decision = "current"
-	_, err = s.DecidePhotoStack(ctx, request)
-	require.NoError(t, err)
+	mustDecideStack(t, s, request)
 	requirePhotoSignal(t, events, "photo stack decision must still signal photo subscribers")
 
 	// Reopening readers inside decidePhotoStack's PostgreSQL write transaction

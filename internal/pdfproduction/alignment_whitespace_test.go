@@ -34,10 +34,7 @@ func TestAlignWhitespaceIgnoresExtraBorder(t *testing.T) {
 					}},
 				},
 			}
-			plan, err := redaction.Resolve(
-				m, "redact_selected", []redaction.Decision{decision}, QualifiedRecipe(),
-			)
-			require.NoError(t, err)
+			plan := mustResolve(t, m, []redaction.Decision{decision}, QualifiedRecipe())
 			text, err := redaction.Text(plan)
 			require.NoError(t, err)
 			require.Equal(t, "[REDACTED] KEEP SECRET\f", string(text))
@@ -61,8 +58,7 @@ func TestAlignWhitespaceAttributesAdjacentInk(t *testing.T) {
 		Action:   "redact",
 		Selector: redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &span},
 	}
-	plan, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{decision}, QualifiedRecipe())
-	require.NoError(t, err)
+	plan := mustResolve(t, m, []redaction.Decision{decision}, QualifiedRecipe())
 	redacted, err := redaction.Text(plan)
 	require.NoError(t, err)
 	require.Equal(t, "of the staff of [REDACTED] if it fits.\f", string(redacted))
@@ -87,8 +83,7 @@ func TestAlignChromiumLiberationSansWords(t *testing.T) {
 		Action:   "redact",
 		Selector: redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &span},
 	}
-	plan, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{decision}, QualifiedRecipe())
-	require.NoError(t, err)
+	plan := mustResolve(t, m, []redaction.Decision{decision}, QualifiedRecipe())
 	redacted, err := redaction.Text(plan)
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(string(redacted), "Account holder [REDACTED] signed the agreement"),

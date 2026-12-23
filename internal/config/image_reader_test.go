@@ -133,11 +133,10 @@ func TestWithImageReaderLeavesUserEntriesAlone(t *testing.T) {
 func TestImageReaderTableLoads(t *testing.T) {
 	root := t.TempDir()
 	writeImageReaderTOML(t, root, "[image_reader]\nmanager = \"Example\"\nprovider = \"Provider\"\nmodel = \"m\"\nendpoint = \"http://127.0.0.1:4100\"\ncredential_env = \"K\"\n")
-	cfg, err := Load(root)
-	require.NoError(t, err)
+	cfg := mustLoad(t, root)
 	require.Equal(t, "Example", cfg.ImageReader.Manager)
 	writeImageReaderTOML(t, root, "[image_reader]\nmanager = \"Example\"\ntoken = \"x\"\n")
-	_, err = Load(root)
+	_, err := Load(root)
 	require.ErrorContains(t, err, "unknown key")
 }
 

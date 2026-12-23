@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 )
@@ -31,8 +32,7 @@ func checkCustodianPackageScopeKeepsDefaultAndRecordsSeparate(t *testing.T, newS
 	pkg, node := seedReceivedPackage(t, s, "custodian-package")
 	commitReceivedLabel(t, s, pkg, node.CurrentVersionID, "CUS000001")
 	otherRequest := pkg.PackageRequest
-	otherID, err := newUUIDv4()
-	require.NoError(t, err)
+	otherID := uuid.NewString()
 	otherRequest.PackageID = otherID
 	otherRequest.PackageName = "other-custodian-package"
 	run, err := s.PackageIngestRun(ctx, pkg.PackageID)
@@ -50,9 +50,8 @@ func checkCustodianPackageScopeKeepsDefaultAndRecordsSeparate(t *testing.T, newS
 	otherScope := CustodianScope{Kind: "package", PackageID: otherPackage.PackageID, PackageRecordID: recordID, HasPackageRecordID: true}
 	set := func(scope CustodianScope, label string) CustodianAssignment {
 		t.Helper()
-		assignment, err := s.SetCustodian(ctx, CustodianRequest{Scope: scope, RawLabel: label,
+		assignment := mustSetCustodian(t, s, CustodianRequest{Scope: scope, RawLabel: label,
 			Rank: "primary", Basis: "package_column", SourceRef: "Custodian", IfMatchRevision: 1})
-		require.NoError(t, err)
 		return assignment
 	}
 	def := set(defaultScope, "Default owner")
@@ -88,10 +87,9 @@ func checkCustodianAssignmentUsesRealVersion(t *testing.T, newStore func(*testin
 	t.Parallel()
 	s := newStore(t)
 	node, version := seedPeopleVersion(t, s)
-	_, err := s.SetCustodian(t.Context(), CustodianRequest{Scope: CustodianScope{
+	mustSetCustodian(t, s, CustodianRequest{Scope: CustodianScope{
 		Kind: "document", NodeID: node, ContentVersionID: version}, RawLabel: "Records Team",
 		Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1})
-	require.NoError(t, err)
 	rows, err := s.CustodiansForVersion(t.Context(), version)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
@@ -107,18 +105,16 @@ func checkCustodianAdditionalRejectsDuplicateClaim(t *testing.T, newStore func(*
 	node, version := seedPeopleVersion(t, s)
 	request := CustodianRequest{Scope: CustodianScope{Kind: "document", NodeID: node, ContentVersionID: version},
 		RawLabel: "Records Team", Rank: "additional", Basis: "transfer_record", SourceRef: "receipt-a", IfMatchRevision: 1}
-	_, err := s.SetCustodian(ctx, request)
-	require.NoError(t, err)
+	mustSetCustodian(t, s, request)
 	request.RawLabel = "RECORDS TEAM"
-	_, err = s.SetCustodian(ctx, request)
+	_, err := s.SetCustodian(ctx, request)
 	require.ErrorIs(t, err, ErrCustodianConflict)
 	rows, err := s.CustodiansForVersion(ctx, version)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 
 	request.SourceRef = "receipt-b"
-	_, err = s.SetCustodian(ctx, request)
-	require.NoError(t, err)
+	mustSetCustodian(t, s, request)
 	rows, err = s.CustodiansForVersion(ctx, version)
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
@@ -130,8 +126,7 @@ func checkCustodianCollectionAppliesOnlyToMembers(t *testing.T, newStore func(*t
 	s := newStore(t)
 	ctx := t.Context()
 	_, unrelatedVersion := seedPeopleVersion(t, s)
-	run, err := s.BeginIngest(ctx, "cli", "Synthetic custodian collection")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "Synthetic custodian collection")
 	var versions []string
 	for i := range 2 {
 		name := fmt.Sprintf("record-%d.txt", i)
@@ -142,8 +137,7 @@ func checkCustodianCollectionAppliesOnlyToMembers(t *testing.T, newStore func(*t
 	}
 	request := CustodianRequest{Scope: CustodianScope{Kind: "collection", IngestID: run.ID()},
 		RawLabel: "Collection owner", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1}
-	assignment, err := s.SetCustodian(ctx, request)
-	require.NoError(t, err)
+	assignment := mustSetCustodian(t, s, request)
 	for _, version := range versions {
 		rows, err := s.CustodiansForVersion(ctx, version)
 		require.NoError(t, err)
@@ -176,14 +170,11 @@ func checkCustodiansIncludesRetiredPersonAsUnresolved(t *testing.T, newStore fun
 	s := newStore(t)
 	ctx := t.Context()
 	node, version := seedPeopleVersion(t, s)
-	person, err := s.CreatePerson(ctx, "Records owner", "operator")
-	require.NoError(t, err)
-	assignment, err := s.SetCustodian(ctx, CustodianRequest{
+	person := mustPerson(t, s, "Records owner", "operator")
+	assignment := mustSetCustodian(t, s, CustodianRequest{
 		Scope: CustodianScope{Kind: "document", NodeID: node, ContentVersionID: version}, PersonID: person.PersonID,
 		RawLabel: "Records owner", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1})
-	require.NoError(t, err)
-	_, err = s.RetirePerson(ctx, person.PersonID, person.Revision)
-	require.NoError(t, err)
+	mustRetirePerson(t, s, person.PersonID, person.Revision)
 	unresolved, total, err := s.Custodians(ctx, CustodianScope{}, true, 100, 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)
@@ -199,17 +190,14 @@ func checkCustodianMutationUsesRevisionFenceAndNullableCoordinates(t *testing.T,
 	s := newStore(t)
 	ctx := t.Context()
 	node, version := seedPeopleVersion(t, s)
-	first, err := s.CreatePerson(ctx, "Ada Lovelace", "operator")
-	require.NoError(t, err)
-	second, err := s.CreatePerson(ctx, "Grace Hopper", "operator")
-	require.NoError(t, err)
+	first := mustPerson(t, s, "Ada Lovelace", "operator")
+	second := mustPerson(t, s, "Grace Hopper", "operator")
 	scope := CustodianScope{Kind: "document", NodeID: node, ContentVersionID: version}
 	var epochBefore int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epochBefore))
 
-	assignment, err := s.SetCustodian(ctx, CustodianRequest{Scope: scope, PersonID: first.PersonID,
+	assignment := mustSetCustodian(t, s, CustodianRequest{Scope: scope, PersonID: first.PersonID,
 		RawLabel: "Ada Lovelace", Rank: "primary", Basis: "operator_assigned", SourceRef: "operator", IfMatchRevision: 1})
-	require.NoError(t, err)
 	require.EqualValues(t, 1, assignment.Revision)
 	require.Nil(t, assignment.IngestID)
 	require.NotNil(t, assignment.NodeID)
@@ -222,12 +210,11 @@ func checkCustodianMutationUsesRevisionFenceAndNullableCoordinates(t *testing.T,
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT raw_label_folded FROM custodian_assignments WHERE assignment_id=$1`, assignment.AssignmentID).Scan(&folded))
 	require.Equal(t, "ada lovelace", folded)
 
-	_, err = s.SetCustodian(ctx, CustodianRequest{Scope: scope, PersonID: second.PersonID,
+	_, err := s.SetCustodian(ctx, CustodianRequest{Scope: scope, PersonID: second.PersonID,
 		RawLabel: "Grace Hopper", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 2})
 	require.ErrorIs(t, err, ErrStaleRevision)
-	updated, err := s.SetCustodian(ctx, CustodianRequest{Scope: scope, PersonID: second.PersonID,
+	updated := mustSetCustodian(t, s, CustodianRequest{Scope: scope, PersonID: second.PersonID,
 		RawLabel: "Grace Hopper", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1})
-	require.NoError(t, err)
 	require.Equal(t, assignment.AssignmentID, updated.AssignmentID)
 	require.EqualValues(t, 2, updated.Revision)
 
@@ -246,21 +233,17 @@ func checkCustodiansForVersionOrdersDocumentBeforeCollectionClaims(t *testing.T,
 	t.Parallel()
 	s := newStore(t)
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "cli", "Synthetic custodian collection")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "Synthetic custodian collection")
 	node, added, err := s.IngestFile(ctx, run, s.RootID(), "record.txt", fakeHash("c1"),
 		4, "text/plain", "/synthetic/record.txt", "")
 	require.NoError(t, err)
 	require.True(t, added)
-	collection, err := s.SetCustodian(ctx, CustodianRequest{Scope: CustodianScope{Kind: "collection", IngestID: run.ID()},
+	collection := mustSetCustodian(t, s, CustodianRequest{Scope: CustodianScope{Kind: "collection", IngestID: run.ID()},
 		RawLabel: "Collection owner", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1})
-	require.NoError(t, err)
-	transfer, err := s.SetCustodian(ctx, CustodianRequest{Scope: CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID},
+	transfer := mustSetCustodian(t, s, CustodianRequest{Scope: CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID},
 		RawLabel: "Transferred owner", Rank: "additional", Basis: "transfer_record", IfMatchRevision: 1})
-	require.NoError(t, err)
-	operator, err := s.SetCustodian(ctx, CustodianRequest{Scope: CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID},
+	operator := mustSetCustodian(t, s, CustodianRequest{Scope: CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID},
 		RawLabel: "Operator owner", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1})
-	require.NoError(t, err)
 
 	rows, err := s.CustodiansForVersion(ctx, node.CurrentVersionID)
 	require.NoError(t, err)
@@ -301,10 +284,8 @@ func TestCustodianAuthorityRejectsInvalidValuesAndReferences(t *testing.T) {
 	invalid.PersonID = "00000000-0000-4000-8000-000000000000"
 	_, err = s.SetCustodian(ctx, invalid)
 	require.ErrorIs(t, err, ErrNotFound)
-	person, err := s.CreatePerson(ctx, "Retired owner", "operator")
-	require.NoError(t, err)
-	_, err = s.RetirePerson(ctx, person.PersonID, person.Revision)
-	require.NoError(t, err)
+	person := mustPerson(t, s, "Retired owner", "operator")
+	mustRetirePerson(t, s, person.PersonID, person.Revision)
 	invalid = request
 	invalid.PersonID = person.PersonID
 	_, err = s.SetCustodian(ctx, invalid)
@@ -322,16 +303,12 @@ func checkResolveCustodianPreservesSenderClaimAndResolvesAlias(t *testing.T, new
 	commitReceivedLabel(t, s, pkg, node.CurrentVersionID, "CUS000010")
 	recordID, err := PackageRecordKey("VOL001.dat", 1, "DOC-A")
 	require.NoError(t, err)
-	assignment, err := s.SetCustodian(ctx, CustodianRequest{Scope: CustodianScope{Kind: "package", PackageID: pkg.PackageID,
+	assignment := mustSetCustodian(t, s, CustodianRequest{Scope: CustodianScope{Kind: "package", PackageID: pkg.PackageID,
 		PackageRecordID: recordID, HasPackageRecordID: true}, RawLabel: "Sender Label", Rank: "primary",
 		Basis: "package_column", SourceRef: "CUSTODIAN", IfMatchRevision: 1})
-	require.NoError(t, err)
-	survivor, err := s.CreatePerson(ctx, "Canonical Person", "operator")
-	require.NoError(t, err)
-	alias, err := s.CreatePerson(ctx, "Old Person", "operator")
-	require.NoError(t, err)
-	_, err = s.MergePersons(ctx, survivor.PersonID, alias.PersonID, "11111111-1111-4111-8111-111111111111", survivor.Revision, alias.Revision)
-	require.NoError(t, err)
+	survivor := mustPerson(t, s, "Canonical Person", "operator")
+	alias := mustPerson(t, s, "Old Person", "operator")
+	mustMergePersons(t, s, survivor.PersonID, alias.PersonID, "11111111-1111-4111-8111-111111111111", survivor.Revision, alias.Revision)
 
 	resolved, err := s.ResolveCustodian(ctx, assignment.AssignmentID, alias.PersonID, assignment.Revision)
 	require.NoError(t, err)
@@ -354,10 +331,9 @@ func checkOperatorPackageCustodianDoesNotReplaceSenderPrimary(t *testing.T, newS
 	pkg, node := seedReceivedPackage(t, s, "operator-custodian")
 	commitReceivedLabel(t, s, pkg, node.CurrentVersionID, "CUS000020")
 	scope := CustodianScope{Kind: "package", PackageID: pkg.PackageID}
-	_, err := s.SetCustodian(ctx, CustodianRequest{Scope: scope, RawLabel: "Sender Owner", Rank: "primary",
+	mustSetCustodian(t, s, CustodianRequest{Scope: scope, RawLabel: "Sender Owner", Rank: "primary",
 		Basis: "package_column", SourceRef: "CUSTODIAN", IfMatchRevision: 1})
-	require.NoError(t, err)
-	_, err = s.SetOperatorPackageCustodian(ctx, CustodianRequest{Scope: scope, RawLabel: "Operator Owner",
+	_, err := s.SetOperatorPackageCustodian(ctx, CustodianRequest{Scope: scope, RawLabel: "Operator Owner",
 		Rank: "primary", Basis: "operator_assigned", SourceRef: "operator", IfMatchRevision: 1})
 	require.ErrorIs(t, err, ErrCustodianConflict)
 }
@@ -368,14 +344,10 @@ func checkPeopleByDisplayNameEvidenceVisibility(t *testing.T, newStore func(*tes
 	s := newStore(t)
 	ctx := t.Context()
 	hidden := browsePhotoNode(t, s, "hidden.jpg", fakeHash("search-hidden"), "image/jpeg")
-	asset, err := s.PhotoAssetForNode(ctx, hidden.ID)
-	require.NoError(t, err)
+	asset := mustAssetOf(t, s, hidden.ID)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-	_, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
-	require.NoError(t, err)
-	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
-	require.NoError(t, err)
-	unlocked := WithPhotoHiddenToken(ctx, token)
+	mustHideAsset(t, s, asset.ID, asset.Revision, true)
+	unlocked := unlockedContext(ctx, t, s, "synthetic-passcode")
 	t.Run("suppression retains visible non-blind-copy evidence", func(t *testing.T) {
 		visible := browsePhotoNode(t, s, "suppressed-visible.jpg", fakeHash("suppressed-visible"), "image/jpeg")
 		for _, tc := range []struct {
@@ -387,9 +359,8 @@ func checkPeopleByDisplayNameEvidenceVisibility(t *testing.T, newStore func(*tes
 			{"Blind Copy", "blind_copy", visible.CurrentVersionID, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				person, err := s.CreatePerson(ctx, tc.name, "operator")
-				require.NoError(t, err)
-				_, err = s.AssertDocumentPerson(unlocked, PersonDocumentAssertion{ContentVersionID: tc.version, PersonID: person.PersonID, Role: tc.role, Action: "suppress", Revision: 1})
+				person := mustPerson(t, s, tc.name, "operator")
+				_, err := s.AssertDocumentPerson(unlocked, PersonDocumentAssertion{ContentVersionID: tc.version, PersonID: person.PersonID, Role: tc.role, Action: "suppress", Revision: 1})
 				require.NoError(t, err)
 				people, _, err := s.PeopleByDisplayName(ctx, tc.name, "", "", 10, true, PeopleSearchOptions{})
 				require.NoError(t, err)
@@ -412,9 +383,8 @@ func checkPeopleByDisplayNameEvidenceVisibility(t *testing.T, newStore func(*tes
 				if version == hidden.CurrentVersionID {
 					prefix = "Alex A"
 				}
-				p, err := s.CreatePerson(ctx, prefix+action+version, "operator")
-				require.NoError(t, err)
-				_, err = s.AssertDocumentPerson(unlocked, PersonDocumentAssertion{ContentVersionID: version, PersonID: p.PersonID, Role: "depicted", Action: action, Revision: 1})
+				p := mustPerson(t, s, prefix+action+version, "operator")
+				_, err := s.AssertDocumentPerson(unlocked, PersonDocumentAssertion{ContentVersionID: version, PersonID: p.PersonID, Role: "depicted", Action: action, Revision: 1})
 				require.NoError(t, err)
 				if version == hidden.CurrentVersionID {
 					if action == "assert" {
@@ -439,17 +409,14 @@ func checkPeopleByDisplayNameEvidenceVisibility(t *testing.T, newStore func(*tes
 		require.Equal(t, hiddenOnlyID, withHiddenPhoto[0].PersonID)
 	})
 	t.Run("visible evidence retains a hidden person", func(t *testing.T) {
-		retainedHidden, err := s.CreatePerson(ctx, "Hidden Ada", "operator")
-		require.NoError(t, err)
+		retainedHidden := mustPerson(t, s, "Hidden Ada", "operator")
 		mark, err := s.MarkPersonInPhoto(unlocked, hidden.CurrentVersionID, retainedHidden.PersonID, "")
 		require.NoError(t, err)
-		retainedHidden, _, err = s.PersonByID(ctx, retainedHidden.PersonID)
-		require.NoError(t, err)
-		_, err = s.AddPersonIdentity(ctx, retainedHidden.PersonID, retainedHidden.Revision, PersonIdentity{
+		retainedHidden = mustPersonByID(t, s, retainedHidden.PersonID)
+		mustAddIdentity(t, s, retainedHidden.PersonID, retainedHidden.Revision, PersonIdentity{
 			Kind: "email", ValueDisplay: "ada@example.test", Origin: "operator",
 			EvidenceKind: "operator_assertion", EvidenceID: "visible-derived-author", Confidence: "operator_asserted",
 		})
-		require.NoError(t, err)
 		derivedVersion := seedDocumentPeopleEvent(t, s, "visible-person-author.txt", "d9", nil)
 		derived := publishLifecycleDocumentPeople(t, s, derivedVersion.ID)
 		require.Equal(t, retainedHidden.PersonID, derived.PersonID)
@@ -486,11 +453,9 @@ func checkPeopleByDisplayNameEvidenceVisibility(t *testing.T, newStore func(*tes
 			version := seedDocumentPeopleEvent(t, s, "retained-person.txt", "d9", nil)
 			person := publishLifecycleDocumentPeople(t, s, version.ID)
 			if state == "stale" {
-				_, _, err := s.ReplaceContent(ctx, version.NodeID, UnconditionalRev, fakeHash("e9"), 1, "text/plain")
-				require.NoError(t, err)
+				mustReplace(t, s, version.NodeID, UnconditionalRev, fakeHash("e9"), 1, "text/plain")
 			} else {
-				_, _, err := s.Trash(ctx, version.NodeID, UnconditionalRev)
-				require.NoError(t, err)
+				mustTrash(t, s, version.NodeID, UnconditionalRev)
 			}
 			var retained int
 			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM document_people WHERE person_id=$1`, person.PersonID).Scan(&retained))
@@ -515,24 +480,21 @@ func checkPeopleByDisplayNameEvidenceVisibility(t *testing.T, newStore func(*tes
 				ActorKey: "email:" + address, Address: address, DisplayName: name,
 				Claim: name, Role: "author", Sensitive: sensitive,
 			}})
-			input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
-			require.NoError(t, err)
+			input := mustPeopleInputs(t, s, version.ID)
 			require.Len(t, input.Actors, 1)
 			require.Equal(t, sensitive, input.Actors[0].Sensitive)
 			versions = append(versions, version.ID)
 		}
 		for _, stage := range []string{"pending", "failed", "published"} {
 			for _, versionID := range versions {
-				input, err := s.PrepareDocumentPeopleInputs(ctx, versionID)
-				require.NoError(t, err)
+				input := mustPeopleInputs(t, s, versionID)
 				switch stage {
 				case "failed":
 					require.NoError(t, s.MarkDocumentPeopleFailed(ctx, input, "derivation_failed"))
 				case "published":
 					publication := documentPeoplePublicationForInput(t, input)
 					publication.People.Edges[0].Sensitive = input.Actors[0].Sensitive
-					_, err = s.PublishDocumentPeople(ctx, publication)
-					require.NoError(t, err)
+					mustPublishPeople(t, s, publication)
 					if input.Actors[0].Sensitive {
 						sensitiveID = publication.People.Edges[0].PersonID
 					} else {
@@ -566,15 +528,12 @@ func checkPeopleByDisplayNameOperatorCandidateAcceptance(t *testing.T, newStore 
 	s := newStore(t)
 	ctx := t.Context()
 	version := seedDocumentPeopleEvent(t, s, "candidate.txt", "b2", []document.DocumentEventActorV1{{ActorKey: "name_alias:alex sensitive", DisplayName: "Alex Sensitive", Claim: "Alex Sensitive", Role: "author", Sensitive: true}})
-	_, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
-	require.NoError(t, err)
+	mustPeopleInputs(t, s, version.ID)
 	candidates, _, err := s.PersonCandidates(ctx, "open", 10, 0)
 	require.NoError(t, err)
 	require.Len(t, candidates, 1)
-	decided, err := s.DecidePersonCandidate(ctx, nil, CandidateDecision{CandidateID: candidates[0].CandidateID, Action: "new_person", ExpectedRevision: candidates[0].Revision})
-	require.NoError(t, err)
-	assertions, err := s.DocumentPersonAssertions(ctx, version.ID)
-	require.NoError(t, err)
+	decided := mustDecideCandidate(t, s, CandidateDecision{CandidateID: candidates[0].CandidateID, Action: "new_person", ExpectedRevision: candidates[0].Revision})
+	assertions := mustAssertions(t, s, version.ID)
 	require.Len(t, assertions, 1)
 	require.Equal(t, "author", assertions[0].Role)
 	browser, _, err := s.PeopleByDisplayName(ctx, "Alex Sensitive", "", "", 10, true, PeopleSearchOptions{})
@@ -589,8 +548,7 @@ func checkPeopleByDisplayNameMatchesWordPrefixes(t *testing.T, newStore func(*te
 	s := newStore(t)
 	ctx := t.Context()
 	for _, name := range []string{"John Smith", "Smith Jones", "Alice Smith", "Grace Hopper", "GRACE Murray Hopper", "Straße", "STRASSE", "Rate %_One"} {
-		_, err := s.CreatePerson(ctx, name, "operator")
-		require.NoError(t, err)
+		mustPerson(t, s, name, "operator")
 	}
 	page, _, err := s.PeopleByDisplayName(ctx, "Smith", "", "", 1, false, PeopleSearchOptions{})
 	require.NoError(t, err)
@@ -628,12 +586,9 @@ func checkPeopleSearchIdentityLabelsRespectEvidenceVisibility(t *testing.T, newS
 	visible := browsePhotoNode(t, s, "identity-visible.jpg", fakeHash("identity-visible"), "image/jpeg")
 	hidden := browsePhotoNode(t, s, "identity-hidden.jpg", fakeHash("identity-hidden"), "image/jpeg")
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-	asset, err := s.PhotoAssetForNode(ctx, hidden.ID)
-	require.NoError(t, err)
-	_, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
-	require.NoError(t, err)
-	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
-	require.NoError(t, err)
+	asset := mustAssetOf(t, s, hidden.ID)
+	mustHideAsset(t, s, asset.ID, asset.Revision, true)
+	unlocked := unlockedContext(ctx, t, s, "synthetic-passcode")
 	for index, test := range []struct {
 		name, kind, value, origin, scopeKind, scopeValue, expected string
 		sensitive, hidden                                          bool
@@ -652,21 +607,16 @@ func checkPeopleSearchIdentityLabelsRespectEvidenceVisibility(t *testing.T, newS
 		{name: "unscoped", kind: "handle", value: "chat/user-a", origin: "operator"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			person, err := s.CreatePerson(ctx, "Alex "+test.name, "operator")
-			require.NoError(t, err)
-			_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: visible.CurrentVersionID, PersonID: person.PersonID, Role: "depicted", Action: "assert", Revision: 1})
-			require.NoError(t, err)
-			person, _, err = s.PersonByID(ctx, person.PersonID)
-			require.NoError(t, err)
-			_, err = s.AddPersonIdentity(ctx, person.PersonID, person.Revision, PersonIdentity{
+			person := mustPerson(t, s, "Alex "+test.name, "operator")
+			mustAssertPerson(t, s, PersonDocumentAssertion{ContentVersionID: visible.CurrentVersionID, PersonID: person.PersonID, Role: "depicted", Action: "assert", Revision: 1})
+			person = mustPersonByID(t, s, person.PersonID)
+			mustAddIdentity(t, s, person.PersonID, person.Revision, PersonIdentity{
 				Kind: test.kind, ValueDisplay: test.value, Origin: test.origin, ScopeKind: test.scopeKind, ScopeValue: test.scopeValue,
 				EvidenceKind: "source_metadata", EvidenceID: "identity-source", Confidence: "exact_identifier",
 			})
-			require.NoError(t, err)
 			for _, identity := range test.additional {
 				person.Revision++
-				_, err = s.AddPersonIdentity(ctx, person.PersonID, person.Revision, identity)
-				require.NoError(t, err)
+				mustAddIdentity(t, s, person.PersonID, person.Revision, identity)
 			}
 			if test.name != "unsupported" && test.origin != "operator" {
 				version := seedDocumentPeopleEvent(t, s, test.name+".txt", fmt.Sprintf("d%x", index), []document.DocumentEventActorV1{{
@@ -674,17 +624,15 @@ func checkPeopleSearchIdentityLabelsRespectEvidenceVisibility(t *testing.T, newS
 					Claim: person.DisplayName, Role: "author", Sensitive: test.sensitive,
 				}})
 				if test.hidden {
-					asset, err := s.PhotoAssetForNode(WithPhotoHiddenToken(ctx, token), hidden.ID)
+					asset, err := s.PhotoAssetForNode(unlocked, hidden.ID)
 					require.NoError(t, err)
-					_, err = s.AttachPhotoFile(WithPhotoHiddenToken(ctx, token), asset.ID, asset.Revision, version.NodeID, PhotoRoleSidecar, &asset.Files[0].ID)
+					_, err = s.AttachPhotoFile(unlocked, asset.ID, asset.Revision, version.NodeID, PhotoRoleSidecar, &asset.Files[0].ID)
 					require.NoError(t, err)
 				}
 				if test.sensitive {
-					_, err = s.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: person.PersonID, Role: "recipient", Action: "assert", Revision: 1})
-					require.NoError(t, err)
+					mustAssertPerson(t, s, PersonDocumentAssertion{ContentVersionID: version.ID, PersonID: person.PersonID, Role: "recipient", Action: "assert", Revision: 1})
 				}
-				input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
-				require.NoError(t, err)
+				input := mustPeopleInputs(t, s, version.ID)
 				publication := documentPeoplePublicationForInput(t, input)
 				publication.People.Edges[0].Sensitive = test.sensitive
 				if test.sensitive {
@@ -694,8 +642,7 @@ func checkPeopleSearchIdentityLabelsRespectEvidenceVisibility(t *testing.T, newS
 						Basis: "operator_assigned", Confidence: "operator_asserted", ClaimCount: 1,
 					})
 				}
-				_, err = s.PublishDocumentPeople(ctx, publication)
-				require.NoError(t, err)
+				mustPublishPeople(t, s, publication)
 			}
 			for _, options := range []PeopleSearchOptions{{}, {PhotoSummary: true}, {RecentFirst: true}, {PhotoSummary: true, RecentFirst: true}} {
 				page, _, err := s.PeopleByDisplayName(ctx, person.DisplayName, "", "", 10, true, options)
@@ -703,7 +650,7 @@ func checkPeopleSearchIdentityLabelsRespectEvidenceVisibility(t *testing.T, newS
 				require.Len(t, page, 1)
 				require.Equal(t, test.expected, page[0].IdentityLabel)
 				if test.hidden {
-					page, _, err = s.PeopleByDisplayName(WithPhotoHiddenToken(ctx, token), person.DisplayName, "", "", 10, true, options)
+					page, _, err = s.PeopleByDisplayName(unlocked, person.DisplayName, "", "", 10, true, options)
 					require.NoError(t, err)
 					require.Equal(t, test.value, page[0].IdentityLabel)
 				}
