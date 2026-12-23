@@ -114,7 +114,8 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			files = append(files, *fileRef)
 		}
 	}
-	for index, image := range in.Images {
+	for index := range in.Images {
+		image := &in.Images[index]
 		if err := ctx.Err(); err != nil {
 			return files, diagnostics, err
 		}
@@ -136,6 +137,12 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			}
 		}
 		volume, exists := volumes[image.Volume]
+		// A directory inside the volume can have the same name as the volume.
+		if prefix, rest := splitVolumePrefix(image.RelPath, volumes); exists && prefix == image.Volume {
+			if _, err := in.Resolver.nameFor(volume, image.RelPath); errors.Is(err, ErrUnsafeReference) {
+				image.RelPath = rest
+			}
+		}
 		ref := FileRef{Role: "page_image", Volume: image.Volume, RelPath: image.RelPath, Declared: image.RelPath}
 		var err error
 		if exists {
