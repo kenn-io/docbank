@@ -74,7 +74,8 @@ install: frontend
 clean:
 	rm -rf bin
 	find internal/web/dist -mindepth 1 ! -name .keep -exec rm -rf {} +
-	rm -rf frontend/dist
+	rm -rf frontend/dist frontend/node_modules docs/.venv .cache/golangci-lint
+	rm -f custom-gcl
 
 TEST_PACKAGES ?= ./...
 TEST_RUN_ARG = $(if $(filter undefined,$(origin TEST_RUN)),,-run '$(subst ','"'"',$(value TEST_RUN))')
