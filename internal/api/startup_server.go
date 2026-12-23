@@ -1,6 +1,8 @@
 package api
 
 import (
+	"html"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -18,6 +20,34 @@ import (
 
 // ProblemVaultUpgrading identifies requests rejected while the vault upgrades.
 const ProblemVaultUpgrading = "vault_upgrading"
+
+// upgradingPage stands in for the web application during an upgrade. Its
+// colors match the application's default theme.
+const upgradingPage = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Docbank</title>
+  <style>
+    body { margin: 0; padding: 20vh 24px; text-align: center; font-family: system-ui, sans-serif;
+      line-height: 1.45; background: #f0f0ee; color: #17191c; }
+    h1 { margin: 0 0 8px; font-size: 1.5rem; }
+    p { margin: 0; color: #42454c; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #0c0d10; color: #f2f2f4; }
+      p { color: #b2b7c4; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Upgrading your vault</h1>
+  <p>This page opens when it's done.</p>
+  <script src="{{reload}}"></script>
+</body>
+</html>
+`
 
 // StartupDeps configures the lightweight readiness server used while a daemon
 // runs a released-schema database upgrade in the background before the full
@@ -42,6 +72,7 @@ type StartupDeps struct {
 // NewStartupServer builds an HTTP server that serves daemon readiness,
 // ownership challenge, shutdown, and job-status routes while returning 503
 // Service Unavailable for vault routes until background startup completes.
+// Web application addresses answer with a page that reloads itself until then.
 func NewStartupServer(d StartupDeps) *Server {
 	if d.Cfg.Server.APIKey == "" {
 		panic("api: NewStartupServer requires a non-empty Cfg.Server.APIKey")
@@ -102,7 +133,7 @@ func NewStartupServer(d StartupDeps) *Server {
 		})
 		writeJSON(w, http.StatusOK, list)
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	unavailable := func(w http.ResponseWriter, r *http.Request) {
 		if d.Status != nil {
 			if failed, code, detail := d.Status(); failed {
 				if code == "" {
@@ -119,7 +150,30 @@ func NewStartupServer(d StartupDeps) *Server {
 		w.Header().Set("Retry-After", "2")
 		writeError(w, NewError(http.StatusServiceUnavailable, ProblemVaultUpgrading,
 			"vault database schema upgrade is running in the background; check /api/v1/jobs and retry once ready"))
-	})
+	}
+	mux.HandleFunc("/", unavailable)
+	if d.Cfg.Web.Enabled {
+		loginOrigin := ""
+		if s.webSessions.login != nil {
+			loginOrigin = s.webSessions.login.origin
+		}
+		page := strings.Replace(upgradingPage, "{{reload}}",
+			html.EscapeString(d.Cfg.Web.BasePath+upgradeReloadPath), 1)
+		handleWebPages(mux, func(w http.ResponseWriter, r *http.Request) {
+			if d.Status != nil {
+				if failed, _, _ := d.Status(); failed {
+					unavailable(w, r)
+					return
+				}
+			}
+			setWebHeaders(w, "'self'", d.WebURL, loginOrigin)
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, page)
+		})
+	}
 
 	var h http.Handler = mux
 	h = authMiddleware(h, d.Cfg.Server.APIKey, s.webSessions, s.masterOwner)

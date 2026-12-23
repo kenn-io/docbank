@@ -28,6 +28,9 @@ const (
 	webMapTilePath  = "/api/daemon/web-map-tiles"
 	mapTileTimeout  = 10 * time.Second
 	mapTileMaxBytes = 2 << 20
+	// A Refresh header only jumps within the page when the address has a
+	// fragment, so the upgrade page reloads itself from this script.
+	upgradeReloadPath = "/assets/upgrade-reload.js"
 )
 
 // webMapTiles exposes the provider host and kind while keeping its keyed URL server-side.
@@ -64,36 +67,7 @@ func registerWeb(mux *http.ServeMux, enabled bool, webURL, loginOrigin, basePath
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)
 	}
-	mux.HandleFunc("GET /{$}", index)
-	for _, path := range documentPages {
-		mux.HandleFunc("GET "+path, index)
-	}
-	mux.HandleFunc("GET /photos", index)
-	mux.HandleFunc("GET /photos/hidden", index)
-	mux.HandleFunc("GET /photos/map", index)
-	mux.HandleFunc("GET /photos/map/{set_id}", func(w http.ResponseWriter, r *http.Request) {
-		if !isPhotoMapPage(r.URL.Path) {
-			http.NotFound(w, r)
-			return
-		}
-		index(w, r)
-	})
-	mux.HandleFunc("GET /photos/people", index)
-	mux.HandleFunc("GET /photos/albums", index)
-	mux.HandleFunc("GET /photos/albums/{set_id}", func(w http.ResponseWriter, r *http.Request) {
-		if !isPhotoAlbumPage(r.URL.Path) {
-			http.NotFound(w, r)
-			return
-		}
-		index(w, r)
-	})
-	mux.HandleFunc("GET /vaults/{provider}/{vault_id}", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.EscapedPath() != r.URL.Path || !isHostedVaultPage(r.URL.Path) {
-			http.NotFound(w, r)
-			return
-		}
-		index(w, r)
-	})
+	handleWebPages(mux, index)
 	if tiles.TileURL != "" {
 		tileClient, err := newMapTileClient(tiles)
 		if err != nil {
@@ -109,6 +83,48 @@ func registerWeb(mux *http.ServeMux, enabled bool, webURL, loginOrigin, basePath
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		static.ServeHTTP(w, r)
 	}))
+}
+
+// handleWebPages serves page at every address the web application owns. It also
+// serves the upgrade page's script, which the full server keeps serving so a
+// page loaded just before startup finishes still reloads.
+func handleWebPages(mux *http.ServeMux, page http.HandlerFunc) {
+	mux.HandleFunc("GET "+upgradeReloadPath, func(w http.ResponseWriter, _ *http.Request) {
+		setWebHeaders(w, "'self'")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = io.WriteString(w, "setTimeout(() => location.reload(), 2000);\n")
+	})
+	mux.HandleFunc("GET /{$}", page)
+	for _, path := range documentPages {
+		mux.HandleFunc("GET "+path, page)
+	}
+	mux.HandleFunc("GET /photos", page)
+	mux.HandleFunc("GET /photos/hidden", page)
+	mux.HandleFunc("GET /photos/map", page)
+	mux.HandleFunc("GET /photos/map/{set_id}", func(w http.ResponseWriter, r *http.Request) {
+		if !isPhotoMapPage(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+		page(w, r)
+	})
+	mux.HandleFunc("GET /photos/people", page)
+	mux.HandleFunc("GET /photos/albums", page)
+	mux.HandleFunc("GET /photos/albums/{set_id}", func(w http.ResponseWriter, r *http.Request) {
+		if !isPhotoAlbumPage(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+		page(w, r)
+	})
+	mux.HandleFunc("GET /vaults/{provider}/{vault_id}", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() != r.URL.Path || !isHostedVaultPage(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+		page(w, r)
+	})
 }
 
 func configureWebMap(indexHTML []byte, tiles config.MapTilesConfig) []byte {
