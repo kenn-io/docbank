@@ -75,7 +75,20 @@ func newClient(t *testing.T, clientKey string) (*daemonconn.Connection, *store.S
 }
 
 // serverRequests counts the API requests a test server is still handling.
-type serverRequests struct{ active sync.WaitGroup }
+type serverRequests struct {
+	active                       sync.WaitGroup
+	pauseNextStreamUntilCanceled atomic.Bool
+}
+
+type pauseAfterFlush struct {
+	http.ResponseWriter
+	done <-chan struct{}
+}
+
+func (w pauseAfterFlush) Flush() {
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	<-w.done
+}
 
 // waitIdle blocks until every request the server has started has returned,
 // including requests the client already abandoned.
@@ -113,6 +126,9 @@ func newTrackedClient(
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.active.Add(1)
 		defer requests.active.Done()
+		if requests.pauseNextStreamUntilCanceled.Swap(false) {
+			w = pauseAfterFlush{w, r.Context().Done()}
+		}
 		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(ts.Close)
@@ -785,16 +801,17 @@ func TestBackupCreateStreamRoundTripAndTypedError(t *testing.T) {
 
 	cancelledTarget := filepath.Join(t.TempDir(), "cancelled-restore")
 	restoreCtx, cancelRestore := context.WithCancel(t.Context())
+	defer cancelRestore()
+	// Flushing progress doesn't mean the client has read it. Hold the restore
+	// at its first progress event until the server sees the client disconnect.
+	requests.pauseNextStreamUntilCanceled.Store(true)
 	_, err = c.BackupRestoreStream(restoreCtx, daemonconn.BackupRestoreOptions{
 		Repo: repoPath, Target: cancelledTarget, SnapshotID: snapshot.ID, Jobs: 1,
 	}, func(api.BackupProgress) { cancelRestore() })
-	require.Error(t, err)
+	require.ErrorIs(t, err, context.Canceled)
+	requests.waitIdle()
 	_, err = os.Stat(filepath.Join(cancelledTarget, "docbank.db"))
 	require.ErrorIs(t, err, os.ErrNotExist, "cancelled restore must not publish its database")
-	// The shared repo lock is released only after the aborted restore fully
-	// unwinds (target lease, staged files, durability passes), which its
-	// handler does before it returns.
-	requests.waitIdle()
 	lock, err = repo.AcquireExclusiveLock("restore-cancel-test", false)
 	require.NoError(t, err, "server-side cancellation must release the restore repository lock")
 	require.NoError(t, lock.Release())
