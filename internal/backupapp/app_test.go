@@ -1811,6 +1811,23 @@ func TestVersionedEditingRoundTripsPackedRevertSource(t *testing.T) {
 	require.NoError(t, restoredStore.Close())
 }
 
+// Seed cache-only snapshots from before RecordExtraction published renditions.
+// A rendition would give the source blob independent backup authority.
+func seedLegacyCachedText(t *testing.T, fixture *archiveFixture, hash, text string) {
+	t.Helper()
+	raw, err := fixture.metadata.SQLiteDriver().Open(filepath.Join(fixture.root, "docbank.db"), docsqlite.OpenOptions{
+		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, raw.Close()) }()
+	_, err = raw.ExecContext(t.Context(), `
+		INSERT INTO extracted_text(blob_hash, extractor, extractor_version, status, attempts, text, extracted_at)
+		VALUES (?, 'plain-text', 1, 'ok', 1, ?, '2026-08-22T12:00:00.000000000Z')`, hash, text)
+	require.NoError(t, err)
+	_, err = raw.ExecContext(t.Context(), `DELETE FROM text_extraction_queue WHERE blob_hash = ?`, hash)
+	require.NoError(t, err)
+}
+
 func TestPrunedVersionHistoryRoundTripsWithoutResurrection(t *testing.T) {
 	fixture := newArchiveFixture(t)
 	alpha := mustNodeAt(t, fixture.metadata, "/alpha.txt")
@@ -1830,14 +1847,8 @@ func TestPrunedVersionHistoryRoundTripsWithoutResurrection(t *testing.T) {
 	}))
 	currentVersion, err := fixture.metadata.ContentVersionByID(t.Context(), replaced.CurrentVersionID)
 	require.NoError(t, err)
-	require.NoError(t, fixture.metadata.RecordExtraction(t.Context(), store.ExtractionResult{
-		BlobHash: prunedBlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "stale pruned extraction",
-	}))
-	require.NoError(t, fixture.metadata.RecordExtraction(t.Context(), store.ExtractionResult{
-		BlobHash: currentVersion.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "live retained extraction",
-	}))
+	seedLegacyCachedText(t, fixture, prunedBlobHash, "stale pruned extraction")
+	seedLegacyCachedText(t, fixture, currentVersion.BlobHash, "live retained extraction")
 	pruned, err := fixture.metadata.PruneContentVersions(t.Context(), alpha.ID, replaced.Revision,
 		store.VersionPruneSelector{AllPrior: true}, true)
 	require.NoError(t, err)
@@ -2676,10 +2687,7 @@ func TestPlacementRestoreDoesNotMigrateLegacySnapshotBeforePublication(t *testin
 	// manifest cannot contain derivative_authority.
 	fixture := newArchiveFixture(t)
 	alpha := mustNodeAt(t, fixture.metadata, "/alpha.txt")
-	require.NoError(t, fixture.metadata.RecordExtraction(t.Context(), store.ExtractionResult{
-		BlobHash: alpha.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "synthetic legacy searchable text",
-	}))
+	seedLegacyCachedText(t, fixture, alpha.BlobHash, "synthetic legacy searchable text")
 	wantMetadata := exportMetadata(t, fixture.metadata)
 
 	repo, err := backup.Init(filepath.Join(t.TempDir(), "legacy-placement-repo"))

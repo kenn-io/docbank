@@ -86,7 +86,8 @@ func TestAnswerQuestionTermsRecoverLexicalPassage(t *testing.T) {
 		}
 		var results []api.DocumentSearchResult
 		for _, hit := range hits {
-			results = append(results, api.DocumentSearchResult{NodeID: hit.Node.ID, ContentVersionID: hit.Node.CurrentVersionID, Path: hit.Path, Excerpt: hit.Excerpt, Evidence: []api.DocumentEvidenceReference{{Kind: hit.EvidenceKind}}})
+			evidence := api.DocumentEvidenceReference{Kind: hit.EvidenceKind, BuildID: hit.BuildID, SegmentID: hit.SegmentID}
+			results = append(results, api.DocumentSearchResult{NodeID: hit.Node.ID, ContentVersionID: hit.Node.CurrentVersionID, Path: hit.Path, Excerpt: hit.Excerpt, Evidence: []api.DocumentEvidenceReference{evidence}})
 		}
 		return answerTermsSearchReport(req, results...), nil
 	}
