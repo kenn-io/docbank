@@ -781,6 +781,21 @@ func TestClientRetriesUnsentUpload(t *testing.T) {
 	}
 }
 
+func TestClientTreatsLostUploadReplyAsAmbiguousSubmission(t *testing.T) {
+	fixture := newFixture(t, "pdf", "application/pdf", "ambiguous.pdf", []byte("synthetic PDF bytes"))
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		_, err := io.Copy(io.Discard, request.Body)
+		assert.NoError(t, err)
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+	client := newClient(t, server.URL, fixture.descriptor, nil, server.Client())
+	_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
+	var failure *document.RenditionProviderError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, document.RenditionErrorAmbiguousSubmission, failure.Code())
+}
+
 func TestClientTreatsFailedUploadTransportAsAmbiguousSubmission(t *testing.T) {
 	fixture := newFixture(t, "pdf", "application/pdf", "ambiguous.pdf", []byte("synthetic PDF bytes"))
 	var consumed atomic.Bool
