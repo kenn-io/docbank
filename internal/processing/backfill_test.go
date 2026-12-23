@@ -582,6 +582,7 @@ func retryKeys(retries backfillRetrySet) []string {
 }
 
 func TestBackfillBatchesEmptyWakeScans(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -611,6 +612,7 @@ func TestBackfillBatchesEmptyWakeScans(t *testing.T) {
 }
 
 func TestBackfillWakesAfterIdleAndBatchesArrivals(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
