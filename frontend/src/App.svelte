@@ -3687,13 +3687,8 @@
   // A background refresh rereads every page the user has loaded, so none of their options vanish.
   async function listLoadedTagPages(session: string, listed: number) {
     const pages: Awaited<ReturnType<typeof generated.listTags>>[] = [];
-    let offset = 0;
-    do {
-      const page = await generated.listTags({ limit: 1000, offset }, { session });
-      pages.push(page);
-      if (!page.items.length) break;
-      offset += page.items.length;
-    } while (offset < listed);
+    for (let offset = 0; offset === 0 || offset < listed; offset += 1000)
+      pages.push(await generated.listTags({ limit: 1000, offset }, { session }));
     return { items: pages.flatMap((page) => page.items), total: pages.at(-1)!.total };
   }
   async function loadTagCatalog(append = false, quiet = false): Promise<void> {
