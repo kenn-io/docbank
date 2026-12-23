@@ -81,29 +81,29 @@ func (ing *Ingester) recordWatchedFile(ctx context.Context, watchName, destinati
 // sources whose file is still live keep recording edits. The import transaction checks tags again.
 func (ing *Ingester) admitWatchedSource(
 	ctx context.Context, watchName, destination, sourceRef string, tags []string,
-) (string, error) {
+) (store.WatchedTarget, error) {
 	sourceRef = filepath.ToSlash(sourceRef)
 	if sourceRef == "." || sourceRef == "" || path.IsAbs(sourceRef) ||
 		sourceRef == ".." || strings.HasPrefix(sourceRef, "../") ||
 		path.Clean(sourceRef) != sourceRef {
-		return "", fmt.Errorf("invalid watched source reference %q", sourceRef)
+		return store.WatchedTarget{}, fmt.Errorf("invalid watched source reference %q", sourceRef)
 	}
 	if err := validateSourcePath(sourceRef); err != nil {
-		return "", err
+		return store.WatchedTarget{}, err
 	}
 	if err := validateVirtualDestination(destination); err != nil {
-		return "", err
+		return store.WatchedTarget{}, err
 	}
 	target, err := ing.Store.WatchTarget(ctx, watchName, sourceRef)
 	if !errors.Is(err, store.ErrNotFound) {
-		return target.Name, err
+		return target, err
 	}
 	for _, name := range tags {
 		if _, err := ing.Store.ResolveWatchTag(ctx, name); err != nil {
-			return "", err
+			return store.WatchedTarget{}, err
 		}
 	}
-	return path.Base(sourceRef), nil
+	return store.WatchedTarget{Name: path.Base(sourceRef)}, nil
 }
 
 func validateVirtualDestination(destination string) error {
@@ -1801,7 +1801,7 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 }
 
 type pendingWatch struct {
-	targetName  string
+	target      store.WatchedTarget
 	queue       bool
 	source      watchSource
 	state       watchFileState
@@ -1822,19 +1822,19 @@ func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map
 		return w.ing.Blobs.WithMutation(ctx, func() error {
 			prepareBatch(pending, func(i int) (localFileContent, error) {
 				f := &batch[i]
-				name, err := w.ing.admitWatchedSource(ctx, cfg.Name, cfg.Destination, f.source.ref, cfg.Tags)
+				target, err := w.ing.admitWatchedSource(ctx, cfg.Name, cfg.Destination, f.source.ref, cfg.Tags)
 				if err != nil {
 					return localFileContent{}, err
 				}
-				f.targetName = name
+				f.target = target
 				return w.ing.prepareLocalFileWith(ctx, f.source.open, f.source.ref, nil, &f.state.fingerprint)
 			})
 			for i := range batch {
 				file := &pending[i]
 				if file.err == nil {
-					ref := batch[i].source.ref
-					batch[i].queue = w.QueueImport != nil && w.QueueImport(ctx, file.content.mimeType, batch[i].targetName)
-					batch[i].result, file.err = w.ing.recordWatchedFile(ctx, cfg.Name, cfg.Destination, ref, file.content, cfg.Tags, batch[i].queue)
+					f, content := &batch[i], file.content
+					f.queue = w.QueueImport != nil && !f.target.Matches(content.hash, content.size) && w.QueueImport(ctx, content.mimeType, f.target.Name)
+					f.result, file.err = w.ing.recordWatchedFile(ctx, cfg.Name, cfg.Destination, f.source.ref, content, cfg.Tags, f.queue)
 				}
 				if file.content.hash != "" {
 					file.err = mutationCleanupResult(file.err, w.ing.cleanupLoose(ctx, file.content.hash))

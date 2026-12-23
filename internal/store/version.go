@@ -480,7 +480,7 @@ func (s *Store) SyncWatchedContent(
 		if err != nil {
 			return err
 		}
-		if cursor.blobHash == blobHash && cursor.size == size {
+		if cursor.Matches(blobHash, size) {
 			if err := s.EnsureBlobTx(ctx, tx, blobHash, size, physical...); err != nil {
 				return fmt.Errorf("reconciling unchanged watched content: %w", err)
 			}
@@ -523,10 +523,20 @@ type watchSourceState struct {
 	size     int64
 }
 
-// WatchTarget returns the live file whose content a watched edit replaces.
-func (s *Store) WatchTarget(ctx context.Context, watchName, sourceRef string) (Node, error) {
-	_, node, err := watchTargetTx(ctx, s.db, watchName, sourceRef, s.postgresSchema != "")
-	return node, err
+func (s watchSourceState) Matches(hash string, size int64) bool {
+	return s.blobHash == hash && s.size == size
+}
+
+// WatchedTarget pairs the live file name with the last content seen by the watch.
+type WatchedTarget struct {
+	Name string
+	watchSourceState
+}
+
+// WatchTarget resolves a watched source before preparing its content.
+func (s *Store) WatchTarget(ctx context.Context, watchName, sourceRef string) (WatchedTarget, error) {
+	cursor, node, err := watchTargetTx(ctx, s.db, watchName, sourceRef, s.postgresSchema != "")
+	return WatchedTarget{Name: node.Name, watchSourceState: cursor}, err
 }
 
 // watchTargetTx resolves a recorded watched source to the live file its edits replace.
