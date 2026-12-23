@@ -156,7 +156,7 @@ func TestWatchEventRunnerCapturesObservableSaves(t *testing.T) {
 	source := writeTree(t, map[string]string{"notes.txt": "first"})
 	notifier := newFakeWatchNotificationSource(source)
 	commits := make(chan struct{}, 8)
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true,
 		SettleTime: config.Duration(30 * time.Second), ScanInterval: config.Duration(time.Hour),
 	}, func(_ context.Context, fn func() error) error {
@@ -166,7 +166,6 @@ func TestWatchEventRunnerCapturesObservableSaves(t *testing.T) {
 		}
 		return err
 	}, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	watcher.newNotifications = func(string, exclusions) (watchNotificationSource, error) { return notifier, nil }
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -179,8 +178,7 @@ func TestWatchEventRunnerCapturesObservableSaves(t *testing.T) {
 		for {
 			node, err := ing.Store.NodeByPath(t.Context(), "/archive/notes.txt")
 			if err == nil {
-				_, count, err := ing.Store.ContentVersions(t.Context(), node.ID, 10, 0)
-				require.NoError(t, err)
+				_, count := mustContentVersions(t, ing.Store, node.ID)
 				if count == want {
 					return
 				}
@@ -204,10 +202,8 @@ func TestWatchEventRunnerCapturesObservableSaves(t *testing.T) {
 	require.NoError(t, os.Rename(replacement, pathname))
 	notifier.Emit(pathname)
 	awaitVersions(3)
-	node, err := ing.Store.NodeByPath(t.Context(), "/archive/notes.txt")
-	require.NoError(t, err)
-	versions, total, err := ing.Store.ContentVersions(t.Context(), node.ID, 10, 0)
-	require.NoError(t, err)
+	node := mustNodeAt(t, ing.Store, "/archive/notes.txt")
+	versions, total := mustContentVersions(t, ing.Store, node.ID)
 	require.Equal(t, 3, total)
 	require.Len(t, versions, 3)
 }
@@ -216,7 +212,7 @@ func TestFolderWatchEventRunnerUsesSharedScanner(t *testing.T) {
 	source := writeTree(t, map[string]string{"notes.txt": "first"})
 	notifier := newFakeWatchNotificationSource(source)
 	contents := make(chan string, 8)
-	scanner, err := NewFolderScanner(config.WatchConfig{
+	scanner := mustFolderScanner(t, config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true,
 		SettleTime: config.Duration(30 * time.Second), ScanInterval: config.Duration(time.Hour),
 	}, func(ctx context.Context, file FolderFile) error {
@@ -233,7 +229,6 @@ func TestFolderWatchEventRunnerUsesSharedScanner(t *testing.T) {
 		contents <- string(data)
 		return nil
 	}, failOnReject(t))
-	require.NoError(t, err)
 	processed := make(chan struct{}, 8)
 	process := scanner.watcher.process
 	scanner.watcher.process = func(ctx context.Context, ref string, observation *watchObservation, open localFileOpener) error {
@@ -639,7 +634,7 @@ func TestPromptWatchNotificationFailureFallsBack(t *testing.T) {
 				source := writeTree(t, map[string]string{"notes.txt": "first", "nested/other.txt": "content"})
 				commits := make(chan struct{}, 8)
 				var logs strings.Builder
-				watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+				watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 					Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true,
 					SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(100 * time.Millisecond),
 				}, func(_ context.Context, fn func() error) error {
@@ -652,7 +647,6 @@ func TestPromptWatchNotificationFailureFallsBack(t *testing.T) {
 					}
 					return err
 				}, slog.New(slog.NewTextHandler(&logs, nil)))
-				require.NoError(t, err)
 				firstBackend := newFakeWatchBackend()
 				if tc.vanished {
 					firstBackend.addErr = func(name string) error {
@@ -687,8 +681,7 @@ func TestPromptWatchNotificationFailureFallsBack(t *testing.T) {
 				for {
 					node, err := ing.Store.NodeByPath(t.Context(), "/archive/notes.txt")
 					if err == nil {
-						_, count, err := ing.Store.ContentVersions(t.Context(), node.ID, 10, 0)
-						require.NoError(t, err)
+						_, count := mustContentVersions(t, ing.Store, node.ID)
 						if count == 1 {
 							break
 						}
@@ -715,8 +708,7 @@ func TestPromptWatchNotificationFailureFallsBack(t *testing.T) {
 				for {
 					node, err := ing.Store.NodeByPath(t.Context(), "/archive/notes.txt")
 					if err == nil {
-						_, count, err := ing.Store.ContentVersions(t.Context(), node.ID, 10, 0)
-						require.NoError(t, err)
+						_, count := mustContentVersions(t, ing.Store, node.ID)
 						if count == 2 {
 							break
 						}

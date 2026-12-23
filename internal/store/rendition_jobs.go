@@ -540,6 +540,9 @@ func (s *Store) EnqueueRenditionJob(
 	if err != nil {
 		return RenditionJob{}, RenditionJobWaiter{}, fmt.Errorf("enqueueing rendition job: %w", err)
 	}
+	if job.State == RenditionJobQueued {
+		s.renditionQueued.notify()
+	}
 	return job, waiter, nil
 }
 

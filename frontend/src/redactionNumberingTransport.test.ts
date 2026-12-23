@@ -17,24 +17,18 @@ afterEach(() => vi.restoreAllMocks());
 it("reads an advisory cursor bound to the selected namespace, including exhaustion", async () => {
   const fetch = vi.spyOn(globalThis, "fetch");
   for (const next of [3, 100]) {
-    fetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ namespace: ns, next_sequence: next })),
-    );
+    fetch.mockResolvedValueOnce(Response.json({ namespace: ns, next_sequence: next }));
     expect((await readBatesNamespaceDetail("tab", ns.namespace_id)).next_sequence).toBe(next);
   }
   for (const value of [0, 101, 1.5]) {
-    fetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ namespace: ns, next_sequence: value })),
-    );
+    fetch.mockResolvedValueOnce(Response.json({ namespace: ns, next_sequence: value }));
     await expect(readBatesNamespaceDetail("tab", ns.namespace_id)).rejects.toThrow();
   }
   fetch.mockResolvedValueOnce(
-    new Response(
-      JSON.stringify({
-        namespace: { ...ns, namespace_id: "22222222-2222-4222-8222-222222222222" },
-        next_sequence: 3,
-      }),
-    ),
+    Response.json({
+      namespace: { ...ns, namespace_id: "22222222-2222-4222-8222-222222222222" },
+      next_sequence: 3,
+    }),
   );
   await expect(readBatesNamespaceDetail("tab", ns.namespace_id)).rejects.toThrow();
 });

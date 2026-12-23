@@ -12,11 +12,9 @@ func checkDocumentCatalogSnapshotPostgres(t *testing.T) {
 	t.Helper()
 	s := newPostgresQueryStore(t)
 	ctx := t.Context()
-	folder, err := s.Mkdir(ctx, s.RootID(), "before")
-	require.NoError(t, err)
+	folder := mustDir(t, s, s.RootID(), "before")
 	for _, name := range []string{"a.txt", "B.txt", "é.txt"} {
-		_, err := s.CreateFile(ctx, folder.ID, name, fakeHash(name), 4, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, folder.ID, name, fakeHash(name), 4, "text/plain")
 	}
 
 	// Rename the selected folder and insert a document after path lookup.

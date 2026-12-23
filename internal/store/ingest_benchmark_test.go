@@ -31,16 +31,13 @@ func BenchmarkResolveIngestName(b *testing.B) {
 				require.NoError(b, err)
 				b.Cleanup(func() { require.NoError(b, s.Close()) })
 				for i := range siblings {
-					_, err := s.CreateFile(b.Context(), s.RootID(), fmt.Sprintf("file-%06d.bin", i),
+					mustFile(b, s, s.RootID(), fmt.Sprintf("file-%06d.bin", i),
 						fmt.Sprintf("%064x", i+1), 4096, "application/octet-stream")
-					require.NoError(b, err)
 				}
-				elsewhere, err := s.Mkdir(b.Context(), s.RootID(), "elsewhere")
-				require.NoError(b, err)
+				elsewhere := mustDir(b, s, s.RootID(), "elsewhere")
 				for i := range copies {
-					_, err := s.CreateFile(b.Context(), elsewhere.ID, fmt.Sprintf("copy-%06d.bin", i),
+					mustFile(b, s, elsewhere.ID, fmt.Sprintf("copy-%06d.bin", i),
 						shared, 4096, "application/octet-stream")
-					require.NoError(b, err)
 				}
 				tx, err := s.writeDB.BeginTx(b.Context(), nil)
 				require.NoError(b, err)
@@ -66,8 +63,7 @@ func BenchmarkResolveIngestNameSharedContent(b *testing.B) {
 			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
-			run, err := s.BeginIngest(b.Context(), "cli", "Synthetic identical files")
-			require.NoError(b, err)
+			run := mustIngestRun(b, s, "cli", "Synthetic identical files")
 			var first, last Node
 			for i := range siblings {
 				name := fmt.Sprintf("file-%06d.bin", i)

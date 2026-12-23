@@ -25,13 +25,10 @@ func checkDocumentWrites(t *testing.T, openStore func(*testing.T) *Store) {
 				_, err = s.EnableInitialAudit(ctx, plan)
 				require.NoError(t, err)
 			}
-			photo, err := s.CreateFile(ctx, s.RootID(), "photo.jpg", fakeHash("a3"), 4, "image/jpeg")
-			require.NoError(t, err)
+			photo := mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("a3"), 4, "image/jpeg")
 			// Exercise cursors beyond PostgreSQL's int4 range with a real file.
-			_, err = s.db.ExecContext(ctx, `INSERT INTO vault_changes(seq,kind,node_id,node_revision) VALUES(2147483648,'processed',$1,$2)`, photo.ID, photo.Revision)
-			require.NoError(t, err)
-			_, err = s.db.ExecContext(ctx, `DELETE FROM vault_changes WHERE seq=1`)
-			require.NoError(t, err)
+			mustExec(t, s.db, `INSERT INTO vault_changes(seq,kind,node_id,node_revision) VALUES(2147483648,'processed',$1,$2)`, photo.ID, photo.Revision)
+			mustExec(t, s.db, `DELETE FROM vault_changes WHERE seq=1`)
 			_, before, err := s.VaultChanges(ctx, "", 500)
 			require.NoError(t, err)
 			dir, path, err := s.MkdirPath(ctx, "/Documents")
@@ -51,8 +48,7 @@ func checkDocumentWrites(t *testing.T, openStore func(*testing.T) *Store) {
 			var rejectedBlobs int
 			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM blobs WHERE hash=$1`, fakeHash("b1")).Scan(&rejectedBlobs))
 			require.Zero(t, rejectedBlobs)
-			next, err := s.Mkdir(ctx, nested.ID, "Next")
-			require.NoError(t, err)
+			next := mustDir(t, s, nested.ID, "Next")
 			require.Equal(t, original.ID+1, next.ID, "failed insertion must not consume an audit node ID")
 			confirmed, err := s.ConfirmContentWithReceipt(ctx, original.ID, original.Revision, original.BlobHash, original.Size, original.MimeType)
 			require.NoError(t, err)
@@ -76,13 +72,10 @@ func checkDocumentWrites(t *testing.T, openStore func(*testing.T) *Store) {
 			require.Equal(t, int64(4), moved.Revision)
 			_, _, err = s.Move(ctx, moved.ID, nested.ID, "Next", moved.Revision)
 			require.ErrorIs(t, err, ErrExists)
-			unchanged, err := s.NodeByID(ctx, moved.ID)
-			require.NoError(t, err)
+			unchanged := mustNode(t, s, moved.ID)
 			require.Equal(t, moved, unchanged)
-			directory, err := s.NodeByID(ctx, dir.ID)
-			require.NoError(t, err)
-			_, _, err = s.Move(ctx, dir.ID, s.RootID(), "Archive", directory.Revision)
-			require.NoError(t, err)
+			directory := mustNode(t, s, dir.ID)
+			mustMove(t, s, dir.ID, s.RootID(), "Archive", directory.Revision)
 			childPath, err := s.Path(ctx, next.ID)
 			require.NoError(t, err)
 			require.Equal(t, "/Archive/Drafts/Next", childPath)
@@ -146,8 +139,7 @@ func checkDocumentPhotoMaintenancePostgres(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	source := newTestStore(t)
-	run, err := source.BeginIngest(ctx, "cli", "Synthetic photos")
-	require.NoError(t, err)
+	run := mustIngestRun(t, source, "cli", "Synthetic photos")
 	node, err := source.IngestFileExact(ctx, run, source.RootID(), "photo.jpg", fakeHash("a4"), 20, "image/jpeg", "/photos/photo.jpg", "2024-03-05T10:00:00Z")
 	require.NoError(t, err)
 	browsePhotoMetadata(t, source, node, "photo-exif", exifCapture("2024-06-10T12:00:00Z"))
@@ -167,8 +159,7 @@ func checkDocumentPhotoMaintenancePostgres(t *testing.T) {
 	require.Equal(t, "2024-06-10", original.Day)
 	for _, action := range []string{"replace", "revert"} {
 		for _, s := range []*Store{source, target} {
-			current, err := s.NodeByID(ctx, node.ID)
-			require.NoError(t, err)
+			current := mustNode(t, s, node.ID)
 			if action == "replace" {
 				_, _, err = s.ReplaceContent(ctx, node.ID, current.Revision, fakeHash("a5"), 8, "image/jpeg")
 			} else {
@@ -200,8 +191,7 @@ func checkDocumentSidecarWorkPostgres(t *testing.T) {
 	var sidecars [2]Node
 	for i, s := range []*Store{source, target} {
 		var err error
-		sidecars[i], err = s.CreateFile(ctx, s.RootID(), "capture.cr2.xmp", fakeHash("e5"), 4, "application/rdf+xml")
-		require.NoError(t, err)
+		sidecars[i] = mustFile(t, s, s.RootID(), "capture.cr2.xmp", fakeHash("e5"), 4, "application/rdf+xml")
 		targets, err := s.PhotoXMPTargetsAfter(ctx, "", 10)
 		require.NoError(t, err)
 		require.NotEmpty(t, targets, "a new sibling sidecar must requeue a settled original")
@@ -212,8 +202,7 @@ func checkDocumentSidecarWorkPostgres(t *testing.T) {
 	// Moving the unowned sidecar away restores the saved occupancy token and
 	// removes the queued work. This requires considering its OLD parent/name.
 	for i, s := range []*Store{source, target} {
-		_, _, err := s.Move(ctx, sidecars[i].ID, s.RootID(), "unpaired.xmp", sidecars[i].Revision)
-		require.NoError(t, err)
+		mustMove(t, s, sidecars[i].ID, s.RootID(), "unpaired.xmp", sidecars[i].Revision)
 		var queued int
 		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM photo_xmp_unsettled WHERE asset_id=$1`, asset.ID).Scan(&queued))
 		require.Zero(t, queued)
@@ -221,10 +210,8 @@ func checkDocumentSidecarWorkPostgres(t *testing.T) {
 	// Renaming the original changes its saved photo input even though none of
 	// its photo_files memberships change.
 	for _, s := range []*Store{source, target} {
-		current, err := s.NodeByID(ctx, raw.NodeID)
-		require.NoError(t, err)
-		_, _, err = s.Move(ctx, raw.NodeID, s.RootID(), "renamed.cr2", current.Revision)
-		require.NoError(t, err)
+		current := mustNode(t, s, raw.NodeID)
+		mustMove(t, s, raw.NodeID, s.RootID(), "renamed.cr2", current.Revision)
 		targets, err := s.PhotoXMPTargetsAfter(ctx, "", 10)
 		require.NoError(t, err)
 		require.Len(t, targets, 1)
@@ -238,9 +225,8 @@ func checkDocumentTextSuppressionPostgres(t *testing.T) {
 	ctx := t.Context()
 	source := newTestStore(t)
 	hash := fakeHash("f2")
-	node, err := source.CreateFile(ctx, source.RootID(), "purged.txt", hash, 4, "text/plain")
-	require.NoError(t, err)
-	_, err = source.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
+	node := mustFile(t, source, source.RootID(), "purged.txt", hash, 4, "text/plain")
+	_, err := source.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
 	require.NoError(t, err)
 	setup, owner, login := newTemplateDatabase(t)
 	target := openPostgresStore(t, owner, login)
@@ -259,8 +245,7 @@ func checkDocumentTextSuppressionPostgres(t *testing.T) {
 	require.Zero(t, queued)
 	require.Zero(t, searchable)
 	// Suppression belongs to the purged version, not all future uses of its bytes.
-	created, err := target.CreateFile(ctx, target.RootID(), "new.txt", hash, 4, "text/plain")
-	require.NoError(t, err)
+	created := mustFile(t, target, target.RootID(), "new.txt", hash, 4, "text/plain")
 	var version, queuedHash string
 	require.NoError(t, target.db.QueryRowContext(ctx, `SELECT version_id FROM text_searchable_versions`).Scan(&version))
 	require.Equal(t, created.CurrentVersionID, version)
@@ -301,8 +286,7 @@ func checkDocumentBlobPromotionPostgres(t *testing.T) {
 	refused, _, _, err := s.RevertContent(ctx, receipt.Node.ID, replacement.Node.Revision, receipt.Node.CurrentVersionID)
 	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
 	require.Zero(t, refused.ID)
-	current, err := s.NodeByID(ctx, receipt.Node.ID)
-	require.NoError(t, err)
+	current := mustNode(t, s, receipt.Node.ID)
 	require.Equal(t, replacement.Node, current)
 }
 
@@ -326,8 +310,7 @@ func checkDocumentReintroducedPackMappingsPostgres(t *testing.T) {
 		_, err = setup.ExecContext(ctx, `INSERT INTO documents.blob_pack_entries(blob_hash,store_id,pack_id,pack_offset,stored_len,raw_len,flags,crc32c) VALUES($1,$2,$3,$4,3,3,0,0)`, hash, storeID, packID, pack.MinEntryOffset)
 		require.NoError(t, err)
 	}
-	_, err = s.CreateFile(ctx, s.RootID(), "reintroduced.bin", hash, 3, "application/octet-stream")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "reintroduced.bin", hash, 3, "application/octet-stream")
 	for _, storeID := range []string{s.primaryStoreID, secondary} {
 		var entries, stored, raw, maxStored, maxRaw int64
 		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT live_entries,live_stored_bytes,live_raw_bytes,max_live_stored_len,max_live_raw_len FROM blob_packs WHERE store_id=$1`, storeID).Scan(&entries, &stored, &raw, &maxStored, &maxRaw))

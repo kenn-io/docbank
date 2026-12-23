@@ -11,19 +11,15 @@ import (
 func TestPersonActorKeysAreAcceptedByDocumentEvents(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	person, err := s.CreatePerson(t.Context(), "Ada", "operator")
-	require.NoError(t, err)
-	_, err = s.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, PersonIdentity{
+	person := mustPerson(t, s, "Ada", "operator")
+	mustAddIdentity(t, s, person.PersonID, person.Revision, PersonIdentity{
 		Kind: "handle", ValueDisplay: "chat/user-a", ScopeKind: "workspace", ScopeValue: "synthetic",
 		Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: "handle-claim", Confidence: "operator_asserted",
 	})
-	require.NoError(t, err)
-	person, _, err = s.PersonByID(t.Context(), person.PersonID)
-	require.NoError(t, err)
-	_, err = s.LinkExternalIdentity(t.Context(), PersonExternalIdentity{
+	person = mustPersonByID(t, s, person.PersonID)
+	mustLinkIdentity(t, s, PersonExternalIdentity{
 		PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic", UID: "person-a", UIDKind: "vcard_uid", UIDState: "current",
 	}, person.Revision)
-	require.NoError(t, err)
 	page, err := s.ActorKeysForPerson(t.Context(), PersonActorKeysRequest{PersonID: person.PersonID})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 2)

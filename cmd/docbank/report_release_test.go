@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json/v2"
 	"io"
 	"os"
 	"path/filepath"
@@ -16,12 +15,10 @@ func TestReportCLIRelease(t *testing.T) {
 	setupVaultHome(t)
 	summary, request := createCLIReport(t)
 	packet := filepath.Join(t.TempDir(), "report.zip")
-	_, err := runCLI(t, "search-export", "download", summary.ID, "--output", packet)
-	require.NoError(t, err)
+	mustCLI(t, "search-export", "download", summary.ID, "--output", packet)
 	before, err := os.ReadFile(packet)
 	require.NoError(t, err)
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
+	connection := daemonClient(t)
 	for range 7 {
 		_, err := connection.CreateTermReport(t.Context(), request)
 		require.NoError(t, err)
@@ -30,13 +27,9 @@ func TestReportCLIRelease(t *testing.T) {
 	code, ok := daemonconn.ProblemCode(err)
 	require.True(t, ok)
 	require.Equal(t, "report_capacity", code)
-	history, err := runCLI(t, "search-export", "history", "--json")
-	require.NoError(t, err)
-	output, err := runCLI(t, "search-export", "release", summary.ID, "--json")
-	require.NoError(t, err)
-	require.Equal(t, exitSuccess, commandExitCode(err, true))
-	var result map[string]any
-	require.NoError(t, json.Unmarshal([]byte(output), &result))
+	history := mustCLI(t, "search-export", "history", "--json")
+	output := mustCLI(t, "search-export", "release", summary.ID, "--json")
+	result := decodeJSON[map[string]any](t, output)
 	require.Equal(t, map[string]any{"report_id": summary.ID, "released": true}, result)
 	for _, operation := range []string{"show", "release"} {
 		_, err := runCLI(t, "search-export", operation, summary.ID)
@@ -46,8 +39,7 @@ func TestReportCLIRelease(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, "report_unavailable", code)
 	}
-	retainedHistory, err := runCLI(t, "search-export", "history", "--json")
-	require.NoError(t, err)
+	retainedHistory := mustCLI(t, "search-export", "history", "--json")
 	require.Equal(t, history, retainedHistory)
 	_, err = connection.CreateTermReport(t.Context(), request)
 	require.NoError(t, err, "release must free one shared owner slot")

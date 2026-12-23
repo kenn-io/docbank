@@ -135,7 +135,7 @@ func Calculate(ctx context.Context, budget Budget, frame Frame) (_ Result, err e
 		if dateErr != nil {
 			return Result{}, fmt.Errorf("member %d has invalid selected date: %w", index, dateErr)
 		}
-		included := false
+		included, leftOut := false, false
 		for row := range request.Terms {
 			eligible := !date.Before(dateStarts[row]) && !date.After(dateEnds[row])
 			result.Frame.Members[index].Eligible[row] = eligible
@@ -143,7 +143,12 @@ func Calculate(ctx context.Context, budget Budget, frame Frame) (_ Result, err e
 			if eligible {
 				included = true
 				chargeCoverageMember(&result.Frame.RowCoverage[row], member)
+			} else if member.RawMatches[row] {
+				leftOut = true
 			}
+		}
+		if leftOut && member.Selection.Mode == "automatic" && isFallbackDate(member.Selection) {
+			result.FallbackLeftOut++
 		}
 		if included {
 			chargeCoverageMember(&result.Frame.Coverage, member)
@@ -223,7 +228,11 @@ func chargeCoverageMember(coverage *Coverage, member Member) {
 	if member.Coverage.FamilyState != StateComplete {
 		coverage.IncompleteFamilies++
 	}
-	if member.Selection.Reason == "vault_addition" || member.Selection.Reason == "recorded_fallback" {
+	if isFallbackDate(member.Selection) {
 		coverage.FallbackDates++
 	}
+}
+
+func isFallbackDate(selection DateSelection) bool {
+	return selection.Reason == "vault_addition" || selection.Reason == "recorded_fallback"
 }

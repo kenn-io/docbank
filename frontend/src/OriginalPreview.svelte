@@ -10,8 +10,9 @@
     readVerifiedPreview,
     type DownloadProgress,
     type VerifiedPreview as Preview,
+    type ZIPEntryAuthority,
   } from "./download.js";
-  import { formatBytes } from "./format.js";
+  import { basename, formatBytes } from "./format.js";
   import { hostedVaultKey, isHostedBlockingError, type HostedVaultTarget } from "./hostedVault.js";
   import type { SelectedSource } from "./selectedSource.js";
   import { isMarkdown } from "./documentReader.js";
@@ -27,6 +28,8 @@
     review,
     onstatus,
     onbridge,
+    entry,
+    onverified,
   }: {
     session: string;
     hosted?: HostedVaultTarget;
@@ -38,6 +41,10 @@
     review?: ReaderReview;
     onstatus?: (status: ReaderReviewStatus) => void;
     onbridge?: (bridge: PDFReviewBridge) => void;
+    /** Shows this entry of the stored ZIP `source` instead of the source itself. */
+    entry?: ZIPEntryAuthority;
+    /** Reports the SHA-256 an entry's received bytes matched. */
+    onverified?: (sha256: string) => void;
   } = $props();
   let confirming = $state(false);
   let preview = $state<Preview | null>(null);
@@ -56,8 +63,10 @@
   onDestroy(revokePublishedURL);
 
   const previewKey = $derived(
-    `${hosted ? hostedVaultKey(hosted) : "local"}:${session}:${source.key}`,
+    `${hosted ? hostedVaultKey(hosted) : "local"}:${session}:${source.key}${entry ? `:zip:${entry.path}` : ""}`,
   );
+  const shownName = $derived(entry ? basename(entry.path) : source.name);
+  const shownSize = $derived(entry?.size ?? source.size);
   $effect(() => {
     const key = previewKey,
       revision = authorizationRevision;
@@ -71,7 +80,7 @@
       let current = true;
       revokePublishedURL();
       preview = null;
-      progress = { received: 0, total: source.size };
+      progress = { received: 0, total: shownSize };
       loading = true;
       error = "";
       void readVerifiedPreview(
@@ -83,6 +92,7 @@
           if (current) progress = next;
         },
         hosted,
+        entry,
       )
         .then((next) => {
           if (!current) {
@@ -92,6 +102,7 @@
           verifiedKey = key;
           preview = next;
           if (next.kind !== "text") publishedURL = next.url;
+          if (next.sha256) onverified?.(next.sha256);
         })
         .catch((cause: unknown) => {
           if (!current || (cause instanceof DOMException && cause.name === "AbortError")) return;
@@ -124,12 +135,12 @@
       <Spinner size={14} />
       <span
         >Verifying {formatBytes(progress?.received ?? 0)} / {formatBytes(
-          progress?.total ?? source.size,
+          progress?.total ?? shownSize,
         )}</span
       >
     </div>
   {:else if preview?.kind === "text"}
-    {#if isMarkdown(source)}
+    {#if isMarkdown({ name: shownName, mimeType: entry ? preview.mediaType : source.mimeType })}
       {#await import("./MarkdownPreview.svelte")}
         {@render loadingReader()}
       {:then module}
@@ -143,13 +154,13 @@
     {#await import("./PDFReader.svelte")}
       {@render loadingReader()}
     {:then module}
-      <module.default url={preview.url} name={source.name} {review} {onstatus} {onbridge} />
+      <module.default url={preview.url} name={shownName} {review} {onstatus} {onbridge} />
     {:catch}
       {@render readerUnavailable()}
     {/await}
   {:else if preview?.kind === "image"}
     <div class="image-frame" {@attach overlayScrollbars({ axis: "both", host: previewEl })}>
-      <img src={preview.url} alt={`Verified preview of ${source.name}`} />
+      <img src={preview.url} alt={`Verified preview of ${shownName}`} />
     </div>
   {:else if error}
     <p class="preview-unavailable" role="status">{error}</p>

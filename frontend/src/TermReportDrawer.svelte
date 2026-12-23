@@ -280,7 +280,7 @@
         : draft.all_documents
           ? "All documents"
           : `${draft.collection_ids?.length ?? 0} import${draft.collection_ids?.length === 1 ? "" : "s"}`,
-      draft.profile || "Default profile",
+      draft.profile || "All text",
       draft.timezone || "UTC",
       coverageOptions.find((option) => option.value === draft.coverage_mode)?.label ?? "",
     ].join(" · "),
@@ -733,7 +733,7 @@
             id="report-profile"
             value={draft.profile ?? ""}
             oninput={(value) => (draft.profile = value)}
-            placeholder="Default"
+            placeholder="All searchable text"
             block
           />
         </div>
@@ -1198,14 +1198,32 @@
     background: var(--bg-inset);
   }
   @media (max-width: 640px) {
+    .terms {
+      gap: var(--space-6);
+    }
     .term-row {
       grid-template-columns: minmax(0, 1fr) 28px;
     }
     .term-head {
       display: none;
     }
-    .term-row > span:first-child {
+    .term-row > span {
       grid-column: 1 / -1;
+    }
+    .term-row > span:has(~ span:nth-child(4):not(:empty)) {
+      grid-column: 1;
+    }
+    .term-row > span:nth-child(4) {
+      grid-column: 2;
+    }
+    .term-row > span:empty {
+      display: none;
+    }
+    .term-row :global(.kit-select-dropdown) {
+      max-width: none;
+    }
+    .term-row :global(.kit-date-range-picker) {
+      display: flex;
     }
   }
 </style>

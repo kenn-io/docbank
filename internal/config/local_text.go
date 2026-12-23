@@ -31,6 +31,7 @@ type LocalTextSelection struct {
 }
 
 type LocalTextServer struct {
+	APIKeyFile string `json:"api_key_file,omitempty"`
 	Server     string `json:"server"`
 	Model      string `json:"model"`
 	Dimensions int    `json:"dimensions"`

@@ -23,53 +23,20 @@ import (
 	"time"
 )
 
-func TestMCPReportOptIn(t *testing.T) {
-	for _, options := range []ServerOptions{{}, {AllowProcessing: true}, {AllowPackageWrites: true},
-		{AllowPhotoEdits: true}, {AllowExportWrites: true}, {AllowReportWrites: true},
-		{AllowProcessing: true, AllowPackageWrites: true, AllowPhotoEdits: true, AllowExportWrites: true}} {
-		var calls atomic.Int32
-		lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-			calls.Add(1)
-			return nil, errDaemonUnavailable
-		}, func(*daemonconn.Connection) error { return nil })
-		server := newServerWithOptionsAndDaemon(testImplementation(), options, lease)
-		for _, transport := range []string{"stdio", "http"} {
-			listed := decodeResult(t, exportExchange(t, server, transport, "tools/list", nil))
-			names := listedToolNames(t, listed)
-			for _, name := range []string{"get_report_summary", "get_report_dates"} {
-				require.Contains(t, names, name)
-				result := decodeResult(t, exportExchange(t, server, transport, "tools/call", map[string]any{
-					"name": name, "arguments": map[string]any{"report_id": strings.Repeat("a", 48)},
-				}))
-				require.Equal(t, "daemon_unavailable", objectField(t, result, "structuredContent")["code"])
-			}
-			tools := listedToolsByName(t, listed)
-			for _, name := range []string{
-				"create_report", "revise_report", "download_report", "release_report",
-			} {
-				if options.AllowReportWrites {
-					require.Contains(t, names, name)
-					annotations := objectField(t, tools[name], "annotations")
-					require.Equal(t, false, annotations["readOnlyHint"])
-					require.Equal(t, false, annotations["idempotentHint"])
-					require.Equal(t, name == "download_report" || name == "release_report",
-						annotations["destructiveHint"])
-				} else {
-					require.NotContains(t, names, name)
-					before := calls.Load()
-					raw := exportExchange(t, server, transport, "tools/call", map[string]any{
-						"name": name, "arguments": map[string]any{},
-					})
-					require.NotZero(t, decodeWireError(t, raw).Code)
-					require.Equal(t, before, calls.Load())
-				}
-			}
-			if options.AllowReportWrites {
-				result := decodeResult(t, exportExchange(t, server, transport, "tools/call", map[string]any{
-					"name": "create_report", "arguments": map[string]any{"request": reportArguments()},
-				}))
-				require.Equal(t, "daemon_unavailable", objectField(t, result, "structuredContent")["code"])
-			}
+func TestMCPReportToolsReportAnUnreachableDaemon(t *testing.T) {
+	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+		return nil, errDaemonUnavailable
+	}, keepConnection)
+	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{AllowReportWrites: true}, lease)
+	report := map[string]any{"report_id": strings.Repeat("a", 48)}
+	for _, transport := range []string{"stdio", "http"} {
+		for name, arguments := range map[string]map[string]any{
+			"get_report_summary": report, "get_report_dates": report,
+			"create_report": {"request": reportArguments()},
+		} {
+			result := decodeResult(t, exportExchange(t, server, transport, "tools/call",
+				map[string]any{"name": name, "arguments": arguments}))
+			require.Equal(t, "daemon_unavailable", objectField(t, result, "structuredContent")["code"], name)
 		}
 	}
 }

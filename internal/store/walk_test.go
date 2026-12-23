@@ -72,18 +72,10 @@ func TestWalkOrdersDuplicatePathsByNodeIDAndOptionallyIncludesTrash(t *testing.T
 func checkWalkOrdersDuplicatePathsByNodeIDAndOptionallyIncludesTrash(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	first, err := s.CreateFile(
-		t.Context(), s.RootID(), "same.txt", fakeHash("81"), 5, "text/plain",
-	)
-	require.NoError(t, err)
-	trashed, _, err := s.Trash(t.Context(), first.ID, first.Revision)
-	require.NoError(t, err)
-	live, err := s.CreateFile(
-		t.Context(), s.RootID(), "same.txt", fakeHash("82"), 4, "text/plain",
-	)
-	require.NoError(t, err)
-	root, err := s.NodeByID(t.Context(), s.RootID())
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "same.txt", fakeHash("81"), 5, "text/plain")
+	trashed := mustTrash(t, s, first.ID, first.Revision)
+	live := mustFile(t, s, s.RootID(), "same.txt", fakeHash("82"), 4, "text/plain")
+	root := mustNode(t, s, s.RootID())
 
 	withTrash, err := s.BeginWalk(t.Context(), "/", 1, true)
 	require.NoError(t, err)
@@ -118,14 +110,10 @@ func TestWalkNonRootScopeNeverSeedsRequestedRootsSibling(t *testing.T) {
 func checkWalkNonRootScopeNeverSeedsRequestedRootsSibling(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	scope, err := s.Mkdir(t.Context(), s.RootID(), "scope")
-	require.NoError(t, err)
-	child, err := s.Mkdir(t.Context(), scope.ID, "child")
-	require.NoError(t, err)
-	scope, err = s.NodeByID(t.Context(), scope.ID)
-	require.NoError(t, err)
-	_, err = s.Mkdir(t.Context(), s.RootID(), "zulu")
-	require.NoError(t, err)
+	scope := mustDir(t, s, s.RootID(), "scope")
+	child := mustDir(t, s, scope.ID, "child")
+	scope = mustNode(t, s, scope.ID)
+	mustDir(t, s, s.RootID(), "zulu")
 
 	walker, err := s.BeginWalk(t.Context(), "/scope", 1, false)
 	require.NoError(t, err)
@@ -153,8 +141,7 @@ func checkWalkSetupAndPageWorkStayBoundedAcrossSubtreeSizes(t *testing.T, open f
 	for _, size := range []int{8, 800} {
 		s := open(t)
 		for i := range size {
-			_, err := s.Mkdir(t.Context(), s.RootID(), fmt.Sprintf("node-%04d", i))
-			require.NoError(t, err)
+			mustDir(t, s, s.RootID(), fmt.Sprintf("node-%04d", i))
 		}
 
 		walker, err := s.BeginWalk(t.Context(), "/", 7, false)
@@ -196,9 +183,8 @@ func TestWalkLiveOnlySeekUsesPartialIndexAcrossTrashedCardinality(t *testing.T) 
 			for _, trashed := range []int{0, 4000} {
 				s := newTestStoreWithDriver(t, driver.driver)
 				insertTrashedWalkSiblings(t, s, trashed/2, "a")
-				live, err := s.CreateFile(t.Context(), s.RootID(), "middle", fakeHash("91"), 1,
+				live := mustFile(t, s, s.RootID(), "middle", fakeHash("91"), 1,
 					"text/plain")
-				require.NoError(t, err)
 				insertTrashedWalkSiblings(t, s, trashed/2, "z")
 
 				walker, err := s.BeginWalk(t.Context(), "/", 2, false)
@@ -238,8 +224,7 @@ func TestWalkIncludeTrashUsesBoundedDuplicateRangeSeeksAcrossCardinality(t *test
 			for _, count := range []int{4, 4000} {
 				s := newTestStoreWithDriver(t, driver.driver)
 				duplicateIDs := insertDuplicateTrashedWalkSiblings(t, s, count)
-				zulu, err := s.Mkdir(t.Context(), s.RootID(), "zulu")
-				require.NoError(t, err)
+				zulu := mustDir(t, s, s.RootID(), "zulu")
 				walker, err := s.BeginWalk(t.Context(), "/", 2, true)
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, walker.Close()) })
@@ -299,14 +284,13 @@ func insertTrashedWalkSiblings(t *testing.T, s *Store, count int, prefix string)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
 	for i := range count {
-		_, err := tx.ExecContext(t.Context(), `
+		mustExec(t, tx, `
 			INSERT INTO nodes (
 				parent_id, name, kind, created_at, modified_at, trashed_at
 			) VALUES (?, ?, 'dir', ?, ?, ?)`,
 			s.RootID(), fmt.Sprintf("%s-%04d", prefix, i),
 			"2026-07-21T00:00:00.000000000Z", "2026-07-21T00:00:00.000000000Z",
 			"2026-07-21T00:00:00.000000000Z")
-		require.NoError(t, err)
 	}
 	require.NoError(t, tx.Commit())
 }
@@ -351,19 +335,14 @@ func TestWalkOrdersWideDuplicateDirectoryFrontierGlobally(t *testing.T) {
 	s := newTestStore(t)
 	wantIDs := []int64{s.RootID()}
 	for i := range 20 {
-		dir, err := s.Mkdir(t.Context(), s.RootID(), "duplicate")
-		require.NoError(t, err)
-		child, err := s.CreateFile(t.Context(), dir.ID, "child", fakeHash(fmt.Sprintf("%02d", i)), 1,
+		dir := mustDir(t, s, s.RootID(), "duplicate")
+		child := mustFile(t, s, dir.ID, "child", fakeHash(fmt.Sprintf("%02d", i)), 1,
 			"text/plain")
-		require.NoError(t, err)
 		wantIDs = append(wantIDs, dir.ID, child.ID)
-		dir, err = s.NodeByID(t.Context(), dir.ID)
-		require.NoError(t, err)
-		_, _, err = s.Trash(t.Context(), dir.ID, dir.Revision)
-		require.NoError(t, err)
+		dir = mustNode(t, s, dir.ID)
+		mustTrash(t, s, dir.ID, dir.Revision)
 	}
-	sibling, err := s.Mkdir(t.Context(), s.RootID(), "duplicate-0")
-	require.NoError(t, err)
+	sibling := mustDir(t, s, s.RootID(), "duplicate-0")
 	wantIDs = append(wantIDs, sibling.ID)
 
 	walker, err := s.BeginWalk(t.Context(), "/", 3, true)
@@ -401,8 +380,7 @@ func TestWalkEnforcesDepthAndPathBoundsIncrementally(t *testing.T) {
 				s := newTestStore(t)
 				parentID := s.RootID()
 				for depth := 1; depth <= test.depth; depth++ {
-					dir, err := s.Mkdir(t.Context(), parentID, "x")
-					require.NoError(t, err)
+					dir := mustDir(t, s, parentID, "x")
 					parentID = dir.ID
 				}
 
@@ -423,8 +401,7 @@ func TestWalkEnforcesDepthAndPathBoundsIncrementally(t *testing.T) {
 
 	t.Run("path bytes", func(t *testing.T) {
 		s := newTestStore(t)
-		_, err := s.Mkdir(t.Context(), s.RootID(), strings.Repeat("x", MaxWalkPathBytes))
-		require.NoError(t, err)
+		mustDir(t, s, s.RootID(), strings.Repeat("x", MaxWalkPathBytes))
 
 		walker, err := s.BeginWalk(t.Context(), "/", 2, false)
 		require.NoError(t, err)
@@ -452,12 +429,10 @@ func checkWalkMidPageCancellationRollsBackFrontierAndStats(t *testing.T, open fu
 	children := make([]Node, 0, 40)
 	for i := range 40 {
 		name := fmt.Sprintf("child-%02d", i)
-		child, err := s.Mkdir(t.Context(), s.RootID(), name)
-		require.NoError(t, err)
+		child := mustDir(t, s, s.RootID(), name)
 		children = append(children, child)
 	}
-	root, err := s.NodeByID(t.Context(), s.RootID())
-	require.NoError(t, err)
+	root := mustNode(t, s, s.RootID())
 	walker, err := s.BeginWalk(t.Context(), "/", 20, false)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, walker.Close()) })

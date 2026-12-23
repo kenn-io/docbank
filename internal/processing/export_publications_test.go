@@ -13,13 +13,11 @@ func TestExportPublicationChoicesIncludeEmptySetsAndPage(t *testing.T) {
 	t.Parallel()
 	f := newEmailPipelineFixture(t)
 	target := f.add(t, "empty.eml", "Subject: Empty\r\nContent-Type: text/plain\r\n\r\nNo attachments.\r\n", "message/rfc822")
-	view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-	require.NoError(t, err)
+	view := mustEmailTarget(t, f.catalog, f.blobs, f.spool, target)
 	source, err := f.catalog.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.NewString(), Kind: "nodes", NodeIDs: []int64{target.Version.NodeID}}, nil)
 	require.NoError(t, err)
 	for i := range 51 {
-		_, err = PublishEmailDocuments(t.Context(), f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, fmt.Sprintf("empty-%02d", i)))
-		require.NoError(t, err)
+		mustPublishEmail(t, f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, fmt.Sprintf("empty-%02d", i)))
 	}
 	page, err := f.catalog.ExportAttachmentPublications(t.Context(), "owner", source.ID, 0)
 	require.NoError(t, err)
@@ -36,8 +34,7 @@ func TestExportPublicationChoicesIncludeEmptySetsAndPage(t *testing.T) {
 	require.Zero(t, page.Next)
 	choice := page.Items[0]
 	require.Equal(t, "empty-50", choice.OperationID)
-	plan, err := f.catalog.CreateExportPlan(t.Context(), "owner", bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "attachment_original"}}, Publications: []bundle.PublicationSelection{{VersionID: choice.VersionID, OperationID: choice.OperationID}}})
-	require.NoError(t, err)
+	plan := mustExportPlan(t, f.catalog, bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "attachment_original"}}, Publications: []bundle.PublicationSelection{{VersionID: choice.VersionID, OperationID: choice.OperationID}}})
 	require.NoError(t, f.catalog.WalkExportDocuments(t.Context(), plan.ID, func(d bundle.Document) error {
 		require.Equal(t, choice.OperationID, d.Inventory.OperationID)
 		require.Equal(t, "complete", d.Inventory.State)

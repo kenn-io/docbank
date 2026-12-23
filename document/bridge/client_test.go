@@ -31,6 +31,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
+	"go.kenn.io/docbank/document/media/mediatest"
 )
 
 type testUpload struct {
@@ -40,16 +41,6 @@ type testUpload struct {
 }
 
 func (upload *testUpload) Metadata() document.AuthorizedUploadMetadata { return upload.metadata }
-
-type testSecrets map[string]string
-
-func (secrets testSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
-	value, ok := secrets[name]
-	if !ok {
-		return "", errors.New("missing test secret")
-	}
-	return value, nil
-}
 
 type secretResolverFunc func(context.Context, string) (string, error)
 
@@ -78,7 +69,7 @@ func TestBridgeContractSynchronousCompletion(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	client := newTestBridgeClient(t, server.URL, fixture.descriptor, testSecrets{"bridge-api": "synthetic-secret"})
+	client := newTestBridgeClient(t, server.URL, fixture.descriptor, mediatest.Secrets{"bridge-api": "synthetic-secret"})
 	result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
 	require.NoError(t, err)
 	assert.Equal(t, "synthetic bridge evidence", result.Evidence.Units[0].Text)
@@ -102,7 +93,7 @@ func TestBridgeContractCancelsAcceptedResponseAfterUploadFailure(t *testing.T) {
 	fixture := newBridgeFixture(t)
 	var deletes atomic.Int64
 	client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-		&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		&http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			if request.Method == http.MethodDelete {
 				deletes.Add(1)
 				return &http.Response{
@@ -124,7 +115,7 @@ func TestBridgeContractCancelsAcceptedResponseAfterUploadFailure(t *testing.T) {
 func TestBridgeContractClassifiesStableSubmissionRateLimit(t *testing.T) {
 	fixture := newBridgeFixture(t)
 	client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-		&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		&http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			value := pendingEnvelope(fixture, "job-rejected-upload", JobFailed)
 			value["error"] = map[string]any{
 				"code": document.RenditionErrorRateLimited, "message": "synthetic rate limit",
@@ -158,7 +149,7 @@ func TestBridgeContractRejectsMultilineFilenameBeforeSubmission(t *testing.T) {
 	fixture.metadata.Filename = "document.pdf\r\nX-Synthetic: value"
 	var requests atomic.Int64
 	client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-		&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		&http.Client{Transport: mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			requests.Add(1)
 			return nil, errors.New("unexpected bridge request")
 		})})
@@ -179,7 +170,7 @@ func TestBridgeContractRejectsDocumentAboveProfileLimitBeforeSubmission(t *testi
 	fixture.authorization.SourceSHA256 = fixture.metadata.SHA256
 	var requests atomic.Int64
 	client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-		&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		&http.Client{Transport: mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			requests.Add(1)
 			return nil, errors.New("unexpected bridge request")
 		})})
@@ -246,7 +237,7 @@ func TestBridgeProfileOutputCeilingsRejectAuthorizationBeforeSubmission(t *testi
 				MaxDocumentBytes: 1 << 20,
 			}
 			test.limit(&profile)
-			client, err := New(profile, nil, &http.Client{Transport: roundTripFunc(
+			client, err := New(profile, nil, &http.Client{Transport: mediatest.RoundTripFunc(
 				func(*http.Request) (*http.Response, error) {
 					requests.Add(1)
 					return nil, errors.New("profile ceiling violation reached submission")
@@ -352,7 +343,7 @@ func TestBridgeContractHonorsRetryDelayFromPollingError(t *testing.T) {
 		var polls int
 		var firstPollAt, secondPollAt time.Time
 		client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-			&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			&http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				switch request.Method {
 				case http.MethodPost:
 					_, err := io.Copy(io.Discard, request.Body)
@@ -493,7 +484,7 @@ func TestBridgeContractRejectsDotSegmentArtifactIDsBeforeFetching(t *testing.T) 
 	fixture := newBridgeFixture(t).withStructuredArtifact(t)
 	var requests atomic.Int64
 	client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-		&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		&http.Client{Transport: mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			requests.Add(1)
 			return nil, errors.New("unexpected artifact fetch")
 		})})
@@ -700,7 +691,7 @@ func TestBridgeContractRejectsArtifactContentTypeLengthAndChecksumMismatch(t *te
 func TestBridgeContractClassifiesArtifactReadFailure(t *testing.T) {
 	fixture := newBridgeFixture(t).withStructuredArtifact(t)
 	client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-		&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		&http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK, ContentLength: -1,
 				Header:  http.Header{"Content-Type": []string{"application/json"}},
@@ -726,7 +717,7 @@ func TestBridgeContractBoundsArtifactReadsByDeclaredLength(t *testing.T) {
 	fixture := newBridgeFixture(t).withStructuredArtifact(t)
 	oversized := &countingReader{reader: io.LimitReader(zeroReader{}, 8<<20)}
 	client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-		&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		&http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{
 				StatusCode: http.StatusOK, ContentLength: -1,
 				Header:  http.Header{"Content-Type": []string{"application/json"}},
@@ -769,7 +760,7 @@ func TestBridgeContractClassifiesArtifactReadTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newBridgeFixture(t).withStructuredArtifact(t)
 		client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-			&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			&http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				body, writer := io.Pipe()
 				go func() {
 					<-request.Context().Done()
@@ -801,7 +792,7 @@ func TestBridgeContractPreservesCredentialFailuresAndStripsAmbientCookies(t *tes
 				return "", errors.New("synthetic resolver failure")
 			})
 			client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor,
-				resolver, &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				resolver, &http.Client{Transport: mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 					t.Fatal("request reached transport after credential failure")
 					return nil, errors.New("unreachable test transport")
 				})})
@@ -846,7 +837,7 @@ func TestBridgeContractPollTimeoutIsRetried(t *testing.T) {
 		fixture := newBridgeFixture(t)
 		var polls atomic.Int64
 		client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-			&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			&http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				if request.Method == http.MethodPost {
 					_, err := io.Copy(io.Discard, request.Body)
 					require.NoError(t, err)
@@ -881,7 +872,7 @@ func TestBridgeContractInterruptsBlockedUploadAfterRequestTimeout(t *testing.T) 
 		upload := &testUpload{ReadCloser: sourceReader, metadata: fixture.metadata}
 		drainDone := make(chan struct{})
 		client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-			&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			&http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				go func() {
 					_, _ = io.Copy(io.Discard, request.Body)
 					close(drainDone)
@@ -976,7 +967,7 @@ func TestBridgeContractClassifiesUnknownExpiredAndAmbiguousJobs(t *testing.T) {
 	t.Run("ambiguous submission", func(t *testing.T) {
 		fixture := newBridgeFixture(t)
 		client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-			&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			&http.Client{Transport: mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				return nil, io.ErrUnexpectedEOF
 			})})
 		_, err := client.Render(t.Context(), fixture.upload(), fixture.authorization)
@@ -988,7 +979,7 @@ func TestBridgeContractClassifiesUnknownExpiredAndAmbiguousJobs(t *testing.T) {
 	t.Run("truncated submission response", func(t *testing.T) {
 		fixture := newBridgeFixture(t)
 		client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-			&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			&http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				_, err := io.Copy(io.Discard, request.Body)
 				require.NoError(t, err)
 				require.NoError(t, request.Body.Close())
@@ -1060,7 +1051,7 @@ func TestBridgeContractClassifiesInternalTotalTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newBridgeFixture(t)
 		client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-			&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			&http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				switch request.Method {
 				case http.MethodPost:
 					assertMultipartRequest(t, request, fixture.authorization, fixture.source)
@@ -1096,7 +1087,7 @@ func TestBridgeContractBoundsCancellationCleanup(t *testing.T) {
 		time.Sleep(time.Until(now))
 		var cleanupBudget, deletes atomic.Int64
 		client := newTestBridgeClientWithHTTP(t, "https://bridge.invalid", fixture.descriptor, nil,
-			&http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			&http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				switch request.Method {
 				case http.MethodPost:
 					_, err := io.Copy(io.Discard, request.Body)
@@ -1181,12 +1172,6 @@ func TestBridgeContractCancelsAcceptedJobWithInvalidStatus(t *testing.T) {
 	_, err := client.Render(t.Context(), fixture.upload(), fixture.authorization)
 	requireBridgeErrorContains(t, err, "invalid status")
 	assert.Equal(t, int64(1), deletes.Load())
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
 }
 
 type bridgeFixture struct {

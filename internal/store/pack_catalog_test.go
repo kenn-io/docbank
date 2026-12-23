@@ -63,10 +63,8 @@ func TestListPackUsageTracksMembershipAndRepack(t *testing.T) {
 
 	// Restore membership directly to exercise the blob-insert trigger. SetMember
 	// also publishes loose authority, which removes the old primary mapping.
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO blobs(hash, size, created_at) VALUES (?, 31, ?)`,
+	mustExec(t, s.db, `INSERT INTO blobs(hash, size, created_at) VALUES (?, 31, ?)`,
 		dead.String(), created.Format(timestampLayout))
-	require.NoError(t, err)
 	revived := []packstore.PackUsage{{
 		PackID: first, EntryCount: 3, StoredBytes: 30, CreatedAt: created,
 		LiveEntries: 3, LiveStoredBytes: 30, LiveRawBytes: 71,
@@ -104,9 +102,8 @@ func TestPackAdoptionClearsLooseAuthority(t *testing.T) {
 	s := newTestStore(t)
 	hash, err := packstore.ParseHash("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	require.NoError(t, err)
-	_, err = s.CreateFile(t.Context(), s.RootID(), "compressed.txt", hash.String(), 20, "text/plain",
+	mustFile(t, s, s.RootID(), "compressed.txt", hash.String(), 20, "text/plain",
 		BlobPhysical{Encoding: "zstd", StoredBytes: 9, PackEligible: true})
-	require.NoError(t, err)
 
 	packID := pack.NewPackID()
 	record := packstore.PackRecord{
@@ -137,8 +134,7 @@ func TestPackAdoptionClearsLooseAuthority(t *testing.T) {
 
 	// A later logical reference through the legacy raw-default API must not
 	// overwrite the existing packed authority.
-	_, err = s.CreateFile(t.Context(), s.RootID(), "same-content.txt", hash.String(), 20, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "same-content.txt", hash.String(), 20, "text/plain")
 	after, err := s.PhysicalContent(t.Context(), hash.String())
 	require.NoError(t, err)
 	assert.Equal(t, physical, after)
@@ -150,8 +146,7 @@ func TestDeletingPackRevokesItsPackedLocations(t *testing.T) {
 	ctx := t.Context()
 	hash, err := packstore.ParseHash(fakeHash("d1"))
 	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "packed.txt", hash.String(), 20, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "packed.txt", hash.String(), 20, "text/plain")
 	packID := pack.NewPackID()
 	catalog := NewPackCatalog(s)
 	require.NoError(t, catalog.RecordPack(ctx, packstore.PackRecord{
@@ -176,9 +171,8 @@ func TestLogicalWritesRejectMissingPhysicalAuthority(t *testing.T) {
 	ctx := t.Context()
 	missingHash, err := packstore.ParseHash(fakeHash("deadbeef"))
 	require.NoError(t, err)
-	original, err := s.CreateFile(ctx, s.RootID(), "original.txt", missingHash.String(), 20, "text/plain",
+	original := mustFile(t, s, s.RootID(), "original.txt", missingHash.String(), 20, "text/plain",
 		BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
-	require.NoError(t, err)
 
 	packID := pack.NewPackID()
 	require.NoError(t, NewPackCatalog(s).RecordPack(ctx, packstore.PackRecord{
@@ -207,20 +201,17 @@ func TestLogicalWritesRejectMissingPhysicalAuthority(t *testing.T) {
 	assert.Equal(t, versionsBefore, versionsAfter)
 
 	targetHash := fakeHash("replacement-target")
-	target, err := s.CreateFile(ctx, s.RootID(), "target.txt", targetHash, 7, "text/plain",
+	target := mustFile(t, s, s.RootID(), "target.txt", targetHash, 7, "text/plain",
 		BlobPhysical{Encoding: "raw", StoredBytes: 7, PackEligible: true})
-	require.NoError(t, err)
 	_, _, err = s.ReplaceContent(ctx, target.ID, target.Revision, missingHash.String(), 20, "text/plain",
 		BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
 	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
-	unchanged, err := s.NodeByID(ctx, target.ID)
-	require.NoError(t, err)
+	unchanged := mustNode(t, s, target.ID)
 	assert.Equal(t, target.Revision, unchanged.Revision)
 	assert.Equal(t, targetHash, unchanged.BlobHash)
 
 	// Existing logical references remain intact for the explicit repair path.
-	stillPresent, err := s.NodeByID(ctx, original.ID)
-	require.NoError(t, err)
+	stillPresent := mustNode(t, s, original.ID)
 	assert.Equal(t, missingHash.String(), stillPresent.BlobHash)
 }
 
@@ -230,13 +221,9 @@ func TestRevertRejectsMissingPhysicalAuthority(t *testing.T) {
 	ctx := t.Context()
 	oldHash, err := packstore.ParseHash(fakeHash("cab005e"))
 	require.NoError(t, err)
-	file, err := s.CreateFile(ctx, s.RootID(), "document.txt", oldHash.String(), 20, "text/plain")
-	require.NoError(t, err)
+	file := mustFile(t, s, s.RootID(), "document.txt", oldHash.String(), 20, "text/plain")
 	oldVersionID := file.CurrentVersionID
-	file, _, err = s.ReplaceContent(
-		ctx, file.ID, file.Revision, fakeHash("face"), 9, "text/plain",
-	)
-	require.NoError(t, err)
+	file, _ = mustReplace(t, s, file.ID, file.Revision, fakeHash("face"), 9, "text/plain")
 
 	packID := pack.NewPackID()
 	require.NoError(t, NewPackCatalog(s).RecordPack(ctx, packstore.PackRecord{
@@ -255,8 +242,7 @@ func TestRevertRejectsMissingPhysicalAuthority(t *testing.T) {
 	assert.Empty(t, revertedNode.Kind)
 	assert.Empty(t, revertedVersion.ID)
 	assert.Empty(t, revertedSource.ID)
-	unchanged, err := s.NodeByID(ctx, file.ID)
-	require.NoError(t, err)
+	unchanged := mustNode(t, s, file.ID)
 	assert.Equal(t, file.Revision, unchanged.Revision)
 	assert.Equal(t, file.CurrentVersionID, unchanged.CurrentVersionID)
 }
@@ -267,14 +253,11 @@ func TestRepairBlobAuthorityPreservesReferences(t *testing.T) {
 	ctx := t.Context()
 	hash := fakeHash("a11ce")
 	replacementHash := fakeHash("b0b")
-	first, err := s.CreateFile(ctx, s.RootID(), "first.txt", hash, 20, "text/plain",
+	first := mustFile(t, s, s.RootID(), "first.txt", hash, 20, "text/plain",
 		BlobPhysical{Encoding: "raw", StoredBytes: 20, PackEligible: true})
-	require.NoError(t, err)
-	_, _, err = s.ReplaceContent(ctx, first.ID, first.Revision, replacementHash, 9, "text/plain",
+	mustReplace(t, s, first.ID, first.Revision, replacementHash, 9, "text/plain",
 		BlobPhysical{Encoding: "raw", StoredBytes: 9, PackEligible: true})
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "second.txt", hash, 20, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "second.txt", hash, 20, "text/plain")
 
 	parsed, err := packstore.ParseHash(hash)
 	require.NoError(t, err)

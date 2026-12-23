@@ -18,6 +18,42 @@ async function readyButton(name: string | RegExp) {
   await waitFor(() => expect(button.matches(":disabled")).toBe(false));
   return button;
 }
+const assetIDs = (rows: PhotoBrowseRow[]) => rows.map((row) => row.asset_id);
+
+// Serves `rows` to the view's single and batch lookups.
+function serveRows(photos: Photos, rows: PhotoBrowseRow[]) {
+  vi.mocked(photos.lookup).mockImplementation(async (id) => rows.find((r) => r.asset_id === id)!);
+  vi.mocked(photos.lookupMany).mockImplementation(async (ids) =>
+    rows.filter((row) => ids.includes(row.asset_id)),
+  );
+}
+
+// Makes `ids` the current pass, keeping the rest of the run unless overridden.
+async function setPass(
+  cull: PhotoCull,
+  ids: string[],
+  checkpoint: Partial<CullRun["checkpoint"]> = {},
+  run: Partial<NonNullable<PhotoCull["run"]>> = {},
+) {
+  await act(() => {
+    cull.run = {
+      ...cull.run!,
+      ids,
+      ...run,
+      checkpoint: { ...cull.run!.checkpoint, pass: ids, ...checkpoint },
+    };
+  });
+}
+
+function stubImageLoading() {
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:synthetic-photo");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  Object.defineProperty(HTMLImageElement.prototype, "decode", {
+    configurable: true,
+    value: async () => {},
+  });
+}
+
 beforeEach(() => {
   vi.spyOn(api, "listPhotoFaces").mockResolvedValue({ faces: [], assertions: [], people: [] });
   vi.spyOn(api, "getPhotoSettings").mockResolvedValue({
@@ -64,13 +100,7 @@ it.each(
     vi.mocked(photos.lookup).mockImplementation(async (id) =>
       rows.find((row) => row.asset_id === id)!,
     );
-    await act(() => {
-      cull.run = {
-        ...cull.run!,
-        ids: rows.map((row) => row.asset_id),
-        checkpoint: { ...cull.run!.checkpoint, pass: rows.map((row) => row.asset_id) },
-      };
-    });
+    await setPass(cull, assetIDs(rows));
     await fireEvent.keyDown(container.querySelector(".photo-cull")!, { key });
     if (retry) {
       await screen.findByText("Service unavailable");
@@ -108,13 +138,7 @@ it("navigates with keyboard focus after activating Undo", async () => {
   vi.mocked(photos.lookup).mockImplementation(async (id) =>
     rows.find((row) => row.asset_id === id)!,
   );
-  await act(() => {
-    cull.run = {
-      ...cull.run!,
-      ids: rows.map((row) => row.asset_id),
-      checkpoint: { ...cull.run!.checkpoint, pass: rows.map((row) => row.asset_id) },
-    };
-  });
+  await setPass(cull, assetIDs(rows));
   await fireEvent.click(await readyButton("Pick"));
   await screen.findByText("Photo 2.jpg");
   const button = await readyButton(/^Undo$/);
@@ -152,18 +176,8 @@ it("blocks decisions, navigation, scope changes and exit during checkpoint check
     replace: vi.fn(),
     checkpoint: vi.fn(),
   });
-  vi.mocked(photos.lookupMany).mockImplementation(async (ids) =>
-    rows.filter((row) => ids.includes(row.asset_id)),
-  );
-  vi.mocked(photos.lookup).mockImplementation(async (id) =>
-    rows.find((row) => row.asset_id === id)!,
-  );
-  await act(() => {
-    cull.run = {
-      ids: rows.map((row) => row.asset_id),
-      checkpoint: { ...cull.run!.checkpoint, pass: rows.map((row) => row.asset_id), position: 1 },
-    };
-  });
+  serveRows(photos, rows);
+  await setPass(cull, assetIDs(rows), { position: 1 });
   await screen.findByText("Photo 2.jpg");
   const move = vi.spyOn(cull, "move");
   const choose = vi.spyOn(cull, "choose");
@@ -281,14 +295,6 @@ async function reviewPhoto(
     hidden?: boolean;
   } = {},
 ) {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const cull: PhotoCull = new PhotoCull(
     "session",
     store ?? {
@@ -363,22 +369,8 @@ it("Escape cancels only the scope confirmation and allows a later S", async () =
 it("refreshes current and cached rows when a new pass starts on the same photo", async () => {
   const { cull, photos } = await reviewPhoto();
   const rows = [photo(1), photo(2)];
-  vi.mocked(photos.lookup).mockImplementation(async (id) =>
-    rows.find((row) => row.asset_id === id)!,
-  );
-  vi.mocked(photos.lookupMany).mockImplementation(async (ids) =>
-    rows.filter((row) => ids.includes(row.asset_id)),
-  );
-  await act(() => {
-    cull.run = {
-      ids: rows.map((row) => row.asset_id),
-      checkpoint: {
-        ...cull.run!.checkpoint,
-        scope: "unflagged",
-        pass: rows.map((row) => row.asset_id),
-      },
-    };
-  });
+  serveRows(photos, rows);
+  await setPass(cull, assetIDs(rows), { scope: "unflagged" });
   await screen.findByRole("button", { name: "Show Photo 2.jpg" });
   await screen.findByText("Unflagged · 0 stars");
   rows[0] = { ...rows[0]!, flag: "pick" };
@@ -405,12 +397,7 @@ it("refuses a decision after another client changes the cached neighbor flag", a
   });
   const { cull, photos, container } = await reviewPhoto();
   vi.mocked(photos.lookupMany).mockResolvedValue([photo(2)]);
-  await act(() => {
-    cull.run = {
-      ids: ["photo-1", "photo-2"],
-      checkpoint: { ...cull.run!.checkpoint, pass: ["photo-1", "photo-2"] },
-    };
-  });
+  await setPass(cull, ["photo-1", "photo-2"]);
   await screen.findByRole("button", { name: "Show Photo 2.jpg" });
   const lookups = vi.mocked(photos.lookup).mock.calls.length;
   await fireEvent.click(await readyButton("Next photo"));
@@ -493,12 +480,7 @@ it("refreshes after a background XMP import in Cull", async () => {
 });
 
 it("shows a background import's rating, rotation, and flag and tells the app", async () => {
-  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:synthetic-photo");
-  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-  Object.defineProperty(HTMLImageElement.prototype, "decode", {
-    configurable: true,
-    value: async () => {},
-  });
+  stubImageLoading();
   const target = preparedPhoto(1);
   vi.mocked(api.preparePhotoAuthored).mockImplementation(async () =>
     photoPreparation([{ ...target, values: { ...target.values } }]),
@@ -536,12 +518,7 @@ it("shows a background import's rating, rotation, and flag and tells the app", a
 });
 
 it("shows prepared rotation after a no-op decision without replacing Undo", async () => {
-  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:synthetic-photo");
-  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-  Object.defineProperty(HTMLImageElement.prototype, "decode", {
-    configurable: true,
-    value: async () => {},
-  });
+  stubImageLoading();
   const target = preparedPhoto(1);
   target.values = { ...target.values, flag: "pick", rating: 4, rotation: 90 };
   vi.mocked(api.preparePhotoAuthored).mockResolvedValue(photoPreparation([target]));
@@ -577,12 +554,7 @@ it("shows prepared rotation after a no-op decision without replacing Undo", asyn
 });
 
 it("restores keyboard review after preview retry", async () => {
-  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:synthetic-photo");
-  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-  Object.defineProperty(HTMLImageElement.prototype, "decode", {
-    configurable: true,
-    value: async () => {},
-  });
+  stubImageLoading();
   const { photos, cull, container } = await reviewPhoto();
   vi.mocked(photos.preview)
     .mockRejectedValueOnce(new Error("Preview unavailable"))
@@ -597,12 +569,7 @@ it("restores keyboard review after preview retry", async () => {
 });
 
 it("toggles actual size with Z in Cull", async () => {
-  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:synthetic-photo");
-  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-  Object.defineProperty(HTMLImageElement.prototype, "decode", {
-    configurable: true,
-    value: async () => {},
-  });
+  stubImageLoading();
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(600);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
   vi.spyOn(HTMLImageElement.prototype, "naturalWidth", "get").mockReturnValue(1200);
@@ -628,13 +595,7 @@ it("reloads stale content after a 412 without reapplying the decision", async ()
     .mockRejectedValue(new APIError("Photo changed", 412, "precondition_failed"));
   const { cull, photos, container } = await reviewPhoto(row);
   vi.mocked(photos.lookupMany).mockResolvedValue([photo(2)]);
-  await act(() => {
-    cull.run = {
-      ...cull.run!,
-      ids: [row.asset_id, "photo-2"],
-      checkpoint: { ...cull.run!.checkpoint, pass: [row.asset_id, "photo-2"] },
-    };
-  });
+  await setPass(cull, [row.asset_id, "photo-2"]);
   await screen.findByRole("button", { name: "Show Photo 2.jpg" });
   await fireEvent.click(await readyButton("Pick"));
   await screen.findByText("Photo changed");
@@ -783,13 +744,7 @@ it("fetches only rail photos that are neither displayed nor already held", async
   const lookup = vi
     .mocked(photos.lookupMany)
     .mockImplementation(async (ids) => rows.filter((row) => ids.includes(row.asset_id)));
-  await act(() => {
-    cull.run = {
-      ...cull.run!,
-      ids: rows.map((row) => row.asset_id),
-      checkpoint: { ...cull.run!.checkpoint, pass: rows.map((row) => row.asset_id) },
-    };
-  });
+  await setPass(cull, assetIDs(rows));
   await screen.findByRole("button", { name: "Show Photo 5.jpg" });
   expect(screen.getByRole("button", { name: "Show Photo 1.jpg" })).toBeTruthy();
   expect(photos.lookup).toHaveBeenCalledTimes(2);
@@ -822,13 +777,7 @@ it("reuses the held row after a decision on a RAW/JPEG pair", async () => {
   });
   const { cull, photos } = await reviewPhoto(photo(1), true);
   vi.mocked(photos.lookupMany).mockResolvedValue([photo(2)]);
-  await act(() => {
-    cull.run = {
-      ...cull.run!,
-      ids: ["photo-1", "photo-2"],
-      checkpoint: { ...cull.run!.checkpoint, pass: ["photo-1", "photo-2"] },
-    };
-  });
+  await setPass(cull, ["photo-1", "photo-2"]);
   await screen.findByRole("button", { name: "Show Photo 2.jpg" });
   await screen.findByText("Photo 1.jpg");
   const lookups = vi.mocked(photos.lookup).mock.calls.length;
@@ -954,15 +903,7 @@ it("clears selected frames when All changes to Unflagged with the same photos", 
     unavailable_ids: [],
     burst_gap_seconds: 2,
   });
-  await act(() => {
-    cull.run = {
-      ...cull.run!,
-      ids,
-      groups: [ids.slice(0, 2)],
-      burstGapSeconds: 2,
-      checkpoint: { ...cull.run!.checkpoint, scope: "all", pass: ids },
-    };
-  });
+  await setPass(cull, ids, { scope: "all" }, { groups: [ids.slice(0, 2)], burstGapSeconds: 2 });
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select Photo 2.jpg" }));
   expect(screen.getByRole("checkbox", { name: "Select Photo 2.jpg" })).toHaveProperty(
     "checked",
@@ -989,13 +930,7 @@ it.each(["missing", "different version"])(
     vi.mocked(photos.lookup).mockImplementation(async (id) =>
       id === "photo-1" ? rows[0]! : { ...rows[1]!, name: "Looked up.jpg" },
     );
-    await act(() => {
-      cull.run = {
-        ...cull.run!,
-        ids: rows.map((row) => row.asset_id),
-        checkpoint: { ...cull.run!.checkpoint, pass: rows.map((row) => row.asset_id) },
-      };
-    });
+    await setPass(cull, assetIDs(rows));
     await readyButton("Next photo");
     if (kind !== "missing") await screen.findByRole("button", { name: "Show Photo 2.jpg" });
     if (kind === "different version") {
@@ -1095,21 +1030,8 @@ it("sends Keep all, selected, and representative through one receipt path and un
   });
   const { cull, photos } = await reviewPhoto();
   vi.spyOn(photos, "metadataChanged").mockReturnValue(new Map());
-  vi.mocked(photos.lookup).mockImplementation(async (id) =>
-    rows.find((row) => row.asset_id === id)!,
-  );
-  vi.mocked(photos.lookupMany).mockImplementation(async (ids) =>
-    rows.filter((row) => ids.includes(row.asset_id)),
-  );
-  await act(() => {
-    cull.run = {
-      ...cull.run!,
-      ids: rows.map((row) => row.asset_id),
-      groups: [stack],
-      burstGapSeconds: 2,
-      checkpoint: { ...cull.run!.checkpoint, pass: rows.map((row) => row.asset_id) },
-    };
-  });
+  serveRows(photos, rows);
+  await setPass(cull, assetIDs(rows), {}, { groups: [stack], burstGapSeconds: 2 });
   await readyButton("Keep current");
   expect(screen.getAllByLabelText("Stack boundary")).toHaveLength(2);
   await fireEvent.click(await readyButton("Keep all"));
@@ -1149,12 +1071,7 @@ it("keeps a frame the pass excludes out of the stack that Keep all decides", asy
     burst_gap_seconds: 2,
   }));
   const { cull, photos } = await reviewPhoto(rows[1]);
-  vi.mocked(photos.lookup).mockImplementation(async (id) =>
-    rows.find((row) => row.asset_id === id)!,
-  );
-  vi.mocked(photos.lookupMany).mockImplementation(async (ids) =>
-    rows.filter((row) => ids.includes(row.asset_id)),
-  );
+  serveRows(photos, rows);
   await act(() => {
     cull.run = {
       ...cull.run!,
@@ -1226,18 +1143,18 @@ it("Return visits interleaved stacks and singletons once", async () => {
   vi.mocked(photos.lookupMany).mockImplementation(async (ids) =>
     rows.filter((row) => ids.includes(row.asset_id)),
   );
-  await act(() => {
-    cull.run = {
-      ...cull.run!,
-      ids: rows.map((row) => row.asset_id),
+  await setPass(
+    cull,
+    assetIDs(rows),
+    {},
+    {
       groups: [
         ["photo-1", "photo-3"],
         ["photo-2", "photo-5"],
       ],
       burstGapSeconds: 2,
-      checkpoint: { ...cull.run!.checkpoint, pass: rows.map((row) => row.asset_id) },
-    };
-  });
+    },
+  );
   const shell = container.querySelector(".photo-cull")!;
   for (const [current, next] of [
     ["photo-1", "photo-2"],
@@ -1262,19 +1179,8 @@ async function reviewThree() {
   const rows = [photo(1), photo(2), photo(3)];
   const review = await reviewPhoto(rows[0]);
   const { cull, photos } = review;
-  vi.mocked(photos.lookup).mockImplementation(async (id) =>
-    rows.find((row) => row.asset_id === id)!,
-  );
-  vi.mocked(photos.lookupMany).mockImplementation(async (ids) =>
-    rows.filter((row) => ids.includes(row.asset_id)),
-  );
-  await act(() => {
-    cull.run = {
-      ...cull.run!,
-      ids: rows.map((row) => row.asset_id),
-      checkpoint: { ...cull.run!.checkpoint, pass: rows.map((row) => row.asset_id) },
-    };
-  });
+  serveRows(photos, rows);
+  await setPass(cull, assetIDs(rows));
   return { ...review, rows };
 }
 
@@ -1393,24 +1299,19 @@ async function reviewTwoStacks(hidden = false) {
   const rows = [photo(1), photo(2), photo(3), photo(4)];
   const review = await reviewPhoto(rows[0], false, undefined, { hidden });
   const { cull, photos } = review;
-  vi.mocked(photos.lookup).mockImplementation(async (id) =>
-    rows.find((row) => row.asset_id === id)!,
-  );
-  vi.mocked(photos.lookupMany).mockImplementation(async (ids) =>
-    rows.filter((row) => ids.includes(row.asset_id)),
-  );
-  await act(() => {
-    cull.run = {
-      ...cull.run!,
-      ids: rows.map((row) => row.asset_id),
+  serveRows(photos, rows);
+  await setPass(
+    cull,
+    assetIDs(rows),
+    {},
+    {
       groups: [
         ["photo-1", "photo-2"],
         ["photo-3", "photo-4"],
       ],
       burstGapSeconds: 2,
-      checkpoint: { ...cull.run!.checkpoint, pass: rows.map((row) => row.asset_id) },
-    };
-  });
+    },
+  );
   await fireEvent.click(await screen.findByRole("checkbox", { name: "Select Photo 2.jpg" }));
   await readyButton("Keep selected");
   return review;
@@ -1482,13 +1383,7 @@ async function reviewWithPendingReads() {
   vi.mocked(photos.lookupMany).mockImplementationOnce(
     () => new Promise((resolve) => (rail = resolve)),
   );
-  await act(() => {
-    cull.run = {
-      ...cull.run!,
-      ids: rows.map((row) => row.asset_id),
-      checkpoint: { ...cull.run!.checkpoint, pass: rows.map((row) => row.asset_id) },
-    };
-  });
+  await setPass(cull, assetIDs(rows));
   await waitFor(() => expect(foreground).toBeDefined());
   await waitFor(() => expect(rail).toBeDefined());
   return { ...review, rows, foreground, rail };
@@ -1658,21 +1553,8 @@ it.each([1, 7])("keeps all with fresh revisions after stack member %i changes", 
     })),
   }));
   const { cull, photos } = await reviewPhoto(rows[0]);
-  vi.mocked(photos.lookup).mockImplementation(async (id) =>
-    rows.find((row) => row.asset_id === id)!,
-  );
-  vi.mocked(photos.lookupMany).mockImplementation(async (ids) =>
-    rows.filter((row) => ids.includes(row.asset_id)),
-  );
-  await act(() => {
-    cull.run = {
-      ...cull.run!,
-      ids: stack,
-      groups: [stack],
-      burstGapSeconds: 2,
-      checkpoint: { ...cull.run!.checkpoint, pass: stack },
-    };
-  });
+  serveRows(photos, rows);
+  await setPass(cull, stack, {}, { groups: [stack], burstGapSeconds: 2 });
   vi.mocked(api.groupPhotoStacks).mockResolvedValue({
     groups: [stack],
     unavailable_ids: [],
@@ -1801,7 +1683,6 @@ it("changes the burst gap from the cull header and regroups the pass", async () 
   const { cull, photos } = await reviewPhoto();
   const refresh = vi.spyOn(photos, "refresh").mockResolvedValue(true);
   const check = vi.spyOn(cull, "checkSettings");
-  Element.prototype.scrollIntoView = vi.fn();
   await fireEvent.click(screen.getByRole("combobox", { name: "Burst gap: 2 s" }));
   await fireEvent.click(await screen.findByRole("option", { name: "5 s" }));
   await waitFor(() => expect(photos.burstGapSeconds).toBe(5));

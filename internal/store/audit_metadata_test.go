@@ -27,13 +27,8 @@ const (
 func TestInitialAuditAuthorityMetadataRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	seedMetadataRoundTrip(t, source)
-	target, err := source.NodeByPath(ctx, "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, source, target.ID)
+	source := newTestStore(t)
+	auditProjects(t, source)
 
 	var first, second bytes.Buffer
 	require.NoError(t, source.ExportMetadata(ctx, &first))
@@ -43,13 +38,10 @@ func TestInitialAuditAuthorityMetadataRoundTrip(t *testing.T) {
 	assert.Contains(t, first.String(), `"type":"audit_scope"`)
 	assert.Contains(t, first.String(), `"kind":"allocation_entry"`)
 
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
+	restored := newTestStore(t)
 	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(first.Bytes())))
-	var roundTrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(ctx, &roundTrip))
-	assert.Equal(t, first.Bytes(), roundTrip.Bytes())
+	roundTrip := exportMetadata(t, restored)
+	assert.Equal(t, first.Bytes(), roundTrip)
 
 	want, err := source.AuditScopeHistory(ctx, testAuditScopeID, 500, "")
 	require.NoError(t, err)
@@ -69,18 +61,11 @@ func TestInitialAuditAuthorityMetadataRoundTrip(t *testing.T) {
 
 func TestInitialAuditGenesisRejectsLiveSiblingCollision(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	projects, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	report, err := s.NodeByPath(t.Context(), "/Projects/report.txt")
-	require.NoError(t, err)
-	other, err := s.CreateFile(
-		t.Context(), projects.ID, "other.txt", fakeHash("a724"), 10, "text/plain",
-	)
-	require.NoError(t, err)
+	projects := mustNodeAt(t, s, "/Projects")
+	report := mustNodeAt(t, s, "/Projects/report.txt")
+	other := mustFile(t, s, projects.ID, "other.txt", fakeHash("a724"), 10, "text/plain")
 	seedInitialAuditAuthority(t, s, projects.ID)
 
 	authority, scope, err := loadInitialAuditProjection(t.Context(), s.db)
@@ -113,17 +98,11 @@ func TestInitialAuditGenesisRejectsLiveSiblingCollision(t *testing.T) {
 
 func TestInitialAuditAuthorityImportRejectsCorruptionAndRollsBack(t *testing.T) {
 	t.Parallel()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	seedMetadataRoundTrip(t, source)
-	target, err := source.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, source, target.ID)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+	source := newTestStore(t)
+	auditProjects(t, source)
+	exported := exportMetadata(t, source)
 
-	corrupt := mutateAuditMetadataRecord(t, exported.Bytes(), metadataAuditAuthorityType, func(raw []byte) []byte {
+	corrupt := mutateAuditMetadataRecord(t, exported, metadataAuditAuthorityType, func(raw []byte) []byte {
 		var authority metadataAuditAuthority
 		require.NoError(t, json.Unmarshal(raw, &authority))
 		authority.AllocationHead = metadataHashTrashed
@@ -131,11 +110,9 @@ func TestInitialAuditAuthorityImportRejectsCorruptionAndRollsBack(t *testing.T) 
 		require.NoError(t, marshalErr)
 		return result
 	})
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
+	restored := newTestStore(t)
 	originalVaultID := restored.VaultID()
-	err = restored.ImportMetadata(t.Context(), bytes.NewReader(corrupt))
+	err := restored.ImportMetadata(t.Context(), bytes.NewReader(corrupt))
 	require.ErrorContains(t, err, "allocation authority does not match")
 	assert.Equal(t, originalVaultID, restored.VaultID())
 	var nodes, auditRows int64
@@ -147,21 +124,13 @@ func TestInitialAuditAuthorityImportRejectsCorruptionAndRollsBack(t *testing.T) 
 
 func TestInitialAuditAuthorityImportRejectsIncompleteMembership(t *testing.T) {
 	t.Parallel()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	seedMetadataRoundTrip(t, source)
-	target, err := source.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, source, target.ID)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+	source := newTestStore(t)
+	auditProjects(t, source)
+	exported := exportMetadata(t, source)
 
-	incomplete := removeFirstAuditMetadataRecord(t, exported.Bytes(), metadataAuditMembershipType)
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	err = restored.ImportMetadata(t.Context(), bytes.NewReader(incomplete))
+	incomplete := removeFirstAuditMetadataRecord(t, exported, metadataAuditMembershipType)
+	restored := newTestStore(t)
+	err := restored.ImportMetadata(t.Context(), bytes.NewReader(incomplete))
 	require.ErrorContains(t, err, "membership projection does not match")
 	var records int64
 	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&records))
@@ -170,16 +139,10 @@ func TestInitialAuditAuthorityImportRejectsIncompleteMembership(t *testing.T) {
 
 func TestAuditAuthorityImportRejectsUntrustedScopeCounts(t *testing.T) {
 	t.Parallel()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	seedMetadataRoundTrip(t, source)
-	target, err := source.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, source, target.ID)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	original := firstAuditScopeMetadataRecord(t, exported.Bytes())
+	source := newTestStore(t)
+	auditProjects(t, source)
+	exported := exportMetadata(t, source)
+	original := firstAuditScopeMetadataRecord(t, exported)
 
 	const maxScopes = 16
 	scopes := make([]any, 0, maxScopes)
@@ -189,14 +152,12 @@ func TestAuditAuthorityImportRejectsUntrustedScopeCounts(t *testing.T) {
 		scope.EnableOperationID = fmt.Sprintf("20000000-0000-4000-8000-%012x", index)
 		scopes = append(scopes, scope)
 	}
-	input := appendMetadataRecords(t, exported.Bytes(), scopes...)
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
+	input := appendMetadataRecords(t, exported, scopes...)
+	restored := newTestStore(t)
 	restored.maxAuditEvidenceScopes = maxScopes
 	originalVaultID := restored.VaultID()
 
-	err = restored.ImportMetadata(t.Context(), bytes.NewReader(input))
+	err := restored.ImportMetadata(t.Context(), bytes.NewReader(input))
 	require.ErrorContains(t, err, fmt.Sprintf("maximum %d", maxScopes))
 	assert.Equal(t, originalVaultID, restored.VaultID())
 	var nodes, scopeCount int64
@@ -218,40 +179,26 @@ func TestAuditScopeRecordsRejectsUntrustedEntryCountWithoutPreallocation(t *test
 
 func TestInitialAuditAuthorityImportActivatesAfterWholeStream(t *testing.T) {
 	t.Parallel()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	seedMetadataRoundTrip(t, source)
-	target, err := source.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, source, target.ID)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+	source := newTestStore(t)
+	auditProjects(t, source)
+	exported := exportMetadata(t, source)
 
-	reordered := moveFirstMetadataRecordAfterHeader(t, exported.Bytes(), metadataAuditAuthorityType)
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
+	reordered := moveFirstMetadataRecordAfterHeader(t, exported, metadataAuditAuthorityType)
+	restored := newTestStore(t)
 	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(reordered)))
 	require.NoError(t, restored.ExportMetadata(t.Context(), &bytes.Buffer{}))
 }
 
 func TestInitialAuditRootEnrollmentAdoptsUnknownOriginTrash(t *testing.T) {
 	t.Parallel()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
+	source := newTestStore(t)
 	seedMetadataRoundTrip(t, source)
-	_, err = source.db.ExecContext(t.Context(), `UPDATE nodes SET trash_parent=NULL WHERE id=11`)
-	require.NoError(t, err)
+	mustExec(t, source.db, `UPDATE nodes SET trash_parent=NULL WHERE id=11`)
 	seedInitialAuditAuthority(t, source, source.RootID())
 
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, source)
+	restored := newTestStore(t)
+	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported)))
 	var memberships int64
 	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_memberships`).Scan(&memberships))
 	assert.Equal(t, int64(5), memberships, "root scope adopts live nodes and unresolved retained trash")
@@ -259,11 +206,8 @@ func TestInitialAuditRootEnrollmentAdoptsUnknownOriginTrash(t *testing.T) {
 
 func TestImportMetadataRejectsOrphanAuditRecord(t *testing.T) {
 	t.Parallel()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+	source := newTestStore(t)
+	exported := exportMetadata(t, source)
 	record := audit.Record{Kind: "scope_chain_entry", Fields: []audit.Field{
 		{Name: "vault_id", Value: mustAuditUUID(t, source.VaultID())},
 		{Name: auditScopeIDField, Value: mustAuditUUID(t, testAuditScopeID)},
@@ -273,12 +217,10 @@ func TestImportMetadataRejectsOrphanAuditRecord(t *testing.T) {
 	}}
 	recordJSON, err := audit.MarshalJSONRecord(record)
 	require.NoError(t, err)
-	input := appendMetadataRecords(t, exported.Bytes(), metadataAuditRecord{
+	input := appendMetadataRecords(t, exported, metadataAuditRecord{
 		Type: metadataAuditRecordType, Digest: mustAuditRecordDigest(t, record), Record: recordJSON,
 	})
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
+	restored := newTestStore(t)
 	err = restored.ImportMetadata(t.Context(), bytes.NewReader(input))
 	require.ErrorContains(t, err, "dormant audit authority")
 	var records int64
@@ -288,16 +230,10 @@ func TestImportMetadataRejectsOrphanAuditRecord(t *testing.T) {
 
 func TestImportMetadataRejectsAuditRecordDigestMismatch(t *testing.T) {
 	t.Parallel()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	seedMetadataRoundTrip(t, source)
-	target, err := source.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, source, target.ID)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	corrupt := mutateAuditMetadataRecord(t, exported.Bytes(), metadataAuditRecordType, func(raw []byte) []byte {
+	source := newTestStore(t)
+	auditProjects(t, source)
+	exported := exportMetadata(t, source)
+	corrupt := mutateAuditMetadataRecord(t, exported, metadataAuditRecordType, func(raw []byte) []byte {
 		var wrapper metadataAuditRecord
 		require.NoError(t, json.Unmarshal(raw, &wrapper))
 		var record map[string]any
@@ -305,16 +241,15 @@ func TestImportMetadataRejectsAuditRecordDigestMismatch(t *testing.T) {
 		fields, ok := record["fields"].(map[string]any)
 		require.True(t, ok)
 		fields["lineage_id"] = "99999999-9999-4999-8999-999999999999"
+		var err error
 		wrapper.Record, err = json.Marshal(record)
 		require.NoError(t, err)
 		result, err := json.Marshal(wrapper)
 		require.NoError(t, err)
 		return result
 	})
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	err = restored.ImportMetadata(t.Context(), bytes.NewReader(corrupt))
+	restored := newTestStore(t)
+	err := restored.ImportMetadata(t.Context(), bytes.NewReader(corrupt))
 	require.ErrorContains(t, err, "digest does not match")
 	var records int64
 	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&records))
@@ -323,18 +258,12 @@ func TestImportMetadataRejectsAuditRecordDigestMismatch(t *testing.T) {
 
 func TestAuditImportAppliesExactMetadataV1RecordSchemas(t *testing.T) {
 	t.Parallel()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	seedMetadataRoundTrip(t, source)
-	target, err := source.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, source, target.ID)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+	source := newTestStore(t)
+	auditProjects(t, source)
+	exported := exportMetadata(t, source)
 
 	malformed := mutateAuditMetadataRecord(
-		t, exported.Bytes(), metadataAuditRecordType, func(raw []byte) []byte {
+		t, exported, metadataAuditRecordType, func(raw []byte) []byte {
 			var wrapper metadataAuditRecord
 			require.NoError(t, json.Unmarshal(raw, &wrapper))
 			var record map[string]any
@@ -342,6 +271,7 @@ func TestAuditImportAppliesExactMetadataV1RecordSchemas(t *testing.T) {
 			fields, ok := record["fields"].(map[string]any)
 			require.True(t, ok)
 			fields["future"] = nil
+			var err error
 			wrapper.Record, err = json.Marshal(record)
 			require.NoError(t, err)
 			result, err := json.Marshal(wrapper)
@@ -349,30 +279,22 @@ func TestAuditImportAppliesExactMetadataV1RecordSchemas(t *testing.T) {
 			return result
 		},
 	)
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	err = restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
+	restored := newTestStore(t)
+	err := restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, `contains unknown field "future"`)
 }
 
 func TestAuditValidationRejectsDirectDatabaseDivergence(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	target, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, target.ID)
+	s := newTestStore(t)
+	auditProjects(t, s)
 
 	var wrongHead string
 	require.NoError(t, s.db.QueryRowContext(t.Context(),
 		`SELECT digest FROM audit_records WHERE kind='allocation_entry'`,
 	).Scan(&wrongHead))
-	_, err = s.db.ExecContext(t.Context(), `UPDATE audit_scopes SET chain_head=?`, wrongHead)
-	require.NoError(t, err)
-	err = s.ValidateMetadata(t.Context())
+	mustExec(t, s.db, `UPDATE audit_scopes SET chain_head=?`, wrongHead)
+	err := s.ValidateMetadata(t.Context())
 	require.ErrorContains(t, err, "audit scope authority does not match replayed history")
 	err = s.ExportMetadata(t.Context(), &bytes.Buffer{})
 	require.ErrorContains(t, err, "audit scope authority does not match replayed history")
@@ -380,18 +302,12 @@ func TestAuditValidationRejectsDirectDatabaseDivergence(t *testing.T) {
 
 func TestInitialAuditAuthorityRejectsUnsupportedLogicalMutations(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	target, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, target.ID)
+	s := newTestStore(t)
+	auditProjects(t, s)
 
-	_, err = s.Mkdir(t.Context(), s.RootID(), "blocked")
+	_, err := s.Mkdir(t.Context(), s.RootID(), "blocked")
 	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
-	run, err := s.BeginIngest(t.Context(), "cli", "blocked")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "blocked")
 	_, _, err = s.IngestFile(
 		t.Context(), run, s.RootID(), "blocked.txt", fakeHash("blocked"), 1,
 		"text/plain", "/blocked.txt", "",
@@ -403,14 +319,11 @@ func TestInitialAuditAuthorityRejectsUnsupportedLogicalMutations(t *testing.T) {
 
 func TestSavedQueryRunRejectsActiveAuditAuthorityWithoutPublishingHandle(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
 	definition, err := s.CreateSavedQuery(t.Context(), "audit run", "", SavedQueryKindQuery, []byte(`{}`))
 	require.NoError(t, err)
-	target, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
+	target := mustNodeAt(t, s, "/Projects")
 	seedInitialAuditAuthority(t, s, target.ID)
 	service := newQuerySnapshotService(s, querySnapshotServiceOptions{HMACKey: bytes.Repeat([]byte{0x71}, 32)})
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
@@ -423,15 +336,9 @@ func TestSavedQueryRunRejectsActiveAuditAuthorityWithoutPublishingHandle(t *test
 
 func TestInitialAuditAuthorityAllowsReadOnlyMaintenancePreviews(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	target, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, target.ID)
-	file, err := s.NodeByPath(t.Context(), "/Projects/report.txt")
-	require.NoError(t, err)
+	s := newTestStore(t)
+	auditProjects(t, s)
+	file := mustNodeAt(t, s, "/Projects/report.txt")
 
 	trashPreview, err := s.TrashEmpty(t.Context(), 0, false)
 	require.NoError(t, err)
@@ -454,19 +361,14 @@ func TestInitialAuditAuthorityAllowsReadOnlyMaintenancePreviews(t *testing.T) {
 func TestInitialAuditAuthorityAllowsUnreferencedBlobGC(t *testing.T) {
 	t.Parallel()
 	const orphanHash = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO blobs(hash,size,created_at)
+	mustExec(t, s.db, `INSERT INTO blobs(hash,size,created_at)
 		VALUES(?,4,'2026-07-17T00:00:00.000000000Z')`, orphanHash)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO extracted_text(
+	mustExec(t, s.db, `INSERT INTO extracted_text(
 		blob_hash,extractor,extractor_version,status,attempts,extracted_at)
 		VALUES(?,'synthetic',1,'ok',1,'2026-07-17T00:00:00.000000000Z')`, orphanHash)
-	require.NoError(t, err)
-	target, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
+	target := mustNodeAt(t, s, "/Projects")
 	seedInitialAuditAuthority(t, s, target.ID)
 
 	unreachable, err := s.UnreachableBlobs(t.Context())
@@ -487,16 +389,23 @@ func TestInitialAuditAuthorityReopens(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "vault.db")
 	s, err := Open(t.Context(), path)
 	require.NoError(t, err)
-	seedMetadataRoundTrip(t, s)
-	target, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, target.ID)
+	auditProjects(t, s)
 	require.NoError(t, s.Close())
 
 	reopened, err := Open(t.Context(), path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
 	require.NoError(t, reopened.ExportMetadata(t.Context(), &bytes.Buffer{}))
+}
+
+// auditProjects seeds the standard synthetic tree and enrolls /Projects in
+// auditing.
+func auditProjects(t *testing.T, s *Store) Node {
+	t.Helper()
+	seedMetadataRoundTrip(t, s)
+	projects := mustNodeAt(t, s, "/Projects")
+	seedInitialAuditAuthority(t, s, projects.ID)
+	return projects
 }
 
 func seedInitialAuditAuthority(t *testing.T, s *Store, targetNodeID int64) {
@@ -613,8 +522,7 @@ func TestAuditValidationRejectsEventSequenceDivergence(t *testing.T) {
 	s := newTestStore(t)
 	seedInitialAuditAuthority(t, s, s.RootID())
 	for _, sequence := range []any{nil, int64(99)} {
-		_, err := s.db.ExecContext(t.Context(), `UPDATE audit_records SET operation_sequence=$1 WHERE kind='event'`, sequence)
-		require.NoError(t, err)
+		mustExec(t, s.db, `UPDATE audit_records SET operation_sequence=$1 WHERE kind='event'`, sequence)
 		require.ErrorContains(t, s.ValidateMetadata(t.Context()), "sequence number does not match its operation record")
 	}
 }

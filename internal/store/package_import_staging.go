@@ -37,6 +37,7 @@ func (s *Store) IngestPackageFileWithReceipt(
 // discardUnreceiptedPackageFilesTx removes document authority, leaving shared
 // bytes to ordinary garbage collection. A receipt retains every representation,
 // including supplied text and pages that are not its primary content version.
+// Documents whose content was replaced are kept too.
 func (s *Store) discardUnreceiptedPackageFilesTx(ctx context.Context, tx *sql.Tx, pkg Package) error {
 	representations := `SELECT json_extract(rep.value,'$.content_version_id')
 		FROM package_import_receipts receipt,
@@ -54,8 +55,8 @@ func (s *Store) discardUnreceiptedPackageFilesTx(ctx context.Context, tx *sql.Tx
 	)
 	SELECT version.node_id,version.version_id FROM content_versions version
 	WHERE EXISTS (SELECT 1 FROM provenance p WHERE p.node_id=version.node_id AND p.ingest_id=$1)
-	  AND NOT EXISTS (SELECT 1 FROM content_versions kept JOIN retained ON retained.version_id=kept.version_id
-		WHERE kept.node_id=version.node_id)
+	  AND NOT EXISTS (SELECT 1 FROM content_versions kept LEFT JOIN retained ON retained.version_id=kept.version_id
+		WHERE kept.node_id=version.node_id AND (retained.version_id IS NOT NULL OR kept.transition_kind<>'content_create'))
 	ORDER BY version.node_id,version.version_id`, pkg.IngestID)
 	if err != nil {
 		return err

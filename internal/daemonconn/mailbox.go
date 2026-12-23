@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
+	"errors"
 	"io"
 	"net/http"
+	"path"
+	"slices"
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/docbank/internal/api"
@@ -185,4 +188,57 @@ func (c *Connection) TransferMailboxEML(ctx context.Context, r store.MailboxTran
 		return out, integrityErrorf("EML transfer receipt mismatch")
 	}
 	return out, err
+}
+
+// MailboxDestination resolves the import folder, creating missing parents first.
+func (c *Connection) MailboxDestination(ctx context.Context, dest, jobID string) (*api.Node, error) {
+	var missing []string
+	for {
+		dir, err := c.API().ResolvePath(ctx, &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: dest}})
+		if errors.Is(err, store.ErrNotFound) {
+			canonical, err := canonicalDirectoryPath(dest)
+			if err != nil {
+				return nil, err
+			}
+			missing = append(missing, canonical)
+			dest = path.Dir(canonical)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if dir.Kind != "dir" {
+			return nil, store.ErrNotDir
+		}
+		if len(missing) == 0 {
+			return dir, nil
+		}
+		return c.createMailboxDestination(ctx, missing, jobID)
+	}
+}
+
+func (c *Connection) createMailboxDestination(ctx context.Context, missing []string, jobID string) (*api.Node, error) {
+	// A new folder can't match an existing job's destination ID.
+	if jobID != "" {
+		_, err := c.MailboxJob(ctx, jobID)
+		if err == nil {
+			return nil, store.ErrMailboxConflict
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+	var dir api.Node
+	for _, folder := range slices.Backward(missing) {
+		var err error
+		dir, err = c.MkdirPath(ctx, folder)
+		if errors.Is(err, store.ErrExists) {
+			// Another import created it first.
+			return c.MailboxDestination(ctx, missing[0], jobID)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &dir, nil
 }

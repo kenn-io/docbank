@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -813,5 +814,16 @@ func TestImportReadSchemas(t *testing.T) {
 			assertSchemaRejects(t, tools[tc.name].InputSchema, tc.missing)
 			assertSchemaRejects(t, tools[tc.name].InputSchema, map[string]any{"limit": -1})
 		})
+	}
+}
+
+func TestEveryRegisteredToolIsNamedInTheGuide(t *testing.T) {
+	page, err := os.ReadFile("../../docs/usage/mcp.md")
+	require.NoError(t, err)
+	for _, tool := range toolCatalog(ServerOptions{
+		AllowProcessing: true, AllowPackageWrites: true, AllowPhotoEdits: true,
+		AllowExportWrites: true, AllowReportWrites: true, AllowKataWrites: true,
+	}) {
+		assert.Contains(t, string(page), "`"+tool.Name+"`")
 	}
 }

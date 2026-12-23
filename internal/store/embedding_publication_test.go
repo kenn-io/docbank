@@ -77,8 +77,7 @@ func TestRenditionPublicationRevokesStaleChunkEmbeddingHead(t *testing.T) {
 	// Retaining the old set is valid, but restoring its revoked head is not.
 	var exported bytes.Buffer
 	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	restored := restoreMetadata(t, exported.Bytes())
 	require.NoError(t, restored.RecordEmbeddingFailure(t.Context(), currentFailure))
 	require.ErrorContains(t, restored.RecordEmbeddingFailure(t.Context(), failure), "attachment is not current")
 	staleFailure := mutateFirstProcessingMetadataRecord(t, exported.Bytes(), metadataEmbeddingFailureType,
@@ -168,10 +167,8 @@ func TestEmbeddingFailureRejectsOlderWorkerAfterPublication(t *testing.T) {
 	require.NoError(t, s.RecordEmbeddingFailure(t.Context(), failure), "a later attempt may fail without revoking the last good head")
 	require.NoError(t, s.RecordEmbeddingFailure(t.Context(), failure), "an exact failure retry is idempotent")
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, s)
+	restored := restoreMetadata(t, exported)
 	require.NoError(t, restored.RecordEmbeddingFailure(t.Context(), failure))
 	failure.FailureCode = EmbeddingFailureInputRejected
 	require.ErrorContains(t, restored.RecordEmbeddingFailure(t.Context(), failure), "fencing token", "a token cannot name two outcomes")
@@ -184,7 +181,7 @@ func TestEmbeddingFailureRejectsOlderWorkerAfterPublication(t *testing.T) {
 	assert.Zero(t, failures)
 
 	// Import must enforce the same ordering as live failure writes.
-	stale := mutateFirstProcessingMetadataRecord(t, exported.Bytes(), metadataEmbeddingFailureType,
+	stale := mutateFirstProcessingMetadataRecord(t, exported, metadataEmbeddingFailureType,
 		func(fields map[string]jsontext.Value) { fields["fencing_token"] = jsontext.Value(`1`) })
 	rejected := newTestStore(t)
 	require.ErrorContains(t, rejected.ImportMetadata(t.Context(), bytes.NewReader(stale)), "fencing token")
@@ -205,15 +202,13 @@ func TestEmbeddingRestoreRetainsHeadsForNonLiveVersions(t *testing.T) {
 			var nodeID, revision int64
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`, versionID).Scan(&nodeID, &revision))
 			if mutation == "trash" {
-				_, _, err := s.Trash(t.Context(), nodeID, revision)
-				require.NoError(t, err)
+				mustTrash(t, s, nodeID, revision)
 			} else {
 				hash := testSHA256([]byte("replacement document"))
 				require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 					return s.EnsureBlobTx(t.Context(), tx, hash, 20)
 				}))
-				_, _, err := s.ReplaceContent(t.Context(), nodeID, revision, hash, 20, "application/pdf")
-				require.NoError(t, err)
+				mustReplace(t, s, nodeID, revision, hash, 20, "application/pdf")
 			}
 			var exported bytes.Buffer
 			require.NoError(t, s.ExportMetadata(t.Context(), &exported))
@@ -423,17 +418,7 @@ func checkEmbeddingHistoricalPurgeRemovesPendingChunkJobs(t *testing.T, open fun
 					document.EmbeddingInputRenditionChunk, "chunk", attachmentID))
 				require.NoError(t, err)
 				binding := workerProfileEmbeddingBinding(t, profile, "chunk")
-				consent := ProviderOperationAuthorizationRequest{
-					Principal: "operator:purge-test", Scope: "embedding:chunk", ProfileFingerprint: profile.Fingerprint,
-					DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{string(binding.InputKind)},
-					RetainedArtifactClasses: []string{"embedding_vector_set"},
-				}
-				_, err = s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{
-					Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
-					DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
-					RetainedArtifactClasses: consent.RetainedArtifactClasses,
-				})
-				require.NoError(t, err)
+				consent := grantEmbeddingConsent(t, s, profile, binding, "operator:purge-test")
 				job, err := s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{
 					ContentVersionID: versionID, Profile: profile, BindingID: binding.Name,
 					Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: consent,

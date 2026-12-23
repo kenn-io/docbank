@@ -274,8 +274,7 @@ func TestRunProcessJSONAfterUnterminatedDiagnostic(t *testing.T) {
 	lines := strings.Split(diag.String(), "\n")
 	require.Len(t, lines, 3)
 	assert.Equal(t, "0", lines[0])
-	var env processErrorEnvelope
-	require.NoError(t, json.Unmarshal([]byte(lines[1]), &env))
+	env := decodeJSON[processErrorEnvelope](t, lines[1])
 	assert.Equal(t, 2, env.Error.Exit)
 	assert.Empty(t, lines[2])
 }

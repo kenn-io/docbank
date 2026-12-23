@@ -390,7 +390,7 @@ func (s *Store) createFileWithOperationTx(
 	if err := s.promoteContentBlobTx(ctx, tx, blobHash); err != nil {
 		return Node{}, ContentVersion{}, err
 	}
-	if err := queueTextExtractionTx(ctx, tx, operation.versionID, blobHash, mimeType); err != nil {
+	if err := s.queueVersionTextTx(ctx, tx, operation.versionID, blobHash, mimeType, size); err != nil {
 		return Node{}, ContentVersion{}, err
 	}
 	if err := bumpRevisionTx(ctx, tx, parentID, operation.recordedAt); err != nil {

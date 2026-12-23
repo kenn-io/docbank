@@ -79,23 +79,20 @@ func TestEmbeddingContractRejectsIncompatibleDocumentAndQueryDescriptors(t *test
 	documentDescriptor := testEmbeddingDescriptor(t)
 	documentDescriptor.SupportsTextQuery = true
 	documentDescriptor.Fingerprint = ""
-	documentDescriptor, err := document.NewEmbeddingDescriptor(documentDescriptor)
-	require.NoError(t, err)
+	documentDescriptor = mustEmbeddingDescriptor(t, documentDescriptor)
 	queryDescriptor := documentDescriptor
 	queryDescriptor.Dimension++
 	queryDescriptor.Fingerprint = ""
-	queryDescriptor, err = document.NewEmbeddingDescriptor(queryDescriptor)
-	require.NoError(t, err)
+	queryDescriptor = mustEmbeddingDescriptor(t, queryDescriptor)
 
-	err = document.ValidateEmbeddingQueryCompatibility(documentDescriptor, queryDescriptor)
+	err := document.ValidateEmbeddingQueryCompatibility(documentDescriptor, queryDescriptor)
 	require.ErrorContains(t, err, "dimension")
 }
 
 func testEmbeddingDescriptor(t *testing.T) document.EmbeddingDescriptor {
 	t.Helper()
-	contract, err := document.NewModelInputContract(document.ModelInputContractConfig{Profile: document.ModelInputProfileOpenAICompatible})
-	require.NoError(t, err)
-	descriptor, err := document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{
+	contract := mustInputContract(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileOpenAICompatible})
+	descriptor := mustEmbeddingDescriptor(t, document.EmbeddingDescriptor{
 		ID: "synthetic-embedder", ContractVersion: document.EmbeddingProviderContractVersion,
 		PolicyFingerprint: testFingerprint(), TrustBoundary: document.EmbeddingTrustLocalProcess,
 		Model: "synthetic-model", ModelRevision: "r1", Dimension: 2, Metric: document.VectorMetricCosine,
@@ -104,7 +101,6 @@ func testEmbeddingDescriptor(t *testing.T) document.EmbeddingDescriptor {
 		DocumentFormatter: "document/v1", QueryFormatter: "query/v1", Normalization: document.VectorNormalizationUnitLength,
 		ScalarEncoding: "float32", SupportedRequestModes: []document.ModelInputMode{document.ModelInputModeText},
 	})
-	require.NoError(t, err)
 	return descriptor
 }
 
@@ -114,15 +110,13 @@ func TestEmbeddingContractRequiresExactQueryVectorSpace(t *testing.T) {
 	base := testEmbeddingDescriptor(t)
 	base.SupportsTextQuery = true
 	base.Fingerprint = ""
-	base, err := document.NewEmbeddingDescriptor(base)
-	require.NoError(t, err)
+	base = mustEmbeddingDescriptor(t, base)
 
-	customInput, err := document.NewModelInputContract(document.ModelInputContractConfig{
+	customInput := mustInputContract(t, document.ModelInputContractConfig{
 		Profile: document.ModelInputProfileCustom, CompatibilityID: base.CompatibilityID,
 		Document: document.ModelInputEncoder{Mode: document.ModelInputModeText, Template: "document: {{content}}"},
 		Query:    document.ModelInputEncoder{Mode: document.ModelInputModeText, Template: "query: {{content}}"},
 	})
-	require.NoError(t, err)
 	for _, testCase := range []struct {
 		name   string
 		mutate func(*document.EmbeddingDescriptor)
@@ -141,9 +135,8 @@ func TestEmbeddingContractRequiresExactQueryVectorSpace(t *testing.T) {
 			candidate := base
 			testCase.mutate(&candidate)
 			candidate.Fingerprint = ""
-			candidate, err = document.NewEmbeddingDescriptor(candidate)
-			require.NoError(t, err)
-			err = document.ValidateEmbeddingQueryCompatibility(base, candidate)
+			candidate = mustEmbeddingDescriptor(t, candidate)
+			err := document.ValidateEmbeddingQueryCompatibility(base, candidate)
 			require.ErrorContains(t, err, testCase.want)
 		})
 	}
@@ -152,9 +145,8 @@ func TestEmbeddingContractRequiresExactQueryVectorSpace(t *testing.T) {
 // This test fails if an adapter can silently gain request modes from a model
 // contract it did not itself declare support for.
 func TestEmbeddingContractRequiresExplicitProviderRequestModes(t *testing.T) {
-	contract, err := document.NewModelInputContract(document.ModelInputContractConfig{Profile: document.ModelInputProfileOpenAICompatible})
-	require.NoError(t, err)
-	_, err = document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{
+	contract := mustInputContract(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileOpenAICompatible})
+	_, err := document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{
 		ID: "synthetic-embedder", ContractVersion: document.EmbeddingProviderContractVersion,
 		PolicyFingerprint: testFingerprint(), TrustBoundary: document.EmbeddingTrustLocalProcess,
 		Model: "synthetic-model", ModelRevision: "r1", Dimension: 2, Metric: document.VectorMetricCosine,
@@ -193,8 +185,7 @@ func TestExecuteEmbeddingSealsOriginalFileUpload(t *testing.T) {
 	descriptor := testEmbeddingDescriptor(t)
 	descriptor.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile}
 	descriptor.Fingerprint = ""
-	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
-	require.NoError(t, err)
+	descriptor = mustEmbeddingDescriptor(t, descriptor)
 	authorized := []byte("source")
 
 	for _, testCase := range []struct {
@@ -246,8 +237,7 @@ func TestExecuteEmbeddingWithholdsFilenameUnlessDisclosed(t *testing.T) {
 	descriptor := testEmbeddingDescriptor(t)
 	descriptor.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile, document.EmbeddingInputImage}
 	descriptor.Fingerprint = ""
-	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
-	require.NoError(t, err)
+	descriptor = mustEmbeddingDescriptor(t, descriptor)
 	source := []byte("source")
 	for _, testCase := range []struct {
 		name     string
@@ -347,16 +337,14 @@ func TestEmbeddingContractRejectsInvalidDocumentAuxiliaryFields(t *testing.T) {
 	query := descriptor
 	query.SupportsTextQuery = true
 	query.Fingerprint = ""
-	query, err := document.NewEmbeddingDescriptor(query)
-	require.NoError(t, err)
-	err = document.ValidateEmbeddingProviderRequest(testEmbeddingProvider{descriptor: query}, []document.EmbeddingInput{{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "alpha", HeadingPath: []string{"forbidden"}}}, testEmbeddingAuthorization(query))
+	query = mustEmbeddingDescriptor(t, query)
+	err := document.ValidateEmbeddingProviderRequest(testEmbeddingProvider{descriptor: query}, []document.EmbeddingInput{{Key: "query", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "alpha", HeadingPath: []string{"forbidden"}}}, testEmbeddingAuthorization(query))
 	require.ErrorContains(t, err, "auxiliary")
 
 	original := descriptor
 	original.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile}
 	original.Fingerprint = ""
-	original, err = document.NewEmbeddingDescriptor(original)
-	require.NoError(t, err)
+	original = mustEmbeddingDescriptor(t, original)
 	derived := testEmbeddingUploadMetadata(6)
 	derived.InputKind = document.RenditionInputDerivedUpload
 	err = document.ValidateEmbeddingProviderRequest(testEmbeddingProvider{descriptor: original}, []document.EmbeddingInput{{Key: "source", Role: document.EmbeddingRoleDocument, Kind: document.EmbeddingInputOriginalFile, Source: &testEmbeddingUpload{metadata: []document.AuthorizedUploadMetadata{derived}}, SourceSpans: []document.ChunkSpan{{UnitIndex: 0, CharStart: 0, CharEnd: 1}}}}, testEmbeddingAuthorization(original))
@@ -399,11 +387,9 @@ func TestEmbeddingContractRejectsUnrepresentableOrMutableInputs(t *testing.T) {
 	require.ErrorContains(t, err, "auxiliary slices")
 
 	withTemplate := descriptor
-	withTemplate.ModelInput, err = document.NewModelInputContract(document.ModelInputContractConfig{Profile: document.ModelInputProfileCustom, CompatibilityID: descriptor.CompatibilityID, Document: document.ModelInputEncoder{Mode: document.ModelInputModeText, Template: "x{{content}}"}, Query: document.ModelInputEncoder{Mode: document.ModelInputModeText, Template: "{{content}}"}})
-	require.NoError(t, err)
+	withTemplate.ModelInput = mustInputContract(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileCustom, CompatibilityID: descriptor.CompatibilityID, Document: document.ModelInputEncoder{Mode: document.ModelInputModeText, Template: "x{{content}}"}, Query: document.ModelInputEncoder{Mode: document.ModelInputModeText, Template: "{{content}}"}})
 	withTemplate.Fingerprint = ""
-	withTemplate, err = document.NewEmbeddingDescriptor(withTemplate)
-	require.NoError(t, err)
+	withTemplate = mustEmbeddingDescriptor(t, withTemplate)
 	authorization = testEmbeddingAuthorization(withTemplate)
 	authorization.MaxInputBytes = 5
 	templateCalls := 0
@@ -414,8 +400,7 @@ func TestEmbeddingContractRejectsUnrepresentableOrMutableInputs(t *testing.T) {
 	original := descriptor
 	original.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile}
 	original.Fingerprint = ""
-	original, err = document.NewEmbeddingDescriptor(original)
-	require.NoError(t, err)
+	original = mustEmbeddingDescriptor(t, original)
 	provider = testEmbeddingProvider{descriptor: original}
 	authorization = testEmbeddingAuthorization(original)
 	metadata := testEmbeddingUploadMetadata(6)
@@ -435,8 +420,7 @@ func TestEmbeddingContractRejectsUnrepresentableOrMutableInputs(t *testing.T) {
 	image := descriptor
 	image.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputImage}
 	image.Fingerprint = ""
-	image, err = document.NewEmbeddingDescriptor(image)
-	require.NoError(t, err)
+	image = mustEmbeddingDescriptor(t, image)
 	provider = testEmbeddingProvider{descriptor: image}
 	authorization = testEmbeddingAuthorization(image)
 	imageMetadata := testEmbeddingUploadMetadata(6)

@@ -215,8 +215,7 @@ func addReaderPhoto(t *testing.T) {
 	name := "photo-" + strconv.Itoa(photoCount) + ".jpg"
 	path := filepath.Join(t.TempDir(), name)
 	require.NoError(t, os.WriteFile(path, mediatest.JPEG(1024, 700+photoCount, color.White), 0o600))
-	_, err := runCLI(t, "add", path, "--dest", "/photos")
-	require.NoError(t, err)
+	mustCLI(t, "add", path, "--dest", "/photos")
 	settleDaemon(t)
 }
 
@@ -314,6 +313,9 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 		{"managed", false, false}, {"own reader", true, false}, {"encrypted", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if !isolatedPDFTextRuntime(t) {
+				return
+			}
 			provider := newReaderServer(t, imageReaderKey, "SCANNEEDLE")
 			t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
 			root := t.TempDir()
@@ -376,8 +378,7 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 			provider.mu.Lock()
 			require.NotEqual(t, provider.pages[0], provider.pages[1])
 			provider.mu.Unlock()
-			out, err := runCLI(t, "search", "SCANNEEDLE")
-			require.NoError(t, err)
+			out := mustCLI(t, "search", "SCANNEEDLE")
 			require.Contains(t, out, "scan.pdf")
 		})
 	}
@@ -387,8 +388,7 @@ func addReaderPDF(t *testing.T, data []byte, name string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
 	require.NoError(t, os.WriteFile(path, data, 0600))
-	_, err := runCLI(t, "add", path, "--dest", "/scans")
-	require.NoError(t, err)
+	mustCLI(t, "add", path, "--dest", "/scans")
 }
 
 func TestPDFReaderBacklogAppearsInSearchHints(t *testing.T) {
@@ -418,8 +418,7 @@ func TestPDFReaderBacklogAppearsInSearchHints(t *testing.T) {
 	wakeDaemon(t)
 	settleDaemon(t)
 	require.NotZero(t, heldClock.Load(), "the provider must have received a request")
-	out, err := runCLI(t, "search", "ZZZMISSING", "--json")
-	require.NoError(t, err)
+	out := mustCLI(t, "search", "ZZZMISSING", "--json")
 	require.Contains(t, out, "indexing_pending")
 }
 

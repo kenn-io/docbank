@@ -30,12 +30,10 @@ func TestAlignQualifiedFontOverlappingPeriod(t *testing.T) {
 				} else {
 					require.ErrorContains(t, resolveErr, "mapping_incomplete")
 				}
-				engine, err := NewPDFium(QualifiedRecipe())
-				require.NoError(t, err)
-				raster, err := engine.Render(t.Context(), Source{Reader: bytes.NewReader(pdf),
+				engine := mustPDFium(t, QualifiedRecipe())
+				raster := mustRender(t, engine, Source{Reader: bytes.NewReader(pdf),
 					Size: int64(len(pdf)), SHA256: sum(pdf), StagingDirectory: t.TempDir(),
 				}, m.Pages[0], QualifiedRecipe())
-				require.NoError(t, err)
 				rasters = append(rasters, bytes.Clone(raster.Pixels.Pix))
 				require.NoError(t, engine.Close())
 			}
@@ -66,12 +64,10 @@ func TestAlignQualifiedFontSameObjectApostrophe(t *testing.T) {
 		} else {
 			require.ErrorContains(t, resolveErr, "mapping_incomplete")
 		}
-		engine, err := NewPDFium(QualifiedRecipe())
-		require.NoError(t, err)
-		raster, err := engine.Render(t.Context(), Source{Reader: bytes.NewReader(pdf),
+		engine := mustPDFium(t, QualifiedRecipe())
+		raster := mustRender(t, engine, Source{Reader: bytes.NewReader(pdf),
 			Size: int64(len(pdf)), SHA256: sum(pdf), StagingDirectory: t.TempDir(),
 		}, m.Pages[0], QualifiedRecipe())
-		require.NoError(t, err)
 		rasters = append(rasters, bytes.Clone(raster.Pixels.Pix))
 		require.NoError(t, engine.Close())
 	}

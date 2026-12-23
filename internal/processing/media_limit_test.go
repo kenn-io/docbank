@@ -23,11 +23,7 @@ func TestMediaMaxBytesAllowsSuppliedMedia(t *testing.T) {
 	for _, maximum := range []int64{-1, 0, 1 << 30, 4 << 30, (4 << 30) + 1} {
 		t.Run(strconv.FormatInt(maximum, 10), func(t *testing.T) {
 			fixture := newPublicationFixture(t)
-			written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.WAV()))
-			require.NoError(t, err)
-			node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "call.wav",
-				written.Hash, written.Size, "audio/wav", processingBlobPhysical(t, written))
-			require.NoError(t, err)
+			node := storeFile(t, fixture.catalog, fixture.blobs, "call.wav", mediatest.WAV(), "audio/wav")
 			service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 				Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), MediaMaxBytes: maximum,
 			})
@@ -36,13 +32,12 @@ func TestMediaMaxBytesAllowsSuppliedMedia(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			receipt, err := service.SubmitSuppliedMedia(t.Context(), SuppliedMediaRequest{
+			receipt := mustSubmitSuppliedMedia(t, service, SuppliedMediaRequest{
 				OperationID: "00000000-0000-4000-8000-000000000703", Filename: "call.wav",
-				MediaType: "audio/wav", SHA256: written.Hash, ByteLength: written.Size,
+				MediaType: "audio/wav", SHA256: node.BlobHash, ByteLength: node.Size,
 				ExistingContentVersionID: node.CurrentVersionID,
 				Occurrence:               MediaOccurrenceInput{Ref: "message", Revision: "1"},
 			})
-			require.NoError(t, err)
 			require.Equal(t, node.CurrentVersionID, receipt.ContentVersionID)
 		})
 	}
@@ -60,8 +55,7 @@ func TestStageMediaFourGiBCeiling(t *testing.T) {
 func TestAudioAdmissionUsesSmallerCeilingAndProfile(t *testing.T) {
 	t.Parallel()
 	f := newPublicationFixture(t)
-	_, profile, err := NewSuppliedMediaProfile(f.catalog, f.blobs, "synthetic:operator")
-	require.NoError(t, err)
+	_, profile := mustSuppliedMediaProfile(t, f.catalog, f.blobs, "synthetic:operator")
 	configured := configuredProfile{portable: profile.Profile, provider: profile.RenditionProvider, mediaMaxBytes: 3 << 30}
 	admitted := func(filename, mediaType string, size int64) int64 {
 		version := store.ContentVersion{MimeType: mediaType, Size: size}
@@ -77,8 +71,7 @@ func TestAudioAdmissionUsesSmallerCeilingAndProfile(t *testing.T) {
 func TestSmallAudioKeepsDocumentInspectionBound(t *testing.T) {
 	t.Parallel()
 	f := newPublicationFixture(t)
-	_, profile, err := NewSuppliedMediaProfile(f.catalog, f.blobs, "synthetic:operator")
-	require.NoError(t, err)
+	_, profile := mustSuppliedMediaProfile(t, f.catalog, f.blobs, "synthetic:operator")
 	// A custom profile above 1 GiB queued audio work under the 1 GiB inspection
 	// bound before WAV and MP3 could stream past it. Small sources must keep
 	// that policy so their queued execution identities still match.
@@ -98,30 +91,22 @@ func TestConfiguredCeilingAppliesToRetainedAudioPlanAndRuntime(t *testing.T) {
 	t.Parallel()
 	f := newPublicationFixture(t)
 	raw := mediatest.WAV()
-	written, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(raw))
-	require.NoError(t, err)
-	node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "call.wav", written.Hash, written.Size, "audio/wav", processingBlobPhysical(t, written))
-	require.NoError(t, err)
-	name, profile, err := NewSuppliedMediaProfile(f.catalog, f.blobs, "synthetic:operator")
-	require.NoError(t, err)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), MediaMaxBytes: 64, Profiles: map[string]ProfileConfig{name: profile}})
-	require.NoError(t, err)
-	plan, err := service.Plan(t.Context(), Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name})
-	require.NoError(t, err)
+	node := storeFile(t, f.catalog, f.blobs, "call.wav", raw, "audio/wav")
+	name, profile := mustSuppliedMediaProfile(t, f.catalog, f.blobs, "synthetic:operator")
+	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), MediaMaxBytes: 64, Profiles: map[string]ProfileConfig{name: profile}})
+	plan := mustPlan(t, service, Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name})
 	require.Equal(t, "source_bytes_exceeded", plan.RenditionIneligibleReason)
-	work := store.RenditionJobWork{Profile: service.profiles[name].record, Job: store.RenditionJob{SourceSHA256: written.Hash}, Waiter: store.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID}, ExecutionIdentity: document.RenditionExecutionIdentityV1{Upload: document.AuthorizedUploadMetadata{Filename: "call.wav", MediaType: "audio/wav", ByteLength: written.Size}}}
-	_, err = service.renditions.Prepare(t.Context(), work, service.clock())
+	work := store.RenditionJobWork{Profile: service.profiles[name].record, Job: store.RenditionJob{SourceSHA256: node.BlobHash}, Waiter: store.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID}, ExecutionIdentity: document.RenditionExecutionIdentityV1{Upload: document.AuthorizedUploadMetadata{Filename: "call.wav", MediaType: "audio/wav", ByteLength: node.Size}}}
+	_, err := service.renditions.Prepare(t.Context(), work, service.clock())
 	require.ErrorIs(t, err, ErrSourceIneligible)
 }
 
 func TestPlanStreamsLargeSourceOnlyForAdmittedAudio(t *testing.T) {
 	t.Parallel()
 	f := newPublicationFixture(t)
-	name, profile, err := NewSuppliedMediaProfile(f.catalog, f.blobs, "synthetic:operator")
-	require.NoError(t, err)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(),
+	name, profile := mustSuppliedMediaProfile(t, f.catalog, f.blobs, "synthetic:operator")
+	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(),
 		SpoolDirectory: t.TempDir(), MediaMaxBytes: 3 << 30, Profiles: map[string]ProfileConfig{name: profile}})
-	require.NoError(t, err)
 	for i, test := range []struct {
 		filename, mediaType string
 		size                int64
@@ -137,9 +122,8 @@ func TestPlanStreamsLargeSourceOnlyForAdmittedAudio(t *testing.T) {
 		{"notes.txt", "text/plain", 2 << 30, false, "source_bytes_exceeded"},
 	} {
 		hash := fmt.Sprintf("%064x", i+1)
-		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), fmt.Sprintf("%d-%s", i, test.filename), hash, test.size,
+		node := mustFile(t, f.catalog, f.catalog.RootID(), fmt.Sprintf("%d-%s", i, test.filename), hash, test.size,
 			test.mediaType, store.BlobPhysical{Encoding: "raw", StoredBytes: test.size})
-		require.NoError(t, err)
 		selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name}
 		require.Equal(t, test.long, service.PlanStreamsLargeSource(t.Context(), selector), test.filename)
 		if test.refusal != "" {
@@ -155,12 +139,8 @@ func TestProviderRuntimeAuthorizesAfterPreparation(t *testing.T) {
 	t.Parallel()
 	f := newPublicationFixture(t)
 	raw := mediatest.WAV()
-	written, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(raw))
-	require.NoError(t, err)
-	node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "call.wav", written.Hash, written.Size, "audio/wav", processingBlobPhysical(t, written))
-	require.NoError(t, err)
-	name, profile, err := NewSuppliedMediaProfile(f.catalog, f.blobs, "synthetic:operator")
-	require.NoError(t, err)
+	node := storeFile(t, f.catalog, f.blobs, "call.wav", raw, "audio/wav")
+	name, profile := mustSuppliedMediaProfile(t, f.catalog, f.blobs, "synthetic:operator")
 	started := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	// Preparation of a large source on slow storage can outlast the 10-minute
 	// interval. Time passes once the sealed spool copy exists.
@@ -172,11 +152,10 @@ func TestProviderRuntimeAuthorizesAfterPreparation(t *testing.T) {
 		}
 		return started
 	}
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: spool,
+	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: spool,
 		Clock: clock, Profiles: map[string]ProfileConfig{name: profile}})
-	require.NoError(t, err)
 	require.Equal(t, started, clock(), "the spool directory must start empty")
-	work := store.RenditionJobWork{Profile: service.profiles[name].record, Job: store.RenditionJob{SourceSHA256: written.Hash}, Waiter: store.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID}, ExecutionIdentity: document.RenditionExecutionIdentityV1{Upload: document.AuthorizedUploadMetadata{Filename: "call.wav", MediaType: "audio/wav", ByteLength: written.Size}}}
+	work := store.RenditionJobWork{Profile: service.profiles[name].record, Job: store.RenditionJob{SourceSHA256: node.BlobHash}, Waiter: store.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID}, ExecutionIdentity: document.RenditionExecutionIdentityV1{Upload: document.AuthorizedUploadMetadata{Filename: "call.wav", MediaType: "audio/wav", ByteLength: node.Size}}}
 	execution, err := service.renditions.Prepare(t.Context(), work, started)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, execution.Upload.Close()) })
@@ -189,18 +168,12 @@ func TestConfiguredCeilingChangeKeepsQueuedExecutionIdentity(t *testing.T) {
 	t.Parallel()
 	f := newPublicationFixture(t)
 	raw := mediatest.WAV()
-	written, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(raw))
-	require.NoError(t, err)
-	node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "call.wav", written.Hash, written.Size, "audio/wav", processingBlobPhysical(t, written))
-	require.NoError(t, err)
-	version, err := f.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
-	require.NoError(t, err)
-	name, profile, err := NewSuppliedMediaProfile(f.catalog, f.blobs, "synthetic:operator")
-	require.NoError(t, err)
+	node := storeFile(t, f.catalog, f.blobs, "call.wav", raw, "audio/wav")
+	version := mustVersion(t, f.catalog, node.CurrentVersionID)
+	name, profile := mustSuppliedMediaProfile(t, f.catalog, f.blobs, "synthetic:operator")
 	newCeilingService := func(maximum int64) *Service {
-		service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(),
+		service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(),
 			SpoolDirectory: t.TempDir(), MediaMaxBytes: maximum, Profiles: map[string]ProfileConfig{name: profile}})
-		require.NoError(t, err)
 		return service
 	}
 	queuedUnder := newCeilingService(0)
@@ -213,7 +186,7 @@ func TestConfiguredCeilingChangeKeepsQueuedExecutionIdentity(t *testing.T) {
 	for _, maximum := range []int64{1 << 20, 4 << 30} {
 		service := newCeilingService(maximum)
 		work := store.RenditionJobWork{Profile: service.profiles[name].record,
-			Job:               store.RenditionJob{SourceSHA256: written.Hash, ExecutionIdentityFingerprint: fingerprint},
+			Job:               store.RenditionJob{SourceSHA256: node.BlobHash, ExecutionIdentityFingerprint: fingerprint},
 			Waiter:            store.RenditionJobWaiter{ContentVersionID: node.CurrentVersionID},
 			ExecutionIdentity: queued.identity}
 		execution, err := service.renditions.Prepare(t.Context(), renditionProviderRuntimeWork(work), service.clock())
@@ -232,8 +205,7 @@ func TestConfiguredCeilingChangeKeepsQueuedExecutionIdentity(t *testing.T) {
 func TestWorkerASRPlanRejectsAudioOverOneHour(t *testing.T) {
 	t.Parallel()
 	f := newPublicationFixture(t)
-	name, profile, err := NewSuppliedMediaProfile(f.catalog, f.blobs, "synthetic:operator")
-	require.NoError(t, err)
+	name, profile := mustSuppliedMediaProfile(t, f.catalog, f.blobs, "synthetic:operator")
 	descriptor, err := docling.WorkerASRDescriptor(100_000)
 	require.NoError(t, err)
 	provider := &mediaWorkerProvider{workerProvider: &workerProvider{descriptor: descriptor}}
@@ -243,8 +215,7 @@ func TestWorkerASRPlanRejectsAudioOverOneHour(t *testing.T) {
 	profile.Profile.Rendition.Descriptor = document.ProviderDescriptorV1{ID: descriptor.ID, Fingerprint: descriptor.Fingerprint}
 	profile.Profile.Rendition.TrustBoundary = string(descriptor.TrustBoundary)
 	profile.Profile.RetentionDisclosure.TrustBoundary = string(descriptor.TrustBoundary)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: profile}})
-	require.NoError(t, err)
+	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: profile}})
 	for _, test := range []struct {
 		name       string
 		audioBytes int
@@ -261,12 +232,9 @@ func TestWorkerASRPlanRejectsAudioOverOneHour(t *testing.T) {
 			binary.LittleEndian.PutUint32(raw[24:28], 1000)
 			binary.LittleEndian.PutUint32(raw[28:32], 1000)
 			binary.LittleEndian.PutUint32(raw[40:44], uint32(test.audioBytes))
-			written, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(raw))
-			require.NoError(t, err)
-			node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), test.name+".wav", written.Hash, written.Size, "audio/wav", processingBlobPhysical(t, written))
-			require.NoError(t, err)
-			plan, err := service.Plan(t.Context(), Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name})
-			require.NoError(t, err)
+			written := mustWriteBlob(t, f.blobs, bytes.NewReader(raw))
+			node := mustFile(t, f.catalog, f.catalog.RootID(), test.name+".wav", written.Hash, written.Size, "audio/wav", processingBlobPhysical(t, written))
+			plan := mustPlan(t, service, Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: name})
 			if test.eligible {
 				require.Empty(t, plan.RenditionIneligibleReason)
 			} else {

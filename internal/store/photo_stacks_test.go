@@ -23,8 +23,7 @@ import (
 func stackPhoto(t *testing.T, s *Store, run IngestRun, source, stamp string, precision document.SourceMetadataTimestampPrecision, fields ...document.SourceMetadataFieldV1) string {
 	t.Helper()
 	name := browseHash(source)[:6] + "-" + path.Base(strings.ReplaceAll(source, `\`, "/"))
-	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), name, browseHash(source), 20, "image/jpeg", source, "2024-01-01T00:00:00Z")
-	require.NoError(t, err)
+	node := mustIngestExact(t, s, run, s.RootID(), name, browseHash(source), 20, "image/jpeg", source, "2024-01-01T00:00:00Z")
 	if stamp != "" {
 		zone, offset := document.SourceMetadataTimezoneOmitted, ""
 		if strings.HasSuffix(stamp, "Z") {
@@ -35,15 +34,13 @@ func stackPhoto(t *testing.T, s *Store, run IngestRun, source, stamp string, pre
 		fields = append(fields, photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(stamp, stamp, precision, zone, offset)))
 		browsePhotoMetadata(t, s, node, source, fields...)
 	}
-	asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
-	require.NoError(t, err)
+	asset := mustAssetOf(t, s, node.ID)
 	return asset.ID
 }
 
 func burstPhotos(t *testing.T, s *Store, count int) []string {
 	t.Helper()
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic bursts")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic bursts")
 	ids := make([]string, count)
 	for i := range ids {
 		stamp := time.Date(2024, 6, 10, 12, 0, 0, 0, time.UTC).Add(time.Duration(i) * time.Second).Format(time.RFC3339)
@@ -79,8 +76,7 @@ func stackPages(t *testing.T, s *Store, request PhotoBrowseRequest) ([][]string,
 	var items, stacks [][]string
 	var boundary *PhotoBrowsePosition
 	for {
-		page, err := s.ListPhotoAssets(t.Context(), request, boundary)
-		require.NoError(t, err)
+		page := mustBrowse(t, s, request, boundary)
 		items = append(items, rowIDs(page.Items))
 		for _, stack := range page.Stacks {
 			stacks = append(stacks, stack.AssetIDs)
@@ -103,14 +99,12 @@ func rowIDs(rows []PhotoBrowseRow) []string {
 func TestPhotoStackRelevancePage(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic ranked bursts")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic ranked bursts")
 	first := stackPhoto(t, s, run, "/shots/frame-1.jpg", "2024-06-10T12:00:00Z", document.SourceMetadataPrecisionSecond)
 	single := stackPhoto(t, s, run, "/other/frame-2.jpg", "2024-06-10T12:00:01Z", document.SourceMetadataPrecisionSecond)
 	last := stackPhoto(t, s, run, "/shots/frame-3.jpg", "2024-06-10T12:00:02Z", document.SourceMetadataPrecisionSecond)
 	request := PhotoBrowseRequest{Stacks: true, PageSize: 3, Query: snapshotTestQuery(t, `{"text":"frame","sort":{"field":"relevance","direction":"desc"}}`)}
-	page, err := s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
+	page := mustBrowse(t, s, request, nil)
 	require.Equal(t, []string{last, first, single}, rowIDs(page.Items))
 	require.Equal(t, []PhotoStack{{AssetIDs: []string{first, last}, RepresentativeID: first}}, page.Stacks)
 	require.Nil(t, page.Next)
@@ -118,8 +112,7 @@ func TestPhotoStackRelevancePage(t *testing.T) {
 	// Relevance has a single bounded page. A sibling outside it stays out of
 	// both the shown stack and the decision membership.
 	request.PageSize = 2
-	page, err = s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
+	page = mustBrowse(t, s, request, nil)
 	require.Equal(t, []string{last, single}, rowIDs(page.Items))
 	require.Empty(t, page.Stacks)
 	require.EqualValues(t, 3, page.Total)
@@ -130,15 +123,13 @@ func TestPhotoStackRelevancePage(t *testing.T) {
 	require.Equal(t, [][]string{{last, first}}, groups)
 
 	for _, id := range []string{first, single, last} {
-		asset, err := s.PhotoAssetByID(t.Context(), id)
-		require.NoError(t, err)
+		asset := mustAsset(t, s, id)
 		putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "harbor"})
 	}
 	for _, sort := range []string{"relevance", "capture_time"} {
 		request.Query = snapshotTestQuery(t, `{"text":"harbor","sort":{"field":"`+sort+`","direction":"desc"}}`)
 		request.PageSize = 3
-		page, err = s.ListPhotoAssets(t.Context(), request, nil)
-		require.NoError(t, err)
+		page = mustBrowse(t, s, request, nil)
 		require.Len(t, page.Items, 3)
 		require.Equal(t, []PhotoStack{{AssetIDs: []string{first, last}, RepresentativeID: first}}, page.Stacks)
 		for _, row := range page.Items {
@@ -164,22 +155,18 @@ func TestPhotoStackOtherKeysetSortsKeepIndividualRows(t *testing.T) {
 func checkPhotoStackDescendingTimestampTies(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic tied captures")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic tied captures")
 	var ids []string
 	for i := range 5 {
 		ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("/shots/tie-%d.jpg", i), "2024-06-10T12:00:02Z", document.SourceMetadataPrecisionSecond))
 	}
 	slices.Sort(ids)
 	setCamera := func(id, stamp, model string) {
-		asset, err := s.PhotoAssetByID(t.Context(), id)
-		require.NoError(t, err)
-		node, err := s.NodeByID(t.Context(), asset.Files[0].NodeID)
-		require.NoError(t, err)
-		_, err = s.PublishSourceMetadata(t.Context(), node.BlobHash, browseHash(id+model), photoCanonical(t,
+		asset := mustAsset(t, s, id)
+		node := mustNode(t, s, asset.Files[0].NodeID)
+		mustPublishMetadata(t, s, node.BlobHash, browseHash(id+model), photoCanonical(t,
 			photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(stamp, stamp, document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, "")),
 			photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(model))))
-		require.NoError(t, err)
 	}
 	for i, model := range []string{"A", "B", "C", "A", "C"} {
 		setCamera(ids[i], "2024-06-10T12:00:02Z", model)
@@ -187,8 +174,7 @@ func checkPhotoStackDescendingTimestampTies(t *testing.T, open func(*testing.T) 
 	older := stackPhoto(t, s, run, "/shots/older.jpg", "2024-06-10T12:00:01Z", document.SourceMetadataPrecisionSecond,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("A")))
 	request := captureRequest(t, "desc")
-	first, err := s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
+	first := mustBrowse(t, s, request, nil)
 	require.NotNil(t, first.Next)
 	t.Run("display and pages", func(t *testing.T) {
 		require.Equal(t, []string{ids[0], ids[3], older}, rowIDs(first.Items))
@@ -226,8 +212,7 @@ func checkPhotoStackTimeRules(t *testing.T, newStore func(*testing.T) *Store) {
 		t.Run(fixture.Name, func(t *testing.T) {
 			t.Parallel()
 			s := newStore(t)
-			run, err := s.BeginIngest(t.Context(), "cli", "synthetic bursts")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "cli", "synthetic bursts")
 			ids := make([]string, len(fixture.Rows))
 			for i, row := range fixture.Rows {
 				var fields []document.SourceMetadataFieldV1
@@ -238,8 +223,7 @@ func checkPhotoStackTimeRules(t *testing.T, newStore func(*testing.T) *Store) {
 				}
 				ids[i] = stackPhoto(t, s, run, fmt.Sprintf("/%s/frame-%d.jpg", row.Folder, i), row.Time, document.SourceMetadataTimestampPrecision(row.Precision), fields...)
 			}
-			_, err = s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{BurstGapSeconds: new(fixture.Gap)})
-			require.NoError(t, err)
+			mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{BurstGapSeconds: new(fixture.Gap)})
 			require.Equal(t, fixture.Stacks, stackIndexes(t, s, ids))
 			// Query-driven paging remains a separate PostgreSQL port.
 			if s.postgresSchema != "" {
@@ -277,8 +261,7 @@ func checkPhotoStackCameraSerialMatching(t *testing.T, newStore func(*testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStore(t)
-			run, err := s.BeginIngest(t.Context(), "cli", "synthetic serial matching")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "cli", "synthetic serial matching")
 			var ids []string
 			for i, serial := range []string{tc.first, tc.second} {
 				var fields []document.SourceMetadataFieldV1
@@ -312,8 +295,7 @@ func TestPhotoStackFoldersFollowSourceProvenance(t *testing.T) {
 		restored := newTestStore(t)
 		require.NoError(t, restored.ImportMetadata(t.Context(), strings.NewReader(exported.String())))
 		require.Empty(t, stackIndexes(t, restored, ids))
-		page, err := restored.ListPhotoAssets(t.Context(), captureRequest(t, "asc"), nil)
-		require.NoError(t, err)
+		page := mustBrowse(t, restored, captureRequest(t, "asc"), nil)
 		require.Empty(t, page.Stacks)
 		require.Len(t, page.Items, 1)
 	})
@@ -326,13 +308,11 @@ func TestPhotoStackFoldersFollowSourceProvenance(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "added", outcome)
 			browsePhotoMetadata(t, s, node, source+name, exifCapture(fmt.Sprintf("2024-06-10T12:00:0%dZ", i)))
-			asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
-			require.NoError(t, err)
+			asset := mustAssetOf(t, s, node.ID)
 			ids = append(ids, asset.ID)
 		}
 		for i, source := range []string{"watch-a", "watch-a", "watch-b"} {
-			run, err := s.BeginIngest(t.Context(), "watch", source)
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "watch", source)
 			ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("DCIM/watch-%d.jpg", i), "2024-06-10T13:00:00Z", document.SourceMetadataPrecisionSecond))
 		}
 		require.Equal(t, [][]int{{0, 1}, {2, 3}, {4, 5}}, stackIndexes(t, s, ids))
@@ -342,8 +322,7 @@ func TestPhotoStackFoldersFollowSourceProvenance(t *testing.T) {
 func TestPhotoStackLibraryPagesQueryScopedBursts(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic interleaved imports")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic interleaved imports")
 	// A1,B1,A2,B2 interleave by capture time; X is a lone frame between them.
 	a1 := stackPhoto(t, s, run, "/A/harbor-1.jpg", "2024-06-10T12:00:00Z", document.SourceMetadataPrecisionSecond)
 	b1 := stackPhoto(t, s, run, "/B/field-1.jpg", "2024-06-10T12:00:01Z", document.SourceMetadataPrecisionSecond)
@@ -358,8 +337,7 @@ func TestPhotoStackLibraryPagesQueryScopedBursts(t *testing.T) {
 	require.Equal(t, [][]string{{a1, a2}, {b1, b2}}, stacks)
 	items, _ = stackPages(t, s, captureRequest(t, "desc"))
 	require.Equal(t, [][]string{{x}, {b2, b1}, {a2, a1}, {undated}}, items)
-	page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Stacks: true, PageSize: 2, Query: asc.Query}, nil)
-	require.NoError(t, err)
+	page := mustBrowse(t, s, PhotoBrowseRequest{Stacks: true, PageSize: 2, Query: asc.Query}, nil)
 	require.Equal(t, []string{undated, a1, a2}, rowIDs(page.Items), "the page finishes its last stack")
 	require.Equal(t, int64(6), page.Total)
 	require.Equal(t, a1, page.Stacks[0].RepresentativeID)
@@ -369,10 +347,8 @@ func TestPhotoStackLibraryPagesQueryScopedBursts(t *testing.T) {
 	items, stacks = stackPages(t, s, filtered)
 	require.Equal(t, [][]string{{a1, a2}}, items)
 	require.Equal(t, [][]string{{a1, a2}}, stacks)
-	album, err := s.CreatePhotoSet(t.Context(), "Burst album")
-	require.NoError(t, err)
-	_, err = s.ChangePhotoSetMembers(t.Context(), album.ID, album.Revision, true, PhotoSetSelection{AssetIDs: []string{a1, a2}})
-	require.NoError(t, err)
+	album := mustCreatePhotoSet(t, s, "Burst album")
+	mustChangeMembers(t, s, album.ID, album.Revision, true, PhotoSetSelection{AssetIDs: []string{a1, a2}})
 	albumQuery := snapshotTestQuery(t, fmt.Sprintf(`{"filters":{"set_ids":[%q]},"sort":{"field":"capture_time","direction":"asc"}}`, album.ID))
 	items, stacks = stackPages(t, s, PhotoBrowseRequest{Stacks: true, PageSize: 1, Query: albumQuery})
 	require.Equal(t, [][]string{{a1, a2}}, items)
@@ -384,11 +360,9 @@ func TestPhotoStackLibraryPagesQueryScopedBursts(t *testing.T) {
 	require.Equal(t, [][]string{{undated}, {a1}, {b1}, {a2}, {b2}, {x}}, items)
 	require.Empty(t, stacks)
 	// A frame imported between pages joins the live result.
-	first, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Stacks: true, PageSize: 3, Query: asc.Query}, nil)
-	require.NoError(t, err)
+	first := mustBrowse(t, s, PhotoBrowseRequest{Stacks: true, PageSize: 3, Query: asc.Query}, nil)
 	b3 := stackPhoto(t, s, run, "/B/field-3.jpg", "2024-06-10T12:00:04Z", document.SourceMetadataPrecisionSecond)
-	second, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Stacks: true, PageSize: 3, Query: asc.Query}, first.Next)
-	require.NoError(t, err)
+	second := mustBrowse(t, s, PhotoBrowseRequest{Stacks: true, PageSize: 3, Query: asc.Query}, first.Next)
 	require.Equal(t, []string{b1, b2, b3}, rowIDs(second.Items))
 	require.Equal(t, int64(6), second.Total)
 	missing := "00000000-0000-4000-8000-000000000009"
@@ -399,8 +373,7 @@ func TestPhotoStackLibraryPagesQueryScopedBursts(t *testing.T) {
 	require.Equal(t, 2, gap)
 	require.NotContains(t, slices.Concat(groups...), b3)
 	// Changing the gap invalidates cursors bound to the old grouping.
-	_, err = s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{BurstGapSeconds: new(1)})
-	require.NoError(t, err)
+	mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{BurstGapSeconds: new(1)})
 	_, err = s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Stacks: true, PageSize: 3, Query: asc.Query}, first.Next)
 	require.ErrorIs(t, err, ErrInvalidPhotoCursor)
 	items, _ = stackPages(t, s, asc)
@@ -427,32 +400,26 @@ func checkPhotoStackCursorMembershipFrontier(t *testing.T, open func(*testing.T)
 		t.Run(direction+"/camera edit", func(t *testing.T) {
 			s := open(t)
 			ids := burstPhotos(t, s, 3)
-			run, err := s.BeginIngest(t.Context(), "cli", "synthetic cursor neighbors")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "cli", "synthetic cursor neighbors")
 			for i, stamp := range []string{"2024-06-10T11:00:00Z", "2024-06-10T13:00:00Z"} {
 				stackPhoto(t, s, run, fmt.Sprintf("/other/frame-%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond)
 			}
 			request := captureRequest(t, direction)
 			request.PageSize = 2
-			first, err := s.ListPhotoAssets(t.Context(), request, nil)
-			require.NoError(t, err)
+			first := mustBrowse(t, s, request, nil)
 			require.NotNil(t, first.Next)
-			asset, err := s.PhotoAssetByID(t.Context(), ids[1])
-			require.NoError(t, err)
-			node, err := s.NodeByID(t.Context(), asset.Files[0].NodeID)
-			require.NoError(t, err)
-			_, err = s.PublishSourceMetadata(t.Context(), node.BlobHash, browseHash("camera-edit"), photoCanonical(t,
+			asset := mustAsset(t, s, ids[1])
+			node := mustNode(t, s, asset.Files[0].NodeID)
+			mustPublishMetadata(t, s, node.BlobHash, browseHash("camera-edit"), photoCanonical(t,
 				photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp("2024-06-10T12:00:01Z", "2024-06-10T12:00:01Z", document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, "")),
 				photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("R6"))))
-			require.NoError(t, err)
-			_, err = s.ListPhotoAssets(t.Context(), request, first.Next)
+			_, err := s.ListPhotoAssets(t.Context(), request, first.Next)
 			require.ErrorIs(t, err, ErrInvalidPhotoCursor)
 		})
 		for _, offset := range []int{0, 1, 2} {
 			t.Run(fmt.Sprintf("%s/boundary-%d", direction, offset), func(t *testing.T) {
 				s := open(t)
-				run, err := s.BeginIngest(t.Context(), "cli", "synthetic cursor frontier")
-				require.NoError(t, err)
+				run := mustIngestRun(t, s, "cli", "synthetic cursor frontier")
 				var ids []string
 				for i := range 4 {
 					ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("/A/frame-%d.jpg", i), fmt.Sprintf("2024-06-10T12:00:0%dZ", i), document.SourceMetadataPrecisionSecond))
@@ -475,27 +442,23 @@ func checkPhotoStackCursorMembershipFrontier(t *testing.T, open func(*testing.T)
 					expected = append(expected, stackPhoto(t, s, run, "/B/other-2.jpg", stamp.Add(step).Format(time.RFC3339Nano), document.SourceMetadataPrecisionFraction))
 				}
 				expected = append(expected, stackPhoto(t, s, run, "/C/end.jpg", base.Add(10*time.Minute).Format(time.RFC3339), document.SourceMetadataPrecisionSecond), stackPhoto(t, s, run, "/C/start.jpg", base.Add(-10*time.Minute).Format(time.RFC3339), document.SourceMetadataPrecisionSecond))
-				_, err = s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{joined}}), Patch: PhotoAuthoredPatch{Flag: new("reject")}})
-				require.NoError(t, err)
+				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{joined}}), Patch: PhotoAuthoredPatch{Flag: new("reject")}})
 				request := captureRequest(t, direction)
 				request.PageSize = 4
 				if offset == 2 {
 					request.PageSize = 5
 				}
 				request.Query = snapshotTestQuery(t, `{"filters":{"flags":[""]},"sort":{"field":"capture_time","direction":"`+direction+`"}}`)
-				first, err := s.ListPhotoAssets(t.Context(), request, nil)
-				require.NoError(t, err)
+				first := mustBrowse(t, s, request, nil)
 				require.NotNil(t, first.Next)
-				unchanged, err := s.ListPhotoAssets(t.Context(), request, first.Next)
-				require.NoError(t, err)
+				unchanged := mustBrowse(t, s, request, first.Next)
 				if offset < 2 {
 					require.Contains(t, rowIDs(unchanged.Items), other)
 				} else {
 					require.Len(t, unchanged.Items, 1)
 				}
-				_, err = s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{joined}}), Patch: PhotoAuthoredPatch{Flag: new("")}})
-				require.NoError(t, err)
-				_, err = s.ListPhotoAssets(t.Context(), request, first.Next)
+				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{joined}}), Patch: PhotoAuthoredPatch{Flag: new("")}})
+				_, err := s.ListPhotoAssets(t.Context(), request, first.Next)
 				require.ErrorIs(t, err, ErrInvalidPhotoCursor)
 				pages, stacks := stackPages(t, s, request)
 				require.Contains(t, stacks, ids)
@@ -511,8 +474,7 @@ func TestPhotoStackPagesCapConnectedRuns(t *testing.T) {
 	ids := burstPhotos(t, s, 501)
 	require.Empty(t, stackIndexes(t, s, ids))
 	for _, direction := range []string{"asc", "desc"} {
-		page, err := s.ListPhotoAssets(t.Context(), captureRequest(t, direction), nil)
-		require.NoError(t, err)
+		page := mustBrowse(t, s, captureRequest(t, direction), nil)
 		require.Len(t, page.Items, 1, "a 501-frame run stays as individual photos")
 		require.Empty(t, page.Stacks)
 	}
@@ -522,8 +484,7 @@ func TestPhotoStackPagesCapConnectedRuns(t *testing.T) {
 	var cursor *PhotoBrowsePosition
 	var listed []string
 	for {
-		page, err := s.ListPhotoAssets(t.Context(), request, cursor)
-		require.NoError(t, err)
+		page := mustBrowse(t, s, request, cursor)
 		require.Empty(t, page.Stacks)
 		listed = append(listed, rowIDs(page.Items)...)
 		if cursor = page.Next; cursor == nil {
@@ -531,35 +492,28 @@ func TestPhotoStackPagesCapConnectedRuns(t *testing.T) {
 		}
 	}
 	require.Equal(t, ids, listed)
-	trashed, err := s.PhotoAssetByID(t.Context(), ids[500])
-	require.NoError(t, err)
-	_, err = s.TrashPhotoAsset(t.Context(), trashed.ID, trashed.Revision)
-	require.NoError(t, err)
+	trashed := mustAsset(t, s, ids[500])
+	mustTrashAsset(t, s, trashed.ID, trashed.Revision)
 	for _, direction := range []string{"asc", "desc"} {
 		items, stacks := stackPages(t, s, captureRequest(t, direction))
 		require.Len(t, items, 1)
 		require.Len(t, items[0], 500)
 		require.Len(t, stacks, 1)
 	}
-	receipt, err := s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids[:500], Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:500], Limit: MaxPhotoStackTargets}), CurrentID: ids[0], Decision: "all"})
-	require.NoError(t, err)
+	receipt := mustDecideStack(t, s, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids[:500], Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:500], Limit: MaxPhotoStackTargets}), CurrentID: ids[0], Decision: "all"})
 	require.Len(t, receipt.After, 500)
 }
 
 func TestPhotoStackFileLimit(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{Preference: new("image")})
-	require.NoError(t, err)
+	mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image")})
 	ids := burstPhotos(t, s, 334)
 	for i, id := range ids {
-		asset, err := s.PhotoAssetByID(t.Context(), id)
-		require.NoError(t, err)
+		asset := mustAsset(t, s, id)
 		for j := range 2 {
-			node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("companion-%d-%d.cr2", i, j), browseHash(fmt.Sprintf("companion-%d-%d", i, j)), 4, "application/octet-stream")
-			require.NoError(t, err)
-			asset, err = s.AttachPhotoFile(t.Context(), id, asset.Revision, node.ID, PhotoRoleRAW, nil)
-			require.NoError(t, err)
+			node := mustFile(t, s, s.RootID(), fmt.Sprintf("companion-%d-%d.cr2", i, j), browseHash(fmt.Sprintf("companion-%d-%d", i, j)), 4, "application/octet-stream")
+			asset = mustAttach(t, s, id, asset.Revision, node.ID, PhotoRoleRAW, nil)
 		}
 	}
 	indexes := make([]int, 334)
@@ -569,12 +523,9 @@ func TestPhotoStackFileLimit(t *testing.T) {
 	require.Equal(t, [][]int{indexes}, stackIndexes(t, s, ids))
 	attach := func(n int) {
 		t.Helper()
-		asset, err := s.PhotoAssetByID(t.Context(), ids[n%len(ids)])
-		require.NoError(t, err)
-		node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("extra-%d.cr2", n), browseHash(fmt.Sprintf("extra-%d", n)), 4, "application/octet-stream")
-		require.NoError(t, err)
-		_, err = s.AttachPhotoFile(t.Context(), asset.ID, asset.Revision, node.ID, PhotoRoleRAW, nil)
-		require.NoError(t, err)
+		asset := mustAsset(t, s, ids[n%len(ids)])
+		node := mustFile(t, s, s.RootID(), fmt.Sprintf("extra-%d.cr2", n), browseHash(fmt.Sprintf("extra-%d", n)), 4, "application/octet-stream")
+		mustAttach(t, s, asset.ID, asset.Revision, node.ID, PhotoRoleRAW, nil)
 	}
 	// Reach the stack's exact bound of 2,000 files through the same import API.
 	for n := 1002; n < 2000; n++ {
@@ -599,25 +550,19 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 			s := newTestStore(t)
 			ids := burstPhotos(t, s, 3)
 			if scenario == "pair" {
-				asset, err := s.PhotoAssetByID(t.Context(), ids[0])
-				require.NoError(t, err)
-				raw, err := s.CreateFile(t.Context(), s.RootID(), "frame-0000.cr2", fakeHash("d4"), 4, "application/octet-stream")
-				require.NoError(t, err)
-				_, err = s.AttachPhotoFile(t.Context(), asset.ID, asset.Revision, raw.ID, PhotoRoleRAW, nil)
-				require.NoError(t, err)
-				_, err = s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{Preference: new("image")})
-				require.NoError(t, err)
+				asset := mustAsset(t, s, ids[0])
+				raw := mustFile(t, s, s.RootID(), "frame-0000.cr2", fakeHash("d4"), 4, "application/octet-stream")
+				mustAttach(t, s, asset.ID, asset.Revision, raw.ID, PhotoRoleRAW, nil)
+				mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image")})
 			}
 			decide := func(decision, id string) PhotoAuthoredReceipt {
-				receipt, err := s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Decision: decision, CurrentID: id, SelectedIDs: ids[:1]})
-				require.NoError(t, err)
+				receipt := mustDecideStack(t, s, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Decision: decision, CurrentID: id, SelectedIDs: ids[:1]})
 				return receipt
 			}
 			checkFlags := func(want []string) {
 				flags := make([]string, len(ids))
 				for i, id := range ids {
-					asset, err := s.PhotoAssetByID(t.Context(), id)
-					require.NoError(t, err)
+					asset := mustAsset(t, s, id)
 					flags[i] = asset.Files[0].Flag
 				}
 				require.Equal(t, want, flags)
@@ -627,8 +572,7 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 			finalCurrent := ids[1]
 			switch scenario {
 			case "rating":
-				_, err := s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Rating: new(4)}})
-				require.NoError(t, err)
+				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Rating: new(4)}})
 			case "selected":
 				decide("current", ids[1])
 				decide("selected", ids[0])
@@ -637,11 +581,9 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 				ids = ids[:2]
 			case "undo", "undo undo", "restore":
 				second := decide("current", ids[1])
-				undo, err := s.UndoPhotoAuthored(t.Context(), second.ReceiptID)
-				require.NoError(t, err)
+				undo := mustUndoAuthored(t, s, second.ReceiptID)
 				if scenario == "undo" || scenario == "undo undo" {
-					_, err = s.UndoPhotoAuthored(t.Context(), undo.ReceiptID)
-					require.NoError(t, err)
+					mustUndoAuthored(t, s, undo.ReceiptID)
 				}
 				if scenario == "undo" {
 					finalCurrent = ids[2]
@@ -679,9 +621,7 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 				}
 				var receipt PhotoAuthoredReceipt
 				for _, flag := range flags {
-					var err error
-					receipt, err = s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Flag: new(flag)}})
-					require.NoError(t, err)
+					receipt = mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Flag: new(flag)}})
 				}
 				require.NotEmpty(t, receipt.ReceiptID)
 				switch scenario {
@@ -694,8 +634,7 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 					} else {
 						checkFlags([]string{"pick", "pick", "reject"})
 					}
-					_, err := s.UndoPhotoAuthored(t.Context(), last.ReceiptID)
-					require.NoError(t, err)
+					mustUndoAuthored(t, s, last.ReceiptID)
 					if scenario == "clear" {
 						checkFlags([]string{wantFirst, "pick", "reject"})
 					} else {
@@ -705,11 +644,9 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 					decide("current", ids[1])
 					checkFlags([]string{"pick", "pick", "reject"})
 				case "manual undo", "manual undo undo":
-					undo, err := s.UndoPhotoAuthored(t.Context(), receipt.ReceiptID)
-					require.NoError(t, err)
+					undo := mustUndoAuthored(t, s, receipt.ReceiptID)
 					if scenario == "manual undo undo" {
-						_, err = s.UndoPhotoAuthored(t.Context(), undo.ReceiptID)
-						require.NoError(t, err)
+						mustUndoAuthored(t, s, undo.ReceiptID)
 					} else {
 						wantFirst = "reject"
 					}
@@ -733,8 +670,7 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 				}
 			}
 			checkFlags(check)
-			prepared, err := s.PreparePhotoAuthored(t.Context(), PhotoSetSelection{AssetIDs: ids})
-			require.NoError(t, err)
+			prepared := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: ids})
 			if scenario == "rating" {
 				for _, file := range prepared.Targets {
 					if file.AssetID == ids[0] {
@@ -754,8 +690,7 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 						s := newTestStore(t)
 						ids := burstPhotos(t, s, 3)
 						decide := func(decision, id string) PhotoAuthoredReceipt {
-							r, err := s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids}), Decision: decision, CurrentID: id})
-							require.NoError(t, err)
+							r := mustDecideStack(t, s, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids}), Decision: decision, CurrentID: id})
 							return r
 						}
 						first := decide("current", ids[0])
@@ -766,8 +701,7 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 						// Give the earlier receipt the larger UUID, a valid outcome of random allocation.
 						for i, receipt := range []PhotoAuthoredReceipt{first, second} {
 							id := []string{"ffffffff-ffff-4fff-bfff-ffffffffffff", "00000000-0000-4000-8000-000000000001"}[i]
-							_, err := s.db.ExecContext(t.Context(), `UPDATE photo_change_receipts SET receipt_id=?,after_json=replace(after_json,?,?) WHERE receipt_id=?`, id, receipt.ReceiptID, id, receipt.ReceiptID)
-							require.NoError(t, err)
+							mustExec(t, s.db, `UPDATE photo_change_receipts SET receipt_id=?,after_json=replace(after_json,?,?) WHERE receipt_id=?`, id, receipt.ReceiptID, id, receipt.ReceiptID)
 						}
 						if restore {
 							var backup bytes.Buffer
@@ -776,8 +710,7 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 							require.NoError(t, s.ImportMetadata(t.Context(), &backup))
 						}
 						decide("current", ids[1])
-						asset, err := s.PhotoAssetByID(t.Context(), ids[0])
-						require.NoError(t, err)
+						asset := mustAsset(t, s, ids[0])
 						require.Equal(t, "pick", asset.Files[0].Flag)
 					})
 				})
@@ -787,28 +720,23 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 	t.Run("gap merge keeps a manual pick", func(t *testing.T) {
 		t.Parallel()
 		s := newTestStore(t)
-		run, err := s.BeginIngest(t.Context(), "cli", "synthetic neighboring bursts")
-		require.NoError(t, err)
+		run := mustIngestRun(t, s, "cli", "synthetic neighboring bursts")
 		var ids []string
 		for i, second := range []int{0, 1, 4, 5} {
 			ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("/shots/frame-%d.jpg", i), fmt.Sprintf("2024-06-10T12:00:0%dZ", second), document.SourceMetadataPrecisionSecond))
 		}
 		decide := func(members []string, gap int, current string) {
-			_, err := s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: gap, AssetIDs: members, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: members}), Decision: "current", CurrentID: current})
-			require.NoError(t, err)
+			mustDecideStack(t, s, PhotoStackDecision{BurstGapSeconds: gap, AssetIDs: members, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: members}), Decision: "current", CurrentID: current})
 		}
 		decide(ids[:2], 2, ids[0])
 		decide(ids[2:], 2, ids[2])
-		_, err = s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Flag: new("pick")}})
-		require.NoError(t, err)
-		_, err = s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{BurstGapSeconds: new(3)})
-		require.NoError(t, err)
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Flag: new("pick")}})
+		mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{BurstGapSeconds: new(3)})
 		require.Equal(t, [][]int{{0, 1, 2, 3}}, stackIndexes(t, s, ids))
 		decide(ids, 3, ids[1])
 		flags := make([]string, len(ids))
 		for i, id := range ids {
-			asset, err := s.PhotoAssetByID(t.Context(), id)
-			require.NoError(t, err)
+			asset := mustAsset(t, s, id)
 			flags[i] = asset.Files[0].Flag
 		}
 		require.Equal(t, []string{"pick", "pick", "reject", "reject"}, flags)
@@ -821,8 +749,7 @@ func checkPhotoStackDecisionAfterSidecarPublication(t *testing.T, newStore func(
 	s := newStore(t)
 	ctx := t.Context()
 	ids := burstPhotos(t, s, 2)
-	_, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Rating: new(3)}})
-	require.NoError(t, err)
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Rating: new(3)}})
 	request := PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids}), Decision: "current", CurrentID: ids[0]}
 	original := request.Targets[0]
 	work, run, err := s.ClassifyPhotoXMP(ctx, original.FileID)
@@ -833,16 +760,13 @@ func checkPhotoStackDecisionAfterSidecarPublication(t *testing.T, newStore func(
 	plan.Write = true
 	_, err = s.PublishPhotoXMP(ctx, plan, fakeHash("f6"), 8, BlobPhysical{Encoding: "raw", StoredBytes: 8, Created: true})
 	require.NoError(t, err)
-	updated, err := s.PhotoAssetByID(ctx, original.AssetID)
-	require.NoError(t, err)
+	updated := mustAsset(t, s, original.AssetID)
 	require.Greater(t, updated.Revision, original.AssetRevision)
 	require.Len(t, updated.Files, 2)
-	receipt, err := s.DecidePhotoStack(ctx, request)
-	require.NoError(t, err)
+	receipt := mustDecideStack(t, s, request)
 	require.NotEmpty(t, receipt.ReceiptID)
 	for i, id := range ids {
-		asset, err := s.PhotoAssetByID(ctx, id)
-		require.NoError(t, err)
+		asset := mustAsset(t, s, id)
 		require.Equal(t, []string{"pick", "reject"}[i], fileByRole(asset.Files, PhotoRoleImage).Flag)
 	}
 }
@@ -862,19 +786,16 @@ func TestPhotoStackDecisionsAndUndo(t *testing.T) {
 			t.Parallel()
 			s := newTestStore(t)
 			ids := burstPhotos(t, s, 3)
-			_, err := s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1], Limit: MaxPhotoStackTargets}), Patch: PhotoAuthoredPatch{Flag: new(tc.seed)}})
-			require.NoError(t, err)
+			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1], Limit: MaxPhotoStackTargets}), Patch: PhotoAuthoredPatch{Flag: new(tc.seed)}})
 			request := PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Decision: tc.decision, CurrentID: ids[1], SelectedIDs: []string{ids[2]}}
-			receipt, err := s.DecidePhotoStack(t.Context(), request)
-			require.NoError(t, err)
+			receipt := mustDecideStack(t, s, request)
 			require.NotEmpty(t, receipt.ReceiptID)
 			require.Empty(t, receipt.Representatives)
 			var receipts int
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM photo_change_receipts WHERE operation='authored'`).Scan(&receipts))
 			require.Equal(t, 2, receipts)
 			flags := func() []string {
-				page, err := s.ListPhotoAssets(t.Context(), captureRequest(t, "asc"), nil)
-				require.NoError(t, err)
+				page := mustBrowse(t, s, captureRequest(t, "asc"), nil)
 				result := make([]string, len(page.Items))
 				for i, row := range page.Items {
 					result[i] = row.Flag
@@ -883,11 +804,9 @@ func TestPhotoStackDecisionsAndUndo(t *testing.T) {
 			}
 			require.Equal(t, tc.want, flags())
 			request.Targets = preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets})
-			noop, err := s.DecidePhotoStack(t.Context(), request)
-			require.NoError(t, err)
+			noop := mustDecideStack(t, s, request)
 			require.Empty(t, noop.ReceiptID)
-			_, err = s.UndoPhotoAuthored(t.Context(), receipt.ReceiptID)
-			require.NoError(t, err)
+			mustUndoAuthored(t, s, receipt.ReceiptID)
 			require.Equal(t, []string{tc.seed, "", ""}, flags())
 			require.NoError(t, validatePhotoMetadataState(t.Context(), s.db, currentStorageSchemaVersion, false))
 		})
@@ -944,24 +863,20 @@ func checkPhotoStackRejectsStaleMembershipAndTargetsWithoutWrites(t *testing.T, 
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM photo_change_receipts`).Scan(&count))
 	require.Zero(t, count)
 	// A concurrent reject changes the revision the photographer saw, so Keep selected cannot overwrite it.
-	_, err = s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: targets[1:2], Patch: PhotoAuthoredPatch{Flag: new("reject")}})
-	require.NoError(t, err)
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: targets[1:2], Patch: PhotoAuthoredPatch{Flag: new("reject")}})
 	staleTargets := preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets})
 	staleTargets[1].Revision = targets[1].Revision
 	_, err = s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: staleTargets, Decision: "selected", CurrentID: ids[1], SelectedIDs: ids[1:2]})
 	require.ErrorIs(t, err, ErrStaleRevision)
-	kept, err := s.PhotoAssetByID(t.Context(), ids[1])
-	require.NoError(t, err)
+	kept := mustAsset(t, s, ids[1])
 	require.Equal(t, "reject", kept.Files[0].Flag)
 	// A wider gap leaves membership intact, so only the observed-gap precondition refuses it.
 	request = PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), CurrentID: ids[0], Decision: "all"}
-	_, err = s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{BurstGapSeconds: new(5)})
-	require.NoError(t, err)
+	mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{BurstGapSeconds: new(5)})
 	_, err = s.DecidePhotoStack(t.Context(), request)
 	require.ErrorIs(t, err, ErrStalePhotoStack)
 	for i, id := range ids {
-		asset, err := s.PhotoAssetByID(t.Context(), id)
-		require.NoError(t, err)
+		asset := mustAsset(t, s, id)
 		require.Equal(t, []string{"", "reject", ""}[i], asset.Files[0].Flag)
 	}
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM photo_change_receipts WHERE operation='authored'`).Scan(&count))
@@ -976,22 +891,15 @@ func checkPhotoStackAutomaticDecisionsPreserveCompanionFlags(t *testing.T, newSt
 			t.Parallel()
 			s := newStore(t)
 			ids := burstPhotos(t, s, 2)
-			first, err := s.PhotoAssetByID(t.Context(), ids[0])
-			require.NoError(t, err)
-			raw, err := s.CreateFile(t.Context(), s.RootID(), "frame-0000.cr2", fakeHash("d4"), 4, "application/octet-stream")
-			require.NoError(t, err)
-			pair, err := s.AttachPhotoFile(t.Context(), first.ID, first.Revision, raw.ID, PhotoRoleRAW, nil)
-			require.NoError(t, err)
+			first := mustAsset(t, s, ids[0])
+			raw := mustFile(t, s, s.RootID(), "frame-0000.cr2", fakeHash("d4"), 4, "application/octet-stream")
+			pair := mustAttach(t, s, first.ID, first.Revision, raw.ID, PhotoRoleRAW, nil)
 			rawFile := pair.Files[slices.IndexFunc(pair.Files, func(file PhotoFile) bool { return file.Role == PhotoRoleRAW })]
-			_, err = s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{Preference: new("image")})
-			require.NoError(t, err)
+			mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image")})
 			rawFlag := "pick"
-			_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: rawFile.ID, Revision: rawFile.Revision, Patch: PhotoAuthoredPatch{Flag: new(rawFlag)}}})
-			require.NoError(t, err)
-			_, err = s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Decision: decision, CurrentID: ids[1], SelectedIDs: ids[1:]})
-			require.NoError(t, err)
-			kept, err := photoFileByIDQuery(t.Context(), s.db, rawFile.ID)
-			require.NoError(t, err)
+			mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: rawFile.ID, Revision: rawFile.Revision, Patch: PhotoAuthoredPatch{Flag: new(rawFlag)}}})
+			mustDecideStack(t, s, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Decision: decision, CurrentID: ids[1], SelectedIDs: ids[1:]})
+			kept := mustPhotoFile(t, s, rawFile.ID)
 			require.Equal(t, rawFlag, kept.Flag)
 			require.Equal(t, int64(2), kept.Revision)
 		})
@@ -1025,25 +933,21 @@ func TestPhotoStackRejectedRepresentativeEligibility(t *testing.T) {
 	s := newTestStore(t)
 	ids := burstPhotos(t, s, 2)
 	reject := func(ids []string) {
-		_, err := s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Patch: PhotoAuthoredPatch{Flag: new("reject")}})
-		require.NoError(t, err)
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Patch: PhotoAuthoredPatch{Flag: new("reject")}})
 	}
 	choose := func() (PhotoAuthoredReceipt, error) {
 		return s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Decision: "representative", CurrentID: ids[1]})
 	}
 	reject(ids[1:])
-	var before, after bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &before))
+	before := metadataExport(t, s)
 	_, err := choose()
 	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
-	require.NoError(t, s.ExportMetadata(t.Context(), &after))
-	require.Equal(t, before.String(), after.String(), "a refused choice must leave metadata unchanged")
+	require.Equal(t, before, metadataExport(t, s), "a refused choice must leave metadata unchanged")
 	reject(ids[:1])
 	receipt, err := choose()
 	require.NoError(t, err)
 	require.Len(t, receipt.Representatives, 1)
-	page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Stacks: true, Query: captureRequest(t, "asc").Query}, nil)
-	require.NoError(t, err)
+	page := mustBrowse(t, s, PhotoBrowseRequest{Stacks: true, Query: captureRequest(t, "asc").Query}, nil)
 	require.Equal(t, ids[1], page.Stacks[0].RepresentativeID)
 	for _, row := range page.Items {
 		require.Equal(t, "reject", row.Flag)
@@ -1055,13 +959,10 @@ func TestPhotoStackRepresentativePreservesFlagsAcrossUndoAndRestore(t *testing.T
 	s := newTestStore(t)
 	ids := burstPhotos(t, s, 4)
 	// Two picks use the first picked frame until someone chooses.
-	_, err := s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[1:3], Limit: MaxPhotoStackTargets}), Patch: PhotoAuthoredPatch{Flag: new("pick")}})
-	require.NoError(t, err)
-	_, err = s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[3:], Limit: MaxPhotoStackTargets}), Patch: PhotoAuthoredPatch{Flag: new("reject")}})
-	require.NoError(t, err)
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[1:3], Limit: MaxPhotoStackTargets}), Patch: PhotoAuthoredPatch{Flag: new("pick")}})
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[3:], Limit: MaxPhotoStackTargets}), Patch: PhotoAuthoredPatch{Flag: new("reject")}})
 	representative := func(s *Store) (string, []string) {
-		page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Stacks: true, Query: captureRequest(t, "asc").Query}, nil)
-		require.NoError(t, err)
+		page := mustBrowse(t, s, PhotoBrowseRequest{Stacks: true, Query: captureRequest(t, "asc").Query}, nil)
 		require.Len(t, page.Stacks, 1)
 		flags := make([]string, len(page.Items))
 		for i, row := range page.Items {
@@ -1071,8 +972,7 @@ func TestPhotoStackRepresentativePreservesFlagsAcrossUndoAndRestore(t *testing.T
 	}
 	_, flags := representative(s)
 	choose := func(s *Store, id string) PhotoAuthoredReceipt {
-		receipt, err := s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Decision: "representative", CurrentID: id})
-		require.NoError(t, err)
+		receipt := mustDecideStack(t, s, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Decision: "representative", CurrentID: id})
 		return receipt
 	}
 	receipt := choose(s, ids[0])
@@ -1093,19 +993,16 @@ func TestPhotoStackRepresentativePreservesFlagsAcrossUndoAndRestore(t *testing.T
 	chosen, _ = representative(s)
 	require.Equal(t, ids[1], chosen)
 	// Undo restores the earlier choice only while the asset keeps the receipt's revision.
-	undo, err := s.UndoPhotoAuthored(t.Context(), later.ReceiptID)
-	require.NoError(t, err)
+	undo := mustUndoAuthored(t, s, later.ReceiptID)
 	require.Len(t, undo.Representatives, 1)
 	chosen, _ = representative(s)
 	require.Equal(t, ids[0], chosen)
-	_, err = s.UndoPhotoAuthored(t.Context(), receipt.ReceiptID)
-	require.NoError(t, err)
+	mustUndoAuthored(t, s, receipt.ReceiptID)
 	chosen, _ = representative(s)
 	require.Equal(t, ids[0], chosen)
 	latest := choose(s, ids[2])
 	require.Equal(t, int64(4), *latest.Representatives[0].After)
-	_, err = s.UndoPhotoAuthored(t.Context(), undo.ReceiptID)
-	require.NoError(t, err)
+	mustUndoAuthored(t, s, undo.ReceiptID)
 	var exported bytes.Buffer
 	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
 	require.Contains(t, exported.String(), `"representative_sequence":4`)
@@ -1115,8 +1012,7 @@ func TestPhotoStackRepresentativePreservesFlagsAcrossUndoAndRestore(t *testing.T
 	require.Equal(t, ids[2], chosen)
 	require.Equal(t, flags, after)
 	// The greatest issued rank remains in receipts after its choice is undone.
-	_, err = restored.UndoPhotoAuthored(t.Context(), latest.ReceiptID)
-	require.NoError(t, err)
+	mustUndoAuthored(t, restored, latest.ReceiptID)
 	exported.Reset()
 	require.NoError(t, restored.ExportMetadata(t.Context(), &exported))
 	restoredAgain := newTestStore(t)
@@ -1124,29 +1020,24 @@ func TestPhotoStackRepresentativePreservesFlagsAcrossUndoAndRestore(t *testing.T
 	next := choose(restoredAgain, ids[0])
 	require.Equal(t, int64(5), *next.Representatives[0].After)
 	stale := choose(restoredAgain, ids[2])
-	_, err = restoredAgain.SetPhotoAssetExcluded(t.Context(), ids[2], stale.Representatives[0].AfterRevision, true)
-	require.NoError(t, err)
-	_, err = restoredAgain.UndoPhotoAuthored(t.Context(), stale.ReceiptID)
+	mustExclude(t, restoredAgain, ids[2], stale.Representatives[0].AfterRevision)
+	_, err := restoredAgain.UndoPhotoAuthored(t.Context(), stale.ReceiptID)
 	require.ErrorIs(t, err, ErrStaleRevision)
 }
 
 func TestPhotoStackLatestChoiceWinsWhenGapMergesStacks(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic bursts")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic bursts")
 	var ids []string
 	for i, offset := range []int{0, 1, 4, 5} {
 		ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("/A/frame-%d.jpg", i), fmt.Sprintf("2024-06-10T12:00:0%dZ", offset), document.SourceMetadataPrecisionSecond))
 	}
 	for _, choice := range []struct{ members []string }{{ids[:2]}, {ids[2:]}} {
-		_, err := s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: choice.members, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: choice.members, Limit: MaxPhotoStackTargets}), Decision: "representative", CurrentID: choice.members[1]})
-		require.NoError(t, err)
+		mustDecideStack(t, s, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: choice.members, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: choice.members, Limit: MaxPhotoStackTargets}), Decision: "representative", CurrentID: choice.members[1]})
 	}
-	_, err = s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{BurstGapSeconds: new(3)})
-	require.NoError(t, err)
-	page, err := s.ListPhotoAssets(t.Context(), captureRequest(t, "asc"), nil)
-	require.NoError(t, err)
+	mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{BurstGapSeconds: new(3)})
+	page := mustBrowse(t, s, captureRequest(t, "asc"), nil)
 	require.Equal(t, ids, page.Stacks[0].AssetIDs)
 	require.Equal(t, ids[3], page.Stacks[0].RepresentativeID)
 }
@@ -1154,8 +1045,7 @@ func TestPhotoStackLatestChoiceWinsWhenGapMergesStacks(t *testing.T) {
 func TestPhotoSettingsUpdates(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	unchanged, err := s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{BurstGapSeconds: new(2)})
-	require.NoError(t, err)
+	unchanged := mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{BurstGapSeconds: new(2)})
 	require.Equal(t, int64(1), unchanged.Revision)
 	for _, invalid := range []PhotoSettingsUpdate{
 		{Preference: new("image"), BurstGapSeconds: new(31)},
@@ -1164,20 +1054,17 @@ func TestPhotoSettingsUpdates(t *testing.T) {
 		{BurstGapSeconds: new(0)},
 		{BackupIntervalSeconds: new(int64(9223372037))},
 	} {
-		_, err = s.SetPhotoSettings(t.Context(), 1, invalid)
+		_, err := s.SetPhotoSettings(t.Context(), 1, invalid)
 		require.ErrorIs(t, err, ErrInvalidPhotoAsset)
 	}
-	both, err := s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{Preference: new("image"), BurstGapSeconds: new(30)})
-	require.NoError(t, err)
+	both := mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image"), BurstGapSeconds: new(30)})
 	require.Equal(t, PhotoSettings{BurstGapSeconds: 30, Preference: new("image"), Revision: 2, UpdatedAt: both.UpdatedAt}, both)
-	gap, err := s.SetPhotoSettings(t.Context(), 2, PhotoSettingsUpdate{BurstGapSeconds: new(4)})
-	require.NoError(t, err)
+	gap := mustSetPhotoSettings(t, s, 2, PhotoSettingsUpdate{BurstGapSeconds: new(4)})
 	require.Equal(t, new("image"), gap.Preference)
 	var receipts int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM photo_change_receipts WHERE operation='settings'`).Scan(&receipts))
 	require.Equal(t, 2, receipts)
-	reset, err := s.SetPhotoSettings(t.Context(), gap.Revision, PhotoSettingsUpdate{ResetPreference: true, BurstGapSeconds: new(5)})
-	require.NoError(t, err)
+	reset := mustSetPhotoSettings(t, s, gap.Revision, PhotoSettingsUpdate{ResetPreference: true, BurstGapSeconds: new(5)})
 	require.Nil(t, reset.Preference)
 	require.Equal(t, 5, reset.BurstGapSeconds)
 }
@@ -1186,8 +1073,7 @@ func TestPhotoSettingsBackupCompatibility(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	burstPhotos(t, s, 1)
-	_, err := s.SetPhotoSettings(t.Context(), 1, PhotoSettingsUpdate{Preference: new("image"), BurstGapSeconds: new(4), BackupIntervalSeconds: new(int64(3600)), BackupKeepLast: new(5), HiddenUnlockLifetimeSeconds: new(int64(900))})
-	require.NoError(t, err)
+	mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image"), BurstGapSeconds: new(4), BackupIntervalSeconds: new(int64(3600)), BackupKeepLast: new(5), HiddenUnlockLifetimeSeconds: new(int64(900))})
 	var exported bytes.Buffer
 	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
 	require.Contains(t, exported.String(), `"burst_gap_seconds":4`)
@@ -1266,9 +1152,7 @@ func TestPhotoStackHiddenScopeAndUndo(t *testing.T) {
 		_, err = s.SetPhotoAssetHidden(ctx, id, asset.Revision, true)
 		require.NoError(t, err)
 	}
-	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
-	require.NoError(t, err)
-	unlocked := WithPhotoHiddenToken(ctx, token)
+	unlocked := unlockedContext(ctx, t, s, "synthetic-passcode")
 	prepared, err := s.PreparePhotoAuthored(unlocked, PhotoSetSelection{AssetIDs: ids, Hidden: true})
 	require.NoError(t, err)
 	request := PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, CurrentID: ids[0], Decision: "representative", Hidden: true}
@@ -1300,12 +1184,10 @@ func TestPhotoRepresentativeImportRejectsInconsistentBackup(t *testing.T) {
 			s := newTestStore(t)
 			ids := burstPhotos(t, s, 2)
 			// A retained high-water mark can outlive all current choices.
-			receipt, err := s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), CurrentID: ids[1], Decision: "representative"})
-			require.NoError(t, err)
+			receipt := mustDecideStack(t, s, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), CurrentID: ids[1], Decision: "representative"})
 			require.Equal(t, int64(1), *receipt.Representatives[0].After)
 			if receiptOnly {
-				_, err = s.UndoPhotoAuthored(t.Context(), receipt.ReceiptID)
-				require.NoError(t, err)
+				mustUndoAuthored(t, s, receipt.ReceiptID)
 				var choices int
 				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_assets WHERE representative_rank IS NOT NULL`).Scan(&choices))
 				require.Zero(t, choices)
@@ -1334,8 +1216,7 @@ func checkPhotoRepresentativeDecisionKeepsDefaultSettings(t *testing.T, newStore
 	var count int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_library_settings`).Scan(&count))
 	require.Zero(t, count)
-	_, err := s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), CurrentID: ids[0], Decision: "representative"})
-	require.NoError(t, err)
+	mustDecideStack(t, s, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), CurrentID: ids[0], Decision: "representative"})
 	settings, err := s.PhotoSettings(t.Context())
 	require.NoError(t, err)
 	require.Empty(t, settings.UpdatedAt)
@@ -1352,19 +1233,15 @@ func TestPhotoStackIncompleteMetadataScope(t *testing.T) {
 	request.SourceMetadataFingerprint = fingerprint
 	publish := func(id string) {
 		t.Helper()
-		asset, err := s.PhotoAssetByID(t.Context(), id)
-		require.NoError(t, err)
-		node, err := s.NodeByID(t.Context(), asset.Files[0].NodeID)
-		require.NoError(t, err)
+		asset := mustAsset(t, s, id)
+		node := mustNode(t, s, asset.Files[0].NodeID)
 		generation, _, err := s.ActiveSourceMetadata(t.Context(), node.BlobHash)
 		require.NoError(t, err)
-		_, err = s.PublishSourceMetadata(t.Context(), node.BlobHash, fingerprint, generation.CanonicalJSON)
-		require.NoError(t, err)
+		mustPublishMetadata(t, s, node.BlobHash, fingerprint, generation.CanonicalJSON)
 	}
 	publish(ids[0])
 	publish(ids[1])
-	page, err := s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
+	page := mustBrowse(t, s, request, nil)
 	require.True(t, page.GroupingIncomplete)
 	require.Len(t, page.Items, 3)
 	require.Len(t, page.Stacks, 1)
@@ -1377,14 +1254,12 @@ func TestPhotoStackIncompleteMetadataScope(t *testing.T) {
 	require.False(t, incomplete)
 	require.Len(t, groups, 1)
 	request.assetIDs = ids[:2]
-	page, err = s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
+	page = mustBrowse(t, s, request, nil)
 	require.False(t, page.GroupingIncomplete)
 	require.Len(t, page.Stacks, 1)
 	request.assetIDs = nil
 	publish(ids[2])
-	page, err = s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
+	page = mustBrowse(t, s, request, nil)
 	require.False(t, page.GroupingIncomplete)
 	require.Len(t, page.Stacks, 1)
 }
@@ -1394,8 +1269,7 @@ func TestPhotoStackIncompleteMetadataScope(t *testing.T) {
 func TestPhotoStackAfterExtractorUpgrade(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic upgraded library")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic upgraded library")
 	var ids []string
 	for i := range 4 {
 		stamp := time.Date(2024, 6, 10, 12, 0, i, 0, time.UTC).Format(time.RFC3339)
@@ -1415,8 +1289,7 @@ func TestPhotoStackAfterExtractorUpgrade(t *testing.T) {
 		var found [][]string
 		var cursor *PhotoBrowsePosition
 		for {
-			page, err := s.ListPhotoAssets(t.Context(), request, cursor)
-			require.NoError(t, err)
+			page := mustBrowse(t, s, request, cursor)
 			for _, stack := range page.Stacks {
 				found = append(found, stack.AssetIDs)
 			}
@@ -1426,8 +1299,7 @@ func TestPhotoStackAfterExtractorUpgrade(t *testing.T) {
 		}
 		require.Equal(t, [][]string{ids}, found)
 	}
-	_, err = s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), CurrentID: ids[1], Decision: "representative", SourceMetadataFingerprint: fingerprint})
-	require.NoError(t, err)
+	mustDecideStack(t, s, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), CurrentID: ids[1], Decision: "representative", SourceMetadataFingerprint: fingerprint})
 }
 
 // Until backfill reads the serials, frames from two bodies of one model look
@@ -1436,8 +1308,7 @@ func checkPhotoStackDecisionsRefuseStaleMetadata(t *testing.T, newStore func(*te
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic mixed bodies")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic mixed bodies")
 	var ids []string
 	for i, serial := range []string{"body-a", "body-b", "body-a", "body-b"} {
 		stamp := time.Date(2024, 6, 10, 12, 0, i, 0, time.UTC).Format(time.RFC3339)
@@ -1456,8 +1327,7 @@ func checkPhotoStackDecisionsRefuseStaleMetadata(t *testing.T, newStore func(*te
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM photo_change_receipts`).Scan(&receipts))
 	require.Zero(t, receipts)
 	for _, id := range ids {
-		asset, err := s.PhotoAssetByID(t.Context(), id)
-		require.NoError(t, err)
+		asset := mustAsset(t, s, id)
 		require.Empty(t, asset.Files[0].Flag)
 	}
 }
@@ -1476,8 +1346,7 @@ func TestPhotoStackPartialMetadataCandidates(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			s := newTestStore(t)
-			run, err := s.BeginIngest(t.Context(), "cli", "synthetic partial bursts")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "cli", "synthetic partial bursts")
 			fingerprint := browseHash("current-extractor")
 			var ids []string
 			for i, stamp := range []string{"2024-06-10T12:00:00Z", "2024-06-10T12:00:04Z", "2024-06-10T12:00:20Z", "2024-06-10T12:00:21Z", test.staleStamp} {
@@ -1491,14 +1360,11 @@ func TestPhotoStackPartialMetadataCandidates(t *testing.T) {
 				id := stackPhoto(t, s, run, fmt.Sprintf("/shots/frame-%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond, fields...)
 				ids = append(ids, id)
 				if i < 4 {
-					asset, err := s.PhotoAssetByID(t.Context(), id)
-					require.NoError(t, err)
-					node, err := s.NodeByID(t.Context(), asset.Files[0].NodeID)
-					require.NoError(t, err)
+					asset := mustAsset(t, s, id)
+					node := mustNode(t, s, asset.Files[0].NodeID)
 					generation, _, err := s.ActiveSourceMetadata(t.Context(), node.BlobHash)
 					require.NoError(t, err)
-					_, err = s.PublishSourceMetadata(t.Context(), node.BlobHash, fingerprint, generation.CanonicalJSON)
-					require.NoError(t, err)
+					mustPublishMetadata(t, s, node.BlobHash, fingerprint, generation.CanonicalJSON)
 				}
 			}
 			// A frame read by an outdated extractor groups as one without a
@@ -1518,8 +1384,7 @@ func TestPhotoStackPartialMetadataCandidates(t *testing.T) {
 			require.Equal(t, byRequest, groups)
 			for _, sort := range []string{"capture_time", "relevance"} {
 				request := PhotoBrowseRequest{Stacks: true, PageSize: 10, SourceMetadataFingerprint: fingerprint, Query: snapshotTestQuery(t, `{"text":"frame","sort":{"field":"`+sort+`","direction":"asc"}}`)}
-				page, err := s.ListPhotoAssets(t.Context(), request, nil)
-				require.NoError(t, err)
+				page := mustBrowse(t, s, request, nil)
 				require.True(t, page.GroupingIncomplete)
 				var got [][]string
 				for _, stack := range page.Stacks {
@@ -1532,8 +1397,7 @@ func TestPhotoStackPartialMetadataCandidates(t *testing.T) {
 			var cursor *PhotoBrowsePosition
 			var found [][]string
 			for {
-				page, err := s.ListPhotoAssets(t.Context(), request, cursor)
-				require.NoError(t, err)
+				page := mustBrowse(t, s, request, cursor)
 				for _, stack := range page.Stacks {
 					found = append(found, stack.AssetIDs)
 				}
@@ -1577,8 +1441,7 @@ func TestPhotoStackVectorHydrationUsesActiveGenerationAndAvoidsAutomaticQueryInd
 	t.Parallel()
 	f := newImageEmbeddingCatalogFixture(t)
 	s := f.s
-	asset, err := s.PhotoAssetForNode(t.Context(), f.node.ID)
-	require.NoError(t, err)
+	asset := mustAssetOf(t, s, f.node.ID)
 	frames := map[string]photoStackFrame{asset.ID: {}}
 	record, vector := f.publish(t)
 	index := newCursorIndexFixture(f)
@@ -1589,13 +1452,10 @@ func TestPhotoStackVectorHydrationUsesActiveGenerationAndAvoidsAutomaticQueryInd
 	require.NoError(t, reader.hydrate(t.Context(), photoStackPlanQuerier{DB: s.db, t: t}, frames))
 	require.Equal(t, []float32{1, 2, 3, 4, 5, 6, 7, 8}, frames[asset.ID].ImageVectors[index.space])
 	// A head published after the generation was built is not in the active index.
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic later image")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic later image")
 	later := stackPhoto(t, s, run, "/synthetic/later.jpg", "", document.SourceMetadataPrecisionSecond)
-	laterAsset, err := s.PhotoAssetByID(t.Context(), later)
-	require.NoError(t, err)
-	laterNode, err := s.NodeByID(t.Context(), laterAsset.Files[0].NodeID)
-	require.NoError(t, err)
+	laterAsset := mustAsset(t, s, later)
+	laterNode := mustNode(t, s, laterAsset.Files[0].NodeID)
 	f.forNode(t, laterNode).publish(t, []float64{8, 7, 6, 5, 4, 3, 2, 1})
 	frames = map[string]photoStackFrame{asset.ID: {}, later: {}}
 	reader, err = s.newPhotoStackVectorReader(t.Context(), s.db)
@@ -1609,8 +1469,7 @@ func TestPhotoStackConflictingImageBindingsKeepGroupingStable(t *testing.T) {
 	t.Parallel()
 	f := newImageEmbeddingCatalogFixture(t)
 	s := f.s
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic conflicting image bindings")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic conflicting image bindings")
 	var ids []string
 	index := newCursorIndexFixture(f)
 	for i := range 3 {
@@ -1623,10 +1482,8 @@ func TestPhotoStackConflictingImageBindingsKeepGroupingStable(t *testing.T) {
 		}
 		index.publish(t, id, values)
 		if i == 1 {
-			asset, err := s.PhotoAssetByID(t.Context(), id)
-			require.NoError(t, err)
-			node, err := s.NodeByID(t.Context(), asset.Files[0].NodeID)
-			require.NoError(t, err)
+			asset := mustAsset(t, s, id)
+			node := mustNode(t, s, asset.Files[0].NodeID)
 			other := f
 			other.binding.Name, other.request.BindingID = "other-image", "other-image"
 			record, vector := other.forNode(t, node).publish(t, []float64{0, 1, 0, 0, 0, 0, 0, 0})
@@ -1654,8 +1511,7 @@ func TestPhotoStackUnrelatedImageSpaceKeepsStacks(t *testing.T) {
 	t.Parallel()
 	f := newImageEmbeddingCatalogFixture(t)
 	s := f.s
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic multiple image spaces")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic multiple image spaces")
 	ids := []string{
 		stackPhoto(t, s, run, "/A/one.jpg", "2024-06-10T12:00:00Z", document.SourceMetadataPrecisionSecond),
 		stackPhoto(t, s, run, "/A/two.jpg", "2024-06-10T12:00:30Z", document.SourceMetadataPrecisionSecond),

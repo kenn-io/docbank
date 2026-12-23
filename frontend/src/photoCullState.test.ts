@@ -138,12 +138,8 @@ it("captures the entire ordered photo snapshot from its frozen flags and resumes
   full.rows[250]!.flag = "reject";
   const first = { ...full, rows: full.rows.slice(0, 250), next_cursor: "next-page" };
   const last = { ...full, rows: full.rows.slice(250), previous_cursor: "first-page" };
-  const capture = vi
-    .spyOn(api, "createWorkspaceQuery")
-    .mockResolvedValue(new Response(JSON.stringify(first)));
-  const next = vi
-    .spyOn(api, "readWorkspaceQueryPage")
-    .mockResolvedValue(new Response(JSON.stringify(last)));
+  const capture = vi.spyOn(api, "createWorkspaceQuery").mockResolvedValue(Response.json(first));
+  const next = vi.spyOn(api, "readWorkspaceQueryPage").mockResolvedValue(Response.json(last));
   const list = vi.spyOn(api, "lookupPhotoFlags");
   const store = storage(),
     cull = new PhotoCull("session", store);
@@ -264,9 +260,7 @@ it("loads restored flags once and removes missing current-pass rows from later s
   const rows = [photo(1), photo(2), photo(3)],
     ids = rows.map((row) => row.asset_id),
     store = storage();
-  vi.spyOn(api, "createWorkspaceQuery").mockResolvedValue(
-    new Response(JSON.stringify(await snapshot(ids))),
-  );
+  vi.spyOn(api, "createWorkspaceQuery").mockResolvedValue(Response.json(await snapshot(ids)));
   const original = new PhotoCull("session", store);
   await original.start(query);
   await original.flush();
@@ -294,14 +288,14 @@ it("keeps the previous durable run after cancellation, capture failure or failed
     cull = new PhotoCull("session", store);
   const capture = vi
     .spyOn(api, "createWorkspaceQuery")
-    .mockResolvedValue(new Response(JSON.stringify(await snapshot([row.asset_id]))));
+    .mockResolvedValue(Response.json(await snapshot([row.asset_id])));
   await cull.start(query);
   await cull.flush();
   const original = structuredClone(cull.run);
   const durable = { ids: original!.ids, checkpoint: original!.checkpoint };
   expect(await cull.start(query, () => false)).toBe(false);
   expect(await store.load()).toEqual(durable);
-  const replacement = new Response(JSON.stringify(await snapshot([photo(2).asset_id])));
+  const replacement = Response.json(await snapshot([photo(2).asset_id]));
   let release!: () => void;
   capture.mockImplementationOnce(
     () =>
@@ -321,7 +315,7 @@ it("keeps the previous durable run after cancellation, capture failure or failed
   capture.mockRejectedValueOnce(new Error("Snapshot expired"));
   expect(await cull.start(query, () => true)).toBe(false);
   expect(cull.error).toBe("Snapshot expired");
-  capture.mockResolvedValueOnce(new Response(JSON.stringify(await snapshot([row.asset_id]))));
+  capture.mockResolvedValueOnce(Response.json(await snapshot([row.asset_id])));
   vi.mocked(store.replace).mockRejectedValueOnce(new Error("Storage full"));
   expect(await cull.start(query, () => true)).toBe(false);
   expect(await store.load()).toEqual(durable);
@@ -330,7 +324,7 @@ it("ignores auto-advance and unavailable updates while a scope change reads flag
   const rows = [photo(1), photo(2)],
     store = storage();
   vi.spyOn(api, "createWorkspaceQuery").mockResolvedValue(
-    new Response(JSON.stringify(await snapshot(rows.map((row) => row.asset_id)))),
+    Response.json(await snapshot(rows.map((row) => row.asset_id))),
   );
   const list = vi.spyOn(api, "lookupPhotoFlags");
   const cull = new PhotoCull("session", store);
@@ -435,7 +429,7 @@ it("reports checkpoint failures and freezes navigation after a failed save", asy
   const rows = [photo(1), photo(2)],
     store = storage();
   vi.spyOn(api, "createWorkspaceQuery").mockResolvedValue(
-    new Response(JSON.stringify(await snapshot(rows.map((row) => row.asset_id)))),
+    Response.json(await snapshot(rows.map((row) => row.asset_id))),
   );
   const cull = new PhotoCull("session", store);
   await cull.start(query);

@@ -39,10 +39,9 @@ func TestMetadataTableCodec(t *testing.T) {
 		docsqlite.OpenOptions{Access: docsqlite.Create, TransactionMode: docsqlite.Immediate})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	_, err = db.ExecContext(ctx, `CREATE TABLE scratch(name TEXT NOT NULL, note TEXT, count INTEGER,
+	mustExec(t, db, `CREATE TABLE scratch(name TEXT NOT NULL, note TEXT, count INTEGER,
 		kind TEXT NOT NULL, enabled INTEGER NOT NULL, tags_json TEXT NOT NULL, raw_json TEXT NOT NULL,
 		blob BLOB NOT NULL, singleton INTEGER NOT NULL, optional TEXT)`)
-	require.NoError(t, err)
 	table := newMetadataTable(metadataTable[metadataCodecScratch]{
 		record: metadataCodecScratch{Type: "scratch_record", State: "template", Singleton: 1},
 		table:  "scratch", suffix: "ORDER BY name", checkExport: true,
@@ -101,8 +100,7 @@ func TestMetadataTableCodec(t *testing.T) {
 	assert.Equal(t, jsontext.Value(`{"b":1, "a":2}`), exported[1].Raw)
 	require.NoError(t, table.validateRows(ctx, db))
 
-	_, err = db.ExecContext(ctx, `INSERT INTO scratch VALUES('rejected',NULL,NULL,'k',0,'[]','1',X'31',1,NULL)`)
-	require.NoError(t, err)
+	mustExec(t, db, `INSERT INTO scratch VALUES('rejected',NULL,NULL,'k',0,'[]','1',X'31',1,NULL)`)
 	exported = nil
 	require.EqualError(t, table.export(ctx, db, write),
 		"validating scratch record metadata for export: rejected scratch")

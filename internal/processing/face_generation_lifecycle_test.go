@@ -33,8 +33,7 @@ func checkFaceWorkerAbandonsDisappearedSource(t *testing.T, open faceEmbeddingFi
 			x := open(t, false)
 			x.enable(t)
 			x.worker.catalog = &countedReconcileCatalog{Store: x.f.catalog, pauseClaims: true}
-			_, err := x.worker.ScanOnce(ctx)
-			require.NoError(t, err)
+			mustScanOnce(t, x.worker)
 			at := time.Now()
 			claim, _, found, err := x.f.catalog.ClaimNextEmbeddingWork(ctx, "synthetic-observer", at, time.Minute, x.worker.descriptorFingerprints)
 			require.NoError(t, err)
@@ -46,18 +45,14 @@ func checkFaceWorkerAbandonsDisappearedSource(t *testing.T, open faceEmbeddingFi
 				x.onRequest = nil
 				switch scenario.change {
 				case "excluded":
-					asset, err := x.f.catalog.PhotoAssetForNode(ctx, x.f.node.ID)
-					require.NoError(t, err)
+					asset := mustAssetOf(t, x.f.catalog, x.f.node.ID)
 					_, err = x.f.catalog.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
 					require.NoError(t, err)
 				case "trashed":
-					_, _, err := x.f.catalog.Trash(ctx, x.f.node.ID, store.UnconditionalRev)
-					require.NoError(t, err)
+					mustTrash(t, x.f.catalog, x.f.node.ID, store.UnconditionalRev)
 				case "replaced":
-					written, err := x.f.blobs.WriteDetailedContext(ctx, bytes.NewReader(mediatest.JPEG(800, 600, color.White)))
-					require.NoError(t, err)
-					_, _, err = x.f.catalog.ReplaceContent(ctx, x.f.node.ID, store.UnconditionalRev, written.Hash, written.Size, "image/jpeg", processingBlobPhysical(t, written))
-					require.NoError(t, err)
+					written := mustWriteBlob(t, x.f.blobs, bytes.NewReader(mediatest.JPEG(800, 600, color.White)))
+					mustReplace(t, x.f.catalog, x.f.node.ID, store.UnconditionalRev, written.Hash, written.Size, "image/jpeg", processingBlobPhysical(t, written))
 				}
 			}
 			expectedCalls := 1
@@ -70,12 +65,10 @@ func checkFaceWorkerAbandonsDisappearedSource(t *testing.T, open faceEmbeddingFi
 			_, err = x.worker.ScanOnce(ctx)
 			require.NoError(t, err, "source changes during inference must fence and retire disposable work")
 			require.Equal(t, expectedCalls, x.calls)
-			job, err := x.f.catalog.EmbeddingJobByID(ctx, jobID)
-			require.NoError(t, err)
+			job := mustEmbeddingJob(t, x.f.catalog, jobID)
 			assert.Equal(t, "abandoned", job.State, "obsolete work must be retired before lease expiry")
 			at = time.Now().Add(2 * time.Minute)
-			_, _, found, err = x.f.catalog.ClaimEmbeddingWork(ctx, jobID, "synthetic-successor", at, time.Minute, x.worker.descriptorFingerprints)
-			require.NoError(t, err)
+			_, _, found = mustClaimEmbedding(t, x.f.catalog, jobID, "synthetic-successor", at, x.worker.descriptorFingerprints)
 			assert.False(t, found, "obsolete work must not return after lease expiry")
 		})
 	}

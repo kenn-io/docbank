@@ -15,23 +15,17 @@ const collectionID = "33333333-3333-4333-8333-333333333333";
 const query = parseQuery(defaults.input_json);
 
 function response(overrides: Record<string, unknown> = {}): Response {
-  return new Response(
-    JSON.stringify({
-      $schema: "http://localhost/schemas/QueryPreview.json",
-      query: JSON.parse(defaults.canonical_utf8),
-      query_fingerprint: defaults.fingerprint,
-      dependencies: [
-        { kind: "tag", id: tagID, revision: 3 },
-        { kind: "saved", id: savedID, revision: 8 },
-        { kind: "collection", id: collectionID, revision: 5 },
-      ],
-      ...overrides,
-    }),
-    {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    },
-  );
+  return Response.json({
+    $schema: "http://localhost/schemas/QueryPreview.json",
+    query: JSON.parse(defaults.canonical_utf8),
+    query_fingerprint: defaults.fingerprint,
+    dependencies: [
+      { kind: "tag", id: tagID, revision: 3 },
+      { kind: "saved", id: savedID, revision: 8 },
+      { kind: "collection", id: collectionID, revision: 5 },
+    ],
+    ...overrides,
+  });
 }
 
 describe("query preview transport", () => {
@@ -141,12 +135,7 @@ describe("query preview transport", () => {
       },
     ],
   ])("rejects %s", async (_name, receipt) => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify(receipt), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(receipt));
     await expect(previewQuery("session", query, new AbortController().signal)).rejects.toThrow(
       /query preview receipt/i,
     );

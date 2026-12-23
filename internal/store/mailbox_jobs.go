@@ -268,13 +268,22 @@ func (s *Store) MailboxJobs(ctx context.Context, owner, after string, limit int)
 	})
 	return out, nil
 }
+
+type mailboxQuotaError string
+
+func (e mailboxQuotaError) Error() string { return string(e) }
+func (mailboxQuotaError) Unwrap() error   { return ErrMailboxLimit }
+
 func mailboxJobQuota(ctx context.Context, tx *sql.Tx, owner string, postgres bool) error {
 	var all, owned int
 	err := tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(CASE WHEN owner=$1 THEN 1 ELSE 0 END),0) FROM mailbox_jobs WHERE state IN ('queued','running')`, storedString(postgres, owner)).Scan(&all, &owned)
 	if err != nil {
 		return err
 	}
-	if all >= 8 || owned >= 2 {
+	if owned >= 2 {
+		return mailboxQuotaError("2 mailbox imports are already queued or running; try again when one finishes")
+	}
+	if all >= 8 {
 		return ErrMailboxLimit
 	}
 	return nil

@@ -53,10 +53,8 @@ func checkReceivedPackageStagingAndRetention(t *testing.T, newStore func(*testin
 				err = s.RevokePackageImportOwner(t.Context(), job.Owner)
 			}
 			require.NoError(t, err)
-			_, err = s.NodeByID(t.Context(), staged[0].Node.ID)
-			require.NoError(t, err)
-			_, err = s.ContentVersionByID(t.Context(), receipt.ContentVersionID)
-			require.NoError(t, err)
+			mustNode(t, s, staged[0].Node.ID)
+			mustVersion(t, s, receipt.ContentVersionID)
 			_, err = s.NodeByID(t.Context(), staged[1].Node.ID)
 			require.ErrorIs(t, err, ErrNotFound)
 			_, err = s.IngestPackageFileWithReceipt(t.Context(), job, run, s.RootID(), "late.txt",
@@ -75,15 +73,14 @@ func checkReceivedPackageAdmissionRollbackPostgres(t *testing.T) {
 	setup, owner, login := newTemplateDatabase(t)
 	s := openPostgresStore(t, owner, login)
 	pkg := validPackageRequest(t, s)
-	run, err := s.BeginIngest(t.Context(), "package:loadfile", "synthetic-admission")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "package:loadfile", "synthetic-admission")
 	pkg.Direction, pkg.State, pkg.SnapshotID, pkg.IngestID = "received", "importing", "", run.ID()
 	pkg.ManifestSHA256 = pkg.ManifestBlobSHA256
 	request := packageImportJobRequest(t, s, pkg)
 	var role string
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT current_user`).Scan(&role))
 	role = pgx.Identifier{role}.Sanitize()
-	_, err = setup.ExecContext(t.Context(), "REVOKE INSERT ON documents.package_import_jobs FROM "+role)
+	_, err := setup.ExecContext(t.Context(), "REVOKE INSERT ON documents.package_import_jobs FROM "+role)
 	require.NoError(t, err)
 	_, err = s.AdmitPackageImport(t.Context(), run, pkg, request)
 	require.ErrorContains(t, err, "permission denied")
@@ -130,10 +127,9 @@ func checkReceivedPackagePublicationRollbackPostgres(t *testing.T) {
 				checkRetentionMetadata(t, s)
 				return
 			}
-			version, err := s.ContentVersionByID(t.Context(), receipt.ContentVersionID)
-			require.NoError(t, err)
+			version := mustVersion(t, s, receipt.ContentVersionID)
 			if operation == "complete" {
-				_, err = s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, record, labels, receipt)
+				_, err := s.CommitPackageRecordWithLease(t.Context(), job.ID, job.Epoch, job.Token, record, labels, receipt)
 				require.NoError(t, err)
 			}
 			before, err := s.Package(t.Context(), job.PackageID)
@@ -161,8 +157,7 @@ func checkReceivedPackagePublicationRollbackPostgres(t *testing.T) {
 			current, err := s.PackageImportJob(t.Context(), job.Owner, job.OperationID)
 			require.NoError(t, err)
 			require.Equal(t, job, current)
-			_, err = s.NodeByID(t.Context(), version.NodeID)
-			require.NoError(t, err)
+			mustNode(t, s, version.NodeID)
 			_, err = s.CollectionSnapshot(t.Context(), snapshotID)
 			require.ErrorIs(t, err, ErrNotFound)
 			_, err = setup.ExecContext(t.Context(), "GRANT UPDATE ON documents.package_import_jobs TO "+role)

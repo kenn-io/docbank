@@ -26,6 +26,8 @@ docbank email mailbox watch mail-export
 docbank email mailbox receipts mail-export --after 0 --limit 100
 ```
 
+The import creates missing `--dest` folders; `--preview` does not.
+
 To retry an interrupted upload, pass the same `--id`, source bytes, and
 settings. Docbank checks verified chunks locally and skips them. By default,
 the import job uses `--id`. If you want to import the same source into another
@@ -115,8 +117,6 @@ If a package import fails or you cancel it, copy the `package_id` from
 `docbank package import status <operation-id> --json`. If the import stopped
 before sealing a snapshot, `package members` is empty. List the committed
 receipts and use a `row_id` to read the sender's row.
-
-Not in the latest release yet
 
 ```text
 docbank package receipts <package-id> --json

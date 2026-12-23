@@ -88,8 +88,7 @@ func TestValidateAcceptsAnExplicitlyTruncatedPackageAsPartial(t *testing.T) {
 		Truncated:  true, Continuation: transfer.ContinuationV1("opaque-page-2"),
 	})
 	path := transfertest.Build(t, spec)
-	reader, err := transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader := mustOpenDirectory(t, path)
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
 	report, err := transfer.Validate(t.Context(), reader)
@@ -153,8 +152,7 @@ func TestValidateRejectsSemanticAndReferenceViolations(t *testing.T) {
 			spec := clonePackageSpec(base)
 			test.mutate(&spec)
 			path := transfertest.Build(t, spec)
-			reader, err := transfer.OpenDirectory(t.Context(), path)
-			require.NoError(t, err)
+			reader := mustOpenDirectory(t, path)
 			t.Cleanup(func() { require.NoError(t, reader.Close()) })
 			report, err := transfer.Validate(t.Context(), reader)
 			require.Error(t, err)
@@ -166,8 +164,7 @@ func TestValidateRejectsSemanticAndReferenceViolations(t *testing.T) {
 
 func TestValidateHashesFilesIndependentlyOfReaderManifest(t *testing.T) {
 	path := buildValidPackage(t, false)
-	reader, err := transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader := mustOpenDirectory(t, path)
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
 	recordsPath := path + string(os.PathSeparator) + "records.jsonl"
@@ -185,8 +182,7 @@ func TestValidateHashesFilesIndependentlyOfReaderManifest(t *testing.T) {
 
 func TestValidateReconcilesWalkedAndOpenedFileSizes(t *testing.T) {
 	path := buildValidPackage(t, false)
-	reader, err := transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader := mustOpenDirectory(t, path)
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
 	report, err := transfer.Validate(t.Context(), misreportedSizeReader{PackageReader: reader})
@@ -207,8 +203,7 @@ func TestValidateBindsBlobNamesAndReferenceSizesToVerifiedBytes(t *testing.T) {
 		sums = []byte(strings.Replace(string(sums), digest+"  blobs/", sha256String(changed)+"  blobs/", 1))
 		require.NoError(t, os.WriteFile(path+"/SHA256SUMS", sums, 0o600))
 
-		reader, err := transfer.OpenDirectory(t.Context(), path)
-		require.NoError(t, err)
+		reader := mustOpenDirectory(t, path)
 		t.Cleanup(func() { require.NoError(t, reader.Close()) })
 		report, err := transfer.Validate(t.Context(), reader)
 		require.Error(t, err)
@@ -223,8 +218,7 @@ func TestValidateBindsBlobNamesAndReferenceSizesToVerifiedBytes(t *testing.T) {
 		record.Attachment.Blob.Size = 1
 		record.NormalizedSHA256, _ = transfer.NormalizedRecordSHA256(record)
 		spec.Lines[5] = record
-		reader, err := transfer.OpenDirectory(t.Context(), transfertest.Build(t, spec))
-		require.NoError(t, err)
+		reader := mustOpenDirectory(t, transfertest.Build(t, spec))
 		t.Cleanup(func() { require.NoError(t, reader.Close()) })
 		report, err := transfer.Validate(t.Context(), reader)
 		require.Error(t, err)
@@ -234,8 +228,7 @@ func TestValidateBindsBlobNamesAndReferenceSizesToVerifiedBytes(t *testing.T) {
 
 func TestValidateBindsDecodedManifestToVerifiedBytes(t *testing.T) {
 	path := buildValidPackage(t, false)
-	reader, err := transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader := mustOpenDirectory(t, path)
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 	raw, err := os.ReadFile(path + "/transfer.json")
 	require.NoError(t, err)
@@ -253,8 +246,7 @@ func TestValidateRejectsUnterminatedChecksumInventory(t *testing.T) {
 	_, err = file.WriteString("unframed junk")
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
-	reader, err := transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader := mustOpenDirectory(t, path)
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
 	report, err := transfer.Validate(t.Context(), reader)
@@ -265,10 +257,9 @@ func TestValidateRejectsUnterminatedChecksumInventory(t *testing.T) {
 func TestValidatePreservesCancellationFromPackageReads(t *testing.T) {
 	for _, name := range []string{"transfer.json", "SHA256SUMS", "records.jsonl"} {
 		t.Run(name, func(t *testing.T) {
-			reader, err := transfer.OpenDirectory(t.Context(), buildValidPackage(t, false))
-			require.NoError(t, err)
+			reader := mustOpenDirectory(t, buildValidPackage(t, false))
 			t.Cleanup(func() { require.NoError(t, reader.Close()) })
-			_, err = transfer.Validate(t.Context(), canceledFileReader{PackageReader: reader, name: name})
+			_, err := transfer.Validate(t.Context(), canceledFileReader{PackageReader: reader, name: name})
 			require.ErrorIs(t, err, context.Canceled)
 		})
 	}
@@ -349,8 +340,7 @@ func TestValidateRejectsPersonHintFieldAndAliasConflicts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			spec := validPackageSpec(t, sha256String(blob), blob)
 			test.mutate(&spec)
-			reader, err := transfer.OpenDirectory(t.Context(), transfertest.Build(t, spec))
-			require.NoError(t, err)
+			reader := mustOpenDirectory(t, transfertest.Build(t, spec))
 			t.Cleanup(func() { require.NoError(t, reader.Close()) })
 			report, err := transfer.Validate(t.Context(), reader)
 			require.Error(t, err)
@@ -367,8 +357,7 @@ func TestValidateClassifiesUnknownSourceFieldWithoutEchoingIt(t *testing.T) {
 	record.NormalizedSHA256, _ = transfer.NormalizedRecordSHA256(record)
 	spec.Lines[3] = record
 	path := transfertest.Build(t, spec)
-	reader, err := transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader := mustOpenDirectory(t, path)
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
 	report, err := transfer.Validate(t.Context(), reader)
@@ -389,8 +378,7 @@ func TestValidateClassifiesUnknownKindAsUnsupportedRecordKind(t *testing.T) {
 	coverage.Kind = "message"
 	spec.Lines[6] = coverage
 	path := transfertest.Build(t, spec)
-	reader, err := transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader := mustOpenDirectory(t, path)
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
 	report, err := transfer.Validate(t.Context(), reader)
@@ -406,8 +394,7 @@ func TestValidateRejectsStructuredSecretsButLeavesBodyStringsOpaque(t *testing.T
 	record.NormalizedSHA256, _ = transfer.NormalizedRecordSHA256(record)
 	spec.Lines[3] = record
 	path := transfertest.Build(t, spec)
-	reader, err := transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader := mustOpenDirectory(t, path)
 	report, err := transfer.Validate(t.Context(), reader)
 	require.NoError(t, err)
 	require.True(t, report.Valid)
@@ -417,8 +404,7 @@ func TestValidateRejectsStructuredSecretsButLeavesBodyStringsOpaque(t *testing.T
 	record.NormalizedSHA256, _ = transfer.NormalizedRecordSHA256(record)
 	spec.Lines[3] = record
 	path = transfertest.Build(t, spec)
-	reader, err = transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader = mustOpenDirectory(t, path)
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 	report, err = transfer.Validate(t.Context(), reader)
 	require.Error(t, err)
@@ -443,8 +429,7 @@ func TestValidateRejectsPersonLinesOutsideTheSelectedClass(t *testing.T) {
 		Blobs: map[string][]byte{},
 	}
 	path := transfertest.Build(t, spec)
-	reader, err := transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader := mustOpenDirectory(t, path)
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
 	report, err := transfer.Validate(t.Context(), reader)
@@ -468,8 +453,7 @@ func TestValidateRejectsSourcesOutsideTheExactSelection(t *testing.T) {
 		Blobs: map[string][]byte{},
 	}
 	path := transfertest.Build(t, spec)
-	reader, err := transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader := mustOpenDirectory(t, path)
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
 	report, err := transfer.Validate(t.Context(), reader)
@@ -485,8 +469,7 @@ func TestValidateRejectsRecordKindsOutsideTheExactSelection(t *testing.T) {
 	record.NormalizedSHA256, _ = transfer.NormalizedRecordSHA256(record)
 	spec.Lines[3] = record
 	path := transfertest.Build(t, spec)
-	reader, err := transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader := mustOpenDirectory(t, path)
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
 	report, err := transfer.Validate(t.Context(), reader)
@@ -510,8 +493,7 @@ func TestValidateRejectsOversizedPersonParticipantReferences(t *testing.T) {
 		Blobs: map[string][]byte{},
 	}
 	path := transfertest.Build(t, spec)
-	reader, err := transfer.OpenDirectory(t.Context(), path)
-	require.NoError(t, err)
+	reader := mustOpenDirectory(t, path)
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
 	report, err := transfer.Validate(t.Context(), reader)
@@ -531,8 +513,7 @@ func buildValidPackage(t *testing.T, zipped bool) string {
 func openPackage(t *testing.T, path string, zipped bool) transfer.PackageReader {
 	t.Helper()
 	if !zipped {
-		reader, err := transfer.OpenDirectory(t.Context(), path)
-		require.NoError(t, err)
+		reader := mustOpenDirectory(t, path)
 		return reader
 	}
 	file, err := os.Open(path)

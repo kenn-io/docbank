@@ -11,15 +11,11 @@ import (
 func TestTimelineDirtyStateCascadesWithVersion(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node, err := s.CreateFile(
-		t.Context(), s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain",
-	)
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return markDocumentEventDirtyTx(t.Context(), tx, node.CurrentVersionID, "test")
 	}))
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM nodes WHERE id=?`, node.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM nodes WHERE id=?`, node.ID)
 	var count int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_event_dirty`).Scan(&count))
 	require.Zero(t, count)
@@ -28,10 +24,7 @@ func TestTimelineDirtyStateCascadesWithVersion(t *testing.T) {
 func TestInvalidateDocumentEventsForVersionsRollsBackWithItsDirtyState(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node, err := s.CreateFile(
-		t.Context(), s.RootID(), "atomic.txt", fakeHash("a41"), 1, "text/plain",
-	)
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "atomic.txt", fakeHash("a41"), 1, "text/plain")
 	generations := publishLifecycleDocumentEvents(t, s, node.CurrentVersionID)
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `CREATE TRIGGER reject_timeline_dirty
@@ -40,7 +33,7 @@ func TestInvalidateDocumentEventsForVersionsRollsBackWithItsDirtyState(t *testin
 		return err
 	}))
 
-	err = s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	err := s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		_, err := s.invalidateDocumentEventsForVersionsTx(t.Context(), tx, []string{node.CurrentVersionID})
 		return err
 	})
@@ -58,10 +51,9 @@ func TestChangedEvidenceRevokesPublishedDocumentEvents(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
 			version, _ := ingestDocumentEventTarget(t, s, "observed.txt", "c81")
-			copyNode, err := s.CreateFile(ctx, s.RootID(), "copy.txt", version.BlobHash, version.Size, version.MimeType)
-			require.NoError(t, err)
+			copyNode := mustFile(t, s, s.RootID(), "copy.txt", version.BlobHash, version.Size, version.MimeType)
 			other, _ := ingestDocumentEventTarget(t, s, "other.txt", "c82")
-			_, err = s.PublishSourceMetadata(ctx, version.BlobHash, fakeHash("c83"), mustSourceMetadata(t, "before"))
+			_, err := s.PublishSourceMetadata(ctx, version.BlobHash, fakeHash("c83"), mustSourceMetadata(t, "before"))
 			require.NoError(t, err)
 			target := requireDocumentEventTarget(t, s, version.ID)
 			generations := publishLifecycleDocumentEvents(t, s, version.ID, copyNode.CurrentVersionID, other.ID)
@@ -69,8 +61,7 @@ func TestChangedEvidenceRevokesPublishedDocumentEvents(t *testing.T) {
 			beforeCoverage, err := s.DocumentEventCoverageReport(ctx)
 			require.NoError(t, err)
 
-			run, err := s.BeginIngest(ctx, "test", "Synthetic observation")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "test", "Synthetic observation")
 			changeEvidence := func() error {
 				if source == "metadata" {
 					_, err := s.PublishSourceMetadata(ctx, version.BlobHash, fakeHash("c84"), mustSourceMetadata(t, "after"))
@@ -84,18 +75,16 @@ func TestChangedEvidenceRevokesPublishedDocumentEvents(t *testing.T) {
 				return err
 			}
 
-			_, err = s.db.ExecContext(t.Context(), `CREATE TRIGGER reject_timeline_dirty
+			mustExec(t, s.db, `CREATE TRIGGER reject_timeline_dirty
 				BEFORE INSERT ON document_event_dirty BEGIN
 				SELECT RAISE(ABORT, 'forced dirty failure'); END`)
-			require.NoError(t, err)
 			require.ErrorContains(t, changeEvidence(), "forced dirty failure")
 			require.Equal(t, beforeDigest, requireDocumentEventInputsSHA256(t, s, target),
 				"evidence changes must roll back with invalidation")
 			view, err := s.DocumentEventsForVersion(ctx, version.ID)
 			require.NoError(t, err)
 			require.Equal(t, generations[version.ID], view.Generation.GenerationID)
-			_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER reject_timeline_dirty`)
-			require.NoError(t, err)
+			mustExec(t, s.db, `DROP TRIGGER reject_timeline_dirty`)
 
 			require.NoError(t, changeEvidence())
 			affected := []string{version.ID}
@@ -151,16 +140,11 @@ func TestChangedEvidenceRevokesPublishedDocumentEvents(t *testing.T) {
 func TestLifecycleKeepsTimelineCoverageTruthful(t *testing.T) {
 	t.Parallel()
 	s, versions := newRenditionCatalogFixture(t)
-	first, err := s.NodeByPath(t.Context(), "/synthetic-source-a.pdf")
-	require.NoError(t, err)
-	second, err := s.NodeByPath(t.Context(), "/synthetic-source-b.pdf")
-	require.NoError(t, err)
+	first := mustNodeAt(t, s, "/synthetic-source-a.pdf")
+	second := mustNodeAt(t, s, "/synthetic-source-b.pdf")
 	historicalVersionID := versions[0]
 	trashedVersionID := versions[1]
-	first, current, err := s.ReplaceContent(
-		t.Context(), first.ID, first.Revision, fakeHash("c51"), 21, "application/pdf",
-	)
-	require.NoError(t, err)
+	first, current := mustReplace(t, s, first.ID, first.Revision, fakeHash("c51"), 21, "application/pdf")
 
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
@@ -183,8 +167,7 @@ func TestLifecycleKeepsTimelineCoverageTruthful(t *testing.T) {
 	assert.Equal(t, int64(2), coverage.Indexed)
 	assert.Zero(t, coverage.Pending)
 
-	trashed, _, err := s.Trash(t.Context(), second.ID, second.Revision)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, second.ID, second.Revision)
 	_, err = s.DocumentEventsForVersion(t.Context(), trashedVersionID)
 	require.NoError(t, err, "trash retains exact-version timeline rows")
 	coverage, err = s.DocumentEventCoverageReport(t.Context())

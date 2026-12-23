@@ -2,7 +2,7 @@ package processing
 
 import (
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/blob"
+
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"os"
@@ -47,16 +47,13 @@ func releasedEmailPDFFixture(t *testing.T) (emailPipelineFixture, store.EmailTar
 	loose := filepath.Join(root, "blobs", hash[:2], hash)
 	require.NoError(t, os.MkdirAll(filepath.Dir(loose), 0700))
 	require.NoError(t, os.WriteFile(loose, []byte(emailPipelineSource), 0600))
-	catalog, err := store.Open(t.Context(), dbPath, driver)
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, dbPath, driver)
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	spool := filepath.Join(root, "spools")
 	require.NoError(t, os.Mkdir(spool, 0700))
-	v, err := catalog.ContentVersionByID(t.Context(), version)
-	require.NoError(t, err)
+	v := mustVersion(t, catalog, version)
 	require.Equal(t, hash, v.BlobHash)
 	return emailPipelineFixture{catalog, blobs, spool}, store.EmailTarget{Version: v}
 }

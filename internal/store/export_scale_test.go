@@ -52,8 +52,7 @@ func checkExportUploadMultiChunkRequiresEveryChunkAndExactDigest(t *testing.T, o
 	require.NoError(t, err)
 	require.Equal(t, chunkSize+1, sealed.Total)
 	require.Equal(t, source.MemberHash, sealed.MemberHash)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
 	require.NoError(t, s.CleanupExportAuthority(t.Context()))
 	var retained int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM export_members WHERE source_id=$1`, source.ID).Scan(&retained))
@@ -104,10 +103,8 @@ func BenchmarkExportScale(b *testing.B) {
 			iterations++
 
 			b.StopTimer()
-			_, err = s.db.ExecContext(b.Context(), `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.ID)
-			require.NoError(b, err)
-			_, err = s.db.ExecContext(b.Context(), `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
-			require.NoError(b, err)
+			mustExec(b, s.db, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.ID)
+			mustExec(b, s.db, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
 			require.NoError(b, s.CleanupExportAuthority(b.Context()))
 			b.StartTimer()
 		}

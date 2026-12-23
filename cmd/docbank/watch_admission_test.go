@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,4 +29,21 @@ func TestWatchImportAdmissionRoutes(t *testing.T) {
 	}
 	require.Equal(t, []string{"asr:memo.wav"}, got)
 	require.ErrorIs(t, admission(ctx, store.Node{Name: "failed.wav", MimeType: "audio/wav"}), sentinel)
+}
+
+func TestWatchImportQueueRequiresRoutedConsent(t *testing.T) {
+	watch := config.WatchConfig{Profiles: map[string]string{"document": "reader"}}
+	state := "missing"
+	var readErr error
+	queue := watchImportQueue(watch, func(_ context.Context, name string) (string, error) {
+		require.Equal(t, "reader", name)
+		return state, readErr
+	}, slog.New(slog.DiscardHandler))
+	require.False(t, queue(t.Context(), "application/pdf", "report.pdf"))
+	state = "active"
+	require.False(t, queue(t.Context(), "audio/wav", "memo.wav"))
+	require.True(t, queue(t.Context(), "application/pdf", "report.pdf"))
+	state = ""
+	readErr = errors.New("unavailable")
+	require.True(t, queue(t.Context(), "application/pdf", "report.pdf"))
 }

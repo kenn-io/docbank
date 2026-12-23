@@ -39,15 +39,10 @@ func TestMediaArtifactStagingReleasesSharedReservation(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
 	raw := mediatest.WAV()
-	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(raw))
-	require.NoError(t, err)
-	node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "quota.wav",
-		written.Hash, written.Size, "audio/wav", processingBlobPhysical(t, written))
-	require.NoError(t, err)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+	node := storeFile(t, fixture.catalog, fixture.blobs, "quota.wav", raw, "audio/wav")
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
 		Principal: "operator:quota", MediaMaxBytes: 64})
-	require.NoError(t, err)
 	firstBytes := bytes.Repeat([]byte("q"), 40)
 	firstDigest := sha256.Sum256(firstBytes)
 	first, err := service.StageMediaContent(t.Context(), bytes.NewReader(firstBytes), 40, 64,
@@ -63,14 +58,13 @@ func TestMediaArtifactStagingReleasesSharedReservation(t *testing.T) {
 		hex.EncodeToString(secondDigest[:]))
 	require.NoError(t, err)
 	require.NoError(t, second.Close())
-	service.mediaMaxBytes = written.Size
-	receipt, err := service.SubmitSuppliedMedia(t.Context(), SuppliedMediaRequest{
+	service.mediaMaxBytes = node.Size
+	receipt := mustSubmitSuppliedMedia(t, service, SuppliedMediaRequest{
 		OperationID: "00000000-0000-4000-8000-000000000191", Filename: "quota.wav",
-		MediaType: "audio/wav", SHA256: written.Hash, ByteLength: written.Size,
+		MediaType: "audio/wav", SHA256: node.BlobHash, ByteLength: node.Size,
 		ExistingContentVersionID: node.CurrentVersionID,
 		Occurrence:               MediaOccurrenceInput{Ref: "quota", Revision: "1", Filename: "quota.wav"},
 	})
-	require.NoError(t, err)
 	one := sha256.Sum256([]byte("x"))
 	request := MediaArtifactRequest{OperationID: "00000000-0000-4000-8000-000000000192",
 		SourceID: receipt.SourceID, OccurrenceID: receipt.OccurrenceID, Kind: "transcript",

@@ -369,6 +369,10 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `list_package_members` | Pages through a package's immutable document occurrences. |
 | `get_package_record` | Reads one immutable sender row by its package-scoped record key. |
 | `lookup_bates_label` | Finds bounded package-scoped matches for an exact received or assigned label. |
+| `list_bates_namespaces` | Pages through Bates label namespaces (a prefix, suffix, and number width). Limit defaults to 100 and is capped at 250; pass `next_cursor` as `cursor` to continue. |
+| `preview_bates_stamp` | Shows the labels one sealed snapshot would get from `namespace_id` and `start_at`, up to 250 pages. Reserves and stamps nothing. |
+| `get_bates_allocation` | Reads one reserved or committed number range and its page labels by `allocation_id`. |
+| `list_bates_exports` | Pages through verified Bates PDF receipts. Limit defaults to 100 and is capped at 250; pass `next_after` as `after` to continue. |
 | `get_photo_faces` | Reads up to 100 face boxes and depicted-person assertions per page, plus canonical `people` with `person_id`, `display_name`, and `state` for that page. Pages shrink together to fit the response byte limit. Pass `next_offset` as `offset` to continue. |
 | `get_photo_asset` | Reads one photo asset by asset UUID or positive node ID. Returns the selected display source, `total_files`, `file_offset`, and a page of complete file decisions. Pass `next_file_offset` as `file_offset` to continue. Pages are live; restart if the asset revision or a member's file revision changes. |
 
@@ -393,6 +397,16 @@ Starting the server with `--allow-kata-writes` adds this write tool:
 | Tool | Contract and important bounds |
 | --- | --- |
 | `cite_kata_evidence` | Quotes up to 1,000 Unicode code points from a verified document passage into a new or existing [Kata issue](kata-evidence.md). |
+
+Starting the server with `--allow-package-writes` adds these write tools, along
+with the [package write tools](#optional-package-writes):
+
+| Tool | Contract and important bounds |
+| --- | --- |
+| `ensure_bates_namespace` | Creates or finds the namespace with an exact `prefix`, `padding`, and optional `suffix`. |
+| `reserve_bates_range` | Reserves one number range for a sealed snapshot and reviewed recipe without stamping files. Reuse `operation_id` to retry. |
+| `publish_bates_export` | Publishes one verified Bates PDF from a reserved `allocation_id` and the same recipe, up to 250 pages. |
+| `export_load_file_package` | Writes one verified load-file package from a `snapshot_id` to `destination_path` on the MCP host. `overwrite` must be stated. |
 
 Starting the server with `--allow-photo-edits` adds these write tools:
 
@@ -594,9 +608,10 @@ The tool uses lexical search, so it needs no embedding provider. It rejects
 
 `find_conflicts` compares money in the same currency, percentages written as `%`
 or `percent`, and durations in the same unit from minutes through years.
-Sentences must match exactly after lowercasing, collapsing whitespace, and
-masking the figure and its unit, and each sentence must contain exactly one
-figure. A second figure, including a date, makes the sentence ambiguous. The
+Percentages keep their sign, so `-7%` conflicts with `7%`; `±` percentages and
+signed money or durations are not compared. Sentences must match exactly after
+lowercasing, collapsing whitespace, and masking the figure and its unit, and
+each sentence must contain exactly one figure. A second figure, including a date, makes the sentence ambiguous. The
 text outside the figure and its unit must contain at least one letter. Headings,
 titles, and neighbouring paragraphs sit outside the match, so sentences that
 differ only in that context can appear as conflicts to inspect. List items

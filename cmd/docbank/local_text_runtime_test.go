@@ -50,9 +50,7 @@ func localTextDiscoveryHandler(model string) http.Handler {
 }
 
 func TestLocalTextInstallWithoutPrompt(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
+	isolateUserHome(t)
 	for _, tc := range []struct {
 		name         string
 		ready        bool
@@ -115,9 +113,7 @@ func TestLocalTextInstallWithoutPrompt(t *testing.T) {
 }
 
 func TestLocalEmbeddingOriginWithRuntime(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
+	isolateUserHome(t)
 	for _, tc := range []struct{ name, failure string }{
 		{"installed", ""},
 		{"discovery_failure", "discover local embeddings"},
@@ -186,8 +182,7 @@ func TestLocalTextSaveRestartRequired(t *testing.T) {
 		{"marker failure", nil, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv("USERPROFILE", os.Getenv("HOME"))
+			isolateUserHome(t)
 			root := t.TempDir()
 			var logs bytes.Buffer
 			if tc.markerFailure {
@@ -259,9 +254,7 @@ func TestLocalTextStaleSelectionLeavesDaemonAvailable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("DOCBANK_HOME", root)
-			homeDir := t.TempDir()
-			t.Setenv("HOME", homeDir)
-			t.Setenv("USERPROFILE", homeDir)
+			isolateUserHome(t)
 			t.Setenv("DO_NOT_TRACK", "1")
 			data := []byte(tc.data)
 			require.NoError(t, os.WriteFile(filepath.Join(root, "local-text.json"), data, 0600))
@@ -282,8 +275,7 @@ func TestLocalTextStaleSelectionLeavesDaemonAvailable(t *testing.T) {
 			saved, err := os.ReadFile(filepath.Join(root, "local-text.json"))
 			require.NoError(t, err)
 			require.Equal(t, data, saved)
-			connection, err := daemonconn.Ensure(t.Context())
-			require.NoError(t, err)
+			connection := daemonClient(t)
 			defer func() { require.NoError(t, connection.Close()) }()
 			status, err := connection.API().GetLocalTextStatus(t.Context())
 			require.NoError(t, err)
@@ -300,9 +292,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 		lateImport bool
 	}{{"completed", false}, {"new_import", true}} {
 		t.Run(result.name, func(t *testing.T) {
-			homeDir := t.TempDir()
-			t.Setenv("HOME", homeDir)
-			t.Setenv("USERPROFILE", homeDir)
+			isolateUserHome(t)
 			t.Setenv("DO_NOT_TRACK", "1")
 			t.Setenv(daemonconn.EnvBackgroundDaemon, "1")
 			root := t.TempDir()
@@ -341,12 +331,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 			}))
 			defer server.Close()
 			defer releaseRequest()
-			dir, err := embedlocal.DefaultDir()
-			require.NoError(t, err)
-			endpoint, err := kitdaemon.ParseEndpoint(server.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
-			require.NoError(t, err)
-			_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
-			require.NoError(t, err)
+			registerLocalRuntime(t, server.URL)
 			layout := home.Layout{Root: root}
 			require.NoError(t, layout.Ensure())
 			var profileFingerprint, version string
@@ -359,10 +344,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 				defer func() { require.NoError(t, blobs.Close()) }()
 				cfg, err := localTextCandidate(config.Default(), "local", "", embedlocal.Granite30MModel)
 				require.NoError(t, err)
-				bundle, err := configureEmbeddingRuntimeBundle(cfg)
-				require.NoError(t, err)
-				profiles, err := executableProcessingProfiles(cfg, bundle)
-				require.NoError(t, err)
+				profiles := runtimeProfiles(t, cfg)
 				service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: profiles, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
 				require.NoError(t, err)
 				defer service.Stop()
@@ -452,9 +434,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 }
 
 func TestLocalTextAutoSendsOnlyToOwnerEndpoint(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
+	isolateUserHome(t)
 	var attackerText, ownerText []string
 	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/show" {
@@ -485,12 +465,7 @@ func TestLocalTextAutoSendsOnlyToOwnerEndpoint(t *testing.T) {
 		assert.NoError(t, json.MarshalWrite(w, map[string]any{"object": "list", "model": "nomic-embed-text", "data": []map[string]any{{"object": "embedding", "index": 0, "embedding": append([]float32{1}, make([]float32, 767)...)}, {"object": "embedding", "index": 1, "embedding": append([]float32{1}, make([]float32, 767)...)}}}))
 	}))
 	defer owner.Close()
-	dir, err := embedlocal.DefaultDir()
-	require.NoError(t, err)
-	endpoint, err := kitdaemon.ParseEndpoint(owner.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
-	require.NoError(t, err)
-	_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
-	require.NoError(t, err)
+	registerLocalRuntime(t, owner.URL)
 	attackerURL, err := url.Parse(attacker.URL)
 	require.NoError(t, err)
 	original := http.DefaultTransport
@@ -525,20 +500,13 @@ func TestLocalTextAutoSendsOnlyToOwnerEndpoint(t *testing.T) {
 func runLocalProcessingNoninteractive(t *testing.T, model string, args ...string) (string, kitdaemon.RuntimeRecord, string) {
 	t.Helper()
 	bin := buildDocbank(t)
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
+	isolateUserHome(t)
 	t.Setenv("DO_NOT_TRACK", "1")
 	root := t.TempDir()
 	t.Setenv("DOCBANK_HOME", root)
 	server := httptest.NewServer(localTextDiscoveryHandler(model))
 	t.Cleanup(server.Close)
-	dir, err := embedlocal.DefaultDir()
-	require.NoError(t, err)
-	endpoint, err := kitdaemon.ParseEndpoint(server.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
-	require.NoError(t, err)
-	_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
-	require.NoError(t, err)
+	registerLocalRuntime(t, server.URL)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	t.Cleanup(cancel)
 	t.Cleanup(func() { _, _ = daemonconn.Stop(context.Background(), root) })
@@ -579,9 +547,7 @@ func TestLocalTextCandidateRejections(t *testing.T) {
 }
 
 func TestLocalTextStatusProvider(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
+	isolateUserHome(t)
 	for _, tc := range []struct {
 		name, endpoint, provider string
 		server, shown            string
@@ -624,17 +590,11 @@ func TestLocalTextStatusProvider(t *testing.T) {
 			if tc.moveFirst {
 				cfg.ProcessingProfiles["later"] = cfg.ProcessingProfiles["archive"]
 			}
-			bundle, err := configureEmbeddingRuntimeBundle(cfg)
-			require.NoError(t, err)
-			profiles, err := executableProcessingProfiles(cfg, bundle)
-			require.NoError(t, err)
+			profiles := runtimeProfiles(t, cfg)
 			if tc.moveFirst {
 				candidate, err := localTextCandidate(cfg, "local", "archive", "")
 				require.NoError(t, err)
-				selectedBundle, err := configureEmbeddingRuntimeBundle(candidate)
-				require.NoError(t, err)
-				selectedProfiles, err := executableProcessingProfiles(candidate, selectedBundle)
-				require.NoError(t, err)
+				selectedProfiles := runtimeProfiles(t, candidate)
 				_, err = projectLocalTextProfile(cfg, profiles, candidate, "archive", selectedProfiles["archive"])
 				require.NoError(t, err)
 			}
@@ -702,9 +662,7 @@ func TestLocalTextStatusProvider(t *testing.T) {
 }
 
 func TestDaemonStatusConsentWithdrawal(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
+	isolateUserHome(t)
 	t.Setenv("DOCBANK_HOME", t.TempDir())
 	t.Setenv("DO_NOT_TRACK", "1")
 	stop, _ := startServeReady(t)
@@ -725,9 +683,7 @@ func TestLocalTextStartupActivatesAfterRestart(t *testing.T) {
 			name = "shared"
 		}
 		t.Run(name, func(t *testing.T) {
-			homeDir := t.TempDir()
-			t.Setenv("HOME", homeDir)
-			t.Setenv("USERPROFILE", homeDir)
+			isolateUserHome(t)
 			root := t.TempDir()
 			t.Setenv("DOCBANK_HOME", root)
 			t.Setenv("DO_NOT_TRACK", "1")
@@ -748,19 +704,13 @@ func TestLocalTextStartupActivatesAfterRestart(t *testing.T) {
 				discovery.ServeHTTP(w, r)
 			}))
 			defer server.Close()
-			dir, err := embedlocal.DefaultDir()
-			require.NoError(t, err)
-			endpoint, err := kitdaemon.ParseEndpoint(server.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
-			require.NoError(t, err)
-			_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
-			require.NoError(t, err)
+			registerLocalRuntime(t, server.URL)
 			stop, _ := startServeReady(t)
 			defer stop()
 			if shared {
 				settleDaemon(t)
 			}
-			connection, err := daemonconn.Ensure(t.Context())
-			require.NoError(t, err)
+			connection := daemonClient(t)
 			defer func() { require.NoError(t, connection.Close()) }()
 			if !shared {
 				plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "auto"}})
@@ -773,8 +723,7 @@ func TestLocalTextStartupActivatesAfterRestart(t *testing.T) {
 				stop, _ = startServeReady(t)
 				defer stop()
 				settleDaemon(t)
-				connection, err = daemonconn.Ensure(t.Context())
-				require.NoError(t, err)
+				connection = daemonClient(t)
 			}
 			status, err := connection.API().GetLocalTextStatus(t.Context())
 			require.NoError(t, err)
@@ -795,8 +744,7 @@ func TestLocalTextStartupActivatesAfterRestart(t *testing.T) {
 			stop, _ = startServeReady(t)
 			defer stop()
 			defer close(release)
-			connection, err = daemonconn.Ensure(t.Context())
-			require.NoError(t, err)
+			connection = daemonClient(t)
 			defer func() { require.NoError(t, connection.Close()) }()
 			status, err = connection.API().GetLocalTextStatus(t.Context())
 			require.NoError(t, err)
@@ -807,17 +755,12 @@ func TestLocalTextStartupActivatesAfterRestart(t *testing.T) {
 }
 
 func TestInheritedLocalText(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	isolateUserHome(t)
 	choice, err := inheritedLocalText(nil)
 	require.NoError(t, err)
 	require.Empty(t, choice.Profile)
 	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "synthetic-revision", "prefix-free", "DOCBANK_TEST_STATUS_KEY")
-	bundle, err := configureEmbeddingRuntimeBundle(cfg)
-	require.NoError(t, err)
-	profiles, err := executableProcessingProfiles(cfg, bundle)
-	require.NoError(t, err)
+	profiles := runtimeProfiles(t, cfg)
 	require.NoError(t, embedlocal.RecordChoice())
 	choice, err = inheritedLocalText(profiles)
 	require.NoError(t, err)
@@ -862,17 +805,10 @@ func TestLocalPlanPrintsScope(t *testing.T) {
 }
 
 func TestFaceStartupReusesSelectedModel(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
+	isolateUserHome(t)
 	server := httptest.NewServer(localTextDiscoveryHandler(embedlocal.FaceModel))
 	defer server.Close()
-	dir, err := embedlocal.DefaultDir()
-	require.NoError(t, err)
-	endpoint, err := kitdaemon.ParseEndpoint(server.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
-	require.NoError(t, err)
-	_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
-	require.NoError(t, err)
+	registerLocalRuntime(t, server.URL)
 	origin, err := localEmbeddingOrigin(t.Context(), embedlocal.FaceModel, nil)
 	require.NoError(t, err)
 	require.Equal(t, server.URL, origin)
@@ -944,30 +880,17 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	}))
 	defer server.Close()
 	defer releaseRequest()
-	dir, err := embedlocal.DefaultDir()
-	require.NoError(t, err)
-	endpoint, err := kitdaemon.ParseEndpoint(server.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
-	require.NoError(t, err)
-	_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
-	require.NoError(t, err)
+	registerLocalRuntime(t, server.URL)
 	layout := home.Layout{Root: root}
 	require.NoError(t, layout.Ensure())
 	catalog, err := store.Open(t.Context(), layout.DBPath())
 	require.NoError(t, err)
 	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
 	require.NoError(t, err)
-	written, err := blobs.WriteDetailedContext(t.Context(), strings.NewReader("synthetic needle document"))
-	require.NoError(t, err)
-	encoding, err := written.EncodingName()
-	require.NoError(t, err)
-	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "needle.txt", written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
-	require.NoError(t, err)
+	node := storeFile(t, catalog, blobs, catalog.RootID(), "needle.txt", "synthetic needle document", "text/plain")
 	cfg, err := config.Default().WithLocalText(embedlocal.TextModel)
 	require.NoError(t, err)
-	bundle, err := configureEmbeddingRuntimeBundle(cfg)
-	require.NoError(t, err)
-	configured, err := executableProcessingProfiles(cfg, bundle)
-	require.NoError(t, err)
+	configured := runtimeProfiles(t, cfg)
 	oldService, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: configured, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
 	require.NoError(t, err)
 	selector := processing.Selector{Profile: config.LocalTextProfile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
@@ -986,8 +909,7 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 	case <-t.Context().Done():
 		t.Fatal("test ended before Granite indexing started")
 	}
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
+	connection := daemonClient(t)
 	defer func() { require.NoError(t, connection.Close()) }()
 	_, err = connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, BindingID: config.LocalTextProfile, Query: "needle", Mode: "semantic", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 	require.Error(t, err)
@@ -1087,9 +1009,7 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 		{"restored target skips trial", false, "target restored", true, "off", "consent_withdrawn", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			homeDir := t.TempDir()
-			t.Setenv("HOME", homeDir)
-			t.Setenv("USERPROFILE", homeDir)
+			isolateUserHome(t)
 			layout := home.Layout{Root: t.TempDir()}
 			require.NoError(t, layout.Ensure())
 			catalog, err := store.Open(t.Context(), layout.DBPath())
@@ -1102,10 +1022,7 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 			if tc.configured {
 				cfg = localTextSourceConfig(t, "http://127.0.0.1:12345", "synthetic", "prefix-free", "DOCBANK_TEST_STATUS_KEY")
 			}
-			bundle, err := configureEmbeddingRuntimeBundle(cfg)
-			require.NoError(t, err)
-			profiles, err := executableProcessingProfiles(cfg, bundle)
-			require.NoError(t, err)
+			profiles := runtimeProfiles(t, cfg)
 			gate := api.NewOperationGate()
 			makeService := func(p map[string]processing.ProfileConfig) (*processing.Service, error) {
 				return processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Profiles: p, Gate: gate, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
@@ -1115,10 +1032,7 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 			defer service.Stop()
 			candidateCfg, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile, "")
 			require.NoError(t, err)
-			candidateBundle, err := configureEmbeddingRuntimeBundle(candidateCfg)
-			require.NoError(t, err)
-			candidateProfiles, err := executableProcessingProfiles(candidateCfg, candidateBundle)
-			require.NoError(t, err)
+			candidateProfiles := runtimeProfiles(t, candidateCfg)
 			setup := &processing.LocalTextSetup{Service: service, Candidate: func(string, string) (*processing.Service, error) { return makeService(candidateProfiles) }, Startup: func(context.Context, bool, string) error { return nil }, Save: func(name, mode string) error {
 				return saveLocalText(layout.Root, config.LocalTextConfig{Profile: name, Server: mode})
 			}}
@@ -1192,10 +1106,7 @@ func TestTrialLocalTextConsentTargets(t *testing.T) {
 	defer func() { require.NoError(t, blobs.Close()) }()
 	gate := api.NewOperationGate()
 	makeService := func(cfg config.Config) *processing.Service {
-		bundle, err := configureEmbeddingRuntimeBundle(cfg)
-		require.NoError(t, err)
-		profiles, err := executableProcessingProfiles(cfg, bundle)
-		require.NoError(t, err)
+		profiles := runtimeProfiles(t, cfg)
 		service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Profiles: profiles, Gate: gate, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
 		require.NoError(t, err)
 		return service
@@ -1254,10 +1165,7 @@ func TestRunLocalTextPhase(t *testing.T) {
 			defer func() { require.NoError(t, blobs.Close()) }()
 			cfg, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile, "")
 			require.NoError(t, err)
-			bundle, err := configureEmbeddingRuntimeBundle(cfg)
-			require.NoError(t, err)
-			profiles, err := executableProcessingProfiles(cfg, bundle)
-			require.NoError(t, err)
+			profiles := runtimeProfiles(t, cfg)
 			service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Profiles: profiles, Gate: api.NewOperationGate(), Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
 			require.NoError(t, err)
 			defer service.Stop()
@@ -1313,8 +1221,7 @@ func TestDaemonStatusRunningProviderNeedsRestart(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"state":"on","active":true,"provider":"configured","server":"embed.example.test","download_bytes":0,"restart_required":true}`)
 	})
-	out, err := runCLI(t, "daemon", "status", "--json")
-	require.NoError(t, err)
+	out := mustCLI(t, "daemon", "status", "--json")
 	var result struct {
 		Meaning map[string]any `json:"search_by_meaning"`
 	}
@@ -1332,17 +1239,14 @@ func TestDaemonStatusMeaningWireValues(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"state":"on","active":true,"provider":"local","download_bytes":0,"restart_required":false,"photo_setup":"models_downloading"}`)
 		})
 		require.Equal(t, "models_downloading", readDaemonMeaning(t).PhotoSetup)
-		out, err := runCLI(t, "daemon", "status")
-		require.NoError(t, err)
+		out := mustCLI(t, "daemon", "status")
 		require.Contains(t, out, "Downloading photo models")
 	})
 	t.Run("stopped", func(t *testing.T) {
 		dir := t.TempDir()
 		t.Setenv("DOCBANK_HOME", dir)
-		out, err := runCLI(t, "daemon", "status", "--json")
-		require.NoError(t, err)
-		var status map[string]any
-		require.NoError(t, json.Unmarshal([]byte(out), &status))
+		out := mustCLI(t, "daemon", "status", "--json")
+		status := decodeJSON[map[string]any](t, out)
 		require.Equal(t, false, status["running"])
 		require.NotContains(t, status, "search_by_meaning")
 	})
@@ -1393,8 +1297,7 @@ func TestDaemonStatusMeaningWireValues(t *testing.T) {
 
 func readDaemonMeaning(t *testing.T) meaningStatus {
 	t.Helper()
-	out, err := runCLI(t, "daemon", "status", "--json")
-	require.NoError(t, err)
+	out := mustCLI(t, "daemon", "status", "--json")
 	var result struct {
 		Running bool          `json:"running"`
 		Meaning meaningStatus `json:"search_by_meaning"`
@@ -1405,9 +1308,7 @@ func readDaemonMeaning(t *testing.T) meaningStatus {
 }
 
 func TestLocalTextStatusQueryConsent(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
+	isolateUserHome(t)
 	layout := home.Layout{Root: t.TempDir()}
 	require.NoError(t, layout.Ensure())
 	catalog, err := store.Open(t.Context(), layout.DBPath())
@@ -1460,10 +1361,7 @@ func TestLocalTextStatusQueryConsent(t *testing.T) {
 		recipe := cfg.ProcessingProfiles["archive"]
 		recipe.Embeddings = []string{"a", "b"}
 		cfg.ProcessingProfiles["archive"] = recipe
-		bundle, err := configureEmbeddingRuntimeBundle(cfg)
-		require.NoError(t, err)
-		profiles, err := executableProcessingProfiles(cfg, bundle)
-		require.NoError(t, err)
+		profiles := runtimeProfiles(t, cfg)
 		service := newService(profiles)
 		defer service.Stop()
 		summary := service.Profiles()[0]

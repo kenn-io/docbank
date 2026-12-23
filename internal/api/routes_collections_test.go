@@ -51,9 +51,7 @@ func TestCollectionsHTTPListsDetailsAndMembers(t *testing.T) {
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/ingest", nil, map[string]any{
 		"paths": []string{gamma, alpha}, "dest": "/inbox", "collection_label": firstLabel,
 	})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var first api.IngestReport
-	require.NoError(t, json.Unmarshal([]byte(body), &first))
+	first := decodeReply[api.IngestReport](t, http.StatusOK, resp, body)
 	require.NotEmpty(t, first.IngestID)
 	second := importCollection(t, ts.URL, ts.Client(), "beta.txt", "longer beta", nil)
 
@@ -65,18 +63,14 @@ func TestCollectionsHTTPListsDetailsAndMembers(t *testing.T) {
 	require.NoError(t, err)
 
 	resp, body = get(t, ts, "/api/v1/collections?limit=1&offset=0", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var firstPage api.CollectionPage
-	require.NoError(t, json.Unmarshal([]byte(body), &firstPage))
+	firstPage := decodeReply[api.CollectionPage](t, http.StatusOK, resp, body)
 	assert.Equal(t, 2, firstPage.Total)
 	assert.Equal(t, 1, firstPage.Limit)
 	assert.Zero(t, firstPage.Offset)
 	require.Len(t, firstPage.Items, 1)
 
 	resp, body = get(t, ts, "/api/v1/collections?limit=1&offset=1", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var secondPage api.CollectionPage
-	require.NoError(t, json.Unmarshal([]byte(body), &secondPage))
+	secondPage := decodeReply[api.CollectionPage](t, http.StatusOK, resp, body)
 	assert.Equal(t, 2, secondPage.Total)
 	assert.Equal(t, 1, secondPage.Limit)
 	assert.Equal(t, 1, secondPage.Offset)
@@ -98,16 +92,12 @@ func TestCollectionsHTTPListsDetailsAndMembers(t *testing.T) {
 	assert.NotEmpty(t, listed[first.IngestID].LabelUpdatedAt)
 
 	resp, body = get(t, ts, "/api/v1/collections/"+first.IngestID, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var detail api.Collection
-	require.NoError(t, json.Unmarshal([]byte(body), &detail))
+	detail := decodeReply[api.Collection](t, http.StatusOK, resp, body)
 	assert.Equal(t, listed[first.IngestID], detail)
 	assert.Empty(t, resp.Header.Get("ETag"), "membership observations do not fence the label")
 
 	resp, body = get(t, ts, "/api/v1/collections/"+first.IngestID+"/members?limit=1&offset=0", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var members api.CollectionMemberPage
-	require.NoError(t, json.Unmarshal([]byte(body), &members))
+	members := decodeReply[api.CollectionMemberPage](t, http.StatusOK, resp, body)
 	assert.Equal(t, detail, members.Collection)
 	assert.Equal(t, 2, members.Total)
 	assert.Equal(t, 1, members.Limit)
@@ -118,9 +108,7 @@ func TestCollectionsHTTPListsDetailsAndMembers(t *testing.T) {
 	assert.Equal(t, int64(len("alpha")), members.Items[0].Size)
 
 	resp, body = get(t, ts, "/api/v1/collections/"+first.IngestID+"/members?limit=1&offset=1", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var nextMembers api.CollectionMemberPage
-	require.NoError(t, json.Unmarshal([]byte(body), &nextMembers))
+	nextMembers := decodeReply[api.CollectionMemberPage](t, http.StatusOK, resp, body)
 	assert.Equal(t, detail, nextMembers.Collection)
 	assert.Equal(t, 2, nextMembers.Total)
 	require.Len(t, nextMembers.Items, 1)
@@ -169,25 +157,19 @@ func TestCollectionHTTPRetainsDirectLabelAccessWhenMembershipEmpties(t *testing.
 	require.NoError(t, err)
 
 	resp, body := get(t, ts, "/api/v1/collections", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var list api.CollectionPage
-	require.NoError(t, json.Unmarshal([]byte(body), &list))
+	list := decodeReply[api.CollectionPage](t, http.StatusOK, resp, body)
 	assert.Zero(t, list.Total)
 	assert.Empty(t, list.Items)
 
 	resp, body = get(t, ts, "/api/v1/collections/"+report.IngestID, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var collection api.Collection
-	require.NoError(t, json.Unmarshal([]byte(body), &collection))
+	collection := decodeReply[api.Collection](t, http.StatusOK, resp, body)
 	assert.Zero(t, collection.FileCount)
 	assert.Zero(t, collection.TotalBytes)
 	require.NotNil(t, collection.Label)
 	assert.Equal(t, label, *collection.Label)
 
 	resp, body = get(t, ts, "/api/v1/collections/"+report.IngestID+"/members", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var members api.CollectionMemberPage
-	require.NoError(t, json.Unmarshal([]byte(body), &members))
+	members := decodeReply[api.CollectionMemberPage](t, http.StatusOK, resp, body)
 	assert.Zero(t, members.Total)
 	assert.Empty(t, members.Items)
 	assert.Equal(t, 100, members.Limit)
