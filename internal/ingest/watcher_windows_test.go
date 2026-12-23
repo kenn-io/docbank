@@ -39,6 +39,20 @@ func TestOpenWatchLeafRetriesDirectoryReplacement(t *testing.T) {
 	require.NotErrorIs(t, err, ErrSourceChanged)
 }
 
+// EvalSymlinks returns a volume root without checking it exists, so an unplugged
+// drive fails later than a missing folder does.
+func TestWatcherMissingDriveSummary(t *testing.T) {
+	drives, err := windows.GetLogicalDrives()
+	require.NoError(t, err)
+	for letter := 'Z'; letter >= 'D'; letter-- {
+		if drives&(1<<(letter-'A')) == 0 {
+			assertMissingSourceSummary(t, string(letter)+`:\`)
+			return
+		}
+	}
+	t.Skip("every drive letter is in use")
+}
+
 func TestWatcherImportsLongPath(t *testing.T) {
 	ing := newTestIngester(t)
 	rel := strings.Repeat("nested-directory/", 20) + "document.txt"

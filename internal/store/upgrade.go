@@ -28,8 +28,8 @@ const (
 
 // releasedStorageSchemaVersions lists supported public release and nightly
 // schemas. Each version older than the current schema needs a cutover adapter.
-// Add a release's version here when it ships. TestReleaseTagSchemas, run by
-// scripts/check-released-schemas.sh, fails CI when a release version is missing.
+// Add the current version in the change that bumps past it. A release needs no
+// entry of its own: until the bump, the schema contract freezes the layout.
 var releasedStorageSchemaVersions = []int{1, 2, 3, 28, 29, 41, 48, 50, 51, 52}
 
 // Metadata JSONL does not carry unfinished storage work. Cutovers copy these

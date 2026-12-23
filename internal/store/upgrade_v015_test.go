@@ -518,7 +518,7 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 }
 
 // Released tables, triggers, and views are frozen. Startup may add non-unique
-// indexes and retire v48's redundant node_tags_tag index in place.
+// indexes in place.
 func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 	t.Parallel()
 	for _, version := range releasedStorageSchemaVersions {
@@ -534,11 +534,7 @@ func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 					released, _ := newReleasedFixtureStore(t, filepath.Join(path, "released.db"), driver.driver, fixture, version)
 					current, _ := newReleasedFixtureStore(t, filepath.Join(path, "current.db"), driver.driver, schemaSQL, version)
 					message := fmt.Sprintf("schema.sql differs from released schema %d; bump currentStorageSchemaVersion and add a cutover adapter", version)
-					changes, after := releasedSchemaChanges(t, version, released, current)
-					if version == 48 {
-						require.Contains(t, releasedSchemaCatalog(t, released), [2]string{"index", "node_tags_tag"})
-						require.NotContains(t, after, [2]string{"index", "node_tags_tag"})
-					}
+					changes, after := releasedSchemaChanges(t, released, current)
 					assert.Empty(t, changes)
 					beforeOpen, err := os.Stat(filepath.Join(path, "released.db"))
 					require.NoError(t, err)
@@ -559,16 +555,13 @@ func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 	}
 }
 
-func releasedSchemaChanges(t *testing.T, version int, released, candidate *sql.DB) ([]string, map[[2]string][3]string) {
+func releasedSchemaChanges(t *testing.T, released, candidate *sql.DB) ([]string, map[[2]string][3]string) {
 	t.Helper()
 	before := releasedSchemaCatalog(t, released)
 	after := releasedSchemaCatalog(t, candidate)
 	var changes []string
 	for key, object := range before {
 		if after[key] != object {
-			if retiredReleasedIndexAllowed(version, key, after) {
-				continue
-			}
 			changes = append(changes, fmt.Sprintf("changed or missing %s %s", key[0], key[1]))
 		}
 	}
@@ -590,18 +583,38 @@ func releasedSchemaChanges(t *testing.T, version int, released, candidate *sql.D
 	return changes, after
 }
 
-// retiredReleasedIndexAllowed reports whether a released schema version
-// explicitly retired a redundant non-unique index in place in favor of its
-// superseding index in candidate.
-func retiredReleasedIndexAllowed(version int, key [2]string, after map[[2]string][3]string) bool {
-	if version != 48 || key != ([2]string{"index", "node_tags_tag"}) {
-		return false
+func TestReleasedSchemaChanges(t *testing.T) {
+	t.Parallel()
+	const base = "CREATE TABLE item (id INTEGER); CREATE TRIGGER trig AFTER INSERT ON item BEGIN SELECT 1; END;"
+	const index = " CREATE INDEX idx ON item(id);"
+	cases := []struct {
+		name                string
+		before, after, want string
+	}{
+		{"unique", base, base + " CREATE UNIQUE INDEX idx ON item(id);", "added unique index idx"},
+		{"changed table", base, strings.Replace(base, "id INTEGER", "id TEXT", 1), "changed or missing table item"},
+		{"removed trigger", base, "CREATE TABLE item (id INTEGER);", "changed or missing trigger trig"},
+		{"added table", base, base + " CREATE TABLE extra (id INTEGER);", "added table extra"},
+		{"removed index", base + index, base, "changed or missing index idx"},
+		{"added index", base, base + index, ""},
+		{"shared name", base + " CREATE INDEX trig ON item(id);", base + " CREATE INDEX trig ON item(id DESC);", "changed or missing index trig"},
 	}
-	if _, stillPresent := after[key]; stillPresent {
-		return false
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, driver := range v090UpgradeDrivers() {
+				t.Run(driver.name, func(t *testing.T) {
+					before := schemaContractDB(t, driver.driver, tc.before)
+					after := schemaContractDB(t, driver.driver, tc.after)
+					changes, _ := releasedSchemaChanges(t, before, after)
+					if tc.want == "" {
+						assert.Empty(t, changes)
+					} else {
+						assert.Contains(t, changes, tc.want)
+					}
+				})
+			}
+		})
 	}
-	replacement, replaced := after[[2]string{"index", "node_tags_tag_node"}]
-	return replaced && replacement[1] == "node_tags"
 }
 
 func releasedSchemaCatalog(t *testing.T, db *sql.DB) map[[2]string][3]string {
