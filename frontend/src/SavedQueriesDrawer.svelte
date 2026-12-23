@@ -304,7 +304,7 @@
       receiptFailed = true;
       deleting = null;
       items = [];
-      await refreshDefinitionViews(session).catch(() => {});
+      await refresh();
     }
     fail(cause);
   }
