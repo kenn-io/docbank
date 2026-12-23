@@ -139,12 +139,12 @@ ordinary decoded streams, page counts, text, and result bytes remain bounded.
 You can set page limits from 1 through 100,000. Parser, limit, and cancellation
 errors fail the build, while omissions describe absent or unreadable text.
 Daemon processing authorizations expire after ten minutes, so a PDF can exceed
-its processing time budget within the configured page limit. For each page, the
-provider opens a seekable view of the verified source in a fresh runtime with a
-512 MiB WASM memory cap, a 60-second execution deadline, and the existing
-process RSS watchdog. Waiting for the shared engine uses the job context and
-authorization expiry, and each completed page releases the engine so a waiting
-redaction job can acquire it.
+its processing time budget within the configured page limit. Consecutive pages
+reuse one engine and open document, with a 512 MiB WASM memory cap, a 60-second
+execution deadline per page, and the existing process RSS watchdog. Waiting for
+the shared engine uses the job context and authorization expiry. The provider
+releases the engine after about a second, or after the page in progress if that
+takes longer, so a waiting redaction job can acquire it.
 
 ## Extract EPUB locally
 
