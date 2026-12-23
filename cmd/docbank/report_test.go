@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -77,9 +76,9 @@ func TestReportCLIUsesDaemonThenVerifiesPacketOffline(t *testing.T) {
 			output, err := runCLI(t, "search-export", "create", "--input", input, "--output", packet)
 			require.NoError(t, err)
 			require.Contains(t, output, "internally verified")
-			const importsNote = "selected imports only: email attachments aren't included; " +
-				"to count them too, set all_documents to true and remove collection_ids"
-			shown, err := runCLI(t, "search-export", "show", strings.Fields(strings.SplitAfter(output, "· export ")[1])[0])
+			const importsNote = "selected imports only: attachments that Docbank saved from imported email aren't included; " +
+				"to count them too, set all_documents to true and remove collection_ids, which also counts every other import"
+			shown, err := runCLI(t, "search-export", "show", reportIDFromOutput(t, output))
 			require.NoError(t, err)
 			for _, summaryText := range []string{output, shown} {
 				if scope == "imports" {

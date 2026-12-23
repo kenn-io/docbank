@@ -544,7 +544,7 @@ it("loads a prior request, changes its source, and sends a fresh run without old
   });
   await fireEvent.click(await screen.findByRole("button", { name: "Use as draft" }));
   const attachmentNote =
-    "Email attachments aren't included. To count them too, choose All documents.";
+    "Attachments that Docbank saved from imported email aren't included. To count them too, choose All documents, which also counts every other import.";
   expect(screen.queryByText(attachmentNote)).toBeNull();
   await fireEvent.click(screen.getByRole("radio", { name: "Selected imports" }));
   expect(screen.getByText(attachmentNote)).toBeTruthy();
