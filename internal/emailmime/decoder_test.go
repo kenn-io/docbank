@@ -102,7 +102,7 @@ func TestDecodeRecoversMalformedMail(t *testing.T) {
 		{name: "empty type", raw: typed(""), want: "words", code: invalidHeader},
 		{name: "unquoted boundary", raw: mixed("a=1", "--a=1\r\n\r\nwords\r\n--a=1--\r\n"), want: "words", code: invalidHeader},
 		{name: "8bits", raw: encoded("8bits", "words"), want: "words", code: document.EmailDiagnosticTransferUnsupported},
-		{name: "encoding comment", raw: encoded("7bit (ascii)", "words"), want: "words"},
+		{name: "encoding comment", raw: encoded("base64 (mail)", "d29yZHM="), want: "words"},
 		{name: "base64 trailing space", raw: encoded("base64", "d29y \r\nZHM= \r\n"), want: "words", code: badTransfer},
 		{name: "base64 leading space", raw: encoded("base64", " d29y\r\n ZHM=\r\n"), want: "words", code: badTransfer},
 		{name: "base64 footer", raw: encoded("base64", "d29yZHMu\r\n_____\r\nList footer\r\n"), want: "words.", code: badTransfer},

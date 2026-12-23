@@ -278,15 +278,24 @@ func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.Ema
 		}
 	}
 	var out strings.Builder
-	// Leave room for the selected body until the walk reaches it.
-	reserved := int64(len("\n\n")) + selected.Display.Size
+	// Leave room for the text of the selected body until the walk reaches it.
+	selectedText, err := readEmailBodyText(ctx, blobs, selected)
+	if err != nil {
+		return "", err
+	}
+	reserved := 0
+	if strings.TrimSpace(selectedText) != "" {
+		reserved = len("\n\n") + len(selectedText)
+	}
 	var walk func(path string) error
 	walk = func(path string) error {
 		if body, ok := bodies[path]; ok {
-			text, err := readEmailBodyText(ctx, blobs, body)
-			// A problem with the selected body is reported as before; any other
-			// part that can't be indexed is left out.
-			if path != selected.PartPath {
+			text, err := selectedText, error(nil)
+			if path == selected.PartPath {
+				reserved = 0
+			} else {
+				// Any other part that can't be indexed is left out.
+				text, err = readEmailBodyText(ctx, blobs, body)
 				if _, unavailable := errors.AsType[emailBodyUnavailableError](err); unavailable || strings.ContainsRune(text, '\x00') {
 					return nil
 				}
@@ -298,10 +307,7 @@ func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.Ema
 			if out.Len() > 0 {
 				separator = "\n\n"
 			}
-			if path == selected.PartPath {
-				reserved = 0
-			}
-			if int64(out.Len()+len(separator)+len(text))+reserved <= emailBodyMaxBytes {
+			if out.Len()+len(separator)+len(text)+reserved <= emailBodyMaxBytes {
 				out.WriteString(separator + text)
 			}
 			return nil
@@ -337,7 +343,7 @@ func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.Ema
 		}
 		return nil
 	}
-	err := walk(message.Path)
+	err = walk(message.Path)
 	return out.String(), err
 }
 

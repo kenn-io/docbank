@@ -181,13 +181,30 @@ func TestEmailBodyFullUnicodeNeedsSeventeenUnits(t *testing.T) {
 	require.Equal(t, text, recovered.String())
 }
 
-// The first part leaves no room for the selected body, but the footer fits after it.
+// Only the visible text of the selected body takes up room.
 func TestEmailSearchTextKeepsRoomForSelectedBody(t *testing.T) {
 	t.Parallel()
+	large, body := strings.Repeat("a", 9<<20), strings.Repeat("b", 9<<20)
+	for _, tc := range []struct{ name, first, selected, want string }{
+		{"no room before the body", large, body, body + "\n\nfooter"},
+		{"blank body", large, strings.Repeat(" ", 9<<20), large + "\n\nfooter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := emailSearchTextOf(t, 1, tc.first, tc.selected, "footer")
+			require.Len(t, got, len(tc.want))
+			require.Equal(t, renditionBytesSHA256([]byte(tc.want)), renditionBytesSHA256([]byte(got)))
+		})
+	}
+}
+
+// emailSearchTextOf indexes plain text parts of one message, of which one is selected.
+func emailSearchTextOf(t *testing.T, selected int, texts ...string) string {
+	t.Helper()
 	f := newPublicationFixture(t)
 	message := document.EmailMessageV1{Path: "1"}
 	parts := []document.EmailPartV1{{Path: "1", MessagePath: "1"}}
-	for index, text := range []string{strings.Repeat("a", 9<<20), strings.Repeat("b", 9<<20), "footer"} {
+	for index, text := range texts {
 		blob := mustWriteBlob(t, f.blobs, strings.NewReader(text))
 		path := fmt.Sprintf("1.%d", index+1)
 		mustFile(t, f.catalog, f.catalog.RootID(), path, blob.Hash, blob.Size, "text/plain", processingBlobPhysical(t, blob))
@@ -195,9 +212,7 @@ func TestEmailSearchTextKeepsRoomForSelectedBody(t *testing.T) {
 		message.Alternatives = append(message.Alternatives, document.EmailAlternativeV1{PartPath: path, Kind: "plain",
 			DisplayState: document.EmailDisplayAvailable, Display: &document.EmailArtifactRefV1{SHA256: blob.Hash, Size: blob.Size}})
 	}
-	text, err := emailSearchText(t.Context(), f.blobs, parts, message, message.Alternatives[1])
+	text, err := emailSearchText(t.Context(), f.blobs, parts, message, message.Alternatives[selected])
 	require.NoError(t, err)
-	body, footer, _ := strings.Cut(text, "\n\n")
-	require.Equal(t, 9<<20, strings.Count(body, "b"))
-	require.Equal(t, "footer", footer)
+	return text
 }
