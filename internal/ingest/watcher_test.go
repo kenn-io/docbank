@@ -1641,8 +1641,12 @@ func TestWatcherSourceReadPermissionDuringVaultWrite(t *testing.T) {
 }
 
 func TestWatcherMissingSourceSummary(t *testing.T) {
+	assertMissingSourceSummary(t, filepath.Join(t.TempDir(), "missing"))
+}
+
+func assertMissingSourceSummary(t *testing.T, source string) {
+	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		source := filepath.Join(t.TempDir(), "missing")
 		logger := slog.New(slog.DiscardHandler)
 		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{Name: "scans", Source: source, Destination: "/archive"}, runTestMutation, logger)
 		require.NoError(t, err)
@@ -1651,7 +1655,7 @@ func TestWatcherMissingSourceSummary(t *testing.T) {
 		synctest.Wait()
 		snapshot := s.Snapshot()[0]
 		assert.Equal(t, jobs.StatusFailed, snapshot.Status)
-		assert.Contains(t, snapshot.Error, "missing")
+		assert.Contains(t, snapshot.Error, filepath.Base(source))
 		assert.Equal(t, "Source folder not found. Check the path or reconnect the drive, then restart Docbank.", snapshot.ErrorSummary)
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
