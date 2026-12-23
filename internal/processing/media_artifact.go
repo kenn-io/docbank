@@ -208,7 +208,7 @@ func (service *Service) ImportRecordingArtifact(
 // checkSubRipCaption refuses a SubRip file that caption processing could not
 // read, then rewinds it for publication. Other types are retained as supplied.
 func checkSubRipCaption(staged *StagedMediaContent, request MediaArtifactRequest) error {
-	if mediaType, _, err := mime.ParseMediaType(request.MediaType); err != nil || mediaType != "application/x-subrip" {
+	if mediaType, _, _ := mime.ParseMediaType(request.MediaType); mediaType != "application/x-subrip" {
 		return nil
 	}
 	raw, err := io.ReadAll(staged)

@@ -444,7 +444,7 @@ func TestDoclingASRClientResponseSchemaVersions(t *testing.T) {
 				require.True(t, ok, "got %v", err)
 				assert.Equal(t, document.RenditionErrorMalformedEvidence, providerErr.Code())
 				for _, want := range testCase.wantErr {
-					assert.ErrorContains(t, providerErr.Unwrap(), want)
+					require.ErrorContains(t, providerErr.Unwrap(), want)
 				}
 				return
 			}
