@@ -105,19 +105,19 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 }
 
 func addURL(cmd *cobra.Command, raw string) (rep api.IngestReport, retErr error) {
-	c, err := ensureReadyVault(cmd)
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	c, err := daemonconn.Ensure(ctx)
 	if err != nil {
 		return rep, err
 	}
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	defer func() { reportFailure(cmd, c, "add", retErr, false) }()
 	download, err := fetchURL(ctx, http.Client{}, raw, addAllowHTTP, addMaxBytes)
 	if err != nil {
 		return rep, err
 	}
 	defer func() { _ = download.file.Close(); _ = os.Remove(download.file.Name()) }()
-	fresh, err := daemonconn.Ensure(ctx)
+	fresh, err := ensureReadyVault(ctx, cmd)
 	if err != nil {
 		return rep, err
 	}

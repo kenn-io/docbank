@@ -78,7 +78,7 @@ func (s *daemonStartupStatus) Fail(code string, err error) {
 	defer s.mu.Unlock()
 	s.failed = true
 	s.code = code
-	s.detail = err.Error()
+	s.detail = "the vault upgrade did not finish; check the daemon logs for the cause: " + err.Error()
 }
 
 func (s *daemonStartupStatus) State() (bool, string, string) {

@@ -144,6 +144,17 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 	}
 }
 
+func TestAddURLValidatesBeforeVaultProbe(t *testing.T) {
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.NotEqual(t, "/api/v1/vault", r.URL.Path)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	_, err := runCLI(t, "document", "add", "http://example.com/filing.txt")
+	require.ErrorContains(t, err, "--allow-http")
+	_, err = runCLI(t, "document", "add", "https://example.com/filing.txt", "--max-bytes", "0")
+	require.ErrorContains(t, err, "--max-bytes must be between")
+}
+
 func TestAddURLValidatesUsage(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", t.TempDir())
 	local := writeSourceFile(t, "local.txt", "local")

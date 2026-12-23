@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -34,9 +36,28 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 )
 
+func TestSearchReportsInitialVaultFailure(t *testing.T) {
+	for _, code := range []string{"vault_upgrade_failed", "vault_startup_failed"} {
+		t.Run(code, func(t *testing.T) {
+			var status daemonStartupStatus
+			status.Fail(code, errors.New("cutover failed"))
+			setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+				_, problemCode, detail := status.State()
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				assert.NoError(t, json.MarshalWrite(w, api.NewError(http.StatusServiceUnavailable, problemCode, detail)))
+			})
+			_, err := runCLI(t, "search", "receipt")
+			require.ErrorContains(t, err, "upgrade did not finish; check the daemon logs for the cause: cutover failed")
+		})
+	}
+}
+
 func TestSearchReportsVaultUpgradeFailure(t *testing.T) {
 	var probes atomic.Int32
 	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		// Close the probe connection so idle socket reads do not stall fake time.
+		w.Header().Set("Connection", "close")
 		assert.Equal(t, "/api/v1/vault", r.URL.Path)
 		problem := api.NewError(http.StatusServiceUnavailable, "vault_upgrade_failed", "cutover failed")
 		if probes.Add(1) == 1 {
@@ -47,8 +68,10 @@ func TestSearchReportsVaultUpgradeFailure(t *testing.T) {
 		assert.NoError(t, json.MarshalWrite(w, problem))
 	})
 
-	_, err := runCLI(t, "search", "receipt")
-	require.ErrorContains(t, err, "upgrade did not finish; check the daemon logs")
+	synctest.Test(t, func(t *testing.T) {
+		_, err := runCLI(t, "search", "receipt")
+		require.ErrorContains(t, err, "upgrade did not finish; check the daemon logs")
+	})
 }
 
 func setupFakeDaemon(t *testing.T, handler http.HandlerFunc) {

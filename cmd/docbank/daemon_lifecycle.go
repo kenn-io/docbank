@@ -286,8 +286,7 @@ func init() {
 }
 
 // Probe the vault before sending any work: an ingest must never be replayed.
-func ensureReadyVault(cmd *cobra.Command) (*daemonconn.Connection, error) {
-	ctx := cmd.Context()
+func ensureReadyVault(ctx context.Context, cmd *cobra.Command) (*daemonconn.Connection, error) {
 	c, err := daemonconn.Ensure(ctx)
 	if err != nil {
 		return nil, err
