@@ -2663,6 +2663,13 @@ var backendSuites = []backendSuite{
 	{name: "schema", postgres: "installed catalog comparison", scope: "Logical columns, keys and indexes; explicit engine differences.", scenarios: []backendScenario{{"Schema", nil, checkBackendSchemaPostgres}}},
 	{name: "tree", postgres: "native operations", scope: "Node projections, directory pages, paths, names and snapshots.", scenarios: []backendScenario{
 		{"NodeQueries", checkNodeQueriesSQLite, checkNodeQueriesPostgres},
+		{"TrashEmptyRetainsHeldVersions", func(t *testing.T) {
+			t.Helper()
+			checkTrashEmptyRetainsHeldVersions(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkTrashEmptyRetainsHeldVersions(t, newPostgresQueryStore)
+		}},
 	}},
 	{name: "history", postgres: "native operations", scope: "Content-version reads and repeatable-read snapshots.", scenarios: []backendScenario{
 		{"ContentVersionQueries", checkContentVersionQueriesSQLite, checkContentVersionQueriesPostgres},

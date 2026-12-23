@@ -171,6 +171,10 @@ docbank package members <package-id> [--after-ordinal N] [--limit 100] [--json]
 docbank package record <package-id> <row-id> [--json]
 ```
 
+You cannot permanently delete an imported package's documents. `document remove`
+moves them to the trash, and
+[`trash empty` keeps them there](usage/trash-and-gc.md#what-emptying-trash-keeps).
+
 Import a review production as one auditable package. `preflight` validates a
 directory holding the DAT or CSV load file, an optional OPT or LFP page map,
 and the referenced original documents, images, and supplied text. It reports
@@ -2346,6 +2350,9 @@ later acquisition owner exists.
 
 `media operation` prints the saved receipt of a `media submit --reference-file`
 call by its operation ID, which helps recover after a lost reply.
+
+You cannot permanently delete a retained recording. `document remove` moves it to
+the trash, and [`trash empty` keeps it there](usage/trash-and-gc.md#what-emptying-trash-keeps).
 
 `media submit` accepts bounded WAV, MP3, and M4A files. It verifies the
 declared size and SHA-256 computed by the CLI, retains the original bytes, and

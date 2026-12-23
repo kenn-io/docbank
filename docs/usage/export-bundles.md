@@ -477,9 +477,10 @@ An active or completed job also keeps its plan readable at
 deadline and fingerprint. That retention does not let you start new jobs after
 the admission deadline passes.
 
-While an export retains its data, destructive version pruning, permanent
-deletion, and purging selected retained derivatives fail with `export_retained`
-and return an expiry. Selected attachment publications stay protected until
+While an export retains its data, destructive version pruning and purging
+selected retained derivatives fail with `export_retained` and return an expiry.
+`trash empty` keeps the exported documents, counts them in `retained_roots`, and
+deletes the rest. Selected attachment publications stay protected until
 export cleanup releases their plan authority, while ordinary document
 replacement continues to work. Failed and canceled jobs release their
 protection during cleanup once their remaining admission and short
