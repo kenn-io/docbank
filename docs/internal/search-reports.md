@@ -61,7 +61,8 @@ freeze ordinary metadata changes for the report's lifetime.
 A request without a profile matches terms against all searchable text, even
 when a default profile resolves. Capture binds at most one text per document for
 date extraction: migrated plain text first, then the largest searchable
-rendition. Only a named profile limits matching and date extraction to its text.
+rendition within 16 MiB. When none fits, matches stay and the text is missing; a
+named profile refuses with the report limit. Only a named profile limits matching and date extraction to its text.
 
 `text_coverage:` predicates need one profile. Without a named one they use the
 sole eligible default; PDF page profiles are not eligible. With no eligible
