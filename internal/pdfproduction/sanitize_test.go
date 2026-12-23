@@ -246,6 +246,18 @@ func TestSanitizedWriterRejectsRunSubstitutionAndMutatedMaskPixels(t *testing.T)
 	require.NoError(t, WriteFresh(t.Context(), &out, &artifactSequence{pages: []PageArtifact{a}}, p, PDFWriteOptions{Recipe: r, StagingDirectory: t.TempDir(), MaxBytes: r.MaxStagingBytes}))
 }
 
+func TestRunPlacementSpansAllGlyphs(t *testing.T) {
+	page := redaction.Page{Number: 1, FrameSHA256: "frame"}
+	run := redaction.Run{Text: "4500", Boxes: []redaction.Box{
+		{Page: 1, FrameSHA256: "frame", X0: 100, Y0: 20, X1: 160, Y1: 100},
+		{Page: 1, FrameSHA256: "frame", X0: 170, Y0: 10, X1: 230, Y1: 110},
+		{Page: 1, FrameSHA256: "frame", X0: 240, Y0: 20, X1: 300, Y1: 100},
+		{Page: 1, FrameSHA256: "frame", X0: 310, Y0: 20, X1: 370, Y1: 100},
+	}}
+	want := redaction.Box{Page: 1, FrameSHA256: "frame", X0: 100, Y0: 10, X1: 370, Y1: 110}
+	require.Equal(t, want, runPlacement(run, page))
+}
+
 func TestSanitizedWriterMultiBoxSingleOccurrenceAndPrivateHashes(t *testing.T) {
 	p, a, r := sanitizedFixture(t, "keep keep")
 	b := p.Runs[0].Boxes[0]
