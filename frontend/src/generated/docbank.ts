@@ -17626,7 +17626,7 @@ export const getListPackageLabelCandidatesUrl = (params: ListPackageLabelCandida
 }
 
 /**
- * @summary Find every package-scoped candidate for an exact label
+ * @summary Find every candidate for an exact label, with or without a package
  */
 export const listPackageLabelCandidates = async (params: ListPackageLabelCandidatesParams, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageLabelCandidatePage> => {
 

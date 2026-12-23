@@ -30455,7 +30455,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
           description: Error
-      summary: Find every package-scoped candidate for an exact label
+      summary: Find every candidate for an exact label, with or without a package
   /api/v1/packages/preflights:
     post:
       operationId: createPackagePreflight

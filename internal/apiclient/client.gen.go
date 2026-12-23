@@ -8466,7 +8466,7 @@ func (c *Client) CancelPackageImport(ctx context.Context, options *CancelPackage
 	return responseParser(ctx, resp)
 }
 
-// ListPackageLabelCandidates Find every package-scoped candidate for an exact label
+// ListPackageLabelCandidates Find every candidate for an exact label, with or without a package
 func (c *Client) ListPackageLabelCandidates(ctx context.Context, options *ListPackageLabelCandidatesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListPackageLabelCandidatesResponse, error) {
 	var err error
 
