@@ -818,7 +818,7 @@ rendering engine and fonts ship with Docbank; viewing a PDF needs no optional
 server runtime or external asset download. PDF previews are limited to 64 MiB.
 Markdown displays headings, lists, tables, and code blocks; Docbank sanitizes
 embedded HTML and removes form controls before display, and links open in a
-separate tab. Other eligible UTF-8 text appears as plain text, with text
+separate tab. Other eligible text appears as plain text, with text
 previews limited to 16 MiB.
 
 The inspector also previews bounded PNG, JPEG, and WebP images, and animated
@@ -830,7 +830,7 @@ area a consistent height while the next file loads.
 
 When you open a result from a text search, **Preview** shows verified text for
 that selected version. It uses the retained text rendition for PDFs, office
-files, scans, email and other processed formats, or an eligible original UTF-8
+files, scans, email and other processed formats, or an eligible original text
 file when a rendition is unavailable. The first supported literal query match
 is centered and highlighted. Scroll within the text to read surrounding
 context, or use the match arrows when more than one match appears. Open **Find
@@ -870,7 +870,7 @@ shows its matches in place of query and saved highlights; match counts and
 arrows appear when there is a query and matches, respectively. The **Text** tab
 stays available for plain-text files even when **Preview** shows the same text.
 Processing failures, verified-empty text, and unavailable historical renditions
-stay distinct. Eligible original UTF-8 text is a fallback for that same version
+stay distinct. Eligible original text is a fallback for that same version
 when no readable rendition is available. Without a processing profile,
 **Set up** opens the processing guide; with a profile, **Process…** opens the
 processing plan.
@@ -1547,10 +1547,13 @@ verification, or restore operations. Frozen-query tag actions are capped at
 250,000 documents. Use an authenticated API client for larger or different bulk
 workflows.
 
-Original-file previews support UTF-8 or ASCII text up to 16 MiB and PNG, JPEG,
-and WebP images up to 32 MiB, and animated WebP images may animate in the
-browser. PDF and PNG page rendering accepts sources up to 64 MiB within the
-[page runtime limits](../architecture/page-images.md). Empty or larger sources
+Original-file previews support text up to 16 MiB in the
+[encodings that search reads](searching.md#text-extraction) and PNG, JPEG, and
+WebP images up to 32 MiB, and animated WebP images may animate in the browser.
+If the stored media type specifies a character set, the preview accepts only
+UTF-8, US-ASCII, UTF-16LE, UTF-16BE, ISO-8859-1, or Windows-1252.
+PDF and PNG page rendering accepts sources up to 64 MiB
+within the [page runtime limits](../architecture/page-images.md). Empty or larger sources
 offer verified download without a page preview. Other document, image, audio,
 video, and archive formats use verified download.
 

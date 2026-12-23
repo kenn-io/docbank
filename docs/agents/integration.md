@@ -316,8 +316,9 @@ Inspect `truncated` before treating search results as complete. Each result's
 also be `fuzzy_name` or `fuzzy_path`. Name matches keep their ranking and appear
 before content-only matches.
 
-Content search covers current versions of verified UTF-8 plain text, Markdown,
-JSON, and JSONL documents up to 16 MiB, along with text layers in PDFs.
+Content search covers current versions of verified plain text, Markdown,
+JSON, and JSONL documents up to 16 MiB, along with text layers in PDFs. Text can
+be [UTF-8, marked UTF-16, or Windows-1252](../usage/searching.md#text-extraction).
 Extraction runs in the background. After a write, check `docbank jobs` or retry
 briefly before treating a missing content match as permanent. The daemon
 indexes PDF text layers automatically, and does not automatically run Office,

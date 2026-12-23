@@ -652,13 +652,23 @@ snapshot.
 
 ## Text extraction
 
-The daemon's `extract:plain-text` background job indexes UTF-8 content whose
-media type is `text/*`, `application/json`, `application/x-ndjson`,
-`application/jsonl`, `application/yaml`, or `application/x-tex`. This covers
-plain text, Markdown, CSV, JSON, JSONL, YAML, and TeX. The worker reads the
-stored content and verifies its hash, whether Docbank stores it as an
-individual file or inside a pack, and text becomes searchable only after that
-complete read passes verification.
+The daemon's `extract:plain-text` background job indexes files whose media type
+is `text/*`, `application/json`, `application/x-ndjson`, `application/jsonl`,
+`application/yaml`, or `application/x-tex`. This covers plain text, Markdown,
+CSV, JSON, JSONL, YAML, and TeX. The worker reads the stored content and
+verifies its hash, whether Docbank stores it as an individual file or inside a
+pack, and text becomes searchable only after that complete read passes
+verification.
+
+Text can be UTF-8, UTF-16 that starts with a byte-order mark (the two bytes
+Windows writes at the start of a "Unicode" text file), or Windows-1252, the
+Western European encoding Excel can use for CSV files. A file without a mark is
+read as UTF-8 if all of it is valid, and otherwise entirely as Windows-1252.
+Non-English words in other encodings are garbled in the index. When the daemon
+restarts, it retries files recorded as text that earlier releases skipped
+because they weren't UTF-8. If an earlier web upload recorded a text file as
+binary, move it to the trash and upload it again, or replace it with
+`docbank document put <local-file> <path-or-id>` to keep its history.
 
 When Docbank identifies a file as `text/html` and its name ends in `.html` or
 `.htm` or has no extension, search matches the page's text and image
@@ -706,13 +716,15 @@ CSV and other supported text files enter normal text extraction, while other
 formats require a configured processing provider and consent. Attachment text
 matches the child document rather than the parent email's body.
 
-Extraction is capped at 16 MiB per blob. Larger documents, invalid UTF-8, and
-text containing NUL bytes remain stored and readable, but Docbank does not
-body-index them. Newly ingested or replaced content may take a few seconds to
-appear while the daemon job reaches it. A transient open, read, or verification
-error leaves the item queued for retry on a bounded delay instead of becoming a
-permanent extraction failure. In `docbank jobs`, the worker shows as idle while
-it waits for work and running while it processes an item.
+Extraction is capped at 16 MiB per blob, both as stored and after conversion to
+UTF-8. Larger documents, and text that contains NUL characters once decoded,
+remain stored and readable, but Docbank does not body-index them. UTF-16
+without a byte-order mark usually falls in the second group. Newly ingested or
+replaced content may take a few seconds to appear while the daemon job reaches
+it. A transient open, read, or verification error leaves the item queued for
+retry on a bounded delay instead of becoming a permanent extraction failure. In
+`docbank jobs`, the worker shows as idle while it waits for work and running
+while it processes an item.
 
 ## Which text is not searched?
 

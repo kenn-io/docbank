@@ -359,13 +359,12 @@ export async function readVerifiedPreview(
     }
     const verified = entry ? { sha256: computedHash } : {};
     if (eligibility.kind === "text") {
-      let text: string;
-      try {
-        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      } catch {
-        throw new Error("The selected text preview is not valid UTF-8.");
-      }
-      return { kind: "text", text, mediaType: eligibility.mediaType, ...verified };
+      return {
+        kind: "text",
+        text: decodePreviewText(bytes),
+        mediaType: eligibility.mediaType,
+        ...verified,
+      };
     }
     const url = URL.createObjectURL(
       new Blob([Uint8Array.from(bytes).buffer], {
@@ -376,6 +375,21 @@ export async function readVerifiedPreview(
   } catch (cause) {
     if (prepared) await cancelPreparedDownload(session, prepared).catch(() => undefined);
     throw entry ? entryPreviewFailure(cause) : cause;
+  }
+}
+
+// Reads the encodings that search indexes.
+function decodePreviewText(bytes: Uint8Array<ArrayBuffer>): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
+  // A UTF-8 mark settles the encoding, so bad bytes are replaced as search does.
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
   }
 }
 
@@ -418,7 +432,8 @@ export function previewEligibility(
     mediaType === "application/yaml" ||
     mediaType === "application/x-tex";
   if (text) {
-    if (charset && charset !== "utf-8" && charset !== "us-ascii") {
+    const charsets = ["utf-8", "us-ascii", "utf-16le", "utf-16be", "iso-8859-1", "windows-1252"];
+    if (charset && !charsets.includes(charset)) {
       throw new Error("The selected text version uses an unsupported character set.");
     }
     if (size > previewTextMaxBytes) {

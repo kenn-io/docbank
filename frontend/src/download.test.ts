@@ -378,6 +378,57 @@ describe("exact selected-source preview", () => {
     });
   });
 
+  it.each([
+    ["UTF-16LE", [0xff, 0xfe, 0x66, 0x00, 0xf6, 0x00]],
+    ["UTF-16BE", [0xfe, 0xff, 0x00, 0x66, 0x00, 0xf6]],
+    ["windows-1252", [0x84, 0x66, 0xf6, 0x93], "„fö“"],
+    ["iso-8859-1", [0x66, 0xf6]],
+    ["utf-8", [0xef, 0xbb, 0xbf, 0x66, 0xff], "f\uFFFD"],
+  ])("decodes verified %s text", async (encoding, encoded, want = "fö") => {
+    const bytes = new Uint8Array(encoded);
+    const blobHash = createHash("sha256").update(bytes).digest("hex");
+    const mimeType = `text/plain; charset=${encoding}`;
+    const encodedSource = { ...source, mimeType, blobHash, size: bytes.length };
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(
+            `${JSON.stringify({
+              phase: "ready",
+              received: bytes.length,
+              total: bytes.length,
+              url: "/api/daemon/web-download/file?ticket=encoded",
+              name: source.name,
+              version_id: source.versionID,
+              blob_hash: blobHash,
+            })}\n`,
+          ),
+        )
+        .mockResolvedValueOnce(
+          body(
+            {
+              "Content-Digest": `sha-256=:${createHash("sha256").update(bytes).digest("base64")}:`,
+              "X-Docbank-Blob-Hash": blobHash,
+              "X-Docbank-Blob-Size": String(bytes.length),
+            },
+            bytes,
+          ),
+        ),
+    );
+
+    await expect(
+      readVerifiedPreview(
+        "browser-session",
+        encodedSource,
+        11,
+        new AbortController().signal,
+        () => undefined,
+      ),
+    ).resolves.toMatchObject({ kind: "text", text: want });
+  });
+
   describe("archive entry", () => {
     const entryBytes = new TextEncoder().encode("entry bytes\n");
     const entryHash = createHash("sha256").update(entryBytes).digest("hex");
