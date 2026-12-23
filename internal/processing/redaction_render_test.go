@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -189,4 +190,26 @@ func TestRedactionOperationRenderCancellation(t *testing.T) {
 	entries, err := os.ReadDir(f.service.spoolDirectory)
 	require.NoError(t, err)
 	require.Empty(t, entries)
+}
+
+//nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
+func TestNativeRedactionWrappedHyphen(t *testing.T) {
+	runtime := redactiontest.PageRuntime(t)
+	f := newPreparationFixture(t, "Secret name. An exam-\nple of wrapped text.")
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
+	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
+	review := mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
+	request := RedactionRenderRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256}
+	var output bytes.Buffer
+	err := f.service.RenderNativePDF(t.Context(), request, runtime, func(_ context.Context, r io.Reader, _ RedactionArchive) error {
+		_, err := io.Copy(&output, r)
+		return err
+	})
+	require.NoError(t, err)
+	archive, err := zip.NewReader(bytes.NewReader(output.Bytes()), int64(output.Len()))
+	require.NoError(t, err)
+	retained, err := fs.ReadFile(archive, "redacted.txt")
+	require.NoError(t, err)
+	require.Contains(t, string(retained), "exam-ple")
+	require.NotContains(t, string(retained), "Secret")
 }

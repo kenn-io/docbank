@@ -350,6 +350,16 @@ func inspectNativeGlyph(instance pdfium.Pdfium, textPage references.FPDF_TEXTPAG
 		return g, object.TextObject, key, nil
 	}
 	g.Text = string(rune(value.Unicode))
+	// PDFium substitutes U+0002 for a hyphen at a line break.
+	if value.Unicode == 0x02 {
+		hyphen, err := instance.FPDFText_IsHyphen(&requests.FPDFText_IsHyphen{TextPage: textPage, Index: index})
+		if err != nil {
+			return g, "", nativeObjectKey{}, fmt.Errorf("inspect native line-break hyphen: %w", err)
+		}
+		if hyphen.IsHyphen {
+			g.Text = "-"
+		}
+	}
 	return g, object.TextObject, key, nil
 }
 
