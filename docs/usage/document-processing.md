@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-14
+last_edited: 2026-12-23
 title: Document processing
 description: Preview, consent to, and run document processing. The original version is never changed.
 ---
@@ -1127,9 +1127,12 @@ useful:
   `docbank-plaintext-rendition/v1` and select it from a processing profile to
   run in process with no network connection. It accepts supported UTF-8
   text-like media types up to 16 MiB and produces one generic evidence unit, so
-  Docbank reports its provenance as degraded. The `docbank-epub-rendition/v1`
-  adapter also runs locally, extracting ordered XHTML spine text from supported
-  EPUB packages while keeping source locations. Its plan reports `local_process`
+  Docbank reports its provenance as degraded. To find any local adapter's
+  `descriptor_fingerprint`, follow the
+  [steps for EPUB](configuration.md#local-epub-rendition). The
+  `docbank-epub-rendition/v1` adapter also runs locally, extracting ordered
+  XHTML spine text from supported EPUB packages while keeping source locations.
+  Its plan reports `local_process`
   and the `in-process` destination before consent; see
   [local EPUB extraction](../document-understanding.md#extract-epub-locally) for
   limits and counting rules. The `docbank-pdftext-rendition/v1` adapter reads

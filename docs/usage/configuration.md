@@ -47,24 +47,34 @@ agrees with its portable contract.
 
 To extract EPUB files locally, use `docbank-epub-rendition/v1` with descriptor
 ID `epub.in-process-v1`. Set `max_document_bytes` from 1 through 524288000 and
-`max_units` from 1 through 1000000. To find `descriptor_fingerprint`, set it to
-64 zeroes as a placeholder and run `docbank daemon restart`. The daemon refuses
-to start and reports the expected value; copy it into `descriptor_fingerprint`
-and restart again. If you change either limit, the fingerprint changes, so
-restart and copy the newly reported value. Filename disclosure follows
+`max_units` from 1 through 1000000. Filename disclosure follows
 `disclose_filename`. For supported packages and virtual-unit counting, see
 [local EPUB extraction](../document-understanding.md#extract-epub-locally).
+
+To find `descriptor_fingerprint`:
+
+1. Set a placeholder in the rendition profile:
+
+    ```toml
+    descriptor_fingerprint = "0000000000000000000000000000000000000000000000000000000000000000"
+    ```
+
+2. Run `docbank daemon restart`. The daemon refuses to start and reports the
+   expected value.
+3. Copy that value into `descriptor_fingerprint` and restart again.
+
+The fingerprint depends on both limits. If you change either one, restart and
+copy the newly reported value.
 
 ## Local PDF text rendition
 
 To read PDF text locally, use `docbank-pdftext-rendition/v1` with descriptor ID
 `pdftext.in-process-v1` and trust boundary `local_process`. Set
 `max_document_bytes` from 1 through 524288000 and `max_units`, the page limit,
-from 1 through 100000. Find `descriptor_fingerprint` the same way
-[as for EPUB](#local-epub-rendition): start with 64 zeroes, copy the value the
-daemon reports, and repeat if you change either limit. Request the
-`structured_evidence` artifact role and select this rendition from a processing
-profile, as you do for EPUB.
+from 1 through 100000. To find `descriptor_fingerprint`, follow the
+[steps for EPUB](#local-epub-rendition). Request the `structured_evidence`
+artifact role and select this rendition from a processing profile, as you do for
+EPUB.
 
 The Linux qualification processes a 500-page, 31 MiB scan in about a minute.
 Daemon authorizations expire after ten minutes, so a job can run out of time
