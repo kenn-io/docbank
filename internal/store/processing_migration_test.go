@@ -418,6 +418,25 @@ func TestPostCutoverIdenticalReExtractionPreservesImmutableRecords(t *testing.T)
 	require.Len(t, reopened, 2)
 }
 
+func TestFirstPublicationFailureKeepsExtractionQueued(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	const text = "first publication"
+	hash := fakeHash("79")
+	mustFile(t, s, s.RootID(), "first.txt", hash, int64(len(text)), "text/plain")
+	mustExec(t, s.db, `
+		CREATE TRIGGER reject_first_head BEFORE INSERT ON rendition_heads BEGIN
+			SELECT RAISE(ABORT, 'synthetic first publication failure');
+		END`)
+
+	err := s.RecordExtraction(t.Context(), ExtractionResult{
+		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
+		Status: ExtractionOK, Text: text,
+	})
+	require.ErrorContains(t, err, "synthetic first publication failure")
+	assert.Equal(t, []string{hash}, queuedLegacyHashes(t, s))
+}
+
 // Mutation caught: deleting queued work in the cache transaction loses the
 // only automatic retry when the later rendition publication rolls back.
 func TestPostCutoverPublicationFailureKeepsExtractionQueued(t *testing.T) {
@@ -586,10 +605,8 @@ func TestLegacyMigrationPreservesSearchAcrossSegmentBoundary(t *testing.T) {
 		" right-boundary"
 	hash := fakeHash("73")
 	mustFile(t, s, s.RootID(), "boundary.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
-		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: text,
-	}))
+	seedCachedPlainText(t, s, hash, text)
+	requireNoRenditionHeads(t, s)
 
 	before, _, err := s.SearchPage(t.Context(), "left-boundary right-boundary", 20)
 	require.NoError(t, err)
@@ -643,10 +660,8 @@ func TestLegacyMigrationRestoresTrashedContentSearch(t *testing.T) {
 	const text = "restored-heritage-authority"
 	hash := fakeHash("7e")
 	node := mustFile(t, s, s.RootID(), "archived.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: ExtractionOK, Text: text,
-	}))
+	seedCachedPlainText(t, s, hash, text)
+	requireNoRenditionHeads(t, s)
 	trashed := mustTrash(t, s, node.ID, node.Revision)
 	_, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
@@ -777,15 +792,15 @@ func TestLegacyMigrationSettlesSupersededText(t *testing.T) {
 		t.Run(fmt.Sprintf("already_migrated=%t", alreadyMigrated), func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			hash := seedLegacyMigrationRow(t, s, "report.txt", "91", ExtractionResult{
-				Extractor: "plain-text", ExtractorVersion: 1,
-				Status: ExtractionOK, Text: "obsolete searchable content",
-			})
+			const text = "obsolete searchable content"
+			hash := fakeHash("91")
+			old := mustFile(t, s, s.RootID(), "report.txt", hash, int64(len(text)), "text/plain")
+			seedCachedPlainText(t, s, hash, text)
+			requireNoRenditionHeads(t, s)
 			if alreadyMigrated {
 				_, err := s.MigrateLegacyPlainText(ctx)
 				require.NoError(t, err)
 			}
-			old := mustNodeAt(t, s, "/report.txt")
 			mustReplace(t, s, old.ID, old.Revision,
 				fakeHash("92"), 1, "application/octet-stream")
 			first, err := s.MigrateLegacyPlainText(ctx)
@@ -850,6 +865,13 @@ func TestLegacyMigrationKeepsTerminalFailuresRetired(t *testing.T) {
 	hits, _, err := s.SearchPage(ctx, "searchable", 10)
 	require.NoError(t, err)
 	require.Len(t, hits, 2)
+}
+
+func requireNoRenditionHeads(t *testing.T, s *Store) {
+	t.Helper()
+	var heads int
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_heads`).Scan(&heads))
+	require.Zero(t, heads)
 }
 
 // Seed the cache as it existed before extraction published rendition heads.
