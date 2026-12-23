@@ -45,6 +45,37 @@ func TestCaptionProviderRendersTimedSuppliedEvidence(t *testing.T) {
 	assert.Equal(t, []string{upload.Metadata().InputBinding}, source.bindings)
 }
 
+func TestCaptionProviderClipsCueEndToRecording(t *testing.T) {
+	provider, upload, authorization := newCaptionFixture(t, mediatest.WAV(), "audio/wav")
+	srt := []byte("1\n00:00:00,000 --> 00:00:00,005\nalpha\n\n2\n00:00:00,005 --> 00:00:00,210\nbeta\n")
+	provider.source = &captionStub{caption: Caption{Provider: "loom", SRT: srt}}
+
+	result, err := provider.Render(t.Context(), upload, authorization)
+	require.NoError(t, err)
+	require.Len(t, result.Artifacts, 1)
+	artifact, err := mediatranscript.Unmarshal(result.Artifacts[0].Payload)
+	require.NoError(t, err)
+	want := []mediatranscript.Segment{
+		{Order: 0, Text: "alpha", StartMS: 0, EndMS: 5},
+		{Order: 1, Text: "beta", StartMS: 5, EndMS: 10},
+	}
+	assert.Equal(t, want, artifact.Segments)
+	require.Len(t, result.Evidence.Units, len(want))
+	for i, segment := range want {
+		unit := result.Evidence.Units[i]
+		assert.Equal(t, segment.Text, unit.Text)
+		assert.Equal(t, segment.StartMS, unit.Locator.Start)
+		assert.Equal(t, segment.EndMS, unit.Locator.End)
+	}
+}
+
+func TestCaptionProviderRejectsCueStartingAtRecordingEnd(t *testing.T) {
+	provider, upload, authorization := newCaptionFixture(t, mediatest.WAV(), "audio/wav")
+	provider.source = &captionStub{caption: Caption{Provider: "loom", SRT: []byte("1\n00:00:00,010 --> 00:00:00,210\nx")}}
+	_, err := provider.Render(t.Context(), upload, authorization)
+	assertCaptionCode(t, err, document.RenditionErrorMalformedEvidence)
+}
+
 func TestCaptionProviderRejects(t *testing.T) {
 	data := mediatest.H264AACMP4()
 	tests := map[string]struct {

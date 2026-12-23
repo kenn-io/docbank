@@ -108,7 +108,7 @@ func (provider *CaptionProvider) Descriptor() document.RenditionDescriptor {
 	return providerutil.CloneDescriptor(provider.descriptor)
 }
 
-// Render parses the selected SubRip file and returns exact timed evidence.
+// Render parses the selected SubRip file and clips cue ends to the recording's duration.
 func (provider *CaptionProvider) Render(
 	ctx context.Context, upload document.AuthorizedUpload,
 	authorization document.RenditionAuthorization,
@@ -157,12 +157,14 @@ func (provider *CaptionProvider) Render(
 		return document.RenditionResult{}, captionProvider.Classified(
 			document.RenditionErrorMalformedEvidence, "supplied caption is malformed", err)
 	}
-	for _, segment := range artifact.Segments {
-		if segment.EndMS > durationMS {
+	for i := range artifact.Segments {
+		segment := &artifact.Segments[i]
+		if segment.StartMS >= durationMS {
 			return document.RenditionResult{}, captionProvider.Classified(
 				document.RenditionErrorMalformedEvidence,
 				"supplied caption extends beyond the recording", nil)
 		}
+		segment.EndMS = min(segment.EndMS, durationMS)
 	}
 	evidence, retained, err := mediatranscript.Build(artifact, authorization.MediaFamily, provider.evidencePolicy)
 	if err != nil {
