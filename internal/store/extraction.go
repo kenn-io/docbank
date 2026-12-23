@@ -639,13 +639,12 @@ func convertForHTMLCopiesTx(ctx context.Context, tx *sql.Tx, result *ExtractionR
 	if !html {
 		return false, nil
 	}
-	converted, err := htmltext.Convert(result.Text, htmltext.Options{})
-	if err != nil {
-		result.Status, result.Text, result.Error = ExtractionFailed, "", "cannot extract HTML within conversion limits"
-		return true, nil
+	if converted, err := htmltext.Convert(result.Text, htmltext.Options{}); err == nil {
+		result.Text = converted
+		return false, nil
 	}
-	result.Text = converted
-	return false, nil
+	result.Status, result.Text, result.Error = ExtractionFailed, "", "cannot extract HTML within conversion limits"
+	return true, nil
 }
 
 func hasHTMLCopyTx(ctx context.Context, tx *sql.Tx, blobHash string) (bool, error) {
