@@ -306,6 +306,11 @@ func canonicalBatchMoveDestination(destination string) (string, error) {
 	if canonical == "/" {
 		return "", fmt.Errorf("destination %q: %w", destination, ErrIsRoot)
 	}
+	// Batch destinations are exact paths, never "into this folder".
+	if strings.HasSuffix(destination, "/") {
+		return "", fmt.Errorf("destination %q must be the full final path, without a trailing slash: %w",
+			destination, ErrInvalidBatchMove)
+	}
 	return canonical, nil
 }
 

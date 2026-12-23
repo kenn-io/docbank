@@ -166,7 +166,9 @@ func TestRunProcessRefusesMistakenArguments(t *testing.T) {
 		_, err := runCLI(t, args...)
 		require.NoError(t, err, args)
 	}
-	state := func() (all string) {
+	slashPlan := writeSourceFile(t, "plan.json",
+		`{"moves":[{"source":"/inbox/keep.txt","destination":"/2027/"}]}`)
+	state := func(t *testing.T) (all string) {
 		for _, args := range [][]string{
 			{"document", "tree", "/"},
 			{"document", "versions", "list", "/inbox/keep.txt", "--json"},
@@ -178,7 +180,7 @@ func TestRunProcessRefusesMistakenArguments(t *testing.T) {
 		}
 		return all
 	}
-	before := state()
+	before := state(t)
 	require.Contains(t, before, "old.txt")
 
 	for _, tc := range []struct {
@@ -187,12 +189,15 @@ func TestRunProcessRefusesMistakenArguments(t *testing.T) {
 	}{
 		{[]string{"trash", "empty", "--older-than", "", "--run"}, exitUsage},
 		{[]string{"document", "versions", "prune", "/inbox/keep.txt", "--older-than", "", "--keep-newest", "1", "--run"}, exitUsage},
+		{[]string{"document", "move", "/inbox/keep.txt", "/2027/"}, exitNotFound},
+		{[]string{"document", "move", "id:3", "/inbox/2027/"}, exitNotFound},
+		{[]string{"document", "move", "batch", slashPlan}, exitUsage},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			resetFlags(rootCmd)
 			var out, diag bytes.Buffer
 			assert.Equal(t, tc.code, runProcess(tc.args, &out, &diag), diag.String())
-			assert.Equal(t, before, state())
+			assert.Equal(t, before, state(t))
 		})
 	}
 }
