@@ -713,7 +713,7 @@ it.each([
   [
     { text: "", filters: { tag_ids: [tagID] } },
     undefined,
-    `This search can't run because it filters by a tag that doesn't exist. Choose Filter, open More, and remove or replace only "${tagID}" in "tag_ids" in Filters JSON. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).`,
+    `The tag "${tagID}" doesn't exist. Remove or replace it in "tag_ids" under Filter, More, Filters JSON.`,
   ],
   [
     {
@@ -724,12 +724,12 @@ it.each([
       },
     },
     undefined,
-    `This search can't run because it filters by a tag that doesn't exist. Choose Filter, open More, and remove or replace only "${tagID}" in "exclude_tag_ids" in Filters JSON. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).`,
+    `The tag "${tagID}" doesn't exist. Remove or replace it in "exclude_tag_ids" under Filter, More, Filters JSON.`,
   ],
   [
     { text: "lease AND tag:legal", syntax: "advanced" },
     { offset: 14, end: 19 },
-    "This search can't run because the tag “legal” doesn't exist. Replace it, or remove it and any AND, OR, or NOT joining it, in the search box and in any saved search that uses it (Searches, Rename, then Edit as JSON).",
+    "The tag “legal” doesn't exist. Replace or remove it in the search box or in the saved search that uses it (Searches, Rename, then Edit as JSON).",
   ],
 ] as const)(
   "says how to fix a saved search whose tag is missing: %j",

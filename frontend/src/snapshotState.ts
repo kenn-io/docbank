@@ -14,9 +14,9 @@ function missingTagMessage(query: Query, cause: APIError): string {
   // Only a tag picked in Filter has no place in the search text.
   if (!cause.position) {
     const key = query.filters.exclude_tag_ids?.includes(tag) ? "exclude_tag_ids" : "tag_ids";
-    return `This search can't run because it filters by a tag that doesn't exist. Choose Filter, open More, and remove or replace only "${tag}" in "${key}" in Filters JSON. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).`;
+    return `The tag "${tag}" doesn't exist. Remove or replace it in "${key}" under Filter, More, Filters JSON.`;
   }
-  return `This search can't run because the tag “${tag}” doesn't exist. Replace it, or remove it and any AND, OR, or NOT joining it, in the search box and in any saved search that uses it (Searches, Rename, then Edit as JSON).`;
+  return `The tag “${tag}” doesn't exist. Replace or remove it in the search box or in the saved search that uses it (Searches, Rename, then Edit as JSON).`;
 }
 
 export class MissingTagError extends APIError {
