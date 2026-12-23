@@ -38,25 +38,6 @@ type WatchResult struct {
 	Outcome WatchOutcome
 }
 
-func (ing *Ingester) ingestWatchedFile(
-	ctx context.Context, watchName, destination, sourceRef string,
-	expected localFileFingerprint, open localFileOpener, tags []string,
-) (result WatchResult, retErr error) {
-	sourceRef, err := ing.admitWatchedSource(ctx, watchName, destination, sourceRef, tags)
-	if err != nil {
-		return result, err
-	}
-
-	content, err := ing.readLocalFileWith(ctx, open, sourceRef, nil, &expected)
-	if err != nil {
-		return result, err
-	}
-	defer func() {
-		retErr = mutationCleanupResult(retErr, ing.cleanupLoose(ctx, content.hash))
-	}()
-	return ing.recordWatchedFile(ctx, watchName, destination, sourceRef, content, tags)
-}
-
 func (ing *Ingester) recordWatchedFile(ctx context.Context, watchName, destination, sourceRef string, content localFileContent, tags []string) (result WatchResult, err error) {
 	existing, _, changed, err := ing.Store.SyncWatchedContent(
 		ctx, watchName, sourceRef,
@@ -1797,9 +1778,9 @@ func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map
 	defer jobs.ReportBusy(ctx, false)
 	cfg := w.config
 	pending := make([]pendingLocalFile, len(batch))
-	n := 0
+	recorded := false
 	err := w.mutateVault(ctx, func() error {
-		return w.ing.Blobs.WithMutation(ctx, func() (retErr error) {
+		return w.ing.Blobs.WithMutation(ctx, func() error {
 			prepareBatch(pending, func(i int) (localFileContent, error) {
 				f := &batch[i]
 				ref, err := w.ing.admitWatchedSource(ctx, cfg.Name, cfg.Destination, f.source.ref, cfg.Tags)
@@ -1808,14 +1789,6 @@ func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map
 				}
 				return w.ing.prepareLocalFileWith(ctx, f.source.open, ref, nil, &f.state.fingerprint)
 			})
-			// Clean up even the files beyond the first fatal error.
-			defer func() {
-				for _, file := range pending[n:] {
-					if file.content.hash != "" {
-						retErr = errors.Join(retErr, w.ing.cleanupLoose(ctx, file.content.hash))
-					}
-				}
-			}()
 			for i := range batch {
 				file := &pending[i]
 				if file.err == nil {
@@ -1824,27 +1797,27 @@ func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map
 				if file.content.hash != "" {
 					file.err = mutationCleanupResult(file.err, w.ing.cleanupLoose(ctx, file.content.hash))
 				}
-				n++
-				if file.err != nil && !onlyUnavailableTags(file.err) && !retryWatchObservation(file.err) {
-					return file.err
-				}
 			}
+			recorded = true
 			return nil
 		})
 	})
-	if err != nil {
-		if n == 0 {
-			n = 1
-		}
-		pending[n-1].err = err
+	if !recorded {
+		batch = batch[:1]
+		pending[0].err = err
 	}
 	// Admission can take the mutation gate itself. Release it before callbacks.
-	for i, f := range batch[:n] {
-		if err := w.finishObservation(ctx, f.source.ref, f.state, f.observation, seen, f.result, pending[i].err); err != nil && !onlyUnavailableTags(err) {
-			return err
+	var firstErr error
+	for i, f := range batch {
+		err := w.finishObservation(ctx, f.source.ref, f.state, f.observation, seen, f.result, pending[i].err)
+		if err != nil && firstErr == nil && !onlyUnavailableTags(err) {
+			firstErr = err
 		}
 	}
-	return nil
+	if recorded && firstErr == nil {
+		return err
+	}
+	return firstErr
 }
 
 func retryWatchObservation(err error) bool {
