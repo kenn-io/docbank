@@ -496,16 +496,19 @@ media type.
 
 ### Open an exact version in the browser
 
-To open a specific version in the authenticated web application, link to its
-root origin with the node ID and immutable version UUID in the fragment:
+To open a specific version in the authenticated web application, link to the
+application's address with the node ID and immutable version UUID in the
+fragment:
 
 ```text
 https://docbank.example/#node=42&version=11111111-1111-4111-8111-111111111111
 ```
 
 Use the browser sign-in origin configured by the operator, which can differ from
-the API endpoint. Host the application at the origin root; its API requests use
-root-relative paths. Never put an API key in the link or use an unauthenticated
+the API endpoint. If the operator
+[serves Docbank under a path](../usage/web.md#serve-docbank-under-a-path),
+keep it in the link, as in `https://docbank.example/archive/#node=42&version=…`.
+Never put an API key in the link or use an unauthenticated
 content URL.
 
 After sign-in, Docbank fetches the node and version directly. The version drawer

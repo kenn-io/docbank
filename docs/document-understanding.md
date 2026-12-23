@@ -213,9 +213,10 @@ and [renditions](https://github.com/kenn-io/docbank/blob/main/document/rendition
 
 If you only need text normalization for ordered source units such as pages, use
 `document.NormalizeDocument`. It turns those units into consistent text and
-returns heading paths, chunks, checksums, and source spans that locate each
-result in the original input. The same input and policy always produce the same
-result.
+returns heading paths, chunks, checksums, and spans. Each chunk's span names a
+unit (`UnitIndex`) and a character range in that unit's normalized `Text`, not
+in your input. `CharStart` and `CharEnd` count Unicode characters, and `CharEnd`
+is exclusive. The same input and policy always produce the same result.
 
 ```go
 policy, err := document.NewNormalizePolicy(2_000_000)
