@@ -32,6 +32,8 @@ func TestScore(t *testing.T) {
 		{"the and ?", "the and ?", 0},
 		{"policy renewal date", "policy renewal", .8},
 		{"Can I not expense alcohol on business trips?", "Can I expense alcohol on business trips?", 0},
+		{"Can I 'not' expense alcohol on business trips?", "Can I expense alcohol on business trips?", 0},
+		{"Why ‘can’t’ staff expense alcohol on trips?", "Why can staff expense alcohol on trips?", 0},
 		{"Why can’t staff expense alcohol?", "Why can staff expense alcohol?", 0},
 		{"Why can't staff expense alcohol?", "Why can’t staff expense alcohol?", 1},
 		{"When does the Oslo office lease agreement end?", "When does the Bergen office lease agreement end?", 0},

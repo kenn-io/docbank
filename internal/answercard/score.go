@@ -36,6 +36,7 @@ func Score(question, phrasing string) float64 {
 func negated(s string) bool {
 	s = strings.ReplaceAll(cases.Fold().String(norm.NFKC.String(s)), "’", "'")
 	for word := range strings.FieldsFuncSeq(s, func(r rune) bool { return r != '\'' && !unicode.IsLetter(r) }) {
+		word = strings.Trim(word, "'")
 		switch word {
 		case "not", "no", "never", "without", "cannot", "neither", "nor", "none":
 			return true
