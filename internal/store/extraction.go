@@ -651,7 +651,7 @@ func hasHTMLCopyTx(ctx context.Context, tx *sql.Tx, blobHash string) (bool, erro
 		SELECT COALESCE(v.mime_type, '') FROM content_versions v
 		JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id
 		WHERE v.blob_hash=$1
-		  AND (lower(n.name) LIKE '%.html' OR lower(n.name) LIKE '%.htm' OR lower(n.name) LIKE '%.xhtml' OR n.name NOT LIKE '%.%')`, blobHash)
+		  AND (lower(n.name) LIKE '%.html' OR lower(n.name) LIKE '%.htm' OR n.name NOT LIKE '%.%')`, blobHash)
 	if err != nil {
 		return false, err
 	}

@@ -660,8 +660,8 @@ stored content and verifies its hash, whether Docbank stores it as an
 individual file or inside a pack, and text becomes searchable only after that
 complete read passes verification.
 
-When Docbank identifies a file as `text/html` and its name ends in `.html`,
-`.htm`, or `.xhtml` or has no extension, search matches the page's text and image
+When Docbank identifies a file as `text/html` and its name ends in `.html` or
+`.htm` or has no extension, search matches the page's text and image
 descriptions. It skips tags, scripts, styles, the page title, and link
 addresses, but still matches text hidden by CSS or the `hidden` attribute. If
 elements nest more than 512 deep or the converted text exceeds 16 MiB, Docbank records a failed extraction and leaves the file without search text.

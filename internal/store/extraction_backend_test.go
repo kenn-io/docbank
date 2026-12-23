@@ -228,7 +228,6 @@ func TestHTMLSearch(t *testing.T) {
 		{"plain", page, []file{plain}, true},
 		{"plain first", page, []file{plain, htmlPage}, false},
 		{"migration before extraction", page, []file{{"page.txt", "text/plain"}, htmlPage}, false},
-		{"XHTML", page, []file{{"invoice.xhtml", "text/html"}}, false},
 		{"HTML first", page, []file{htmlPage, plain}, false},
 		{"extensionless", page, []file{{"article", html}}, false},
 		{"code", page, []file{{"example.js", html}}, true},
