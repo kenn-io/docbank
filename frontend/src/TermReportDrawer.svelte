@@ -699,6 +699,9 @@
               />
             </div>
             {#if !draft.all_documents}
+              <span class="tool-muted"
+                >Email attachments aren't included. To count them too, choose All documents.</span
+              >
               <div class="collection-list" {@attach overlayScrollbars({ axis: "both" })}>
                 {#each collectionItems as collection (collection.id)}
                   <Checkbox

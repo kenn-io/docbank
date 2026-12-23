@@ -17,6 +17,12 @@ import (
 const reportFileLimit int64 = 512 << 20
 
 func writeReportCoverage(output io.Writer, summary report.Summary) error {
+	if summary.ImportsOnly {
+		if _, err := fmt.Fprintln(output, "selected imports only: email attachments aren't included; "+
+			"to count them too, set all_documents to true and remove collection_ids"); err != nil {
+			return fmt.Errorf("writing report scope: %w", err)
+		}
+	}
 	if summary.State == "needs_review" {
 		if _, err := fmt.Fprintln(output, "Review the document dates before the report can show counts"); err != nil {
 			return fmt.Errorf("writing pending report coverage: %w", err)

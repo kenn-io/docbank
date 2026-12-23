@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -36,7 +37,7 @@ func TestReportCoverageOutputShowsAvailableOnlyLimits(t *testing.T) {
 }
 
 func TestReportCLIUsesDaemonThenVerifiesPacketOffline(t *testing.T) {
-	for _, scope := range []string{"all", "null", "selected"} {
+	for _, scope := range []string{"all", "null", "selected", "imports"} {
 		t.Run(scope, func(t *testing.T) {
 			_ = setupVaultHome(t)
 			source := writeSourceFile(t, "synthetic-alpha.txt", "synthetic alpha")
@@ -56,6 +57,15 @@ func TestReportCLIUsesDaemonThenVerifiesPacketOffline(t *testing.T) {
 				request.AllDocuments = false
 				request.SelectedDocuments = &report.SelectedDocuments{Documents: []report.Identity{{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: node.BlobHash}}}
 			}
+			if scope == "imports" {
+				client, err := daemonconn.Ensure(t.Context())
+				require.NoError(t, err)
+				collections, err := client.API().ListCollections(t.Context(), &apiclient.ListCollectionsRequestOptions{})
+				require.NoError(t, err)
+				require.Len(t, collections.Items, 1)
+				request.AllDocuments = false
+				request.CollectionIDs = []string{collections.Items[0].ID}
+			}
 			encoded, err := json.Marshal(request)
 			require.NoError(t, err)
 			if scope == "null" {
@@ -67,6 +77,17 @@ func TestReportCLIUsesDaemonThenVerifiesPacketOffline(t *testing.T) {
 			output, err := runCLI(t, "search-export", "create", "--input", input, "--output", packet)
 			require.NoError(t, err)
 			require.Contains(t, output, "internally verified")
+			const importsNote = "selected imports only: email attachments aren't included; " +
+				"to count them too, set all_documents to true and remove collection_ids"
+			shown, err := runCLI(t, "search-export", "show", strings.Fields(strings.SplitAfter(output, "· export ")[1])[0])
+			require.NoError(t, err)
+			for _, summaryText := range []string{output, shown} {
+				if scope == "imports" {
+					require.Contains(t, summaryText, importsNote)
+				} else {
+					require.NotContains(t, summaryText, "selected imports only")
+				}
+			}
 			_, err = runCLI(t, "search-export", "create", "--input", input, "--output", packet)
 			require.ErrorContains(t, err, "--overwrite")
 

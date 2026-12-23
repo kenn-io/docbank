@@ -23,9 +23,12 @@ original files or complete retained text instead, use
    them on the displayed workspace or query-result page and choose
    **Report selected documents**.
 2. Under **Options**, choose **All documents** or **Selected imports**. If you
-   started from a workspace selection, the drawer opens with a fixed
-   **Selected documents (N)** scope that covers only those displayed versions,
-   without pulling in other query matches or attachments. Leave
+   choose **Selected imports**, the report leaves out attachments that Docbank
+   saved from imported email. For example, a word that appears only in an
+   attached PDF gets no hits. Choose **All documents** to count attachments
+   too. If you started from a workspace selection, the drawer opens with a
+   fixed **Selected documents (N)** scope that covers only those displayed
+   versions, without pulling in other query matches or attachments. Leave
    **Processing profile** blank to search all searchable text, or enter a
    profile name to use only that profile's text. Exporting reads existing text
    and does not start document processing.

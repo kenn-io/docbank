@@ -9469,6 +9469,7 @@ export interface Summary {
   csv_sha256?: string;
   expires_at: string;
   id: string;
+  imports_only?: boolean;
   observed_at: string;
   parent_id?: string;
   row_coverage?: Coverage[];
