@@ -14,14 +14,13 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/internal/canonical"
-	"go.kenn.io/docbank/internal/pdfstamp"
 )
 
 var ErrAmbiguousLabel = errors.New("ambiguous_label: label matches more than one scoped identity")
 
 const packageReceiptRejected = "rejected"
 
-// MaxPackageLabelBytes bounds received labels during import.
+// MaxPackageLabelBytes bounds received labels in import and lookup.
 const MaxPackageLabelBytes = 256
 
 type PackageRecordRow struct {
@@ -417,7 +416,7 @@ func (s *Store) PackageRecord(ctx context.Context, packageID, rowID string) (Pac
 
 // LookupPackageLabel requires the caller to scope a reused sender label.
 func (s *Store) LookupPackageLabel(ctx context.Context, label, packageID, labelSet, provenance string) ([]PackageLabelRow, error) {
-	if label == "" || len(label) > pdfstamp.MaxLabelChars || packageID != "" && validateUUIDv4(packageID) != nil ||
+	if label == "" || len(label) > MaxPackageLabelBytes || packageID != "" && validateUUIDv4(packageID) != nil ||
 		labelSet != "" && len(labelSet) > 256 ||
 		provenance != "" && !slices.Contains([]string{packageDirectionReceived, "assigned"}, provenance) {
 		return nil, ErrPackageConflict
