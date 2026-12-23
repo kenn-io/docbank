@@ -1012,22 +1012,20 @@ function parseRenditionFrontmatter(
 
   const documentValue = record(docbank.document, "document identity");
   exactKeys(documentValue, ["unit_kind", "unit_count"], ["title", "language"]);
+  const unitKinds = [
+    "generic",
+    "line",
+    "message",
+    "page",
+    "record",
+    "section",
+    "segment",
+    "sheet",
+    "slide",
+    "spine",
+  ];
   const unitKind = textField(documentValue, "unit_kind");
-  if (
-    ![
-      "generic",
-      "line",
-      "message",
-      "page",
-      "record",
-      "section",
-      "segment",
-      "sheet",
-      "slide",
-      "spine",
-    ].includes(unitKind)
-  )
-    throw new Error("The rendition unit kind is invalid.");
+  if (!unitKinds.includes(unitKind)) throw new Error("The rendition unit kind is invalid.");
   const document = {
     title: textField(documentValue, "title", true),
     language: textField(documentValue, "language", true),
@@ -1060,18 +1058,7 @@ function parseRenditionFrontmatter(
     const line = integerField(entry, "line", 1);
     const byte = integerField(entry, "byte", 0);
     if (
-      ![
-        "generic",
-        "line",
-        "message",
-        "page",
-        "record",
-        "section",
-        "segment",
-        "sheet",
-        "slide",
-        "spine",
-      ].includes(kind) ||
+      !unitKinds.includes(kind) ||
       seen.has(key) ||
       byte < priorByte ||
       byte >= bodyBytes.length ||

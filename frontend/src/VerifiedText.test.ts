@@ -275,3 +275,14 @@ it.each([
   expect(sent(fetchMock).observed?.profile_fingerprint).toBe(fingerprint);
   expect(screen.queryByText(sentence)).toBeNull();
 });
+
+it.each(["audio/wav", "video/mp4"])(
+  "looks up supplied text for an uncovered %s result",
+  async (mimeType) => {
+    const recording = { ...source, mimeType };
+    const fetchMock = stubPDFDaemon(recording);
+    render(VerifiedText, { ...savedNoText, source: recording });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(sent(fetchMock).observed).toBeUndefined();
+  },
+);

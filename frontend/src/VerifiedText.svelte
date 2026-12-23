@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fileFamily } from "./fileType.js";
   import { tick, untrack, type Snippet } from "svelte";
   import {
     Button,
@@ -35,7 +36,7 @@
     active = true,
     processingRevision = 0,
     profileName = "",
-    observed,
+    observed: snapshotObservation,
     textSkipsPDFs = false,
     meaningSkipsPDFs = false,
     searchContext = false,
@@ -82,6 +83,15 @@
   let textBox: HTMLElement | undefined = $state();
   let textFrame = $state<HTMLDivElement>();
   let searchToolbar = $state<HTMLDivElement>();
+  // An empty default search result has no recording text to pin to the snapshot.
+  const observed = $derived(
+    !profileName &&
+      !snapshotObservation?.attachmentID &&
+      !snapshotObservation?.buildID &&
+      ["audio", "video"].includes(fileFamily("file", source.mimeType))
+      ? undefined
+      : snapshotObservation,
+  );
   const isPDF = $derived(parseMediaType(source.mimeType) === "application/pdf");
   // A live PDF under a reader that can't read it gets the PDF reader's text.
   // A saved result keeps what it recorded, including no text.

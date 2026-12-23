@@ -159,20 +159,7 @@ func TestMediaRoutesAreAuthenticatedAndCoverTheTwelveContracts(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rendition.Close())
 	require.Contains(t, renditionBytes.String(), "synthetic exact phrase")
-	recording, err := catalog.NodeByID(t.Context(), version.NodeID)
-	require.NoError(t, err)
-	textResponse, textBody := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, map[string]any{
-		"node_id": version.NodeID, "revision": recording.Revision, "version_id": version.ID,
-		"blob_hash": version.BlobHash, "size": version.Size,
-	})
-	require.Equal(t, http.StatusOK, textResponse.StatusCode, textBody)
-	var text struct {
-		State        string `json:"state"`
-		AttachmentID string `json:"attachment_id"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(textBody), &text))
-	require.Equal(t, "ready", text.State)
-	require.Equal(t, waiter.AttachmentID, text.AttachmentID)
+	requireRecordingText(t, ts, catalog, version.ID, waiter.AttachmentID)
 
 	search, err := c.SearchDocuments(t.Context(), api.DocumentSearchRequest{Query: "synthetic exact phrase",
 		Mode: "lexical", Profile: processing.SuppliedMediaProfileName, Limit: 10,
@@ -838,5 +825,77 @@ func configureMediaTestServiceWith(tb testing.TB, options mediaTestOptions) func
 		if options.Worker != nil {
 			options.Worker.bind(tb, deps, service, gate, "media-route-worker")
 		}
+	}
+}
+
+func requireRecordingText(t *testing.T, ts *httptest.Server, catalog *testStore, versionID, attachmentID string) {
+	t.Helper()
+	version, err := catalog.ContentVersionByID(t.Context(), versionID)
+	require.NoError(t, err)
+	recording, err := catalog.NodeByID(t.Context(), version.NodeID)
+	require.NoError(t, err)
+	textResponse, textBody := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, map[string]any{
+		"node_id": version.NodeID, "revision": recording.Revision, "version_id": version.ID,
+		"blob_hash": version.BlobHash, "size": version.Size,
+	})
+	require.Equal(t, http.StatusOK, textResponse.StatusCode, textBody)
+	var text struct {
+		State        string `json:"state"`
+		AttachmentID string `json:"attachment_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(textBody), &text))
+	require.Equal(t, "ready", text.State)
+	require.Equal(t, attachmentID, text.AttachmentID)
+}
+
+func TestRenditionTextUsesNewestSuppliedRecordingText(t *testing.T) {
+	t.Parallel()
+	type input struct{ kind, filename, mime, profile, body string }
+	caption := input{"caption", "call.srt", "application/x-subrip", processing.SuppliedCaptionProfileName, "1\n00:00:00,001 --> 00:00:00,004\nfirst cue\n"}
+	transcript := input{"transcript", "call.txt", "text/plain", processing.SuppliedMediaProfileName, "call transcript\n"}
+	for _, order := range [][]input{{caption, transcript}, {transcript, caption}} {
+		t.Run(order[1].kind+" last", func(t *testing.T) {
+			t.Parallel()
+			var worker renditionTestWorker
+			ts, catalog := newTestServer(t, func(d *api.Deps) {
+				configureLoomManualTestService(t, &worker)(d)
+				renditionTextConfig(d)
+				if order[1].kind == "caption" {
+					d.Cfg.ProcessingProfiles["other"] = d.Cfg.ProcessingProfiles["archive"]
+				}
+			})
+			c := daemonconn.New(ts.URL, testAPIKey)
+			wav := mediatest.WAV()
+			receipt, err := c.SubmitSuppliedMedia(t.Context(), api.MediaSuppliedMetadata{
+				OperationID: uuid.New().String(), Filename: "call.wav", MediaType: "audio/wav",
+				SHA256: processingTestHash(string(wav)), ByteLength: int64(len(wav)),
+				Occurrence: api.MediaOccurrenceBody{Ref: "call", Revision: "1", Filename: "call.wav"},
+			}, bytes.NewReader(wav))
+			require.NoError(t, err)
+			version, err := catalog.ContentVersionByID(t.Context(), receipt.ContentVersionID)
+			require.NoError(t, err)
+			for _, item := range order {
+				artifact, err := c.ImportMediaArtifact(t.Context(), receipt.SourceID, api.MediaArtifactMetadata{
+					OperationID: uuid.New().String(), OccurrenceID: receipt.OccurrenceID, Provider: "loom",
+					Kind: item.kind, Filename: item.filename, MediaType: item.mime,
+					SHA256: processingTestHash(item.body), ByteLength: int64(len(item.body)),
+				}, strings.NewReader(item.body))
+				require.NoError(t, err)
+				selector := api.ProcessingSelector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: item.profile}
+				plan, err := c.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
+				require.NoError(t, err)
+				_, err = c.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint}})
+				require.NoError(t, err)
+				queued, err := c.RetryMedia(t.Context(), receipt.SourceID, api.MediaRetryBody{
+					OperationID: uuid.New().String(),
+					Processing:  &api.MediaProcessingBody{Profile: item.profile, SuppliedInputID: artifact.SuppliedInputID},
+				})
+				require.NoError(t, err)
+				worker.runQueued(t)
+				waiter, err := catalog.RenditionJobWaiterByID(t.Context(), queued.JobID)
+				require.NoError(t, err)
+				requireRecordingText(t, ts, catalog, version.ID, waiter.AttachmentID)
+			}
+		})
 	}
 }

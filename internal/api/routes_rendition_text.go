@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -130,6 +129,39 @@ func absentRenditionState(coverage string) string {
 	}
 }
 
+// Keep an active default rendition. Otherwise use the most recently published supplied text.
+func recordingTextSelection(ctx context.Context, d Deps, versionID string, selection collectionProfileSelection) (collectionProfileSelection, error) {
+	if fingerprint := selection.Coverage.ProfileFingerprint; fingerprint != "" {
+		_, err := d.Store.ActiveRenditionMetadata(ctx, versionID, fingerprint)
+		if err == nil {
+			return selection, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return selection, FromStoreError(err)
+		}
+	}
+	var latest string
+	for _, name := range []string{processing.SuppliedMediaProfileName, processing.SuppliedCaptionProfileName} {
+		fingerprint := processingProfileFingerprint(d, name)
+		if fingerprint == "" {
+			continue
+		}
+		view, err := d.Store.ActiveRenditionMetadata(ctx, versionID, fingerprint)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return selection, FromStoreError(err)
+		}
+		if view.Head.PublishedAt > latest {
+			latest = view.Head.PublishedAt
+			selection.Name = name
+			selection.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: fingerprint}
+		}
+	}
+	return selection, nil
+}
+
 func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequest) (renditionTextReceipt, error) {
 	sourceView, err := exactRenditionTextSource(ctx, d, request)
 	if err != nil {
@@ -147,27 +179,10 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		if err != nil {
 			return renditionTextReceipt{}, err
 		}
-		mediaType := sourceView.Version.MimeType
-		if request.Profile == "" && request.Observed == nil && len(d.Cfg.ProcessingProfiles) == 0 &&
-			d.Processing != nil && (strings.HasPrefix(mediaType, "audio/") || strings.HasPrefix(mediaType, "video/")) {
-			// Prefer the most recently published supplied text for this recording.
-			var latest string
-			for _, candidate := range d.Processing.Profiles() {
-				if candidate.Name != processing.SuppliedMediaProfileName && candidate.Name != processing.SuppliedCaptionProfileName {
-					continue
-				}
-				view, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, candidate.Fingerprint)
-				if errors.Is(err, store.ErrNotFound) {
-					continue
-				}
-				if err != nil {
-					return renditionTextReceipt{}, FromStoreError(err)
-				}
-				if view.Head.PublishedAt > latest {
-					latest = view.Head.PublishedAt
-					selection.Name = candidate.Name
-					selection.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: candidate.Fingerprint}
-				}
+		if request.Profile == "" && request.Observed == nil && d.Processing != nil {
+			selection, err = recordingTextSelection(ctx, d, request.VersionID, selection)
+			if err != nil {
+				return renditionTextReceipt{}, err
 			}
 		}
 	}
