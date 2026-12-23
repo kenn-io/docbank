@@ -654,8 +654,10 @@ snapshot.
 
 The daemon's `extract:plain-text` background job indexes files whose media type
 is `text/*`, `application/json`, `application/x-ndjson`, `application/jsonl`,
-`application/yaml`, or `application/x-tex`. This covers plain text, Markdown,
-CSV, JSON, JSONL, YAML, and TeX. The worker reads the stored content and
+`application/yaml`, `application/x-tex`, `application/x-ruby`,
+`application/x-shellscript`, `application/x-sh`, or `application/x-subrip`.
+This covers plain text, Markdown, CSV, JSON, JSONL, YAML, TeX, Ruby files,
+shell scripts, and SubRip (`.srt`) subtitles. The worker reads the stored content and
 verifies its hash, whether Docbank stores it as an individual file or inside a
 pack, and text becomes searchable only after that complete read passes
 verification.

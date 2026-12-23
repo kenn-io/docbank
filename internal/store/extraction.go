@@ -49,7 +49,9 @@ func SupportsTextExtractionMIME(value string) bool {
 	return strings.HasPrefix(mediaType, "text/") || mediaType == "application/json" ||
 		mediaType == "application/x-ndjson" || mediaType == "application/jsonl" ||
 		mediaType == "application/xml" || mediaType == "application/yaml" ||
-		mediaType == "application/x-tex"
+		mediaType == "application/x-tex" || mediaType == "application/x-ruby" ||
+		mediaType == "application/x-shellscript" || mediaType == "application/x-sh" ||
+		mediaType == "application/x-subrip"
 }
 
 func markTextSearchableVersionTx(ctx context.Context, tx *sql.Tx, versionID, mimeType string) error {
@@ -292,13 +294,13 @@ func (s *Store) SeedTextExtractionQueueBatched(
 	if mutate == nil {
 		mutate = func(_ context.Context, fn func() error) error { return fn() }
 	}
-	var suppressionProfile string
+	var legacyProfile string
 	if extractor == legacyPlainTextExtractor && version == legacyPlainTextExtractorVersion {
 		profile, err := legacyPlainTextProfile()
 		if err != nil {
 			return err
 		}
-		suppressionProfile = profile.Fingerprint
+		legacyProfile = profile.Fingerprint
 	}
 	type seed struct {
 		versionID, hash, mimeType string
@@ -340,10 +342,10 @@ func (s *Store) SeedTextExtractionQueueBatched(
 				return fmt.Errorf("discovering text extraction work: %w", err)
 			}
 			// PostgreSQL needs the cursor closed before further queries on this transaction.
-			if suppressionProfile != "" {
+			if legacyProfile != "" {
 				eligible := seeds[:0]
 				for _, item := range seeds {
-					suppressed, err := legacyDerivativeSuppressedTx(ctx, tx, item.hash, item.versionID, suppressionProfile)
+					suppressed, err := legacyDerivativeSuppressedTx(ctx, tx, item.hash, item.versionID, legacyProfile)
 					if err != nil {
 						return fmt.Errorf("checking extraction purge suppression: %w", err)
 					}
@@ -361,6 +363,7 @@ func (s *Store) SeedTextExtractionQueueBatched(
 		if len(seeds) > 0 {
 			if err := mutate(ctx, func() error {
 				return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+					cached := make(map[string]struct{})
 					for _, item := range seeds {
 						var current bool
 						if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
@@ -376,6 +379,9 @@ func (s *Store) SeedTextExtractionQueueBatched(
 							return err
 						}
 						if !item.needsExtraction {
+							if legacyProfile != "" {
+								cached[item.hash] = struct{}{}
+							}
 							continue
 						}
 						if _, exists := queued[item.hash]; exists {
@@ -384,6 +390,18 @@ func (s *Store) SeedTextExtractionQueueBatched(
 						queued[item.hash] = struct{}{}
 						if err := enqueueTextBlobTx(ctx, tx, item.hash); err != nil {
 							return err
+						}
+					}
+					// Maintenance may have published the index before these versions became eligible.
+					if len(cached) > 0 {
+						published, err := hasPublishedLexicalHeadTx(ctx, tx)
+						if err != nil || !published {
+							return err
+						}
+						for hash := range cached {
+							if _, err := s.migrateLegacyPlainTextTx(ctx, tx, hash); err != nil {
+								return err
+							}
 						}
 					}
 					return nil

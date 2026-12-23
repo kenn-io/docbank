@@ -2775,6 +2775,32 @@ func lexicalSearchReplacementBuild(
 	return build, node.CurrentVersionID
 }
 
+func TestSeedTextExtractionQueuePublishesCachedScript(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	const text = "nightlybackup"
+	node, err := s.CreateFile(ctx, s.RootID(), "notes.txt", fakeHash("a1"), int64(len(text)), "text/plain")
+	require.NoError(t, err)
+	script, err := s.CreateFile(ctx, s.RootID(), "backup.sh", node.BlobHash, node.Size, "application/x-shellscript")
+	require.NoError(t, err)
+	// Older vaults only marked the .txt version as searchable.
+	_, err = s.db.ExecContext(ctx, `DELETE FROM text_searchable_versions WHERE version_id=?`, script.CurrentVersionID)
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+		BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
+		Status: ExtractionOK, Text: text,
+	}))
+	_, err = s.MigrateLegacyPlainText(ctx)
+	require.NoError(t, err)
+
+	require.NoError(t, s.SeedTextExtractionQueue(ctx, "plain-text", 1))
+	hits, _, err := s.SearchPage(ctx, text, 20)
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	require.ElementsMatch(t, []string{"/notes.txt", "/backup.sh"}, []string{hits[0].Path, hits[1].Path})
+}
+
 func TestSeedTextExtractionQueueSettledWithoutWriter(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
