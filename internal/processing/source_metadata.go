@@ -756,8 +756,6 @@ func ExtractSourceMetadata(ctx context.Context, spoolParent string, data []byte)
 		if err := collector.extractPhotoSidecar(ctx, data); err != nil {
 			return document.SourceMetadataV1{}, err
 		}
-	case bytes.HasPrefix(data, []byte("%PDF-")):
-		collector.extractPDF(ctx, data)
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		collector.extractOOXML(data)
 	case bytes.HasPrefix(data, []byte("BEGIN:VCALENDAR")):
@@ -784,6 +782,8 @@ func ExtractSourceMetadata(ctx context.Context, spoolParent string, data []byte)
 		collector.extractVisual(data)
 	case exifTIFFSignature(data):
 		collector.extractTIFFVisual(data)
+	case documentmedia.HasPDFHeader(data):
+		collector.extractPDF(ctx, data)
 	default:
 		recognized, err := collector.extractEmail(ctx, spoolParent, data)
 		if err != nil {

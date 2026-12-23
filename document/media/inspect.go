@@ -1413,6 +1413,11 @@ type PDFInfoMetadata struct {
 	Title, Author, Subject, Keywords, CreationDate, ModDate string
 }
 
+// HasPDFHeader reports whether the PDF marker occurs within the first 1024 bytes.
+func HasPDFHeader(data []byte) bool {
+	return formatdetect.PDFHeaderOffset(data) >= 0
+}
+
 // ReadPDFMetadata resolves PDF metadata from the validated object graph.
 func ReadPDFMetadata(ctx context.Context, data []byte) (PDFMetadata, error) {
 	metadata, err := formatdetect.ReadPDFMetadata(ctx, data)

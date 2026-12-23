@@ -195,3 +195,18 @@ func TestInspectPDFImageStreams(t *testing.T) {
 		})
 	}
 }
+
+func TestDetectPDFLeadingBytes(t *testing.T) {
+	pdf := mediatest.PDFTextPages([]string{"synthetic text"}, false)
+	detect := func(data []byte) error {
+		_, err := formatdetect.DetectFormat(bytes.NewReader(data), int64(len(data)), "application/pdf")
+		return err
+	}
+	for _, prefix := range []string{"\n", "\xef\xbb\xbf", strings.Repeat("x", 1019)} {
+		require.NoError(t, detect(append([]byte(prefix), pdf...)), "prefix length %d", len(prefix))
+	}
+	require.Error(t, detect(append(make([]byte, 1024), pdf...)))
+	// Move the header into the comment, keeping all file offsets intact.
+	copy(pdf, "\xef\xbb\xbf%PDF-1.4\n%")
+	require.NoError(t, detect(pdf))
+}

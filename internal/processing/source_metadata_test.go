@@ -2056,3 +2056,15 @@ func TestExifCR3CaptureCompanions(t *testing.T) {
 	require.Equal(t, "2024-01-02T03:04:05.7-05:00", stamp.Normalized)
 	require.Empty(t, metadata.Warnings)
 }
+
+func TestExtractSourceMetadataPDFLeadingBytes(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{"\n", "\xef\xbb\xbf"} {
+		data := append([]byte(prefix), syntheticMetadataPDF(2)...)
+		metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+		require.NoError(t, err)
+		pages, found := sourceMetadataInteger(metadata, "page_count")
+		require.True(t, found, "%v", metadata.Warnings)
+		require.Equal(t, int64(2), pages)
+	}
+}

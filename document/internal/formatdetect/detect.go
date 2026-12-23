@@ -96,19 +96,19 @@ func DetectFormatContext(ctx context.Context, reader io.ReaderAt, size int64, de
 	}
 
 	var detected CandidateFormat
-	switch {
-	case bytes.HasPrefix(prefix, []byte("%PDF-")):
-		if err = validatePDFStructure(reader, size, prefix); err == nil {
-			detected, _ = CandidateFormatByID(formatIDPDF)
-		} else {
-			err = fmt.Errorf("%w: %w", ErrPDFStructure, err)
-		}
+	switch header := PDFHeaderOffset(prefix); {
 	case bytes.HasPrefix(prefix, []byte(`{\rtf`)):
 		detected, _ = CandidateFormatByID("rtf")
 	case bytes.HasPrefix(prefix, compoundFileMagic):
 		detected, err = detectCompoundFormat(reader, size)
 	case bytes.HasPrefix(prefix, []byte("PK\x03\x04")) || bytes.HasPrefix(prefix, []byte("PK\x05\x06")):
 		detected, err = detectZIPFormatContext(ctx, reader, size)
+	case header >= 0:
+		if err = validatePDFStructure(reader, size, prefix, header); err == nil {
+			detected, _ = CandidateFormatByID(formatIDPDF)
+		} else {
+			err = fmt.Errorf("%w: %w", ErrPDFStructure, err)
+		}
 	default:
 		if size > maxTextSniffBytes {
 			return CandidateFormat{}, errors.New("document text exceeds type-detection limit")
@@ -131,10 +131,28 @@ func DetectFormatContext(ctx context.Context, reader io.ReaderAt, size int64, de
 	return detected, nil
 }
 
-func validatePDFStructure(reader io.ReaderAt, size int64, prefix []byte) error {
-	if len(prefix) < 9 || !validPDFVersion(prefix[5:8]) || !isPDFWhitespace(prefix[8]) {
+// PDFHeaderOffset locates the PDF marker within the first 1024 bytes.
+func PDFHeaderOffset(data []byte) int {
+	return bytes.Index(data[:min(len(data), 1024)], []byte("%PDF-"))
+}
+
+func validatePDFStructure(reader io.ReaderAt, size int64, prefix []byte, offset int) error {
+	header := prefix[offset:]
+	if len(header) < 9 || !validPDFVersion(header[5:8]) || !isPDFWhitespace(header[8]) {
 		return errors.New("PDF header is invalid")
 	}
+	// A prepended prefix leaves offsets relative to the header. Producers
+	// that wrote the prefix themselves may count from the start of the file.
+	if offset > 0 {
+		length := size - int64(offset)
+		if err := validatePDFXRef(io.NewSectionReader(reader, int64(offset), length), length, header); err == nil {
+			return nil
+		}
+	}
+	return validatePDFXRef(reader, size, prefix)
+}
+
+func validatePDFXRef(reader io.ReaderAt, size int64, prefix []byte) error {
 	tailLength := min(size, maxPDFTailBytes)
 	tailOffset := size - tailLength
 	tail := make([]byte, tailLength)
