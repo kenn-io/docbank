@@ -15,6 +15,7 @@ import (
 
 	"github.com/sqlc-dev/meyer/lexer"
 	"github.com/sqlc-dev/meyer/token"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/canonical"
@@ -233,9 +234,6 @@ func TestStorageSchemaVersionContract(t *testing.T) {
 	records, err := loadSchemaContracts("testdata/schema-contracts")
 	require.NoError(t, err)
 	require.NoError(t, checkNightlySchemaCoverage(records, currentStorageSchemaVersion, releasedStorageSchemaVersions))
-	if slices.Contains(releasedStorageSchemaVersions, currentStorageSchemaVersion) {
-		t.Skip("current schema version is released")
-	}
 	for _, driver := range v090UpgradeDrivers() {
 		t.Run(driver.name, func(t *testing.T) {
 			db := schemaContractDB(t, driver.driver, schemaSQL)
@@ -257,23 +255,20 @@ func checkNightlySchemaCoverage(records []schemaContract, current int, supported
 
 // A fixture stands in for the vaults users already have, so its layout must be
 // the one main recorded for that version. This catches a fixture saved after
-// the change that bumps the version.
+// the change that bumps the version, and a second record that would approve a
+// changed layout for a registered version.
 func TestReleasedSchemaFixturesMatchContracts(t *testing.T) {
 	t.Parallel()
 	records, err := loadSchemaContracts("testdata/schema-contracts")
 	require.NoError(t, err)
-	for version, fixture := range releasedSchemaFixtures {
-		if !slices.ContainsFunc(records, func(record schemaContract) bool { return record.Version == version }) {
-			continue // Records begin at version 48; older fixtures match release tags.
+	for _, record := range records {
+		fixture, registered := releasedSchemaFixtures[record.Version]
+		if !registered {
+			continue
 		}
 		for _, driver := range v090UpgradeDrivers() {
-			t.Run(fmt.Sprintf("v%d/%s", version, driver.name), func(t *testing.T) {
-				t.Parallel()
-				digest := schemaCatalogDigest(t, schemaContractDB(t, driver.driver, fixture))
-				require.True(t, slices.ContainsFunc(records, func(record schemaContract) bool {
-					return record.Version == version && record.Digest == digest
-				}), "fixture layout %s is not the recorded layout for schema %d; copy schema.sql from main before the bump", digest, version)
-			})
+			digest := schemaCatalogDigest(t, schemaContractDB(t, driver.driver, fixture))
+			assert.Equal(t, record.Digest, digest, "%s: the fixture for schema %d must have the layout main recorded; copy schema.sql from main before the bump", driver.name, record.Version)
 		}
 	}
 }

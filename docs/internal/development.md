@@ -247,7 +247,7 @@ JSONL cutover from an exact schema fixture, not an in-place migration
 ladder. Preserve the source database until the rebuilt current database has
 imported and validated logical authority and restored its physical pack catalog.
 
-An unreleased `currentStorageSchemaVersion` needs a record. Its layout hash
+Every `currentStorageSchemaVersion` needs a record. Its layout hash
 includes tables, views, triggers, and unique indexes. It excludes non-unique
 indexes and ignores SQL whitespace and comments while preserving token
 spellings. Run `go test -tags fts5 ./internal/store -run
@@ -266,7 +266,7 @@ file. If `main` already records that version, preserve its record, remove your
 old record, bump `currentStorageSchemaVersion`, rerun the test against the
 combined layout, and add the new record.
 
-Keep the record after release; the unreleased-version test then skips it.
+Keep the record after release. Registering a version does not lift its freeze.
 Before bumping past a version recorded on main from 51 onward, register it and
 add its exact fixture and cutover adapter, as described below. Releases and
 nightly builds follow the same rule.
@@ -274,9 +274,10 @@ nightly builds follow the same rule.
 A release needs no schema work, before or after its tag. The release tool tags
 only a `main` commit whose merge queue checks passed, and those checks already
 prove that its schema is safe to ship: the layout matches a record that later
-changes cannot edit, and the next bump fails without an exact fixture and a
-cutover adapter. Never make a required check depend on which release tags exist.
-A new tag would then fail pull requests that did not cause the problem.
+changes cannot edit, and the next bump fails without a matching fixture and a
+cutover adapter. Never make a check that runs on unrelated changes depend on
+which releases exist. A new release would then fail pull requests that did not
+cause the problem.
 
 The change that bumps past a version saves its exact `schema.sql` from `main`
 before the bump. If a release shipped the version, copy the file from the first
@@ -291,12 +292,15 @@ enforce the rules:
   record and requires every recorded version from 51 onward to be registered
   before a bump.
 - `TestReleasedSchemaFixturesMatchContracts` requires each fixture's layout to
-  match the record for its version.
+  match every record for its version, so a second record cannot approve a
+  changed layout. Non-unique indexes may differ: an upgrade rebuilds the
+  database and does not need the old ones.
 - `bash scripts/check-released-schemas.sh` requires each fixture named for a
   release to match that tag's `schema.sql` byte for byte. It reads only the tags
   that fixtures name and needs them in the local clone.
-- `TestReleasedSchemaFixturesMatchVersions` requires a bump when a released table,
-  trigger, view, or index changes, or when a unique index is added.
+- `TestReleasedSchemaFixturesMatchVersions` applies when the current version is
+  registered early. It requires a bump when a table, trigger, view, or index in
+  the fixture changes, or when a unique index is added.
   New non-unique indexes need no bump because startup creates them in place.
 - `TestEveryReleasedSchemaFixtureUpgrades` opens each fixture with the current
   binary, so bumping the schema fails until the released version has a cutover
@@ -2851,6 +2855,10 @@ that catch integration breakage between separately green PRs:
   schema fixtures with their tags.
 - `CI gate` (in `ci-pr.yml`): verifies CI success and preserves base schema
   records from the pull-request or merge-group base.
+
+`release-commands` (`Released commands`) runs only on pull requests that touch
+the docs it reads. It compares them with the latest release, so a new release
+can change its result.
 
 Merge groups skip `postgres` (PostgreSQL 16 and 18), `purego` (pure-Go SQLite
 with `CGO_ENABLED=0`), `macos`, and `windows` (all eight amd64 and arm64
