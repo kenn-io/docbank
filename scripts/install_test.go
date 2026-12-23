@@ -99,6 +99,38 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 	goodArchive := installerArchive(t, binaryName, []byte("new docbank\n"), true, false)
 	goodHash := fmt.Sprintf("%x", sha256.Sum256(goodArchive))
 
+	if runtime.GOOS == "windows" {
+		t.Run("upgrade while running", func(t *testing.T) {
+			fixture.set(goodArchive, fmt.Sprintf("%s  %s\n", goodHash, archiveName))
+			// Keep a real executable mapped until the installer returns.
+			shell, err := os.ReadFile(os.Getenv("ComSpec"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(destination, shell, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), destination, "/d", "/q")
+			stdin, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			output, installErr := runInstaller(t, server.URL, installDir)
+			_, writeErr := fmt.Fprintln(stdin, "exit 0")
+			_ = stdin.Close()
+			if err := cmd.Wait(); err != nil || writeErr != nil {
+				t.Fatalf("running binary did not survive upgrade: write: %v, wait: %v", writeErr, err)
+			}
+			if installErr != nil {
+				t.Fatalf("upgrading running binary: %v\n%s", installErr, output)
+			}
+			assertContent(t, destination, "new docbank\n")
+		})
+	}
+
 	tests := []struct {
 		name      string
 		archive   []byte
