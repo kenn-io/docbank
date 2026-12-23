@@ -10,14 +10,17 @@ import (
 )
 
 func TestDuplicateSuppressionChecks(t *testing.T) {
+	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
 	conn, err := s.db.Conn(ctx)
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() { require.NoError(t, conn.Close()) }()
 	reads := 0
 	require.NoError(t, conn.Raw(func(driver any) error {
-		return driver.(*sqlite3.SQLiteConn).RegisterFunc("count_check", func() int {
+		sqlite, ok := driver.(*sqlite3.SQLiteConn)
+		require.True(t, ok)
+		return sqlite.RegisterFunc("count_check", func() int {
 			reads++
 			return 1
 		}, false)
@@ -27,7 +30,7 @@ func TestDuplicateSuppressionChecks(t *testing.T) {
 	require.NoError(t, err)
 	tx, err := conn.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { require.NoError(t, tx.Rollback()) }()
 	form := ExtractionResult{BlobHash: fakeHash("ab"), Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: "plain"}
 	_, err = extractionResultSuppressedTx(ctx, tx, form)
 	require.NoError(t, err)
