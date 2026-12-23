@@ -746,18 +746,24 @@ func TestDocumentEventRestoreRetries(t *testing.T) {
 	for _, name := range []string{"listing", "page"} {
 		t.Run(name, func(t *testing.T) {
 			c := &restoreFailureCatalog{Store: openDocumentEventTestStore(t), failList: name == "listing"}
-			if !c.failList {
-				for i := range 26 {
-					file := string(rune('a'+i)) + ".txt"
-					node, err := c.CreateFile(t.Context(), c.RootID(), file, testDigest(file), 1, "text/plain")
-					require.NoError(t, err)
-					publishDocumentEventTestMetadata(t, c.Store, node.BlobHash, file, nil)
-				}
+			if c.failList {
+				node, err := c.CreateFile(t.Context(), c.RootID(), "pending.txt", testDigest("pending"), 1, "text/plain")
+				require.NoError(t, err)
+				publishDocumentEventTestMetadata(t, c.Store, node.BlobHash, "pending", nil)
+				require.NoError(t, RebuildDocumentEvents(t.Context(), c))
+				view, err := c.DocumentEventsForVersion(t.Context(), node.CurrentVersionID)
+				require.NoError(t, err)
+				requireEventKind(t, view.Events.Events, "vault_recorded")
+				return
+			}
+			for i := range 26 {
+				file := string(rune('a'+i)) + ".txt"
+				node, err := c.CreateFile(t.Context(), c.RootID(), file, testDigest(file), 1, "text/plain")
+				require.NoError(t, err)
+				publishDocumentEventTestMetadata(t, c.Store, node.BlobHash, file, nil)
 			}
 			require.NoError(t, RebuildDocumentEvents(t.Context(), c))
-			if name == "page" {
-				require.Equal(t, 2, c.pages)
-			}
+			require.Equal(t, 2, c.pages)
 		})
 	}
 }
