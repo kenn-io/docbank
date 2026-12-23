@@ -53,7 +53,7 @@ func (g *termRelationGroups) join(a, b string) {
 	}
 }
 
-func readTermReportFamilies(ctx context.Context, q metadataQuerier, budget report.Budget, frame *report.Frame, postgres bool) error {
+func readTermReportFamilies(ctx context.Context, q metadataQuerier, budget report.Budget, frame *report.Frame, postgres bool, records []termPackageRecord) error {
 	versionIDs := make([]string, len(frame.Members))
 	for i, member := range frame.Members {
 		versionIDs[i] = member.Identity.VersionID
@@ -215,6 +215,9 @@ func readTermReportFamilies(ctx context.Context, q metadataQuerier, budget repor
 		groups.join(parent.VersionID, child.VersionID)
 		childParents[child.VersionID]++
 	}
+	if err := groups.addPackageFamilies(ctx, budget, frame, records, incomplete, relationCount); err != nil {
+		return err
+	}
 	for versionID := range incomplete {
 		if _, connected := groups.parent[versionID]; connected {
 			incomplete[groups.root(versionID)] = true
@@ -266,4 +269,41 @@ func currentTermRelationIdentity(ctx context.Context, q metadataQuerier,
 		return report.Identity{}, false, ErrEmailCorrupt
 	}
 	return report.Identity{NodeID: nodeID, VersionID: versionID, SHA256: sha}, true, nil
+}
+
+func (g *termRelationGroups) addPackageFamilies(ctx context.Context, budget report.Budget, frame *report.Frame, records []termPackageRecord, incomplete map[string]bool, count int) error {
+	type key struct{ snapshot, occurrence string }
+	representatives := make(map[key]report.Identity, len(records))
+	for _, r := range records {
+		representatives[key{r.snapshot, r.member.OccurrenceID}] = r.representative
+	}
+	for _, r := range records {
+		if r.member.ParentOccurrenceID == "" {
+			continue
+		}
+		parent, found := representatives[key{r.snapshot, r.member.ParentOccurrenceID}]
+		if !found {
+			continue
+		}
+		child := r.representative
+		if count == 100000 {
+			return fmt.Errorf("%w: report family relation limit exceeded", report.ErrReportLimit)
+		}
+		count++
+		if parent.NodeID == 0 || child.NodeID == 0 {
+			if parent.NodeID != 0 {
+				incomplete[parent.VersionID] = true
+			}
+			if child.NodeID != 0 {
+				incomplete[child.VersionID] = true
+			}
+			continue
+		}
+		if _, err := budget.Reserve(ctx, 512); err != nil {
+			return err
+		}
+		frame.Relations = append(frame.Relations, report.Relation{Parent: parent, Child: child, EvidenceID: r.snapshot + "#" + r.member.OccurrenceID, EvidenceSHA256: r.checksum})
+		g.join(parent.VersionID, child.VersionID)
+	}
+	return nil
 }

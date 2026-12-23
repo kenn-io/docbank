@@ -359,3 +359,24 @@ func TestVerifyBundleSelectedMembership(t *testing.T) {
 		})
 	}
 }
+
+func TestBundleAttachmentOnOtherRecordFile(t *testing.T) {
+	frame := oracleFrame()
+	frame.Members = frame.Members[:3]
+	frame.Members[0].RecordID = "v1"
+	frame.Members[1].RecordID = "v1"
+	frame.Relations = frame.Relations[1:2]
+	budget := NewBudget(4 << 20)
+	defer func() { _ = budget.Close() }()
+	result, err := Calculate(t.Context(), budget, frame)
+	if err != nil || result.Counts[0].HitsPlusFamily != 2 {
+		t.Fatalf("counts=%+v err=%v", result.Counts, err)
+	}
+	packet, err := BuildBundle(t.Context(), budget, result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyBundle(t.Context(), budget, bytes.NewReader(packet), int64(len(packet))); err != nil {
+		t.Fatal(err)
+	}
+}

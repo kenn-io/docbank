@@ -182,7 +182,7 @@ func (s *Store) MaterializeTermReportFrame(
 				return err
 			}
 		}
-		if err := readTermReportFamilies(ctx, q, budget, &frame, postgres); err != nil {
+		if err := readTermReportFamilies(ctx, q, budget, &frame, postgres, records); err != nil {
 			return err
 		}
 		return nil

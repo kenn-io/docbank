@@ -314,9 +314,12 @@ Docbank evaluates the whole expression against each file. For example,
 another contains beta. A file edited after import counts separately.
 With **Selected documents**, each file you pick counts separately.
 
-Document families come from stored email parent and child evidence, while a
-document without a family is a singleton. Family expansion stays within your
-selected source scope and each row's date range.
+Email attachments and parent links in a production's load file form families.
+Selected files from the same record also belong to one family. A family label
+alone doesn't link records. A record without links counts as its own family.
+Family expansion stays within your selected source scope and each row's date
+range. If all files of a linked parent or attachment are trashed or replaced,
+the surviving family has incomplete coverage.
 
 The ZIP includes every relationship group connected to your selected documents.
 When needed to preserve grouping, it also includes connected documents outside

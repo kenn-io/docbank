@@ -139,3 +139,66 @@ func packageReportDates(records []loadfile.Record, mapping *loadfile.Mapping) {
 		{Source: "PRIVATE_TIME", SourceOrdinal: new(4), Canonical: new("loadfile.time.sent"), Sensitive: true},
 	}
 }
+
+func TestPackageTermReportFamilies(t *testing.T) {
+	t.Parallel()
+	checkPackageReportFamilies(t, sqlitePackageImportCatalog)
+}
+
+func TestPackageTermReportFamiliesPostgres(t *testing.T) {
+	t.Parallel()
+	checkPackageReportFamilies(t, postgresPackageReportCatalog)
+}
+
+func checkPackageReportFamilies(t *testing.T, open openPackageImportCatalog) {
+	t.Helper()
+	env := importReportRecords(t, open, loadfile.Family{}, loadfile.Family{ParentDocID: "DOC-A"}, loadfile.Family{ParentDocID: "DOC-A"})
+	ctx := t.Context()
+	members, err := env.Catalog.SnapshotMembers(ctx, mustPackage(t, env).SnapshotID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, members, 3)
+	dirs, err := env.Catalog.Children(ctx, env.Catalog.RootID())
+	require.NoError(t, err)
+	nodes, err := env.Catalog.Children(ctx, dirs[0].ID)
+	require.NoError(t, err)
+	files := make(map[string]store.Node)
+	for _, n := range nodes {
+		files[n.CurrentVersionID] = n
+	}
+	var records [3][]report.Identity
+	for i, m := range members {
+		for _, rep := range m.Representations {
+			if rep.ContentVersionID == "" {
+				continue
+			}
+			n := files[rep.ContentVersionID]
+			records[i] = append(records[i], report.Identity{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash})
+		}
+		require.Len(t, records[i], 2)
+	}
+	req := packageReportRequest(`"document B"`)
+	result := packageReport(t, env, req)
+	require.Equal(t, int64(1), result.Counts[0].Hits)
+	require.Equal(t, int64(3), result.Counts[0].HitsPlusFamily)
+	req.AllDocuments = false
+	req.CollectionIDs = []string{mustPackage(t, env).IngestID}
+	require.Equal(t, int64(3), packageReport(t, env, req).Counts[0].HitsPlusFamily)
+	req.CollectionIDs = nil
+	for _, selection := range [][]report.Identity{{records[0][0], records[1][0]}, {records[1][0], records[2][0]}, records[1]} {
+		req.SelectedDocuments = &report.SelectedDocuments{Documents: selection}
+		result = packageReport(t, env, req)
+		require.Equal(t, int64(2), result.Counts[0].HitsPlusFamily)
+		require.Zero(t, result.Frame.Coverage.IncompleteFamilies)
+	}
+	for i, record := range []int{2, 0} {
+		for _, id := range records[record] {
+			_, _, err := env.Catalog.Trash(ctx, id.NodeID, files[id.VersionID].Revision)
+			require.NoError(t, err)
+		}
+		result = packageReport(t, env, packageReportRequest(`"document B"`))
+		require.Equal(t, int64(2-i), result.Frame.Coverage.IncompleteFamilies)
+		require.Equal(t, int64(2-i), result.Counts[0].HitsPlusFamily)
+		result = packageReport(t, env, req)
+		require.Equal(t, int64(2), result.Frame.Coverage.IncompleteFamilies)
+	}
+}
