@@ -154,7 +154,7 @@ func TestValidateVendorFileColumns(t *testing.T) {
 		{Column: "BEGBATES", Raw: "DOC-A"},
 		{Column: "NATIVELINK", Ordinal: 1, Raw: `NATIVES\DOC-A.pdf`},
 		{Column: "TEXTLINK", Ordinal: 2, Raw: "VOL001/TEXT/DOC-A.txt"},
-		{Column: "OTHER", Ordinal: 3, Raw: `VOL001\TEXT\DOC-B.txt`},
+		{Column: "OTHER", Ordinal: 3, Raw: `.\vol001\text\doc-b.TXT`},
 		{Column: "NOTES", Ordinal: 4, Raw: "absent.txt"},
 		{Column: "FOLDER", Ordinal: 5, Raw: "VOL001/NATIVES"},
 		{Column: "FILEPATH", Ordinal: 6, Raw: "VOL001/NATIVES/DOC-A.pdf"},

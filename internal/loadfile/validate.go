@@ -166,10 +166,15 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 }
 
 func warnFileColumns(ctx context.Context, in ValidateInput, volumes map[string]Volume, files []FileRef, addDiagnostic func(Diagnostic) error) error {
-	imported := make(map[string]bool, len(files))
+	unimported := make(map[string]bool)
+	for name, info := range in.Resolver.inventory {
+		if info.Mode().IsRegular() {
+			unimported[strings.ToLower(name)] = true
+		}
+	}
 	for _, file := range files {
 		if name, err := in.Resolver.nameFor(volumes[file.Volume], file.RelPath); err == nil && file.Status == "available" {
-			imported[name] = true
+			delete(unimported, strings.ToLower(name))
 		}
 	}
 	type sourceColumn struct {
@@ -177,11 +182,9 @@ func warnFileColumns(ctx context.Context, in ValidateInput, volumes map[string]V
 		ordinal int
 	}
 	warned := make(map[sourceColumn]bool)
-	// A bare value can only name a file at the root of a single volume.
-	rootPrefix := ""
-	if len(in.Volumes) == 1 {
-		root := in.Resolver.volumeRoot(in.Volumes[0])
-		rootPrefix = strings.ReplaceAll(root, `\`, "/") + "/"
+	folded := make(map[string]Volume, len(volumes))
+	for name, volume := range volumes {
+		folded[strings.ToLower(name)] = volume
 	}
 	for _, record := range in.Records {
 		if err := ctx.Err(); err != nil {
@@ -189,16 +192,17 @@ func warnFileColumns(ctx context.Context, in ValidateInput, volumes map[string]V
 		}
 		for _, field := range record.Fields {
 			key := sourceColumn{record.LoadFile, field.Ordinal}
-			if field.Canonical != "" || field.Raw == "" {
+			if field.Canonical != "" || field.Raw == "" || warned[key] {
 				continue
 			}
-			if warned[key] || (!strings.ContainsAny(field.Raw, `/\`) && (rootPrefix == "" || in.Resolver.inventory[rootPrefix+field.Raw] == nil)) {
+			ref := FileRef{RelPath: strings.ToLower(field.Raw)}
+			normalizeReference(&ref, in.Volumes, folded)
+			volume, ok := folded[strings.ToLower(ref.Volume)]
+			if !ok {
 				continue
 			}
-			ref := FileRef{RelPath: field.Raw}
-			normalizeReference(&ref, in.Volumes, volumes)
-			name, err := in.Resolver.nameFor(volumes[ref.Volume], ref.RelPath)
-			if err != nil || imported[name] || !in.Resolver.inventory[name].Mode().IsRegular() {
+			root := strings.ReplaceAll(in.Resolver.volumeRoot(volume), `\`, "/")
+			if !unimported[strings.ToLower(root)+"/"+ref.RelPath] {
 				continue
 			}
 			d := packageDiagnostic("unmapped_file", record, fmt.Sprintf("Column %q refers to a file Docbank won't import. If you used a --map file, map the column there. Otherwise, rename it in the load file to NATIVELINK for original documents or TEXTLINK for extracted text.", field.Column))

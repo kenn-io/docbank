@@ -119,14 +119,27 @@ func TestApplyMappingRejectsConflictingConventionalColumns(t *testing.T) {
 	}
 }
 
-func TestApplyMappingDeduplicatesPathsWithinRole(t *testing.T) {
+func TestNormalizeFileReferencesPackagePrefixes(t *testing.T) {
+	records := []Record{{Files: []FileRef{
+		{RelPath: "./DISC/a.txt"}, {RelPath: `\DISC\b.txt`},
+		{RelPath: "../a.txt"}, {RelPath: `\\server\share`},
+	}}}
+	NormalizeFileReferences(records, []Volume{{Name: "DISC"}, {Name: "OTHER"}})
+	assert.Equal(t, []FileRef{
+		{Volume: "DISC", RelPath: "a.txt"}, {Volume: "DISC", RelPath: "b.txt"},
+		{RelPath: "../a.txt"}, {RelPath: "/server/share"},
+	}, records[0].Files)
+}
+
+func TestNormalizeFileReferencesDeduplicatesPathsWithinRole(t *testing.T) {
 	records := []Record{{Fields: []Field{
 		{Column: "NATIVE", Raw: `files\a.txt`},
-		{Column: "NATIVELINK", Ordinal: 1, Raw: "files/a.txt"},
+		{Column: "NATIVELINK", Ordinal: 1, Raw: "DISC/files/a.txt"},
 		{Column: "TEXTLINK", Ordinal: 2, Raw: "files/a.txt"},
 	}}}
 	_, err := ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
 	require.NoError(t, err)
+	NormalizeFileReferences(records, []Volume{{Name: "DISC"}})
 	require.Len(t, records[0].Files, 2)
 	assert.Equal(t, `files\a.txt`, records[0].Files[0].Declared)
 	assert.Equal(t, "supplied_text", records[0].Files[1].Role)

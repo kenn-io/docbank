@@ -208,13 +208,7 @@ func appendMappedFile(record *Record, role, declared string) {
 	if declared == "" {
 		return
 	}
-	clean := strings.ReplaceAll(declared, `\`, "/")
-	for _, file := range record.Files {
-		if file.Role == role && file.RelPath == clean {
-			return
-		}
-	}
-	record.Files = append(record.Files, FileRef{Role: role, RelPath: clean, Declared: declared, Status: "available"})
+	record.Files = append(record.Files, FileRef{Role: role, RelPath: declared, Declared: declared, Status: "available"})
 }
 
 // NormalizeFileReferences binds declared paths to the actual volume catalog.
@@ -226,15 +220,24 @@ func NormalizeFileReferences(records []Record, volumes []Volume) {
 	}
 	for recordIndex := range records {
 		record := &records[recordIndex]
-		for fileIndex := range record.Files {
-			ref := &record.Files[fileIndex]
-			normalizeReference(ref, volumes, byName)
+		files := record.Files[:0]
+	refs:
+		for _, ref := range record.Files {
+			normalizeReference(&ref, volumes, byName)
+			for _, file := range files {
+				if file.Role == ref.Role && file.Volume == ref.Volume && file.RelPath == ref.RelPath {
+					continue refs
+				}
+			}
+			files = append(files, ref)
 		}
+		record.Files = files
 	}
 }
 
 func normalizeReference(ref *FileRef, volumes []Volume, byName map[string]Volume) {
 	ref.RelPath = strings.ReplaceAll(ref.RelPath, `\`, "/")
+	ref.RelPath = strings.TrimPrefix(strings.TrimPrefix(ref.RelPath, "./"), "/")
 	first, rest, found := strings.Cut(ref.RelPath, "/")
 	if _, known := byName[first]; found && known {
 		ref.Volume, ref.RelPath = first, rest
