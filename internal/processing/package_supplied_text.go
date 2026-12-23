@@ -26,8 +26,6 @@ import (
 const packageSuppliedTextMaxBytes = 4 << 20
 const packageSuppliedTextCredential = "credential:" + "package-local"
 
-var errEmptyNative = errors.New("native file is empty")
-
 // PublishPackageSuppliedText attaches one sender-provided text rendition to
 // the exact primary content version. A text-only record uses its supplied text
 // as both source and text; a native and its supplied text retain separate
@@ -58,7 +56,7 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	if err != nil {
 		return "", fmt.Errorf("invalid native media type: %w", err)
 	}
-	family, filename := suppliedTextNativeFormat(mediaType)
+	family := suppliedTextNativeFormat(mediaType)
 	decode, err := loadfile.Decoder(encoding)
 	if err != nil {
 		return "", err
@@ -79,9 +77,6 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	}
 	if len(decoded) > packageSuppliedTextMaxBytes || strings.TrimSpace(string(decoded)) == "" {
 		return "", errors.New("supplied text is empty or exceeds publication limit")
-	}
-	if sealedSource.Size == 0 {
-		return "", errEmptyNative
 	}
 	evidencePolicy, err := document.NewEvidencePolicy(packageSuppliedTextMaxBytes)
 	if err != nil {
@@ -120,7 +115,7 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	}
 	for range 3 {
 		generation, publishErr := publishPackageSuppliedText(ctx, catalog, blobs, provider, profileValue, profile,
-			sealedSource, family, mediaType, filename, binding)
+			sealedSource, family, mediaType, binding)
 		if !errors.Is(publishErr, store.ErrLexicalGenerationStale) {
 			return generation, publishErr
 		}
@@ -148,7 +143,7 @@ func (u *packageSuppliedUpload) Metadata() document.AuthorizedUploadMetadata { r
 func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs *blob.Store,
 	provider *plaintext.SuppliedTextProvider, profileValue document.ProcessingProfileV1,
 	profile store.ProcessingProfileRecord, source store.ContentVersion,
-	family, mediaType, filename, binding string,
+	family, mediaType, binding string,
 ) (string, error) {
 	stream, size, err := blobs.OpenStreamContext(ctx, source.BlobHash)
 	if err != nil {
@@ -158,7 +153,7 @@ func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 		return "", errors.Join(errors.New("native bytes differ from sealed version"), stream.Close())
 	}
 	metadata := document.AuthorizedUploadMetadata{
-		Filename: filename, MediaFamily: family, MediaType: mediaType,
+		Filename: "source", MediaFamily: family, MediaType: mediaType,
 		ByteLength: source.Size, SHA256: source.BlobHash,
 		CapabilityRecordChecksum: renditionBytesSHA256([]byte("package-supplied-text-capability/v1\x00" + binding)),
 		ProviderMetadataChecksum: renditionBytesSHA256([]byte("package-supplied-text-metadata/v1\x00" + binding)),
@@ -332,11 +327,11 @@ func packageSuppliedTextProfile(descriptor document.RenditionDescriptor, binding
 	}
 }
 
-func suppliedTextNativeFormat(mediaType string) (family, filename string) {
+func suppliedTextNativeFormat(mediaType string) string {
 	for _, format := range document.FormatMetadataCatalog() {
 		if format.MediaType == mediaType && document.ValidEvidenceFamily(format.Family) {
-			return format.Family, "source"
+			return format.Family
 		}
 	}
-	return "text", "source"
+	return "text"
 }

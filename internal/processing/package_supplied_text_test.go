@@ -54,8 +54,9 @@ func TestPackageSuppliedTextNativeFamily(t *testing.T) {
 	for mediaType, want := range map[string]string{
 		"application/pdf": "pdf", "image/tiff": "image", "text/plain": "text", "application/json": "structured",
 		"image/jpeg": "image", "application/msword": "word", "text/csv": "spreadsheet", "message/rfc822": "mail", "application/zip": "text", "application/octet-stream": "text",
+		"audio/mpeg": "audio", "video/mp4": "video", "image/x-custom": "image",
 	} {
-		family, _ := suppliedTextNativeFormat(mediaType)
+		family := suppliedTextNativeFormat(mediaType)
 		require.Equal(t, want, family, mediaType)
 	}
 }

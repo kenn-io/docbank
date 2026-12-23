@@ -724,9 +724,7 @@ imported, gap, and total counts along with the operation ID.
 referenced files become unavailable after preflight, though blocking preflight
 diagnostics must still be resolved. Without this option, the worker verifies
 every declared file before creating document entries. **Index package-supplied
-text** makes the sender's text files searchable. If the original file
-is empty, Docbank keeps both files, reports the unindexed text as a gap, and
-finishes the job as `partial`.
+text** makes the sender's text files searchable.
 
 Browser source metadata omits fields marked sensitive by the retained mapping,
 and compact Map-projection rows include latitude and longitude when map tiles

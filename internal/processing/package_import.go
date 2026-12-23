@@ -316,7 +316,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 	}
 	var stager *packageStager
 	var inputs [][]packageFileInput
-	committed, rejected, gaps := 0, 0, 0
+	committed, gaps := 0, 0
 	committedDocuments := make(map[string]bool, len(manifest.Records))
 	for index, record := range manifest.Records {
 		if err := ctx.Err(); err != nil {
@@ -378,14 +378,11 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 			}
 			committed++
 			committedDocuments[record.DocID] = true
-		} else {
-			rejected++
-			if len(data.Gaps) == 0 {
-				gaps++
-			}
+		} else if len(data.Gaps) == 0 {
+			gaps++
 		}
 	}
-	if committed == 0 || rejected > 0 && !work.AcceptPartial {
+	if committed == 0 || gaps > 0 && !work.AcceptPartial {
 		return store.ErrPackageConflict
 	}
 	familyIDs, err = packageFamilyIDs(pkg.PackageID, manifest.Records, keys, committedDocuments)
@@ -860,10 +857,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	if member.ContentVersionID != "" {
 		contentVersionID = member.ContentVersionID
 		if indexSuppliedText {
-			err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, &member)
-			if errors.Is(err, errEmptyNative) {
-				gaps = append(gaps, record.DocID+": supplied text not indexed because the native file is empty")
-			} else if err != nil {
+			if err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, &member); err != nil {
 				return store.PackageImportReceipt{}, err
 			}
 		}
