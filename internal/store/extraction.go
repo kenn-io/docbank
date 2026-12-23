@@ -407,7 +407,7 @@ func (s *Store) PendingTextExtractions(
 		WHERE EXISTS(
 		  SELECT 1
 		  FROM content_versions v
-		  JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id
+		  JOIN nodes n ON n.current_version_id=v.version_id
 		  JOIN text_searchable_versions sv ON sv.version_id=v.version_id
 		  WHERE v.blob_hash=q.blob_hash
 		)

@@ -671,9 +671,7 @@ as both `page.html` and `page.txt`, both match the HTML file's text, even if
 `page.html` is in the trash. If HTML conversion fails, all identical copies
 lose their search text.
 
-Upgrading doesn't reindex HTML files that already have search text. To search
-the page's text instead of its source, add a copy under a new name ending in
-`.html` or `.htm`, or add a copy in another folder.
+Upgrading doesn't reindex HTML files that already have search text.
 
 A separate `extract:email` job handles files imported as `message/rfc822`. It
 preserves the raw message and canonical MIME inventory, then indexes the outer
