@@ -2684,6 +2684,10 @@ each on a native Linux runner. The pipeline sets `VERSION`, `OCI_VERSION`,
 file names stable, and keep the binary's version string the same as in the
 native archives.
 
+The final stage is distroless: it has no shell, so create files and directories
+in the build stage and copy them in. The default target is the stock image. The
+`compose` target adds the first `config.toml` for `deploy/compose`.
+
 To export both archives locally, use a builder that can write OCI archives for
 both architectures, such as a `docker-container` builder:
 
