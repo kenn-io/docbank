@@ -35,22 +35,17 @@ func TestPackageSuppliedTextPublishesExactVersionAndSearchableEvidence(t *testin
 	require.Equal(t, textNode.BlobHash, separate.BlobHash)
 }
 
-func TestPackageSuppliedTextRejectsUnsupportedNativeBeforePublication(t *testing.T) {
+func TestPackageSuppliedTextIndexesJPEGNative(t *testing.T) {
 	t.Parallel()
-	// Accepting a native format the provider does not declare would attach a
-	// searchable rendition without a valid provider capability.
 	f := newPublicationFixture(t)
 	node := storeFile(t, f.catalog, f.blobs, "source.jpg", []byte("synthetic image bytes"), "image/jpeg")
 	source := mustVersion(t, f.catalog, node.CurrentVersionID)
-	_, err := PublishPackageSuppliedText(t.Context(), f.catalog, f.blobs,
-		uuid.NewString(), "row-2", source, source, "utf-8")
-	require.ErrorContains(t, err, "unsupported native media type")
-	// A valid distinct text version still cannot authorize this native.
 	textNode := storeFile(t, f.catalog, f.blobs, "sender.txt", []byte("unicorn text"), "text/plain")
 	textVersion := mustVersion(t, f.catalog, textNode.CurrentVersionID)
-	_, err = PublishPackageSuppliedText(t.Context(), f.catalog, f.blobs,
+	_, err := PublishPackageSuppliedText(t.Context(), f.catalog, f.blobs,
 		uuid.NewString(), "row-2", source, textVersion, "utf-8")
-	require.ErrorContains(t, err, "unsupported native media type")
+	require.NoError(t, err)
 	hits := mustSearchPage(t, f.catalog, "unicorn")
-	require.Empty(t, hits)
+	require.Len(t, hits, 1)
+	require.Equal(t, source.ID, hits[0].Node.CurrentVersionID)
 }

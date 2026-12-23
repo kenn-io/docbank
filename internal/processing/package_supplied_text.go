@@ -67,7 +67,7 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	case "application/json":
 		family, filename = "structured", "source.json"
 	default:
-		return "", fmt.Errorf("unsupported native media type %q for supplied text", mediaType)
+		family, filename = "text", "source"
 	}
 	decode, err := loadfile.Decoder(encoding)
 	if err != nil {
@@ -103,9 +103,11 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	if err != nil {
 		return "", err
 	}
-	provider, err := plaintext.NewSuppliedTextProvider(plaintext.SuppliedTextProfile{Source: packageSuppliedSource{
-		digest: sealedSource.BlobHash, text: string(decoded),
-	}, SourceBinding: binding, MaxDocumentChars: packageSuppliedTextMaxBytes})
+	provider, err := plaintext.NewSuppliedTextProvider(plaintext.SuppliedTextProfile{
+		NativeFormat:  document.RenditionFormatCapability{MediaFamily: family, MediaType: mediaType, InputKind: document.RenditionInputOriginalFile},
+		Source:        packageSuppliedSource{digest: sealedSource.BlobHash, text: string(decoded)},
+		SourceBinding: binding, MaxDocumentChars: packageSuppliedTextMaxBytes,
+	})
 	if err != nil {
 		return "", err
 	}

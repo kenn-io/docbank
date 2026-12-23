@@ -102,6 +102,7 @@ func TestSuppliedTextProviderIdentityAndFormats(t *testing.T) {
 	base := SuppliedTextProfile{Source: &countingSource{}, SourceBinding: strings.Repeat("a", 64), MaxDocumentChars: 100}
 	first, err := NewSuppliedTextProvider(base)
 	require.NoError(t, err)
+	base.NativeFormat = first.Descriptor().SupportedFormats[0]
 	repeat, err := NewSuppliedTextProvider(base)
 	require.NoError(t, err)
 	require.Equal(t, first.Descriptor(), repeat.Descriptor())
@@ -132,10 +133,12 @@ func TestSuppliedTextProviderIdentityAndFormats(t *testing.T) {
 func TestSuppliedTextRendersEveryDeclaredFormat(t *testing.T) {
 	for _, format := range []struct{ family, mediaType string }{
 		{"pdf", "application/pdf"}, {"image", "image/tiff"},
-		{"text", "text/plain"}, {"structured", "application/json"},
+		{"text", "text/plain"}, {"structured", "application/json"}, {"text", "message/rfc822"},
 	} {
 		t.Run(format.mediaType, func(t *testing.T) {
-			provider, err := NewSuppliedTextProvider(SuppliedTextProfile{Source: &countingSource{text: document.SuppliedText{Provider: "package", Text: "sender text"}}, SourceBinding: strings.Repeat("a", 64), MaxDocumentChars: 100})
+			provider, err := NewSuppliedTextProvider(SuppliedTextProfile{
+				NativeFormat: document.RenditionFormatCapability{MediaFamily: format.family, MediaType: format.mediaType, InputKind: document.RenditionInputOriginalFile},
+				Source:       &countingSource{text: document.SuppliedText{Provider: "package", Text: "sender text"}}, SourceBinding: strings.Repeat("a", 64), MaxDocumentChars: 100})
 			require.NoError(t, err)
 			upload := newSuppliedTestUpload(format.family, format.mediaType)
 			result, err := document.RenderRendition(t.Context(), provider, upload, suppliedTestAuthorization(provider.Descriptor(), upload.Metadata()))

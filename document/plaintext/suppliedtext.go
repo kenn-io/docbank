@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"go.kenn.io/docbank/document"
@@ -29,6 +30,7 @@ type SuppliedTextSource interface {
 
 // SuppliedTextProfile fixes one occurrence binding and one evidence policy.
 type SuppliedTextProfile struct {
+	NativeFormat     document.RenditionFormatCapability
 	Source           SuppliedTextSource
 	SourceBinding    string
 	MaxDocumentChars int
@@ -79,17 +81,21 @@ func NewSuppliedTextProvider(profile SuppliedTextProfile) (*SuppliedTextProvider
 	}
 	policyInput := append([]byte(suppliedTextProfileVersion+"\x00"), identity...)
 	policyDigest := sha256.Sum256(policyInput)
+	formats := []document.RenditionFormatCapability{
+		{MediaFamily: "pdf", MediaType: "application/pdf", InputKind: document.RenditionInputOriginalFile},
+		{MediaFamily: "image", MediaType: "image/tiff", InputKind: document.RenditionInputOriginalFile},
+		{MediaFamily: "text", MediaType: "text/plain", InputKind: document.RenditionInputOriginalFile},
+		{MediaFamily: "structured", MediaType: "application/json", InputKind: document.RenditionInputOriginalFile},
+	}
+	if profile.NativeFormat != (document.RenditionFormatCapability{}) && !slices.Contains(formats, profile.NativeFormat) {
+		formats = append(formats, profile.NativeFormat)
+	}
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
 		ID:                suppliedTextProviderID,
 		ContractVersion:   document.RenditionProviderContractVersion,
 		PolicyFingerprint: hex.EncodeToString(policyDigest[:]),
 		TrustBoundary:     document.RenditionTrustLocalProcess,
-		SupportedFormats: []document.RenditionFormatCapability{
-			{MediaFamily: "pdf", MediaType: "application/pdf", InputKind: document.RenditionInputOriginalFile},
-			{MediaFamily: "image", MediaType: "image/tiff", InputKind: document.RenditionInputOriginalFile},
-			{MediaFamily: "text", MediaType: "text/plain", InputKind: document.RenditionInputOriginalFile},
-			{MediaFamily: "structured", MediaType: "application/json", InputKind: document.RenditionInputOriginalFile},
-		},
+		SupportedFormats:  formats,
 		ReturnsStructured: true,
 		ArtifactRoles:     []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
 	})

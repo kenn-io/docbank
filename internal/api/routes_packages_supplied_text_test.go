@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -105,7 +106,7 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	volume := filepath.Join(root, "VOL001")
 	require.NoError(t, os.Mkdir(volume, 0o700))
 	const nativeB = "\x00\x01\x02\x03"
-	const suppliedB = "Synthetic supplied text B\n"
+	suppliedB := strings.Repeat("B", (4<<20)+1)
 	files := map[string]string{
 		"A.txt":          "Synthetic native document A\n",
 		"A-supplied.txt": "Synthetic supplied text A\n",
@@ -139,9 +140,7 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	})
 	require.NoError(t, err)
 	_, err = worker.ProcessOnce(ctx)
-	// Both B representations are staged before supplied-text indexing rejects
-	// the unsupported native type. No worker error is injected by this test.
-	require.ErrorContains(t, err, "unsupported native media type")
+	require.ErrorContains(t, err, "supplied text exceeds publication limit")
 	statusResponse := srv.get(t, "/api/v1/packages/imports/"+request.OperationID)
 	require.Equal(t, http.StatusOK, statusResponse.Code, statusResponse.Body.String())
 	var status api.PackageImportJob
@@ -210,4 +209,65 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	require.Equal(t, first.ContentVersionID, validPage.Items[0].ContentVersionID)
 	page := checkPackageReceipts(t, srv, catalog, job.PackageID, 0, secondKey, true, "DOC-A")
 	require.Equal(t, first.ContentVersionID, page.Items[0].ContentVersionID)
+}
+
+func TestPackageImportIndexesSuppliedTextAcrossNativeFormats(t *testing.T) {
+	t.Parallel()
+	srv, catalog := newPackageTestServer(t)
+	root := t.TempDir()
+	volume := filepath.Join(root, "VOL001")
+	require.NoError(t, os.Mkdir(volume, 0o700))
+	records := []struct{ name, native, term string }{
+		{"budget.xlsx", "PK\x03\x04\x00sheet", "oakwood"},
+		{"letter.docx", "PK\x03\x04\x00letter", "birchwood"},
+		{"message.eml", "Subject: Synthetic\r\n\r\nMessage", "pinewood"},
+		{"unknown.bin", "\x00\x01\x02", "rosewood"},
+		{"last.txt", "Last native", "cedarwood"},
+	}
+	var dat strings.Builder
+	dat.WriteString("þDOCIDþ\x14þNATIVEþ\x14þTEXTþ\r\n")
+	for i, record := range records {
+		fmt.Fprintf(&dat, "þDOC-%dþ\x14þ%sþ\x14þ%d.txtþ\r\n", i, record.name, i)
+		require.NoError(t, os.WriteFile(filepath.Join(volume, record.name), []byte(record.native), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(volume, fmt.Sprintf("%d.txt", i)), []byte(record.term), 0o600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(volume, "records.dat"), []byte(dat.String()), 0o600))
+	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
+	}))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var preview api.PackagePreflight
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
+	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/",
+		Name: "mixed-natives", IndexSuppliedText: true, OperationID: uuid.NewString()}
+	admitted := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+	require.Equal(t, http.StatusAccepted, admitted.Code, admitted.Body.String())
+	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
+	})
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	status := srv.get(t, "/api/v1/packages/imports/"+request.OperationID)
+	require.Equal(t, http.StatusOK, status.Code, status.Body.String())
+	var job api.PackageImportJob
+	require.NoError(t, json.Unmarshal(status.Body.Bytes(), &job))
+	require.Equal(t, "complete", job.State)
+	require.Equal(t, len(records), job.Committed)
+	require.Zero(t, job.GapCount)
+	for i, record := range records {
+		key, err := store.PackageRecordKey("records.dat", i+2, fmt.Sprintf("DOC-%d", i))
+		require.NoError(t, err)
+		head, err := catalog.PackageImportHead(t.Context(), job.PackageID, key)
+		require.NoError(t, err)
+		search := srv.get(t, "/api/v1/search?q="+record.term)
+		require.Equal(t, http.StatusOK, search.Code, search.Body.String())
+		var report api.SearchReport
+		require.NoError(t, json.Unmarshal(search.Body.Bytes(), &report))
+		require.Len(t, report.Hits, 1)
+		require.Equal(t, head.ContentVersionID, report.Hits[0].Node.CurrentVersionID)
+		require.Equal(t, testHash(record.native), report.Hits[0].Node.BlobHash)
+	}
+	require.NoError(t, catalog.ValidateMetadata(t.Context()))
 }
