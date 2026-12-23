@@ -1262,7 +1262,7 @@ func resolveRendition(ctx context.Context, lease *daemonLease, raw []byte) (any,
 		return c.ResolveRenditions(ctx, q)
 	})
 	if err != nil {
-		return nil, err
+		return nil, processingProfileGuidance(ctx, lease, err)
 	}
 	return struct {
 		api.RenditionResolutionPage
