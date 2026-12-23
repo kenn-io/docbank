@@ -842,6 +842,15 @@ func (s *Store) Exists(ctx context.Context, hash string) (bool, error) {
 	return false, err
 }
 
+// HasLoose reports, without syncing, whether written bytes are still loose.
+func (s *Store) HasLoose(hash string, size int64) (bool, error) {
+	_, found, err := s.loose.Verify(packstore.Hash(hash), size, packstore.VerifyTypeAndSize, packstore.AtomicPublication)
+	if err != nil {
+		return false, fmt.Errorf("checking loose blob %s: %w", hash, err)
+	}
+	return found, nil
+}
+
 // Remove deletes the canonical loose copy durably. Packed authority, if any,
 // remains until the application removes its catalog mapping transactionally.
 func (s *Store) Remove(hash string) error {

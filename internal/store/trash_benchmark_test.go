@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"path/filepath"
@@ -169,4 +170,108 @@ func BenchmarkRestoreNameCollision(b *testing.B) {
 			}
 		})
 	}
+}
+
+// BenchmarkVersionDeletionLinkedRecords deletes a fixed number of documents or
+// old versions while live documents hold a growing number of package, people,
+// custodian, media, and page records. Synthetic rows are created outside the timer.
+func BenchmarkVersionDeletionLinkedRecords(b *testing.B) {
+	const removed = 50
+	for _, documents := range []int{5000, 50000} {
+		b.Run(fmt.Sprintf("documents=%d", documents), func(b *testing.B) {
+			ctx := b.Context()
+			s := newTestStore(b)
+			seed, err := s.CreateFile(ctx, s.RootID(), "seed.txt", fakeHash("a1"), 1, "text/plain")
+			require.NoError(b, err)
+			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+				if err := bulkBenchmarkFileVersionsTx(ctx, tx, seed, seed.ID, documents); err != nil {
+					return err
+				}
+				return seedBenchmarkLinkedRecordsTx(ctx, tx, seed)
+			}))
+			b.Run("trash-empty", func(b *testing.B) {
+				for b.Loop() {
+					b.StopTimer()
+					require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+						for i := range removed {
+							node, _, err := s.createFileTx(ctx, tx, s.RootID(), fmt.Sprintf("trash-%d.txt", i), fakeHash("b2"), 1, "text/plain")
+							if err != nil {
+								return err
+							}
+							if err := s.trashNodeTx(ctx, tx, node, nowRFC3339()); err != nil {
+								return err
+							}
+						}
+						return nil
+					}))
+					b.StartTimer()
+					result, err := s.TrashEmpty(ctx, 0, true)
+					if err != nil || result.Deleted != removed {
+						b.Fatalf("deleted=%d, want %d, err=%v", result.Deleted, removed, err)
+					}
+				}
+			})
+			b.Run("prune", func(b *testing.B) {
+				node, err := s.CreateFile(ctx, s.RootID(), "history.txt", fakeHash("c3"), 1, "text/plain")
+				require.NoError(b, err)
+				for b.Loop() {
+					b.StopTimer()
+					old := make([]string, removed)
+					for i := range old {
+						old[i] = node.CurrentVersionID
+						node, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash(fmt.Sprintf("%02x", i+1)), 1, "text/plain")
+						require.NoError(b, err)
+					}
+					b.StartTimer()
+					result, err := s.PruneContentVersions(ctx, node.ID, node.Revision, VersionPruneSelector{VersionIDs: old}, true)
+					if err != nil || result.DeletedVersions != removed {
+						b.Fatalf("deleted=%d, want %d, err=%v", result.DeletedVersions, removed, err)
+					}
+					node = result.Node
+				}
+			})
+		})
+	}
+}
+
+// seedBenchmarkLinkedRecordsTx gives every document except the seed six package
+// labels, one import receipt, two people, and one custodian, and gives every
+// tenth document a media input and a page job.
+func seedBenchmarkLinkedRecordsTx(ctx context.Context, tx *sql.Tx, seed Node) error {
+	const stamp = "2026-01-01T00:00:00Z"
+	const documents = ` FROM content_versions v WHERE v.node_id>$1`
+	for _, statement := range []string{
+		`INSERT INTO packages(package_id,direction,package_name,party_label,profile_sha256,profile_json,mapping_sha256,mapping_json,
+			manifest_sha256,manifest_blob_sha256,relation,state,created_at)
+			SELECT 'package','received','Synthetic package','','',x'7b7d','',x'7b7d','','','original','complete',$2 WHERE $1>0`,
+		`INSERT INTO package_labels(package_id,provenance,label_set,label,occurrence_id,content_version_id,page_number,page_state,endpoint)
+			SELECT 'package','received','SET',printf('DOC%08d-%d',v.node_id,page.value),v.version_id,v.version_id,page.value,'known','page'
+			FROM content_versions v CROSS JOIN json_each('[1,2,3,4,5,6]') page WHERE v.node_id>$1 AND $2<>''`,
+		`INSERT INTO package_import_receipts(receipt_id,package_id,record_key,occurrence_id,content_version_id,state,receipt_json,recorded_at)
+			SELECT v.version_id,'package',v.version_id,v.version_id,v.version_id,'committed',x'7b7d',$2` + documents,
+		`WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM seq WHERE i<199)
+			INSERT INTO persons(person_id,display_name,display_name_folded,origin,state,created_at,updated_at)
+			SELECT printf('person-%d',i),'Synthetic person','synthetic person','operator','curated',$2,$2 FROM seq WHERE $1>0`,
+		`INSERT INTO document_people(content_version_id,node_id,person_id,generation_id,role,actor_key,evidence_kind,evidence_id,
+			confidence,basis,raw_label,claim_count,sensitive)
+			SELECT v.version_id,v.node_id,printf('person-%d',(v.node_id+role.key)%200),'generation',role.value,'actor','header','evidence',
+			'exact','header','Synthetic person',1,0
+			FROM content_versions v CROSS JOIN json_each('["author","recipient"]') role WHERE v.node_id>$1 AND $2<>''`,
+		`INSERT INTO custodian_assignments(assignment_id,scope_kind,node_id,content_version_id,raw_label,raw_label_folded,rank,basis,source_ref,recorded_at)
+			SELECT v.version_id,'document',v.node_id,v.version_id,'Synthetic person','synthetic person','primary','operator','',$2` + documents,
+		`INSERT INTO media_sources(source_id,kind,provider,origin_scope,identity_sha256,created_at)
+			SELECT 'source','upload','synthetic','','identity',$2 WHERE $1>0`,
+		`INSERT INTO media_occurrences(occurrence_id,source_id,caller_principal,caller_occurrence_ref,caller_revision,caller_filename,
+			caller_person_ref,speaker_label,message_json,visible,first_seen_at)
+			SELECT 'occurrence','source','synthetic','','','','','','{}',1,$2 WHERE $1>0`,
+		`INSERT INTO media_input_artifacts(input_id,occurrence_id,source_id,content_version_id,kind,origin,provider,language,input_sha256,created_at)
+			SELECT v.version_id,'occurrence','source',v.version_id,'caption','supplied','synthetic','en',v.blob_hash,$2` + documents + ` AND v.node_id%10=0`,
+		`INSERT INTO page_render_jobs(id,node_id,version_id,request_sha256,request_json,state,results_json,failure_code,epoch,token,created_at,updated_at)
+			SELECT v.version_id,v.node_id,v.version_id,v.version_id,x'7b7d','complete',x'5b5d','',1,'',$2,$2` + documents + ` AND v.node_id%10=0`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement, seed.ID, stamp); err != nil {
+			return fmt.Errorf("seeding linked records: %w", err)
+		}
+	}
+	return nil
 }

@@ -71,6 +71,15 @@ func enqueueTextBlobTx(ctx context.Context, tx *sql.Tx, blobHash string) error {
 	return nil
 }
 
+func (s *Store) queueVersionTextTx(ctx context.Context, tx *sql.Tx, versionID, blobHash, mimeType string, size int64) error {
+	// Match the base media type used by PDFTextTargetsAfter.
+	base, _, _ := strings.Cut(mimeType, ";")
+	if size > 0 && strings.EqualFold(strings.Trim(base, " "), "application/pdf") {
+		s.activeWriteTxs.Store(tx, true)
+	}
+	return queueTextExtractionTx(ctx, tx, versionID, blobHash, mimeType)
+}
+
 func queueTextExtractionTx(
 	ctx context.Context, tx *sql.Tx, versionID, blobHash, mimeType string,
 ) error {
