@@ -802,7 +802,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 			representation.Status = "missing"
 			gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 		} else if ref.Status == packageStateAvailable {
-			staged, absent, stageErr := stager.next(ctx, input)
+			staged, absent, stageErr := stager.next(ctx)
 			if stageErr != nil {
 				return store.PackageImportReceipt{}, stageErr
 			}
@@ -984,12 +984,9 @@ func (s *packageStager) enqueue(occurrence string, record loadfile.Record, pages
 	return files
 }
 
-func (s *packageStager) next(ctx context.Context, input *packageFileInput) (store.ContentWriteReceipt, bool, error) {
+func (s *packageStager) next(ctx context.Context) (store.ContentWriteReceipt, bool, error) {
 	if len(s.ready) == 0 {
 		n := min(packageFileBatchSize, len(s.pending))
-		if n == 0 {
-			return store.ContentWriteReceipt{}, false, store.ErrPackageConflict
-		}
 		s.ready = make([]stagedPackageFile, n)
 		for i, input := range s.pending[:n] {
 			s.ready[i].packageFileInput = input
@@ -1006,9 +1003,6 @@ func (s *packageStager) next(ctx context.Context, input *packageFileInput) (stor
 		}
 	}
 	file := &s.ready[0]
-	if file.packageFileInput != input {
-		return store.ContentWriteReceipt{}, false, store.ErrPackageConflict
-	}
 	s.ready = s.ready[1:]
 	return file.receipt, file.absent, file.err
 }

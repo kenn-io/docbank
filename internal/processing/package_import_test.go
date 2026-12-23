@@ -985,7 +985,7 @@ func TestPackageImportLaterPublisherRestoresMissingAuthority(t *testing.T) {
 	}
 }
 
-func TestPackageImportPartialRetryDiscardsMissingFile(t *testing.T) {
+func TestPackageImportPartialRetryKeepsEditedDocument(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	env := newPackageImportTestEnv(t, 2, true)
@@ -1011,6 +1011,12 @@ func TestPackageImportPartialRetryDiscardsMissingFile(t *testing.T) {
 	require.NoError(t, err)
 	_, err = env.Catalog.PackageImportHead(ctx, env.PackageID, first)
 	require.ErrorIs(t, err, store.ErrNotFound)
+	node, err := env.Catalog.NodeByPath(ctx, path)
+	require.NoError(t, err)
+	edit, err := env.Blobs.WriteDetailedContext(ctx, bytes.NewBufferString("saved edit"))
+	require.NoError(t, err)
+	_, _, err = env.Catalog.ReplaceContent(ctx, node.ID, node.Revision, edit.Hash, edit.Size, "text/plain", processingBlobPhysical(t, edit))
+	require.NoError(t, err)
 	require.NoError(t, os.Remove(filepath.Join(env.Root, "VOL001", "B.txt")))
 	worker, err = NewPackageImportWorker(env.config())
 	require.NoError(t, err)
@@ -1019,6 +1025,7 @@ func TestPackageImportPartialRetryDiscardsMissingFile(t *testing.T) {
 	pkg := mustPackage(t, env)
 	require.Equal(t, "partial", pkg.State)
 	require.Equal(t, 1, pkg.MemberCount)
-	_, err = env.Catalog.NodeByPath(ctx, path)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	node, err = env.Catalog.NodeByPath(ctx, path)
+	require.NoError(t, err)
+	require.Equal(t, edit.Hash, node.BlobHash)
 }
