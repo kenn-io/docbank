@@ -558,7 +558,7 @@ func buildLoadFileRecord(ctx context.Context, catalog *store.Store, blobs *blob.
 	if err != nil {
 		return loadfile.Record{}, nil, nil, nil, nil, err
 	}
-	if len(textBytes) > 0 {
+	if textSourceRole != "" {
 		relPath := "TEXT/" + crosswalk.DocumentID + ".txt"
 		hash := sha256HexBytes(textBytes)
 		values[10] = loadFileExportVolume + "/" + relPath
@@ -863,7 +863,7 @@ func selectedTextBytes(ctx context.Context, blobs *blob.Store, member store.Coll
 	if role == "" {
 		return nil, "", nil
 	}
-	var output bytes.Buffer
+	output := bytes.NewBuffer([]byte{})
 	for index, rep := range values {
 		if index > 0 {
 			output.WriteString("\n\f\n")

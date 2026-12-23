@@ -220,6 +220,7 @@ func TestPackageExportSelectedPDFThroughPublicImport(t *testing.T) {
 func TestPackageExportDecodesSuppliedText(t *testing.T) {
 	t.Parallel()
 	for name, codec := range map[string]encoding.Encoding{
+		"utf-8":        encoding.Nop,
 		"utf-16le":     unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM),
 		"windows-1252": charmap.Windows1252,
 		"iso-8859-1":   charmap.ISO8859_1,
@@ -233,13 +234,21 @@ func TestPackageExportDecodesSuppliedText(t *testing.T) {
 			volume := filepath.Join(root, "VOL001")
 			opt, err := os.ReadFile(filepath.Join(volume, "DATA", "ab-package.opt"))
 			require.NoError(t, err)
-			for path, content := range map[string]string{"DATA/ab-package.dat": dat, "DATA/ab-package.opt": string(opt), "A.txt": "café contract"} {
+			first := "café contract"
+			if name == "utf-8" {
+				first = ""
+			}
+			for path, content := range map[string]string{"DATA/ab-package.dat": dat, "DATA/ab-package.opt": string(opt), "A.txt": first} {
 				data, err := codec.NewEncoder().Bytes([]byte(content))
 				require.NoError(t, err)
 				require.NoError(t, os.WriteFile(filepath.Join(volume, path), data, 0o600))
 			}
 			second := "café"
 			wantSecond := second
+			if name == "utf-8" {
+				second = "\ufeff"
+				wantSecond = ""
+			}
 			if name == "iso-8859-1" {
 				second = "original\x81"
 				wantSecond = second
@@ -248,7 +257,7 @@ func TestPackageExportDecodesSuppliedText(t *testing.T) {
 				second = "\ufeff" + second
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(volume, "B.txt"), []byte(second), 0o600))
-			pkg, _ := importEncodedExportFixture(t, source, catalog, root, "dat-concordance-v1", nil, name, true)
+			pkg, _ := importEncodedExportFixture(t, source, catalog, root, "dat-concordance-v1", nil, name, name != "utf-8")
 			var archive bytes.Buffer
 			_, err = processing.WriteLoadFileExport(t.Context(), catalog.Store, catalog.Blobs,
 				processing.LoadFileExportRequest{SnapshotID: pkg.SnapshotID, SourcePackageID: pkg.PackageID, ProfileID: "export-csv-natives-v1"}, &archive)
@@ -265,7 +274,7 @@ func TestPackageExportDecodesSuppliedText(t *testing.T) {
 				require.NoError(t, err)
 				texts = append(texts, string(content))
 			}
-			require.ElementsMatch(t, []string{"café contract", wantSecond}, texts)
+			require.ElementsMatch(t, []string{first, wantSecond}, texts)
 		})
 	}
 }
