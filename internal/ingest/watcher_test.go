@@ -522,6 +522,32 @@ func TestWatcherRequiresMinimumSourceAgeAfterRestart(t *testing.T) {
 	assert.Equal(t, int64(1), node.Revision)
 }
 
+func TestWatcherQueuesCommittedBatchOnCancel(t *testing.T) {
+	source := writeTree(t, map[string]string{"a.txt": "first", "b.txt": "second"})
+	watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{
+		Name: "batch", Source: source, Destination: "/archive",
+		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
+	}, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, watcher)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var queued []string
+	watcher.AfterImport = func(ctx context.Context, node store.Node) error {
+		require.NoError(t, ctx.Err())
+		queued = append(queued, node.Name)
+		cancel()
+		return nil
+	}
+	now := time.Now()
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
+	err = scanWatcherAt(ctx, watcher, root, now.Add(time.Second))
+	if err != nil {
+		require.ErrorIs(t, err, context.Canceled)
+	}
+	require.Equal(t, []string{"a.txt", "b.txt"}, queued)
+}
+
 func TestWatcherBatchRetriesOnlyChangedSource(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"a.txt": "same", "b.txt": "old", "c.txt": "same"})

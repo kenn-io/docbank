@@ -18,6 +18,21 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+func newBenchmarkVault(b *testing.B) (string, *Ingester, func()) {
+	b.Helper()
+	vault := b.TempDir()
+	s, err := store.Open(b.Context(), filepath.Join(vault, "docbank.db"))
+	require.NoError(b, err)
+	blobs, err := blob.NewWithOptions(store.NewPackCatalog(s), filepath.Join(vault, "blobs"), blob.ManagedOptions())
+	require.NoError(b, err)
+	return vault, &Ingester{Store: s, Blobs: blobs}, func() {
+		blobErr := blobs.Close()
+		storeErr := s.Close()
+		require.NoError(b, blobErr)
+		require.NoError(b, storeErr)
+	}
+}
+
 func BenchmarkFolderWatchFirstImport(b *testing.B) {
 	source := b.TempDir()
 	for i := range 200 {
@@ -26,12 +41,8 @@ func BenchmarkFolderWatchFirstImport(b *testing.B) {
 	}
 	for b.Loop() {
 		b.StopTimer()
-		vault := b.TempDir()
-		s, err := store.Open(b.Context(), filepath.Join(vault, "docbank.db"))
-		require.NoError(b, err)
-		blobs, err := blob.NewWithOptions(store.NewPackCatalog(s), filepath.Join(vault, "blobs"), blob.ManagedOptions())
-		require.NoError(b, err)
-		w, err := NewWatcher(&Ingester{Store: s, Blobs: blobs}, vault, config.WatchConfig{
+		vault, ing, closeVault := newBenchmarkVault(b)
+		w, err := NewWatcher(ing, vault, config.WatchConfig{
 			Name: "benchmark", Source: source, Destination: "/archive",
 			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 		}, runTestMutation, slog.New(slog.DiscardHandler))
@@ -49,8 +60,7 @@ func BenchmarkFolderWatchFirstImport(b *testing.B) {
 			require.True(b, observation.processed)
 		}
 		require.NoError(b, root.Close())
-		require.NoError(b, blobs.Close())
-		require.NoError(b, s.Close())
+		closeVault()
 		b.StartTimer()
 	}
 }
@@ -129,23 +139,14 @@ func BenchmarkAddPaths(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				b.StopTimer()
-				vault := b.TempDir()
-				s, err := store.Open(b.Context(), filepath.Join(vault, "docbank.db"))
-				require.NoError(b, err)
-				blobs, err := blob.NewWithOptions(store.NewPackCatalog(s),
-					filepath.Join(vault, "blobs"), blob.ManagedOptions())
-				require.NoError(b, err)
-				ing := &Ingester{Store: s, Blobs: blobs}
+				_, ing, closeVault := newBenchmarkVault(b)
 				b.StartTimer()
 				report, err := ing.AddPaths(b.Context(), []string{source}, "/inbox")
 				b.StopTimer()
-				closeErr := blobs.Close()
-				storeErr := s.Close()
+				closeVault()
 				require.NoError(b, err)
 				require.Empty(b, report.Failed)
 				require.Equal(b, tc.files, report.Added)
-				require.NoError(b, closeErr)
-				require.NoError(b, storeErr)
 				b.StartTimer()
 			}
 		})

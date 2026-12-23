@@ -1800,12 +1800,6 @@ func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map
 	n := 0
 	err := w.mutateVault(ctx, func() error {
 		return w.ing.Blobs.WithMutation(ctx, func() (retErr error) {
-			if len(batch) == 1 {
-				f := &batch[0]
-				f.result, retErr = w.ing.ingestWatchedFile(ctx, cfg.Name, cfg.Destination, f.source.ref, f.state.fingerprint, f.source.open, cfg.Tags)
-				n = 1
-				return retErr
-			}
 			prepareBatch(pending, func(i int) (localFileContent, error) {
 				f := &batch[i]
 				ref, err := w.ing.admitWatchedSource(ctx, cfg.Name, cfg.Destination, f.source.ref, cfg.Tags)
@@ -1824,10 +1818,6 @@ func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map
 			}()
 			for i := range batch {
 				file := &pending[i]
-				// A peer may have delayed this commit after the read completed.
-				if file.err == nil {
-					file.err = checkFolderSource(batch[i].state.fingerprint, batch[i].source.open)
-				}
 				if file.err == nil {
 					batch[i].result, file.err = w.ing.recordWatchedFile(ctx, cfg.Name, cfg.Destination, batch[i].source.ref, file.content, cfg.Tags)
 				}
@@ -1898,7 +1888,7 @@ func (w *Watcher) finishObservation(ctx context.Context, rel string, state watch
 		return fmt.Errorf("ingesting %q: %w", rel, w.ingestDenied(err))
 	}
 	if w.process == nil && result.Outcome != WatchSkipped && w.AfterImport != nil {
-		if err := w.AfterImport(ctx, result.Node); err != nil {
+		if err := w.AfterImport(context.WithoutCancel(ctx), result.Node); err != nil {
 			if w.admissions == nil {
 				w.admissions = make(map[int64]pendingAdmission)
 			}
