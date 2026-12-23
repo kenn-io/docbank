@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -261,5 +262,20 @@ func TestDiscoveryCSVMetadataInDATWithNativeCSV(t *testing.T) {
 		require.NoError(t, resolver.Close())
 		require.NoError(t, err)
 		require.Equal(t, "VOL001/metadata.dat", metadata)
+	}
+}
+
+func TestResolverInterruptedLookup(t *testing.T) {
+	for _, result := range []error{nil, os.ErrNotExist} {
+		calls := 0
+		_, err := retryInterrupted(func() (os.FileInfo, error) {
+			calls++
+			if calls == 1 {
+				return nil, &os.PathError{Op: "statat", Path: "DOC-A.pdf", Err: syscall.EINTR}
+			}
+			return nil, result
+		})
+		require.ErrorIs(t, err, result)
+		require.Equal(t, 2, calls)
 	}
 }
