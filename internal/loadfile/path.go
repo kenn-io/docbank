@@ -9,6 +9,16 @@ import (
 
 var ErrUnsafeReference = errors.New("package_reference_unsafe: load-file reference escapes the approved root")
 
+// NormalizeVolumePrefix makes a delivery-relative page path relative to its declared volume.
+func (image *ImageRef) NormalizeVolumePrefix() {
+	first, rest, found := strings.Cut(image.RelPath, "/")
+	if found && first == image.Volume {
+		if _, err := portablePackagePath(first); err == nil {
+			image.RelPath = rest
+		}
+	}
+}
+
 func portablePackagePath(value string) (string, error) {
 	value = strings.ReplaceAll(value, `\`, "/")
 	if value == "" || strings.HasPrefix(value, "/") || strings.ContainsAny(value, ":\x00") {

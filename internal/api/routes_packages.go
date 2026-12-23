@@ -433,6 +433,7 @@ func buildPackagePreflightFromRoot(ctx context.Context, d Deps, g PackageMutatio
 			if err := memoryBudget.add(packageImageMemory(image)); err != nil {
 				return err
 			}
+			image.NormalizeVolumePrefix()
 			images = append(images, image)
 			return nil
 		}

@@ -830,7 +830,7 @@ func TestPreflightUsesSingleDeclaredVolumeWithoutNameHeuristics(t *testing.T) {
 	optPath := filepath.Join(root, "DISC001", "DATA", "ab-package.opt")
 	rawOPT, err := os.ReadFile(optPath)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(optPath, []byte(strings.ReplaceAll(string(rawOPT), "VOL001", "DISC001")), 0o600))
+	require.NoError(t, os.WriteFile(optPath, []byte(strings.ReplaceAll(string(rawOPT), "VOL001,IMAGES", `DISC001,DISC001\IMAGES`)), 0o600))
 	rawBody, err := json.Marshal(api.PackagePreflightRequest{Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root})
 	require.NoError(t, err)
 	response := srv.post(t, string(rawBody))
@@ -902,7 +902,7 @@ func TestPreflightReadsLFPPageMap(t *testing.T) {
 	srv, _ := newPackageTestServer(t)
 	root := syntheticPackageRoot(t)
 	require.NoError(t, os.Remove(filepath.Join(root, "VOL001", "DATA", "ab-package.opt")))
-	lfp := "## synthetic page map\nIM,DOC-A,D,0,@VOL001;IMAGES\\001;DOC-A-1.tif;2,0\nIM,DOC-A,,0,@VOL001;IMAGES\\001;DOC-A-2.tif;2,0\nIM,DOC-B,D,0,@VOL001;IMAGES\\001;DOC-B-1.tif;2,90\n"
+	lfp := "## synthetic page map\nIM,DOC-A,D,0,@VOL001;VOL001\\IMAGES\\001;DOC-A-1.tif;2,0\nIM,DOC-A,,0,@VOL001;IMAGES\\001;DOC-A-2.tif;2,0\nIM,DOC-B,D,0,@VOL001;IMAGES\\001;DOC-B-1.tif;2,90\n"
 	path := filepath.Join(root, "VOL001", "DATA", "ab-package.lfp")
 	require.NoError(t, os.WriteFile(path, []byte(lfp), 0o600))
 	body, err := json.Marshal(api.PackagePreflightRequest{Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root})
