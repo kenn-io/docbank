@@ -214,6 +214,23 @@ func TestValidateHashesFilesAndRejectsCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+func TestValidateRejectsUnsafeImageVolumePrefixes(t *testing.T) {
+	root := syntheticRoot(t)
+	for _, volume := range []string{"../VOL001", ".", ".."} {
+		resolver, err := NewResolver(t.Context(), root, map[string]string{volume: "VOL001"})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+		_, diagnostics, err := Validate(t.Context(), ValidateInput{
+			Resolver: resolver,
+			Volumes:  []Volume{{Name: volume, DeclaredRoot: volume}},
+			Records:  []Record{{DocID: "DOC-A", RowID: "row-a"}},
+			Images:   []ImageRef{{ImageKey: "DOC-A", Volume: volume, RelPath: volume + "/IMAGES/001/DOC-A-1.tif", DocumentBreak: true}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"image_missing"}, diagnosticCodes(diagnostics), volume)
+	}
+}
+
 func TestValidateBlocksReferencesRemovedBeforeCapture(t *testing.T) {
 	root := syntheticRoot(t)
 	resolver, err := NewResolver(t.Context(), root, nil)

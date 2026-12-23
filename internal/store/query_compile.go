@@ -451,9 +451,9 @@ func (c queryCompiler) compileSavedPredicate(expression *query.ResolvedExpressio
 	nested, err := c.compileResolvedQuery(*expression.Saved)
 	if err != nil {
 		if expressionErr, ok := errors.AsType[*query.ExpressionError](err); ok {
-			return compiledQueryFragment{}, compileExpressionError(
-				expression.Syntax.Start, expression.Syntax.End, expressionErr.Message,
-			)
+			return compiledQueryFragment{}, &query.ExpressionError{
+				Offset: expression.Syntax.Start, End: expression.Syntax.End, Message: expressionErr.Message, Cause: expressionErr.Cause,
+			}
 		}
 		return compiledQueryFragment{}, err
 	}

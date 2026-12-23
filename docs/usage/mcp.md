@@ -365,7 +365,7 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `get_package` | Reads one package and its retained source authority. |
 | `list_package_members` | Pages through a package's immutable document occurrences. |
 | `get_package_record` | Reads one immutable sender row by its package-scoped record key. |
-| `lookup_bates_label` | Finds bounded package-scoped matches for an exact received or assigned label. |
+| `lookup_bates_label` | Finds bounded matches for an exact received or assigned label. A match may have no package. |
 | `list_bates_namespaces` | Pages through Bates label namespaces (a prefix, suffix, and number width). Limit defaults to 100 and is capped at 250; pass `next_cursor` as `cursor` to continue. |
 | `preview_bates_stamp` | Shows the labels one sealed snapshot would get from `namespace_id` and `start_at`, up to 250 pages. Reserves and stamps nothing. |
 | `get_bates_allocation` | Reads one reserved or committed number range and its page labels by `allocation_id`. |

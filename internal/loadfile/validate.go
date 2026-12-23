@@ -114,7 +114,8 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			files = append(files, *fileRef)
 		}
 	}
-	for index, image := range in.Images {
+	for index := range in.Images {
+		image := &in.Images[index]
 		if err := ctx.Err(); err != nil {
 			return files, diagnostics, err
 		}
@@ -136,6 +137,9 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			}
 		}
 		volume, exists := volumes[image.Volume]
+		if first, rest, found := strings.Cut(image.RelPath, "/"); found && first == image.Volume && first != "" && first != "." && first != ".." {
+			image.RelPath = rest
+		}
 		ref := FileRef{Role: "page_image", Volume: image.Volume, RelPath: image.RelPath, Declared: image.RelPath}
 		var err error
 		if exists {

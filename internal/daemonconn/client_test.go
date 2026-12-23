@@ -1844,7 +1844,7 @@ func TestStorageRepackRoundTrip(t *testing.T) {
 
 		require.NoError(t, err)
 	}
-	_, err = c.API().EmptyTrash(t.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{OlderThan: new(""), Run: new(true)}})
+	_, err = c.API().EmptyTrash(t.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{Run: new(true)}})
 
 	require.NoError(t, err)
 	_, err = c.API().Gc(t.Context(), &apiclient.GcRequestOptions{Body: &apiclient.GcBody{Run: true}})

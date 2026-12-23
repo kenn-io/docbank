@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json/v2"
 	"io"
 	"net/http"
@@ -33,32 +34,13 @@ func TestPackageImportIndexesSuppliedTextWithOrWithoutNative(t *testing.T) {
 			require.NoError(t, os.Mkdir(filepath.Join(root, "VOL001"), 0o700))
 			dat := "þDOCIDþ\x14þTEXTþ\r\nþDOC-Aþ\x14þA.txtþ\r\n"
 			if testCase.native {
-				dat = "þDOCIDþ\x14þTEXTþ\x14þNATIVEþ\x14þNATIVELINKþ\x14þTEXTPRECEDENCEþ\r\nþDOC-Aþ\x14þA.txtþ\x14þA.native.txtþ\x14þB.native.txtþ\x14þOCRþ\r\n"
+				dat = "þDOCIDþ\x14þTEXTþ\x14þNATIVEþ\x14þNATIVELINKþ\x14þTEXTPRECEDENCEþ\r\nþDOC-Aþ\x14þA.txtþ\x14þA.xlsxþ\x14þB.native.txtþ\x14þOCRþ\r\n"
 				require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "B.native.txt"), []byte("second native"), 0o600))
-				require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "A.native.txt"), []byte("synthetic native bytes"), 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "A.xlsx"), []byte("PK\x03\x04\x00sheet"), 0o600))
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "records.dat"), []byte(dat), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "A.txt"), []byte("quenchwood sender text\n"), 0o600))
-			response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
-				Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
-			}))
-			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-			var preview api.PackagePreflight
-			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
-			require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
-			admitted := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, api.PackageImportRequest{
-				PreflightID: preview.PreflightID, Into: "/", Name: "synthetic-package",
-				OperationID: uuid.NewString(), IndexSuppliedText: testCase.index,
-			}), nil)
-			require.Equal(t, http.StatusAccepted, admitted.Code, admitted.Body.String())
-			var job api.PackageImportJob
-			require.NoError(t, json.Unmarshal(admitted.Body.Bytes(), &job))
-			worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
-				Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
-			})
-			require.NoError(t, err)
-			_, err = worker.ProcessOnce(t.Context())
-			require.NoError(t, err)
+			job := runSuppliedTextImport(t, srv, catalog, root, testCase.index)
 			pkg, err := catalog.Package(t.Context(), job.PackageID)
 			require.NoError(t, err)
 			require.Equal(t, "complete", pkg.State)
@@ -82,7 +64,7 @@ func TestPackageImportIndexesSuppliedTextWithOrWithoutNative(t *testing.T) {
 					}
 				}
 				require.Len(t, originals, 2)
-				require.Equal(t, int64(len("synthetic native bytes")), members[0].Size)
+				require.Equal(t, int64(len("PK\x03\x04\x00sheet")), members[0].Size)
 				require.NotEqual(t, originals[0].ContentVersionID, originals[1].ContentVersionID)
 			} else {
 				require.Equal(t, members[0].ContentVersionID, supplied.ContentVersionID)
@@ -167,46 +149,43 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	volume := filepath.Join(root, "VOL001")
 	require.NoError(t, os.Mkdir(volume, 0o700))
 	const nativeB = "\x00\x01\x02\x03"
-	const suppliedB = "\x00\x04\x05\x06"
+	const suppliedB = "Synthetic supplied text B\n"
 	files := map[string]string{
 		"A.txt":          "Synthetic native document A\n",
 		"A-supplied.txt": "Synthetic supplied text A\n",
 		"B.bin":          nativeB,
-		"B-supplied.bin": suppliedB,
+		"B-supplied.txt": suppliedB,
 		"records.dat": "þDOCIDþ\x14þNATIVEþ\x14þTEXTþ\r\n" +
 			"þDOC-Aþ\x14þA.txtþ\x14þA-supplied.txtþ\r\n" +
-			"þDOC-Bþ\x14þB.binþ\x14þB-supplied.binþ\r\n",
+			"þDOC-Bþ\x14þB.binþ\x14þB-supplied.txtþ\r\n",
 	}
 	for name, content := range files {
 		require.NoError(t, os.WriteFile(filepath.Join(volume, name), []byte(content), 0o600))
 	}
 	shared := createFileWithContent(t, srv.ts, catalog, "/shared.txt", nativeB)
-	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
-		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
-	}))
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var preview api.PackagePreflight
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
-	require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
-	request := api.PackageImportRequest{
-		PreflightID: preview.PreflightID, Into: "/", Name: "synthetic-package",
-		OperationID: uuid.NewString(), IndexSuppliedText: true,
-	}
-	admitted := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
-	require.Equal(t, http.StatusAccepted, admitted.Code, admitted.Body.String())
-	var job api.PackageImportJob
-	require.NoError(t, json.Unmarshal(admitted.Body.Bytes(), &job))
+	job := admitSuppliedTextImport(t, srv, root, true)
+	secondKey, err := store.PackageRecordKey("records.dat", 3, "DOC-B")
+	require.NoError(t, err)
+	occurrence := store.PackageOccurrenceID(job.PackageID, secondKey)
+	// Fail once both B files have been staged, before B gets a receipt.
+	injected := false
 	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
 		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
+		Mutate: func(ctx context.Context, fn func() error) error {
+			if !injected {
+				if _, err := catalog.NodeByPath(ctx, "/"+job.PackageID+"/"+occurrence+"-01-supplied_text.txt"); err == nil {
+					injected = true
+					return store.ErrPackageConflict
+				}
+			}
+			return fn()
+		},
 	})
 	require.NoError(t, err)
 	_, err = worker.ProcessOnce(ctx)
-	// Neither staged version of B can serve as the search result.
-	require.ErrorContains(t, err, "unsupported native media type")
-	statusResponse := srv.get(t, "/api/v1/packages/imports/"+request.OperationID)
-	require.Equal(t, http.StatusOK, statusResponse.Code, statusResponse.Body.String())
-	var status api.PackageImportJob
-	require.NoError(t, json.Unmarshal(statusResponse.Body.Bytes(), &status))
+	require.ErrorIs(t, err, store.ErrPackageConflict)
+	require.True(t, injected)
+	status := suppliedTextImportStatus(t, srv, job)
 	require.Equal(t, "failed", status.State)
 	require.Equal(t, 1, status.Committed)
 	pkg, err := catalog.Package(ctx, job.PackageID)
@@ -214,12 +193,9 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	require.Equal(t, "failed", pkg.State)
 	require.Empty(t, pkg.SnapshotID)
 
-	secondKey, err := store.PackageRecordKey("records.dat", 3, "DOC-B")
-	require.NoError(t, err)
 	_, err = catalog.PackageImportHead(ctx, job.PackageID, secondKey)
 	require.ErrorIs(t, err, store.ErrNotFound)
-	occurrence := store.PackageOccurrenceID(job.PackageID, secondKey)
-	for _, suffix := range []string{"-00-native.bin", "-01-supplied_text.bin"} {
+	for _, suffix := range []string{"-00-native.bin", "-01-supplied_text.txt"} {
 		_, err = catalog.NodeByPath(ctx, "/"+job.PackageID+"/"+occurrence+suffix)
 		require.ErrorIs(t, err, store.ErrNotFound, "unreceipted documents must be removed")
 	}
@@ -271,4 +247,45 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	require.Equal(t, first.ContentVersionID, validPage.Items[0].ContentVersionID)
 	page := checkPackageReceipts(t, srv, catalog, job.PackageID, 0, secondKey, true, "DOC-A")
 	require.Equal(t, first.ContentVersionID, page.Items[0].ContentVersionID)
+}
+
+func admitSuppliedTextImport(t *testing.T, srv *testServer, root string, index bool) api.PackageImportJob {
+	t.Helper()
+	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
+	}))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var preview api.PackagePreflight
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
+	request := api.PackageImportRequest{
+		PreflightID: preview.PreflightID, Into: "/", Name: "synthetic-package",
+		OperationID: uuid.NewString(), IndexSuppliedText: index,
+	}
+	admitted := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+	require.Equal(t, http.StatusAccepted, admitted.Code, admitted.Body.String())
+	var job api.PackageImportJob
+	require.NoError(t, json.Unmarshal(admitted.Body.Bytes(), &job))
+	return job
+}
+
+func runSuppliedTextImport(t *testing.T, srv *testServer, catalog *testStore, root string, index bool) api.PackageImportJob {
+	t.Helper()
+	job := admitSuppliedTextImport(t, srv, root, index)
+	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
+	})
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	return suppliedTextImportStatus(t, srv, job)
+}
+
+func suppliedTextImportStatus(t *testing.T, srv *testServer, job api.PackageImportJob) api.PackageImportJob {
+	t.Helper()
+	statusResponse := srv.get(t, "/api/v1/packages/imports/"+job.OperationID)
+	require.Equal(t, http.StatusOK, statusResponse.Code, statusResponse.Body.String())
+	var status api.PackageImportJob
+	require.NoError(t, json.Unmarshal(statusResponse.Body.Bytes(), &status))
+	return status
 }

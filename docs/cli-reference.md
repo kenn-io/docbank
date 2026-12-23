@@ -257,6 +257,14 @@ label is only unique inside its package and label set, so scope the lookup
 with `--package` when senders reuse numbering. Received labels come from the
 sender's load file, while assigned labels come from Docbank's own productions.
 
+For numbers Docbank stamped, the label set is the namespace ID shown by
+`docbank bates namespaces`. Numbers reserved with `docbank redaction reserve`
+belong to no package, so `--package` leaves them out.
+
+In text output, an assigned match with a known page ends with `page N`, its page
+in the document, and the document's version ID. Save that version with
+`docbank document versions cat <version-uuid> > <local-file>`.
+
 ## docbank email pdf
 
 ```text
@@ -300,8 +308,9 @@ docbank formats [--family <family>] [--format <id> | --extension <extension>] [-
 Report what the running Docbank binary can do for each classified format.
 The human table prints `FORMAT`, `CAPABILITY`, `STATE`, and `REASON`, with one
 row for each of the seven capability keys. Use `--family` to limit returned
-format rows, or use `--format` or `--extension` to attach an exact lookup and
-return only the matching classified row. You cannot combine `--format` and
+format rows (an unknown family is refused with the valid names), or use
+`--format` or `--extension` to attach an exact lookup and return only the
+matching classified row. You cannot combine `--format` and
 `--extension`.
 
 `--json` emits the flat `format-coverage/v1` response with `contract_version`,
@@ -1426,8 +1435,9 @@ exist, the command tells you that the result is truncated. Output columns are
 stable UUID using the same selector rules as `docbank tag show`. The CLI
 resolves names before searching, so the request is bound to stable identity.
 
-`--mime-type` accepts one valid parameter-free media type and matches the
-current version's base type case-insensitively. Stored parameters do not affect
+`--mime-type` accepts one parameter-free `type/subtype` media type, such as
+`application/pdf`, and matches the current version's base type
+case-insensitively. Stored parameters do not affect
 the match, so `text/plain` includes `text/plain; charset=utf-8`. MIME filtering
 excludes directories and retained non-current versions.
 
@@ -1933,7 +1943,8 @@ docbank agent setup [--agent claude|codex] [--check] [--json] [--print] [--repla
 Register the selected vault with installed Claude Code and Codex clients. Pass
 `--check` to report readiness without installing, or `--print` to print manual
 commands. Setup enables Codex's MCP feature, which causes an under-development
-feature notice each session.
+feature notice each session. `--agent` also accepts `claude-code` for `claude`,
+and refuses an unknown name with the list of valid ones.
 
 Setup leaves an existing `docbank` MCP entry it identifies as foreign unchanged.
 The report, including with `--check`, shows `foreign` and names the manager if
@@ -2014,7 +2025,7 @@ seconds, while `--json` preserves full-precision timestamps.
 default. Pass `--run` to permanently delete them, making their blobs `gc`
 candidates unless referenced elsewhere. `--older-than` accepts Go durations
 such as `12h` or `30m` plus a day suffix such as `30d`, and rejects negative
-ages. Without `--older-than`, every trash root is eligible.
+and empty ages. Without `--older-than`, every trash root is eligible.
 
 `list --json` emits `{"items": [...]}`. `empty --json` emits the same typed
 dry-run or execution report as the HTTP API: `candidate_roots`,

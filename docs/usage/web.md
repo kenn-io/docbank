@@ -725,9 +725,7 @@ Uppercase and lowercase both work:
 | Path to the original document | `NATIVE`, `NATIVEFILE`, `NATIVEPATH`, `NATIVELINK`, `NATIVE LINK` |
 | Path to the document's extracted text | `TEXT`, `TEXTPATH`, `TEXTLINK`, `TEXT LINK` |
 
-With **Index package-supplied text** on, you can search the extracted text. If
-the original is a spreadsheet or another format besides PDF, TIFF, plain text,
-or JSON, search results show the text file instead of the original.
+With **Index package-supplied text** on, you can search the extracted text.
 
 The ZIP travels over the authenticated upload channel and is stored as a sealed
 container before preflight reads it. As the job runs, the drawer shows

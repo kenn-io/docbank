@@ -78,14 +78,18 @@ they are unreachable and an explicit gc run removes their authority; packed
 space then requires repack.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if _, err := api.ParseAge(trashOlderThan); err != nil {
+		var olderThan *string
+		if cmd.Flags().Changed("older-than") {
+			olderThan = new(trashOlderThan)
+		}
+		if _, err := api.ParseOptionalAge(olderThan); err != nil {
 			return usageError(err)
 		}
 		c, err := daemonconn.Ensure(cmd.Context())
 		if err != nil {
 			return err
 		}
-		rep, err := c.API().EmptyTrash(cmd.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{OlderThan: new(trashOlderThan), Run: new(trashRun)}})
+		rep, err := c.API().EmptyTrash(cmd.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{OlderThan: olderThan, Run: new(trashRun)}})
 
 		if err != nil {
 			return err
