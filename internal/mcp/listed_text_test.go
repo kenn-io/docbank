@@ -31,10 +31,12 @@ func TestListedTextRendition(t *testing.T) {
 			require.NoError(t, err)
 
 			page := exportCall(t, server, "list_documents", map[string]any{"path_prefix": "/" + tc.name})
-			require.Len(t, page["items"], 1)
-			doc := schemaMap(t, page["items"].([]any)[0])
-			require.Len(t, doc["active_renditions"], 1)
-			rend := schemaMap(t, doc["active_renditions"].([]any)[0])
+			items := mustSliceValue(t, page["items"])
+			require.Len(t, items, 1)
+			doc := schemaMap(t, items[0])
+			renditions := mustSliceValue(t, doc["active_renditions"])
+			require.Len(t, renditions, 1)
+			rend := schemaMap(t, renditions[0])
 			out := exportCall(t, server, "read_rendition_text", map[string]any{
 				"vault_id": f.catalog.VaultID(), "node_id": doc["node_id"],
 				"content_version_id": doc["content_version_id"], "attachment_id": rend["attachment_id"],
