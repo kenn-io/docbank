@@ -197,9 +197,9 @@ function Install-Docbank {
             throw
         }
         $staged = $null
-        if ($previous) {
-            Remove-Item -LiteralPath $previous -Force -ErrorAction SilentlyContinue
-        }
+        # A running daemon may keep its old binary locked until a later install.
+        Get-ChildItem -LiteralPath $installDirectory -Filter '.docbank-install-*.old' -File -Force -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
 
         Write-Info "Installed $destination"
         if (-not (Test-EnvBool 'DOCBANK_NO_MODIFY_PATH')) {
