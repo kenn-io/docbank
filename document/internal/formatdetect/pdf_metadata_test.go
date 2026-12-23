@@ -210,3 +210,20 @@ func TestDetectPDFLeadingBytes(t *testing.T) {
 	copy(pdf, "\xef\xbb\xbf%PDF-1.4\n%")
 	require.NoError(t, detect(pdf))
 }
+
+func TestDetectTextMentioningPDF(t *testing.T) {
+	t.Parallel()
+	for mediaType, content := range map[string]string{
+		"text/markdown":    "# Header\nLook for %PDF-",
+		"text/plain":       "Look for %PDF-",
+		"text/csv":         "format,marker\npdf,%PDF-",
+		"application/json": `{"marker":"%PDF-"}`,
+		"message/rfc822":   "From: ada@example.test\r\nDate: Tue, 2 Jan 2024 03:04:05 GMT\r\n\r\nLook for %PDF-",
+	} {
+		t.Run(mediaType, func(t *testing.T) {
+			got, err := formatdetect.DetectFormat(strings.NewReader(content), int64(len(content)), mediaType)
+			require.NoError(t, err)
+			assert.Equal(t, mediaType, got.MediaType)
+		})
+	}
+}

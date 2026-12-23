@@ -103,7 +103,7 @@ func DetectFormatContext(ctx context.Context, reader io.ReaderAt, size int64, de
 		detected, err = detectCompoundFormat(reader, size)
 	case bytes.HasPrefix(prefix, []byte("PK\x03\x04")) || bytes.HasPrefix(prefix, []byte("PK\x05\x06")):
 		detected, err = detectZIPFormatContext(ctx, reader, size)
-	case header >= 0:
+	case header == 0 || (header > 0 && mediaType == mediaTypePDF):
 		if err = validatePDFStructure(reader, size, prefix, header); err == nil {
 			detected, _ = CandidateFormatByID(formatIDPDF)
 		} else {

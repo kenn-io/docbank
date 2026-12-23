@@ -1,6 +1,7 @@
 package processing
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -56,7 +57,7 @@ const (
 // vault then re-extracts every original, so the bump must be deliberate. The
 // shared email decoder recipe contributes its own identity to the fingerprint.
 const sourceMetadataExtractorDescriptor = "docbank-source-metadata:pdfcpu-info+xmp+pages," +
-	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v24"
+	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v25"
 
 var (
 	// SourceMetadataImplementationID identifies the parsers qualified by fixtures,
@@ -756,6 +757,8 @@ func ExtractSourceMetadata(ctx context.Context, spoolParent string, data []byte)
 		if err := collector.extractPhotoSidecar(ctx, data); err != nil {
 			return document.SourceMetadataV1{}, err
 		}
+	case bytes.HasPrefix(data, []byte("%PDF-")):
+		collector.extractPDF(ctx, data)
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		collector.extractOOXML(data)
 	case bytes.HasPrefix(data, []byte("BEGIN:VCALENDAR")):
@@ -782,16 +785,22 @@ func ExtractSourceMetadata(ctx context.Context, spoolParent string, data []byte)
 		collector.extractVisual(data)
 	case exifTIFFSignature(data):
 		collector.extractTIFFVisual(data)
-	case documentmedia.HasPDFHeader(data):
-		collector.extractPDF(ctx, data)
 	default:
 		recognized, err := collector.extractEmail(ctx, spoolParent, data)
 		if err != nil {
 			return document.SourceMetadataV1{}, err
 		}
-		if !recognized {
-			result.Warnings = append(result.Warnings, sourceWarning("unsupported_format", "container", "signature", "no supported embedded metadata container was recognized"))
+		if recognized {
+			break
 		}
+		// A tar archive can put its first member's PDF header at byte 512.
+		if documentmedia.HasPDFHeader(data) {
+			if _, err := tar.NewReader(bytes.NewReader(data)).Next(); err != nil {
+				collector.extractPDF(ctx, data)
+				break
+			}
+		}
+		result.Warnings = append(result.Warnings, sourceWarning("unsupported_format", "container", "signature", "no supported embedded metadata container was recognized"))
 	}
 	return canonicalSourceMetadataResult(result), nil
 }
