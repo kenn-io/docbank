@@ -883,8 +883,9 @@ func TestRenditionTextSavedRecordingResultReadsOnlySuppliedText(t *testing.T) {
 	require.NoError(t, err)
 	body := map[string]any{"node_id": recording.ID, "revision": recording.Revision,
 		"version_id": version.ID, "blob_hash": version.BlobHash, "size": version.Size}
-	resolve := func() (int, string, string) {
+	resolve := func() (string, string) {
 		response, encoded := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, body)
+		require.Equal(t, http.StatusOK, response.StatusCode, encoded)
 		var text struct {
 			State        string `json:"state"`
 			AttachmentID string `json:"attachment_id"`
@@ -897,14 +898,14 @@ func TestRenditionTextSavedRecordingResultReadsOnlySuppliedText(t *testing.T) {
 			body["observed"] = map[string]any{"configuration": "configured",
 				"profile_fingerprint": text.Profile.Fingerprint, "coverage_state": "unprocessed"}
 		}
-		return response.StatusCode, text.State, text.AttachmentID
+		return text.State, text.AttachmentID
 	}
 	body["profile"] = "archive"
-	_, state, _ := resolve()
+	state, _ := resolve()
 	require.Equal(t, "unprocessed", state)
 
 	later := publishRenditionTextFixture(t, catalog, cfg, recording)
-	_, state, attachment := resolve()
+	state, attachment := resolve()
 	require.Equal(t, "unprocessed", state, "a saved result must not show a later default transcript")
 	require.Empty(t, attachment)
 
@@ -912,7 +913,7 @@ func TestRenditionTextSavedRecordingResultReadsOnlySuppliedText(t *testing.T) {
 		"caption", "call.srt", "application/x-subrip", processing.SuppliedCaptionProfileName, "1\n00:00:00,000 --> 00:00:00,005\ncall captions\n"})
 	captionWaiter, err := catalog.RenditionJobWaiterByID(t.Context(), captions.JobID)
 	require.NoError(t, err)
-	_, state, attachment = resolve()
+	state, attachment = resolve()
 	require.Equal(t, "ready", state)
 	require.Equal(t, captionWaiter.AttachmentID, attachment)
 
@@ -920,7 +921,7 @@ func TestRenditionTextSavedRecordingResultReadsOnlySuppliedText(t *testing.T) {
 		"transcript", "call.txt", "text/plain", processing.SuppliedMediaProfileName, "call transcript\n"})
 	waiter, err := catalog.RenditionJobWaiterByID(t.Context(), queued.JobID)
 	require.NoError(t, err)
-	_, state, attachment = resolve()
+	state, attachment = resolve()
 	require.Equal(t, "ready", state)
 	require.Equal(t, waiter.AttachmentID, attachment)
 	require.NotEqual(t, later.attachment, attachment)
