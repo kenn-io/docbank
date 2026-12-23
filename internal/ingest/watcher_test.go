@@ -1640,6 +1640,23 @@ func TestWatcherSourceReadPermissionDuringVaultWrite(t *testing.T) {
 	assert.Contains(t, err.Error(), watchAccessHint)
 }
 
+func TestWatcherMissingSourceSummary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := filepath.Join(t.TempDir(), "missing")
+		logger := slog.New(slog.DiscardHandler)
+		watcher, err := NewWatcher(newTestIngester(t), t.TempDir(), config.WatchConfig{Name: "scans", Source: source, Destination: "/archive"}, runTestMutation, logger)
+		require.NoError(t, err)
+		s := jobs.New(t.Context(), logger)
+		require.NoError(t, s.Start("watch:scans", watcher.Run))
+		synctest.Wait()
+		snapshot := s.Snapshot()[0]
+		assert.Equal(t, jobs.StatusFailed, snapshot.Status)
+		assert.Contains(t, snapshot.Error, "missing")
+		assert.Equal(t, "Source folder not found. Check the path or reconnect the drive.", snapshot.ErrorSummary)
+		require.NoError(t, s.Shutdown(t.Context()))
+	})
+}
+
 func TestWatcherCheckoutTraversalReportsSourceAccess(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("directory permissions cannot be restricted with chmod")
