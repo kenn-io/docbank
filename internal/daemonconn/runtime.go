@@ -21,6 +21,7 @@ const (
 	MetaExplicitStart = "explicit_start"
 	// MetaIdleTimeout records the effective idle timeout, or 0s when disabled.
 	MetaIdleTimeout     = "idle_timeout"
+	MetaIdleReason      = "idle_reason"
 	metaShutdownToken   = "shutdown_token"
 	metaAPIKey          = "api_key"
 	metaProtocolVersion = "protocol_version"
