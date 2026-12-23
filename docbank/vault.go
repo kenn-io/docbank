@@ -151,7 +151,7 @@ type Vault struct {
 	owned *store.PostgresVaultLock
 
 	lifecycle    store.WaitRWMutex
-	mutation     store.WaitRWMutex
+	mutation     writeGate
 	preservation store.WaitRWMutex
 	closed       bool
 
@@ -250,11 +250,12 @@ func openVaultWithRootOpener(
 			return nil, err
 		}
 		return store.Open(ctx, layout.DBPath(), config.SQLite)
-	})
+	}, nil)
 }
 
 // The catalog opener runs while the root lock is held. After it succeeds, the
-// Vault owns the catalog, blob storage, upload directory, and workers.
+// Vault owns the catalog, blob storage, upload directory, and workers. owned is
+// set when a PostgreSQL lock makes this process the vault's only owner.
 func openVaultWithCatalog(
 	ctx context.Context,
 	config Config,
@@ -262,6 +263,7 @@ func openVaultWithCatalog(
 	layout home.Layout,
 	openRoot func() (*os.Root, *home.Lock, error),
 	openCatalog func(context.Context) (*store.Store, error),
+	owned *store.PostgresVaultLock,
 ) (_ *Vault, retErr error) {
 	root, lock, err := openRoot()
 	if err != nil {
@@ -351,7 +353,9 @@ func openVaultWithCatalog(
 	vault := &Vault{
 		vaultRoot: config.Root, root: root, lock: lock, spoolLock: spoolLock, metadata: metadata, blobs: blobs,
 		emailSpoolParent: layout.BlobTmpDir(),
-		lifecycle:        store.NewWaitRWMutex(), mutation: store.NewWaitRWMutex(), preservation: store.NewWaitRWMutex(),
+		owned:            owned,
+		lifecycle:        store.NewWaitRWMutex(), mutation: writeGate{WaitRWMutex: store.NewWaitRWMutex(), owned: owned},
+		preservation: store.NewWaitRWMutex(),
 	}
 	profiles := make(map[string]internalprocessing.ProfileConfig, len(config.Processing.Profiles))
 	for name, profile := range config.Processing.Profiles {
@@ -495,7 +499,7 @@ func openVaultWithCatalog(
 
 func (v *Vault) startProcessingWorker(ctx context.Context, run func(context.Context) error) {
 	v.processingWG.Go(func() {
-		if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrOwnershipLost) {
 			v.processingErrMu.Lock()
 			v.processingErr = errors.Join(v.processingErr, err)
 			v.processingErrMu.Unlock()
@@ -545,8 +549,9 @@ func (v *Vault) Close() error {
 	}
 	v.closed = true
 	if v.processingCancel != nil {
-		// Finish admitted mutations before canceling their transaction contexts.
-		if err := v.mutation.Lock(ctx); err != nil {
+		// Finish admitted mutations before canceling their transaction contexts,
+		// whoever owns the vault now.
+		if err := v.mutation.WaitRWMutex.Lock(ctx); err != nil {
 			return err
 		}
 		v.processingCancel()
@@ -1233,7 +1238,9 @@ func (v *Vault) write(
 func (v *Vault) writeHeld(
 	ctx context.Context, virtualPath string, content io.Reader, opts PutOptions, immutable bool,
 	provenance *ProvenanceSource,
-) (PutReceipt, error) {
+) (_ PutReceipt, retErr error) {
+	ctx, release := v.owned.WhileHeld(ctx)
+	defer func() { retErr = release(retErr) }()
 	if content == nil {
 		return PutReceipt{}, errors.New("docbank content reader is required")
 	}
@@ -1323,6 +1330,9 @@ func (v *Vault) writeHeld(
 			}
 		}()
 		receipt.Computed = ContentIdentity{SHA256: hash, Size: size}
+		if v.owned.Lost() {
+			return ErrOwnershipLost
+		}
 		if opts.Expected != nil && opts.Expected.Size != size {
 			return fmt.Errorf("expected %d bytes, computed %d: %w",
 				opts.Expected.Size, size, ErrSizeMismatch)
@@ -1501,9 +1511,13 @@ func (v *Vault) removeUnrecordedLoose(ctx context.Context, hash string) error {
 	// Cleanup runs after a failed put, including one failed by cancellation.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	recorded, err := v.metadata.HasBlob(ctx, hash)
+	recorded, err := v.metadata.HasBlobSettled(ctx, hash)
 	if err != nil {
 		return fmt.Errorf("checking failed put cleanup for %s: %w", hash, err)
+	}
+	if v.owned.Lost() {
+		// The vault's next owner may be recording the same content now.
+		return ErrOwnershipLost
 	}
 	if recorded {
 		physical, err := v.metadata.PhysicalContent(ctx, hash)
@@ -1733,7 +1747,7 @@ func (v *Vault) begin(ctx context.Context) error {
 		v.lifecycle.RUnlock()
 		return ErrClosed
 	}
-	if v.owned != nil && v.owned.Held().Err() != nil {
+	if v.owned.Lost() {
 		v.lifecycle.RUnlock()
 		return ErrOwnershipLost
 	}

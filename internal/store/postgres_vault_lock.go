@@ -53,9 +53,34 @@ func LockPostgresVault(ctx context.Context, connection *pgx.ConnConfig, cfg pgsc
 	return lock, nil
 }
 
-// Held is canceled when the lock is lost or released. Its cause is
-// ErrVaultLockLost only when the lock was lost.
+// Held is canceled when the lock is lost or released.
 func (l *PostgresVaultLock) Held() context.Context { return l.held }
+
+// Lost reports that the lock ended without Release. A nil lock, for a vault
+// owned through its local directory, is never lost.
+func (l *PostgresVaultLock) Lost() bool {
+	return l != nil && errors.Is(context.Cause(l.held), ErrVaultLockLost)
+}
+
+// WhileHeld returns ctx, canceled early if the lock is lost. Call release when
+// the operation ends. It returns the operation's error, joined with
+// ErrVaultLockLost if losing the lock could have caused it. A nil lock returns
+// ctx unchanged.
+func (l *PostgresVaultLock) WhileHeld(ctx context.Context) (_ context.Context, release func(error) error) {
+	if l == nil {
+		return ctx, func(err error) error { return err }
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(l.held, cancel)
+	return ctx, func(err error) error {
+		stop()
+		cancel()
+		if err != nil && l.Lost() && !errors.Is(err, ErrVaultLockLost) {
+			return errors.Join(ErrVaultLockLost, err)
+		}
+		return err
+	}
+}
 
 // watch reads from the otherwise idle connection, which reports a closed
 // connection at once. The periodic query finds a peer that vanished silently.

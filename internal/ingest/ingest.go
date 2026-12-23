@@ -40,6 +40,10 @@ var (
 type Ingester struct {
 	Store *store.Store
 	Blobs *blob.Store
+	// RemoveUnrecorded, when set, deletes content that a failed write stored
+	// and the catalog never recorded. Set it only when no other writer to the
+	// vault can run at the same time. When nil, GC removes that content.
+	RemoveUnrecorded func(ctx context.Context, hash string) error
 }
 
 // PublishPhotoXMP stores a written packet's bytes, then publishes the plan.
@@ -241,8 +245,8 @@ func physicalReceipt(receipt blob.WriteReceipt) (store.BlobPhysical, error) {
 // already covers the hash. Existing loose authority and authority-free bytes
 // are never removed here: a shared loose path may belong to another writer
 // between physical publication and its metadata commit. Exclusively serialized
-// GC reclaims true orphans. The detached timeout lets cleanup finish after a
-// request cancellation.
+// GC reclaims true orphans, unless RemoveUnrecorded takes them now. The
+// detached timeout lets cleanup finish after a request cancellation.
 func (ing *Ingester) cleanupLoose(ctx context.Context, hash string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -252,6 +256,9 @@ func (ing *Ingester) cleanupLoose(ctx context.Context, hash string) error {
 	case err == nil:
 		remove = authority.Kind == "packed"
 	case errors.Is(err, store.ErrNotFound):
+		if ing.RemoveUnrecorded != nil {
+			return ing.RemoveUnrecorded(ctx, hash)
+		}
 		return nil
 	case errors.Is(err, store.ErrPhysicalAuthorityMissing):
 		// Logical membership exists without readable authority. The new loose
@@ -441,9 +448,6 @@ func (p *PreparedUpload) Discard(ctx context.Context) error {
 	}
 	return p.ing.cleanupLoose(ctx, p.result.ComputedHash)
 }
-
-// ComputedHash is the SHA-256 of the bytes this upload stored.
-func (p *PreparedUpload) ComputedHash() string { return p.result.ComputedHash }
 
 // ReplaceContent streams a remote body into durable authority-free storage,
 // verifies its declared identity, then atomically installs a content_replace

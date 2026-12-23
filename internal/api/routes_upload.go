@@ -184,7 +184,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 	opErr := g.mutate(r.Context(), func() error {
 		return d.Blobs.WithMutation(r.Context(), func() error {
 			limited := &io.LimitedReader{R: part, N: payload.expectedSize + 1}
-			ing := &ingest.Ingester{Store: d.Store, Blobs: d.Blobs}
+			ing := &ingest.Ingester{Store: d.Store, Blobs: d.Blobs, RemoveUnrecorded: d.RemoveUncommittedUpload}
 			prepared, prepareErr := payload.prepare(ing, mimeType, limited)
 			if prepareErr != nil {
 				return prepareErr
@@ -228,9 +228,6 @@ func commitUpload(ctx context.Context, d Deps, prepared *ingest.PreparedUpload, 
 		// Nothing references the staged bytes, so they must not outlive the
 		// request that brought them.
 		cleanup := prepared.Discard(ctx)
-		if d.RemoveUncommittedUpload != nil {
-			cleanup = d.RemoveUncommittedUpload(ctx, prepared.ComputedHash())
-		}
 		outcome := NewError(http.StatusForbidden, "upload_refused", "the upload was refused before it committed")
 		if hostErr != nil {
 			// The host could not decide. Saying it refused would tell the

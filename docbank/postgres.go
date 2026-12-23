@@ -86,7 +86,7 @@ func OpenPostgres(ctx context.Context, config Config, catalog PostgresCatalog, r
 				return nil, errors.Join(err, metadata.Close())
 			}
 			return metadata, nil
-		},
+		}, nil,
 	)
 }
 

@@ -1,18 +1,23 @@
 package docbank
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/objectstore"
 	"go.kenn.io/kit/objectstore/local"
 	"go.kenn.io/kit/packstore"
 
@@ -44,6 +49,23 @@ func newObjectVault(t *testing.T, ownerDB *sql.DB, owner, schema string) objectV
 
 func (v objectVault) open(ctx context.Context, root string) (*Vault, error) {
 	return OpenPostgresObjects(ctx, Config{Root: root}, v.catalog, v.runtime, v.objects)
+}
+
+// dropLock ends the session that holds the vault's lock, and waits until the
+// vault knows. Background workers hold other advisory locks briefly.
+func (v objectVault) dropLock(t *testing.T, vault *Vault) {
+	t.Helper()
+	admin, err := pgx.ConnectConfig(t.Context(), v.runtime.Copy())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, admin.Close(context.WithoutCancel(t.Context()))) }()
+	var ended bool
+	require.NoError(t, admin.QueryRow(t.Context(), `SELECT pg_terminate_backend(pid) FROM pg_locks
+		WHERE locktype='advisory' AND granted AND objsubid=1
+		  AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+		  AND (classid::bigint<<32 | objid::bigint)=hashtextextended('docbank:vault:' || $1, 0)`,
+		v.catalog.Schema).Scan(&ended))
+	require.True(t, ended)
+	<-vault.owned.Held().Done()
 }
 
 func (v objectVault) contents(t *testing.T) []string {
@@ -190,20 +212,15 @@ func TestObjectVaultStopsWhenItsLockConnectionDropsPostgres(t *testing.T) {
 	service, err := vault.NewHTTPService(HTTPServiceOptions{Capabilities: []HTTPCapability{HTTPRead}})
 	require.NoError(t, err)
 
-	admin, err := pgx.ConnectConfig(t.Context(), v.runtime.Copy())
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, admin.Close(context.WithoutCancel(t.Context()))) })
-	var ended int
-	require.NoError(t, admin.QueryRow(t.Context(), `SELECT count(pg_terminate_backend(pid)) FROM pg_locks
-		WHERE locktype='advisory' AND granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`).Scan(&ended))
-	require.Equal(t, 1, ended)
-	<-vault.owned.Held().Done()
+	v.dropLock(t, vault)
 
 	_, err = vault.Create(t.Context(), "/late.txt", strings.NewReader("late"), CreateOptions{Expected: contentIdentity([]byte("late"))})
 	require.ErrorIs(t, err, ErrOwnershipLost)
 	response := httptest.NewRecorder()
 	service.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/path?path=/", nil))
 	require.Equal(t, http.StatusServiceUnavailable, response.Code)
+	// A writer that was already waiting for its turn gets no turn either.
+	require.ErrorIs(t, vault.mutation.Lock(t.Context()), ErrOwnershipLost)
 	require.NoError(t, vault.Close())
 
 	reopened, err := v.open(t.Context(), filepath.Join(t.TempDir(), "reopened"))
@@ -255,4 +272,112 @@ func TestObjectVaultBacksUpPostgres(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	checkEmbeddedContent(t, restored, "/notes.txt", created.Node.ID, "first document")
+}
+
+// publishHook runs after once, after the next object is published.
+type publishHook struct {
+	ObjectStore
+
+	after func()
+}
+
+func (h *publishHook) Publish(
+	ctx context.Context, key string, src io.ReadSeeker, size int64, digest [32]byte,
+) (objectstore.Receipt, error) {
+	receipt, err := h.ObjectStore.Publish(ctx, key, src, size, digest)
+	if after := h.after; after != nil {
+		h.after = nil
+		after()
+	}
+	return receipt, err
+}
+
+func TestObjectVaultLosingItsLockMidWritePostgres(t *testing.T) {
+	t.Parallel()
+	const data = "stored as the lock was lost"
+	create := CreateOptions{Expected: contentIdentity([]byte(data))}
+	ownerDB, owner := pgtest.NewDatabase(t)
+	v := newObjectVault(t, ownerDB, owner, "documents")
+	hook := &publishHook{ObjectStore: v.objects}
+	v.objects = hook
+	vault, err := v.open(t.Context(), filepath.Join(t.TempDir(), "root"))
+	require.NoError(t, err)
+
+	hook.after = func() { v.dropLock(t, vault) }
+	_, err = vault.Create(t.Context(), "/late.txt", strings.NewReader(data), create)
+	require.ErrorIs(t, err, ErrOwnershipLost)
+	require.Equal(t, []string{create.Expected.SHA256}, v.contents(t),
+		"the next owner may be recording this object, so it stays")
+	require.NoError(t, vault.Close())
+
+	next, err := v.open(t.Context(), filepath.Join(t.TempDir(), "next"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, next.Close()) })
+	_, err = next.Stat(t.Context(), "/late.txt")
+	require.ErrorIs(t, err, ErrNotFound, "the interrupted write did not commit")
+	created, err := next.Create(t.Context(), "/late.txt", strings.NewReader(data), create)
+	require.NoError(t, err)
+	checkEmbeddedContent(t, next, "/late.txt", created.Node.ID, data)
+}
+
+func TestObjectVaultKeepsNothingFromAFailedUploadPostgres(t *testing.T) {
+	t.Parallel()
+	ownerDB, owner := pgtest.NewDatabase(t)
+	v := newObjectVault(t, ownerDB, owner, "documents")
+	vault, err := v.open(t.Context(), filepath.Join(t.TempDir(), "root"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	_, err = vault.Create(t.Context(), "/kept.txt", strings.NewReader("kept"), CreateOptions{Expected: contentIdentity([]byte("kept"))})
+	require.NoError(t, err)
+	kept := v.contents(t)
+
+	beforeCommit := func() {}
+	service, err := vault.NewHTTPService(HTTPServiceOptions{
+		Capabilities: []HTTPCapability{HTTPUpload},
+		CommitUpload: func(_ context.Context, commit func() error) error {
+			beforeCommit()
+			return commit()
+		},
+	})
+	require.NoError(t, err)
+	upload := func(ctx context.Context, content string, declared ContentIdentity, parts int) int {
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		for range parts {
+			part, err := writer.CreateFormFile("file", "new.txt")
+			require.NoError(t, err)
+			_, err = part.Write([]byte(content))
+			require.NoError(t, err)
+		}
+		require.NoError(t, writer.Close())
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/uploads?parent_path=/inbox&name=new.txt", &body)
+		request.Header.Set("Content-Type", writer.FormDataContentType())
+		request.Header.Set("X-Docbank-Blob-Hash", declared.SHA256)
+		request.Header.Set("X-Docbank-Blob-Size", strconv.FormatInt(declared.Size, 10))
+		response := httptest.NewRecorder()
+		service.ServeHTTP(deadlineRecorder{response}, request)
+		return response.Code
+	}
+	identity := func(content string) ContentIdentity { return contentIdentity([]byte(content)) }
+
+	longer := identity("shorter than declared")
+	longer.Size++
+	for name, failed := range map[string]func() int{
+		"wrong checksum": func() int { return upload(t.Context(), "arrived", identity("promise"), 1) },
+		"wrong size":     func() int { return upload(t.Context(), "shorter than declared", longer, 1) },
+		"extra part":     func() int { return upload(t.Context(), "twice", identity("twice"), 2) },
+		"failed commit": func() int {
+			ctx, cancel := context.WithCancel(t.Context())
+			beforeCommit = cancel
+			defer func() { beforeCommit = func() {} }()
+			return upload(ctx, "never committed", identity("never committed"), 1)
+		},
+		// These bytes belong to another document, so they must stay.
+		"extra part with stored content": func() int { return upload(t.Context(), "kept", identity("kept"), 2) },
+	} {
+		require.GreaterOrEqual(t, failed(), 400, name)
+		require.Equal(t, kept, v.contents(t), name)
+	}
+	require.Equal(t, http.StatusCreated, upload(t.Context(), "arrived", identity("arrived"), 1))
+	require.Len(t, v.contents(t), 2)
 }
