@@ -198,18 +198,10 @@ func readDaemonStatus(ctx context.Context, rec kitdaemon.RuntimeRecord, includeM
 	lifetime := daemonLifetime{explicit: daemonconn.Explicit(rec), timeout: rec.Metadata[daemonconn.MetaIdleTimeout]}
 	timeout, parseErr := time.ParseDuration(lifetime.timeout)
 	reason := rec.Metadata[daemonconn.MetaIdleReason]
-	checkBackups := !lifetime.explicit && (timeout > 0 || reason != "")
-	var connection *daemonconn.Connection
-	if includeMeaning || checkBackups {
-		if c, found, err := daemonconn.Running(ctx); err == nil && found {
-			connection = c
-			defer func() { _ = c.Close() }()
-		}
-	}
 	known := true
-	if checkBackups {
-		active, available := scheduledBackups(ctx, connection)
-		known = available
+	if !lifetime.explicit && lifetime.timeout != "" {
+		var active bool
+		active, known = scheduledBackups(ctx, rec)
 		if active {
 			if reason != "" {
 				reason += ", "
@@ -223,10 +215,11 @@ func readDaemonStatus(ctx context.Context, rec kitdaemon.RuntimeRecord, includeM
 		lifetime.line = "Stays running until docbank daemon stop"
 	case reason != "":
 		lifetime.line = "Stays running for " + reason
-	case !known:
-		lifetime.line = "Idle exit unknown (backup schedule unavailable)"
 	case parseErr == nil && timeout == 0:
 		lifetime.line = "Idle exit is off (started automatically)"
+	case !known:
+		lifetime.timeout = ""
+		lifetime.line = "Idle exit unknown (backup schedule unavailable)"
 	case parseErr == nil:
 		duration := timeout.String()
 		if timeout%time.Minute == 0 {
@@ -238,27 +231,35 @@ func readDaemonStatus(ctx context.Context, rec kitdaemon.RuntimeRecord, includeM
 		lifetime.line = "Lifetime unavailable (daemon predates lifetime reporting)"
 	}
 
-	unreadable := meaningStatus{State: "unreadable"}
-	if !includeMeaning || connection == nil {
-		return unreadable, lifetime
+	if !includeMeaning {
+		return meaningStatus{State: "unreadable"}, lifetime
 	}
-	status, err := connection.API().GetLocalTextStatus(ctx)
-	if err != nil || status == nil || !slices.Contains([]string{"on", "off", "awaiting_restart", "starting", "failed", "unreadable"}, status.State) || !slices.Contains([]string{"", "local", "ollama", "configured"}, status.Provider) {
-		return unreadable, lifetime
-	}
-	return meaningStatus{State: status.State, Reason: status.Reason, Provider: status.Provider, Server: status.Server, RestartRequired: status.RestartRequired, PhotoSetup: status.PhotoSetup}, lifetime
+	return daemonMeaning(ctx), lifetime
 }
 
-func scheduledBackups(ctx context.Context, connection *daemonconn.Connection) (active, known bool) {
-	if connection == nil {
-		return false, false
+func daemonMeaning(ctx context.Context) meaningStatus {
+	unreadable := meaningStatus{State: "unreadable"}
+	connection, found, err := daemonconn.Running(ctx)
+	if err != nil || !found {
+		return unreadable
 	}
-	schedule, err := connection.BackupSchedule(ctx)
+	defer func() { _ = connection.Close() }()
+	status, err := connection.API().GetLocalTextStatus(ctx)
+	if err != nil || status == nil || !slices.Contains([]string{"on", "off", "awaiting_restart", "starting", "failed", "unreadable"}, status.State) || !slices.Contains([]string{"", "local", "ollama", "configured"}, status.Provider) {
+		return unreadable
+	}
+	return meaningStatus{State: status.State, Reason: status.Reason, Provider: status.Provider, Server: status.Server, RestartRequired: status.RestartRequired, PhotoSetup: status.PhotoSetup}
+}
+
+func scheduledBackups(ctx context.Context, rec kitdaemon.RuntimeRecord) (active, known bool) {
+	connection, err := daemonconn.NewProvenClientFor(ctx, rec)
 	if err != nil {
 		return false, false
 	}
-	if schedule.EffectiveIntervalSeconds <= 0 {
-		return false, true
+	defer func() { _ = connection.Close() }()
+	schedule, err := connection.BackupSchedule(ctx)
+	if err != nil || schedule.EffectiveIntervalSeconds <= 0 {
+		return false, err == nil
 	}
 	// A restored vault can have an interval but no backup folder on this machine.
 	settings, err := connection.API().GetSettings(ctx)

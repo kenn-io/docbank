@@ -2251,7 +2251,8 @@ schedule can't be read and no other reason is known, they print
 "started_at"}`. Running daemons also report `explicit_start` as a boolean when
 launch intent is recorded, and `idle_timeout` as the effective duration string
 when recorded, while older records omit unavailable fields. An active backup
-schedule also sets `idle_timeout` to `"0s"`. Foreground daemons
+schedule also sets `idle_timeout` to `"0s"`. If the CLI can’t determine idle exit
+because the backup schedule is unavailable, it omits `idle_timeout`. Foreground daemons
 report `explicit_start: false` without `idle_timeout`. Depending on the prior
 state, `restart` prints `restarted: ...` or `started (was not running): ...`.
 For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider, an `off` state may include `reason: "consent_withdrawn"`, `restart_required` is included when a restart is needed, and `photo_setup` reports `models_starting`, `models_downloading`, or `provider_unavailable` while local photo search is setting up (human-readable `daemon status` prints a matching status line). If a damaged runtime record leaves daemon ownership uncertain, the command returns an error rather than reporting that the daemon is stopped.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -719,4 +720,52 @@ func TestStartOutputReflectsDaemonLifetimeState(t *testing.T) {
 			assert.NotContains(t, out, "Run docbank daemon restart to keep it running.")
 		})
 	}
+}
+
+func TestDaemonStatusBackupLifetime(t *testing.T) {
+	for _, idle := range []string{"0s", "30m"} {
+		t.Run(idle, func(t *testing.T) {
+			root, run := daemonLifetimeCLI(t)
+			cfg := fmt.Sprintf("[server]\nidle_timeout = %q\n[backup]\nrepo = %q\nkeep_last = 3\n", idle, filepath.Join(t.TempDir(), "repo"))
+			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(cfg), 0600))
+			run("backup", "init")
+			run("backup", "schedule", "set", "interval", "1h")
+			if idle == "0s" {
+				assert.Contains(t, run("daemon", "status"), "Stays running for scheduled backups")
+				assert.Contains(t, run("daemon", "start"), "Stays running for scheduled backups")
+				return
+			}
+			cmd := exec.CommandContext(t.Context(), buildDocbankVersion(t, "v9.9.9-test"), "daemon", "status")
+			cmd.Env = append(os.Environ(), "DOCBANK_HOME="+root)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			assert.Contains(t, string(out), "Stays running for scheduled backups")
+		})
+	}
+}
+
+func TestDaemonStatusUnavailableSchedule(t *testing.T) {
+	setupFakeDaemon(t, http.NotFound)
+	store := daemonconn.RuntimeStore(os.Getenv("DOCBANK_HOME"))
+	records, err := store.List()
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	rec := records[0]
+	rec.Metadata[daemonconn.MetaIdleTimeout] = "30m0s"
+	_, err = store.Write(rec)
+	require.NoError(t, err)
+	out, err := runCLI(t, "daemon", "status", "--json")
+	require.NoError(t, err)
+	var status map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &status))
+	assert.NotContains(t, status, "idle_timeout")
+}
+
+func TestDaemonStatusFolderWatch(t *testing.T) {
+	root, run := daemonLifetimeCLI(t)
+	cfg := fmt.Sprintf("[[watch]]\nname = 'inbox'\nsource = %q\ndestination = '/inbox'\n", t.TempDir())
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(cfg), 0600))
+	run("search", "missing")
+	assert.Equal(t, "folder watches", waitForDaemon(t, root).Metadata[daemonconn.MetaIdleReason])
+	assert.Contains(t, run("daemon", "status"), "Stays running for folder watches")
 }
