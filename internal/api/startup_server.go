@@ -21,8 +21,8 @@ import (
 // ProblemVaultUpgrading identifies requests rejected while the vault upgrades.
 const ProblemVaultUpgrading = "vault_upgrading"
 
-// upgradingPage stands in for the web application during an upgrade. Its
-// colors match the application's default theme.
+// upgradingPage stands in for the web application during an upgrade. It copies
+// the card of the application's sign-in screen in the default theme.
 const upgradingPage = `<!doctype html>
 <html lang="en">
 <head>
@@ -31,19 +31,42 @@ const upgradingPage = `<!doctype html>
   <meta name="color-scheme" content="light dark">
   <title>Docbank</title>
   <style>
-    body { margin: 0; padding: 20vh 24px; text-align: center; font-family: system-ui, sans-serif;
-      line-height: 1.45; background: #f0f0ee; color: #17191c; }
-    h1 { margin: 0 0 8px; font-size: 1.5rem; }
+    body { display: grid; place-items: center; min-height: 100vh; box-sizing: border-box;
+      margin: 0; padding: 16px; background: #f0f0ee; color: #17191c; line-height: 1.55;
+      font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+    main { width: min(100%, 520px); box-sizing: border-box; padding: 12px 16px;
+      background: #fafaf8; border: 1px solid #d0d0ca; border-radius: 8px;
+      box-shadow: 0 1px 2px #0000000d; }
+    div { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
+    svg { box-sizing: border-box; width: 26px; height: 26px; padding: 5.5px; border-radius: 6px;
+      background: #1d4ed8; color: #fafaf8; }
+    h1 { margin: 24px 0 8px; font-size: 18px; font-weight: 600; line-height: 1.45; }
     p { margin: 0; color: #42454c; }
+    @media (hover: none) and (pointer: coarse) {
+      body { font-size: 16px; }
+      div { font-size: 17px; }
+      h1 { font-size: 20px; }
+    }
     @media (prefers-color-scheme: dark) {
       body { background: #0c0d10; color: #f2f2f4; }
+      main { background: #181a20; border-color: #2a2c35; box-shadow: 0 1px 2px #00000080; }
+      svg { background: #6cb0ff; color: #14151a; }
       p { color: #b2b7c4; }
     }
   </style>
 </head>
 <body>
-  <h1>Upgrading your vault</h1>
-  <p>Docbank opens here when it's done.</p>
+  <main>
+    <div>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/>
+      </svg>
+      Docbank
+    </div>
+    <h1>Upgrading your vault</h1>
+    <p>Docbank opens here when it's done.</p>
+  </main>
   <script src="{{reload}}"></script>
 </body>
 </html>
