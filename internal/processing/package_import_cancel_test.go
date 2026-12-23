@@ -30,7 +30,8 @@ func checkPackageImportCancellationRemovesOnlyUnreceiptedDocuments(t *testing.T,
 			textPath := "/" + env.PackageID + "/" + occurrence + "-01-supplied_text.txt"
 			firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
 			require.NoError(t, err)
-			var cancelled, textStaged bool
+			var cancelled bool
+			var firstGeneration string
 			var pending store.Node
 			var shared store.Node
 			cfg := env.config()
@@ -49,11 +50,17 @@ func checkPackageImportCancellationRemovesOnlyUnreceiptedDocuments(t *testing.T,
 					return nil
 				}
 				require.NoError(t, err)
-				if afterText && !textStaged {
-					_, err = env.Catalog.NodeByPath(ctx, textPath)
-					textStaged = err == nil
-					require.True(t, err == nil || errors.Is(err, store.ErrNotFound))
-					return nil
+				if afterText {
+					// Only publishing the second record's text advances the index after the first receipt.
+					generation, err := env.Catalog.ActiveLexicalGeneration(ctx)
+					require.NoError(t, err)
+					require.NotEmpty(t, generation.ID)
+					if firstGeneration == "" {
+						firstGeneration = generation.ID
+					}
+					if generation.ID == firstGeneration {
+						return nil
+					}
 				}
 				// A separately imported document uses the same bytes as the
 				// cancelled record. Its content must survive cancellation.

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/canonical"
@@ -828,7 +829,7 @@ func TestPackageImportOverlapsWritesBeforeCatalog(t *testing.T) {
 		require.NoError(t, err)
 		syncDir := pack.SyncDir
 		defer func() { pack.SyncDir = syncDir }()
-		release := make(chan struct{})
+		release := make(chan struct{}, 2)
 		var active atomic.Int32
 		pack.SyncDir = func(dir string) error {
 			if filepath.Base(dir) == "blobs" {
@@ -841,14 +842,19 @@ func TestPackageImportOverlapsWritesBeforeCatalog(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { _, err := worker.ProcessOnce(t.Context()); done <- err }()
 		synctest.Wait()
-		count := active.Load()
-		key, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
-		require.NoError(t, err)
-		_, lookupErr := env.Catalog.NodeByPath(t.Context(), "/"+env.PackageID+"/"+store.PackageOccurrenceID(env.PackageID, key)+"-00-native.txt")
+		assert.EqualValues(t, 3, active.Load())
+		release <- struct{}{}
+		release <- struct{}{}
+		synctest.Wait()
+		assert.EqualValues(t, 1, active.Load())
+		for i := range 3 {
+			key, err := store.PackageRecordKey("VOL001/DATA.DAT", i+1, fmt.Sprintf("DOC-%c", 'A'+i))
+			assert.NoError(t, err)
+			_, err = env.Catalog.NodeByPath(t.Context(), "/"+env.PackageID+"/"+store.PackageOccurrenceID(env.PackageID, key)+"-00-native.txt")
+			assert.ErrorIs(t, err, store.ErrNotFound)
+		}
 		close(release)
 		require.NoError(t, <-done)
-		require.EqualValues(t, 3, count)
-		require.ErrorIs(t, lookupErr, store.ErrNotFound)
 		pkg := mustPackage(t, env)
 		members, err := env.Catalog.SnapshotMembers(t.Context(), pkg.SnapshotID, 0, 10)
 		require.NoError(t, err)
@@ -897,6 +903,16 @@ func TestPackageImportRetriesDescriptorExhaustion(t *testing.T) {
 	worker, err := NewPackageImportWorker(env.config())
 	require.NoError(t, err)
 	var a, b atomic.Int32
+	bDir := packageImportTestHash(env.Contents[1])[:2]
+	syncDir := pack.SyncDir
+	defer func() { pack.SyncDir = syncDir }()
+	var failed atomic.Bool
+	pack.SyncDir = func(dir string) error {
+		if filepath.Base(dir) == bDir && failed.CompareAndSwap(false, true) {
+			return &os.PathError{Op: "open", Path: dir, Err: syscall.EMFILE}
+		}
+		return syncDir(dir)
+	}
 	worker.openSource = func(r *loadfile.Resolver, v loadfile.Volume, name string) (*loadfile.PackageFile, error) {
 		switch name {
 		case "A.txt":
@@ -904,9 +920,7 @@ func TestPackageImportRetriesDescriptorExhaustion(t *testing.T) {
 				return nil, loadfile.ErrUnsafeReference
 			}
 		case "B.txt":
-			if b.Add(1) == 1 {
-				return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EMFILE}
-			}
+			b.Add(1)
 		}
 		return r.Open(v, name)
 	}
