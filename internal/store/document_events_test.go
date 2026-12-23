@@ -337,3 +337,34 @@ func requireDocumentEventInputsSHA256(t *testing.T, s *Store, target DocumentEve
 	require.NotEmpty(t, snapshot.InputsSHA256)
 	return snapshot.InputsSHA256
 }
+
+func TestPublishDocumentEventPageRollsBackStaleTarget(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	fingerprint := fakeHash("f1")
+	var page []DocumentEventPublication
+	for _, seed := range []string{"a1", "b2"} {
+		version, target := ingestDocumentEventTarget(t, s, seed+".txt", seed)
+		require.NoError(t, s.EnsureDocumentEventRecipe(ctx, fingerprint))
+		canonical, _, err := document.MarshalDocumentEventsV1(documentEventRecord(t, s.VaultID(), version.ID, seed))
+		require.NoError(t, err)
+		page = append(page, DocumentEventPublication{
+			Target: target, InputsSHA256: requireDocumentEventInputsSHA256(t, s, target), Canonical: canonical,
+		})
+	}
+
+	page[1].Target.InputRevision++
+	require.Error(t, s.PublishDocumentEventPage(ctx, fingerprint, page))
+	var heads int
+	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT count(*) FROM document_event_heads").Scan(&heads))
+	require.Zero(t, heads)
+
+	page[1].Target.InputRevision--
+	require.NoError(t, s.PublishDocumentEventPage(ctx, fingerprint, page))
+	for _, item := range page {
+		view, err := s.DocumentEventsForVersion(ctx, item.Target.ContentVersionID)
+		require.NoError(t, err)
+		require.Equal(t, item.Canonical, view.Generation.CanonicalJSON)
+	}
+}

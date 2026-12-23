@@ -47,7 +47,11 @@ func BackfillDocumentEventTargets(
 		if err := ctx.Err(); err != nil {
 			return completed, errors.Join(targetErrors, err)
 		}
-		if err := processDocumentEventTarget(ctx, catalog, target); err != nil {
+		item, err := prepareDocumentEventTarget(ctx, catalog, target)
+		if item != nil {
+			_, err = catalog.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, item.InputsSHA256, item.Canonical)
+		}
+		if err != nil {
 			targetErrors = errors.Join(targetErrors, fmt.Errorf(
 				"deriving document events for %s: %w", target.ContentVersionID, err,
 			))
@@ -58,18 +62,18 @@ func BackfillDocumentEventTargets(
 	return completed, targetErrors
 }
 
-func processDocumentEventTarget(
+func prepareDocumentEventTarget(
 	ctx context.Context,
 	catalog DocumentEventCatalog,
 	target store.DocumentEventTarget,
-) error {
+) (*store.DocumentEventPublication, error) {
 	snapshot, err := catalog.LoadDocumentEventEvidence(ctx, target)
 	if err != nil {
 		state, terminal := documentEventTerminalState(err, snapshot.InputsSHA256)
 		if !terminal {
-			return fmt.Errorf("loading evidence: %w", err)
+			return nil, fmt.Errorf("loading evidence: %w", err)
 		}
-		return catalog.RecordDocumentEventAttempt(
+		return nil, catalog.RecordDocumentEventAttempt(
 			ctx, target, snapshot.InputsSHA256, state, []byte("[]"),
 		)
 	}
@@ -80,20 +84,17 @@ func processDocumentEventTarget(
 		if errors.Is(err, store.ErrDocumentEventEvidenceUnavailable) {
 			state = "unavailable"
 		}
-		return catalog.RecordDocumentEventAttempt(
+		return nil, catalog.RecordDocumentEventAttempt(
 			ctx, target, snapshot.InputsSHA256, state, []byte("[]"),
 		)
 	}
 	canonical, _, err := document.MarshalDocumentEventsV1(record)
 	if err != nil {
-		return catalog.RecordDocumentEventAttempt(
+		return nil, catalog.RecordDocumentEventAttempt(
 			ctx, target, snapshot.InputsSHA256, "failed", []byte("[]"),
 		)
 	}
-	_, err = catalog.PublishDocumentEvents(
-		ctx, target, DocumentEventsDeriverFingerprint, snapshot.InputsSHA256, canonical,
-	)
-	return err
+	return &store.DocumentEventPublication{Target: target, InputsSHA256: snapshot.InputsSHA256, Canonical: canonical}, nil
 }
 
 func documentEventTerminalState(err error, inputsSHA256 string) (string, bool) {
@@ -158,6 +159,20 @@ func NewDocumentEventBackfill(
 	return backfill
 }
 
+func publishRestorePage(ctx context.Context, catalog *store.Store, targets []store.DocumentEventTarget) error {
+	page := make([]store.DocumentEventPublication, 0, len(targets))
+	for _, target := range targets {
+		item, err := prepareDocumentEventTarget(ctx, catalog, target)
+		if err != nil {
+			return err
+		}
+		if item != nil {
+			page = append(page, *item)
+		}
+	}
+	return catalog.PublishDocumentEventPage(ctx, DocumentEventsDeriverFingerprint, page)
+}
+
 // RebuildDocumentEvents synchronously invalidates and drains every retained
 // version. Restore callers only succeed when no target remains incomplete.
 func RebuildDocumentEvents(ctx context.Context, catalog *store.Store) error {
@@ -168,6 +183,15 @@ func RebuildDocumentEvents(ctx context.Context, catalog *store.Store) error {
 	}
 	backfill := NewDocumentEventBackfill(catalog, nil, nil)
 	backfill.DrainOnce = true
+	// Derive outside the writer transaction. On failure, let the normal drain
+	// retry remaining targets individually so one bad record cannot block its peers.
+	for after := ""; ; {
+		targets, err := backfill.List(ctx, after, backfill.Page)
+		if err != nil || len(targets) == 0 || publishRestorePage(ctx, catalog, targets) != nil {
+			break
+		}
+		after = backfill.Key(targets[len(targets)-1])
+	}
 	if err := backfill.Run(ctx); err != nil {
 		return err
 	}

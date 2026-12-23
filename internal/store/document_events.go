@@ -62,6 +62,41 @@ func (s *Store) PublishDocumentEvents(
 	deriverFingerprint, inputsSHA256 string,
 	canonical []byte,
 ) (DocumentEventGeneration, error) {
+	var generation DocumentEventGeneration
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		generation, err = s.validateAndPublishDocumentEventsTx(ctx, tx, target, deriverFingerprint, inputsSHA256, canonical)
+		return err
+	})
+	return generation, err
+}
+
+// DocumentEventPublication holds a derived record and the evidence it was built from.
+type DocumentEventPublication struct {
+	Target       DocumentEventTarget
+	InputsSHA256 string
+	Canonical    []byte
+}
+
+// PublishDocumentEventPage commits a restore page only if every target is still current.
+func (s *Store) PublishDocumentEventPage(ctx context.Context, fingerprint string, page []DocumentEventPublication) error {
+	if len(page) == 0 {
+		return nil
+	}
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		for _, item := range page {
+			if _, err := s.validateAndPublishDocumentEventsTx(ctx, tx, item.Target, fingerprint, item.InputsSHA256, item.Canonical); err != nil {
+				return fmt.Errorf("publishing document events for %s: %w", item.Target.ContentVersionID, err)
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) validateAndPublishDocumentEventsTx(
+	ctx context.Context, tx *sql.Tx, target DocumentEventTarget,
+	deriverFingerprint, inputsSHA256 string, canonical []byte,
+) (DocumentEventGeneration, error) {
 	if err := validateCatalogSHA256(deriverFingerprint, "document event deriver fingerprint"); err != nil {
 		return DocumentEventGeneration{}, err
 	}
@@ -87,14 +122,8 @@ func (s *Store) PublishDocumentEvents(
 	generationID := document.DocumentEventGenerationID(s.VaultID(), target.ContentVersionID,
 		record.ContractVersion, deriverFingerprint, inputsSHA256)
 
-	var generation DocumentEventGeneration
-	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		var publishErr error
-		generation, publishErr = s.publishDocumentEventsTx(ctx, tx, target, deriverFingerprint,
-			inputsSHA256, generationID, checksum, canonical, record)
-		return publishErr
-	})
-	return generation, err
+	return s.publishDocumentEventsTx(ctx, tx, target, deriverFingerprint,
+		inputsSHA256, generationID, checksum, canonical, record)
 }
 
 // invalidateDocumentEventsForVersionsTx is the transaction seam for callers
