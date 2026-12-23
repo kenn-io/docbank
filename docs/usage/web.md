@@ -723,7 +723,7 @@ Uppercase and lowercase both work:
 | --- | --- |
 | Document ID | `DOCID` or `BEGDOC`; `BEGBATES` if the file has neither |
 | Path to the original document | `NATIVE`, `NATIVEFILE`, `NATIVEPATH`, `NATIVELINK`, `NATIVE LINK` |
-| Path to the document's extracted text | `TEXT`, `TEXTPATH`, `TEXTLINK`, `TEXT LINK`, `TEXTPRECEDENCE` |
+| Path to the document's extracted text | `TEXT`, `TEXTPATH`, `TEXTLINK`, `TEXT LINK` |
 
 With **Index package-supplied text** on, you can search the extracted text. If
 the original is a spreadsheet or another format besides PDF, TIFF, plain text,

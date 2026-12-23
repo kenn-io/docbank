@@ -209,6 +209,11 @@ func appendMappedFile(record *Record, role, declared string) {
 		return
 	}
 	clean := strings.ReplaceAll(declared, `\`, "/")
+	for _, file := range record.Files {
+		if file.Role == role && file.RelPath == clean {
+			return
+		}
+	}
 	record.Files = append(record.Files, FileRef{Role: role, RelPath: clean, Declared: declared, Status: "available"})
 }
 
@@ -246,7 +251,7 @@ func conventionalField(column string) string {
 		return "loadfile.family.parent"
 	case "NATIVE", "NATIVEFILE", "NATIVEPATH", "NATIVELINK", "NATIVE LINK":
 		return "loadfile.file.native"
-	case "TEXT", "TEXTPATH", "TEXTLINK", "TEXT LINK", "TEXTPRECEDENCE":
+	case "TEXT", "TEXTPATH", "TEXTLINK", "TEXT LINK":
 		return "loadfile.file.supplied_text"
 	}
 	return ""
