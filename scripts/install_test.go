@@ -101,6 +101,10 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 
 	if runtime.GOOS == "windows" {
 		t.Run("upgrade while running", func(t *testing.T) {
+			manual := filepath.Join(installDir, ".docbank-install-manual.old")
+			if err := os.WriteFile(manual, []byte("manual backup"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			fixture.set(goodArchive, fmt.Sprintf("%s  %s\n", goodHash, archiveName))
 			// Keep a real executable mapped until the installer returns.
 			shell, err := os.ReadFile(os.Getenv("ComSpec"))
@@ -127,6 +131,7 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 			if installErr != nil {
 				t.Fatalf("upgrading running binary: %v\n%s", installErr, output)
 			}
+			assertContent(t, manual, "manual backup")
 			assertContent(t, destination, "new docbank\n")
 		})
 	}

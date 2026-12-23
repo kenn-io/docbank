@@ -198,7 +198,7 @@ function Install-Docbank {
         }
         $staged = $null
         # A running daemon may keep its old binary locked until a later install.
-        Get-ChildItem -LiteralPath $installDirectory -Filter '.docbank-install-*.old' -File -Force -ErrorAction SilentlyContinue |
+        Get-ChildItem -LiteralPath $installDirectory -Filter '.docbank-install-*.exe.old' -File -Force -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
 
         Write-Info "Installed $destination"
