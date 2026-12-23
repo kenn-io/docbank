@@ -564,8 +564,8 @@ func (s *Store) Move(
 // so a concurrent operation cannot relocate either path between resolution
 // and mutation. A destPath naming an existing live directory means "move
 // into, keep name"; otherwise its parent must exist and its basename becomes
-// the new name, unless destPath ends with a slash. The returned canonical path is captured in the mutation
-// transaction with the returned node.
+// the new name, unless destPath ends with a slash. The returned canonical path
+// is captured in the mutation transaction with the returned node.
 func (s *Store) MovePath(ctx context.Context, srcPath, destPath string) (Node, string, error) {
 	return s.MovePathRevision(ctx, srcPath, destPath, UnconditionalRev)
 }
