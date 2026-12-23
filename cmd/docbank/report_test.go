@@ -105,6 +105,39 @@ func TestReportCLIUsesDaemonThenVerifiesPacketOffline(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, rows, 2)
 			require.Equal(t, "1", rows[1][3])
+
+			// Changed report bytes are an integrity finding, not a general failure.
+			original, err := os.ReadFile(packet)
+			require.NoError(t, err)
+			archive, err := zip.NewReader(bytes.NewReader(original), int64(len(original)))
+			require.NoError(t, err)
+			var edited bytes.Buffer
+			writer := zip.NewWriter(&edited)
+			for _, file := range archive.File {
+				reader, err := file.Open()
+				require.NoError(t, err)
+				data, err := io.ReadAll(reader)
+				require.NoError(t, err)
+				if file.Name == "hits.csv" {
+					data = append(data, '9')
+				}
+				entry, err := writer.Create(file.Name)
+				require.NoError(t, err)
+				_, err = entry.Write(data)
+				require.NoError(t, err)
+			}
+			require.NoError(t, writer.Close())
+			offset, err := archive.File[0].DataOffset()
+			require.NoError(t, err)
+			flipped := bytes.Clone(original)
+			flipped[offset+4] ^= 0xff
+			for name, data := range map[string][]byte{"edited": edited.Bytes(), "flipped": flipped} {
+				require.NoError(t, os.WriteFile(packet, data, 0o600))
+				for _, args := range [][]string{{"verify", packet}, {"csv", packet, "--output", csvPath, "--overwrite"}} {
+					_, err = runCLI(t, append([]string{"search-export"}, args...)...)
+					require.Equal(t, exitIntegrity, commandExitCode(err, true), "%s %s: %v", name, args[0], err)
+				}
+			}
 		})
 	}
 }

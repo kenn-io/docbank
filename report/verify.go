@@ -266,12 +266,13 @@ func VerifyBundle(ctx context.Context, budget Budget, input io.Reader, size int6
 		}
 		reader, err := file.Open()
 		if err != nil {
-			return Verification{}, fmt.Errorf("opening report packet entry %s: %w", file.Name, err)
+			return Verification{}, fmt.Errorf("%w: opening entry %s: %w", ErrInvalidPacket, file.Name, err)
 		}
 		payload, readErr := io.ReadAll(io.LimitReader(reader, int64(file.UncompressedSize64)+1))
 		closeErr := reader.Close()
+		// The archive is already in memory, so a read failure is damaged content.
 		if err := errors.Join(readErr, closeErr); err != nil {
-			return Verification{}, err
+			return Verification{}, fmt.Errorf("%w: entry %s: %w", ErrInvalidPacket, file.Name, err)
 		}
 		if uint64(len(payload)) != file.UncompressedSize64 {
 			return Verification{}, ErrInvalidPacket
