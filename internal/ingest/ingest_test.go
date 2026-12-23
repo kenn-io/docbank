@@ -195,6 +195,15 @@ func TestAddEMLDeclaresMessageRFC822WithoutChangingSource(t *testing.T) {
 	}
 }
 
+func TestDetectMimeIgnoresLatePDFMarkerInTextNotes(t *testing.T) {
+	head := []byte(strings.Repeat("note ", 120) + "A PDF file starts with %PDF-1.7.\n")
+	for _, name := range []string{"note.md", "note.txt"} {
+		t.Run(name, func(t *testing.T) {
+			require.NotEqual(t, "application/pdf", DetectMIME(name, head))
+		})
+	}
+}
+
 func TestDetectMimeDeclaresEMLBeforeHostRegistry(t *testing.T) {
 	for _, name := range []string{"message.eml", "message.EML", "message.EmL"} {
 		t.Run(name, func(t *testing.T) {

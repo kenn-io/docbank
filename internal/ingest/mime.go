@@ -24,6 +24,14 @@ func declaredFileType(extension string, head []byte) string {
 	return ""
 }
 
+// sniffWindow keeps a PDF marker quoted past byte 512 from typing another file.
+func sniffWindow(extension string, head []byte) []byte {
+	if strings.EqualFold(extension, ".pdf") {
+		return head
+	}
+	return head[:min(len(head), 512)]
+}
+
 // DetectMIME resolves a MIME type from the file bytes and file extension.
 func DetectMIME(path string, head []byte) string {
 	return detectMimeWithExtension(path, head, mime.TypeByExtension)
@@ -43,7 +51,7 @@ func detectMimeWithExtension(
 		return declared
 	}
 
-	detected := mimetype.Detect(head)
+	detected := mimetype.Detect(sniffWindow(extension, head))
 	if len(head) == 0 || detected.Is("application/octet-stream") {
 		if strings.EqualFold(extension, ".raf") {
 			return "image/x-fuji-raf"
