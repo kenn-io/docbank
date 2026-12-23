@@ -270,8 +270,9 @@ docbank formats [--family <family>] [--format <id> | --extension <extension>] [-
 Report what the running Docbank binary can do for each classified format.
 The human table prints `FORMAT`, `CAPABILITY`, `STATE`, and `REASON`, with one
 row for each of the seven capability keys. Use `--family` to limit returned
-format rows, or use `--format` or `--extension` to attach an exact lookup and
-return only the matching classified row. You cannot combine `--format` and
+format rows (an unknown family is refused with the valid names), or use
+`--format` or `--extension` to attach an exact lookup and return only the
+matching classified row. You cannot combine `--format` and
 `--extension`.
 
 `--json` emits the flat `format-coverage/v1` response with `contract_version`,

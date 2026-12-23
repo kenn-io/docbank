@@ -158,7 +158,15 @@ func TestRunProcessDistinguishesUsageAndMissingNodes(t *testing.T) {
 // A mistaken argument is refused with the documented exit code and changes nothing.
 func TestRunProcessRefusesMistakenArguments(t *testing.T) {
 	_ = setupVaultHome(t)
+	repo, target := filepath.Join(t.TempDir(), "repo"), filepath.Join(t.TempDir(), "restored")
+	transfer := func(body string) []string {
+		email := writeSourceFile(t, "message.eml", "Subject: Synthetic\nContent-Type: text/plain\n\n"+body+"\n")
+		return []string{"email", "mailbox", "transfer", email, "--archive", "synthetic", "--reference", "one"}
+	}
 	for _, args := range [][]string{
+		{"backup", "init", "--repo", repo},
+		{"email", "mailbox", "register", "synthetic", "Synthetic archive"},
+		transfer("first"),
 		{"document", "add", writeSourceFile(t, "keep.txt", "first"), writeSourceFile(t, "old.txt", "old")},
 		{"document", "put", writeSourceFile(t, "second.txt", "second"), "/inbox/keep.txt"},
 		{"document", "remove", "/inbox/old.txt"},
@@ -193,6 +201,18 @@ func TestRunProcessRefusesMistakenArguments(t *testing.T) {
 		{[]string{"document", "move", "id:3", "/inbox/2027/"}, exitNotFound},
 		{[]string{"document", "move", "batch", slashPlan}, exitUsage},
 		{[]string{"search", "first", "--mime-type", "pdf"}, exitUsage},
+		{[]string{"storage", "status", "nope"}, exitNotFound},
+		{[]string{"mcp", "config", "--client", "cursor"}, exitUsage},
+		{[]string{"mcp", "--transport", "sse"}, exitUsage},
+		{[]string{"mcp", "--listen", "127.0.0.1:0"}, exitUsage},
+		{[]string{"push", ".", "--to", "http://127.0.0.1:1", "--name", "laptop", "--dest", "/archive", "--capture-on-change"}, exitUsage},
+		{[]string{"document", "add", "http://example.invalid/report.pdf"}, exitUsage},
+		{[]string{"cards", "match", "hello", "--limit", "99"}, exitUsage},
+		{[]string{"formats", "--family", "images"}, exitUsage},
+		{[]string{"backup", "verify", "nope", "--repo", repo}, exitNotFound},
+		{[]string{"backup", "restore", "nope", "--repo", repo, "--target", target}, exitNotFound},
+		{[]string{"backup", "forget", "nope", "--repo", repo}, exitNotFound},
+		{append(transfer("changed"), "--if-rev", "999"), exitStale},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			resetFlags(rootCmd)

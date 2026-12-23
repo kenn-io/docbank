@@ -37,7 +37,7 @@ type urlDownload struct {
 
 func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP bool, maxBytes int64) (_ *urlDownload, retErr error) {
 	if maxBytes < 1 || maxBytes > blob.MaxIngestBytes {
-		return nil, fmt.Errorf("--max-bytes must be between 1 and %d", blob.MaxIngestBytes)
+		return nil, usageError(fmt.Errorf("--max-bytes must be between 1 and %d", blob.MaxIngestBytes))
 	}
 	validate := func(u *url.URL) error {
 		if u.Host == "" || (u.Scheme != "https" && (!allowHTTP || u.Scheme != "http")) {
@@ -50,7 +50,7 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 		return nil, fmt.Errorf("parsing URL: %w", err)
 	}
 	if err := validate(u); err != nil {
-		return nil, err
+		return nil, usageError(err)
 	}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {

@@ -38,7 +38,7 @@ func newMCPConfigCommand() *cobra.Command {
 		case "codex":
 			agent = agentmcp.AgentCodex
 		default:
-			return errors.New("--client must be claude-code or codex")
+			return usageError(errors.New("--client must be claude-code or codex"))
 		}
 		var extraArgs []string
 		cmd.InheritedFlags().VisitAll(func(flag *pflag.Flag) {
@@ -75,12 +75,12 @@ func mcpConfigServer(agent agentmcp.Agent, transport, listen string, extraArgs [
 	}
 	args := append([]string{"mcp", "--transport", "stdio"}, extraArgs...)
 	if transport == "http" && len(args) > 3 {
-		return agentmcp.Server{}, errors.New("--allow-* flags belong on the HTTP listener's startup command")
+		return agentmcp.Server{}, usageError(errors.New("--allow-* flags belong on the HTTP listener's startup command"))
 	}
 	if transport == "http" {
 		host, port, _ := net.SplitHostPort(listen)
 		if strings.TrimLeft(port, "0") == "" {
-			return agentmcp.Server{}, errors.New("--listen requires a nonzero port for client configuration")
+			return agentmcp.Server{}, usageError(errors.New("--listen requires a nonzero port for client configuration"))
 		}
 		if ip := net.ParseIP(host); ip.IsUnspecified() {
 			host = "::1"

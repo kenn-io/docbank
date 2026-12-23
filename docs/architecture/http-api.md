@@ -103,7 +103,8 @@ browser credentials cannot register external archives or transfer explicitly
 identified EML. No mailbox endpoint accepts an arbitrary daemon-host path.
 
 Conflicting immutable declarations, changed resume settings, and changed
-targets return 409. Invalid input and capacity limits return 422, oversized
+targets return 409. A transfer whose expected revision does not match the
+target returns 412 (`stale_revision`). Invalid input and capacity limits return 422, oversized
 request bodies return 413, and unexpected server failures return 500. Preview
 samples messages, while the background job verifies all ZIP entries before
 publishing and retains their hashes for resume. For retention, capacity, and
@@ -240,7 +241,7 @@ members. If you pass `format` or `extension`, the response also includes
 
 `family` and `format` accept at most 64 bytes, and `extension` accepts at most
 16 bytes. Pass either `format` or `extension`, not both; supplying both returns
-`422 invalid_format_query`. Pending and unknown queries return HTTP 200 with
+`422 invalid_format_query`, as does a `family` that no format row has. Pending and unknown queries return HTTP 200 with
 `lookup.match` set to `pending` or `unknown_format`. For the capability and
 state contract, see [Format coverage](format-coverage.md).
 
