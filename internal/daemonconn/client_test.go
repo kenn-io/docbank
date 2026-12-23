@@ -817,6 +817,19 @@ func TestBackupCreateStreamRoundTripAndTypedError(t *testing.T) {
 	require.NoError(t, err, "server-side cancellation must release the restore repository lock")
 	require.NoError(t, lock.Release())
 
+	completedTarget := filepath.Join(t.TempDir(), "completed-restore")
+	lateCtx, cancelLate := context.WithCancel(t.Context())
+	defer cancelLate()
+	_, err = c.BackupRestoreStream(lateCtx, daemonconn.BackupRestoreOptions{
+		Repo: repoPath, Target: completedTarget, SnapshotID: snapshot.ID, Jobs: 1,
+	}, func(api.BackupProgress) {
+		// Let the daemon finish while this small response is buffered.
+		requests.waitIdle()
+		cancelLate()
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.FileExists(t, filepath.Join(completedTarget, "docbank.db"), "client cancellation cannot undo a completed restore")
+
 	var restoreEvents []api.BackupProgress
 	restored, err := c.BackupRestoreStream(t.Context(), daemonconn.BackupRestoreOptions{
 		Repo: repoPath, Target: filepath.Join(t.TempDir(), "stream-restore"),
