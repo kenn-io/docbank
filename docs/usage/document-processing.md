@@ -939,6 +939,11 @@ Alternatively, configure a
 `processing plan` and `processing build` with consent. Neither profile runs
 automatically.
 
+If the daemon is killed while Mistral, Scanned PDFs, or an image reader is
+reading a file, the job starts again when the daemon restarts, without another
+build. The file or its pages are sent again, so a hosted service such as Mistral
+may bill you twice.
+
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.
 

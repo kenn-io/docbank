@@ -236,10 +236,12 @@ for a given content-version and processing-profile pair.
 Workers store attempts, leases, and provider-operation state separately from
 completed builds. A resumable provider can keep polling a recorded operation
 without reopening source bytes. If a submission outcome is ambiguous, the
-worker resumes a known operation or requires operator action instead of
-automatically uploading the source again. A late or stale worker cannot publish
-over newer authority, and rendition attachment changes publish together with
-lexical serving generation changes.
+worker resumes a known operation. Without one, Mistral OCR, scanned-page and
+image reading, local text extraction, and conversion worker jobs run again;
+other providers require operator action before another upload. At startup, the
+daemon expires leases left by a killed daemon so these checks run at once. A
+late or stale worker cannot publish over newer authority, and rendition
+attachment changes publish together with lexical serving generation changes.
 
 Within a vault, identical ordered rendered inputs reuse retained vectors when the binding, input fingerprint, and vector space match, and also the input keys, headings, and spans for providers that receive them. Concurrent builds for the same inputs in one process wait for the first.
 
