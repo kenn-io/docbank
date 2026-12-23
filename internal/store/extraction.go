@@ -21,6 +21,7 @@ const (
 // ExtractionCandidate is one catalog-authorized text blob that has not been
 // processed by the current extractor version.
 type ExtractionCandidate struct {
+	HTML     bool
 	BlobHash string
 	Size     int64
 }
@@ -399,17 +400,18 @@ func (s *Store) PendingTextExtractions(
 	if limit < 1 || limit > 1000 {
 		return nil, errors.New("extraction batch limit must be between 1 and 1000")
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT q.blob_hash, b.size
-		FROM text_extraction_queue q
-		JOIN blobs b ON b.hash=q.blob_hash
-		WHERE EXISTS(
-		  SELECT 1
+	const currentVersions = `SELECT 1
 		  FROM content_versions v
 		  JOIN nodes n ON n.current_version_id=v.version_id
 		  JOIN text_searchable_versions sv ON sv.version_id=v.version_id
-		  WHERE v.blob_hash=q.blob_hash
-		)
+		  WHERE v.blob_hash=q.blob_hash`
+	// Copies share search text, so prefer HTML if any current copy is HTML.
+	mimeType := mimeBaseSQL(s.postgresSchema != "", "v.mime_type")
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT q.blob_hash, b.size, EXISTS(`+currentVersions+` AND `+mimeType+`='text/html')
+		FROM text_extraction_queue q
+		JOIN blobs b ON b.hash=q.blob_hash
+		WHERE EXISTS(`+currentVersions+`)
 		  AND q.next_attempt_at <= $1
 		ORDER BY q.next_attempt_at, q.blob_hash
 		LIMIT $2`, nowRFC3339(), limit)
@@ -420,7 +422,7 @@ func (s *Store) PendingTextExtractions(
 	items := make([]ExtractionCandidate, 0)
 	for rows.Next() {
 		var item ExtractionCandidate
-		if err := rows.Scan(&item.BlobHash, &item.Size); err != nil {
+		if err := rows.Scan(&item.BlobHash, &item.Size, &item.HTML); err != nil {
 			return nil, fmt.Errorf("listing pending text extractions: scanning row: %w", err)
 		}
 		items = append(items, item)

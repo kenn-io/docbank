@@ -413,3 +413,77 @@ func TestWorkerUsesBatchedStartupSeedingOutsideMutationGate(t *testing.T) {
 		assert.Zero(t, noopMutateCalls.Load(), "discovery scan with no missing work must not acquire the mutation gate")
 	})
 }
+
+func TestWorkerHTMLSearch(t *testing.T) {
+	t.Parallel()
+	const page = "<style>p {color:red}</style><script>function run(){}</script><p>ban<b>ana</b> caf&eacute;</p>"
+	const html = "Text/HTML; charset=utf-8"
+	for _, tc := range []struct {
+		name, content string
+		types         []string
+		raw           bool
+	}{
+		{"page", page, []string{html}, false},
+		{"plain", page, []string{"text/plain"}, true},
+		{"plain first", page, []string{"text/plain", html}, false},
+		{"HTML first", page, []string{html, "text/plain"}, false},
+		{"deep", strings.Repeat("<div>", 600) + page + " pear", []string{html}, true},
+		{"stored", page, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			dir := t.TempDir()
+			s, err := store.Open(ctx, filepath.Join(dir, "docbank.db"))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, s.Close()) })
+			blobs, err := blob.New(store.NewPackCatalog(s), filepath.Join(dir, "blobs"))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, blobs.Close()) })
+			hash, size, err := blobs.WriteContext(ctx, strings.NewReader(tc.content))
+			require.NoError(t, err)
+			add := func(mime string) {
+				t.Helper()
+				name := "example.txt"
+				if mime == html {
+					name = "page.html"
+				}
+				_, err := s.CreateFile(ctx, s.RootID(), name, hash, size, mime)
+				require.NoError(t, err)
+			}
+			if tc.types == nil {
+				add(html)
+				require.NoError(t, s.RecordExtraction(ctx, store.ExtractionResult{BlobHash: hash, Extractor: TextExtractorName, ExtractorVersion: TextExtractorVersion, Status: store.ExtractionOK, Text: page}))
+				require.NoError(t, s.SeedTextExtractionQueue(ctx, TextExtractorName, TextExtractorVersion))
+			}
+			w, err := NewTextExtractWorker(s, blobs, nil)
+			require.NoError(t, err)
+			for _, mime := range tc.types {
+				add(mime)
+				n, err := w.ScanOnce(ctx)
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+			}
+			pending, err := s.PendingTextExtractions(ctx, 10)
+			require.NoError(t, err)
+			require.Empty(t, pending)
+			check := func(word string, count int) {
+				t.Helper()
+				hits, _, err := s.SearchPage(ctx, word, 10)
+				require.NoError(t, err)
+				assert.Len(t, hits, count, word)
+			}
+			visible, raw := max(1, len(tc.types)), 0
+			if tc.raw {
+				visible, raw = raw, visible
+			}
+			check("banana", visible)
+			check("café", visible)
+			check("function", raw)
+			check("color", raw)
+			if tc.name == "deep" {
+				check("pear", 1)
+			}
+		})
+	}
+}

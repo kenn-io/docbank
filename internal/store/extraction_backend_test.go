@@ -197,3 +197,13 @@ func TestSupportsTextExtractionMIME(t *testing.T) {
 		require.False(t, SupportsTextExtractionMIME(mediaType), "expected %q not to support text extraction", mediaType)
 	}
 }
+
+func checkHTMLDiscovery(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := t.Context()
+	node, err := s.CreateFile(ctx, s.RootID(), "page.html", testSHA256([]byte("page")), 4, "Text/HTML; charset=utf-8")
+	require.NoError(t, err)
+	pending, err := s.PendingTextExtractions(ctx, 10)
+	require.NoError(t, err)
+	require.Equal(t, []ExtractionCandidate{{BlobHash: node.BlobHash, Size: node.Size, HTML: true}}, pending)
+}
