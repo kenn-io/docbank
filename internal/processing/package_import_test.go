@@ -436,6 +436,7 @@ func TestPackageImportSavesAgainBytesRemovedBeforePublication(t *testing.T) {
 }
 
 func TestPackageImportWorkerKeepsUnindexedSuppliedText(t *testing.T) {
+	t.Parallel()
 	for reason, content := range map[string][]byte{"empty": {}, "4 MiB": bytes.Repeat([]byte("x"), packageSuppliedTextMaxBytes+1)} {
 		t.Run(reason, func(t *testing.T) {
 			t.Parallel()
