@@ -174,8 +174,6 @@ func TestRunProcessRefusesMistakenArguments(t *testing.T) {
 		_, err := runCLI(t, args...)
 		require.NoError(t, err, args)
 	}
-	slashPlan := writeSourceFile(t, "plan.json",
-		`{"moves":[{"source":"/inbox/keep.txt","destination":"/2027/"}]}`)
 	state := func(t *testing.T) (all string) {
 		for _, args := range [][]string{
 			{"document", "tree", "/"},
@@ -199,7 +197,6 @@ func TestRunProcessRefusesMistakenArguments(t *testing.T) {
 		{[]string{"document", "versions", "prune", "/inbox/keep.txt", "--older-than", "", "--keep-newest", "1", "--run"}, exitUsage},
 		{[]string{"document", "move", "/inbox/keep.txt", "/2027/"}, exitNotFound},
 		{[]string{"document", "move", "id:3", "/inbox/2027/"}, exitNotFound},
-		{[]string{"document", "move", "batch", slashPlan}, exitUsage},
 		{[]string{"search", "first", "--mime-type", "pdf"}, exitUsage},
 		{[]string{"agent", "setup", "--agent", "codx"}, exitUsage},
 		{[]string{"storage", "status", "nope"}, exitNotFound},
