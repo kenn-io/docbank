@@ -660,6 +660,20 @@ stored content and verifies its hash, whether Docbank stores it as an
 individual file or inside a pack, and text becomes searchable only after that
 complete read passes verification.
 
+When Docbank identifies a file as `text/html` and its name ends in `.html` or
+`.htm` or has no extension, search matches the page's text and image
+descriptions. It skips tags, scripts, styles, the page title, and link
+addresses, but still matches text hidden by CSS or the `hidden` attribute. If
+elements nest more than 512 deep or the converted text exceeds 16 MiB, Docbank records a failed extraction and leaves the file without search text.
+
+Files with identical content share one search text. If you store the same bytes
+as both `page.html` and `page.txt`, both match the HTML file's text, even if
+`page.html` is in the trash. If HTML conversion fails, all identical copies
+lose their search text.
+
+Neither upgrading nor renaming a file, such as `page.dat` to `page.html`,
+reindexes HTML that already has search text.
+
 A separate `extract:email` job handles files imported as `message/rfc822`. It
 preserves the raw message and canonical MIME inventory, then indexes the outer
 `From` and `Subject` fields next to the selected outer body. Fields with no
@@ -669,7 +683,7 @@ match words within the same 4096-character segment, which can split a word.
 Other headers, including `Sender`, alternate bodies, nested messages, and
 attachments stay out of ordinary search. Docbank converts HTML to bounded
 visible text before publication. A message whose body can't be indexed can
-still be found by its sender and subject. Meaning-only search doesn't cover
+still be found by its sender and subject. If HTML elements nest more than 512 deep, Docbank indexes only those headers and can't export the message to PDF. Meaning-only search doesn't cover
 email. Previously imported email is reindexed in the background.
 
 For email bodies labeled UTF-8 or US-ASCII, or with a missing or unknown
