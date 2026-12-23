@@ -358,10 +358,12 @@ it("passes folder uploads to uploadParent and retries in place", async () => {
   await fireEvent.click(await screen.findByRole("button", { name: "Upload 1 file" }));
   await waitFor(() => expect(complete).toHaveBeenCalledTimes(2));
   expect(parents).toEqual([12, 12, 12]);
-  expect(uploadParent.mock.calls.map(([file, root]) => [file.name, root.id, root.path])).toEqual([
-    ["summary.txt", 3, "/Work"],
-    ["summary.txt", 3, "/Work"],
-    ["summary.txt", 3, "/Work"],
+  expect(
+    uploadParent.mock.calls.map(([file, root]) => [file.webkitRelativePath, root.id, root.path]),
+  ).toEqual([
+    ["Reports/Q1/summary.txt", 3, "/Work"],
+    ["Reports/Q2/summary.txt", 3, "/Work"],
+    ["Reports/Q1/summary.txt", 3, "/Work"],
   ]);
 });
 
