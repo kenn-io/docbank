@@ -2,6 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -12,6 +18,38 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 )
+
+func TestBackupRestoreInterruptWarnsBeforeRetry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.Process.Signal cannot deliver os.Interrupt on Windows")
+	}
+	binary := buildDocbank(t)
+	for _, mode := range []string{"--json=false", "--json=true"} {
+		t.Run(mode, func(t *testing.T) {
+			started := make(chan struct{})
+			setupFakeDaemon(t, func(_ http.ResponseWriter, r *http.Request) {
+				// Read the request so the server can detect the disconnect.
+				_, _ = io.Copy(io.Discard, r.Body)
+				close(started)
+				<-r.Context().Done()
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			child := exec.CommandContext(ctx, binary, "backup", "restore", "--target", t.TempDir(), mode)
+			var stderr bytes.Buffer
+			child.Stderr = &stderr
+			require.NoError(t, child.Start())
+			select {
+			case <-started:
+				assert.NoError(t, child.Process.Signal(os.Interrupt))
+			case <-ctx.Done():
+				t.Error("restore request never reached the daemon")
+			}
+			require.Error(t, child.Wait())
+			require.Contains(t, stderr.String(), "check the target before retrying")
+		})
+	}
+}
 
 func TestBackupProgressRendererPlain(t *testing.T) {
 	var out bytes.Buffer
