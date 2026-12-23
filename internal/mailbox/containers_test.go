@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/emailmime"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
@@ -158,6 +160,27 @@ func TestAbortedMailboxUploadPreservesSharedBlob(t *testing.T) {
 	}
 }
 
+func TestStageMessageRecordsSiblingAfterWriteFailure(t *testing.T) {
+	f := mailboxFixture(t)
+	ctx := t.Context()
+	raw := []byte("Subject: Synthetic failure\r\n\r\nBody.\r\n")
+	request := store.MailboxTransferRequest{SHA256: hashBytes(raw), Size: int64(len(raw))}
+	decoded, err := emailmime.Decode(ctx, request.SHA256, request.Size, bytes.NewReader(raw), f.Spool)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, decoded.Close()) }()
+	a := decoded.Artifacts()[0]
+	parts := []store.EmailPartArtifactRecord{
+		{PartPath: a.PartPath, Role: "missing", BlobSHA256: hashBytes([]byte("missing"))},
+		{PartPath: a.PartPath, Role: string(a.Reference.Role), BlobSHA256: a.Reference.SHA256, Size: a.Reference.Size},
+	}
+	err = f.Blobs.WithMutation(ctx, func() error {
+		return f.stageMessage(ctx, iotest.ErrReader(io.ErrUnexpectedEOF), decoded, request, parts)
+	})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	_, err = f.Store.HeldPhysical(ctx, a.Reference.SHA256)
+	require.NoError(t, err)
+}
+
 func TestFailedMailboxTransferIsCollected(t *testing.T) {
 	checkFailedMailboxTransferIsCollected(t, mailboxFixture(t))
 }
@@ -165,7 +188,7 @@ func TestFailedMailboxTransferIsCollected(t *testing.T) {
 func checkFailedMailboxTransferIsCollected(t *testing.T, f *Service) {
 	t.Helper()
 	ctx := t.Context()
-	// Repeated attachments must remain collectible across staging batches.
+	// Repeated attachments must remain collectible after staging.
 	const attachment = "--m\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=sample.bin\r\n\r\nRepeated bytes.\r\n"
 	raw := []byte("Subject: Synthetic failure\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n" + strings.Repeat(attachment, 10) + "--m--\r\n")
 	_, err := f.Transfer(ctx, "one", store.MailboxTransferRequest{

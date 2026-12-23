@@ -106,21 +106,21 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 // Overlap durable file writes, but record receipts and report errors in MIME order.
 // Record successful siblings even on failure so garbage collection can find them.
 func (s *Service) stageMessage(ctx context.Context, source io.Reader, decoded *emailmime.Result, request store.MailboxTransferRequest, artifacts []store.EmailPartArtifactRecord) error {
-	parts := append([]store.EmailPartArtifactRecord{{BlobSHA256: request.SHA256, Size: request.Size}}, artifacts...)
+	parts := []store.EmailPartArtifactRecord{{BlobSHA256: request.SHA256, Size: request.Size}}
+	seen := map[string]bool{request.SHA256: true}
+	for _, part := range artifacts {
+		if !seen[part.BlobSHA256] {
+			seen[part.BlobSHA256] = true
+			parts = append(parts, part)
+		}
+	}
 	const batchSize = 8
 	for len(parts) > 0 {
 		var wg sync.WaitGroup
 		var receipts [batchSize]blob.WriteReceipt
 		var writeErr, closeErr [batchSize]error
-		// A duplicate must see the first writer's recorded physical authority.
-		seen := make(map[string]bool)
-		n := 0
-		for i, part := range parts[:min(batchSize, len(parts))] {
-			if seen[part.BlobSHA256] {
-				break
-			}
-			seen[part.BlobSHA256] = true
-			n++
+		batch := parts[:min(batchSize, len(parts))]
+		for i, part := range batch {
 			wg.Go(func() {
 				r := source
 				if part.PartPath != "" {
@@ -137,10 +137,10 @@ func (s *Service) stageMessage(ctx context.Context, source io.Reader, decoded *e
 		}
 		wg.Wait()
 		var first error
-		for i, part := range parts[:n] {
+		for i, part := range batch {
 			err := writeErr[i]
 			if err == nil {
-				err = s.recordBlob(ctx, receipts[i], part.BlobSHA256, part.Size)
+				err = s.recordBlob(context.WithoutCancel(ctx), receipts[i], part.BlobSHA256, part.Size)
 			}
 			if first == nil {
 				first = errors.Join(err, closeErr[i])
@@ -149,7 +149,7 @@ func (s *Service) stageMessage(ctx context.Context, source io.Reader, decoded *e
 		if first != nil {
 			return first
 		}
-		parts = parts[n:]
+		parts = parts[len(batch):]
 	}
 	return nil
 }
