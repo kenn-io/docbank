@@ -716,12 +716,23 @@ receipts.
 5. Resolve any blocking diagnostics, name the package and sending party, then
    choose **Import package**.
 
-Docbank uses `DOCID` or `BEGDOC` to identify documents, or `BEGBATES` if
-neither column is present. It imports originals from `NATIVE`, `NATIVEFILE`,
-`NATIVEPATH`, `NATIVELINK`, or `NATIVE LINK`, and supplied text from `TEXT`,
-`TEXTPATH`, `TEXTLINK`, `TEXT LINK`, or `TEXTPRECEDENCE`. If the preview warns
-that an unmapped column lists files, rename the column to match its contents
-and upload the ZIP again to include those files.
+Docbank finds document IDs and files by the column names in the DAT or CSV.
+Uppercase and lowercase both work:
+
+| Column contents | Recognized names |
+| --- | --- |
+| Document ID | `DOCID` or `BEGDOC`; `BEGBATES` if the file has neither |
+| Path to the original document | `NATIVE`, `NATIVEFILE`, `NATIVEPATH`, `NATIVELINK`, `NATIVE LINK` |
+| Path to the document's extracted text | `TEXT`, `TEXTPATH`, `TEXTLINK`, `TEXT LINK`, `TEXTPRECEDENCE` |
+
+If another column lists files in the ZIP, the preview shows an `unmapped_file`
+warning. You can still import, but Docbank won't import files from that column.
+To include them, rename the column in the DAT or CSV to a name from the table,
+then upload the ZIP again.
+
+With **Index package-supplied text** on, you can search the extracted text. If
+the original is a spreadsheet or another format besides PDF, TIFF, plain text,
+or JSON, search results show the text file instead of the original.
 
 The ZIP travels over the authenticated upload channel and is stored as a sealed
 container before preflight reads it. As the job runs, the drawer shows
