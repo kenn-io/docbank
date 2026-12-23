@@ -245,6 +245,14 @@ func validateBoundPixels(img image.Image, a PageArtifact, r redaction.Recipe) er
 	return nil
 }
 
+// CR and LF each encode a 1000-unit glyph but have no source ink.
+func retainedAdvance(text string, advance int) int {
+	if word := strings.TrimRight(text, "\r\n"); word != "" {
+		return advance - (len(text)-len(word))*1000
+	}
+	return advance
+}
+
 func runPlacement(run redaction.Run, page redaction.Page, version string) redaction.Box {
 	if len(run.Boxes) == 0 {
 		// A whitespace-only run has no source ink.

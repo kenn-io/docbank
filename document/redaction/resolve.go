@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode"
 
 	"go.kenn.io/docbank/internal/canonical"
 )
@@ -965,20 +966,19 @@ func removedText(m TextMap, mode string, keeps, redacts []resolvedDecision, work
 	return unionPageSpans(m, removed, work)
 }
 
-// Keep blank lines with the preceding line. A separate whitespace-only
-// object has no ink box and would be positioned at the page origin.
+// Keep whitespace with a word so it shares that word's placement even after a mask.
 func retainedLineEnd(text string) int64 {
-	i := strings.IndexByte(text, '\n')
-	if i < 0 {
-		return int64(len(text))
+	inWord, afterWord := false, false
+	for i, r := range text {
+		if unicode.IsSpace(r) {
+			afterWord = inWord
+		} else if afterWord {
+			return int64(i)
+		} else {
+			inWord = true
+		}
 	}
-	for i < len(text) && text[i] == '\n' {
-		i++
-	}
-	if strings.TrimLeft(text[i:], " \t\r") == "" {
-		return int64(len(text))
-	}
-	return int64(i)
+	return int64(len(text))
 }
 
 func resolvedRuns(m TextMap, removed []Span, masks map[int][]pixelRect, recipe Recipe, work *resolveWorkBudget) ([]Run, error) {

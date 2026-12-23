@@ -275,13 +275,13 @@ func expectedRunStructure(plan Resolved) ([]expectedRun, error) {
 				next = min(next, anchors[anchorIndex])
 			}
 			if cursor < next {
-				// Only retained text survives in a saved plan. A line break can
-				// shorten a run, but it cannot move the next mask or page boundary.
+				// A retained word cannot cross a mask or page boundary.
 				if recipe.WriterVersion == lineWriter && len(result) < len(plan.Runs) {
 					text := plan.Runs[len(result)].Text
-					if strings.Contains(text, "\n") {
-						next = min(next, cursor+retainedLineEnd(text))
+					if text == "" {
+						return nil, errors.New("empty retained text run")
 					}
+					next = min(next, cursor+retainedLineEnd(text))
 				}
 				span := Span{Start: cursor, End: next}
 				result = append(result, expectedRun{page: page.Number, kind: "text", anchor: span.Start, span: &span})
