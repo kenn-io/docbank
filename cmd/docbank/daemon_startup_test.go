@@ -170,11 +170,11 @@ func TestDaemonRealReleasedSchemaUpgradeDoesNotBlockReadiness(t *testing.T) {
 	release := sync.OnceFunc(func() { close(releaseUpgrade) })
 	defer release()
 	add.Stderr = reportTestWriter(func(p []byte) (int, error) {
-		n, err := stderr.Write(p)
+		n, _ := stderr.Write(p)
 		if strings.Contains(stderr.String(), "Waiting for the vault upgrade to finish…") {
 			release()
 		}
-		return n, err
+		return n, nil
 	})
 	err = add.Run()
 	require.NoError(t, err, stderr.String())
