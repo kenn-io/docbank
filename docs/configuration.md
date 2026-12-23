@@ -544,8 +544,9 @@ stay accepted.
 
 If the daemon stops after importing a version but before queueing it, the next
 start queues it using the watch's current profile. The file's profile must have
-had consent at import, the current one must have it now, and the document must
-not have been edited or trashed since.
+had consent at import, unless Docbank couldn't check it then. The current one
+must have consent now, and the document must not have been edited since, or be in
+the trash when the daemon starts.
 
 Watches queue renditions only at import. If you grant consent or add a profile
 later, use explicit processing for earlier imports that lack a rendition.
