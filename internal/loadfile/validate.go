@@ -40,9 +40,33 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 		return appendDiagnosticBounded(&diagnostics, diagnostic)
 	}
 	records := make(map[string]Record, len(in.Records))
+	type sourceColumn struct {
+		file    string
+		ordinal int
+	}
+	warned := make(map[sourceColumn]bool)
 	for _, record := range in.Records {
 		if err := ctx.Err(); err != nil {
 			return files, diagnostics, err
+		}
+		for _, field := range record.Fields {
+			if field.Canonical != "" || field.Raw == "" {
+				continue
+			}
+			key := sourceColumn{record.LoadFile, field.Ordinal}
+			if warned[key] {
+				continue
+			}
+			ref := FileRef{RelPath: field.Raw}
+			normalizeReference(&ref, in.Volumes, volumes)
+			if _, err := in.Resolver.nameFor(volumes[ref.Volume], ref.RelPath); err == nil {
+				d := packageDiagnostic("unmapped_file", record, "column references a package file but has no mapping")
+				d.Column, d.Severity = field.Column, "warning"
+				if err := addDiagnostic(d); err != nil {
+					return files, diagnostics, err
+				}
+				warned[key] = true
+			}
 		}
 		if record.DocID == "" {
 			if err := addDiagnostic(packageDiagnostic("missing_document_id", record, "record has no mapped document id")); err != nil {

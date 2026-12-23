@@ -99,8 +99,15 @@ func TestApplyMappingDerivesParentsFromAttachmentLists(t *testing.T) {
 	assert.Equal(t, "DOC-B", records[2].Family.ParentDocID, "an explicit parent column wins")
 }
 
+func TestApplyMappingKeepsDocumentIDAlongsideBatesLabel(t *testing.T) {
+	records := []Record{{Fields: []Field{{Column: "BEGBATES", Raw: "B001"}, {Column: "DOCID", Ordinal: 1, Raw: "A"}}}}
+	_, err := ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
+	require.NoError(t, err)
+	assert.Equal(t, "A", records[0].DocID)
+}
+
 func TestApplyMappingRejectsConflictingConventionalColumns(t *testing.T) {
-	for _, columns := range [][]string{{"DOCID", "BEGDOC"}, {"PARENT", "PARENTID"}} {
+	for _, columns := range [][]string{{"DOCID", "BEGDOC"}, {"PARENT", "PARENTID"}, {"NATIVE", "NATIVELINK"}, {"TEXTLINK", "TEXTPRECEDENCE"}} {
 		t.Run(columns[0], func(t *testing.T) {
 			records := []Record{{Fields: []Field{
 				{Column: columns[0], Ordinal: 0, Raw: "DOC-A"},

@@ -145,6 +145,31 @@ func TestValidateRejectsSourceGrowth(t *testing.T) {
 	}
 }
 
+func TestValidateVendorFileColumns(t *testing.T) {
+	resolver, err := NewResolver(t.Context(), syntheticRoot(t), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	volumes := []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}}
+	records := []Record{{Fields: []Field{
+		{Column: "BEGBATES", Raw: "DOC-A"},
+		{Column: "NATIVELINK", Ordinal: 1, Raw: `NATIVES\DOC-A.pdf`},
+		{Column: "TEXTLINK", Ordinal: 2, Raw: "VOL001/TEXT/DOC-A.txt"},
+		{Column: "OTHER", Ordinal: 3, Raw: `VOL001\TEXT\DOC-B.txt`},
+		{Column: "NOTES", Ordinal: 4, Raw: "absent.txt"},
+	}}}
+	_, err = ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
+	require.NoError(t, err)
+	NormalizeFileReferences(records, volumes)
+	files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records})
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	assert.Equal(t, "native", files[0].Role)
+	assert.Equal(t, "supplied_text", files[1].Role)
+	require.Len(t, diagnostics, 1)
+	assert.Equal(t, "OTHER", diagnostics[0].Column)
+	assert.Equal(t, "warning", diagnostics[0].Severity)
+}
+
 func TestValidateHashesFilesAndRejectsCancellation(t *testing.T) {
 	root := syntheticRoot(t)
 	resolver, err := NewResolver(t.Context(), root, nil)
