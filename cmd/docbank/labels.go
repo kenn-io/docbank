@@ -26,7 +26,7 @@ var labelsCmd = &cobra.Command{
 matches; use package show or bates show to inspect their package/allocation IDs.`,
 	GroupID: groupProductions,
 	Use:     "labels",
-	Short:   "Look up package-scoped received and assigned labels"}
+	Short:   "Look up received and assigned labels"}
 
 var labelsLookupCmd = &cobra.Command{
 	Example: `  docbank labels lookup ACME000001 --json`,
