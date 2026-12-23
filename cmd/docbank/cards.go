@@ -146,7 +146,7 @@ var cardsMatchCmd = &cobra.Command{
 	Example: "  docbank cards match when does the policy renew --json",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if cardsMatchLimit < 1 || cardsMatchLimit > 10 {
-			return errors.New("limit must be between 1 and 10")
+			return usageError(errors.New("limit must be between 1 and 10"))
 		}
 		c, err := daemonconn.Ensure(cmd.Context())
 		if err != nil {

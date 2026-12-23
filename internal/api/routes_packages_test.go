@@ -703,6 +703,11 @@ func TestPreflightReportsBlockingDiagnosticsWithoutRefusingTheRequest(t *testing
 	assert.True(t, out.Blocking)
 	assert.NotEmpty(t, out.Diagnostics)
 	assert.Equal(t, len(out.Diagnostics), out.DiagnosticCount)
+	admitted := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, api.PackageImportRequest{
+		PreflightID: out.PreflightID, Into: "/", Name: "synthetic-package", OperationID: uuid.NewString(), AcceptPartial: true,
+	}), nil)
+	require.Equal(t, http.StatusConflict, admitted.Code, admitted.Body.String())
+	assert.Contains(t, admitted.Body.String(), "blocking problems")
 }
 
 func TestPreflightManifestBindsSameSizeSourceByteChanges(t *testing.T) {

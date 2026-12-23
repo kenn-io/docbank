@@ -379,8 +379,13 @@ func TestTrashListAndEmpty(t *testing.T) {
 		assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, query)
 	}
 
+	// An empty age is not "no age": it must not select everything.
+	resp, _ = do(t, ts, http.MethodPost, "/api/v1/trash/empty", nil,
+		map[string]any{"older_than": "", "run": true})
+	assert.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode)
+
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/trash/empty", nil,
-		map[string]any{"older_than": ""})
+		map[string]any{})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	var out api.TrashEmptyReport
 	require.NoError(t, json.Unmarshal([]byte(body), &out))
@@ -393,7 +398,7 @@ func TestTrashListAndEmpty(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Contains(t, body, "old.txt")
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/trash/empty", nil,
-		map[string]any{"older_than": "", "run": true})
+		map[string]any{"run": true})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, json.Unmarshal([]byte(body), &out))
 	assert.Equal(t, int64(1), out.Deleted)

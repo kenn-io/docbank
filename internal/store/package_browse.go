@@ -148,6 +148,21 @@ func (s *Store) PackageRecordRowIDs(ctx context.Context, packageID string, occur
 	return result, rows.Err()
 }
 
+// PackageSourcePath returns the path recorded at package import for this version,
+// or an empty string if the version didn't come from a package.
+func (s *Store) PackageSourcePath(ctx context.Context, versionID string) (string, error) {
+	var original string
+	err := s.db.QueryRowContext(ctx, `SELECT p.original_path
+		FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity
+		JOIN ingests i ON i.id=p.ingest_id AND i.source_kind='package:loadfile'
+		WHERE b.content_version_id=$1
+		ORDER BY p.identity LIMIT 1`, versionID).Scan(&original)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return original, err
+}
+
 // PackageRecordByOccurrence resolves the opaque record key used by package
 // browser members without treating a received label as a global identifier.
 func (s *Store) PackageRecordByOccurrence(ctx context.Context, packageID, occurrenceID string) (PackageRecordRow, error) {

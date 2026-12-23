@@ -3717,6 +3717,10 @@ func NormalizeSearchMIMEType(value string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("search MIME type %q is invalid: %w", value, err)
 	}
+	// ParseMediaType accepts a bare word such as "pdf", which matches nothing.
+	if !strings.Contains(mediaType, "/") {
+		return "", fmt.Errorf("search MIME type %q must be type/subtype, such as application/pdf", value)
+	}
 	if len(params) != 0 {
 		return "", fmt.Errorf(
 			"search MIME type %q must not include parameters; use %q", value, mediaType,

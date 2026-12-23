@@ -30,6 +30,10 @@ const packageSuppliedTextCredential = "credential:" + "package-local"
 // Media types the format catalog omits still name these families.
 var topLevelEvidenceFamilies = map[string]string{"audio": "audio", "image": "image", "video": "video"}
 
+// errSuppliedTextUnindexed marks a sender text file that cannot be indexed.
+// The import keeps the file and lists it as a gap.
+var errSuppliedTextUnindexed = errors.New("text not indexed")
+
 // PublishPackageSuppliedText attaches one sender-provided text rendition to
 // the exact primary content version. A text-only record uses its supplied text
 // as both source and text; a native and its supplied text retain separate
@@ -61,12 +65,8 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 		return "", fmt.Errorf("invalid native media type: %w", err)
 	}
 	family := suppliedTextNativeFormat(mediaType)
-	decode, err := loadfile.Decoder(encoding)
-	if err != nil {
-		return "", err
-	}
 	if sealedText.Size > packageSuppliedTextMaxBytes {
-		return "", errors.New("supplied text exceeds publication limit")
+		return "", fmt.Errorf("%w: file is larger than 4 MiB", errSuppliedTextUnindexed)
 	}
 	stream, size, err := blobs.OpenStreamContext(ctx, sealedText.BlobHash)
 	if err != nil {
@@ -75,12 +75,33 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	if size != sealedText.Size {
 		return "", errors.Join(errors.New("supplied-text bytes differ from sealed version"), stream.Close())
 	}
-	decoded, readErr := io.ReadAll(io.LimitReader(decode(stream), packageSuppliedTextMaxBytes+1))
+	raw, readErr := io.ReadAll(io.LimitReader(stream, packageSuppliedTextMaxBytes+1))
 	if err := errors.Join(readErr, stream.Close()); err != nil {
 		return "", err
 	}
-	if len(decoded) > packageSuppliedTextMaxBytes || strings.TrimSpace(string(decoded)) == "" {
-		return "", errors.New("supplied text is empty or exceeds publication limit")
+	file := io.NewSectionReader(bytes.NewReader(raw), 0, int64(len(raw)))
+	encoding, err = loadfile.FileEncoding(encoding, file)
+	if errors.Is(err, loadfile.ErrMalformedInput) {
+		return "", fmt.Errorf("%w: its encoding could not be read", errSuppliedTextUnindexed)
+	}
+	if err != nil {
+		return "", err
+	}
+	decode, err := loadfile.Decoder(encoding)
+	if err != nil {
+		return "", err
+	}
+	decoded, err := io.ReadAll(io.LimitReader(decode(file), packageSuppliedTextMaxBytes+1))
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case strings.TrimSpace(string(decoded)) == "":
+		return "", fmt.Errorf("%w: file is empty", errSuppliedTextUnindexed)
+	case len(decoded) > packageSuppliedTextMaxBytes:
+		return "", fmt.Errorf("%w: text is larger than 4 MiB", errSuppliedTextUnindexed)
+	case bytes.IndexByte(decoded, 0) >= 0:
+		return "", fmt.Errorf("%w: file holds NUL bytes, so it is not plain text", errSuppliedTextUnindexed)
 	}
 	evidencePolicy, err := document.NewEvidencePolicy(packageSuppliedTextMaxBytes)
 	if err != nil {

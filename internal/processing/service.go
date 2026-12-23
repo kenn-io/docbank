@@ -3070,7 +3070,8 @@ func inspectionPolicy(filename string, version store.ContentVersion, profile con
 	maxUnits := int64(profile.portable.Rendition.MaxUnits)
 	declaredMediaType := version.MimeType
 	if baseType, _, err := mime.ParseMediaType(declaredMediaType); err == nil {
-		declaredMediaType = baseType
+		// Runtime inspects the upload's canonical type, which must yield the same policy fingerprint.
+		declaredMediaType = canonicalMediaType(baseType)
 	}
 	contract := profile.portable.Rendition.AdapterContract
 	quickTimeAudioTrack := contract == docling.ASRQuickTimeAdapterContract
