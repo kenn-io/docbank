@@ -14,7 +14,6 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -902,9 +901,11 @@ func TestPackageImportPagesAcrossGroups(t *testing.T) {
 	}
 }
 
-func TestPackageImportSharesCreatedWriteAcrossDuplicates(t *testing.T) { //nolint:paralleltest // Pins GOMAXPROCS.
+func TestPackageImportSharesCreatedWriteAcrossDuplicates(t *testing.T) {
+	t.Parallel()
 	for _, rejected := range []bool{false, true} {
 		t.Run(fmt.Sprintf("publisher_rejected=%t", rejected), func(t *testing.T) {
+			t.Parallel()
 			content := []byte("Synthetic native document A\n")
 			var env *packageImportTestEnv
 			if rejected {
@@ -918,6 +919,18 @@ func TestPackageImportSharesCreatedWriteAcrossDuplicates(t *testing.T) { //nolin
 			// Pack an existing copy, then lose its pack location.
 			written, err := env.Blobs.WriteDetailedContext(ctx, bytes.NewReader(content))
 			require.NoError(t, err)
+			require.True(t, written.Created)
+			files := []stagedPackageFile{{written: written}, {written: written}}
+			files[0].written.Created = false
+			if rejected {
+				files[1].err = errPackageSourceChanged
+			}
+			shareCreatedWrites(files)
+			require.Equal(t, written, files[0].written)
+			if rejected {
+				require.ErrorIs(t, files[1].err, errPackageSourceChanged)
+			}
+
 			run, err := env.Catalog.BeginIngest(ctx, "manual", "synthetic packed document")
 			require.NoError(t, err)
 			root, err := env.Catalog.NodeByPath(ctx, "/")
@@ -933,8 +946,6 @@ func TestPackageImportSharesCreatedWriteAcrossDuplicates(t *testing.T) { //nolin
 			worker, err := NewPackageImportWorker(env.config())
 			require.NoError(t, err)
 
-			// With one processor the writer started last runs first.
-			defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 			_, err = worker.ProcessOnce(ctx)
 			if rejected {
 				require.ErrorIs(t, err, errPackageSourceChanged)
