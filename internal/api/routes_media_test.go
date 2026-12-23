@@ -925,4 +925,15 @@ func TestRenditionTextSavedRecordingResultReadsOnlySuppliedText(t *testing.T) {
 	require.Equal(t, "ready", state)
 	require.Equal(t, waiter.AttachmentID, attachment)
 	require.NotEqual(t, later.attachment, attachment)
+
+	delete(body, "observed")
+	for profile, want := range map[string]string{
+		processing.SuppliedCaptionProfileName: captionWaiter.AttachmentID,
+		processing.SuppliedMediaProfileName:   waiter.AttachmentID,
+	} {
+		body["profile"] = profile
+		state, attachment = resolve()
+		require.Equal(t, "ready", state)
+		require.Equal(t, want, attachment)
+	}
 }
