@@ -43,8 +43,8 @@ hand records to someone else, it exports the versions you checked.
   [document processing](docs/usage/document-processing.md). The original stays
   unchanged.
 - **Read archived email.** Open messages in the
-  [web email reader](docs/usage/web.md#read-archived-email) and follow their
-  attachments.
+  [web email reader](docs/usage/web.md#read-archived-email) and
+  [follow their attachments](docs/usage/web.md#follow-email-attachments).
 - **Browse photos.** Group matching camera files as one
   [photo](docs/usage/photos.md) and organize photos into albums.
 - **Export what you reviewed.** Download exact document versions as
@@ -56,7 +56,9 @@ hand records to someone else, it exports the versions you checked.
   revert to.
 - **Keep a permanent record of changes.** Turn on
   [audited history](docs/usage/audited-history.md) for a directory to protect
-  its versions and recorded changes. You cannot turn it off again.
+  its versions and recorded changes. The first directory you protect also keeps
+  a permanent snapshot of vault-wide metadata, and you cannot turn auditing off
+  again.
 - **Recover deleted documents.** Restore them from
   [trash](docs/usage/trash-and-gc.md) with their original IDs.
 - **Back up the vault.** Create incremental
@@ -68,8 +70,9 @@ hand records to someone else, it exports the versions you checked.
   [web app](docs/usage/web.md), a [terminal browser](docs/usage/tui.md), or an
   authenticated HTTP API. They all talk to the daemon, a local background
   process that owns the vault.
-- **Automate filing and retrieval.** Connect an agent with `docbank mcp`, or
-  follow the [agent integration guide](docs/agents/integration.md).
+- **Automate filing and retrieval.** Connect an agent to the
+  [MCP server](docs/usage/mcp.md) with `docbank mcp`, or build on the HTTP API
+  with the [agent integration guide](docs/agents/integration.md).
 - **Embed a vault in Go.** A Go application can skip the daemon and
   [own a separate vault](docs/embedding.md) in its own process.
 
