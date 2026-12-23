@@ -41,8 +41,7 @@ func TestTermReportNativeTextRejectsBeforeLoading(t *testing.T) {
 			s := newTestStore(t)
 			text := strings.Repeat("é", tc.runes)
 			hash := testSHA256([]byte(text))
-			node, err := s.CreateFile(t.Context(), s.RootID(), "native.txt", hash, int64(len(text)), "text/plain")
-			require.NoError(t, err)
+			node := mustFile(t, s, s.RootID(), "native.txt", hash, int64(len(text)), "text/plain")
 			require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
 				BlobHash: hash, Extractor: "synthetic-native", ExtractorVersion: 1,
 				Status: ExtractionOK, Text: text,
@@ -54,7 +53,7 @@ func TestTermReportNativeTextRejectsBeforeLoading(t *testing.T) {
 			textBudget := report.NewBudget(tc.textBudget)
 			defer func() { _ = textBudget.Close() }()
 			var recorded recordingMetadataQuerier
-			err = s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, _ LexicalGeneration) error {
+			err := s.withLexicalGenerationRead(t.Context(), func(q metadataQuerier, _ LexicalGeneration) error {
 				recorded.next = q
 				return readTermReportNativeText(t.Context(), &recorded, termReportVersion{identity: identity}, 0,
 					budget, textBudget, &frame, s.postgresSchema != "")
@@ -82,8 +81,7 @@ func BenchmarkTermReportNativeTextRejectsBeforeLoading(b *testing.B) {
 			s := newTestStore(b)
 			text := strings.Repeat("é", tc.runes)
 			hash := testSHA256([]byte(text))
-			node, err := s.CreateFile(b.Context(), s.RootID(), "native.txt", hash, int64(len(text)), "text/plain")
-			require.NoError(b, err)
+			node := mustFile(b, s, s.RootID(), "native.txt", hash, int64(len(text)), "text/plain")
 			require.NoError(b, s.RecordExtraction(b.Context(), ExtractionResult{
 				BlobHash: hash, Extractor: "synthetic-native", ExtractorVersion: 1,
 				Status: ExtractionOK, Text: text,
@@ -113,8 +111,7 @@ func checkTermReportNativeTextBindsSelectedRow(t *testing.T, open func(*testing.
 	s := open(t)
 	const text = "dated 2024-05-06 café"
 	hash := testSHA256([]byte(text))
-	node, err := s.CreateFile(t.Context(), s.RootID(), "native.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "native.txt", hash, int64(len(text)), "text/plain")
 	for _, result := range []ExtractionResult{
 		{Extractor: "older", Status: ExtractionOK, Text: "other text"},
 		{Extractor: "selected", Status: ExtractionOK, Text: text},

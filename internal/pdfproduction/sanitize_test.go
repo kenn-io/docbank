@@ -18,7 +18,6 @@ import (
 	"github.com/klippa-app/go-pdfium/requests"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/redaction"
-	"go.kenn.io/docbank/internal/canonical"
 )
 
 func sanitizedFixture(t *testing.T, text string) (redaction.Resolved, PageArtifact, redaction.Recipe) {
@@ -30,13 +29,11 @@ func sanitizedFixture(t *testing.T, text string) (redaction.Resolved, PageArtifa
 	if strings.TrimSpace(text) == "" {
 		runs[0].Boxes = []redaction.Box{}
 	}
-	recipeBytes, err := canonical.Marshal(recipe)
-	require.NoError(t, err)
+	recipeBytes := mustCanonical(t, recipe)
 	plan := redaction.Resolved{Contract: "redaction-plan/v1", MapSHA256: digest([]byte("synthetic map")), RecipeSHA256: digest(recipeBytes), PageCount: 1, Pages: []redaction.Page{r.Page}, Gaps: []redaction.Gap{}, RedactBoxes: []redaction.Box{}, Removed: []redaction.Span{}, Runs: runs, UncertainDecisionIDs: []string{}, Regions: []redaction.RedactionRegion{}}
 	sealPlan(t, &plan)
 	l := redaction.PageLayout{Source: r.Page, Output: r.Page}
-	layoutBytes, err := canonical.Marshal(l)
-	require.NoError(t, err)
+	layoutBytes := mustCanonical(t, l)
 	a := PageArtifact{Page: r.Page, ResolvedSHA256: plan.SHA256, Runs: runs, Layout: l, LayoutSHA256: digest(layoutBytes), Endorsements: []redaction.Endorsement{}, EndorsementsSHA256: digest([]byte("[]"))}
 	encodeArtifact(t, &a, r.Pixels)
 	return plan, a, recipe
@@ -88,11 +85,9 @@ func TestSanitizedNativeAndScanThreeTargetsEndorsementsAndIndependentOCR(t *test
 			sealPlan(t, &p)
 			a.ResolvedSHA256 = p.SHA256
 			a.Runs = p.Runs
-			engine, err := NewPDFium(r)
-			require.NoError(t, err)
+			engine := mustPDFium(t, r)
 			defer func() { require.NoError(t, engine.Close()) }()
-			raster, err := engine.Render(t.Context(), Source{Reader: bytes.NewReader(original.Bytes()), Size: int64(original.Len()), SHA256: digest(original.Bytes()), StagingDirectory: t.TempDir()}, page, r)
-			require.NoError(t, err)
+			raster := mustRender(t, engine, Source{Reader: bytes.NewReader(original.Bytes()), Size: int64(original.Len()), SHA256: digest(original.Bytes()), StagingDirectory: t.TempDir()}, page, r)
 			if scan {
 				scanArtifact := a
 				scanArtifact.Runs = nil
@@ -100,12 +95,10 @@ func TestSanitizedNativeAndScanThreeTargetsEndorsementsAndIndependentOCR(t *test
 				encodeArtifact(t, &scanArtifact, raster.Pixels)
 				var wrapper bytes.Buffer
 				require.NoError(t, WriteRendition(t.Context(), &wrapper, &artifactSequence{pages: []PageArtifact{scanArtifact}}, PDFWriteOptions{Recipe: r, StagingDirectory: t.TempDir(), MaxBytes: r.MaxStagingBytes}))
-				raster, err = engine.Render(t.Context(), Source{Reader: bytes.NewReader(wrapper.Bytes()), Size: int64(wrapper.Len()), SHA256: digest(wrapper.Bytes()), StagingDirectory: t.TempDir()}, page, r)
-				require.NoError(t, err)
+				raster = mustRender(t, engine, Source{Reader: bytes.NewReader(wrapper.Bytes()), Size: int64(wrapper.Len()), SHA256: digest(wrapper.Bytes()), StagingDirectory: t.TempDir()}, page, r)
 			}
 			require.NoError(t, engine.Close())
-			burned, err := Burn(raster, p.RedactBoxes, r)
-			require.NoError(t, err)
+			burned := mustBurn(t, raster, p.RedactBoxes, r)
 			output := page
 			output.Height += 5000
 			output.FrameSHA256 = digest([]byte("final numbered frame"))
@@ -181,8 +174,7 @@ func TestSanitizedNativeAndScanThreeTargetsEndorsementsAndIndependentOCR(t *test
 
 func mustDigest(t *testing.T, v any) string {
 	t.Helper()
-	b, err := canonical.Marshal(v)
-	require.NoError(t, err)
+	b := mustCanonical(t, v)
 	return digest(b)
 }
 
@@ -249,8 +241,7 @@ func TestSanitizedWriterRejectsRunSubstitutionAndMutatedMaskPixels(t *testing.T)
 	require.Empty(t, out.Bytes())
 	raster, _ := whiteRaster(t)
 	raster.Page = a.Layout.Source
-	burned, err := Burn(raster, p.RedactBoxes, r)
-	require.NoError(t, err)
+	burned := mustBurn(t, raster, p.RedactBoxes, r)
 	encodeArtifact(t, &a, burned.Pixels)
 	require.NoError(t, WriteFresh(t.Context(), &out, &artifactSequence{pages: []PageArtifact{a}}, p, PDFWriteOptions{Recipe: r, StagingDirectory: t.TempDir(), MaxBytes: r.MaxStagingBytes}))
 }
@@ -294,8 +285,7 @@ func TestSanitizedWriterWhitespaceUnicodeAnd600DPI(t *testing.T) {
 	p, a, _ := sanitizedFixture(t, "keep")
 	r, err := QualifiedRecipeForDPI(600)
 	require.NoError(t, err)
-	b, err := canonical.Marshal(r)
-	require.NoError(t, err)
+	b := mustCanonical(t, r)
 	p.RecipeSHA256 = digest(b)
 	sealPlan(t, &p)
 	a.ResolvedSHA256 = p.SHA256
@@ -303,8 +293,7 @@ func TestSanitizedWriterWhitespaceUnicodeAnd600DPI(t *testing.T) {
 	raster.Pixels = image.NewNRGBA(image.Rect(0, 0, 600, 600))
 	raster.Page = a.Page
 	raster.DPI = 600
-	raster, err = Burn(raster, nil, r)
-	require.NoError(t, err)
+	raster = mustBurn(t, raster, nil, r)
 	encodeArtifact(t, &a, raster.Pixels)
 	var out bytes.Buffer
 	require.NoError(t, WriteFresh(t.Context(), &out, &artifactSequence{pages: []PageArtifact{a}}, p, PDFWriteOptions{Recipe: r, StagingDirectory: t.TempDir(), MaxBytes: r.MaxStagingBytes}))
@@ -313,13 +302,12 @@ func TestSanitizedWriterWhitespaceUnicodeAnd600DPI(t *testing.T) {
 
 func extractIndependent(t *testing.T, data []byte) string {
 	t.Helper()
-	engine, err := NewPDFium(QualifiedRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, QualifiedRecipe())
 	defer func() { require.NoError(t, engine.Close()) }()
 	var result string
 	concrete, ok := engine.(*pdfiumEngine)
 	require.True(t, ok)
-	err = concrete.withInstanceContext(t.Context(), func(_ context.Context, instance pdfium.Pdfium) error {
+	err := concrete.withInstanceContext(t.Context(), func(_ context.Context, instance pdfium.Pdfium) error {
 		doc, err := instance.OpenDocument(&requests.OpenDocument{File: &data})
 		require.NoError(t, err)
 		page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc.Document, Index: 0}}

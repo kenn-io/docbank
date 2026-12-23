@@ -15,12 +15,6 @@ const node = (overrides: Partial<Node> = {}): Node => ({
   ...overrides,
 });
 
-const json = (value: unknown) =>
-  new Response(JSON.stringify(value), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
-
 it("says where a restore landed", () => {
   expect(restoredMessage(node(), { path: "/archive/clients" })).toBe("Restored to /archive");
   expect(restoredMessage(node(), { path: "/clients" })).toBe("Restored to /");
@@ -37,9 +31,11 @@ it("trashes a folder with its revision and undoes through restore", async () => 
     const url = String(input);
     calls.push([url, new Headers(init?.headers).get("If-Match")]);
     if (url.endsWith("/trash"))
-      return json(node({ revision: 2, trashed_at: "2026-01-02T00:00:00Z", path: "/old/clients" }));
+      return Response.json(
+        node({ revision: 2, trashed_at: "2026-01-02T00:00:00Z", path: "/old/clients" }),
+      );
     // /old was renamed to /older and then a new /old was created.
-    return json(node({ revision: 3, path: "/older/clients" }));
+    return Response.json(node({ revision: 3, path: "/older/clients" }));
   });
 
   const moved = await moveToTrash("s", node());

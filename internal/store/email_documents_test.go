@@ -38,8 +38,7 @@ func TestEmailDocumentsReleaseUsesRetryingBegin(t *testing.T) {
 
 func attachmentRequest(t *testing.T, s *Store, view EmailMetadataView, operation string) document.EmailDocumentPublicationRequest {
 	t.Helper()
-	dir, err := s.NodeByID(t.Context(), s.RootID())
-	require.NoError(t, err)
+	dir := mustNode(t, s, s.RootID())
 	return document.EmailDocumentPublicationRequest{OperationID: operation, Parent: document.EmailDocumentIdentity{NodeID: view.Version.NodeID, VersionID: view.Version.ID, SHA256: view.Version.BlobHash, Size: view.Version.Size}, GenerationID: view.Generation.ID, AttachmentID: view.Attachment.ID, DestinationID: dir.ID, DestinationRevision: dir.Revision, Reuse: []document.EmailDocumentReuse{}}
 }
 
@@ -95,10 +94,8 @@ func checkEmailDocumentsAtomicStaleDestinationAndExplicitReuse(t *testing.T, ope
 	require.NoError(t, err)
 	require.NotEqual(t, first.Relations[0].Child.NodeID, second.Relations[0].Child.NodeID)
 	require.Equal(t, first.Relations[0].Child.SHA256, second.Relations[0].Child.SHA256)
-	child, err := s.NodeByID(t.Context(), first.Relations[0].Child.NodeID)
-	require.NoError(t, err)
-	other, err := s.CreateFile(t.Context(), s.RootID(), "other-parent.eml", view.Version.BlobHash, view.Version.Size, "message/rfc822")
-	require.NoError(t, err)
+	child := mustNode(t, s, first.Relations[0].Child.NodeID)
+	other := mustFile(t, s, s.RootID(), "other-parent.eml", view.Version.BlobHash, view.Version.Size, "message/rfc822")
 	otherPublication := f.publication
 	otherPublication.ContentVersionID = other.CurrentVersionID
 	otherView, err := s.PublishEmailGeneration(t.Context(), otherPublication)
@@ -135,8 +132,7 @@ func TestEmailDocumentsGenericDeclaredTypeUsesDetectedType(t *testing.T) {
 	media := map[string]string{}
 	for _, rel := range receipt.Relations {
 		require.NotNil(t, rel.Child, rel.PartPath)
-		child, err := s.NodeByID(t.Context(), rel.Child.NodeID)
-		require.NoError(t, err)
+		child := mustNode(t, s, rel.Child.NodeID)
 		media[rel.Filename] = child.MimeType
 	}
 	require.Equal(t, map[string]string{"generic.pdf": "application/pdf", "table.csv": "text/csv"}, media)

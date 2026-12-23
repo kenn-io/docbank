@@ -72,9 +72,8 @@ func BenchmarkNameSearch(b *testing.B) {
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			for i := range files {
-				_, err := s.CreateFile(b.Context(), s.RootID(), fmt.Sprintf("report-%06d.bin", i),
+				mustFile(b, s, s.RootID(), fmt.Sprintf("report-%06d.bin", i),
 					fmt.Sprintf("%064x", i+1), 1024, "application/octet-stream")
-				require.NoError(b, err)
 			}
 			b.Run("page", func(b *testing.B) {
 				b.ReportAllocs()
@@ -177,8 +176,7 @@ func BenchmarkSemanticMemberships(b *testing.B) {
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			profile := embeddingCatalogProfile(b)
-			node, err := s.CreateFile(ctx, s.RootID(), "seed.txt", catalogSourceHash, 20, "text/plain")
-			require.NoError(b, err)
+			node := mustFile(b, s, s.RootID(), "seed.txt", catalogSourceHash, 20, "text/plain")
 			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error { return ensureProcessingProfileTx(ctx, tx, profile, s.postgresSchema != "") }))
 			record := embeddingSetFixture(ctx, s, node.CurrentVersionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 			require.NoError(b, s.StageEmbeddingSet(ctx, record))

@@ -26,10 +26,10 @@ func TestMetadataRoundTripsPersonAuthority(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			file, err := s.CreateFile(ctx, s.RootID(), "source.txt", metadataHashCurrent, 9, "text/plain",
+			file := mustFile(t, s, s.RootID(), "source.txt", metadataHashCurrent, 9, "text/plain",
 				BlobPhysical{Encoding: "raw", StoredBytes: 9, PackEligible: true, Created: true})
-			require.NoError(t, err)
 			require.NoError(t, s.ExportMetadata(ctx, io.Discard))
+			var err error
 			switch kind {
 			case "candidate", "rejected_candidate":
 				candidate := openCandidateForTest(t, s, candidateForTest(t, "name_alias:example", "Example Person", "", []PersonCandidateOccurrence{{
@@ -49,19 +49,16 @@ func TestMetadataRoundTripsPersonAuthority(t *testing.T) {
 				})
 			}
 			require.NoError(t, err)
-			var exported bytes.Buffer
-			require.NoError(t, s.ExportMetadata(ctx, &exported))
+			exported := exportMetadata(t, s)
 			snapshot, err := s.BeginMetadataSnapshot(ctx)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, snapshot.Close()) })
 			var backup bytes.Buffer
 			require.NoError(t, snapshot.ExportBackup(ctx, &backup))
-			for _, data := range [][]byte{exported.Bytes(), backup.Bytes()} {
-				target := newTestStore(t)
-				require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(data)))
-				var restored bytes.Buffer
-				require.NoError(t, target.ExportMetadata(ctx, &restored))
-				require.Equal(t, exported.Bytes(), restored.Bytes())
+			for _, data := range [][]byte{exported, backup.Bytes()} {
+				target := restoreMetadata(t, data)
+				restored := exportMetadata(t, target)
+				require.Equal(t, exported, restored)
 			}
 		})
 	}
@@ -80,17 +77,13 @@ const (
 
 func TestExportMetadataPreservesV1JavaScriptSeparatorEscapes(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 
-	_, err = s.Mkdir(t.Context(), s.RootID(), "line\u2028paragraph\u2029")
-	require.NoError(t, err)
+	mustDir(t, s, s.RootID(), "line\u2028paragraph\u2029")
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	assert.Contains(t, exported.String(), `"name":"line\u2028paragraph\u2029"`)
-	assert.NotContains(t, exported.String(), "line\u2028paragraph\u2029")
+	exported := exportMetadata(t, s)
+	assert.Contains(t, string(exported), `"name":"line\u2028paragraph\u2029"`)
+	assert.NotContains(t, string(exported), "line\u2028paragraph\u2029")
 }
 
 func TestAuxiliaryChecksumMetadataRoundTripsAndRejectsMalformedMD5(t *testing.T) {
@@ -107,21 +100,19 @@ func TestAuxiliaryChecksumMetadataRoundTripsAndRejectsMalformedMD5(t *testing.T)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, source.Close()) })
 			const md5sum = "f6fdffe48c908deb0f4c3bd36c032e72"
-			_, err = source.CreateFile(t.Context(), source.RootID(), "source.bin",
+			mustFile(t, source, source.RootID(), "source.bin",
 				metadataHashCurrent, 9, "application/octet-stream", BlobPhysical{
 					Encoding: "raw", StoredBytes: 9, PackEligible: true,
 					Created: true, MD5: md5sum,
 				})
-			require.NoError(t, err)
-			var exported bytes.Buffer
-			require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-			assert.Contains(t, exported.String(),
+			exported := exportMetadata(t, source)
+			assert.Contains(t, string(exported),
 				`{"type":"blob_checksum","blob_sha256":"`+metadataHashCurrent+`","md5":"`+md5sum+`"}`)
 
 			target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"), testCase.driver)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, target.Close()) })
-			require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+			require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(exported)))
 			record, err := target.BlobChecksums(t.Context(), metadataHashCurrent)
 			require.NoError(t, err)
 			assert.Equal(t, md5sum, record.MD5)
@@ -134,7 +125,7 @@ func TestAuxiliaryChecksumMetadataRoundTripsAndRejectsMalformedMD5(t *testing.T)
 				{name: "empty", md5: ""},
 			} {
 				t.Run(invalid.name, func(t *testing.T) {
-					malformed := strings.Replace(exported.String(), md5sum, invalid.md5, 1)
+					malformed := strings.Replace(string(exported), md5sum, invalid.md5, 1)
 					rejected, err := Open(t.Context(), filepath.Join(t.TempDir(), "rejected.db"), testCase.driver)
 					require.NoError(t, err)
 					t.Cleanup(func() { require.NoError(t, rejected.Close()) })
@@ -172,9 +163,7 @@ func TestBackupExcludesCrashPendingDerivativeErasureAcrossMetadataRoundTrip(t *t
 	require.NoError(t, snapshot.Close())
 	assert.NotContains(t, exported.String(), pending)
 
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(
-		t.Context(), bytes.NewReader(exported.Bytes())))
+	restored := restoreMetadata(t, exported.Bytes())
 	has, err := restored.HasBlob(t.Context(), pending)
 	require.NoError(t, err)
 	assert.False(t, has, "restore must not resurrect a logically purged derivative")
@@ -183,9 +172,7 @@ func TestBackupExcludesCrashPendingDerivativeErasureAcrossMetadataRoundTrip(t *t
 func TestMetadataJSONLRoundTripPreservesLogicalState(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
+	source := newTestStore(t)
 	sourceVaultID := source.VaultID()
 	require.NoError(t, validateUUIDv4(sourceVaultID))
 	seedMetadataRoundTrip(t, source)
@@ -239,9 +226,7 @@ func TestMetadataJSONLRoundTripPreservesLogicalState(t *testing.T) {
 	assert.NotContains(t, first.String(), "blob_pack_entries")
 	assert.NotContains(t, first.String(), "metadata-pack")
 
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
+	target := newTestStore(t)
 	require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(first.Bytes())))
 	assert.Equal(t, sourceVaultID, target.VaultID())
 	restoredWatched, noVersion, changed, err := target.SyncWatchedContent(
@@ -256,9 +241,8 @@ func TestMetadataJSONLRoundTripPreservesLogicalState(t *testing.T) {
 	assert.Equal(t, int64(7), importedTag.Revision)
 	require.Equal(t, 1, importedTag.AssignmentCount)
 
-	var restored bytes.Buffer
-	require.NoError(t, target.ExportMetadata(ctx, &restored))
-	assert.Equal(t, first.Bytes(), restored.Bytes())
+	restored := exportMetadata(t, target)
+	assert.Equal(t, first.Bytes(), restored)
 	assert.Equal(t, int64(1), target.RootID())
 	var importedTrashParent sql.NullInt64
 	var importedTrashName sql.NullString
@@ -315,19 +299,11 @@ func TestMetadataImportQueuesOnlyCurrentTextVersions(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	source := newTestStore(t)
-	created, err := source.CreateFile(
-		ctx, source.RootID(), "notes.txt", fakeHash("71"), 4, "text/plain",
-	)
-	require.NoError(t, err)
-	current, _, err := source.ReplaceContent(
-		ctx, created.ID, created.Revision, fakeHash("72"), 5, "text/plain",
-	)
-	require.NoError(t, err)
+	created := mustFile(t, source, source.RootID(), "notes.txt", fakeHash("71"), 4, "text/plain")
+	current, _ := mustReplace(t, source, created.ID, created.Revision, fakeHash("72"), 5, "text/plain")
 
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &exported))
-	target := newTestStore(t)
-	require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, source)
+	target := restoreMetadata(t, exported)
 
 	pending, err := target.PendingTextExtractions(ctx, 10)
 	require.NoError(t, err)
@@ -352,19 +328,17 @@ func TestMetadataImportQueuesOnlyCurrentTextVersions(t *testing.T) {
 
 func TestImportMetadataRejectsInvalidProvenanceAuthorityAndRollsBack(t *testing.T) {
 	t.Parallel()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
+	source := newTestStore(t)
 	seedMetadataRoundTrip(t, source)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	prior := firstProvenanceRecord(t, exported.Bytes())
+	exported := exportMetadata(t, source)
+	prior := firstProvenanceRecord(t, exported)
 
 	dangling := strings.Repeat("d", 64)
 	crossNode := metadataProvenance{
 		Type: metadataProvenanceType, NodeID: 11, IngestID: prior.IngestID,
 		OriginalPath: "/source/cross-node.txt", Supersedes: &prior.Identity,
 	}
+	var err error
 	crossNode.Identity, err = provenanceIdentity(crossNode)
 	require.NoError(t, err)
 	firstSuccessor := metadataProvenance{
@@ -387,44 +361,31 @@ func TestImportMetadataRejectsInvalidProvenanceAuthorityAndRollsBack(t *testing.
 	}{
 		{
 			name: "identity mismatch",
-			input: mutateFirstProvenanceRecord(t, exported.Bytes(), false, func(record *metadataProvenance) {
+			input: mutateFirstProvenanceRecord(t, exported, false, func(record *metadataProvenance) {
 				record.OriginalPath = "/source/altered.txt"
 			}),
 			want: "provenance identity does not match",
 		},
 		{
 			name: "dangling predecessor",
-			input: mutateFirstProvenanceRecord(t, exported.Bytes(), true, func(record *metadataProvenance) {
+			input: mutateFirstProvenanceRecord(t, exported, true, func(record *metadataProvenance) {
 				record.Supersedes = &dangling
 			}),
 			want: "provenance supersedes a missing fact",
 		},
 		{
 			name:  "cross-node predecessor",
-			input: appendMetadataRecords(t, exported.Bytes(), crossNode),
+			input: appendMetadataRecords(t, exported, crossNode),
 			want:  "provenance supersession must stay on one node",
 		},
 		{
 			name:  "two direct successors",
-			input: appendMetadataRecords(t, exported.Bytes(), firstSuccessor, secondSuccessor),
+			input: appendMetadataRecords(t, exported, firstSuccessor, secondSuccessor),
 			want:  "UNIQUE constraint failed",
 		},
 	}
 	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			target, openErr := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-			require.NoError(t, openErr)
-			t.Cleanup(func() { require.NoError(t, target.Close()) })
-			targetVaultID := target.VaultID()
-			importErr := target.ImportMetadata(t.Context(), bytes.NewReader(test.input))
-			require.ErrorContains(t, importErr, test.want)
-			assert.Equal(t, targetVaultID, target.VaultID())
-			var nodes, provenanceRows int64
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM provenance`).Scan(&provenanceRows))
-			assert.Equal(t, int64(1), nodes)
-			assert.Zero(t, provenanceRows)
-		})
+		t.Run(test.name, func(t *testing.T) { requireImportRefused(t, test.input, test.want) })
 	}
 }
 
@@ -432,17 +393,15 @@ func TestImportMetadataRejectsWatchSourceRetargetedToDirectoryAndRollsBack(t *te
 	t.Parallel()
 	ctx := t.Context()
 	source := newTestStore(t)
-	run, err := source.BeginIngest(ctx, "watch", "sessions")
-	require.NoError(t, err)
-	_, err = source.IngestFileExact(
+	run := mustIngestRun(t, source, "watch", "sessions")
+	_, err := source.IngestFileExact(
 		ctx, run, source.RootID(), "session.jsonl", metadataHashCurrent, 12,
 		"application/json", "daily/session.jsonl", "",
 	)
 	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &exported))
+	exported := exportMetadata(t, source)
 
-	lines := bytes.Split(bytes.TrimSpace(exported.Bytes()), []byte{'\n'})
+	lines := bytes.Split(bytes.TrimSpace(exported), []byte{'\n'})
 	for index, line := range lines {
 		var kind struct {
 			Type string `json:"type"`
@@ -466,30 +425,20 @@ func TestImportMetadataRejectsWatchSourceRetargetedToDirectoryAndRollsBack(t *te
 		}
 	}
 
-	target := newTestStore(t)
-	err = target.ImportMetadata(ctx, bytes.NewReader(append(bytes.Join(lines, []byte{'\n'}), '\n')))
-	require.ErrorContains(t, err, "references non-file node")
-	var nodes, cursors int64
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `
-		SELECT (SELECT COUNT(*) FROM nodes), (SELECT COUNT(*) FROM watch_sources)`,
-	).Scan(&nodes, &cursors))
-	assert.Equal(t, int64(1), nodes)
-	assert.Zero(t, cursors)
+	requireImportRefused(t, append(bytes.Join(lines, []byte{'\n'}), '\n'), "references non-file node")
 }
 
 func TestImportMetadataRejectsWatchSourcesSharingNodeAndRollsBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	source := newTestStore(t)
-	run, err := source.BeginIngest(ctx, "watch", "sessions")
-	require.NoError(t, err)
+	run := mustIngestRun(t, source, "watch", "sessions")
 	node, err := source.IngestFileExact(
 		ctx, run, source.RootID(), "session.jsonl", metadataHashCurrent, 12,
 		"application/json", "daily/session.jsonl", "",
 	)
 	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &exported))
+	exported := exportMetadata(t, source)
 
 	err = requireWatchSourceFiles("cursor", map[watchSourceKey]int64{
 		{watchName: "sessions", sourceRef: "daily/session.jsonl"}: node.ID,
@@ -498,7 +447,7 @@ func TestImportMetadataRejectsWatchSourcesSharingNodeAndRollsBack(t *testing.T) 
 	require.ErrorContains(t, err, "reference the same node")
 
 	var malformed bytes.Buffer
-	for line := range bytes.SplitSeq(bytes.TrimSpace(exported.Bytes()), []byte{'\n'}) {
+	for line := range bytes.SplitSeq(bytes.TrimSpace(exported), []byte{'\n'}) {
 		malformed.Write(line)
 		malformed.WriteByte('\n')
 		var record metadataWatchSource
@@ -513,63 +462,26 @@ func TestImportMetadataRejectsWatchSourcesSharingNodeAndRollsBack(t *testing.T) 
 		malformed.WriteByte('\n')
 	}
 
-	target := newTestStore(t)
-	err = target.ImportMetadata(ctx, bytes.NewReader(malformed.Bytes()))
-	require.Error(t, err)
-	var nodes, cursors int64
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `
-		SELECT (SELECT COUNT(*) FROM nodes), (SELECT COUNT(*) FROM watch_sources)`,
-	).Scan(&nodes, &cursors))
-	assert.Equal(t, int64(1), nodes)
-	assert.Zero(t, cursors)
+	requireImportRefused(t, malformed.Bytes(), "")
 }
 
 func TestMetadataRelationsRejectProvenanceCycle(t *testing.T) {
 	t.Parallel()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
+	source := newTestStore(t)
 	seedMetadataRoundTrip(t, source)
 	firstIdentity := strings.Repeat("d", 64)
 	secondIdentity := strings.Repeat("e", 64)
-	_, err = source.db.ExecContext(t.Context(), `INSERT INTO provenance(
+	mustExec(t, source.db, `INSERT INTO provenance(
 		identity,node_id,ingest_id,original_path,original_mtime,supersedes
 	) VALUES
 		(?,10,?,'/cycle/one',NULL,?),
 		(?,10,?,'/cycle/two',NULL,?)`,
 		firstIdentity, metadataIngestID, secondIdentity,
 		secondIdentity, metadataIngestID, firstIdentity)
-	require.NoError(t, err)
 	require.ErrorContains(t,
 		validateMetadataRelations(t.Context(), source.db),
 		"provenance supersession graph contains a cycle",
 	)
-}
-
-func TestImportMetadataRejectsDanglingContentAndRollsBack(t *testing.T) {
-	t.Parallel()
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
-	targetVaultID := target.VaultID()
-
-	input := strings.Join([]string{
-		`{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":2}`,
-		`{"type":"node","id":1,"parent_id":null,"name":"","kind":"dir","current_version_id":null,"revision":1,"created_at":"2026-01-01T00:00:00.000000000Z","modified_at":"2026-01-01T00:00:00.000000000Z","trashed_at":null,"trash_parent":null,"trash_name":null}`,
-		`{"type":"node","id":2,"parent_id":1,"name":"missing.bin","kind":"file","current_version_id":"44444444-4444-4444-8444-444444444444","revision":1,"created_at":"2026-01-01T00:00:00.000000000Z","modified_at":"2026-01-01T00:00:00.000000000Z","trashed_at":null,"trash_parent":null,"trash_name":null}`,
-	}, "\n") + "\n"
-	err = target.ImportMetadata(context.Background(), strings.NewReader(input))
-	require.ErrorContains(t, err, "current version does not belong")
-	assert.Equal(t, int64(1), target.RootID())
-	var nodes int64
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
-	assert.Equal(t, int64(1), nodes, "failed import must leave the pristine target intact")
-	assert.Equal(t, targetVaultID, target.VaultID())
-	var storedVaultID string
-	require.NoError(t, target.db.QueryRowContext(t.Context(),
-		`SELECT vault_uid FROM vault_metadata WHERE singleton = 1`,
-	).Scan(&storedVaultID))
-	assert.Equal(t, targetVaultID, storedVaultID)
 }
 
 func TestImportMetadataRejectsInvalidUTF8AndRollsBack(t *testing.T) {
@@ -602,10 +514,8 @@ func TestImportMetadataRejectsInvalidUTF8AndRollsBack(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, target.Close()) })
-			err = target.ImportMetadata(t.Context(), bytes.NewReader(tt.input))
+			target := newTestStore(t)
+			err := target.ImportMetadata(t.Context(), bytes.NewReader(tt.input))
 			require.Error(t, err)
 			var nodes, tags int64
 			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
@@ -623,117 +533,18 @@ func TestImportMetadataAcceptsValidSurrogatePair(t *testing.T) {
 		`{"type":"node","id":1,"parent_id":null,"name":"","kind":"dir","current_version_id":null,"revision":1,"created_at":"2026-01-01T00:00:00.000000000Z","modified_at":"2026-01-01T00:00:00.000000000Z","trashed_at":null,"trash_parent":null,"trash_name":null}`,
 		`{"type":"tag","tag_id":"` + metadataTagID + `","name":"archive \ud83d\ude00","revision":1}`,
 	}, "\n") + "\n"
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
+	target := newTestStore(t)
 	require.NoError(t, target.ImportMetadata(t.Context(), strings.NewReader(input)))
 	var name string
 	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT name FROM tags WHERE id=?`, metadataTagID).Scan(&name))
 	assert.Equal(t, "archive 😀", name)
 }
 
-func TestImportMetadataRejectsLaterContentCreateAndRollsBack(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	seedMetadataRoundTrip(t, source)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &exported))
-	malformed := strings.Replace(exported.String(),
-		`"transition_kind":"content_replace"`, `"transition_kind":"content_create"`, 1)
-	require.NotEqual(t, exported.String(), malformed)
-
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
-	err = target.ImportMetadata(ctx, strings.NewReader(malformed))
-	require.ErrorContains(t, err, "content_create is required exactly at node revision one")
-	var nodes int64
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
-	assert.Equal(t, int64(1), nodes, "failed import must leave the pristine target intact")
-}
-
-func TestImportMetadataRejectsEmptyNonNullContentMIME(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	seedMetadataRoundTrip(t, source)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &exported))
-	malformed := strings.Replace(
-		exported.String(), `"mime_type":"text/plain"`, `"mime_type":""`, 1,
-	)
-	require.NotEqual(t, exported.String(), malformed)
-
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
-	err = target.ImportMetadata(ctx, strings.NewReader(malformed))
-	require.ErrorContains(t, err, "content version mime_type must be null or non-empty")
-	var nodes int64
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
-	assert.Equal(t, int64(1), nodes, "failed import must leave the pristine target intact")
-}
-
-func TestImportMetadataRejectsInvalidContentRelationshipsAndRollsBack(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	seedMetadataRoundTrip(t, source)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &exported))
-
-	tests := []struct {
-		name    string
-		old     string
-		replace string
-		want    string
-	}{
-		{
-			name: "revert source names different content",
-			old:  `"transition_kind":"content_replace","source_version_id":null`,
-			replace: `"transition_kind":"content_revert","source_version_id":"` +
-				metadataVersionOld + `"`,
-			want: "revert source content differs from new version",
-		},
-		{
-			name:    "create time differs from node creation",
-			old:     `"recorded_at":"2026-01-08T00:00:00.000000000Z","node_revision":1`,
-			replace: `"recorded_at":"2026-01-08T00:00:01.000000000Z","node_revision":1`,
-			want:    "content_create time differs from node creation",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			malformed := strings.Replace(exported.String(), tt.old, tt.replace, 1)
-			require.NotEqual(t, exported.String(), malformed)
-			target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, target.Close()) })
-			err = target.ImportMetadata(ctx, strings.NewReader(malformed))
-			require.ErrorContains(t, err, tt.want)
-			var nodes int64
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
-			assert.Equal(t, int64(1), nodes, "failed import must leave the pristine target intact")
-		})
-	}
-}
-
 func TestImportMetadataRejectsEachRevertContentMismatch(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
+	source := newTestStore(t)
 	seedMetadataRoundTrip(t, source)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &exported))
+	exported := exportMetadata(t, source)
 	const alternateHash = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 	tests := []struct {
 		name   string
@@ -776,7 +587,7 @@ func TestImportMetadataRejectsEachRevertContentMismatch(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var records []map[string]any
-			for line := range bytes.SplitSeq(bytes.TrimSpace(exported.Bytes()), []byte{'\n'}) {
+			for line := range bytes.SplitSeq(bytes.TrimSpace(exported), []byte{'\n'}) {
 				var record map[string]any
 				require.NoError(t, json.Unmarshal(line, &record))
 				records = append(records, record)
@@ -801,14 +612,7 @@ func TestImportMetadataRejectsEachRevertContentMismatch(t *testing.T) {
 			for _, record := range records {
 				require.NoError(t, json.MarshalEncode(enc, record))
 			}
-			target, openErr := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-			require.NoError(t, openErr)
-			t.Cleanup(func() { require.NoError(t, target.Close()) })
-			importErr := target.ImportMetadata(ctx, &malformed)
-			require.ErrorContains(t, importErr, "revert source content differs from new version")
-			var nodes int64
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
-			assert.Equal(t, int64(1), nodes)
+			requireImportRefused(t, malformed.Bytes(), "revert source content differs from new version")
 		})
 	}
 }
@@ -843,14 +647,11 @@ func TestExportMetadataRejectsMalformedContentVersion(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, source.Close()) })
+			source := newTestStore(t)
 			seedMetadataRoundTrip(t, source)
-			_, err = source.db.ExecContext(t.Context(), tt.statement, metadataVersionCurrent)
-			require.NoError(t, err)
+			mustExec(t, source.db, tt.statement, metadataVersionCurrent)
 			var exported bytes.Buffer
-			err = source.ExportMetadata(t.Context(), &exported)
+			err := source.ExportMetadata(t.Context(), &exported)
 			require.ErrorContains(t, err, tt.want)
 		})
 	}
@@ -886,16 +687,12 @@ func TestExportMetadataRejectsForeignKeyCorruption(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, source.Close()) })
+			source := newTestStore(t)
 			seedMetadataRoundTrip(t, source)
 			conn, err := source.db.Conn(t.Context())
 			require.NoError(t, err)
-			_, err = conn.ExecContext(t.Context(), `PRAGMA foreign_keys=OFF`)
-			require.NoError(t, err)
-			_, err = conn.ExecContext(t.Context(), tt.statement)
-			require.NoError(t, err)
+			mustExec(t, conn, `PRAGMA foreign_keys=OFF`)
+			mustExec(t, conn, tt.statement)
 			require.NoError(t, conn.Close())
 
 			var exported bytes.Buffer
@@ -907,15 +704,11 @@ func TestExportMetadataRejectsForeignKeyCorruption(t *testing.T) {
 
 func TestExportMetadataRejectsMissingRoot(t *testing.T) {
 	t.Parallel()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
+	source := newTestStore(t)
 	conn, err := source.db.Conn(t.Context())
 	require.NoError(t, err)
-	_, err = conn.ExecContext(t.Context(), `PRAGMA foreign_keys=OFF`)
-	require.NoError(t, err)
-	_, err = conn.ExecContext(t.Context(), `DELETE FROM nodes`)
-	require.NoError(t, err)
+	mustExec(t, conn, `PRAGMA foreign_keys=OFF`)
+	mustExec(t, conn, `DELETE FROM nodes`)
 	require.NoError(t, conn.Close())
 
 	var exported bytes.Buffer
@@ -925,72 +718,112 @@ func TestExportMetadataRejectsMissingRoot(t *testing.T) {
 
 func TestExportMetadataRejectsRegressedNodeSequence(t *testing.T) {
 	t.Parallel()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
+	source := newTestStore(t)
 	seedMetadataRoundTrip(t, source)
-	_, err = source.db.ExecContext(t.Context(), `UPDATE sqlite_sequence SET seq=1 WHERE name='nodes'`)
-	require.NoError(t, err)
+	mustExec(t, source.db, `UPDATE sqlite_sequence SET seq=1 WHERE name='nodes'`)
 
 	var exported bytes.Buffer
-	err = source.ExportMetadata(t.Context(), &exported)
+	err := source.ExportMetadata(t.Context(), &exported)
 	require.ErrorContains(t, err, "below maximum node ID")
 }
 
-func TestImportMetadataRejectsOrphanedExtractionAndRollsBack(t *testing.T) {
+func TestImportMetadataRejectsEditedBackupAndRollsBack(t *testing.T) {
 	t.Parallel()
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
-
-	input := strings.Join([]string{
-		`{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}`,
-		`{"type":"node","id":1,"parent_id":null,"name":"","kind":"dir","current_version_id":null,"revision":1,"created_at":"2026-01-01T00:00:00.000000000Z","modified_at":"2026-01-01T00:00:00.000000000Z","trashed_at":null,"trash_parent":null,"trash_name":null}`,
-		`{"type":"extracted_text","blob_hash":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","extractor":"plain","extractor_version":1,"status":"ok","error":null,"attempts":1,"text":"orphan","extracted_at":"2026-01-01T00:00:00.000000000Z"}`,
-	}, "\n") + "\n"
-	err = target.ImportMetadata(context.Background(), strings.NewReader(input))
-	require.ErrorContains(t, err, "extracted text references missing blob authority")
-	var nodes, extracted int64
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM extracted_text`).Scan(&extracted))
-	assert.Equal(t, int64(1), nodes)
-	assert.Zero(t, extracted)
-}
-
-func TestImportMetadataRejectsDisconnectedCycle(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
+	source := newTestStore(t)
 	seedMetadataRoundTrip(t, source)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &exported))
-	cyclic := strings.Replace(exported.String(),
-		`"id":7,"parent_id":1`, `"id":7,"parent_id":12`, 1)
-	cyclic = strings.Replace(cyclic,
-		`"id":12,"parent_id":1`, `"id":12,"parent_id":7`, 1)
+	exported := string(exportMetadata(t, source))
 
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
-	err = target.ImportMetadata(ctx, strings.NewReader(cyclic))
-	require.ErrorContains(t, err, "unreachable")
-	var nodes int64
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
-	assert.Equal(t, int64(1), nodes)
+	for _, test := range []struct {
+		name  string
+		edits [][2]string
+		want  string
+	}{
+		{"content create after revision one",
+			[][2]string{{`"transition_kind":"content_replace"`, `"transition_kind":"content_create"`}},
+			"content_create is required exactly at node revision one"},
+		{"empty non-null MIME",
+			[][2]string{{`"mime_type":"text/plain"`, `"mime_type":""`}},
+			"content version mime_type must be null or non-empty"},
+		{"revert source names different content",
+			[][2]string{{`"transition_kind":"content_replace","source_version_id":null`,
+				`"transition_kind":"content_revert","source_version_id":"` + metadataVersionOld + `"`}},
+			"revert source content differs from new version"},
+		{"create time differs from node creation",
+			[][2]string{{`"recorded_at":"2026-01-08T00:00:00.000000000Z","node_revision":1`,
+				`"recorded_at":"2026-01-08T00:00:01.000000000Z","node_revision":1`}},
+			"content_create time differs from node creation"},
+		{"disconnected directory cycle",
+			[][2]string{{`"id":7,"parent_id":1`, `"id":7,"parent_id":12`}, {`"id":12,"parent_id":1`, `"id":12,"parent_id":7`}},
+			"unreachable"},
+		{"node sequence below surviving IDs",
+			[][2]string{{`"node_sequence":50`, `"node_sequence":10`}},
+			"below maximum node ID"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			edited := exported
+			for _, edit := range test.edits {
+				require.Contains(t, edited, edit[0])
+				edited = strings.Replace(edited, edit[0], edit[1], 1)
+			}
+			requireImportRefused(t, []byte(edited), test.want)
+		})
+	}
 }
 
-func TestImportMetadataRejectsUnsafeTrashTopology(t *testing.T) {
+// The hand-written backups below start with these two records.
+const (
+	syntheticMetaLine = `{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":3}`
+	syntheticRootLine = `{"type":"node","id":1,"parent_id":null,"name":"","kind":"dir","current_version_id":null,"revision":1,"created_at":"2026-01-01T00:00:00.000000000Z","modified_at":"2026-01-01T00:00:00.000000000Z","trashed_at":null,"trash_parent":null,"trash_name":null}`
+)
+
+func syntheticBackup(records ...string) []byte {
+	lines := append([]string{syntheticMetaLine, syntheticRootLine}, records...)
+	return []byte(strings.Join(lines, "\n") + "\n")
+}
+
+func TestImportMetadataRejectsHandWrittenRecordsAndRollsBack(t *testing.T) {
 	t.Parallel()
 	stamp := "2026-01-01T00:00:00.000000000Z"
 	otherStamp := "2026-01-02T00:00:00.000000000Z"
-	root := `{"type":"node","id":1,"parent_id":null,"name":"","kind":"dir","current_version_id":null,"revision":1,"created_at":"` + stamp + `","modified_at":"` + stamp + `","trashed_at":null,"trash_parent":null,"trash_name":null}`
+	ingest := `{"type":"ingest","ingest_id":"` + metadataIngestID + `","started_at":"` + stamp + `","source_kind":"cli","source_desc":"source"}`
+	tag := `{"type":"tag","tag_id":"` + metadataTagID + `","name":"archive","revision":1}`
 	tests := []struct {
 		name    string
 		records []string
 		want    string
 	}{
+		{
+			name:    "current version of another node",
+			records: []string{`{"type":"node","id":2,"parent_id":1,"name":"missing.bin","kind":"file","current_version_id":"44444444-4444-4444-8444-444444444444","revision":1,"created_at":"` + stamp + `","modified_at":"` + stamp + `","trashed_at":null,"trash_parent":null,"trash_name":null}`},
+			want:    "current version does not belong",
+		},
+		{
+			name:    "extracted text without its blob",
+			records: []string{`{"type":"extracted_text","blob_hash":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","extractor":"plain","extractor_version":1,"status":"ok","error":null,"attempts":1,"text":"orphan","extracted_at":"` + stamp + `"}`},
+			want:    "extracted text references missing blob authority",
+		},
+		{
+			name:    "tag name outside canonical NFC",
+			records: []string{`{"type":"tag","tag_id":"` + metadataTagID + `","name":"cafe\u0301","revision":1}`},
+			want:    "canonical NFC",
+		},
+		{
+			name:    "tag revision zero",
+			records: []string{`{"type":"tag","tag_id":"` + metadataTagID + `","name":"archive","revision":0}`},
+			want:    "invalid tag record",
+		},
+		{
+			name:    "ingest ID that is not a UUID",
+			records: []string{`{"type":"ingest","ingest_id":"not-a-uuid","started_at":"` + stamp + `","source_kind":"cli","source_desc":"source"}`},
+			want:    "canonical UUIDv4",
+		},
+		{
+			name:    "tag ID that is not a UUID",
+			records: []string{`{"type":"tag","tag_id":"not-a-uuid","name":"archive","revision":1}`},
+			want:    "canonical UUIDv4",
+		},
+		{name: "duplicate ingest ID", records: []string{ingest, ingest}},
+		{name: "duplicate tag ID", records: []string{tag, tag}},
 		{
 			name: "restore parent inside subtree",
 			records: []string{
@@ -1040,50 +873,14 @@ func TestImportMetadataRejectsUnsafeTrashTopology(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, target.Close()) })
-			lines := append([]string{
-				`{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":3}`,
-				root,
-			}, tt.records...)
-			err = target.ImportMetadata(context.Background(), strings.NewReader(strings.Join(lines, "\n")+"\n"))
-			require.ErrorContains(t, err, tt.want)
-			var nodes int64
-			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
-			assert.Equal(t, int64(1), nodes)
-		})
+		t.Run(tt.name, func(t *testing.T) { requireImportRefused(t, syntheticBackup(tt.records...), tt.want) })
 	}
-}
-
-func TestImportMetadataRejectsNodeSequenceBelowSurvivingIDs(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
-	seedMetadataRoundTrip(t, source)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &exported))
-	badSequence := strings.Replace(exported.String(), `"node_sequence":50`, `"node_sequence":10`, 1)
-
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
-	err = target.ImportMetadata(ctx, strings.NewReader(badSequence))
-	require.ErrorContains(t, err, "below maximum node ID")
-	var nodes int64
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes`).Scan(&nodes))
-	assert.Equal(t, int64(1), nodes)
 }
 
 func TestImportMetadataRejectsNonPristineTarget(t *testing.T) {
 	t.Parallel()
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
-	_, err = target.Mkdir(context.Background(), target.RootID(), "existing")
+	target := newTestStore(t)
+	_, err := target.Mkdir(context.Background(), target.RootID(), "existing")
 	require.NoError(t, err)
 
 	input := `{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}` + "\n"
@@ -1192,12 +989,9 @@ func TestImportMetadataRejectsOperationalRestoreState(t *testing.T) {
 			target := newTestStore(t)
 			conn, err := target.db.Conn(t.Context())
 			require.NoError(t, err)
-			_, err = conn.ExecContext(t.Context(), `PRAGMA foreign_keys=OFF`)
-			require.NoError(t, err)
-			_, err = conn.ExecContext(t.Context(), test.insert)
-			require.NoError(t, err)
-			_, err = conn.ExecContext(t.Context(), `PRAGMA foreign_keys=ON`)
-			require.NoError(t, err)
+			mustExec(t, conn, `PRAGMA foreign_keys=OFF`)
+			mustExec(t, conn, test.insert)
+			mustExec(t, conn, `PRAGMA foreign_keys=ON`)
 			require.NoError(t, conn.Close())
 
 			err = target.ImportMetadata(t.Context(), strings.NewReader(test.input))
@@ -1214,9 +1008,7 @@ func TestImportMetadataRejectsLexicalProjectionState(t *testing.T) {
 	target := newTestStore(t)
 	generation, err := target.StageLexicalGeneration(t.Context(), fakeHash("cf"))
 	require.NoError(t, err)
-	_, err = target.db.ExecContext(t.Context(),
-		`INSERT INTO rendition_lexical_heads(singleton,generation_id) VALUES(1,?)`, generation.ID)
-	require.NoError(t, err)
+	mustExec(t, target.db, `INSERT INTO rendition_lexical_heads(singleton,generation_id) VALUES(1,?)`, generation.ID)
 
 	input := `{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}` + "\n"
 	err = target.ImportMetadata(t.Context(), strings.NewReader(input))
@@ -1230,15 +1022,11 @@ func TestMetadataCodecCorruptWaiterFailsExport(t *testing.T) {
 	t.Parallel()
 	s, versions := newRenditionCatalogFixture(t)
 	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
-	grantRenditionJobConsent(t, s, request)
-	_, waiter, err := s.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(),
-		`UPDATE rendition_job_waiters SET state='synthetic-invalid' WHERE waiter_id=?`, waiter.ID)
-	require.NoError(t, err)
+	_, waiter := queueRendition(t, s, request)
+	mustExec(t, s.db, `UPDATE rendition_job_waiters SET state='synthetic-invalid' WHERE waiter_id=?`, waiter.ID)
 
 	var exported bytes.Buffer
-	err = s.ExportMetadata(t.Context(), &exported)
+	err := s.ExportMetadata(t.Context(), &exported)
 	require.ErrorContains(t, err, "invalid rendition job waiter metadata")
 }
 
@@ -1268,9 +1056,7 @@ func TestImportMetadataRejectsUnknownVersionAndFields(t *testing.T) {
 			`{"type":"mailbox_transfer_head"}` + "\n": `unknown record type "mailbox_transfer_head"`,
 	} {
 		t.Run(input, func(t *testing.T) {
-			target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, target.Close()) })
+			target := newTestStore(t)
 			require.ErrorContains(t, target.ImportMetadata(context.Background(), strings.NewReader(input)), want)
 		})
 	}
@@ -1279,88 +1065,29 @@ func TestImportMetadataRejectsUnknownVersionAndFields(t *testing.T) {
 func TestExportMetadataRejectsMalformedVaultIdentity(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
-	_, err := source.db.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid = 'not-a-uuid' WHERE singleton = 1`)
-	require.NoError(t, err)
+	mustExec(t, source.db, `UPDATE vault_metadata SET vault_uid = 'not-a-uuid' WHERE singleton = 1`)
 
 	var exported bytes.Buffer
-	err = source.ExportMetadata(t.Context(), &exported)
+	err := source.ExportMetadata(t.Context(), &exported)
 	require.ErrorContains(t, err, "invalid vault identity")
 	assert.Empty(t, exported.Bytes())
 }
 
-func TestMetadataRejectsMalformedStableRecordIDs(t *testing.T) {
+func TestMetadataExportRejectsMalformedStableRecordIDs(t *testing.T) {
 	t.Parallel()
-	t.Run("import", func(t *testing.T) {
-		header := `{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}` + "\n"
-		root := `{"type":"node","id":1,"parent_id":null,"name":"","kind":"dir","current_version_id":null,"revision":1,"created_at":"2026-01-01T00:00:00.000000000Z","modified_at":"2026-01-01T00:00:00.000000000Z","trashed_at":null,"trash_parent":null,"trash_name":null}` + "\n"
-		for name, record := range map[string]string{
-			"ingest": `{"type":"ingest","ingest_id":"not-a-uuid","started_at":"2026-01-01T00:00:00.000000000Z","source_kind":"cli","source_desc":"source"}`,
-			"tag":    `{"type":"tag","tag_id":"not-a-uuid","name":"archive","revision":1}`,
-		} {
-			t.Run(name, func(t *testing.T) {
-				target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-				require.NoError(t, err)
-				t.Cleanup(func() { require.NoError(t, target.Close()) })
-				err = target.ImportMetadata(t.Context(), strings.NewReader(header+root+record+"\n"))
-				require.ErrorContains(t, err, "canonical UUIDv4")
-			})
-		}
-	})
-
-	t.Run("export", func(t *testing.T) {
-		for name, insert := range map[string]string{
-			"ingest": `INSERT INTO ingests(id,started_at,source_kind,source_desc)
-				VALUES('not-a-uuid','2026-01-01T00:00:00.000000000Z','cli','source')`,
-			"tag": `INSERT INTO tags(id,name) VALUES('not-a-uuid','archive')`,
-		} {
-			t.Run(name, func(t *testing.T) {
-				source := newTestStore(t)
-				_, err := source.db.ExecContext(t.Context(), insert)
-				require.NoError(t, err)
-				var exported bytes.Buffer
-				err = source.ExportMetadata(t.Context(), &exported)
-				require.ErrorContains(t, err, "canonical UUIDv4")
-			})
-		}
-	})
-}
-
-func TestMetadataRejectsNonCanonicalTagNames(t *testing.T) {
-	t.Parallel()
-	const (
-		header = `{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}` + "\n"
-		root   = `{"type":"node","id":1,"parent_id":null,"name":"","kind":"dir","current_version_id":null,"revision":1,"created_at":"2026-01-01T00:00:00.000000000Z","modified_at":"2026-01-01T00:00:00.000000000Z","trashed_at":null,"trash_parent":null,"trash_name":null}` + "\n"
-	)
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
-
-	record := `{"type":"tag","tag_id":"` + metadataTagID + `","name":"cafe\u0301","revision":1}` + "\n"
-	err = target.ImportMetadata(t.Context(), strings.NewReader(header+root+record))
-	require.ErrorContains(t, err, "canonical NFC")
-
-	var tags int64
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM tags`).Scan(&tags))
-	assert.Zero(t, tags, "failed import must not retain a non-canonical tag")
-}
-
-func TestImportMetadataRejectsInvalidTagRevision(t *testing.T) {
-	t.Parallel()
-	const (
-		header = `{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}` + "\n"
-		root   = `{"type":"node","id":1,"parent_id":null,"name":"","kind":"dir","current_version_id":null,"revision":1,"created_at":"2026-01-01T00:00:00.000000000Z","modified_at":"2026-01-01T00:00:00.000000000Z","trashed_at":null,"trash_parent":null,"trash_name":null}` + "\n"
-	)
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
-
-	record := `{"type":"tag","tag_id":"` + metadataTagID + `","name":"archive","revision":0}` + "\n"
-	err = target.ImportMetadata(t.Context(), strings.NewReader(header+root+record))
-	require.ErrorContains(t, err, "invalid tag record")
-
-	var tags int64
-	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM tags`).Scan(&tags))
-	assert.Zero(t, tags)
+	for name, insert := range map[string]string{
+		"ingest": `INSERT INTO ingests(id,started_at,source_kind,source_desc)
+			VALUES('not-a-uuid','2026-01-01T00:00:00.000000000Z','cli','source')`,
+		"tag": `INSERT INTO tags(id,name) VALUES('not-a-uuid','archive')`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := newTestStore(t)
+			mustExec(t, source.db, insert)
+			var exported bytes.Buffer
+			err := source.ExportMetadata(t.Context(), &exported)
+			require.ErrorContains(t, err, "canonical UUIDv4")
+		})
+	}
 }
 
 func TestImportMetadataTreatsTagRevisionAsOpaque(t *testing.T) {
@@ -1371,40 +1098,13 @@ func TestImportMetadataTreatsTagRevisionAsOpaque(t *testing.T) {
 		`{"type":"tag","tag_id":"` + metadataTagID + `","name":"archive","revision":1}`,
 		`{"type":"node_tag","node_id":1,"tag_id":"` + metadataTagID + `"}`,
 	}, "\n") + "\n"
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
+	target := newTestStore(t)
 
 	require.NoError(t, target.ImportMetadata(t.Context(), strings.NewReader(input)))
 	tag, err := target.TagByID(t.Context(), metadataTagID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), tag.Revision)
 	assert.Equal(t, 1, tag.AssignmentCount)
-}
-
-func TestImportMetadataRejectsDuplicateStableRecordIDsTransactionally(t *testing.T) {
-	t.Parallel()
-	header := `{"type":"meta","format":"docbank-metadata","version":1,"vault_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","node_sequence":1}` + "\n"
-	root := `{"type":"node","id":1,"parent_id":null,"name":"","kind":"dir","current_version_id":null,"revision":1,"created_at":"2026-01-01T00:00:00.000000000Z","modified_at":"2026-01-01T00:00:00.000000000Z","trashed_at":null,"trash_parent":null,"trash_name":null}` + "\n"
-	for name, record := range map[string]string{
-		"ingest": `{"type":"ingest","ingest_id":"` + metadataIngestID + `","started_at":"2026-01-01T00:00:00.000000000Z","source_kind":"cli","source_desc":"source"}`,
-		"tag":    `{"type":"tag","tag_id":"` + metadataTagID + `","name":"archive","revision":1}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, target.Close()) })
-
-			err = target.ImportMetadata(t.Context(), strings.NewReader(header+root+record+"\n"+record+"\n"))
-			require.Error(t, err)
-
-			var recordCount int64
-			require.NoError(t, target.db.QueryRowContext(t.Context(),
-				`SELECT (SELECT COUNT(*) FROM ingests) + (SELECT COUNT(*) FROM tags)`,
-			).Scan(&recordCount))
-			assert.Zero(t, recordCount)
-		})
-	}
 }
 
 func seedMetadataRoundTrip(t *testing.T, s *Store) {
@@ -1508,36 +1208,17 @@ func firstProvenanceRecord(t *testing.T, input []byte) metadataProvenance {
 }
 
 func mutateFirstProvenanceRecord(
-	t *testing.T,
-	input []byte,
-	recomputeIdentity bool,
-	mutate func(*metadataProvenance),
+	t *testing.T, input []byte, recomputeIdentity bool, mutate func(*metadataProvenance),
 ) []byte {
 	t.Helper()
-	lines := bytes.Split(bytes.TrimSpace(input), []byte{'\n'})
-	for index, line := range lines {
-		var kind struct {
-			Type string `json:"type"`
-		}
-		require.NoError(t, json.Unmarshal(line, &kind))
-		if kind.Type != metadataProvenanceType {
-			continue
-		}
-		var record metadataProvenance
-		require.NoError(t, json.Unmarshal(line, &record))
-		mutate(&record)
+	return editMetadataRecord(t, input, metadataProvenanceType, func(record *metadataProvenance) {
+		mutate(record)
 		if recomputeIdentity {
 			var err error
-			record.Identity, err = provenanceIdentity(record)
+			record.Identity, err = provenanceIdentity(*record)
 			require.NoError(t, err)
 		}
-		var err error
-		lines[index], err = json.Marshal(record)
-		require.NoError(t, err)
-		return append(bytes.Join(lines, []byte{'\n'}), '\n')
-	}
-	require.FailNow(t, "metadata lacks provenance record")
-	return nil
+	})
 }
 
 func appendMetadataRecords(t *testing.T, input []byte, records ...any) []byte {
@@ -1579,9 +1260,8 @@ func TestProcessingMetadataJSONLIsDependencyOrderedAndCrossDriverStable(t *testi
 	t.Cleanup(func() { require.NoError(t, target.Close()) })
 	require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(first.Bytes())))
 
-	var restored bytes.Buffer
-	require.NoError(t, target.ExportMetadata(ctx, &restored))
-	assert.Equal(t, first.Bytes(), restored.Bytes(),
+	restored := exportMetadata(t, target)
+	assert.Equal(t, first.Bytes(), restored,
 		"mattn/default and modernc must preserve the exact processing JSONL bytes")
 	sourceView, err := source.ActiveRendition(ctx, versions[0], profiles[0].Fingerprint)
 	require.NoError(t, err)
@@ -1599,16 +1279,12 @@ func TestProcessingMetadataRoundTripsHeadedEmptyLexicalGeneration(t *testing.T) 
 	generation, err := source.StageLexicalGeneration(t.Context(), fakeHash("ce"))
 	require.NoError(t, err)
 	require.Zero(t, generation.BuildCount)
-	_, err = source.db.ExecContext(t.Context(),
-		`INSERT INTO rendition_lexical_heads(singleton,generation_id) VALUES(1,?)`, generation.ID)
-	require.NoError(t, err)
+	mustExec(t, source.db, `INSERT INTO rendition_lexical_heads(singleton,generation_id) VALUES(1,?)`, generation.ID)
 
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	assert.Contains(t, exported.String(), `"generation_id":"`+generation.ID+`"`)
+	exported := exportMetadata(t, source)
+	assert.Contains(t, string(exported), `"generation_id":"`+generation.ID+`"`)
 
-	target := newTestStore(t)
-	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	target := restoreMetadata(t, exported)
 	restored, err := target.ActiveLexicalGeneration(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, generation.ID, restored.ID)
@@ -1620,20 +1296,12 @@ func TestProcessingMetadataClearsPublishedJobGenerationAfterCollection(t *testin
 	s, versions := newRenditionCatalogFixture(t)
 	profile := catalogProcessingProfile(t, false)
 	request := renditionJobTestRequest(versions[0], profile)
-	grantRenditionJobConsent(t, s, request)
-	job, waiter, err := s.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
-	now := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker:metadata", now, time.Minute)
-	require.NoError(t, err)
-	_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID,
-		now.Add(time.Second), renditionJobTestSnapshot(request))
-	require.NoError(t, err)
-	build := catalogRenditionBuild(s, profile)
-	build.ID = job.ID
-	require.NoError(t, s.StageRenditionJobBuild(t.Context(), claim, build, now.Add(2*time.Second)))
+	job, waiter := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, job.ID, "worker:metadata")
+	beginRendition(t, s, claim, waiter.ID, request, now)
+	stageRenditionBuild(t, s, claim, profile, now)
 	jobGenerationID := testSHA256([]byte("published-job-generation"))
-	_, err = s.StageRenditionJobGeneration(t.Context(), claim, jobGenerationID, now.Add(3*time.Second))
+	_, err := s.StageRenditionJobGeneration(t.Context(), claim, jobGenerationID, now.Add(3*time.Second))
 	require.NoError(t, err)
 	_, err = s.PublishRenditionJob(t.Context(), claim, now.Add(4*time.Second))
 	require.NoError(t, err)
@@ -1654,8 +1322,7 @@ func TestProcessingMetadataClearsPublishedJobGenerationAfterCollection(t *testin
 	for range 2 {
 		var exported bytes.Buffer
 		require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-		restored := newTestStore(t)
-		require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+		restored := restoreMetadata(t, exported.Bytes())
 		s = restored
 	}
 
@@ -1669,8 +1336,7 @@ func TestProcessingMetadataClearsPublishedJobGenerationAfterCollection(t *testin
 
 	var exported bytes.Buffer
 	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	restoreMetadata(t, exported.Bytes())
 }
 
 func TestProcessingMetadataNilHeadingPathRoundTripsAsEmptyArray(t *testing.T) {
@@ -1689,17 +1355,16 @@ func TestProcessingMetadataNilHeadingPathRoundTripsAsEmptyArray(t *testing.T) {
 		t, source, attachment, "2026-08-22T10:01:00.000000000Z", fakeHash("c8"),
 	))
 
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	assert.Contains(t, exported.String(), `"heading_path":[]`)
-	assert.NotContains(t, exported.String(), `"heading_path":null`)
+	exported := exportMetadata(t, source)
+	assert.Contains(t, string(exported), `"heading_path":[]`)
+	assert.NotContains(t, string(exported), `"heading_path":null`)
 
 	targetPath := filepath.Join(t.TempDir(), "target.db")
 	materializeCatalogBlobs(t, targetPath, "", "")
 	target, err := Open(t.Context(), targetPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, target.Close()) })
-	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(exported)))
 
 	view, err := target.ActiveRendition(t.Context(), versions[0], profile.Fingerprint)
 	require.NoError(t, err)
@@ -1711,8 +1376,7 @@ func TestProcessingMetadataImportRejectsInvalidAuthorityTransactionally(t *testi
 	t.Parallel()
 	source := newTestStore(t)
 	seedProcessingMetadataCatalog(t, source)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+	exported := exportMetadata(t, source)
 
 	for name, mutate := range map[string]func(*testing.T, []byte) []byte{
 		"conflicting duplicate lexical generation": func(t *testing.T, input []byte) []byte {
@@ -1749,7 +1413,7 @@ func TestProcessingMetadataImportRejectsInvalidAuthorityTransactionally(t *testi
 		t.Run(name, func(t *testing.T) {
 			target := newTestStore(t)
 			originalVaultID := target.VaultID()
-			err := target.ImportMetadata(t.Context(), bytes.NewReader(mutate(t, exported.Bytes())))
+			err := target.ImportMetadata(t.Context(), bytes.NewReader(mutate(t, exported)))
 			require.Error(t, err)
 
 			var processingRows, nodes int
@@ -1852,25 +1516,7 @@ func mutateFirstProcessingMetadataRecord(
 	t *testing.T, input []byte, kind string, mutate func(map[string]jsontext.Value),
 ) []byte {
 	t.Helper()
-	lines := bytes.Split(bytes.TrimSpace(input), []byte{'\n'})
-	for index, line := range lines {
-		var recordKind struct {
-			Type string `json:"type"`
-		}
-		require.NoError(t, json.Unmarshal(line, &recordKind))
-		if recordKind.Type != kind {
-			continue
-		}
-		var fields map[string]jsontext.Value
-		require.NoError(t, json.Unmarshal(line, &fields))
-		mutate(fields)
-		var err error
-		lines[index], err = json.Marshal(fields, json.Deterministic(true))
-		require.NoError(t, err)
-		return append(bytes.Join(lines, []byte{'\n'}), '\n')
-	}
-	require.FailNow(t, "processing metadata record not found", kind)
-	return nil
+	return editMetadataRecord(t, input, kind, func(fields *map[string]jsontext.Value) { mutate(*fields) })
 }
 
 func materializeCatalogBlobs(t *testing.T, databasePath, omittedHash, corruptHash string) {
@@ -1907,8 +1553,7 @@ func TestProcessingMetadataAppendedGenerationRoundTrip(t *testing.T) {
 	})
 	_, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
-	b, err := s.CreateFile(ctx, s.RootID(), "b.txt", fakeHash("b1"), 10, "text/plain")
-	require.NoError(t, err)
+	b := mustFile(t, s, s.RootID(), "b.txt", fakeHash("b1"), 10, "text/plain")
 	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
 		BlobHash: b.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
 		Status: ExtractionOK, Text: "bauthority",
@@ -1919,23 +1564,19 @@ func TestProcessingMetadataAppendedGenerationRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	segments, err := readLexicalManifestRowsTx(ctx, s.db, head.ID, "")
 	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
+	exported := exportMetadata(t, s)
 	var record metadataLexicalGeneration
-	require.NoError(t, json.Unmarshal(firstProcessingMetadataRecord(t, exported.Bytes(), metadataLexicalGenerationType), &record))
+	require.NoError(t, json.Unmarshal(firstProcessingMetadataRecord(t, exported, metadataLexicalGenerationType), &record))
 	assert.Equal(t, members, record.BuildIDs)
 	assert.Equal(t, lexicalManifestDigest(segments), record.ManifestDigest)
 	assert.Equal(t, lexicalBuildDigest(members), record.BuildDigest)
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	restored := restoreMetadata(t, exported)
 	restoredMembers, err := lexicalGenerationBuildIDsTx(ctx, restored.db, head.ID)
 	require.NoError(t, err)
 	assert.Equal(t, members, restoredMembers)
-	var roundTrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(ctx, &roundTrip))
-	assert.Equal(t, exported.String(), roundTrip.String())
-	c, err := restored.CreateFile(ctx, restored.RootID(), "c.txt", fakeHash("c1"), 10, "text/plain")
-	require.NoError(t, err)
+	roundTrip := exportMetadata(t, restored)
+	assert.Equal(t, string(exported), string(roundTrip))
+	c := mustFile(t, restored, restored.RootID(), "c.txt", fakeHash("c1"), 10, "text/plain")
 	require.NoError(t, restored.RecordExtraction(ctx, ExtractionResult{
 		BlobHash: c.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
 		Status: ExtractionOK, Text: "cauthority",

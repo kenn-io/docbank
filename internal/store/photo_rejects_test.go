@@ -20,8 +20,7 @@ func rejectOriginals(t *testing.T, s *Store, asset PhotoAsset) {
 			targets = append(targets, rejectTarget(file))
 		}
 	}
-	_, err := editPhotoAuthored(t.Context(), s, targets)
-	require.NoError(t, err)
+	mustEditAuthored(t, s, targets)
 }
 
 func rejectSettledOriginals(t *testing.T, s *Store, asset PhotoAsset) PhotoAsset {
@@ -45,8 +44,7 @@ func rejectMoveTarget(t *testing.T, s *Store, assetID string) PhotoRejectTarget 
 // syncRejectedXMP settles an original as the sync worker does, with a sidecar that agrees with its reject.
 func syncRejectedXMP(t *testing.T, s *Store, fileID string) {
 	t.Helper()
-	f, err := photoFileByIDQuery(t.Context(), s.db, fileID)
-	require.NoError(t, err)
+	f := mustPhotoFile(t, s, fileID)
 	publishXMPOrientation(t, s, f.NodeID, fakeHash("ee"))
 	work, run, err := s.ClassifyPhotoXMP(t.Context(), fileID)
 	require.NoError(t, err)
@@ -82,16 +80,14 @@ func syncRejectedAsset(t *testing.T, s *Store, assetID string) PhotoAsset {
 	t.Helper()
 	// The second pass settles tokens changed by another original's first attachment.
 	for range 2 {
-		asset, err := s.PhotoAssetByID(t.Context(), assetID)
-		require.NoError(t, err)
+		asset := mustAsset(t, s, assetID)
 		for _, file := range asset.Files {
 			if file.Role != PhotoRoleSidecar {
 				syncRejectedXMP(t, s, file.ID)
 			}
 		}
 	}
-	asset, err := s.PhotoAssetByID(t.Context(), assetID)
-	require.NoError(t, err)
+	asset := mustAsset(t, s, assetID)
 	return asset
 }
 
@@ -118,13 +114,10 @@ func TestPhotoRejectsCoverage(t *testing.T) {
 			display = file
 		}
 	}
-	node, err := s.NodeByID(t.Context(), display.NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, display.NodeID)
 	collectionCoveragePublish(t, s, node, profile, "complete")
-	uncoveredNode, err := s.CreateFile(t.Context(), s.RootID(), "uncovered.jpg", fakeHash("a3"), 1, "image/jpeg")
-	require.NoError(t, err)
-	uncovered, err := s.PhotoAssetForNode(t.Context(), uncoveredNode.ID)
-	require.NoError(t, err)
+	uncoveredNode := mustFile(t, s, s.RootID(), "uncovered.jpg", fakeHash("a3"), 1, "image/jpeg")
+	uncovered := mustAssetOf(t, s, uncoveredNode.ID)
 	rejectSettledOriginals(t, s, uncovered)
 	request := rejectsRequest()
 	request.Query.Text = "text_coverage:complete"
@@ -169,9 +162,7 @@ func checkPhotoRejectsMoveGuards(t *testing.T, open func(*testing.T) *Store) {
 				request.Hidden = true
 				_, err = s.PreflightPhotoRejects(ctx, request)
 				require.ErrorIs(t, err, ErrHiddenLocked)
-				token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
-				require.NoError(t, err)
-				ctx = WithPhotoHiddenToken(ctx, token)
+				ctx = unlockedContext(ctx, t, s, "synthetic-passcode")
 			}
 			preview, err := s.PreflightPhotoRejects(ctx, request)
 			require.NoError(t, err)
@@ -224,21 +215,16 @@ func checkPhotoRejectsMoveWaitsForSidecarSync(t *testing.T, open func(*testing.T
 	ctx := t.Context()
 	asset, nodes := photoTrashFixture(t, s)
 	sidecar := fileByRole(asset.Files, PhotoRoleSidecar)
-	asset, err := s.DetachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, PhotoDetachOptions{})
-	require.NoError(t, err)
+	asset = mustDetach(t, s, asset.ID, asset.Revision, sidecar.ID, PhotoDetachOptions{})
 	rejectOriginals(t, s, asset)
 	preview, err := s.PreflightPhotoRejects(ctx, rejectsRequest())
 	require.NoError(t, err)
 	preview.Targets = []PhotoRejectTarget{rejectMoveTarget(t, s, asset.ID)}
-	asset, err = s.PhotoAssetByID(ctx, asset.ID)
-	require.NoError(t, err)
+	asset = mustAsset(t, s, asset.ID)
 	raw := fileByRole(asset.Files, PhotoRoleRAW)
-	asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, nodes[2].ID, PhotoRoleSidecar, &raw.ID)
-	require.NoError(t, err)
-	node, err := s.NodeByID(ctx, nodes[2].ID)
-	require.NoError(t, err)
-	_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("bc"), 8, node.MimeType)
-	require.NoError(t, err)
+	asset = mustAttach(t, s, asset.ID, asset.Revision, nodes[2].ID, PhotoRoleSidecar, &raw.ID)
+	node := mustNode(t, s, nodes[2].ID)
+	mustReplace(t, s, node.ID, node.Revision, fakeHash("bc"), 8, node.MimeType)
 	_, err = s.MovePhotoRejects(ctx, false, preview.Targets)
 	require.ErrorIs(t, err, ErrStaleRevision)
 	syncRejectedAsset(t, s, asset.ID)
@@ -250,19 +236,13 @@ func checkPhotoRejectsMoveWaitsForSidecarSync(t *testing.T, open func(*testing.T
 func TestPhotoRejectsAuditRefusal(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node, err := s.CreateFile(
-		t.Context(), s.RootID(), "live-reject.jpg", fakeHash("a1"), 1, "image/jpeg")
-	require.NoError(t, err)
-	live, err := s.PhotoAssetForNode(t.Context(), node.ID)
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "live-reject.jpg", fakeHash("a1"), 1, "image/jpeg")
+	live := mustAssetOf(t, s, node.ID)
 	rejectSettledOriginals(t, s, live)
-	dir, err := s.Mkdir(t.Context(), s.RootID(), "audited")
-	require.NoError(t, err)
+	dir := mustDir(t, s, s.RootID(), "audited")
 	for i := range 2 {
-		node, err := s.CreateFile(t.Context(), dir.ID, fmt.Sprintf("supported-%d.jpg", i), fakeHash("b2"), 1, "image/jpeg")
-		require.NoError(t, err)
-		asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
-		require.NoError(t, err)
+		node := mustFile(t, s, dir.ID, fmt.Sprintf("supported-%d.jpg", i), fakeHash("b2"), 1, "image/jpeg")
+		asset := mustAssetOf(t, s, node.ID)
 		rejectSettledOriginals(t, s, asset)
 	}
 	settleRejectsAuditFixture(t, s, dir.ID)
@@ -323,13 +303,11 @@ func trimRejectsBoundary(t *testing.T, s *Store) string {
 	}))
 	require.Len(t, ids, 3)
 	for _, i := range []int{0, 2} {
-		asset, err := s.PhotoAssetByID(t.Context(), ids[i])
-		require.NoError(t, err)
+		asset := mustAsset(t, s, ids[i])
 		for _, file := range asset.Files {
 			if i == 0 && file.Role != PhotoRoleRAW || i == 2 && file.Role == PhotoRoleImage {
 				node := requireNodeByID(t, s, file.NodeID)
-				_, _, err := s.Trash(t.Context(), node.ID, node.Revision)
-				require.NoError(t, err)
+				mustTrash(t, s, node.ID, node.Revision)
 			}
 		}
 		syncRejectedAsset(t, s, asset.ID)
@@ -342,12 +320,10 @@ func TestPhotoRejectsFileBound(t *testing.T) {
 	s := newTestStore(t)
 	var targets []PhotoAuthoredTarget
 	for i := range 252 {
-		dir, err := s.Mkdir(t.Context(), s.RootID(), fmt.Sprintf("group-%03d", i))
-		require.NoError(t, err)
+		dir := mustDir(t, s, s.RootID(), fmt.Sprintf("group-%03d", i))
 		asset, nodes := photoTrashFixture(t, s)
 		for _, node := range nodes {
-			_, _, err = s.Move(t.Context(), *node.ParentID, dir.ID, node.Name+"-folder", UnconditionalRev)
-			require.NoError(t, err)
+			mustMove(t, s, *node.ParentID, dir.ID, node.Name+"-folder", UnconditionalRev)
 		}
 		for _, file := range asset.Files {
 			if file.Role != PhotoRoleSidecar {
@@ -355,8 +331,7 @@ func TestPhotoRejectsFileBound(t *testing.T) {
 			}
 		}
 	}
-	_, err := editPhotoAuthored(t.Context(), s, targets)
-	require.NoError(t, err)
+	mustEditAuthored(t, s, targets)
 	for _, target := range targets {
 		if file, err := photoFileByIDQuery(t.Context(), s.db, target.FileID); err == nil && file.Role == PhotoRoleRAW {
 			syncRejectedAsset(t, s, file.AssetID)
@@ -375,12 +350,10 @@ func TestPhotoRejectsFileBound(t *testing.T) {
 		`SELECT MAX(asset_id) FROM photo_files WHERE asset_id<>?`, lastID).Scan(&extraID))
 	require.Len(t, preview.Targets, 251)
 	assert.Equal(t, lastID, preview.Targets[250].AssetID)
-	extra, err := s.PhotoAssetByID(t.Context(), extraID)
-	require.NoError(t, err)
+	extra := mustAsset(t, s, extraID)
 	var memberRevision int64
 	for _, file := range extra.Files {
-		node, err := s.NodeByID(t.Context(), file.NodeID)
-		require.NoError(t, err)
+		node := mustNode(t, s, file.NodeID)
 		if file.Role != PhotoRoleSidecar {
 			memberRevision += node.Revision
 		}
@@ -415,36 +388,26 @@ func checkPhotoRejectsMixedAndUnchanged(t *testing.T, open func(*testing.T) *Sto
 	s := open(t)
 	expectedMembers := make(map[string][]PhotoRejectMember)
 	for i := range 21 {
-		dir, err := s.Mkdir(t.Context(), s.RootID(), fmt.Sprintf("mixed-%d", i))
-		require.NoError(t, err)
+		dir := mustDir(t, s, s.RootID(), fmt.Sprintf("mixed-%d", i))
 		asset, nodes := photoTrashFixture(t, s)
 		for _, node := range nodes {
-			_, _, err = s.Move(t.Context(), *node.ParentID, dir.ID, node.Name+"-folder", UnconditionalRev)
-			require.NoError(t, err)
+			mustMove(t, s, *node.ParentID, dir.ID, node.Name+"-folder", UnconditionalRev)
 		}
 		raw, image := fileByRole(asset.Files, PhotoRoleRAW), fileByRole(asset.Files, PhotoRoleImage)
-		_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: raw.Revision, Patch: PhotoAuthoredPatch{Flag: new("reject")}}})
-		require.NoError(t, err)
-		_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: image.ID, Revision: image.Revision, Patch: PhotoAuthoredPatch{Flag: new("pick")}}})
-		require.NoError(t, err)
-		node, err := s.NodeByID(t.Context(), image.NodeID)
-		require.NoError(t, err)
-		_, _, err = s.Trash(t.Context(), node.ID, node.Revision)
-		require.NoError(t, err)
-		rawNode, err := s.NodeByID(t.Context(), raw.NodeID)
-		require.NoError(t, err)
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: raw.Revision, Patch: PhotoAuthoredPatch{Flag: new("reject")}}})
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: image.ID, Revision: image.Revision, Patch: PhotoAuthoredPatch{Flag: new("pick")}}})
+		node := mustNode(t, s, image.NodeID)
+		mustTrash(t, s, node.ID, node.Revision)
+		rawNode := mustNode(t, s, raw.NodeID)
 		expectedMembers[asset.ID] = []PhotoRejectMember{
 			{raw.ID, rawNode.Name, "reject", false},
 			{image.ID, node.Name, "pick", true},
 		}
 	}
-	node, err := s.CreateFile(t.Context(), s.RootID(), "rejected.jpg", fakeHash("a1"), 1, "image/jpeg")
-	require.NoError(t, err)
-	asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "rejected.jpg", fakeHash("a1"), 1, "image/jpeg")
+	asset := mustAssetOf(t, s, node.ID)
 	rejectOriginals(t, s, asset)
-	_, err = s.CreateFile(t.Context(), s.RootID(), "ordinary.jpg", fakeHash("c3"), 1, "image/jpeg")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "ordinary.jpg", fakeHash("c3"), 1, "image/jpeg")
 	value, err := query.Parse([]byte(`{}`))
 	require.NoError(t, err)
 	request := PhotoRejectsRequest{Query: value}

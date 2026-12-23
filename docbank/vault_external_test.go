@@ -75,7 +75,7 @@ func TestVaultFormatCoverageCapturesConstructedProviders(t *testing.T) {
 	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
 	descriptor := provider.Descriptor()
-	vault, err := docbank.New(t.Context(), docbank.Config{
+	vault := docbank.OpenTestVault(t, docbank.Config{
 		Root: t.TempDir(),
 		Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 			"local": {
@@ -83,8 +83,6 @@ func TestVaultFormatCoverageCapturesConstructedProviders(t *testing.T) {
 			},
 		}},
 	})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 
 	coverage, err := vault.FormatCoverage(t.Context())
 	require.NoError(t, err)
@@ -210,12 +208,10 @@ func TestEmbeddedProcessingReportsIneligibleSource(t *testing.T) {
 	t.Parallel()
 	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(),
 		Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 			"private": {Profile: embeddedProcessingProfile(t, provider.Descriptor()), RenditionProvider: provider},
 		}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	for _, test := range []struct {
 		path, mediaType, body, reason string
 	}{
@@ -247,12 +243,10 @@ func TestEmbeddedProcessingPlanRunReadAndSearch(t *testing.T) {
 	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
 	profile := embeddedProcessingProfile(t, provider.Descriptor())
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(),
 		Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 			"private": {Profile: profile, RenditionProvider: provider},
 		}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	_, err = vault.Put(t.Context(), "/needle-outside-fence.txt", strings.NewReader("outside"),
 		docbank.PutOptions{MediaType: "text/plain"})
 	require.NoError(t, err)
@@ -348,12 +342,10 @@ func TestEmbeddedProcessingWaitsForSharedRenditionAndHonorsCancellation(t *testi
 		provider := &waitingRenditionProvider{RenditionProvider: plaintextProvider,
 			started: make(chan struct{}), release: make(chan struct{})}
 		release := sync.OnceFunc(func() { close(provider.release) })
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(),
 			Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 				"shared": {Profile: embeddedProcessingProfile(t, provider.Descriptor()), RenditionProvider: provider},
 			}}})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
 		requests := make([]docbank.StartProcessingRequest, 2)
 		for index := range requests {
 			receipt, err := vault.Put(t.Context(), fmt.Sprintf("/shared-%d.txt", index),
@@ -405,14 +397,12 @@ func TestEmbeddedProcessingRenewalDuringRenditionKeepsEmbeddingStatus(t *testing
 	embedder := newSyntheticEmbeddingProvider(t)
 	profile := embeddedProcessingProfile(t, renderer.Descriptor())
 	profile.Embeddings = []document.EmbeddingBindingV1{syntheticChunkEmbeddingBinding(embedder.descriptor)}
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(),
 		Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 			"renewal": {Profile: profile, RenditionProvider: renderer,
 				EmbeddingProviders: map[string]document.EmbeddingProvider{"chunks": embedder},
 				Tokenizers:         map[string]document.Tokenizer{"chunks": syntheticRuneTokenizer{}}},
 		}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	receipt, err := vault.Put(t.Context(), "/renewal.txt",
 		strings.NewReader("renewal during rendition semantic needle"),
 		docbank.PutOptions{MediaType: "text/plain"})
@@ -476,9 +466,7 @@ func TestEmbeddedProcessingRequiresOwnRenditionPublication(t *testing.T) {
 						config.Tokenizers = map[string]document.Tokenizer{"chunks": syntheticRuneTokenizer{}}
 					}
 					root := t.TempDir()
-					vault, err := docbank.New(t.Context(), docbank.Config{Root: root, Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"test": config}}})
-					require.NoError(t, err)
-					t.Cleanup(func() { require.NoError(t, vault.Close()) })
+					vault := docbank.OpenTestVault(t, docbank.Config{Root: root, Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"test": config}}})
 					requests := make([]docbank.StartProcessingRequest, 2)
 					for i := range requests {
 						receipt, err := vault.Put(t.Context(), fmt.Sprintf("/source-%d.txt", i), strings.NewReader("synthetic shared source"), docbank.PutOptions{MediaType: "text/plain"})
@@ -606,10 +594,8 @@ func TestEmbeddedProcessingWaitsForRenditionOutcome(t *testing.T) {
 						config.EmbeddingProviders = map[string]document.EmbeddingProvider{"chunks": embedding}
 						config.Tokenizers = map[string]document.Tokenizer{"chunks": syntheticRuneTokenizer{}}
 					}
-					vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{
+					vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{
 						Profiles: map[string]docbank.ProcessingProfileConfig{"test": config}}})
-					require.NoError(t, err)
-					t.Cleanup(func() { require.NoError(t, vault.Close()) })
 					receipt, err := vault.Put(t.Context(), "/source.txt", strings.NewReader("synthetic chunk semantic needle"), docbank.PutOptions{MediaType: "text/plain"})
 					require.NoError(t, err)
 					request := docbank.ProcessingPlanRequest{Selector: docbank.ProcessingSelector{NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID, Profile: "test"}}
@@ -653,12 +639,10 @@ func TestEmbeddedProcessingCancelsRenditionBackoff(t *testing.T) {
 		profile := embeddedProcessingProfile(t, provider.Descriptor())
 		profile.Embeddings = []document.EmbeddingBindingV1{syntheticChunkEmbeddingBinding(embedding.descriptor)}
 		root := t.TempDir()
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: root, Processing: docbank.ProcessingOptions{
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: root, Processing: docbank.ProcessingOptions{
 			Profiles: map[string]docbank.ProcessingProfileConfig{"test": {Profile: profile, RenditionProvider: provider,
 				EmbeddingProviders: map[string]document.EmbeddingProvider{"chunks": embedding},
 				Tokenizers:         map[string]document.Tokenizer{"chunks": syntheticRuneTokenizer{}}}}}})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
 		receipt, err := vault.Put(t.Context(), "/source.txt", strings.NewReader("synthetic chunk semantic needle"), docbank.PutOptions{MediaType: "text/plain"})
 		require.NoError(t, err)
 		request := docbank.ProcessingPlanRequest{Selector: docbank.ProcessingSelector{NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID, Profile: "test"}}
@@ -729,13 +713,11 @@ func TestEmbeddedProcessingRunsDirectEmbeddingsAndSemanticSearch(t *testing.T) {
 		profile := embeddedProcessingProfile(t, renditionProvider.Descriptor())
 		profile.Embeddings = []document.EmbeddingBindingV1{syntheticEmbeddingBinding(embeddingProvider.descriptor)}
 		root := t.TempDir()
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: root,
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: root,
 			Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 				"private": {Profile: profile, RenditionProvider: renditionProvider,
 					EmbeddingProviders: map[string]document.EmbeddingProvider{"direct": embeddingProvider}},
 			}}})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
 		receipt, err := vault.Put(t.Context(), "/private.txt", strings.NewReader("semantic needle"),
 			docbank.PutOptions{MediaType: "text/plain"})
 		require.NoError(t, err)
@@ -841,12 +823,10 @@ func TestEmbeddedProcessingJoinsRunningEmbedding(t *testing.T) {
 		profile.Rendition = nil
 		profile.RetentionDisclosure.RetainSanitizedMarkdown = false
 		profile.Embeddings = []document.EmbeddingBindingV1{syntheticEmbeddingBinding(provider.descriptor)}
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(),
 			Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 				"shared": {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{"direct": provider}},
 			}}})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
 		receipt, err := vault.Put(t.Context(), "/shared.txt", strings.NewReader("shared embedding needle"),
 			docbank.PutOptions{MediaType: "text/plain"})
 		require.NoError(t, err)
@@ -921,9 +901,7 @@ func TestEmbeddedProcessingRejectsSourceChangesDuringEmbedding(t *testing.T) {
 				config.Profile.Embeddings = []document.EmbeddingBindingV1{binding}
 				config.EmbeddingProviders = map[string]document.EmbeddingProvider{binding.Name: provider}
 				root := t.TempDir()
-				vault, err := docbank.New(t.Context(), docbank.Config{Root: root, Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"test": config}}})
-				require.NoError(t, err)
-				t.Cleanup(func() { require.NoError(t, vault.Close()) })
+				vault := docbank.OpenTestVault(t, docbank.Config{Root: root, Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"test": config}}})
 				receipt, err := vault.Put(t.Context(), "/source.txt", strings.NewReader("synthetic source needle"), docbank.PutOptions{MediaType: "text/plain"})
 				require.NoError(t, err)
 				request := docbank.ProcessingPlanRequest{Selector: docbank.ProcessingSelector{NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID, Profile: "test"}}
@@ -991,9 +969,7 @@ func TestEmbeddedProcessingUsesEachBindingClassifier(t *testing.T) {
 				}}
 		}
 		root := t.TempDir()
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: root, Processing: docbank.ProcessingOptions{Profiles: profiles}})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: root, Processing: docbank.ProcessingOptions{Profiles: profiles}})
 		db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"),
 			docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
 		require.NoError(t, err)
@@ -1055,12 +1031,10 @@ func TestEmbeddedProcessingIndexesConcurrentDocuments(t *testing.T) {
 	profile.Rendition = nil
 	profile.RetentionDisclosure.RetainSanitizedMarkdown = false
 	profile.Embeddings = []document.EmbeddingBindingV1{syntheticEmbeddingBinding(provider.descriptor)}
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(),
 		Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 			"concurrent": {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{"direct": provider}},
 		}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	var versions []string
 	var requests []docbank.StartProcessingRequest
 	for index := range 4 {
@@ -1076,7 +1050,7 @@ func TestEmbeddedProcessingIndexesConcurrentDocuments(t *testing.T) {
 	}
 	// Consent covers the profile across documents. Renewing it in each caller
 	// lets the background worker enqueue competing jobs for earlier documents.
-	_, err = vault.GrantProcessingPlanConsent(t.Context(), docbank.ProcessingConsentGrantRequest{
+	_, err := vault.GrantProcessingPlanConsent(t.Context(), docbank.ProcessingConsentGrantRequest{
 		PlanRequest: requests[0].PlanRequest, PlanFingerprint: requests[0].PlanFingerprint,
 	})
 	require.NoError(t, err)
@@ -1109,12 +1083,10 @@ func TestEmbeddedProcessingEnforcesProfileSearchLimits(t *testing.T) {
 	profile.RetentionDisclosure.RetainSanitizedMarkdown = false
 	profile.Embeddings = []document.EmbeddingBindingV1{syntheticEmbeddingBinding(provider.descriptor)}
 	profile.Retrieval = document.RetrievalPolicyV1{LexicalLimit: 1, VectorLimit: 2}
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(),
 		Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 			"bounded": {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{"direct": provider}},
 		}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	var versions []string
 	for index := range 3 {
 		receipt, err := vault.Put(t.Context(), fmt.Sprintf("/needle-%d.txt", index), strings.NewReader("semantic needle"),
@@ -1153,14 +1125,12 @@ func TestEmbeddedProcessingBuildsChunkEmbeddingsFromNormalizedEvidence(t *testin
 	embeddingProvider := newSyntheticEmbeddingProvider(t)
 	profile := embeddedProcessingProfile(t, renditionProvider.Descriptor())
 	profile.Embeddings = []document.EmbeddingBindingV1{syntheticChunkEmbeddingBinding(embeddingProvider.descriptor)}
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(),
 		Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 			"private": {Profile: profile, RenditionProvider: renditionProvider,
 				EmbeddingProviders: map[string]document.EmbeddingProvider{"chunks": embeddingProvider},
 				Tokenizers:         map[string]document.Tokenizer{"chunks": syntheticRuneTokenizer{}}},
 		}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	receipt, err := vault.Put(t.Context(), "/private.txt", strings.NewReader("chunk semantic needle"),
 		docbank.PutOptions{MediaType: "text/plain"})
 	require.NoError(t, err)
@@ -1190,14 +1160,12 @@ func TestEmbeddedProcessingPreservesTimedEvidenceAcrossSearchLanes(t *testing.T)
 	profile.Rendition.RequestedArtifacts = []document.EvidenceArtifactRole{document.EvidenceArtifactTranscript}
 	profile.RetentionDisclosure.RetainTypedArtifacts = true
 	profile.Embeddings = []document.EmbeddingBindingV1{syntheticChunkEmbeddingBinding(embeddingProvider.descriptor)}
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(),
 		Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 			"timed": {Profile: profile, RenditionProvider: renditionProvider,
 				EmbeddingProviders: map[string]document.EmbeddingProvider{"chunks": embeddingProvider},
 				Tokenizers:         map[string]document.Tokenizer{"chunks": syntheticRuneTokenizer{}}},
 		}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 
 	process := func(path, body string) docbank.PutReceipt {
 		t.Helper()
@@ -1366,11 +1334,9 @@ func testEmbeddedTranscriptRead(t *testing.T, renderer document.RenditionProvide
 		profile.EvidenceLexical.MaxDocumentChars = 18 << 20
 		profile.EvidenceLexical.MaxUnitRunes = 18 << 20
 		profile.RetentionDisclosure.RetainTypedArtifacts = true
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{
 			Profiles: map[string]docbank.ProcessingProfileConfig{"large": {Profile: profile, RenditionProvider: renderer}},
 		}})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
 		wav := mediatest.WAV()
 		digest := sha256.Sum256(wav)
 		digestHex := hex.EncodeToString(digest[:])
@@ -1403,9 +1369,7 @@ func testEmbeddedTranscriptRead(t *testing.T, renderer document.RenditionProvide
 
 func TestVaultRemoteRecordingReceiptReadsSavedSubmission(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 	operationID := "00000000-0000-4000-8000-000000000461"
 	submitted, err := vault.SubmitRemoteRecording(t.Context(), docbank.RemoteRecordingRequest{
 		OperationID:  operationID,
@@ -1621,14 +1585,12 @@ func testEmbeddedMediaExpiredEmbeddingConsentAllowsFreshSameFenceOperation(t *te
 	profile.Rendition.RequestedArtifacts = []document.EvidenceArtifactRole{document.EvidenceArtifactTranscript}
 	profile.RetentionDisclosure.RetainTypedArtifacts = true
 	profile.Embeddings = []document.EmbeddingBindingV1{syntheticChunkEmbeddingBinding(embedder.descriptor)}
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(),
 		Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 			"expired-media": {Profile: profile, RenditionProvider: renderer,
 				EmbeddingProviders: map[string]document.EmbeddingProvider{"chunks": embedder},
 				Tokenizers:         map[string]document.Tokenizer{"chunks": syntheticRuneTokenizer{}}},
 		}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	wav := mediatest.WAV()
 	digest := sha256.Sum256(wav)
 	digestHex := hex.EncodeToString(digest[:])
@@ -1705,13 +1667,11 @@ func TestEmbeddedProcessingSameFenceConsentRenewalCountsBindingOnce(t *testing.T
 	profile.Rendition = nil
 	profile.RetentionDisclosure.RetainSanitizedMarkdown = false
 	profile.Embeddings = []document.EmbeddingBindingV1{syntheticEmbeddingBinding(embedder.descriptor)}
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(),
 		Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 			"same-fence": {Profile: profile,
 				EmbeddingProviders: map[string]document.EmbeddingProvider{"direct": embedder}},
 		}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	receipt, err := vault.Put(t.Context(), "/same-fence.txt", strings.NewReader("same-fence needle"),
 		docbank.PutOptions{MediaType: "text/plain"})
 	require.NoError(t, err)
@@ -1860,13 +1820,11 @@ func TestEmbeddedProcessingSupportsDirectEmbeddingWithoutRenditionProvider(t *te
 	profile.Rendition = nil
 	profile.RetentionDisclosure.RetainSanitizedMarkdown = false
 	profile.Embeddings = []document.EmbeddingBindingV1{syntheticEmbeddingBinding(embeddingProvider.descriptor)}
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(),
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(),
 		Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 			"direct": {Profile: profile,
 				EmbeddingProviders: map[string]document.EmbeddingProvider{"direct": embeddingProvider}},
 		}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	receipt, err := vault.Put(t.Context(), "/private.txt", strings.NewReader("direct-only needle"),
 		docbank.PutOptions{MediaType: "text/plain"})
 	require.NoError(t, err)
@@ -2217,9 +2175,7 @@ func createRangeFixture(
 
 func TestOpenVersionContentRangeRejectsInvalidSlices(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 	receipt := createRangeFixture(
 		t, vault, "/ranges/value.bin", []byte("0123456789"),
 	)
@@ -2240,11 +2196,9 @@ func TestOpenVersionContentRangeRejectsInvalidSlices(t *testing.T) {
 
 func TestOpenVersionContentRangeMissingVersion(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 
-	_, err = vault.OpenVersionContentRange(
+	_, err := vault.OpenVersionContentRange(
 		t.Context(), "00000000-0000-4000-8000-000000000000",
 		docbank.ContentRangeOptions{Offset: 0, Length: 1},
 	)
@@ -2253,9 +2207,7 @@ func TestOpenVersionContentRangeMissingVersion(t *testing.T) {
 
 func TestOpenVersionContentRangeRawLoose(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 	receipt := createRangeFixture(
 		t, vault, "/ranges/raw.bin", []byte("0123456789"),
 	)
@@ -2276,12 +2228,10 @@ func TestOpenVersionContentRangeRawLoose(t *testing.T) {
 
 func TestOpenVersionContentRangeHistoricalVersion(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 	path := "/ranges/history.bin"
 	first := createRangeFixture(t, vault, path, []byte("abcdefghij"))
-	_, err = vault.Put(
+	_, err := vault.Put(
 		t.Context(), path, bytes.NewReader([]byte("ABCDEFGHIJ")),
 		docbank.PutOptions{MediaType: "application/octet-stream"},
 	)
@@ -2301,14 +2251,12 @@ func TestOpenVersionContentRangeHistoricalVersion(t *testing.T) {
 
 func TestOpenVersionContentRangeCompressedLoose(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{
+	vault := docbank.OpenTestVault(t, docbank.Config{
 		Root: t.TempDir(),
 		LooseCompression: docbank.LooseCompressionOptions{
 			Enabled: true, MinBytes: 1, MinSavingsPercent: 0,
 		},
 	})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	content := []byte(strings.Repeat("compressed logical range\n", 128))
 	receipt := createRangeFixture(t, vault, "/ranges/compressed.bin", content)
 	require.Equal(t, "loose", receipt.Physical.Kind)
@@ -2328,9 +2276,7 @@ func TestOpenVersionContentRangeCompressedLoose(t *testing.T) {
 func TestOpenVersionContentRangePacked(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: root})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: root})
 	content := []byte("packed logical range content")
 	receipt := createRangeFixture(t, vault, "/ranges/packed.bin", content)
 	report, err := vault.Pack(t.Context(), docbank.PackOptions{})
@@ -2349,52 +2295,10 @@ func TestOpenVersionContentRangePacked(t *testing.T) {
 	require.Equal(t, content[7:14], body)
 }
 
-func TestOpenVersionContentRangeUnavailable(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name    string
-		corrupt func(*testing.T, string)
-	}{
-		{
-			name: "missing authority",
-			corrupt: func(t *testing.T, path string) {
-				t.Helper()
-				require.NoError(t, os.Remove(path))
-			},
-		},
-		{
-			name: "physical size mismatch",
-			corrupt: func(t *testing.T, path string) {
-				t.Helper()
-				require.NoError(t, os.WriteFile(path, []byte("short"), 0o600))
-			},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			vault, err := docbank.New(t.Context(), docbank.Config{Root: root})
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, vault.Close()) })
-			content := []byte("physical authority bytes")
-			receipt := createRangeFixture(t, vault, "/ranges/unavailable.bin", content)
-			test.corrupt(t, looseBlobPath(root, receipt.Computed.SHA256))
-
-			_, err = vault.OpenVersionContentRange(
-				t.Context(), receipt.Version.ID,
-				docbank.ContentRangeOptions{Offset: 0, Length: 1},
-			)
-			require.ErrorIs(t, err, docbank.ErrContentUnavailable)
-		})
-	}
-}
-
 func TestOpenVersionContentRangeHoldsVaultLease(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 		receipt := createRangeFixture(t, vault, "/ranges/lease.bin", []byte("lease bytes"))
 		opened, err := vault.OpenVersionContentRange(
 			t.Context(), receipt.Version.ID,
@@ -2435,9 +2339,7 @@ func TestOpenVersionContentRangeClosedVault(t *testing.T) {
 
 func TestEmbeddedPutRequiresCurrentRevision(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 
 	created, err := vault.Put(
 		t.Context(), "/external.txt", strings.NewReader("first\n"),
@@ -2479,9 +2381,7 @@ func TestEmbeddedPutRequiresCurrentRevision(t *testing.T) {
 
 func TestVaultMoveBatchExternalAPI(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 	first, err := vault.Put(t.Context(), "/left/first.txt", strings.NewReader("first\n"), docbank.PutOptions{})
 	require.NoError(t, err)
 	second, err := vault.Put(t.Context(), "/right/second.txt", strings.NewReader("second\n"), docbank.PutOptions{})
@@ -2502,9 +2402,7 @@ func TestVaultMoveBatchExternalAPI(t *testing.T) {
 
 func TestTreeMutationErrorsAreClassifiableOutsidePackage(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 
 	created, err := vault.Put(
 		t.Context(), "/parent/child/document.txt", strings.NewReader("document\n"),
@@ -2527,127 +2425,76 @@ func TestTreeMutationErrorsAreClassifiableOutsidePackage(t *testing.T) {
 	require.ErrorIs(t, err, docbank.ErrCycle)
 }
 
-func TestOpenContentClassifiesPhysicalContentFailures(t *testing.T) {
+// Every read path reports missing or altered bytes as unavailable content.
+func TestContentReadsClassifyPhysicalContentFailures(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
+	put := func(t *testing.T, vault *docbank.Vault, path, content string) docbank.PutReceipt {
+		t.Helper()
+		receipt, err := vault.Put(t.Context(), path, strings.NewReader(content), docbank.PutOptions{})
+		require.NoError(t, err)
+		return receipt
+	}
+	// prepare stores content and returns the hash to damage and the read to try.
+	reads := []struct {
 		name    string
-		corrupt func(*testing.T, string)
+		prepare func(*testing.T, *docbank.Vault) (string, func() error)
 	}{
-		{
-			name: "missing blob",
-			corrupt: func(t *testing.T, path string) {
-				t.Helper()
-				require.NoError(t, os.Remove(path))
-			},
-		},
-		{
-			name: "physical size mismatch",
-			corrupt: func(t *testing.T, path string) {
-				t.Helper()
-				require.NoError(t, os.WriteFile(path, []byte("short"), 0o600))
-			},
-		},
-	}
+		{"OpenContent", func(t *testing.T, vault *docbank.Vault) (string, func() error) {
+			t.Helper()
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			vault, err := docbank.New(t.Context(), docbank.Config{Root: root})
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, vault.Close()) })
+			receipt := put(t, vault, "/notes/current.md", "current bytes\n")
+			return receipt.Computed.SHA256, func() error {
+				_, err := vault.OpenContent(t.Context(), "/notes/current.md")
+				return err
+			}
+		}},
+		{"OpenVersionContent of an earlier version", func(t *testing.T, vault *docbank.Vault) (string, func() error) {
+			t.Helper()
 
-			receipt, err := vault.Put(
-				t.Context(), "/notes/current.md", strings.NewReader("current bytes\n"), docbank.PutOptions{},
-			)
-			require.NoError(t, err)
-			test.corrupt(t, looseBlobPath(root, receipt.Computed.SHA256))
+			first := put(t, vault, "/notes/history.md", "historical bytes\n")
+			put(t, vault, "/notes/history.md", "current bytes\n")
+			return first.Computed.SHA256, func() error {
+				_, err := vault.OpenVersionContent(t.Context(), first.Version.ID)
+				return err
+			}
+		}},
+		{"OpenVersionContentRange", func(t *testing.T, vault *docbank.Vault) (string, func() error) {
+			t.Helper()
 
-			_, err = vault.OpenContent(t.Context(), "/notes/current.md")
-			require.ErrorIs(t, err, docbank.ErrContentUnavailable)
-		})
-	}
-}
-
-func TestOpenVersionContentClassifiesPhysicalContentFailures(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name    string
-		corrupt func(*testing.T, string)
-	}{
-		{
-			name: "missing blob",
-			corrupt: func(t *testing.T, path string) {
-				t.Helper()
-				require.NoError(t, os.Remove(path))
-			},
-		},
-		{
-			name: "physical size mismatch",
-			corrupt: func(t *testing.T, path string) {
-				t.Helper()
-				require.NoError(t, os.WriteFile(path, []byte("short"), 0o600))
-			},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			vault, err := docbank.New(t.Context(), docbank.Config{Root: root})
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, vault.Close()) })
-
-			first, err := vault.Put(
-				t.Context(), "/notes/history.md", strings.NewReader("historical bytes\n"), docbank.PutOptions{},
-			)
-			require.NoError(t, err)
-			_, err = vault.Put(
-				t.Context(), "/notes/history.md", strings.NewReader("current bytes\n"), docbank.PutOptions{},
-			)
-			require.NoError(t, err)
-			test.corrupt(t, looseBlobPath(root, first.Computed.SHA256))
-
-			_, err = vault.OpenVersionContent(t.Context(), first.Version.ID)
-			require.ErrorIs(t, err, docbank.ErrContentUnavailable)
-		})
-	}
-}
-
-func TestEnsureSourceMetadataClassifiesPhysicalContentFailures(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name    string
-		corrupt func(*testing.T, string)
-	}{
-		{
-			name: "missing blob",
-			corrupt: func(t *testing.T, path string) {
-				t.Helper()
-				require.NoError(t, os.Remove(path))
-			},
-		},
-		{
-			name: "corrupt blob",
-			corrupt: func(t *testing.T, path string) {
-				t.Helper()
-				require.NoError(t, os.WriteFile(path, []byte("corrupt"), 0o600))
-			},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			vault, err := docbank.New(t.Context(), docbank.Config{Root: root})
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, vault.Close()) })
+			receipt := createRangeFixture(t, vault, "/ranges/unavailable.bin", []byte("physical authority bytes"))
+			return receipt.Computed.SHA256, func() error {
+				_, err := vault.OpenVersionContentRange(
+					t.Context(), receipt.Version.ID, docbank.ContentRangeOptions{Offset: 0, Length: 1})
+				return err
+			}
+		}},
+		{"EnsureSourceMetadata", func(t *testing.T, vault *docbank.Vault) (string, func() error) {
+			t.Helper()
 
 			receipt := createRangeFixture(t, vault, "/source.bin", []byte("source metadata bytes"))
-			test.corrupt(t, looseBlobPath(root, receipt.Computed.SHA256))
-
-			_, err = vault.EnsureSourceMetadata(t.Context(), receipt.Version.ID)
-			require.ErrorIs(t, err, docbank.ErrContentUnavailable)
-		})
+			return receipt.Computed.SHA256, func() error {
+				_, err := vault.EnsureSourceMetadata(t.Context(), receipt.Version.ID)
+				return err
+			}
+		}},
+	}
+	damages := []struct {
+		name  string
+		apply func(path string) error
+	}{
+		{"missing blob", os.Remove},
+		{"physical size mismatch", func(path string) error { return os.WriteFile(path, []byte("short"), 0o600) }},
+	}
+	for _, read := range reads {
+		for _, damage := range damages {
+			t.Run(read.name+"/"+damage.name, func(t *testing.T) {
+				root := t.TempDir()
+				vault := docbank.OpenTestVault(t, docbank.Config{Root: root})
+				hash, open := read.prepare(t, vault)
+				require.NoError(t, damage.apply(looseBlobPath(root, hash)))
+				require.ErrorIs(t, open(), docbank.ErrContentUnavailable)
+			})
+		}
 	}
 }
 
@@ -2697,9 +2544,7 @@ func TestEmbeddedProcessingSharesOnlyMatchingRenditionExecution(t *testing.T) {
 			require.NoError(t, err)
 			profile := embeddedProcessingProfile(t, provider.Descriptor())
 			profile.Rendition.DiscloseFilename = disclose
-			vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"test": {Profile: profile, RenditionProvider: provider}}}})
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, vault.Close()) })
+			vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"test": {Profile: profile, RenditionProvider: provider}}}})
 			var jobs []docbank.ProcessingJob
 			for _, name := range []string{"/first.txt", "/second.txt"} {
 				receipt, err := vault.Put(t.Context(), name, strings.NewReader("identical synthetic document"), docbank.PutOptions{MediaType: "text/plain"})
@@ -2765,13 +2610,11 @@ func TestEmbeddedProcessingStatusExcludesHistoricalChunkJobs(t *testing.T) {
 			profile := embeddedProcessingProfile(t, rendition.Descriptor())
 			profile.Rendition.DiscloseFilename = true
 			profile.Embeddings = []document.EmbeddingBindingV1{syntheticChunkEmbeddingBinding(embedding.descriptor)}
-			vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
+			vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 				"test": {Profile: profile, RenditionProvider: rendition, EmbeddingProviders: map[string]document.EmbeddingProvider{"chunks": embedding}, Tokenizers: map[string]document.Tokenizer{"chunks": syntheticRuneTokenizer{}}, EmbeddingClassifiers: map[string]docbank.EmbeddingErrorClassifier{"chunks": func(error) (docbank.EmbeddingFailureClass, time.Duration) {
 					return docbank.EmbeddingFailurePermanent, 0
 				}}},
 			}}})
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, vault.Close()) })
 			receipt, err := vault.Put(t.Context(), "/before.txt", strings.NewReader("synthetic chunk semantic needle"), docbank.PutOptions{MediaType: "text/plain"})
 			require.NoError(t, err)
 			request := docbank.ProcessingPlanRequest{Selector: docbank.ProcessingSelector{NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID, Profile: "test"}}
@@ -2819,9 +2662,7 @@ func TestEmbeddedProcessingRejectsRenamedConsent(t *testing.T) {
 			close(provider.release)
 			profile := embeddedProcessingProfile(t, provider.Descriptor())
 			profile.Rendition.DiscloseFilename = disclose
-			vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"test": {Profile: profile, RenditionProvider: provider}}}})
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, vault.Close()) })
+			vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"test": {Profile: profile, RenditionProvider: provider}}}})
 			receipt, err := vault.Put(t.Context(), "/before.txt", strings.NewReader("synthetic consent source"), docbank.PutOptions{MediaType: "text/plain"})
 			require.NoError(t, err)
 			request := docbank.ProcessingPlanRequest{Selector: docbank.ProcessingSelector{NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID, Profile: "test"}}
@@ -2875,9 +2716,7 @@ func TestEmbeddedProcessingWaitsForBackupFreeze(t *testing.T) {
 					config.EmbeddingProviders = map[string]document.EmbeddingProvider{"direct": embedding}
 				}
 				root := t.TempDir()
-				vault, err := docbank.New(t.Context(), docbank.Config{Root: root, Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"test": config}}})
-				require.NoError(t, err)
-				t.Cleanup(func() { require.NoError(t, vault.Close()) })
+				vault := docbank.OpenTestVault(t, docbank.Config{Root: root, Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"test": config}}})
 				receipt, err := vault.Put(t.Context(), "/source.txt", strings.NewReader("synthetic freeze source"), docbank.PutOptions{MediaType: "text/plain"})
 				require.NoError(t, err)
 				request := docbank.ProcessingPlanRequest{Selector: docbank.ProcessingSelector{NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID, Profile: "test"}}
@@ -2956,9 +2795,7 @@ func TestEmbeddedCoverageTracksCurrentSourceVersions(t *testing.T) {
 					config.Profile.Embeddings = []document.EmbeddingBindingV1{syntheticEmbeddingBinding(provider.descriptor)}
 					config.EmbeddingProviders = map[string]document.EmbeddingProvider{"direct": provider}
 				}
-				vault, err := docbank.New(ctx, docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"test": config}}})
-				require.NoError(t, err)
-				t.Cleanup(func() { require.NoError(t, vault.Close()) })
+				vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"test": config}}})
 				versions := make([]string, 0, 2)
 				for _, path := range []string{"/source.txt", "/current.txt"} {
 					receipt, err := vault.Put(ctx, path, strings.NewReader("synthetic coverage needle"), docbank.PutOptions{MediaType: "text/plain"})
@@ -3018,11 +2855,9 @@ func TestEmbeddedSearchContentFirst(t *testing.T) {
 	require.NoError(t, err)
 	profile := embeddedProcessingProfile(t, provider.Descriptor())
 	profile.Retrieval.LexicalLimit = 1
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 		"private": {Profile: profile, RenditionProvider: provider},
 	}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	var ids []string
 	for _, name := range []string{"mercury-a.txt", "mercury-b.txt"} {
 		receipt, err := vault.Put(t.Context(), "/"+name, strings.NewReader("unrelated synthetic text "+name), docbank.PutOptions{MediaType: "text/plain"})

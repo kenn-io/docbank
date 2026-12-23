@@ -3,7 +3,6 @@ package store
 import (
 	"bytes"
 	"encoding/json/v2"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,31 +33,19 @@ func TestAuditedTagAssignmentRoundTrips(t *testing.T) {
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 	assert.Equal(t, "tag_unassign", auditEventKindForSequence(t, s, 3))
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
-	var roundTrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &roundTrip))
-	assert.Equal(t, exported.Bytes(), roundTrip.Bytes())
+	assertAuditMetadataRoundTrip(t, s)
 }
 
 func TestAuditedTagAssignmentNoOpDoesNotAdvanceHistory(t *testing.T) {
 	t.Parallel()
 	s, tag, report := newAuditedTagStore(t)
-	assigned, err := s.AssignTag(t.Context(), tag.ID, report.ID, report.Revision)
-	require.NoError(t, err)
+	assigned := mustAssignTag(t, s, tag.ID, report.ID, report.Revision)
 	var before int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(),
 		`SELECT operation_sequence_high_water FROM audit_authority`,
 	).Scan(&before))
 
-	repeated, err := s.AssignTag(
-		t.Context(), tag.ID, report.ID, assigned.Node.Revision,
-	)
-	require.NoError(t, err)
+	repeated := mustAssignTag(t, s, tag.ID, report.ID, assigned.Node.Revision)
 	assert.False(t, repeated.Changed)
 	assert.Equal(t, assigned.Node.Revision, repeated.Node.Revision)
 	var after int64
@@ -72,14 +59,12 @@ func TestAuditedTagAssignmentNoOpDoesNotAdvanceHistory(t *testing.T) {
 func TestAuditedTagAssignmentOutsideScopeRollsBack(t *testing.T) {
 	t.Parallel()
 	s, tag, _ := newAuditedTagStore(t)
-	empty, err := s.NodeByPath(t.Context(), "/Empty")
-	require.NoError(t, err)
+	empty := mustNodeAt(t, s, "/Empty")
 
 	changed, err := s.AssignTag(t.Context(), tag.ID, empty.ID, empty.Revision)
 	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
 	assert.Zero(t, changed)
-	unchanged, err := s.NodeByID(t.Context(), empty.ID)
-	require.NoError(t, err)
+	unchanged := mustNode(t, s, empty.ID)
 	assert.Equal(t, empty.Revision, unchanged.Revision)
 	currentTag, err := s.TagByID(t.Context(), tag.ID)
 	require.NoError(t, err)
@@ -91,16 +76,14 @@ func TestAuditedTagAssignmentOutsideScopeRollsBack(t *testing.T) {
 func TestAuditedTagAssignmentRollsBackWithHistory(t *testing.T) {
 	t.Parallel()
 	s, tag, report := newAuditedTagStore(t)
-	_, err := s.db.ExecContext(t.Context(), `CREATE TRIGGER reject_audit_tag_scope_advance
+	mustExec(t, s.db, `CREATE TRIGGER reject_audit_tag_scope_advance
 		BEFORE UPDATE ON audit_scopes BEGIN
 		SELECT RAISE(ABORT, 'forced audit tag failure'); END`)
-	require.NoError(t, err)
 
 	changed, err := s.AssignTag(t.Context(), tag.ID, report.ID, report.Revision)
 	require.ErrorContains(t, err, "forced audit tag failure")
 	assert.Zero(t, changed)
-	unchanged, err := s.NodeByID(t.Context(), report.ID)
-	require.NoError(t, err)
+	unchanged := mustNode(t, s, report.ID)
 	assert.Equal(t, report.Revision, unchanged.Revision)
 	currentTag, err := s.TagByID(t.Context(), tag.ID)
 	require.NoError(t, err)
@@ -117,16 +100,8 @@ func TestAuditedTagAssignmentRollsBackWithHistory(t *testing.T) {
 func TestAuditedTagAssignmentReplayRejectsRetargetedNode(t *testing.T) {
 	t.Parallel()
 	s, tag, report := newAuditedTagStore(t)
-	_, err := s.AssignTag(t.Context(), tag.ID, report.ID, report.Revision)
-	require.NoError(t, err)
-	authority, scope, err := loadInitialAuditProjection(t.Context(), s.db)
-	require.NoError(t, err)
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
-	require.NoError(t, err)
-	initial, err := selectInitialAuditRecords(authority, scope, records)
-	require.NoError(t, err)
-	replay, err := newAuditedHistoryReplay(authority, scope, initial)
-	require.NoError(t, err)
+	mustAssignTag(t, s, tag.ID, report.ID, report.Revision)
+	replay, records, authority, _ := loadAuditReplayFixture(t, s)
 	mutations, err := auditRecordsBySequence(records["canonical_mutation"], authority.sequence)
 	require.NoError(t, err)
 	mutation := mutations[2]
@@ -134,8 +109,7 @@ func TestAuditedTagAssignmentReplayRejectsRetargetedNode(t *testing.T) {
 	require.NoError(t, err)
 	deltas := auditRecordsByDigest(records["attached_metadata_delta"])
 	delta := deltas[digest]
-	empty, err := s.NodeByPath(t.Context(), "/Empty")
-	require.NoError(t, err)
+	empty := mustNodeAt(t, s, "/Empty")
 	retargeted, err := auditTagAssignmentRecord(tag.ID, empty.ID)
 	require.NoError(t, err)
 	change, err := makeAttachedMetadataPresenceChange(retargeted, true)
@@ -155,16 +129,12 @@ func TestAuditedTagAssignmentReplayRejectsRetargetedNode(t *testing.T) {
 func TestAuditedTagAssignmentImportRejectsMissingCurrentAssignment(t *testing.T) {
 	t.Parallel()
 	s, tag, report := newAuditedTagStore(t)
-	_, err := s.AssignTag(t.Context(), tag.ID, report.ID, report.Revision)
-	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	malformed := omitMetadataTagAssignment(t, exported.Bytes(), tag.ID, report.ID)
+	mustAssignTag(t, s, tag.ID, report.ID, report.Revision)
+	exported := exportMetadata(t, s)
+	malformed := omitMetadataTagAssignment(t, exported, tag.ID, report.ID)
 
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	err = restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
+	restored := newTestStore(t)
+	err := restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "replayed audit attachments do not match current metadata")
 	var assignmentRows, auditRows int64
 	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT
@@ -176,16 +146,11 @@ func TestAuditedTagAssignmentImportRejectsMissingCurrentAssignment(t *testing.T)
 
 func newAuditedTagStore(t *testing.T) (*Store, Tag, Node) {
 	t.Helper()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	tag, err := s.CreateTag(t.Context(), "reviewed")
-	require.NoError(t, err)
-	projects, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	report, err := s.NodeByPath(t.Context(), "/Projects/report.txt")
-	require.NoError(t, err)
+	tag := mustTag(t, s, "reviewed")
+	projects := mustNodeAt(t, s, "/Projects")
+	report := mustNodeAt(t, s, "/Projects/report.txt")
 	seedInitialAuditAuthority(t, s, projects.ID)
 	return s, tag, report
 }

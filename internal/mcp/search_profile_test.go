@@ -172,7 +172,7 @@ func TestSearchDocumentsAvailableProfilesFitErrorBudget(t *testing.T) {
 	}))
 	t.Cleanup(daemon.Close)
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, daemon.URL))
-	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "search_documents", "arguments": map[string]any{"query": "refund", "profile": "default", "filters": map[string]any{}}})))
+	result := callToolResult(t, server, "search_documents", map[string]any{"query": "refund", "profile": "default", "filters": map[string]any{}})
 	require.Equal(t, true, result["isError"])
 	output := objectField(t, result, "structuredContent")
 	require.Equal(t, "processing_profile_unavailable", output["code"])

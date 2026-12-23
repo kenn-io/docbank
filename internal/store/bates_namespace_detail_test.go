@@ -49,8 +49,7 @@ func checkBatesNamespaceDetailCursor(t *testing.T, newStore func(*testing.T) *St
 	_, err = s.BatesNamespaceDetail(t.Context(), "00000000-0000-4000-8000-000000000001")
 	require.ErrorIs(t, err, ErrNotFound)
 	if s.postgresSchema == "" {
-		_, err = s.db.ExecContext(t.Context(), `DELETE FROM bates_namespace_cursors WHERE namespace_id=$1`, ns.NamespaceID)
-		require.NoError(t, err)
+		mustExec(t, s.db, `DELETE FROM bates_namespace_cursors WHERE namespace_id=$1`, ns.NamespaceID)
 		_, err = s.BatesNamespaceDetail(t.Context(), ns.NamespaceID)
 		require.ErrorIs(t, err, ErrInvalidBatesLedger)
 	}

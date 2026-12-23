@@ -20,11 +20,10 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/daemonconn"
+
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
-	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/secretref"
@@ -89,9 +88,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 		t.Run(variant.name, func(t *testing.T) {
 			binding := variant.binding
 			const name, credentialEnvironment = "archive", "DOCBANK_TEST_MOVE_KEY"
-			homeDir := t.TempDir()
-			t.Setenv("HOME", homeDir)
-			t.Setenv("USERPROFILE", homeDir)
+			isolateUserHome(t)
 			t.Setenv(credentialEnvironment, "synthetic-key")
 			t.Setenv("DOCBANK_HOME", t.TempDir())
 			var localDocuments atomic.Int64
@@ -131,12 +128,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			defer ollama.Close()
 			local := httptest.NewServer(handler(&localDocuments))
 			defer local.Close()
-			dir, err := embedlocal.DefaultDir()
-			require.NoError(t, err)
-			endpoint, err := kitdaemon.ParseEndpoint(local.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
-			require.NoError(t, err)
-			_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
-			require.NoError(t, err)
+			registerLocalRuntime(t, local.URL)
 			layout := home.Layout{Root: t.TempDir()}
 			require.NoError(t, layout.Ensure())
 			catalog, err := store.Open(t.Context(), layout.DBPath())
@@ -165,10 +157,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			}
 			require.NoError(t, cfg.Validate())
 			serviceFor := func(cfg config.Config) *processing.Service {
-				bundle, err := configureEmbeddingRuntimeBundle(cfg)
-				require.NoError(t, err)
-				profiles, err := executableProcessingProfiles(cfg, bundle)
-				require.NoError(t, err)
+				profiles := runtimeProfiles(t, cfg)
 				service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: profiles, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
 				require.NoError(t, err)
 				t.Cleanup(service.Stop)
@@ -177,12 +166,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			service := serviceFor(cfg)
 			var nodes []store.Node
 			add := func(name, text string) store.Node {
-				written, err := blobs.WriteDetailedContext(t.Context(), strings.NewReader(text))
-				require.NoError(t, err)
-				encoding, err := written.EncodingName()
-				require.NoError(t, err)
-				node, err := catalog.CreateFile(t.Context(), catalog.RootID(), name, written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
-				require.NoError(t, err)
+				node := storeFile(t, catalog, blobs, catalog.RootID(), name, text, "text/plain")
 				return node
 			}
 			process := func(service *processing.Service, node store.Node, profile string) {
@@ -220,8 +204,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			stop := startServe(t)
 			defer stop()
 			waitForDaemon(t, layout.Root)
-			connection, err := daemonconn.Ensure(t.Context())
-			require.NoError(t, err)
+			connection := daemonClient(t)
 			plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
 			require.NoError(t, err)
 			require.Equal(t, name, plan.Profile)
@@ -240,8 +223,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			stop = startServe(t)
 			defer stop()
 			waitForDaemon(t, layout.Root)
-			connection, err = daemonconn.Ensure(t.Context())
-			require.NoError(t, err)
+			connection = daemonClient(t)
 			profile := choice.Profile
 			semantic, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: profile, Query: "lease renewal", Mode: "semantic", Limit: 2, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 			require.NoError(t, err)

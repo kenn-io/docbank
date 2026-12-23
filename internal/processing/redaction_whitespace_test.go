@@ -18,8 +18,7 @@ import (
 func TestNativeRedactionWhitespaceBetweenRectangles(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET\nSECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	require.Equal(t, "SECRET\r\nSECRET", prep.Map.Text)
 	masks := []RedactionMask{}
 	for _, y := range []int64{0, 4000} {
@@ -29,11 +28,10 @@ func TestNativeRedactionWhitespaceBetweenRectangles(t *testing.T) {
 				X0: 0, Y0: y, X1: 20000, Y1: y + 4000}},
 		}})
 	}
-	review, err := f.service.ResolveNativePDF(t.Context(), RedactionResolveRequest{
+	review := mustResolveNativePDF(t, f.service, RedactionResolveRequest{
 		Preparation: prep, Masks: masks}, runtime)
-	require.NoError(t, err)
 	var output bytes.Buffer
-	err = f.service.RenderNativePDF(t.Context(), RedactionRenderRequest{
+	err := f.service.RenderNativePDF(t.Context(), RedactionRenderRequest{
 		Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256}, runtime,
 		func(_ context.Context, reader io.Reader, _ RedactionArchive) error {
 			_, err := io.Copy(&output, reader)

@@ -20,7 +20,6 @@ import (
 	"github.com/klippa-app/go-pdfium"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/redaction"
-	"go.kenn.io/docbank/internal/canonical"
 )
 
 // rewriteFreshFixture is a test-only byte editor, independent of the production
@@ -300,8 +299,7 @@ func renumberArtifact(t *testing.T, a PageArtifact, number int) PageArtifact {
 			a.Runs[i].Boxes[j].Page = number
 		}
 	}
-	layout, err := canonical.Marshal(a.Layout)
-	require.NoError(t, err)
+	layout := mustCanonical(t, a.Layout)
 	a.LayoutSHA256 = digest(layout)
 	return a
 }
@@ -377,8 +375,7 @@ func TestCanceledEngineAcquireDoesNotWaitForActivePage(t *testing.T) {
 		wasmBacking.token = make(chan struct{}, 1)
 		t.Cleanup(func() { wasmBacking.token = token })
 		recipe := qualificationRecipe()
-		engine, err := NewPDFium(recipe)
-		require.NoError(t, err)
+		engine := mustPDFium(t, recipe)
 		e, ok := engine.(*pdfiumEngine)
 		require.True(t, ok)
 		t.Cleanup(func() { require.NoError(t, e.Close()) })
@@ -421,8 +418,7 @@ func TestEvidenceBoundsPrecedeCanonicalMarshal(t *testing.T) {
 	}
 	a := unicodeArtifact(t)
 	a.Endorsements = []redaction.Endorsement{{Kind: strings.Repeat("x", maxTextBytes+1), Text: "public", FontSHA256: fontSHA256, Color: "#000000", Box: a.Runs[0].Boxes[0], FontSizeMilliPoints: 10000}}
-	encoded, err := canonical.Marshal(a.Endorsements)
-	require.NoError(t, err)
+	encoded := mustCanonical(t, a.Endorsements)
 	a.EndorsementsSHA256 = digest(encoded)
 	require.ErrorContains(t, validateArtifact(a, qualificationRecipe()), "bounds")
 }
@@ -511,11 +507,9 @@ func TestFreshSnapshotIdentityAndReadOnlyHandle(t *testing.T) {
 }
 
 func TestPDFiumEnginesSharePinnedCompilationCache(t *testing.T) {
-	first, err := NewPDFium(qualificationRecipe())
-	require.NoError(t, err)
+	first := mustPDFium(t, qualificationRecipe())
 	t.Cleanup(func() { require.NoError(t, first.Close()) })
-	second, err := NewPDFium(qualificationRecipe())
-	require.NoError(t, err)
+	second := mustPDFium(t, qualificationRecipe())
 	t.Cleanup(func() { require.NoError(t, second.Close()) })
 	e1, ok := first.(*pdfiumEngine)
 	require.True(t, ok)

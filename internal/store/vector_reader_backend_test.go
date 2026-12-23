@@ -24,13 +24,10 @@ func checkVectorReaderMemoTracksNativeWrites(t *testing.T, open func(*testing.T)
 				node = f.node
 			} else {
 				s, record, _ = publishedVectorIndexFixture(t, s)
-				version, err := s.ContentVersionByID(t.Context(), record.ContentVersionID)
-				require.NoError(t, err)
-				node, err = s.NodeByID(t.Context(), version.NodeID)
-				require.NoError(t, err)
+				version := mustVersion(t, s, record.ContentVersionID)
+				node = mustNode(t, s, version.NodeID)
 			}
-			retained, err := s.CreateFile(t.Context(), s.RootID(), "retained-reader.pdf", hashVectorIndexTest("retained-reader"), 20, "application/pdf")
-			require.NoError(t, err)
+			retained := mustFile(t, s, s.RootID(), "retained-reader.pdf", hashVectorIndexTest("retained-reader"), 20, "application/pdf")
 			binding := record.BindingID
 			if record.InputKind == document.EmbeddingInputImage {
 				binding = "required"
@@ -123,13 +120,11 @@ func checkVectorReaderMemoReusesUnchangedMembership(t *testing.T, open func(*tes
 		SetID: record.ID, VectorSpaceID: record.VectorSpace.ID, ProcessingProfileFingerprint: record.ProcessingProfileFingerprint, PublishedAt: embeddingCatalogTime,
 	}))
 	acquire()
-	asset, err := s.PhotoAssetForNode(t.Context(), f.node.ID)
-	require.NoError(t, err)
+	asset := mustAssetOf(t, s, f.node.ID)
 	_, err = s.SetPhotoDisplay(t.Context(), asset.ID, asset.Revision, asset.DisplayFileID)
 	require.NoError(t, err)
 	acquire()
-	_, err = s.CreateFile(t.Context(), s.RootID(), "unrelated.txt", hashVectorIndexTest("unrelated"), 9, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "unrelated.txt", hashVectorIndexTest("unrelated"), 9, "text/plain")
 	acquire()
 	// A second vector space changes independently of the first one's reader cache.
 	other := embeddingSetFixture(t.Context(), s, record.ContentVersionID, embeddingCatalogProfile(t).Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
@@ -224,15 +219,12 @@ func checkVectorReaderMemoTracksPhotoDisplay(t *testing.T, open func(*testing.T)
 	f := seedImageEmbeddingCatalog(t, open(t))
 	s := f.s
 	first, _ := f.publish(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "second-display.jpg", hashVectorIndexTest("second-display"), 20, "image/jpeg")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "second-display.jpg", hashVectorIndexTest("second-display"), 20, "image/jpeg")
 	second, _ := f.forNode(t, node).publish(t)
-	asset, err := s.PhotoAssetForNode(t.Context(), f.node.ID)
+	asset := mustAssetOf(t, s, f.node.ID)
+	asset, err := s.SetPhotoDisplay(t.Context(), asset.ID, asset.Revision, asset.DisplayFileID)
 	require.NoError(t, err)
-	asset, err = s.SetPhotoDisplay(t.Context(), asset.ID, asset.Revision, asset.DisplayFileID)
-	require.NoError(t, err)
-	other, err := s.PhotoAssetForNode(t.Context(), node.ID)
-	require.NoError(t, err)
+	other := mustAssetOf(t, s, node.ID)
 	_, err = s.DetachPhotoFile(t.Context(), other.ID, other.Revision, *other.DisplayFileID, PhotoDetachOptions{})
 	require.NoError(t, err)
 	asset, err = s.AttachPhotoFile(t.Context(), asset.ID, asset.Revision, node.ID, PhotoRoleImage, nil)

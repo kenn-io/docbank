@@ -22,9 +22,7 @@ func TestTagLifecycleHTTP(t *testing.T) {
 
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/tags", nil,
 		map[string]any{"name": "taxes"})
-	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
-	var tag api.Tag
-	require.NoError(t, json.Unmarshal([]byte(body), &tag))
+	tag := decodeReply[api.Tag](t, http.StatusCreated, resp, body)
 	assert.Equal(t, "taxes", tag.Name)
 	assert.Equal(t, int64(1), tag.Revision)
 	assert.Regexp(t, `^[0-9a-f-]{36}$`, tag.ID)
@@ -36,9 +34,7 @@ func TestTagLifecycleHTTP(t *testing.T) {
 	assert.Contains(t, body, `"code":"exists"`)
 
 	resp, body = get(t, ts, "/api/v1/tags/by-name?name="+url.QueryEscape("taxes"), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var resolved api.Tag
-	require.NoError(t, json.Unmarshal([]byte(body), &resolved))
+	resolved := decodeReply[api.Tag](t, http.StatusOK, resp, body)
 	assert.Equal(t, tag.ID, resolved.ID)
 	assert.Equal(t, `"1"`, resp.Header.Get("ETag"))
 
@@ -50,9 +46,7 @@ func TestTagLifecycleHTTP(t *testing.T) {
 
 	resp, body = do(t, ts, http.MethodPut, assignmentPath,
 		map[string]string{"If-Match": `"1"`}, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var assigned api.TagAssignmentReceipt
-	require.NoError(t, json.Unmarshal([]byte(body), &assigned))
+	assigned := decodeReply[api.TagAssignmentReceipt](t, http.StatusOK, resp, body)
 	assert.True(t, assigned.Changed)
 	assert.Equal(t, 1, assigned.Tag.AssignmentCount)
 	assert.Equal(t, int64(2), assigned.Tag.Revision)
@@ -69,17 +63,13 @@ func TestTagLifecycleHTTP(t *testing.T) {
 
 	resp, body = get(t, ts,
 		fmt.Sprintf("/api/v1/nodes/%d/tags?limit=10&offset=0", node.ID), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var tags api.TagPage
-	require.NoError(t, json.Unmarshal([]byte(body), &tags))
+	tags := decodeReply[api.TagPage](t, http.StatusOK, resp, body)
 	assert.Equal(t, 1, tags.Total)
 	require.Len(t, tags.Items, 1)
 	assert.Equal(t, tag.ID, tags.Items[0].ID)
 
 	resp, body = get(t, ts, "/api/v1/tags/"+tag.ID+"/nodes?limit=10&offset=0", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var nodes api.TaggedNodePage
-	require.NoError(t, json.Unmarshal([]byte(body), &nodes))
+	nodes := decodeReply[api.TaggedNodePage](t, http.StatusOK, resp, body)
 	assert.Equal(t, 1, nodes.Total)
 	require.Len(t, nodes.Items, 1)
 	assert.Equal(t, node.ID, nodes.Items[0].Node.ID)
@@ -117,9 +107,7 @@ func TestTagLifecycleHTTP(t *testing.T) {
 
 	resp, body = do(t, ts, http.MethodDelete, "/api/v1/tags/"+tag.ID,
 		map[string]string{"If-Match": `"3"`}, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var deleted api.TagDeletionReceipt
-	require.NoError(t, json.Unmarshal([]byte(body), &deleted))
+	deleted := decodeReply[api.TagDeletionReceipt](t, http.StatusOK, resp, body)
 	assert.Equal(t, tag.ID, deleted.Tag.ID)
 	assert.Equal(t, 1, deleted.RemovedAssignments)
 	assert.Equal(t, int64(3), deleted.Tag.Revision)
@@ -200,9 +188,7 @@ func TestSharedAuditedTagDefinitionChangesHTTP(t *testing.T) {
 		map[string]string{"If-Match": strconv.Quote(strconv.FormatInt(
 			secondAssignment.Tag.Revision, 10,
 		))}, map[string]any{"name": "permanent records"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var renamed api.Tag
-	require.NoError(t, json.Unmarshal([]byte(body), &renamed))
+	renamed := decodeReply[api.Tag](t, http.StatusOK, resp, body)
 	assert.Equal(t, "permanent records", renamed.Name)
 	firstAfter, err := s.NodeByID(t.Context(), first.ID)
 	require.NoError(t, err)
@@ -213,9 +199,7 @@ func TestSharedAuditedTagDefinitionChangesHTTP(t *testing.T) {
 
 	resp, body = do(t, ts, http.MethodDelete, "/api/v1/tags/"+tag.ID,
 		map[string]string{"If-Match": strconv.Quote(strconv.FormatInt(renamed.Revision, 10))}, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var deleted api.TagDeletionReceipt
-	require.NoError(t, json.Unmarshal([]byte(body), &deleted))
+	deleted := decodeReply[api.TagDeletionReceipt](t, http.StatusOK, resp, body)
 	assert.Equal(t, 2, deleted.RemovedAssignments)
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 }
@@ -244,9 +228,7 @@ func TestTagPathAssignmentUsesCurrentTopology(t *testing.T) {
 
 	resp, body = do(t, ts, http.MethodPut, path, nil,
 		map[string]any{"path": "/right/moved/leaf"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var assigned api.TagAssignmentReceipt
-	require.NoError(t, json.Unmarshal([]byte(body), &assigned))
+	assigned := decodeReply[api.TagAssignmentReceipt](t, http.StatusOK, resp, body)
 	assert.Equal(t, leaf.ID, assigned.Node.ID)
 	assert.Equal(t, "/right/moved/leaf", assigned.Node.Path)
 	assert.True(t, assigned.Changed)

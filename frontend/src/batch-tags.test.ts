@@ -87,7 +87,7 @@ describe("batch tag request and receipt identity", () => {
     const fetch = vi
       .spyOn(globalThis, "fetch")
       .mockRejectedValueOnce(new TypeError("Synthetic response loss"))
-      .mockResolvedValueOnce(new Response(JSON.stringify(receipt), { status: 200 }));
+      .mockResolvedValueOnce(Response.json(receipt));
     await expect(changeBatchTags("session", request)).rejects.toThrow("Synthetic response loss");
     await expect(changeBatchTags("session", request)).resolves.toEqual(receipt);
     expect(fetch.mock.calls[0][1]?.body).toBe(fetch.mock.calls[1][1]?.body);
@@ -101,14 +101,11 @@ describe("batch tag request and receipt identity", () => {
 
   it("refuses partial preview membership", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          tag_id: request.tag_id,
-          tag_revision: 3,
-          nodes: [{ node_id: 7, revision: 3, assigned: true }],
-        }),
-        { status: 200 },
-      ),
+      Response.json({
+        tag_id: request.tag_id,
+        tag_revision: 3,
+        nodes: [{ node_id: 7, revision: 3, assigned: true }],
+      }),
     );
     await expect(previewBatchTags("session", request.tag_id, request.nodes)).rejects.toThrow();
   });
@@ -122,9 +119,7 @@ describe("batch tag request and receipt identity", () => {
         { node_id: 9, revision: 4, assigned: false },
       ],
     };
-    const fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(new Response(JSON.stringify(preview), { status: 200 }));
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(preview));
     await expect(previewBatchTags("session", request.tag_id, request.nodes)).resolves.toEqual(
       preview,
     );

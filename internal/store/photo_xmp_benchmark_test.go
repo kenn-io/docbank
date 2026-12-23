@@ -15,17 +15,14 @@ func photoXMPPairs(tb testing.TB, count int) (*Store, Node) {
 	s, err := Open(tb.Context(), filepath.Join(tb.TempDir(), "docbank.db"))
 	require.NoError(tb, err)
 	tb.Cleanup(func() { require.NoError(tb, s.Close()) })
-	folder, err := s.Mkdir(tb.Context(), s.RootID(), "Photos")
-	require.NoError(tb, err)
-	run, err := s.BeginIngest(tb.Context(), "photo-import", "/synthetic")
-	require.NoError(tb, err)
+	folder := mustDir(tb, s, s.RootID(), "Photos")
+	run := mustIngestRun(tb, s, "photo-import", "/synthetic")
 	for i := range count {
 		name := fmt.Sprintf("photo-%06d.jpg", i)
-		_, err = s.IngestPhotoGroup(tb.Context(), run, PhotoImportGroup{DestinationID: folder.ID, Members: []PhotoImportMember{
+		mustIngestGroup(tb, s, run, PhotoImportGroup{DestinationID: folder.ID, Members: []PhotoImportMember{
 			{Name: name, Role: PhotoRoleImage, BlobHash: fmt.Sprintf("%064x", i*2+1), Size: 128, MediaType: "image/jpeg", OriginalPath: "/synthetic/" + name},
 			{Name: name + ".xmp", Role: PhotoRoleSidecar, BlobHash: fmt.Sprintf("%064x", i*2+2), Size: 128, MediaType: "application/rdf+xml", OriginalPath: "/synthetic/" + name + ".xmp"},
 		}})
-		require.NoError(tb, err)
 	}
 	return s, folder
 }
@@ -76,9 +73,7 @@ func photoXMPAuthority(b *testing.B, s *Store, digest string, on bool) error {
 // BenchmarkPhotoXMPBulkNodeUpdate times a bulk revision bump over 100k non-photo nodes,
 // as trash, tag renames, and tagged-node touches do.
 func BenchmarkPhotoXMPBulkNodeUpdate(b *testing.B) {
-	s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
-	require.NoError(b, err)
-	b.Cleanup(func() { require.NoError(b, s.Close()) })
+	s := newTestStore(b)
 	seedBenchmarkDirectories(b, s, 100000)
 	b.ReportAllocs()
 	for b.Loop() {

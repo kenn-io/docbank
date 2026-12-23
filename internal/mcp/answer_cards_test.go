@@ -119,9 +119,7 @@ func TestMatchAnswerCardsDefaultReadTool(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(api.DocumentPage{PathPrefix: "/answer-cards", Sort: "path", Direction: "asc", PageSize: 250, Items: []api.DocumentSummary{}})
 	}))
 	defer s.Close()
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(s.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(s.URL, "synthetic-key")
 
 	result, err := executeReadTool(t.Context(), lease, nil, "match_answer_cards", mustResolveSchema(tool.OutputSchema), []byte(`{"question":"library hours"}`))
 	require.NoError(t, err)
@@ -145,7 +143,7 @@ func TestMatchAnswerCardsDefaultReadTool(t *testing.T) {
 	uncalledLease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 		t.Fatal("daemon should not be acquired for invalid arguments")
 		return nil, errors.New("unexpected daemon acquisition")
-	}, func(*daemonconn.Connection) error { return nil })
+	}, keepConnection)
 	for _, raw := range []string{
 		`{"question":"   \t\n  "}`,
 		`{"question":"policy renewal","root":"/a/../b"}`,
@@ -177,9 +175,7 @@ func TestMatchAnswerCardsPopulatedAndEnvelopeLimit(t *testing.T) {
 			}
 			card, raw := makeMCPTestCard(t, "test", "The policy renews annually.", stateLine)
 			s := startMCPCardDaemon(t, card, raw, 1)
-			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-				return daemonconn.New(s.URL, "synthetic-key"), nil
-			}, func(*daemonconn.Connection) error { return nil })
+			lease := leaseTo(s.URL, "synthetic-key")
 			result, err := executeReadTool(t.Context(), lease, nil, "match_answer_cards", outSchema, []byte(`{"question":"When does the policy renew?"}`))
 			require.NoError(t, err)
 			encoded, err := json.Marshal(result.StructuredContent)
@@ -205,9 +201,7 @@ func TestMatchAnswerCardsPopulatedAndEnvelopeLimit(t *testing.T) {
 		matched, err := answercard.Match(t.Context(), daemonconn.New(s.URL, "synthetic-key"), "When does the policy renew?", "/answer-cards", 10)
 		require.NoError(t, err)
 		require.Len(t, matched.Matches, 10)
-		lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-			return daemonconn.New(s.URL, "synthetic-key"), nil
-		}, func(*daemonconn.Connection) error { return nil })
+		lease := leaseTo(s.URL, "synthetic-key")
 		result, err := executeReadTool(t.Context(), lease, nil, "match_answer_cards", outSchema, []byte(`{"question":"When does the policy renew?","limit":10}`))
 		require.Nil(t, result)
 		require.ErrorIs(t, err, answercard.ErrCardLimit)

@@ -44,13 +44,11 @@ func seedContentHistory(t *testing.T, s *Store) (int64, int64) {
 	require.NoError(t, err)
 	otherID, err := s.insertNodeTx(ctx, tx, s.RootID(), "other.txt", nodeKindFile, new(historyOther), historyTime)
 	require.NoError(t, err)
-	_, err = tx.ExecContext(ctx, `INSERT INTO blobs(hash,size,created_at) VALUES
+	mustExec(t, tx, `INSERT INTO blobs(hash,size,created_at) VALUES
 		($1,17,$2), ($3,23,$2)`, historyHash, historyTime,
 		"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")
-	require.NoError(t, err)
-	_, err = tx.ExecContext(ctx, `INSERT INTO blob_checksums(blob_sha256,md5) VALUES ($1,$2)`, historyHash, historyMD5)
-	require.NoError(t, err)
-	_, err = tx.ExecContext(ctx, `INSERT INTO content_versions
+	mustExec(t, tx, `INSERT INTO blob_checksums(blob_sha256,md5) VALUES ($1,$2)`, historyHash, historyMD5)
+	mustExec(t, tx, `INSERT INTO content_versions
 		(version_id,node_id,blob_hash,size,mime_type,recorded_at,node_revision,
 		 introduced_operation_id,transition_kind,source_version_id) VALUES
 		('11111111-1111-4111-8111-111111111111',$1,$2,17,NULL,$3,1,
@@ -62,9 +60,7 @@ func seedContentHistory(t *testing.T, s *Store) (int64, int64) {
 		 'aaaaaaaa-3333-4333-8333-333333333333','content_revert','11111111-1111-4111-8111-111111111111'),
 		('44444444-4444-4444-8444-444444444444',$4,$2,17,NULL,$3,1,
 		 'aaaaaaaa-4444-4444-8444-444444444444','content_create',NULL)`, nodeID, historyHash, historyTime, otherID)
-	require.NoError(t, err)
-	_, err = tx.ExecContext(ctx, `UPDATE nodes SET revision=3 WHERE id=$1`, nodeID)
-	require.NoError(t, err)
+	mustExec(t, tx, `UPDATE nodes SET revision=3 WHERE id=$1`, nodeID)
 	require.NoError(t, tx.Commit())
 	return nodeID, otherID
 }
@@ -77,8 +73,7 @@ func checkContentVersionQueries(t *testing.T, s *Store) {
 		MD5: historyMD5, Size: 17, RecordedAt: historyTime, NodeRevision: 3,
 		IntroducedOperationID: "aaaaaaaa-3333-4333-8333-333333333333",
 		TransitionKind:        "content_revert", SourceVersionID: new(historyFirst)}
-	version, err := s.ContentVersionByID(ctx, historyCurrent)
-	require.NoError(t, err)
+	version := mustVersion(t, s, historyCurrent)
 	require.Equal(t, expected, version)
 	view, err := s.ContentVersionViewByID(ctx, nodeID, historySecond)
 	require.NoError(t, err)

@@ -59,6 +59,53 @@ vi.mock("./photoImportStorage.js", async (importOriginal) => ({
   }),
 }));
 
+type Plan = Awaited<ReturnType<PhotoImportTransport["planPhotoImport"]>>;
+
+// A channel whose plan is one new group unless `plan` says otherwise.
+function transport(
+  plan: Partial<Plan> & { import_id: string },
+  uploadPhotoGroup: PhotoImportTransport["uploadPhotoGroup"] = vi.fn(),
+): PhotoImportTransport {
+  return {
+    planPhotoImport: vi.fn().mockResolvedValue({ groups: [[0]], unsupported: [], ...plan }),
+    uploadPhotoGroup,
+  };
+}
+
+// A channel for tests that must not reach, or must not be answered by, the daemon.
+const silentTransport = (): PhotoImportTransport => ({
+  planPhotoImport: vi.fn(),
+  uploadPhotoGroup: vi.fn(),
+});
+
+const added = () => vi.fn().mockResolvedValue({ status: "added", asset_id: "photo-1" });
+
+function drawerProps(channel: PhotoImportTransport, vaultID: string, callbacks = {}) {
+  return {
+    channel,
+    vaultID,
+    session: "session",
+    onclose: vi.fn(),
+    oncomplete: vi.fn(),
+    onauthfailure: vi.fn(),
+    ...callbacks,
+  };
+}
+
+async function enabled(name = "Choose files") {
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name })).toHaveProperty("disabled", false),
+  );
+}
+
+async function chooseFiles(files: File[]) {
+  await fireEvent.change(screen.getByLabelText("Choose photo files"), { target: { files } });
+}
+
+async function chooseFolder(files: File[]) {
+  await fireEvent.change(screen.getByLabelText("Choose photo folder"), { target: { files } });
+}
+
 beforeEach(() => {
   savedImports.clear();
   localStorage.clear();
@@ -88,30 +135,14 @@ it.each(["conflict", "auth", "abort", "after item failure"])(
         },
       };
     });
-    const channel: PhotoImportTransport = {
-      planPhotoImport: vi
-        .fn()
-        .mockResolvedValue({ import_id: "outer", groups: [[0], [1]], unsupported: [] }),
-      uploadPhotoGroup: vi.fn().mockRejectedValue(new APIError("Upload failed", 500, "internal")),
-    };
-    const auth = vi.fn();
-    render(PhotoImportDrawer, {
-      channel,
-      vaultID: "outer-failure",
-      session: "session",
-      onclose: vi.fn(),
-      oncomplete: vi.fn(),
-      onauthfailure: auth,
-    });
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Choose files" })).toHaveProperty(
-        "disabled",
-        false,
-      ),
+    const channel: PhotoImportTransport = transport(
+      { import_id: "outer", groups: [[0], [1]] },
+      vi.fn().mockRejectedValue(new APIError("Upload failed", 500, "internal")),
     );
-    await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-      target: { files: files().slice(0, 2) },
-    });
+    const auth = vi.fn();
+    render(PhotoImportDrawer, drawerProps(channel, "outer-failure", { onauthfailure: auth }));
+    await enabled();
+    await chooseFiles(files().slice(0, 2));
     const add = await screen.findByRole("button", { name: "Add 2 groups" });
     const storage = createStorage("outer-failure", "session");
     if (outcome === "conflict" || outcome === "after item failure") {
@@ -174,27 +205,11 @@ it("keeps restart resume after checkpoint bootstrap retries on a new profile", a
     return Response.json({ checkpoint: saved });
   });
   vi.stubGlobal("fetch", fetch);
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi
-      .fn()
-      .mockResolvedValue({ import_id: "fresh", groups: [[0]], unsupported: [] }),
-    uploadPhotoGroup: vi.fn(),
-  };
-  render(PhotoImportDrawer, {
-    channel,
-    vaultID: "fresh-profile",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" })).toHaveProperty("disabled", false),
-  );
+  const channel: PhotoImportTransport = transport({ import_id: "fresh" });
+  render(PhotoImportDrawer, drawerProps(channel, "fresh-profile"));
+  await enabled();
   expect(screen.queryByText(/Import progress is not saved in this browser/)).toBeNull();
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: [files()[0]] },
-  });
+  await chooseFiles([files()[0]]);
   await screen.findByRole("button", { name: "Add 1 group" });
   expect(saved?.sourceID).toEqual(expect.any(String));
   expect(screen.queryByRole("heading", { name: "Interrupted import found" })).toBeNull();
@@ -236,19 +251,10 @@ it.each(["open", "closed", "competing"] as const)(
         .mockResolvedValueOnce({ import_id: "supported", groups: [[0]], unsupported: [] }),
       uploadPhotoGroup: vi.fn(),
     };
-    const view = render(PhotoImportDrawer, {
-      channel,
-      vaultID: "unsupported-vault",
-      session: "session",
-      onclose: vi.fn(),
-      oncomplete: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
+    const view = render(PhotoImportDrawer, drawerProps(channel, "unsupported-vault"));
     await screen.findByRole("button", { name: "Choose the same files…" });
     await fireEvent.click(screen.getByRole("button", { name: "Choose the same files…" }));
-    await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-      target: { files: [files()[3]] },
-    });
+    await chooseFiles([files()[3]]);
     await waitFor(() => expect(finishPlan).toBeDefined());
 
     if (state !== "open") await view.unmount();
@@ -269,9 +275,7 @@ it.each(["open", "closed", "competing"] as const)(
     } else {
       await screen.findByText("Unsupported type");
       expect(await storage.saved()).toBeUndefined();
-      await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-        target: { files: [files()[0]] },
-      });
+      await chooseFiles([files()[0]]);
       await screen.findByRole("button", { name: "Add 1 group" });
       expect(screen.queryByRole("dialog", { name: "Replace the unfinished import?" })).toBeNull();
       expect(channel.planPhotoImport).toHaveBeenCalledTimes(2);
@@ -286,41 +290,26 @@ it.each([false, true])(
     const action = vi.spyOn(actions, "reportAction").mockImplementation(() => {});
     const failure = vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
     const selected = files();
-    const channel: PhotoImportTransport = {
-      planPhotoImport: vi.fn().mockResolvedValue({
+    const channel: PhotoImportTransport = transport(
+      {
         import_id: "import-1",
         groups: [[0, 1], [2]],
         unsupported: [3],
         skip_reasons: { 3: "Unsupported type" },
+      },
+      vi.fn().mockImplementation(async (_importID, groupIndex, _group, _signal, progress) => {
+        progress("hashing", { processed: 0, total: 7 });
+        progress("uploading", { processed: 7, total: 7 });
+        return {
+          status: skipped || groupIndex === 1 ? "skipped" : "added",
+          asset_id: "photo-1",
+        };
       }),
-      uploadPhotoGroup: vi
-        .fn()
-        .mockImplementation(async (_importID, groupIndex, _group, _signal, progress) => {
-          progress("hashing", { processed: 0, total: 7 });
-          progress("uploading", { processed: 7, total: 7 });
-          return {
-            status: skipped || groupIndex === 1 ? "skipped" : "added",
-            asset_id: "photo-1",
-          };
-        }),
-    };
-    const complete = vi.fn();
-    render(PhotoImportDrawer, {
-      vaultID: "vault-test",
-      session: "session",
-      channel,
-      onclose: vi.fn(),
-      oncomplete: complete,
-      onauthfailure: vi.fn(),
-    });
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-        false,
-      ),
     );
-    await fireEvent.change(screen.getByLabelText("Choose photo folder"), {
-      target: { files: selected },
-    });
+    const complete = vi.fn();
+    render(PhotoImportDrawer, drawerProps(channel, "vault-test", { oncomplete: complete }));
+    await enabled();
+    await chooseFolder(selected);
     await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
     await waitFor(() => expect(complete).toHaveBeenCalledOnce());
     expect(failure).not.toHaveBeenCalled();
@@ -368,37 +357,22 @@ it("starts a new shoot's first group after reading only that group's files", asy
   const readCounts = () => reads.map((read) => read.mock.calls.length);
   let readsAtUpload: number[] | undefined;
   let hashesAtUpload: string[] | undefined;
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi.fn().mockResolvedValue({
+  const channel: PhotoImportTransport = transport(
+    {
       import_id: "new-shoot",
       groups: [[0, 1], [2]],
       unsupported: [3],
       skip_reasons: { 3: "Unsupported type" },
+    },
+    vi.fn().mockImplementation(async (_id, _group, _files, _signal, _p, hashes) => {
+      readsAtUpload ??= readCounts();
+      hashesAtUpload ??= [...hashes];
+      return { status: "added", asset_id: "photo-1" };
     }),
-    uploadPhotoGroup: vi
-      .fn()
-      .mockImplementation(async (_id, _group, _files, _signal, _p, hashes) => {
-        readsAtUpload ??= readCounts();
-        hashesAtUpload ??= [...hashes];
-        return { status: "added", asset_id: "photo-1" };
-      }),
-  };
-  render(PhotoImportDrawer, {
-    vaultID: "vault-new-shoot",
-    session: "session",
-    channel,
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-      false,
-    ),
   );
-  await fireEvent.change(screen.getByLabelText("Choose photo folder"), {
-    target: { files: selected },
-  });
+  render(PhotoImportDrawer, drawerProps(channel, "vault-new-shoot"));
+  await enabled();
+  await chooseFolder(selected);
   await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
   await waitFor(() => expect(channel.uploadPhotoGroup).toHaveBeenCalledTimes(2));
   expect(readsAtUpload).toEqual([0, 0, 0, 0]);
@@ -419,22 +393,9 @@ it("shows Hashing only while the files the server asked for are read", async () 
     ),
     uploadPhotoGroup: vi.fn().mockResolvedValue({ status: "added", asset_id: "photo-1" }),
   };
-  render(PhotoImportDrawer, {
-    vaultID: "vault-hashing",
-    session: "session",
-    channel,
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-      false,
-    ),
-  );
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: selected },
-  });
+  render(PhotoImportDrawer, drawerProps(channel, "vault-hashing"));
+  await enabled();
+  await chooseFiles(selected);
   await screen.findByText("Planning");
   report({ processed: 1, total: 3 });
   await screen.findByText("Hashing");
@@ -453,29 +414,11 @@ it("shows Hashing only while the files the server asked for are read", async () 
 });
 
 it("checks the declaration limits once per selection", async () => {
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi
-      .fn()
-      .mockResolvedValue({ import_id: "once", groups: [[0]], unsupported: [] }),
-    uploadPhotoGroup: vi.fn(),
-  };
-  render(PhotoImportDrawer, {
-    vaultID: "vault-once",
-    session: "session",
-    channel,
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-      false,
-    ),
-  );
+  const channel: PhotoImportTransport = transport({ import_id: "once" });
+  render(PhotoImportDrawer, drawerProps(channel, "vault-once"));
+  await enabled();
   declarations.mockClear();
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: [files()[0]] },
-  });
+  await chooseFiles([files()[0]]);
   await screen.findByRole("button", { name: "Add 1 group" });
   expect(declarations).toHaveBeenCalledOnce();
 });
@@ -483,32 +426,17 @@ it("checks the declaration limits once per selection", async () => {
 it("stops after the current group when cancelled", async () => {
   let finish!: (receipt: PhotoGroupReceipt) => void;
   let signal!: AbortSignal;
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi
-      .fn()
-      .mockResolvedValue({ import_id: "import-1", groups: [[0, 1], [2]], unsupported: [3] }),
-    uploadPhotoGroup: vi.fn().mockImplementation((_importID, _destination, _group, active) => {
+  const channel: PhotoImportTransport = transport(
+    { import_id: "import-1", groups: [[0, 1], [2]], unsupported: [3] },
+    vi.fn().mockImplementation((_importID, _destination, _group, active) => {
       signal = active;
       return new Promise((resolve) => (finish = resolve));
     }),
-  };
-  const complete = vi.fn();
-  render(PhotoImportDrawer, {
-    vaultID: "vault-test",
-    session: "session",
-    channel,
-    onclose: vi.fn(),
-    oncomplete: complete,
-    onauthfailure: vi.fn(),
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-      false,
-    ),
   );
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: files() },
-  });
+  const complete = vi.fn();
+  render(PhotoImportDrawer, drawerProps(channel, "vault-test", { oncomplete: complete }));
+  await enabled();
+  await chooseFiles(files());
   await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
   await waitFor(() => expect(channel.uploadPhotoGroup).toHaveBeenCalledOnce());
   await fireEvent.click(await screen.findByRole("button", { name: "Stop after this group" }));
@@ -529,38 +457,25 @@ it("reports ambiguous and failed groups and uses the chosen destination", async 
     new File(["raw-b"], "movie.CR2"),
     files()[3],
   ];
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi.fn().mockResolvedValue({
+  const channel: PhotoImportTransport = transport(
+    {
       import_id: "import-1",
       groups: [
         [0, 1],
         [2, 3],
       ],
       unsupported: [4],
-    }),
-    uploadPhotoGroup: vi
+    },
+    vi
       .fn()
       .mockRejectedValueOnce(new APIError("Hash mismatch", 422, "validation"))
       .mockResolvedValueOnce({ status: "ambiguous", asset_id: "", reason: "multiple_raw" }),
-  };
-  const complete = vi.fn();
-  render(PhotoImportDrawer, {
-    vaultID: "vault-test",
-    session: "session",
-    channel,
-    onclose: vi.fn(),
-    oncomplete: complete,
-    onauthfailure: vi.fn(),
-  });
-  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/photos" } });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-      false,
-    ),
   );
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: selected },
-  });
+  const complete = vi.fn();
+  render(PhotoImportDrawer, drawerProps(channel, "vault-test", { oncomplete: complete }));
+  await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/photos" } });
+  await enabled();
+  await chooseFiles(selected);
   const destination = screen.getByLabelText<HTMLInputElement>("Destination");
   await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
   await waitFor(() => expect(complete).toHaveBeenCalledOnce());
@@ -625,12 +540,11 @@ it.each([
     completed: 0,
   },
 ])("stops the queue on $name", async ({ cause, submitted, disabledReason, completed }) => {
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi
-      .fn()
-      .mockResolvedValue({ import_id: "import-1", groups: [[0, 1], [2]], unsupported: [3] }),
-    uploadPhotoGroup: vi.fn(),
-  };
+  const channel: PhotoImportTransport = transport({
+    import_id: "import-1",
+    groups: [[0, 1], [2]],
+    unsupported: [3],
+  });
   const authfailure = vi.fn();
   const complete = vi.fn();
   let view: ReturnType<typeof render>;
@@ -644,22 +558,12 @@ it.each([
       if (disabledReason) await view.rerender({ disabledReason });
       throw cause;
     });
-  view = render(PhotoImportDrawer, {
-    vaultID: "vault-test",
-    session: "session",
-    channel,
-    onclose: vi.fn(),
-    oncomplete: complete,
-    onauthfailure: authfailure,
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-      false,
-    ),
+  view = render(
+    PhotoImportDrawer,
+    drawerProps(channel, "vault-test", { oncomplete: complete, onauthfailure: authfailure }),
   );
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: files() },
-  });
+  await enabled();
+  await chooseFiles(files());
   await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
   await screen.findByText(cause.message);
   expect(channel.uploadPhotoGroup).toHaveBeenCalledOnce();
@@ -672,12 +576,7 @@ it.each([
 it.each([3, 0])(
   "marks a lost receipt unconfirmed and refreshes after submitting %s bytes",
   async (size) => {
-    const channel: PhotoImportTransport = {
-      planPhotoImport: vi
-        .fn()
-        .mockResolvedValue({ import_id: "import-1", groups: [[0]], unsupported: [] }),
-      uploadPhotoGroup: vi.fn(),
-    };
+    const channel: PhotoImportTransport = transport({ import_id: "import-1" });
     const complete = vi.fn();
     let view: ReturnType<typeof render> | undefined;
     channel.uploadPhotoGroup = vi.fn(async (_id, _destination, _group, _signal, progress) => {
@@ -689,22 +588,9 @@ it.each([3, 0])(
       await view?.rerender({ disabledReason: "The verified upload channel ended." });
       throw new UploadChannelError("Channel ended");
     });
-    view = render(PhotoImportDrawer, {
-      vaultID: "vault-test",
-      session: "session",
-      channel,
-      onclose: vi.fn(),
-      oncomplete: complete,
-      onauthfailure: vi.fn(),
-    });
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-        false,
-      ),
-    );
-    await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-      target: { files: [new File([new Uint8Array(size)], "empty.JPG")] },
-    });
+    view = render(PhotoImportDrawer, drawerProps(channel, "vault-test", { oncomplete: complete }));
+    await enabled();
+    await chooseFiles([new File([new Uint8Array(size)], "empty.JPG")]);
     await fireEvent.click(await screen.findByRole("button", { name: "Add 1 group" }));
     await waitFor(() => expect(complete).toHaveBeenCalledOnce());
     expect(screen.getByText("Unconfirmed: 1")).toBeTruthy();
@@ -726,24 +612,11 @@ it.each([false, true])(
         .mockResolvedValue({ import_id: "fixed", groups: [[0]], unsupported: [] }),
       uploadPhotoGroup: vi.fn(),
     };
-    const view = render(PhotoImportDrawer, {
-      vaultID: "vault-test",
-      session: "session",
-      channel,
-      onclose: vi.fn(),
-      oncomplete: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
+    const view = render(PhotoImportDrawer, drawerProps(channel, "vault-test"));
     const selected = [files()[0]];
     await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/bad/." } });
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-        false,
-      ),
-    );
-    await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-      target: { files: selected },
-    });
+    await enabled();
+    await chooseFiles(selected);
     await screen.findByText("Invalid destination");
     expect(channel.uploadPhotoGroup).not.toHaveBeenCalled();
     await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/photos" } });
@@ -803,11 +676,9 @@ it.each([false, true])(
 
 it("cancels a group when the drawer closes before sending bytes", async () => {
   const complete = vi.fn();
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi
-      .fn()
-      .mockResolvedValue({ import_id: "import-1", groups: [[0]], unsupported: [] }),
-    uploadPhotoGroup: vi.fn().mockImplementation(
+  const channel: PhotoImportTransport = transport(
+    { import_id: "import-1" },
+    vi.fn().mockImplementation(
       (_id, _index, _group, signal, progress) =>
         new Promise((_resolve, reject) => {
           progress("uploading", { processed: 0, total: 3 });
@@ -816,23 +687,13 @@ it("cancels a group when the drawer closes before sending bytes", async () => {
           );
         }),
     ),
-  };
-  const view = render(PhotoImportDrawer, {
-    vaultID: "vault-test",
-    session: "session",
-    channel,
-    onclose: vi.fn(),
-    oncomplete: complete,
-    onauthfailure: vi.fn(),
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-      false,
-    ),
   );
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: [files()[0]] },
-  });
+  const view = render(
+    PhotoImportDrawer,
+    drawerProps(channel, "vault-test", { oncomplete: complete }),
+  );
+  await enabled();
+  await chooseFiles([files()[0]]);
   await fireEvent.click(await screen.findByRole("button", { name: "Add 1 group" }));
   view.unmount();
   await waitFor(() =>
@@ -842,29 +703,17 @@ it("cancels a group when the drawer closes before sending bytes", async () => {
 });
 
 it("shows a library refresh failure", async () => {
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi
-      .fn()
-      .mockResolvedValue({ import_id: "import-1", groups: [[0]], unsupported: [] }),
-    uploadPhotoGroup: vi.fn().mockResolvedValue({ status: "added", asset_id: "photo-1" }),
-  };
+  const channel: PhotoImportTransport = transport({ import_id: "import-1" }, added());
   const authfailure = vi.fn();
-  render(PhotoImportDrawer, {
-    vaultID: "vault-test",
-    session: "session",
-    channel,
-    onclose: vi.fn(),
-    oncomplete: vi.fn().mockRejectedValue(new APIError("Session expired", 401, "unauthorized")),
-    onauthfailure: authfailure,
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-      false,
-    ),
+  render(
+    PhotoImportDrawer,
+    drawerProps(channel, "vault-test", {
+      oncomplete: vi.fn().mockRejectedValue(new APIError("Session expired", 401, "unauthorized")),
+      onauthfailure: authfailure,
+    }),
   );
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: files() },
-  });
+  await enabled();
+  await chooseFiles(files());
   await fireEvent.click(await screen.findByRole("button", { name: "Add 1 group" }));
   expect((await screen.findByRole("alert")).textContent).toBe("Session expired");
   expect(authfailure).toHaveBeenCalledOnce();
@@ -894,23 +743,10 @@ it("resumes an interrupted folder with its original source on a fresh channel", 
       },
     ),
   };
-  const props = {
-    channel,
-    vaultID: "vault-resume",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  };
+  const props = drawerProps(channel, "vault-resume");
   render(PhotoImportDrawer, props);
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-      false,
-    ),
-  );
-  await fireEvent.change(screen.getByLabelText("Choose photo folder"), {
-    target: { files: selected },
-  });
+  await enabled();
+  await chooseFolder(selected);
   await fireEvent.click(await screen.findByRole("button", { name: "Add 3 groups" }));
   await screen.findByText("Unconfirmed: 1");
   cleanup();
@@ -929,23 +765,15 @@ it("resumes an interrupted folder with its original source on a fresh channel", 
   });
   await fireEvent.click(await screen.findByRole("button", { name: "Choose the same folder…" }));
   expect(folderPicker).toHaveBeenCalledOnce();
-  await fireEvent.change(screen.getByLabelText("Choose photo folder"), {
-    target: { files: selected },
-  });
+  await chooseFolder(selected);
   await fireEvent.click(await screen.findByRole("button", { name: "Add 3 remaining groups" }));
   await screen.findByText("Added: 3");
   expect(sources[0]).toBeTruthy();
   expect(sources[1]).toBe(sources[0]);
   cleanup();
   render(PhotoImportDrawer, props);
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-      false,
-    ),
-  );
-  await fireEvent.change(screen.getByLabelText("Choose photo folder"), {
-    target: { files: selected },
-  });
+  await enabled();
+  await chooseFolder(selected);
   await screen.findByRole("button", { name: "Add 3 groups" });
   expect(sources[2]).not.toBe(sources[0]);
 });
@@ -966,15 +794,8 @@ it.each(["content", "destination"])(
     };
     const storage = photoImportStorage("vault-mismatch", "session");
     await storage.replace(checkpoint);
-    const channel: PhotoImportTransport = { planPhotoImport: vi.fn(), uploadPhotoGroup: vi.fn() };
-    render(PhotoImportDrawer, {
-      channel,
-      vaultID: "vault-mismatch",
-      session: "session",
-      onclose: vi.fn(),
-      oncomplete: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
+    const channel: PhotoImportTransport = silentTransport();
+    render(PhotoImportDrawer, drawerProps(channel, "vault-mismatch"));
     await fireEvent.click(await screen.findByRole("button", { name: "Choose the same folder…" }));
     if (change === "destination")
       await fireEvent.input(screen.getByLabelText("Destination"), {
@@ -984,9 +805,7 @@ it.each(["content", "destination"])(
       change === "content"
         ? new File(["bad!"], selected[0].name, { lastModified: selected[0].lastModified })
         : selected[0];
-    await fireEvent.change(screen.getByLabelText("Choose photo folder"), {
-      target: { files: [changed] },
-    });
+    await chooseFolder([changed]);
     await screen.findByText(/These files or destination differ/);
     expect(channel.planPhotoImport).not.toHaveBeenCalled();
     expect(channel.uploadPhotoGroup).not.toHaveBeenCalled();
@@ -1045,22 +864,13 @@ it.each([
     ...(loadError ? { load: async () => Promise.reject(loadError) } : {}),
     ...(replaceError ? { replace: async () => Promise.reject(replaceError) } : {}),
   }));
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi
-      .fn()
-      .mockResolvedValue({ import_id: "checkpoint-case", groups: [[0]], unsupported: [] }),
-    uploadPhotoGroup: vi.fn().mockResolvedValue({ status: "added", asset_id: "photo-1" }),
-  };
+  const channel: PhotoImportTransport = transport({ import_id: "checkpoint-case" }, added());
   const auth = vi.fn();
   const complete = vi.fn();
-  render(PhotoImportDrawer, {
-    channel,
-    vaultID: "checkpoint-case",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: complete,
-    onauthfailure: auth,
-  });
+  render(
+    PhotoImportDrawer,
+    drawerProps(channel, "checkpoint-case", { oncomplete: complete, onauthfailure: auth }),
+  );
   if (loadError && !allowImport) {
     await screen.findByText(loadError.message);
     expect(channel.planPhotoImport).not.toHaveBeenCalled();
@@ -1069,13 +879,9 @@ it.each([
     return;
   }
   if (loadError) await screen.findByText(/Import progress is not saved in this browser/);
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" })).toHaveProperty("disabled", false),
-  );
+  await enabled();
   const selected = [files()[0]];
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: selected },
-  });
+  await chooseFiles(selected);
   if (!allowImport) {
     await screen.findByText((replaceError ?? loadError)!.message);
     expect(channel.planPhotoImport).toHaveBeenCalledOnce();
@@ -1127,22 +933,10 @@ it("rejects too many files before reading them or replacing saved progress", asy
     ...createStorage(id, session),
     replace,
   }));
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi.fn(),
-    uploadPhotoGroup: vi.fn(),
-  };
-  render(PhotoImportDrawer, {
-    channel,
-    vaultID: "vault-limit",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  const channel: PhotoImportTransport = silentTransport();
+  render(PhotoImportDrawer, drawerProps(channel, "vault-limit"));
   await fireEvent.click(await screen.findByRole("button", { name: "Choose the same folder…" }));
-  await fireEvent.change(screen.getByLabelText("Choose photo folder"), {
-    target: { files: selected },
-  });
+  await chooseFolder(selected);
   expect(screen.queryByRole("dialog", { name: "Replace the unfinished import?" })).toBeNull();
   await screen.findByText(/Choose fewer files/, {}, { timeout: 10000 });
   expect.soft(reads.mock.calls.length).toBe(0);
@@ -1160,29 +954,11 @@ it("keeps the selection for retry when saving conflicts after planning", async (
     ...createStorage(id, session),
     replace,
   }));
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi
-      .fn()
-      .mockResolvedValue({ import_id: "retry", groups: [[0]], unsupported: [] }),
-    uploadPhotoGroup: vi.fn(),
-  };
-  render(PhotoImportDrawer, {
-    channel,
-    vaultID: "vault-save",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(
-      false,
-    ),
-  );
+  const channel: PhotoImportTransport = transport({ import_id: "retry" });
+  render(PhotoImportDrawer, drawerProps(channel, "vault-save"));
+  await enabled();
   const selected = [files()[0]];
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: selected },
-  });
+  await chooseFiles(selected);
   await screen.findByText("Import changed");
   expect(channel.planPhotoImport).toHaveBeenCalledOnce();
   expect(channel.uploadPhotoGroup).not.toHaveBeenCalled();
@@ -1215,18 +991,8 @@ it("loads a checkpoint when the vault identity arrives and routes Resume to file
     pickerKind: "files" as const,
   };
   await photoImportStorage("vault-late", "session").replace(checkpoint);
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi.fn(),
-    uploadPhotoGroup: vi.fn(),
-  };
-  const view = render(PhotoImportDrawer, {
-    channel,
-    vaultID: "",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  const channel: PhotoImportTransport = silentTransport();
+  const view = render(PhotoImportDrawer, drawerProps(channel, ""));
   expect(screen.getByRole("button", { name: "Choose files" }).hasAttribute("disabled")).toBe(true);
   expect(screen.getByRole("status").textContent).toBe("Waiting for vault identity…");
   await view.rerender({ vaultID: "vault-late" });
@@ -1282,12 +1048,7 @@ it.each([
               })
           : createStorage(id, "session").load,
     }));
-    const channel: PhotoImportTransport = {
-      planPhotoImport: vi
-        .fn()
-        .mockResolvedValue({ import_id: "new", groups: [[0]], unsupported: [] }),
-      uploadPhotoGroup: vi.fn(),
-    };
+    const channel: PhotoImportTransport = transport({ import_id: "new" });
     const view = render(PhotoImportDrawer, {
       channel,
       vaultID: sessionChanged ? "current" : "obsolete",
@@ -1307,9 +1068,7 @@ it.each([
     expect(screen.queryByRole("alert")).toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "Choose the same files…" }));
     expect(screen.getByLabelText<HTMLInputElement>("Destination").value).toBe("/photos");
-    await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-      target: { files: selected },
-    });
+    await chooseFiles(selected);
     await screen.findByRole("button", { name: "Add 1 remaining group" });
     expect(channel.planPhotoImport).toHaveBeenCalledWith(
       selected,
@@ -1342,29 +1101,16 @@ it.each([false, true])(
       planPhotoImport: vi.fn().mockRejectedValue(new APIError("not a directory", 422, "not_dir")),
       uploadPhotoGroup: vi.fn(),
     };
-    const props = {
-      channel,
-      vaultID: "rejected-plan",
-      session: "session",
-      onclose: vi.fn(),
-      oncomplete: vi.fn(),
-      onauthfailure: vi.fn(),
-    };
+    const props = drawerProps(channel, "rejected-plan");
     const view = render(PhotoImportDrawer, props);
     const chooseName = prior ? "Choose the same files…" : "Choose files";
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: chooseName })).toHaveProperty("disabled", false),
-    );
+    await enabled(chooseName);
     if (prior) await fireEvent.click(screen.getByRole("button", { name: chooseName }));
-    await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-      target: { files: [files()[0]] },
-    });
+    await chooseFiles([files()[0]]);
     await screen.findByText("not a directory");
     await view.unmount();
     render(PhotoImportDrawer, props);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: chooseName })).toHaveProperty("disabled", false),
-    );
+    await enabled(chooseName);
     expect(await storage.load()).toEqual(prior ? saved : undefined);
     expect(screen.queryByRole("button", { name: "Choose the same files…" }) !== null).toBe(prior);
   },
@@ -1375,35 +1121,14 @@ it.each(["cancel", "confirm", "stale"])(
   async (action) => {
     const { photoImportStorage } = await import("./photoImportStorage.js");
     const storage = photoImportStorage("replace-vault", "session");
-    const channel: PhotoImportTransport = {
-      planPhotoImport: vi
-        .fn()
-        .mockResolvedValue({ import_id: "replacement", groups: [[0]], unsupported: [] }),
-      uploadPhotoGroup: vi.fn(),
-    };
-    render(PhotoImportDrawer, {
-      channel,
-      vaultID: "replace-vault",
-      session: "session",
-      onclose: vi.fn(),
-      oncomplete: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Choose files" })).toHaveProperty(
-        "disabled",
-        false,
-      ),
-    );
-    await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-      target: { files: [files()[0]] },
-    });
+    const channel: PhotoImportTransport = transport({ import_id: "replacement" });
+    render(PhotoImportDrawer, drawerProps(channel, "replace-vault"));
+    await enabled();
+    await chooseFiles([files()[0]]);
     await screen.findByRole("button", { name: "Add 1 group" });
     const checkpoint = (await storage.load())!;
     const selected = [files()[1]];
-    await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-      target: { files: selected },
-    });
+    await chooseFiles(selected);
     const dialog = await screen.findByRole("dialog", { name: "Replace the unfinished import?" });
     expect(dialog.textContent).toContain(
       "The current selection and its progress will be discarded.",
@@ -1444,26 +1169,10 @@ it("replans a selection interrupted during its first plan without sending it", a
     planPhotoImport: vi.fn().mockRejectedValue(new UploadChannelError("Disconnected")),
     uploadPhotoGroup: vi.fn(),
   };
-  const replacement: PhotoImportTransport = {
-    planPhotoImport: vi
-      .fn()
-      .mockResolvedValue({ import_id: "second", groups: [[0]], unsupported: [] }),
-    uploadPhotoGroup: vi.fn().mockResolvedValue({ status: "added", asset_id: "photo" }),
-  };
-  const view = render(PhotoImportDrawer, {
-    channel: original,
-    vaultID: "initial-disconnect",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" })).toHaveProperty("disabled", false),
-  );
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: [files()[0]] },
-  });
+  const replacement: PhotoImportTransport = transport({ import_id: "second" }, added());
+  const view = render(PhotoImportDrawer, drawerProps(original, "initial-disconnect"));
+  await enabled();
+  await chooseFiles([files()[0]]);
   await screen.findByText("Disconnected");
   await view.rerender({ channel: replacement });
   await screen.findByRole("button", { name: "Add 1 group" });
@@ -1499,20 +1208,9 @@ it("replans on a replacement channel and skips an unconfirmed group the vault ho
       }),
     uploadPhotoGroup: vi.fn().mockResolvedValue({ status: "added", asset_id: "photo" }),
   };
-  const view = render(PhotoImportDrawer, {
-    channel: original,
-    vaultID: "reconnect",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" })).toHaveProperty("disabled", false),
-  );
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: files().slice(0, 2) },
-  });
+  const view = render(PhotoImportDrawer, drawerProps(original, "reconnect"));
+  await enabled();
+  await chooseFiles(files().slice(0, 2));
   await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
   await screen.findByText("Unconfirmed: 1");
   await view.rerender({ channel: replacement });
@@ -1575,32 +1273,11 @@ it("retains a selection when the channel changes during checkpoint save", async 
       return Response.json({ checkpoint: saved });
     }),
   );
-  const original: PhotoImportTransport = {
-    planPhotoImport: vi
-      .fn()
-      .mockResolvedValue({ import_id: "first", groups: [[0]], unsupported: [] }),
-    uploadPhotoGroup: vi.fn(),
-  };
-  const replacement: PhotoImportTransport = {
-    planPhotoImport: vi
-      .fn()
-      .mockResolvedValue({ import_id: "second", groups: [[0]], unsupported: [] }),
-    uploadPhotoGroup: vi.fn().mockResolvedValue({ status: "added", asset_id: "photo" }),
-  };
-  const view = render(PhotoImportDrawer, {
-    channel: original,
-    vaultID: "save-race",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose files" })).toHaveProperty("disabled", false),
-  );
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: [files()[0]] },
-  });
+  const original: PhotoImportTransport = transport({ import_id: "first" });
+  const replacement: PhotoImportTransport = transport({ import_id: "second" }, added());
+  const view = render(PhotoImportDrawer, drawerProps(original, "save-race"));
+  await enabled();
+  await chooseFiles([files()[0]]);
   await started;
   const sourceID = saved?.sourceID;
   await view.rerender({ channel: replacement });
@@ -1629,25 +1306,18 @@ it("finishes a recorded folder import after a lost session by sending only the m
   browserImports.mockResolvedValue(recorded);
   const adoptedSourceID = "20000000-0000-4000-8000-000000000011";
   const selected = tripFolder("Card");
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi.fn().mockResolvedValue({
+  const channel: PhotoImportTransport = transport(
+    {
       import_id: "recovered",
       source_id: adoptedSourceID,
       groups: [[0, 1], [2]],
       present: [0],
       unsupported: [3],
       skip_reasons: { 3: "Unsupported type" },
-    }),
-    uploadPhotoGroup: vi.fn().mockResolvedValue({ status: "added", asset_id: "photo" }),
-  };
-  const props = {
-    channel,
-    vaultID: "lost-session",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  };
+    },
+    added(),
+  );
+  const props = drawerProps(channel, "lost-session");
   render(PhotoImportDrawer, props);
   const section = (await screen.findByRole("heading", { name: "Interrupted import found" }))
     .parentElement!;
@@ -1685,9 +1355,7 @@ it("finishes a recorded folder import after a lost session by sending only the m
   await fireEvent.click(screen.getByRole("button", { name: "Choose the same folder…" }));
   expect(folderPicker).toHaveBeenCalledOnce();
   expect(screen.getByLabelText<HTMLInputElement>("Destination").value).toBe("/photos");
-  await fireEvent.change(screen.getByLabelText("Choose photo folder"), {
-    target: { files: selected },
-  });
+  await chooseFolder(selected);
   const add = await screen.findByRole("button", { name: "Add 1 remaining group" });
   expect(destination.value).toBe("/photos");
   expect(destination.disabled).toBe(true);
@@ -1748,28 +1416,14 @@ it("finishes a recorded folder import after a lost session by sending only the m
 it("starts a new import from the regular picker while an interrupted import is offered", async () => {
   browserImports.mockResolvedValue(recorded);
   const selected = files().slice(0, 2);
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi
-      .fn()
-      .mockResolvedValue({ import_id: "fresh", groups: [[0], [1]], unsupported: [] }),
-    uploadPhotoGroup: vi.fn(),
-  };
-  render(PhotoImportDrawer, {
-    channel,
-    vaultID: "fresh-during-recovery",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  const channel: PhotoImportTransport = transport({ import_id: "fresh", groups: [[0], [1]] });
+  render(PhotoImportDrawer, drawerProps(channel, "fresh-during-recovery"));
   await screen.findByRole("heading", { name: "Interrupted import found" });
   await fireEvent.input(screen.getByLabelText("Destination"), {
     target: { value: "/photos" },
   });
   await fireEvent.click(screen.getByRole("button", { name: "Choose files" }));
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: selected },
-  });
+  await chooseFiles(selected);
   await screen.findByRole("button", { name: "Add 2 groups" });
   expect(channel.planPhotoImport).toHaveBeenCalledExactlyOnceWith(
     selected,
@@ -1789,33 +1443,21 @@ it("starts a new import from the regular picker while an interrupted import is o
 
 it("settles a recovered import whose groups are all in the vault and hides it on reopening", async () => {
   browserImports.mockResolvedValue({ ...recorded, groups: 2 });
-  const channel: PhotoImportTransport = {
-    planPhotoImport: vi.fn().mockResolvedValue({
-      import_id: "recovered",
-      groups: [[0, 1], [2]],
-      present: [0, 1],
-      unsupported: [3],
-      skip_reasons: { 3: "Unsupported type" },
-    }),
-    uploadPhotoGroup: vi.fn(),
-  };
-  const props = {
-    channel,
-    vaultID: "all-present",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  };
+  const channel: PhotoImportTransport = transport({
+    import_id: "recovered",
+    groups: [[0, 1], [2]],
+    present: [0, 1],
+    unsupported: [3],
+    skip_reasons: { 3: "Unsupported type" },
+  });
+  const props = drawerProps(channel, "all-present");
   const view = render(PhotoImportDrawer, props);
   await screen.findByRole("heading", { name: "Interrupted import found" });
   await fireEvent.input(screen.getByLabelText("Destination"), {
     target: { value: "/photos" },
   });
   await fireEvent.click(screen.getByRole("button", { name: "Choose the same folder…" }));
-  await fireEvent.change(screen.getByLabelText("Choose photo folder"), {
-    target: { files: tripFolder() },
-  });
+  await chooseFolder(tripFolder());
   await screen.findByText("Already in vault: 2");
   await waitFor(() =>
     expect(screen.queryByRole("heading", { name: "Interrupted import found" })).toBeNull(),
@@ -1825,9 +1467,7 @@ it("settles a recovered import whose groups are all in the vault and hides it on
   expect(savedImports.has("all-present")).toBe(false);
   view.unmount();
   render(PhotoImportDrawer, props);
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Choose folder" })).toHaveProperty("disabled", false),
-  );
+  await enabled("Choose folder");
   expect(screen.queryByRole("heading", { name: "Interrupted import found" })).toBeNull();
 });
 
@@ -1842,14 +1482,7 @@ it.each([true, false])("dismisses an interrupted import with checkpoint=%s", asy
       pickerKind: "folder",
     });
   browserImports.mockResolvedValue(recorded);
-  render(PhotoImportDrawer, {
-    channel: { planPhotoImport: vi.fn(), uploadPhotoGroup: vi.fn() },
-    vaultID: "dismiss",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  render(PhotoImportDrawer, drawerProps(silentTransport(), "dismiss"));
   await screen.findByRole("heading", { name: "Interrupted import found" });
   await fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
   await waitFor(() =>
@@ -1883,14 +1516,7 @@ it.each([
       .mockRejectedValue(new APIError("Stop after planning", 500, "internal")),
     uploadPhotoGroup: vi.fn(),
   };
-  render(PhotoImportDrawer, {
-    channel,
-    vaultID: "saved-summary",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  render(PhotoImportDrawer, drawerProps(channel, "saved-summary"));
   const section = (await screen.findByRole("heading", { name: "Interrupted import found" }))
     .parentElement!;
   expect(browserImports).toHaveBeenCalledWith(
@@ -1910,9 +1536,7 @@ it.each([
   if (lookup === "rejected") {
     expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "Choose the same folder…" }));
-    await fireEvent.change(screen.getByLabelText("Choose photo folder"), {
-      target: { files: selected },
-    });
+    await chooseFolder(selected);
     await screen.findByText("Stop after planning");
     expect(vi.mocked(channel.planPhotoImport).mock.calls[0]?.slice(0, 3)).toEqual([
       selected,
@@ -1946,19 +1570,10 @@ it("keeps a checkpointed import offered when a selected file has changed", async
       ),
     uploadPhotoGroup: vi.fn(),
   };
-  render(PhotoImportDrawer, {
-    channel,
-    vaultID: "changed-checkpoint",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  render(PhotoImportDrawer, drawerProps(channel, "changed-checkpoint"));
   await screen.findByRole("heading", { name: "Interrupted import found" });
   await fireEvent.click(screen.getByRole("button", { name: "Choose the same folder…" }));
-  await fireEvent.change(screen.getByLabelText("Choose photo folder"), {
-    target: { files: selected },
-  });
+  await chooseFolder(selected);
   await screen.findByText(/A selected file has different bytes from this import/);
   expect(screen.getByRole("button", { name: "Choose the same folder…" })).toHaveProperty(
     "disabled",
@@ -1975,24 +1590,15 @@ it("keeps a checkpointed import offered when a selected file has changed", async
 it("keeps a fresh import closed until a failed recovery lookup succeeds", async () => {
   browserImports.mockRejectedValueOnce(new APIError("Daemon unavailable", 503, "unavailable"));
   browserImports.mockResolvedValueOnce(recorded);
-  const channel: PhotoImportTransport = { planPhotoImport: vi.fn(), uploadPhotoGroup: vi.fn() };
-  render(PhotoImportDrawer, {
-    channel,
-    vaultID: "lookup-failed",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  const channel: PhotoImportTransport = silentTransport();
+  render(PhotoImportDrawer, drawerProps(channel, "lookup-failed"));
   await screen.findByText(
     "Could not check the vault for an interrupted import. Daemon unavailable",
   );
   for (const name of ["Choose files", "Choose folder"])
     expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
   expect(screen.getByLabelText<HTMLInputElement>("Destination").disabled).toBe(true);
-  await fireEvent.change(screen.getByLabelText("Choose photo files"), {
-    target: { files: files().slice(0, 1) },
-  });
+  await chooseFiles(files().slice(0, 1));
   expect(channel.planPhotoImport).not.toHaveBeenCalled();
   expect(savedImports.has("lookup-failed")).toBe(false);
   await fireEvent.click(screen.getByRole("button", { name: "Check again" }));
@@ -2023,14 +1629,7 @@ it("resumes a saved checkpoint under its own ID when its summary lookup fails", 
       .mockRejectedValue(new APIError("Stop after planning", 500, "internal")),
     uploadPhotoGroup: vi.fn(),
   };
-  render(PhotoImportDrawer, {
-    channel,
-    vaultID: "summary-failed",
-    session: "session",
-    onclose: vi.fn(),
-    oncomplete: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  render(PhotoImportDrawer, drawerProps(channel, "summary-failed"));
   const section = (await screen.findByRole("heading", { name: "Interrupted import found" }))
     .parentElement!;
   expect(browserImports).toHaveBeenCalledWith(
@@ -2042,9 +1641,7 @@ it("resumes a saved checkpoint under its own ID when its summary lookup fails", 
   expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
   expect(screen.getByLabelText<HTMLInputElement>("Destination").value).toBe("/photos");
   await fireEvent.click(screen.getByRole("button", { name: "Choose the same folder…" }));
-  await fireEvent.change(screen.getByLabelText("Choose photo folder"), {
-    target: { files: selected },
-  });
+  await chooseFolder(selected);
   await screen.findByText("Stop after planning");
   expect(vi.mocked(channel.planPhotoImport).mock.calls[0]?.slice(0, 3)).toEqual([
     selected,

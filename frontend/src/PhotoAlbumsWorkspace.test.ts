@@ -18,14 +18,6 @@ import { createSavedQuery, refreshDefinitionViews } from "./savedQueries.js";
 
 beforeEach(() => {
   localStorage.setItem("docbank.photoMetadata", "closed");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
 });
 
 afterEach(() => {
@@ -75,17 +67,8 @@ it("requires acknowledgement before retrying an album creation after a network f
 
 function setup(scoped = false, onnavigate = vi.fn(), mapMode = false) {
   stubPhotoTimeline();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-  HTMLElement.prototype.scrollIntoView = vi.fn();
   const photos = new Photos("scoped", vi.fn(), false, undefined, {
     projection: mapMode ? "map" : undefined,
   });

@@ -71,8 +71,7 @@ func BenchmarkSemanticSearchIngestLatency(b *testing.B) {
 			before := searches.Load()
 			i := 0
 			for b.Loop() {
-				_, err := s.CreateFile(b.Context(), s.RootID(), fmt.Sprintf("ingest-%09d.bin", i), fmt.Sprintf("%064x", members+i+1), 8, "application/octet-stream")
-				require.NoError(b, err)
+				mustFile(b, s, s.RootID(), fmt.Sprintf("ingest-%09d.bin", i), fmt.Sprintf("%064x", members+i+1), 8, "application/octet-stream")
 				i++
 			}
 			completed := searches.Load() - before
@@ -84,8 +83,7 @@ func BenchmarkSemanticSearchIngestLatency(b *testing.B) {
 func publishVectorIndexMembersForTest(tb testing.TB, s *Store, first EmbeddingSetRecord, members int) {
 	tb.Helper()
 	for i := 1; i < members; i++ {
-		node, err := s.CreateFile(tb.Context(), s.RootID(), fmt.Sprintf("member-%06d.pdf", i), fmt.Sprintf("%064x", i), 20, "application/pdf")
-		require.NoError(tb, err)
+		node := mustFile(tb, s, s.RootID(), fmt.Sprintf("member-%06d.pdf", i), fmt.Sprintf("%064x", i), 20, "application/pdf")
 		record := embeddingSetFixture(tb.Context(), s, node.CurrentVersionID, first.ProcessingProfileFingerprint, first.InputKind, first.BindingID, "")
 		require.NoError(tb, s.StageEmbeddingSet(tb.Context(), record))
 		require.NoError(tb, s.PublishEmbeddingHead(tb.Context(), EmbeddingHeadRecord{

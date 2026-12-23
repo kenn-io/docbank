@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/daemonconn"
 )
 
 func TestExportInspectionPreflight(t *testing.T) {
@@ -41,10 +40,8 @@ func TestExportCLIInspection(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("synthetic-%02d.bin", i)),
 			[]byte(fmt.Sprintf("synthetic original %d", i)), 0o600))
 	}
-	_, err := runCLI(t, append(addArgs, "--dest", "/")...)
-	require.NoError(t, err)
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
+	mustCLI(t, append(addArgs, "--dest", "/")...)
+	connection := daemonClient(t)
 	var members []bundle.Member
 	for i := range 51 {
 		node, lookupErr := connection.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{
@@ -65,21 +62,15 @@ func TestExportCLIInspection(t *testing.T) {
 			Roles: []bundle.RolePolicy{{Role: "original"}, {Role: "text", AllowUnavailable: true}},
 		}})
 	require.NoError(t, err)
-	output, err := runCLI(t, "export", "show-plan", plan.ID, "--json")
-	require.NoError(t, err)
-	var got bundle.Plan
-	require.NoError(t, json.Unmarshal([]byte(output), &got))
+	output := mustCLI(t, "export", "show-plan", plan.ID, "--json")
+	got := decodeJSON[bundle.Plan](t, output)
 	require.Equal(t, *plan, got)
-	output, err = runCLI(t, "export", "show-plan", plan.ID)
-	require.NoError(t, err)
+	output = mustCLI(t, "export", "show-plan", plan.ID)
 	require.Contains(t, output, "admission deadline: "+plan.ExpiresAt)
 	require.Contains(t, output, "text")
 	require.Contains(t, output, plan.Fingerprint)
 	for _, offset := range []int{0, 50, 51} {
-		output, err = runCLI(t, "export", "problems", plan.ID, "--after", strconv.Itoa(offset), "--json")
-		require.NoError(t, err)
-		var page bundle.OutputProblems
-		require.NoError(t, json.Unmarshal([]byte(output), &page))
+		page := cliJSON[bundle.OutputProblems](t, "export", "problems", plan.ID, "--after", strconv.Itoa(offset), "--json")
 		require.Equal(t, plan.ID, page.PlanID)
 		require.Equal(t, plan.Fingerprint, page.Fingerprint)
 		require.Equal(t, offset, page.After)
@@ -97,26 +88,21 @@ func TestExportCLIInspection(t *testing.T) {
 			require.Equal(t, "text", problem.Role)
 		}
 	}
-	output, err = runCLI(t, "export", "problems", plan.ID)
-	require.NoError(t, err)
+	output = mustCLI(t, "export", "problems", plan.ID)
 	require.Contains(t, output, "docbank export problems "+plan.ID+" --after 50")
 	require.Contains(t, output, "problems 1–50 of 51")
-	output, err = runCLI(t, "export", "problems", plan.ID, "--after", "50")
-	require.NoError(t, err)
+	output = mustCLI(t, "export", "problems", plan.ID, "--after", "50")
 	require.Contains(t, output, "problems 51–51 of 51")
-	output, err = runCLI(t, "export", "problems", plan.ID, "--after", "51")
-	require.NoError(t, err)
+	output = mustCLI(t, "export", "problems", plan.ID, "--after", "51")
 	require.Contains(t, output, "No more unavailable outputs")
 	_, err = runCLI(t, "export", "problems", plan.ID, "--after", "52")
 	require.ErrorContains(t, err, "export_conflict")
 	require.Equal(t, exitGeneral, commandExitCode(err, true))
 	_, err = runCLI(t, "export", "show-plan", uuid.New().String())
 	require.Equal(t, exitNotFound, commandExitCode(err, true))
-	_, err = runCLI(t, "put", writeSourceFile(t, "replacement.bin", "replacement"),
+	mustCLI(t, "put", writeSourceFile(t, "replacement.bin", "replacement"),
 		"/synthetic-00.bin", "--progress", "plain")
-	require.NoError(t, err)
-	output, err = runCLI(t, "export", "show-plan", plan.ID, "--json")
-	require.NoError(t, err)
+	output = mustCLI(t, "export", "show-plan", plan.ID, "--json")
 	require.NoError(t, json.Unmarshal([]byte(output), &got))
 	require.Equal(t, *plan, got)
 }

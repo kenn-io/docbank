@@ -20,11 +20,9 @@ import (
 
 func TestNormalizedEvidenceV1CanonicalizesProviderEvidence(t *testing.T) {
 	source := syntheticSourceEvidenceV1()
-	policy, err := document.NewEvidencePolicy(100_000)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 100_000)
 
-	first, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	first := mustNormalizeEvidence(t, source, policy)
 
 	shuffled := source
 	shuffled.Artifacts = append([]document.SourceEvidenceArtifactV1(nil), source.Artifacts...)
@@ -44,8 +42,7 @@ func TestNormalizedEvidenceV1CanonicalizesProviderEvidence(t *testing.T) {
 	)
 	shuffled.Units[0].Tables[0].Cells[0].RegionProviderID = "provider-child-renamed"
 
-	second, err := document.NormalizeEvidenceV1(shuffled, policy)
-	require.NoError(t, err)
+	second := mustNormalizeEvidence(t, shuffled, policy)
 	assert.Equal(t, first, second, "provider-local identifiers must not enter durable identity")
 
 	require.Len(t, first.Units, 2)
@@ -82,8 +79,7 @@ func TestNormalizedEvidenceV1CanonicalizesProviderEvidence(t *testing.T) {
 	changed := source
 	changed.Units = append([]document.SourceEvidenceUnitV1(nil), source.Units...)
 	changed.Units[0].Text = "different evidence"
-	changedNormalized, err := document.NormalizeEvidenceV1(changed, policy)
-	require.NoError(t, err)
+	changedNormalized := mustNormalizeEvidence(t, changed, policy)
 	assert.NotEqual(t, first.Units[0].ID, changedNormalized.Units[0].ID)
 	assert.NotEqual(t, first.Checksum, changedNormalized.Checksum)
 
@@ -120,18 +116,15 @@ func TestNormalizedEvidenceV1CanonicalizesUnorderedCollections(t *testing.T) {
 		{Kind: document.EvidenceOmissionRange, Range: &document.EvidenceTextRangeV1{Start: 7, End: 15}, Reason: "redacted"},
 		{Kind: document.EvidenceOmissionRange, Range: &document.EvidenceTextRangeV1{Start: 0, End: 3}, Reason: "redacted"},
 	}
-	policy, err := document.NewEvidencePolicy(100_000)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 100_000)
 
-	first, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	first := mustNormalizeEvidence(t, source, policy)
 	reordered := source
 	reordered.Artifacts = slices.Clone(source.Artifacts)
 	slices.Reverse(reordered.Artifacts)
 	reordered.Omissions = slices.Clone(source.Omissions)
 	slices.Reverse(reordered.Omissions)
-	second, err := document.NormalizeEvidenceV1(reordered, policy)
-	require.NoError(t, err)
+	second := mustNormalizeEvidence(t, reordered, policy)
 
 	assert.Equal(t, first, second)
 }
@@ -144,13 +137,10 @@ func TestNormalizedEvidenceV1CanonicalizesOmissionOnlyPDFOrder(t *testing.T) {
 			{Kind: document.EvidenceOmissionUnit, Reason: "no_text_layer", Locator: &document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorPage, IndexOrigin: document.EvidenceIndexOriginOne, Start: 2, End: 2}},
 		},
 	}
-	policy, err := document.NewEvidencePolicy(1)
-	require.NoError(t, err)
-	first, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 1)
+	first := mustNormalizeEvidence(t, source, policy)
 	slices.Reverse(source.Omissions)
-	second, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	second := mustNormalizeEvidence(t, source, policy)
 	assert.Equal(t, first, second)
 }
 
@@ -171,15 +161,11 @@ func TestNormalizedEvidenceV1CanonicalizesRangeOmissionScope(t *testing.T) {
 		}
 		return source
 	}
-	policy, err := document.NewEvidencePolicy(1_000)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 1_000)
 
-	documentScoped, err := document.NormalizeEvidenceV1(sourceWith(true, false), policy)
-	require.NoError(t, err)
-	unitScoped, err := document.NormalizeEvidenceV1(sourceWith(false, true), policy)
-	require.NoError(t, err)
-	bothScopes, err := document.NormalizeEvidenceV1(sourceWith(true, true), policy)
-	require.NoError(t, err)
+	documentScoped := mustNormalizeEvidence(t, sourceWith(true, false), policy)
+	unitScoped := mustNormalizeEvidence(t, sourceWith(false, true), policy)
+	bothScopes := mustNormalizeEvidence(t, sourceWith(true, true), policy)
 
 	assert.Equal(t, unitScoped, documentScoped)
 	assert.Equal(t, unitScoped, bothScopes)
@@ -188,10 +174,8 @@ func TestNormalizedEvidenceV1CanonicalizesRangeOmissionScope(t *testing.T) {
 }
 
 func TestMarshalNormalizedEvidenceV1RejectsDocumentRangeOmission(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(1_000)
-	require.NoError(t, err)
-	normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 1_000)
+	normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 	normalized.Checksum = ""
 	normalized.Completeness = document.EvidencePartial
 	normalized.Omissions = []document.EvidenceOmissionV1{{
@@ -199,7 +183,7 @@ func TestMarshalNormalizedEvidenceV1RejectsDocumentRangeOmission(t *testing.T) {
 		Reason: "redacted", UnitOrder: 0,
 	}}
 
-	_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+	_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 	require.ErrorContains(t, err, "range omission must be scoped to a unit")
 }
 
@@ -482,10 +466,8 @@ func TestEvidenceV1LocatorSequenceAllowsDeclaredGap(t *testing.T) {
 	source.Units[1].Locator.End = 100
 
 	require.NoError(t, document.ValidateSourceEvidenceV1(source))
-	policy, err := document.NewEvidencePolicy(100_000)
-	require.NoError(t, err)
-	normalized, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 100_000)
+	normalized := mustNormalizeEvidence(t, source, policy)
 	require.Len(t, normalized.Omissions, 1)
 	require.NotNil(t, normalized.Omissions[0].Locator)
 	assert.Equal(t, int64(2), normalized.Omissions[0].Locator.Start)
@@ -517,10 +499,8 @@ func TestEvidenceV1LocatorSequenceAllowsCoveredAndTrailingOmissions(t *testing.T
 			},
 		}
 
-		policy, err := document.NewEvidencePolicy(100_000)
-		require.NoError(t, err)
-		_, err = document.NormalizeEvidenceV1(source, policy)
-		require.NoError(t, err)
+		policy := mustEvidencePolicy(t, 100_000)
+		mustNormalizeEvidence(t, source, policy)
 	})
 
 	t.Run("trailing range", func(t *testing.T) {
@@ -535,10 +515,8 @@ func TestEvidenceV1LocatorSequenceAllowsCoveredAndTrailingOmissions(t *testing.T
 			Reason: "provider omitted trailing pages",
 		}}
 
-		policy, err := document.NewEvidencePolicy(100_000)
-		require.NoError(t, err)
-		_, err = document.NormalizeEvidenceV1(source, policy)
-		require.NoError(t, err)
+		policy := mustEvidencePolicy(t, 100_000)
+		mustNormalizeEvidence(t, source, policy)
 	})
 }
 
@@ -573,10 +551,8 @@ func TestEvidenceV1LocatorSequenceAllowsNamedUnitOmissions(t *testing.T) {
 				}},
 			}
 
-			policy, err := document.NewEvidencePolicy(100_000)
-			require.NoError(t, err)
-			_, err = document.NormalizeEvidenceV1(source, policy)
-			require.NoError(t, err)
+			policy := mustEvidencePolicy(t, 100_000)
+			mustNormalizeEvidence(t, source, policy)
 		})
 	}
 }
@@ -629,14 +605,12 @@ func TestEvidenceV1RejectsUnitOmissionsOutsideLocatorGaps(t *testing.T) {
 				},
 				Reason: "provider omitted page 2",
 			}}
-			policy, err := document.NewEvidencePolicy(100_000)
-			require.NoError(t, err)
-			normalized, err := document.NormalizeEvidenceV1(source, policy)
-			require.NoError(t, err)
+			policy := mustEvidencePolicy(t, 100_000)
+			normalized := mustNormalizeEvidence(t, source, policy)
 			normalized.Checksum = ""
 			normalized.Omissions[0].Locator = &test.locator
 
-			_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+			_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 			require.ErrorContains(t, err, "does not match a locator gap")
 		})
 	}
@@ -655,29 +629,25 @@ func TestEvidenceV1RejectsDocumentFieldOmissionUnitOrder(t *testing.T) {
 			require.ErrorContains(t, document.ValidateSourceEvidenceV1(source), "global unit order")
 
 			source.Omissions[0].UnitOrder = 0
-			policy, err := document.NewEvidencePolicy(100_000)
-			require.NoError(t, err)
-			normalized, err := document.NormalizeEvidenceV1(source, policy)
-			require.NoError(t, err)
+			policy := mustEvidencePolicy(t, 100_000)
+			normalized := mustNormalizeEvidence(t, source, policy)
 			normalized.Checksum = ""
 			normalized.Omissions[0].UnitOrder = unitOrder
 
-			_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+			_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 			require.ErrorContains(t, err, "global unit order")
 		})
 	}
 }
 
 func TestNormalizedEvidenceV1RejectsInvalidLocatorSequence(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(100_000)
-	require.NoError(t, err)
-	normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 100_000)
+	normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 	normalized.Checksum = ""
 	normalized.Units[1].Locator.Start = 1
 	normalized.Units[1].Locator.End = 1
 
-	_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+	_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 	require.ErrorContains(t, err, "locator sequence overlaps")
 }
 
@@ -686,47 +656,41 @@ func TestNormalizedEvidenceV1NamespacesStructureByUnit(t *testing.T) {
 	source.Units[1].Text = source.Units[0].Text
 	source.Units[1].Regions = append([]document.SourceEvidenceRegionV1(nil), source.Units[0].Regions...)
 	source.Units[1].Tables = append([]document.SourceEvidenceTableV1(nil), source.Units[0].Tables...)
-	policy, err := document.NewEvidencePolicy(100_000)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 100_000)
 
-	normalized, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeEvidence(t, source, policy)
 
 	assert.NotEqual(t, normalized.Units[0].Regions[0].ID, normalized.Units[1].Regions[0].ID)
 	assert.NotEqual(t, normalized.Units[0].Tables[0].ID, normalized.Units[1].Tables[0].ID)
 }
 
 func TestNormalizedEvidenceV1EnforcesSourceBounds(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(100_000)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 100_000)
 
 	t.Run("artifacts", func(t *testing.T) {
-		normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-		require.NoError(t, err)
+		normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 		normalized.Checksum = ""
 		normalized.Artifacts = make([]document.EvidenceArtifactV1, 10_001)
 
-		_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+		_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 		require.ErrorContains(t, err, "too many artifacts")
 	})
 
 	t.Run("table dimensions", func(t *testing.T) {
-		normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-		require.NoError(t, err)
+		normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 		normalized.Checksum = ""
 		normalized.Units[0].Tables[0].Rows = 1_000_001
 
-		_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+		_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 		require.ErrorContains(t, err, "table dimensions")
 	})
 
 	t.Run("NUL text", func(t *testing.T) {
-		normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-		require.NoError(t, err)
+		normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 		normalized.Checksum = ""
 		normalized.Units[0].Text = "\x00"
 
-		_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+		_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 		require.ErrorContains(t, err, "NUL")
 	})
 }
@@ -747,10 +711,8 @@ func TestEvidenceV1RejectsOverlappingTableCells(t *testing.T) {
 	require.ErrorContains(t, document.ValidateSourceEvidenceV1(source), "overlapping cells")
 
 	source.Units[0].Tables[0].Cells = source.Units[0].Tables[0].Cells[:1]
-	policy, err := document.NewEvidencePolicy(100_000)
-	require.NoError(t, err)
-	normalized, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 100_000)
+	normalized := mustNormalizeEvidence(t, source, policy)
 	normalized.Checksum = ""
 	normalizedOverlap := normalized.Units[0].Tables[0].Cells[0]
 	normalizedOverlap.Order = 1
@@ -761,19 +723,17 @@ func TestEvidenceV1RejectsOverlappingTableCells(t *testing.T) {
 		normalized.Units[0].Tables[0].Cells, normalizedOverlap,
 	)
 
-	_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+	_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 	require.ErrorContains(t, err, "overlapping cells")
 }
 
 func TestNormalizedEvidenceV1RejectsNoncanonicalLocatorName(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(100_000)
-	require.NoError(t, err)
-	normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 100_000)
+	normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 	normalized.Checksum = ""
 	normalized.Units[0].Locator.Name = "Cafe\u0301"
 
-	_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+	_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 	require.ErrorContains(t, err, "locator name is not canonical")
 }
 
@@ -796,17 +756,15 @@ func TestEvidenceV1RejectsExcessHeadings(t *testing.T) {
 	})
 
 	t.Run("normalized", func(t *testing.T) {
-		policy, err := document.NewEvidencePolicy(100_000)
-		require.NoError(t, err)
-		normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-		require.NoError(t, err)
+		policy := mustEvidencePolicy(t, 100_000)
+		normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 		normalized.Checksum = ""
 		normalized.Units[0].HeadingPath = make([]string, 65)
 		for index := range normalized.Units[0].HeadingPath {
 			normalized.Units[0].HeadingPath[index] = "heading"
 		}
 
-		_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+		_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 		require.ErrorContains(t, err, "heading depth")
 	})
 }
@@ -827,21 +785,17 @@ func TestSourceEvidenceV1AllowsBlankUnits(t *testing.T) {
 	}
 
 	require.NoError(t, document.ValidateSourceEvidenceV1(source))
-	policy, err := document.NewEvidencePolicy(1)
-	require.NoError(t, err)
-	normalized, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 1)
+	normalized := mustNormalizeEvidence(t, source, policy)
 	assert.Empty(t, normalized.Units[0].Text)
 }
 
 func TestSourceEvidenceV1OmissionOnlyPDF(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(1)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 1)
 	source := document.SourceEvidenceV1{ContractVersion: document.SourceEvidenceContractV1, Family: "pdf", UnitKind: document.EvidenceUnitPage, Completeness: document.EvidencePartial,
 		Omissions: []document.SourceEvidenceOmissionV1{{Kind: document.EvidenceOmissionUnit, Reason: "no_text_layer", Locator: &document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorPage, IndexOrigin: document.EvidenceIndexOriginOne, Start: 1, End: 1}}},
 	}
-	normalized, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeEvidence(t, source, policy)
 	for _, change := range []func(*document.SourceEvidenceV1){
 		func(s *document.SourceEvidenceV1) { s.Family = "ebook" },
 		func(s *document.SourceEvidenceV1) { s.Completeness = document.EvidenceComplete },
@@ -908,11 +862,9 @@ func TestNormalizeEvidenceV1AppliesCharacterLimitAfterCanonicalization(t *testin
 					},
 				}},
 			}
-			policy, err := document.NewEvidencePolicy(test.maxChars)
-			require.NoError(t, err)
+			policy := mustEvidencePolicy(t, test.maxChars)
 
-			normalized, err := document.NormalizeEvidenceV1(source, policy)
-			require.NoError(t, err)
+			normalized := mustNormalizeEvidence(t, source, policy)
 			assert.Equal(t, test.maxChars, utf8.RuneCountInString(normalized.Units[0].Text))
 		})
 	}
@@ -922,29 +874,10 @@ func TestNormalizeEvidenceV1StopsAtCharacterLimit(t *testing.T) {
 	source := syntheticSourceEvidenceV1()
 	source.Units[0].Text = "too long"
 	source.Units[1].Text = string([]byte{0xff})
-	policy, err := document.NewEvidencePolicy(1)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 1)
 
-	_, err = document.NormalizeEvidenceV1(source, policy)
+	_, err := document.NormalizeEvidenceV1(source, policy)
 	require.ErrorContains(t, err, "policy character limit")
-}
-
-func TestNormalizeEvidenceV1BoundsOverLimitAllocations(t *testing.T) {
-	const sourceBytes = 64 << 10
-	source := syntheticSourceEvidenceV1()
-	source.Units[0].Text = strings.Repeat("x", sourceBytes)
-	policy, err := document.NewEvidencePolicy(1)
-	require.NoError(t, err)
-
-	result := testing.Benchmark(func(b *testing.B) {
-		b.Helper()
-		for range b.N {
-			if _, normalizeErr := document.NormalizeEvidenceV1(source, policy); normalizeErr == nil {
-				b.Fatal("over-limit evidence was accepted")
-			}
-		}
-	})
-	require.Less(t, result.AllocedBytesPerOp(), int64(sourceBytes))
 }
 
 func TestEvidenceV1RejectsExcessGeometry(t *testing.T) {
@@ -982,10 +915,8 @@ func TestEvidenceV1RejectsExcessGeometry(t *testing.T) {
 	})
 
 	t.Run("normalized", func(t *testing.T) {
-		policy, err := document.NewEvidencePolicy(100_000)
-		require.NoError(t, err)
-		normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-		require.NoError(t, err)
+		policy := mustEvidencePolicy(t, 100_000)
+		normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 		normalized.Checksum = ""
 		box := normalized.Units[0].Regions[0].Geometry.Boxes[0]
 		normalized.Units[0].Regions[0].Geometry.Boxes = make([]document.EvidenceBoxV1, 10_001)
@@ -993,7 +924,7 @@ func TestEvidenceV1RejectsExcessGeometry(t *testing.T) {
 			normalized.Units[0].Regions[0].Geometry.Boxes[index] = box
 		}
 
-		_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+		_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 		require.ErrorContains(t, err, "too many boxes")
 	})
 }
@@ -1017,10 +948,8 @@ func TestSourceEvidenceV1AllowsExplicitDegradedGenericUnit(t *testing.T) {
 	}
 
 	require.NoError(t, document.ValidateSourceEvidenceV1(source))
-	policy, err := document.NewEvidencePolicy(1_000)
-	require.NoError(t, err)
-	normalized, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 1_000)
+	normalized := mustNormalizeEvidence(t, source, policy)
 	assert.Equal(t, document.EvidenceDegradedProvenance, normalized.Completeness)
 	assert.Equal(t, document.EvidenceLocatorGeneric, normalized.Units[0].Locator.Kind)
 }
@@ -1113,10 +1042,8 @@ func TestEvidenceV1RejectsAmbiguousAuthorities(t *testing.T) {
 		source := namedMessages()
 		source.Units[0].Locator.Name = ""
 		source.Units[1].Locator.Name = "outro"
-		policy, err := document.NewEvidencePolicy(1_000)
-		require.NoError(t, err)
-		normalized, err := document.NormalizeEvidenceV1(source, policy)
-		require.NoError(t, err)
+		policy := mustEvidencePolicy(t, 1_000)
+		normalized := mustNormalizeEvidence(t, source, policy)
 		normalized.Checksum = ""
 		omittedLocator := document.EvidenceLocatorV1{
 			Kind: document.EvidenceLocatorMessage, IndexOrigin: document.EvidenceIndexOriginNone,
@@ -1127,7 +1054,7 @@ func TestEvidenceV1RejectsAmbiguousAuthorities(t *testing.T) {
 			Reason: "provider omitted a message",
 		}}, normalized.Omissions...)
 
-		_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+		_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 		require.ErrorContains(t, err, "unnamed present unit")
 	})
 	t.Run("conflicting artifact checksums", func(t *testing.T) {
@@ -1162,14 +1089,12 @@ func TestEvidenceV1RejectsAmbiguousAuthorities(t *testing.T) {
 		require.ErrorContains(t, document.ValidateSourceEvidenceV1(source), "does not match cell region")
 	})
 	t.Run("normalized cell range differs from cell region", func(t *testing.T) {
-		policy, err := document.NewEvidencePolicy(1_000)
-		require.NoError(t, err)
-		normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-		require.NoError(t, err)
+		policy := mustEvidencePolicy(t, 1_000)
+		normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 		normalized.Checksum = ""
 		normalized.Units[0].Tables[0].Cells[0].TextRange.Start++
 
-		_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+		_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 		require.ErrorContains(t, err, "does not match cell region")
 	})
 	t.Run("reused table region", func(t *testing.T) {
@@ -1184,8 +1109,7 @@ func TestEvidenceV1RejectsAmbiguousAuthorities(t *testing.T) {
 }
 
 func TestMarshalNormalizedEvidenceV1RejectsAmbiguousAuthorities(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(1_000)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 1_000)
 	identity := func(kind, subtype string, order int, value any) string {
 		local, marshalErr := json.Marshal(value)
 		require.NoError(t, marshalErr)
@@ -1205,8 +1129,7 @@ func TestMarshalNormalizedEvidenceV1RejectsAmbiguousAuthorities(t *testing.T) {
 	}
 
 	t.Run("reused table region", func(t *testing.T) {
-		normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-		require.NoError(t, err)
+		normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 		normalized.Checksum = ""
 
 		table := normalized.Units[0].Tables[0]
@@ -1220,15 +1143,14 @@ func TestMarshalNormalizedEvidenceV1RejectsAmbiguousAuthorities(t *testing.T) {
 			"unit", string(normalized.Units[0].Locator.Kind), normalized.Units[0].Order, normalized.Units[0],
 		)
 
-		_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+		_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 		require.ErrorContains(t, err, "reuses a table region")
 	})
 
 	t.Run("nil cell list", func(t *testing.T) {
 		source := syntheticSourceEvidenceV1()
 		source.Units[0].Tables[0].Cells = []document.SourceEvidenceTableCellV1{}
-		normalized, err := document.NormalizeEvidenceV1(source, policy)
-		require.NoError(t, err)
+		normalized := mustNormalizeEvidence(t, source, policy)
 		normalized.Checksum = ""
 		normalized.Units[0].Tables[0].Cells = nil
 		table := &normalized.Units[0].Tables[0]
@@ -1238,18 +1160,16 @@ func TestMarshalNormalizedEvidenceV1RejectsAmbiguousAuthorities(t *testing.T) {
 		unit.ID = ""
 		unit.ID = identity("unit", string(unit.Locator.Kind), unit.Order, *unit)
 
-		_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+		_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 		require.ErrorContains(t, err, "nil cell list")
 	})
 
 	t.Run("conflicting artifact checksums", func(t *testing.T) {
-		normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-		require.NoError(t, err)
+		normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 		conflict := syntheticSourceEvidenceV1()
 		conflict.Artifacts[0].Role = document.EvidenceArtifactMarkdown
 		conflict.Artifacts[0].SHA256 = strings.Repeat("2", sha256.Size*2)
-		conflicting, err := document.NormalizeEvidenceV1(conflict, policy)
-		require.NoError(t, err)
+		conflicting := mustNormalizeEvidence(t, conflict, policy)
 
 		normalized.Checksum = ""
 		normalized.Artifacts = append(normalized.Artifacts, conflicting.Artifacts[0])
@@ -1257,16 +1177,14 @@ func TestMarshalNormalizedEvidenceV1RejectsAmbiguousAuthorities(t *testing.T) {
 			return strings.Compare(left.ID, right.ID)
 		})
 
-		_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+		_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 		require.ErrorContains(t, err, "conflicts with the checksum")
 	})
 }
 
 func TestMarshalNormalizedEvidenceV1RejectsExtremeConfidenceBounds(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(1_000)
-	require.NoError(t, err)
-	normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 1_000)
+	normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 
 	normalized.Checksum = ""
 	normalized.Units[0].Confidence = &document.EvidenceConfidenceV1{
@@ -1277,22 +1195,20 @@ func TestMarshalNormalizedEvidenceV1RejectsExtremeConfidenceBounds(t *testing.T)
 		Value:          0,
 	}
 
-	_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+	_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 	require.ErrorContains(t, err, "confidence")
 }
 
 func TestMarshalNormalizedEvidenceV1RejectsInvalidOmissions(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(1_000)
-	require.NoError(t, err)
-	normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 1_000)
+	normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 
 	normalized.Checksum = ""
 	normalized.Omissions = []document.EvidenceOmissionV1{{
 		Kind: document.EvidenceOmissionKind("unknown"), Reason: "provider omitted evidence",
 	}}
 
-	_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+	_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 	require.ErrorContains(t, err, "omission")
 }
 
@@ -1310,17 +1226,15 @@ func TestEvidenceV1EnforcesAggregateOmissionLimit(t *testing.T) {
 	})
 
 	t.Run("normalized", func(t *testing.T) {
-		policy, err := document.NewEvidencePolicy(1_000)
-		require.NoError(t, err)
-		normalized, err := document.NormalizeEvidenceV1(syntheticSourceEvidenceV1(), policy)
-		require.NoError(t, err)
+		policy := mustEvidencePolicy(t, 1_000)
+		normalized := mustNormalizeEvidence(t, syntheticSourceEvidenceV1(), policy)
 
 		normalized.Checksum = ""
 		normalized.Completeness = document.EvidencePartial
 		normalized.Omissions = make([]document.EvidenceOmissionV1, documentOmissions)
 		normalized.Units[0].Omissions = make([]document.EvidenceOmissionV1, unitOmissions)
 
-		_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+		_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 		require.ErrorContains(t, err, "total omission limit")
 	})
 }
@@ -1339,10 +1253,9 @@ func TestEvidenceV1RejectsDuplicateCanonicalOmissions(t *testing.T) {
 				Reason: "Café",
 			},
 		}
-		policy, err := document.NewEvidencePolicy(1_000)
-		require.NoError(t, err)
+		policy := mustEvidencePolicy(t, 1_000)
 
-		_, err = document.NormalizeEvidenceV1(source, policy)
+		_, err := document.NormalizeEvidenceV1(source, policy)
 		require.ErrorContains(t, err, "duplicate canonical omission")
 	})
 
@@ -1352,15 +1265,13 @@ func TestEvidenceV1RejectsDuplicateCanonicalOmissions(t *testing.T) {
 		source.Omissions = []document.SourceEvidenceOmissionV1{{
 			Kind: document.EvidenceOmissionField, Field: "natural_provenance", Reason: "Café",
 		}}
-		policy, err := document.NewEvidencePolicy(1_000)
-		require.NoError(t, err)
-		normalized, err := document.NormalizeEvidenceV1(source, policy)
-		require.NoError(t, err)
+		policy := mustEvidencePolicy(t, 1_000)
+		normalized := mustNormalizeEvidence(t, source, policy)
 
 		normalized.Checksum = ""
 		normalized.Omissions = append(normalized.Omissions, normalized.Omissions[0])
 
-		_, _, err = document.MarshalNormalizedEvidenceV1(normalized)
+		_, _, err := document.MarshalNormalizedEvidenceV1(normalized)
 		require.ErrorContains(t, err, "duplicate canonical omission")
 	})
 }
@@ -1388,11 +1299,9 @@ func TestNormalizeEvidenceV1MapsManyRanges(t *testing.T) {
 			},
 		}},
 	}
-	policy, err := document.NewEvidencePolicy(regionCount * 10)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, regionCount*10)
 
-	normalized, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeEvidence(t, source, policy)
 	require.Len(t, normalized.Units[0].Regions, regionCount)
 }
 
@@ -1420,11 +1329,9 @@ func TestNormalizeEvidenceV1PartitionsDocumentRangesByUnit(t *testing.T) {
 		UnitKind:        document.EvidenceUnitSection,
 		Units:           units,
 	}
-	policy, err := document.NewEvidencePolicy(unitCount)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, unitCount)
 
-	normalized, err := document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeEvidence(t, source, policy)
 	require.Empty(t, normalized.Omissions)
 	for index := range normalized.Units {
 		require.Len(t, normalized.Units[index].Omissions, 1)

@@ -26,8 +26,7 @@ func checkAuditAdvancementPostgres(t *testing.T) {
 			known[record.digest] = true
 		}
 	}
-	moved, _, err := source.Move(ctx, child.ID, *child.ParentID, "advanced", child.Revision)
-	require.NoError(t, err)
+	moved := mustMove(t, source, child.ID, *child.ParentID, "advanced", child.Revision)
 	require.NoError(t, source.ValidateMetadata(ctx))
 	want, err := source.AuditStatus(ctx, &child.ID)
 	require.NoError(t, err)
@@ -56,8 +55,7 @@ func checkAuditAdvancementPostgres(t *testing.T) {
 	require.NotNil(t, mutation.index.operationID)
 	mutationHash, err := audit.DigestHex(mutation.digest)
 	require.NoError(t, err)
-	parent, err := source.NodeByID(ctx, *child.ParentID)
-	require.NoError(t, err)
+	parent := mustNode(t, source, *child.ParentID)
 
 	// Supply the native rename's resulting node projections. Complete PostgreSQL
 	// move operations still need the remaining catalogs and their maintenance.

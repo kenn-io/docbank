@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
 	"fmt"
 	"os"
 	"os/exec"
@@ -162,10 +161,8 @@ func TestDaemonPDFTextProcessing(t *testing.T) {
 			}
 			query := "needle"
 			require.NoError(t, os.WriteFile(path, data, 0600))
-			_, err := runCLI(t, "add", path, "--dest", "/pdfs")
-			require.NoError(t, err)
-			node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/pdfs/" + test.name + ".pdf"}})
-			require.NoError(t, err)
+			mustCLI(t, "add", path, "--dest", "/pdfs")
+			node := resolveNode(t, daemon, "/pdfs/"+test.name+".pdf")
 			selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "pdf"}
 			plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 			require.NoError(t, err)
@@ -178,10 +175,7 @@ func TestDaemonPDFTextProcessing(t *testing.T) {
 			status, err := daemon.ProcessingStatus(t.Context(), job.ID)
 			require.NoError(t, err)
 			require.Equal(t, "completed", status.State)
-			coverageJSON, err := runCLI(t, "processing", "coverage", selector.ContentVersionID, "--profile", "pdf", "--json")
-			require.NoError(t, err)
-			var coverage processingCoverageOutput
-			require.NoError(t, json.Unmarshal([]byte(coverageJSON), &coverage))
+			coverage := cliJSON[processingCoverageOutput](t, "processing", "coverage", selector.ContentVersionID, "--profile", "pdf", "--json")
 			require.Equal(t, "complete", coverage.Coverage.Renditions.State)
 			stream, err := daemon.RenditionForSelector(t.Context(), selector, 1<<20)
 			require.NoError(t, err)
@@ -240,8 +234,7 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 	} {
 		path := filepath.Join(t.TempDir(), input.name)
 		require.NoError(t, os.WriteFile(path, input.data, 0600))
-		_, err := runCLI(t, "add", path, "--dest", "/concurrent")
-		require.NoError(t, err)
+		mustCLI(t, "add", path, "--dest", "/concurrent")
 	}
 	source, err := daemon.API().ResolvePath(ctx, &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/concurrent/source.pdf"}})
 	require.NoError(t, err)
@@ -317,16 +310,13 @@ func TestDaemonAutomaticPDFText(t *testing.T) {
 			waitForDaemon(t, home)
 			require.NoError(t, os.WriteFile(path, data, 0600))
 			if !test.existing {
-				_, err := runCLI(t, "document", "add", path, "--dest", "/pdfs")
-				require.NoError(t, err)
+				mustCLI(t, "document", "add", path, "--dest", "/pdfs")
 			}
 			// Drain real PDF work without making host CPU speed a correctness assertion.
 			settleDaemon(t)
-			out, err := runCLI(t, "search", "distinctivequartz", "--mode", "lexical")
-			require.NoError(t, err)
+			out := mustCLI(t, "search", "distinctivequartz", "--mode", "lexical")
 			require.Contains(t, out, "/pdfs/source.pdf")
-			out, err = runCLI(t, "rendition", "window", "/pdfs/source.pdf")
-			require.NoError(t, err)
+			out = mustCLI(t, "rendition", "window", "/pdfs/source.pdf")
 			require.Contains(t, out, "distinctivequartz on page two")
 		})
 	}
@@ -363,7 +353,6 @@ func TestDaemonWindowRetainedPDFProfiles(t *testing.T) {
 	waitForDaemon(t, home)
 	settleDaemon(t)
 	id := fmt.Sprintf("id:%d", node.ID)
-	output, err := runCLI(t, "rendition", "window", id, "--profile", "archive")
-	require.NoError(t, err)
+	output := mustCLI(t, "rendition", "window", id, "--profile", "archive")
 	require.Contains(t, output, "retained distinctive text")
 }

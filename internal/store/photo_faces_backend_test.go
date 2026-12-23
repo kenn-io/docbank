@@ -3,6 +3,7 @@ package store
 import (
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
@@ -19,10 +20,8 @@ func checkPhotoFaceMetadataPostgres(t *testing.T) {
 		Box:  document.FaceBox{X: .1, Y: .1, Width: .2, Height: .2},
 		Roll: new(0.0), Facing: new(.9), EyesOpen: new(true), Smile: new(false),
 	}))
-	manualID, err := newUUIDv4()
-	require.NoError(t, err)
-	_, _, err = fixture.s.CreatePhotoFace(ctx, fixture.version, manualID, document.FaceBox{X: .7, Y: .7, Width: .2, Height: .2}, "")
-	require.NoError(t, err)
+	manualID := uuid.NewString()
+	mustPhotoFace(t, fixture.s, fixture.version, manualID, document.FaceBox{X: .7, Y: .7, Width: .2, Height: .2}, "")
 	copyStoreCatalogFixture(t, fixture.s, setup, postgresEnrollmentCatalogs)
 
 	var faces []metadataPhotoFace

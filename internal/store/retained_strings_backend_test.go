@@ -56,8 +56,7 @@ func seedNULXMP(t *testing.T, s *Store) *Store {
 	work, _, err := s.ClassifyPhotoXMP(t.Context(), raw.ID)
 	require.NoError(t, err)
 	sidecar := work.Sidecar.Node
-	run, err := s.BeginIngest(t.Context(), "photo-import", "outside metadata")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "photo-import", "outside metadata")
 	_, _, err = s.IngestFileWithMembership(t.Context(), run, s.RootID(), sidecar.Name, sidecar.BlobHash, sidecar.Size, "application/rdf+xml", "/source\x00/capture.xmp", "")
 	require.NoError(t, err)
 	work, _, err = s.ClassifyPhotoXMP(t.Context(), raw.ID)
@@ -111,8 +110,7 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 		revoked, err := s.HasConsentRevocation(t.Context(), request.Principal, request.Scope)
 		require.NoError(t, err)
 		require.False(t, revoked)
-		_, err = s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{Principal: request.Principal, Scope: request.Scope})
-		require.NoError(t, err)
+		revokeConsentFor(t, s, request)
 		revoked, err = s.HasConsentRevocation(t.Context(), request.Principal, request.Scope)
 		require.NoError(t, err)
 		require.True(t, revoked)
@@ -209,8 +207,7 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 
 func seedNULSnapshot(t *testing.T, s *Store) *Store {
 	t.Helper()
-	node, err := s.CreateFile(t.Context(), s.RootID(), "snapshot.txt", fakeHash("b7"), 9, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "snapshot.txt", fakeHash("b7"), 9, "text/plain")
 	id, err := newUUIDv4()
 	require.NoError(t, err)
 	_, err = s.SealCollectionSnapshot(t.Context(), SnapshotSealRequest{SnapshotID: id, Members: []CollectionSnapshotMember{{Ordinal: 1, OccurrenceID: "occurrence\x00id", NodeID: node.ID, ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size, FamilyID: "occurrence\x00id", FamilyOrder: 1, DisplayName: "display\x00name", FrozenFieldsJSON: "{}", DocumentKind: "kind\x00value", Representations: []CollectionSnapshotRepresentation{{OccurrenceID: "occurrence\x00id", Role: "custom\x00role", Status: roleAvailable, TextAuthority: "none", ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size, MediaType: "media\x00type"}}}}})
@@ -260,8 +257,7 @@ func seedNULProcessing(t *testing.T, s *Store) *Store {
 	request.Authorization.Scope = "scope\x00value"
 
 	grantRenditionJobConsent(t, s, request)
-	_, _, err := s.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueRendition(t, s, request)
 	require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), CurrentRenditionRoot{ID: "retained\x00build", Kind: RenditionRootRetention, TargetKind: RenditionRootBuild, TargetID: build.ID, FencingToken: 1, RecordedAt: build.CompletedAt}))
 	return s
 }
@@ -309,16 +305,14 @@ var retainedMIMETypes = []string{"text/\x00plain", "message/rfc822\x00suffix", "
 func seedNULMIME(t *testing.T, s *Store) *Store {
 	t.Helper()
 	for i, mime := range retainedMIMETypes {
-		_, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("mime-%d.jpg", i), fakeHash(fmt.Sprintf("%02x", 20+i)), 9, mime)
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), fmt.Sprintf("mime-%d.jpg", i), fakeHash(fmt.Sprintf("%02x", 20+i)), 9, mime)
 	}
 	return s
 }
 func checkNULMIME(t *testing.T, s *Store) {
 	t.Helper()
 	for i, mime := range retainedMIMETypes {
-		node, err := s.NodeByPath(t.Context(), fmt.Sprintf("/mime-%d.jpg", i))
-		require.NoError(t, err)
+		node := mustNodeAt(t, s, fmt.Sprintf("/mime-%d.jpg", i))
 		require.Equal(t, mime, node.MimeType)
 		history, err := s.ContentVersionViewByID(t.Context(), node.ID, node.CurrentVersionID)
 		require.NoError(t, err)
@@ -368,8 +362,7 @@ func seedNULEvents(t *testing.T, s *Store) *Store {
 }
 func checkNULEvents(t *testing.T, s *Store) {
 	t.Helper()
-	node, err := s.NodeByPath(t.Context(), "/events.txt")
-	require.NoError(t, err)
+	node := mustNodeAt(t, s, "/events.txt")
 	view, err := s.DocumentEventsForVersion(t.Context(), node.CurrentVersionID)
 	require.NoError(t, err)
 	require.Len(t, view.Events.Events, 1)
@@ -381,12 +374,10 @@ func checkNULEvents(t *testing.T, s *Store) {
 
 func seedNULWatch(t *testing.T, s *Store) *Store {
 	t.Helper()
-	run, err := s.BeginIngest(t.Context(), "watch", "watch\x00name")
+	run := mustIngestRun(t, s, "watch", "watch\x00name")
+	_, err := s.IngestFileExact(t.Context(), run, s.RootID(), "watched.txt", fakeHash("c6"), 9, "text/plain", "folder\x00/file.txt", "")
 	require.NoError(t, err)
-	_, err = s.IngestFileExact(t.Context(), run, s.RootID(), "watched.txt", fakeHash("c6"), 9, "text/plain", "folder\x00/file.txt", "")
-	require.NoError(t, err)
-	run, err = s.BeginIngest(t.Context(), "watch", "push-test")
-	require.NoError(t, err)
+	run = mustIngestRun(t, s, "watch", "push-test")
 	_, err = s.IngestFileExact(t.Context(), run, s.RootID(), "cursor.txt", fakeHash("c7"), 9, "text/plain", "folder\x00/file.txt", "")
 	require.NoError(t, err)
 	return s
@@ -403,8 +394,7 @@ func checkNULWatch(t *testing.T, s *Store) {
 	target, err := s.WatchTarget(t.Context(), "watch\x00name", "folder\x00/file.txt")
 	require.NoError(t, err)
 	require.Equal(t, "watched.txt", target.Name)
-	node, err := s.NodeByPath(t.Context(), "/watched.txt")
-	require.NoError(t, err)
+	node := mustNodeAt(t, s, "/watched.txt")
 	_, err = s.RebindWatchedSource(t.Context(), "watch\x00name", "folder\x00/file.txt", "new\x00/file.txt", node.ID)
 	require.NoError(t, err)
 	target, err = s.WatchTarget(t.Context(), "watch\x00name", "new\x00/file.txt")
@@ -452,8 +442,7 @@ func checkNULPackageHeader(t *testing.T, s *Store) {
 }
 func seedNULPreview(t *testing.T, s *Store) *Store {
 	t.Helper()
-	node, err := s.CreateFile(t.Context(), s.RootID(), "preview.txt", fakeHash("a5"), 9, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "preview.txt", fakeHash("a5"), 9, "text/plain")
 	raw, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{ContractVersion: document.VisualPreviewContractV1, SourceSHA256: node.BlobHash, Recipe: visualPreviewRecipe(), State: document.VisualPreviewUnsupported, Failure: &document.VisualPreviewFailureV1{Code: "unsupported_media_type", Detail: "reason\x00detail"}})
 	require.NoError(t, err)
 	_, err = s.PublishVisualPreview(t.Context(), node.CurrentVersionID, raw, nil)
@@ -462,8 +451,7 @@ func seedNULPreview(t *testing.T, s *Store) *Store {
 }
 func checkNULPreview(t *testing.T, s *Store) {
 	t.Helper()
-	node, err := s.NodeByPath(t.Context(), "/preview.txt")
-	require.NoError(t, err)
+	node := mustNodeAt(t, s, "/preview.txt")
 	view, err := s.ContentVersionVisualPreview(t.Context(), node.CurrentVersionID)
 	require.NoError(t, err)
 	require.Equal(t, "reason\x00detail", view.Generation.Preview.Failure.Detail)

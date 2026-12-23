@@ -21,8 +21,7 @@ func TestCaptureReservesScheduledTagAndChecksOwner(t *testing.T) {
 	require.ErrorIs(t, err, backupapp.ErrReservedScheduledTag)
 	_, err = os.Stat(filepath.Join(path, "docbank-owner"))
 	require.ErrorIs(t, err, os.ErrNotExist)
-	manual, err := backupapp.Create(t.Context(), repo, "test", fixture.metadata, fixture.blobs, backup.CreateOptions{Tag: "docbank:scheduled"})
-	require.NoError(t, err)
+	manual := mustBackup(t, repo, "test", fixture.metadata, fixture.blobs, backup.CreateOptions{Tag: "docbank:scheduled"})
 	require.Equal(t, "docbank:scheduled", manual.Options.Tag)
 	claim, err := backupapp.PreviewRepositoryClaim(t.Context(), repo, fixture.metadata)
 	require.NoError(t, err)
@@ -86,8 +85,7 @@ func TestUnmarkedHistoryRequiresReviewedClaim(t *testing.T) {
 	reopened, err := backup.Open(path)
 	require.NoError(t, err)
 	require.Equal(t, 1, reopened.Config().MinReaderVersion)
-	_, err = backupapp.Create(t.Context(), repo, "test", fixture.metadata, fixture.blobs, backup.CreateOptions{})
-	require.NoError(t, err)
+	mustBackup(t, repo, "test", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	points, err := repo.ListSnapshots()
 	require.NoError(t, err)
 	require.Len(t, points, 3)
@@ -95,10 +93,8 @@ func TestUnmarkedHistoryRequiresReviewedClaim(t *testing.T) {
 
 func TestRestoredVaultMustClaimRepositoryBeforeCapture(t *testing.T) {
 	fixture := newArchiveFixture(t)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	manifest, err := backupapp.Create(t.Context(), repo, "test", fixture.metadata, fixture.blobs, backup.CreateOptions{})
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	manifest := mustBackup(t, repo, "test", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	restoredStore, restoredBlobs := restoredCopy(t, repo)
 	require.Equal(t, fixture.metadata.VaultID(), restoredStore.VaultID())
 
@@ -115,7 +111,7 @@ func TestRestoredVaultMustClaimRepositoryBeforeCapture(t *testing.T) {
 		return files
 	}
 	before := repositoryFiles()
-	_, err = backupapp.Create(t.Context(), repo, "test", restoredStore, restoredBlobs, backup.CreateOptions{})
+	_, err := backupapp.Create(t.Context(), repo, "test", restoredStore, restoredBlobs, backup.CreateOptions{})
 	require.ErrorIs(t, err, backupapp.ErrRepositoryClaimRequired)
 	require.Equal(t, before, repositoryFiles())
 	preview, err := backupapp.PreviewRepositoryClaim(t.Context(), repo, restoredStore)
@@ -125,8 +121,7 @@ func TestRestoredVaultMustClaimRepositoryBeforeCapture(t *testing.T) {
 	require.Equal(t, manifest.CreatedAt, preview.NewestAt)
 	_, err = backupapp.ClaimRepository(t.Context(), repo, restoredStore, preview.Fingerprint)
 	require.NoError(t, err)
-	_, err = backupapp.Create(t.Context(), repo, "test", restoredStore, restoredBlobs, backup.CreateOptions{})
-	require.NoError(t, err)
+	mustBackup(t, repo, "test", restoredStore, restoredBlobs, backup.CreateOptions{})
 
 	// The original installation no longer captures into the claimed repository.
 	before = repositoryFiles()
@@ -140,13 +135,9 @@ func TestRestoredVaultMustClaimRepositoryBeforeCapture(t *testing.T) {
 func restoredCopy(t *testing.T, repo *backup.Repo) (*store.Store, *blob.Store) {
 	t.Helper()
 	target := filepath.Join(t.TempDir(), "restored")
-	_, err := backupapp.Restore(t.Context(), repo, "test", backup.RestoreOptions{TargetDir: target})
-	require.NoError(t, err)
-	restored, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver())
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(restored), filepath.Join(target, "blobs"))
-	require.NoError(t, err)
+	mustRestoreBackup(t, repo, "test", backup.RestoreOptions{TargetDir: target})
+	restored := openRestored(t, target)
+	blobs := mustBlobs(t, store.NewPackCatalog(restored), filepath.Join(target, "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	return restored, blobs
 }
@@ -155,10 +146,8 @@ func restoredCopy(t *testing.T, repo *backup.Repo) (*store.Store, *blob.Store) {
 // Not parallel: it replaces the package capture hook.
 func TestCaptureRefusesTakeoverBeforeRepositoryLock(t *testing.T) {
 	fixture := newArchiveFixture(t)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backupapp.Create(t.Context(), repo, "test", fixture.metadata, fixture.blobs, backup.CreateOptions{})
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	mustBackup(t, repo, "test", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	restored, _ := restoredCopy(t, repo)
 	claimed := false
 	backupapp.SetBeforeCaptureLock(t, func() {
@@ -171,7 +160,7 @@ func TestCaptureRefusesTakeoverBeforeRepositoryLock(t *testing.T) {
 		_, err = backupapp.ClaimRepository(t.Context(), repo, restored, preview.Fingerprint)
 		require.NoError(t, err)
 	})
-	_, err = backupapp.Create(t.Context(), repo, "test", fixture.metadata, fixture.blobs, backup.CreateOptions{})
+	_, err := backupapp.Create(t.Context(), repo, "test", fixture.metadata, fixture.blobs, backup.CreateOptions{})
 	require.ErrorIs(t, err, backupapp.ErrRepositoryClaimRequired)
 	require.True(t, claimed)
 	points, err := repo.ListSnapshots()

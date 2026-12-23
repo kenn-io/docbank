@@ -280,9 +280,7 @@ func TestExportRejectsSavedPhotoSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	response, body := do(t, ts, http.MethodPost, "/api/v1/saved-queries/"+saved.ID+"/runs",
 		map[string]string{"If-Match": `"1"`}, map[string]any{"photos": true})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var result api.SavedQueryRunResult
-	require.NoError(t, json.Unmarshal([]byte(body), &result))
+	result := decodeReply[api.SavedQueryRunResult](t, http.StatusOK, response, body)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/exports/sources", nil,
 		bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "snapshot", SnapshotID: result.Snapshot.SnapshotID, MemberHash: result.Snapshot.MemberHash})
 	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
@@ -297,17 +295,13 @@ func TestExportSavedQueryRetryDoesNotRerunChangedDefinition(t *testing.T) {
 	require.NoError(t, err)
 	request := bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "saved_query", SavedQueryID: saved.ID, SavedQueryRevision: saved.Revision}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/exports/sources", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var first bundle.Source
-	require.NoError(t, json.Unmarshal([]byte(body), &first))
+	first := decodeReply[bundle.Source](t, http.StatusOK, response, body)
 	require.Equal(t, 1, first.Total)
 	_, err = s.UpdateSavedQuery(t.Context(), saved.ID, saved.Revision, store.SavedQueryPatch{Payload: new([]byte(`{"text":"nothingmatches"}`))})
 	require.NoError(t, err)
 	createFileWithContent(t, ts, s, "/second.txt", "second synthetic")
 	response, body = do(t, ts, http.MethodPost, "/api/v1/exports/sources", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var retry bundle.Source
-	require.NoError(t, json.Unmarshal([]byte(body), &retry))
+	retry := decodeReply[bundle.Source](t, http.StatusOK, response, body)
 	require.Equal(t, first, retry)
 	var backup bytes.Buffer
 	require.NoError(t, s.ExportMetadata(t.Context(), &backup))
@@ -331,13 +325,9 @@ func TestExportBrowserOwnersReleaseAndRevocationFenceJobs(t *testing.T) {
 	first, second := issueWebSession(t, ts), issueWebSession(t, ts)
 	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: first}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/exports/sources", headers, bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{n.ID}})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var source bundle.Source
-	require.NoError(t, json.Unmarshal([]byte(body), &source))
+	source := decodeReply[bundle.Source](t, http.StatusOK, response, body)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/exports/plans", headers, bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var plan bundle.Plan
-	require.NoError(t, json.Unmarshal([]byte(body), &plan))
+	plan := decodeReply[bundle.Plan](t, http.StatusOK, response, body)
 	for _, suffix := range []string{"", "/problems"} {
 		path := "/api/v1/exports/plans/" + plan.ID + suffix
 		response, body = do(t, ts, http.MethodGet, path, headers, nil)
@@ -350,9 +340,7 @@ func TestExportBrowserOwnersReleaseAndRevocationFenceJobs(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, response.StatusCode, body)
 	}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/exports/jobs", headers, bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var job bundle.Job
-	require.NoError(t, json.Unmarshal([]byte(body), &job))
+	job := decodeReply[bundle.Job](t, http.StatusOK, response, body)
 	processed, err := worker.RunOne(t.Context())
 	require.NoError(t, err)
 	require.True(t, processed)

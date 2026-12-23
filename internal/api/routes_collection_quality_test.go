@@ -41,10 +41,7 @@ func TestCollectionQualityHTTPConfigurationAndCoverage(t *testing.T) {
 			ts, _ := newTestServer(t, func(d *api.Deps) { collectionCoverageConfig(d, tc.profiles...) })
 			imported := importCollection(t, ts.URL, ts.Client(), "manual.txt", "synthetic manual", nil)
 			for _, suffix := range []string{"", "/quality", "/members"} {
-				resp, body := get(t, ts, "/api/v1/collections/"+imported.IngestID+suffix+tc.query, nil)
-				require.Equal(t, http.StatusOK, resp.StatusCode, body)
-				var raw map[string]any
-				require.NoError(t, json.Unmarshal([]byte(body), &raw))
+				raw := getJSON[map[string]any](t, ts, "/api/v1/collections/"+imported.IngestID+suffix+tc.query)
 				collection := raw
 				if suffix != "" {
 					var ok bool
@@ -70,10 +67,7 @@ func TestCollectionQualityHTTPConfigurationAndCoverage(t *testing.T) {
 					assert.Nil(t, coverage["counts"])
 				}
 			}
-			resp, body := get(t, ts, "/api/v1/collections"+tc.query, nil)
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var page map[string]any
-			require.NoError(t, json.Unmarshal([]byte(body), &page))
+			page := getJSON[map[string]any](t, ts, "/api/v1/collections"+tc.query)
 			items, ok := page["items"].([]any)
 			require.True(t, ok)
 			require.Len(t, items, 1)

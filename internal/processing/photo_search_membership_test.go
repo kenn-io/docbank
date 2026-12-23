@@ -13,10 +13,8 @@ func TestSearchPhotosDropsHitRemovedBeforeAssetLookup(t *testing.T) {
 	t.Parallel()
 	x := newPhotoSearchFixture(t)
 	f := x.f
-	other, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "sunset-other.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
-	require.NoError(t, err)
-	asset, err := f.catalog.PhotoAssetForNode(t.Context(), other.ID)
-	require.NoError(t, err)
+	other := mustFile(t, f.catalog, f.catalog.RootID(), "sunset-other.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
+	asset := mustAssetOf(t, f.catalog, other.ID)
 	removed := false
 	lookup := func(ctx context.Context, nodeIDs []int64, collapseDuplicates bool) (map[int64]string, error) {
 		require.Contains(t, nodeIDs, f.node.ID)

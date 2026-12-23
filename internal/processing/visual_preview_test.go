@@ -32,7 +32,7 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/internal/blob"
+
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -40,11 +40,9 @@ import (
 func TestByteFirstPNGRefinementKeepsAnimatedPNGPreviewable(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	catalog, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, filepath.Join(root, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	source := syntheticAPNG(t, mediatest.PNG(4, 3, color.White))
 	ing := &ingest.Ingester{Store: catalog, Blobs: blobs}
@@ -71,10 +69,9 @@ func TestByteFirstPNGRefinementKeepsAnimatedPNGPreviewable(t *testing.T) {
 			assert.True(t, metadata.Animated)
 
 			digest := sha256.Sum256(storedBytes)
-			product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(storedBytes), VisualPreviewTarget{
+			product := mustVisualPreview(t, bytes.NewReader(storedBytes), VisualPreviewTarget{
 				SourceSHA256: hex.EncodeToString(digest[:]), Size: node.Size, MediaType: node.MimeType,
 			})
-			require.NoError(t, err)
 			assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 			require.NotNil(t, product.Preview.Output)
 			require.NotEmpty(t, product.Output)
@@ -90,12 +87,7 @@ func TestProduceVisualPreviewAppliesEXIFOrientation(t *testing.T) {
 	)
 	source := syntheticJPEGSegment(t, mediatest.JPEG(3, 2, color.White), 0xe1,
 		append([]byte("Exif\x00\x00"), tiff...))
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/jpeg",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/jpeg")
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 	require.NotNil(t, product.Preview.Output)
 	assert.Equal(t, 2, product.Preview.Output.Width)
@@ -118,13 +110,7 @@ func TestVisualPreviewPreservesHighDensityDetail(t *testing.T) {
 func TestProduceVisualPreviewAcceptsJPEGMediaTypeParameters(t *testing.T) {
 	t.Parallel()
 	source := mediatest.JPEG(3, 2, color.White)
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)),
-		MediaType: "IMAGE/JPEG; charset=utf-8",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "IMAGE/JPEG; charset=utf-8")
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 	require.NotNil(t, product.Preview.Output)
 	assert.Equal(t, "image/jpeg", product.Preview.Output.MediaType)
@@ -145,13 +131,7 @@ func TestProduceVisualPreviewAcceptsPNGAndFlattensTransparency(t *testing.T) {
 	var encoded bytes.Buffer
 	require.NoError(t, png.Encode(&encoded, canvas))
 	source := encoded.Bytes()
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)),
-		MediaType: "IMAGE/PNG; charset=utf-8",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "IMAGE/PNG; charset=utf-8")
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 	require.NotNil(t, product.Preview.Output)
 	assert.Equal(t, 64, product.Preview.Output.Width)
@@ -221,18 +201,16 @@ func TestProduceVisualPreviewAppliesPNGEXIFOrientation(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			digest := sha256.Sum256(test.source)
-			product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(test.source), VisualPreviewTarget{
+			product := mustVisualPreview(t, bytes.NewReader(test.source), VisualPreviewTarget{
 				SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(test.source)), MediaType: "image/png",
 			})
-			require.NoError(t, err)
 			assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 			require.NotNil(t, product.Preview.Output)
 			assert.Equal(t, test.width, product.Preview.Output.Width)
 			assert.Equal(t, test.height, product.Preview.Output.Height)
 			if strings.Contains(name, "wins") && name != "oversized first trailing wins" {
 				input := photoRenderInput(test.source, "image/png")
-				output, receipt, err := renderPhotoExport(t.Context(), test.source, input, bundle.PhotoRenderProfile{Format: "png"})
-				require.NoError(t, err)
+				output, receipt := mustPhotoExport(t, test.source, input, bundle.PhotoRenderProfile{Format: "png"})
 				require.Equal(t, test.width, receipt.Width)
 				require.Equal(t, test.height, receipt.Height)
 				decoded, err := png.Decode(bytes.NewReader(output))
@@ -297,13 +275,7 @@ func TestProduceVisualPreviewUsesGIFPrimaryFrame(t *testing.T) {
 	assert.Equal(t, [4]uint32{}, [4]uint32{red, green, blue, alpha})
 	red, green, blue, alpha = decoded.image.At(32, 16).RGBA()
 	assert.Equal(t, [4]uint32{0, 0, 0, 65535}, [4]uint32{red, green, blue, alpha})
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)),
-		MediaType: "IMAGE/GIF; charset=utf-8",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "IMAGE/GIF; charset=utf-8")
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 	require.NotNil(t, product.Preview.Output)
 	assert.Equal(t, 64, product.Preview.Output.Width)
@@ -323,13 +295,7 @@ func TestProduceVisualPreviewUsesGIFPrimaryFrame(t *testing.T) {
 func TestProduceVisualPreviewAcceptsWebP(t *testing.T) {
 	t.Parallel()
 	source := mustDecodeWebP(t)
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)),
-		MediaType: "IMAGE/WEBP; charset=utf-8",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "IMAGE/WEBP; charset=utf-8")
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 	require.NotNil(t, product.Preview.Output)
 	assert.Equal(t, 75, product.Preview.Output.Width)
@@ -349,10 +315,9 @@ func TestProduceVisualPreviewAcceptsTIFFCameraRAW(t *testing.T) {
 		"image/x-nikon-nef",
 	} {
 		t.Run(mediaType, func(t *testing.T) {
-			product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
+			product := mustVisualPreview(t, bytes.NewReader(source), VisualPreviewTarget{
 				SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: mediaType,
 			})
-			require.NoError(t, err)
 			assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 			require.NotNil(t, product.Preview.Output)
 			assert.Equal(t, 2, product.Preview.Output.Width)
@@ -367,12 +332,7 @@ func TestProduceVisualPreviewAcceptsSingleStripDNGPreview(t *testing.T) {
 	source := mediatest.TIFFWithEmbeddedJPEG(1, mediatest.TIFFJPEGPreview{
 		Data: preview, SingleStrip: true,
 	})
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/x-adobe-dng",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/x-adobe-dng")
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 	require.NotNil(t, product.Preview.Output)
 	assert.Equal(t, 3, product.Preview.Output.Width)
@@ -384,12 +344,7 @@ func TestProduceVisualPreviewFallsBackToSmallerUsableCameraRAWPreview(t *testing
 	preview := mediatest.JPEG(3, 2, color.White)
 	invalid := make([]byte, len(preview)+1)
 	source := mediatest.TIFFWithEmbeddedJPEG(1, mediatest.TIFFJPEGPreview{Data: preview}, mediatest.TIFFJPEGPreview{Data: invalid})
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/x-nikon-nef",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/x-nikon-nef")
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 	require.NotNil(t, product.Preview.Output)
 	assert.Equal(t, 3, product.Preview.Output.Width)
@@ -402,12 +357,7 @@ func TestProduceVisualPreviewUsesCandidateCameraRAWOrientation(t *testing.T) {
 	source := mediatest.TIFFWithEmbeddedJPEG(6, mediatest.TIFFJPEGPreview{
 		Data: preview, Orientation: 1,
 	})
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/x-nikon-nef",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/x-nikon-nef")
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 	require.NotNil(t, product.Preview.Output)
 	assert.Equal(t, 4, product.Preview.Output.Width)
@@ -417,12 +367,7 @@ func TestProduceVisualPreviewUsesCandidateCameraRAWOrientation(t *testing.T) {
 func TestProduceVisualPreviewAcceptsRAF(t *testing.T) {
 	t.Parallel()
 	source := syntheticRAF()
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/x-fuji-raf",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/x-fuji-raf")
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 	require.NotNil(t, product.Preview.Output)
 	assert.Equal(t, 30, product.Preview.Output.Width)
@@ -432,12 +377,7 @@ func TestProduceVisualPreviewAcceptsRAF(t *testing.T) {
 func TestProduceVisualPreviewRecordsMissingCameraRAWPreview(t *testing.T) {
 	t.Parallel()
 	source := syntheticTIFFRoot([]syntheticTIFFEntry{tiffShort(0x0112, 1)})
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/x-nikon-nef",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/x-nikon-nef")
 	assert.Equal(t, document.VisualPreviewUnsupported, product.Preview.State)
 	require.NotNil(t, product.Preview.Failure)
 	assert.Equal(t, "embedded_preview_unavailable", product.Preview.Failure.Code)
@@ -448,12 +388,7 @@ func TestProduceVisualPreviewRecordsInvalidCameraRAWPreviewRange(t *testing.T) {
 	source := mediatest.TIFFWithEmbeddedJPEG(1, mediatest.TIFFJPEGPreview{Data: mediatest.JPEG(3, 2, color.White)})
 	previewIFD := int(binary.LittleEndian.Uint32(source[22:26]))
 	binary.LittleEndian.PutUint32(source[previewIFD+10:previewIFD+14], uint32(len(source)+1))
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/x-nikon-nef",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/x-nikon-nef")
 	assert.Equal(t, document.VisualPreviewFailed, product.Preview.State)
 	require.NotNil(t, product.Preview.Failure)
 	assert.Equal(t, "decode_failed", product.Preview.Failure.Code)
@@ -464,12 +399,7 @@ func TestProduceVisualPreviewAppliesWebPEXIFOrientation(t *testing.T) {
 	source := mustDecodeWebP(t)
 	source = syntheticExtendedWebP(t, source, 75, 100, visualPreviewWebPEXIF, "EXIF",
 		syntheticTIFF(42, []syntheticTIFFEntry{tiffShort(0x0112, 6)}, nil))
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/webp",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/webp")
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 	require.NotNil(t, product.Preview.Output)
 	assert.Equal(t, 100, product.Preview.Output.Width)
@@ -480,12 +410,7 @@ func TestProduceVisualPreviewRecordsTruncatedPNGFailure(t *testing.T) {
 	t.Parallel()
 	complete := mediatest.PNG(64, 48, color.White)
 	source := complete[:len(complete)-1]
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/png",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/png")
 	assert.Equal(t, document.VisualPreviewFailed, product.Preview.State)
 	require.NotNil(t, product.Preview.Failure)
 	assert.Equal(t, "decode_failed", product.Preview.Failure.Code)
@@ -510,12 +435,7 @@ func TestProduceVisualPreviewRecordsCorruptPNGCompressionFailure(t *testing.T) {
 		offset = end
 	}
 	require.True(t, corrupted)
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/png",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/png")
 	assert.Equal(t, document.VisualPreviewFailed, product.Preview.State)
 	require.NotNil(t, product.Preview.Failure)
 	assert.Equal(t, "decode_failed", product.Preview.Failure.Code)
@@ -543,12 +463,7 @@ func TestProduceVisualPreviewRejectsOversizedPNGDimensionsBeforeDecode(t *testin
 func TestProduceVisualPreviewRecordsMalformedJPEGFailure(t *testing.T) {
 	t.Parallel()
 	source := []byte{0xff, 0xd8, 0xff, 0xd9}
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/jpeg",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/jpeg")
 	assert.Equal(t, document.VisualPreviewFailed, product.Preview.State)
 	require.NotNil(t, product.Preview.Failure)
 	assert.Equal(t, "decode_failed", product.Preview.Failure.Code)
@@ -559,12 +474,7 @@ func TestProduceVisualPreviewRecordsTruncatedJPEGFailure(t *testing.T) {
 	t.Parallel()
 	complete := mediatest.JPEG(64, 48, color.RGBA{R: 220, G: 40, B: 20, A: 255})
 	source := complete[:len(complete)-1]
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/jpeg",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/jpeg")
 	assert.Equal(t, document.VisualPreviewFailed, product.Preview.State)
 	require.NotNil(t, product.Preview.Failure)
 	assert.Equal(t, "decode_failed", product.Preview.Failure.Code)
@@ -574,12 +484,7 @@ func TestProduceVisualPreviewRecordsTruncatedJPEGFailure(t *testing.T) {
 func TestProduceVisualPreviewRecordsMalformedGIFFailure(t *testing.T) {
 	t.Parallel()
 	source := []byte("GIF89a")
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/gif",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/gif")
 	assert.Equal(t, document.VisualPreviewFailed, product.Preview.State)
 	require.NotNil(t, product.Preview.Failure)
 	assert.Equal(t, "decode_failed", product.Preview.Failure.Code)
@@ -589,12 +494,7 @@ func TestProduceVisualPreviewRecordsMalformedGIFFailure(t *testing.T) {
 func TestProduceVisualPreviewRecordsMalformedWebPFailure(t *testing.T) {
 	t.Parallel()
 	source := []byte("RIFF\x04\x00\x00\x00WEBP")
-	digest := sha256.Sum256(source)
-
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
-		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: "image/webp",
-	})
-	require.NoError(t, err)
+	product := previewOf(t, source, "image/webp")
 	assert.Equal(t, document.VisualPreviewFailed, product.Preview.State)
 	require.NotNil(t, product.Preview.Failure)
 	assert.Equal(t, "decode_failed", product.Preview.Failure.Code)
@@ -1249,11 +1149,7 @@ func TestVisualPreviewJPEGDCAboveCeiling(t *testing.T) {
 			binary.BigEndian.PutUint16(header[frame+5:frame+7], uint16(test.height))
 			binary.BigEndian.PutUint16(header[frame+7:frame+9], uint16(test.width))
 			header = header[:bytes.Index(header, []byte{0xff, 0xda})+14]
-			digest := sha256.Sum256(header)
-			product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(header), VisualPreviewTarget{
-				SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(header)), MediaType: "image/jpeg",
-			})
-			require.NoError(t, err)
+			product := previewOf(t, header, "image/jpeg")
 			assert.Equal(t, document.VisualPreviewFailed, product.Preview.State)
 			require.NotNil(t, product.Preview.Failure)
 			if test.exceeds {
@@ -1379,3 +1275,12 @@ func TestVisualPreviewJPEGDCPanicFailsDurably(t *testing.T) {
 type panicReader struct{}
 
 func (*panicReader) Read([]byte) (int, error) { panic("injected decoder panic") }
+
+// previewOf produces the visual preview of source, described by its own digest.
+func previewOf(t *testing.T, source []byte, mediaType string) VisualPreviewProduct {
+	t.Helper()
+	digest := sha256.Sum256(source)
+	return mustVisualPreview(t, bytes.NewReader(source), VisualPreviewTarget{
+		SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: mediaType,
+	})
+}

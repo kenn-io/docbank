@@ -19,8 +19,7 @@ func TestRunCapabilityProbeProducesCompleteSanitizedAuthority(t *testing.T) {
 	policy := testPolicy(t, 1<<20, 10)
 	fixtureConfig := generatedProbeFixtureConfig(t)
 	transport := &testfixture.ProbeTransport{T: t, Model: defaultModel, ExtractHeader: true, ExtractFooter: true}
-	client, err := NewClient(policy, ClientConfig{APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: transport}})
-	require.NoError(t, err)
+	client := mustClient(t, policy, ClientConfig{APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: transport}})
 
 	manifest, err := RunCapabilityProbe(t.Context(), client, ProbeConfig{
 		Fixtures:   fixtureConfig,
@@ -50,8 +49,7 @@ func TestRunCapabilityProbeProducesCompleteSanitizedAuthority(t *testing.T) {
 		assert.Equal(t, ProbeStatusPassed, result.Status)
 		assert.Equal(t, UnitBoundProviderResponse, result.UnitBoundMethod)
 		assert.Zero(t, result.LocalUnits)
-		_, err = policy.Authorize(manifest, formatID)
-		require.NoError(t, err)
+		mustAuthorize(t, policy, manifest, formatID)
 	}
 	xlsx := findManifestResult(t, manifest, "xlsx")
 	assert.Equal(t, ProbeStatusPassed, xlsx.Status)
@@ -59,12 +57,10 @@ func TestRunCapabilityProbeProducesCompleteSanitizedAuthority(t *testing.T) {
 	assert.Zero(t, xlsx.LocalUnits)
 	t.Logf("xlsx status=%q unit_bound_method=%q local_units=%d", xlsx.Status, xlsx.UnitBoundMethod, xlsx.LocalUnits)
 
-	authorization, err := policy.Authorize(manifest, "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, manifest, "pdf")
 	assert.Equal(t, "pdf", authorization.Format().ID)
 	assert.NotEmpty(t, authorization.PolicyFingerprint())
-	_, err = policy.Authorize(manifest, "pptx")
-	require.NoError(t, err)
+	mustAuthorize(t, policy, manifest, "pptx")
 	_, err = policy.Authorize(manifest, "xlsx")
 	require.ErrorContains(t, err, "no enforceable unit bound")
 	_, err = policy.Authorize(manifest, "docx")
@@ -82,8 +78,7 @@ func TestRunCapabilityProbeProducesCompleteSanitizedAuthority(t *testing.T) {
 func TestDOCXRouteLeavesNativeProbeUnchanged(t *testing.T) {
 	policy := testPolicyWithRenderPDF(t, testRenderPDFPolicy(t, testMultipagePDF(1), nil), 1<<20, 10)
 	transport := &testfixture.ProbeTransport{T: t, Model: defaultModel, ExtractHeader: true, ExtractFooter: true}
-	client, err := NewClient(policy, ClientConfig{APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: transport}})
-	require.NoError(t, err)
+	client := mustClient(t, policy, ClientConfig{APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: transport}})
 	manifest, err := RunCapabilityProbe(t.Context(), client, ProbeConfig{
 		Fixtures:   generatedProbeFixtureConfig(t),
 		ObservedAt: time.Date(2026, 8, 17, 12, 0, 0, 0, time.UTC),
@@ -96,8 +91,7 @@ func TestDOCXRouteLeavesNativeProbeUnchanged(t *testing.T) {
 	assert.Equal(t, requestFingerprint(candidate, probeRequestOptions(
 		candidate, manifest.MaxUnits, policy.values.ExtractHeader, policy.values.ExtractFooter,
 	)), docx.RequestFingerprint)
-	authorization, err := policy.Authorize(manifest, "docx")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, manifest, "docx")
 	assert.Equal(t, UnitBoundLocalExact, authorization.method)
 }
 
@@ -119,11 +113,10 @@ func TestRunCapabilityProbeRecordsUnverifiedProviderBoundWithoutAuthority(t *tes
 				time.Sleep(time.Until(now))
 				policy := testPolicy(t, 1<<20, 10)
 				transport := &testfixture.ProbeTransport{T: t, Model: defaultModel, ExtractHeader: true, ExtractFooter: true, BoundMode: test.boundMode}
-				client, err := NewClient(policy, ClientConfig{
+				client := mustClient(t, policy, ClientConfig{
 					APIKey:     "synthetic-key",
 					HTTPClient: &http.Client{Transport: transport},
 				})
-				require.NoError(t, err)
 				manifest, err := RunCapabilityProbe(t.Context(), client, ProbeConfig{
 					Fixtures:   generatedProbeFixtureConfig(t),
 					ObservedAt: time.Date(2026, 8, 17, 0, 0, 0, 0, time.UTC),
@@ -174,11 +167,10 @@ func TestRunCapabilityProbeClassifiesSanitizedFailures(t *testing.T) {
 				time.Sleep(time.Until(now))
 				policy := testPolicy(t, 1<<20, 10)
 				transport := &testfixture.ProbeTransport{T: t, Model: defaultModel, ExtractHeader: true, ExtractFooter: true, FailureMode: test.mode}
-				client, err := NewClient(policy, ClientConfig{
+				client := mustClient(t, policy, ClientConfig{
 					APIKey:     "synthetic-key",
 					HTTPClient: &http.Client{Transport: transport},
 				})
-				require.NoError(t, err)
 				manifest, err := RunCapabilityProbe(t.Context(), client, ProbeConfig{
 					Fixtures: generatedProbeFixtureConfig(t), ObservedAt: time.Date(2026, 8, 17, 0, 0, 0, 0, time.UTC),
 				})
@@ -194,13 +186,12 @@ func TestRunCapabilityProbeClassifiesSanitizedFailures(t *testing.T) {
 func TestRunCapabilityProbePropagatesCancellation(t *testing.T) {
 	policy := testPolicy(t, 1<<20, 10)
 	transport := &testfixture.ProbeTransport{T: t, Model: defaultModel, ExtractHeader: true, ExtractFooter: true}
-	client, err := NewClient(policy, ClientConfig{
+	client := mustClient(t, policy, ClientConfig{
 		APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: transport},
 	})
-	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = RunCapabilityProbe(ctx, client, ProbeConfig{Fixtures: generatedProbeFixtureConfig(t)})
+	_, err := RunCapabilityProbe(ctx, client, ProbeConfig{Fixtures: generatedProbeFixtureConfig(t)})
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Zero(t, transport.Calls)
 }

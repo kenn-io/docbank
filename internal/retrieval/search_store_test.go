@@ -38,13 +38,11 @@ func TestRerankingOnlyRevalidatesCurrentCandidates(t *testing.T) {
 				require.NoError(t, err)
 			}}
 			provider := &stageReranker{}
-			searcher, err := NewSearcher(SearcherConfig{Backend: backend, Owner: "search-test", LeaseDuration: time.Minute,
+			searcher := mustSearcher(t, SearcherConfig{Backend: backend, Owner: "search-test", LeaseDuration: time.Minute,
 				Reranking: RerankingConfig{Enabled: true, Profile: RerankingProfile{ID: "reranking", MaxCandidates: 10},
 					Provider: provider, Authorizer: &stageAuthorizer{}, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}})
-			require.NoError(t, err)
-			report, err := searcher.Search(t.Context(), Query{Text: "needle", Mode: ModeLexical,
+			report := mustSearch(t, searcher, Query{Text: "needle", Mode: ModeLexical,
 				Scope: store.SearchOptions{UnderNodeID: ancestor.ID}})
-			require.NoError(t, err)
 			if change == "unchanged" || change == "ancestor moved" {
 				require.Len(t, report.Results, 1)
 				require.Len(t, provider.candidates, 1)
@@ -87,11 +85,9 @@ func TestExpandedSearchRefreshesPathsAfterAncestorMove(t *testing.T) {
 	require.NoError(t, err)
 	file, err := catalog.CreateFile(t.Context(), ancestor.ID, "needle.txt", strings.Repeat("a", 64), 1, "text/plain")
 	require.NoError(t, err)
-	searcher, err := NewSearcher(SearcherConfig{Backend: catalog, Owner: "search-test", LeaseDuration: time.Minute})
-	require.NoError(t, err)
+	searcher := mustSearcher(t, SearcherConfig{Backend: catalog, Owner: "search-test", LeaseDuration: time.Minute})
 	query := Query{Text: "needle", Mode: ModeLexical, Limit: 10}
-	report, err := searcher.Search(t.Context(), query)
-	require.NoError(t, err)
+	report := mustSearch(t, searcher, query)
 	require.Len(t, report.Results, 1)
 	assert.Equal(t, "/before/needle.txt", report.Results[0].Path)
 
@@ -126,10 +122,9 @@ func TestExpansionValidatesScopeBeforeAuthorizationAndProvider(t *testing.T) {
 	} {
 		authorizer := &stageAuthorizer{}
 		provider := &stageExpander{}
-		searcher, err := NewSearcher(SearcherConfig{Backend: catalog, Owner: "search-test", LeaseDuration: time.Minute,
+		searcher := mustSearcher(t, SearcherConfig{Backend: catalog, Owner: "search-test", LeaseDuration: time.Minute,
 			Expansion: ExpansionConfig{Enabled: true, Profile: ExpansionProfile{ID: "expansion", MaxVariants: 1},
 				Provider: provider, Authorizer: authorizer, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}})
-		require.NoError(t, err)
 
 		_, err = searcher.Search(t.Context(), Query{Text: "needle", Mode: ModeLexical, Scope: scope})
 		require.Error(t, err)
@@ -139,14 +134,12 @@ func TestExpansionValidatesScopeBeforeAuthorizationAndProvider(t *testing.T) {
 
 	authorizer := &stageAuthorizer{}
 	provider := &stageExpander{}
-	searcher, err := NewSearcher(SearcherConfig{Backend: catalog, Owner: "search-test", LeaseDuration: time.Minute,
+	searcher := mustSearcher(t, SearcherConfig{Backend: catalog, Owner: "search-test", LeaseDuration: time.Minute,
 		Expansion: ExpansionConfig{Enabled: true, Profile: ExpansionProfile{ID: "expansion", MaxVariants: 1},
 			Provider: provider, Authorizer: authorizer, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}})
-	require.NoError(t, err)
-	report, err := searcher.Search(t.Context(), Query{Text: "needle", Mode: ModeLexical,
+	report := mustSearch(t, searcher, Query{Text: "needle", Mode: ModeLexical,
 		Scope: store.SearchOptions{MIMEType: "Text/Plain", UnderNodeID: catalog.RootID(),
 			ModifiedSince: "2026-01-01T01:00:00+01:00"}})
-	require.NoError(t, err)
 	require.Len(t, report.Results, 1)
 	assert.Equal(t, 1, provider.calls)
 	require.Len(t, authorizer.operations, 1)
@@ -173,15 +166,12 @@ func TestSearchContentFirstModes(t *testing.T) {
 			stub.semantic[0].ContentVersionID = content.CurrentVersionID
 			stub.semantic[0].Path = "/notes.txt"
 			backend := &contentFirstSearchBackend{retrievalBackendStub: stub, catalog: catalog}
-			searcher, err := NewSearcher(SearcherConfig{Backend: backend, Encoders: &retrievalResolver{provider: provider}, Owner: "content-first-test", LeaseDuration: time.Minute})
-			require.NoError(t, err)
+			searcher := mustSearcher(t, SearcherConfig{Backend: backend, Encoders: &retrievalResolver{provider: provider}, Owner: "content-first-test", LeaseDuration: time.Minute})
 			query := Query{Text: "mercury", Mode: mode, Limit: 2, Scope: store.SearchOptions{ContentVersionIDs: []string{name.CurrentVersionID, content.CurrentVersionID}}, ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required", Authorization: retrievalAuthorization(descriptor)}
-			control, err := searcher.Search(t.Context(), query)
-			require.NoError(t, err)
+			control := mustSearch(t, searcher, query)
 			calls := provider.calls
 			query.ContentFirst = true
-			report, err := searcher.Search(t.Context(), query)
-			require.NoError(t, err)
+			report := mustSearch(t, searcher, query)
 			if mode == ModeSemantic {
 				require.Equal(t, control.Results, report.Results)
 				require.Equal(t, calls+1, provider.calls)

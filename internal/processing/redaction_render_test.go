@@ -20,11 +20,9 @@ import (
 func TestNativeRedactionRenderPhases(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
-	review, err := f.service.ResolveNativePDF(t.Context(), RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
-	require.NoError(t, err)
+	review := mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
 	request := RedactionRenderRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256}
 	for _, scenario := range []string{"success", "replaced PDF path", "changed verified PDF", "corrupt PDF", "cleanup failure", "PDF cap", "PNG cap", "ZIP cap"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -138,10 +136,9 @@ func TestNativeRedactionRenderPhases(t *testing.T) {
 		})
 	}
 	// Every failed operation must relinquish admission, not only delete its files.
-	_, err = f.service.ResolveNativePDF(t.Context(), RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
-	require.NoError(t, err)
+	mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
 	// Shutdown after a completed transfer must not turn success into a transport failure.
-	err = f.service.RenderNativePDF(t.Context(), request, runtime,
+	err := f.service.RenderNativePDF(t.Context(), request, runtime,
 		func(_ context.Context, reader io.Reader, _ RedactionArchive) error {
 			_, err := io.Copy(io.Discard, reader)
 			require.NoError(t, err)
@@ -159,12 +156,10 @@ func TestNativeRedactionRenderPhases(t *testing.T) {
 func TestRedactionOperationRenderCancellation(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "page", MapSHA256: prep.Map.SHA256, Pages: []int{1}}}}
 	request := RedactionResolveRequest{Preparation: prep, Masks: masks}
-	review, err := f.service.ResolveNativePDF(t.Context(), request, runtime)
-	require.NoError(t, err)
+	review := mustResolveNativePDF(t, f.service, request, runtime)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	entered := make(chan struct{})
@@ -181,7 +176,7 @@ func TestRedactionOperationRenderCancellation(t *testing.T) {
 	case err := <-done:
 		t.Fatalf("render stopped before delivery: %v", err)
 	}
-	_, err = f.service.ResolveNativePDF(t.Context(), request, runtime)
+	_, err := f.service.ResolveNativePDF(t.Context(), request, runtime)
 	busy, ok := errors.AsType[*NativePDFBusyError](err)
 	require.True(t, ok)
 	require.Equal(t, "render", busy.Operation)
@@ -190,8 +185,7 @@ func TestRedactionOperationRenderCancellation(t *testing.T) {
 	require.NoError(t, f.service.gate.MaintainContext(t.Context(), func() error { return nil }), "capture must end before transmission")
 	cancel()
 	require.ErrorIs(t, <-done, context.Canceled)
-	_, err = f.service.ResolveNativePDF(t.Context(), request, runtime)
-	require.NoError(t, err)
+	mustResolveNativePDF(t, f.service, request, runtime)
 	entries, err := os.ReadDir(f.service.spoolDirectory)
 	require.NoError(t, err)
 	require.Empty(t, entries)
