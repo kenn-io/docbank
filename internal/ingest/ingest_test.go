@@ -446,6 +446,20 @@ func TestDetectMimePreservesRecognizedZIPContainersWithEPUBSuffix(t *testing.T) 
 	}
 }
 
+func TestDetectMimeReadsPast512BytesForExtensionlessWordFile(t *testing.T) {
+	var content bytes.Buffer
+	archive := zip.NewWriter(&content)
+	for _, name := range []string{"[Content_Types].xml", "word/document.xml"} {
+		file, err := archive.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		require.NoError(t, err)
+		_, err = io.WriteString(file, strings.Repeat("x", 700))
+		require.NoError(t, err)
+	}
+	require.NoError(t, archive.Close())
+	require.Equal(t, "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		DetectMIME("attachment", content.Bytes()))
+}
+
 func TestDetectMimeUsesExtensionForUnknownBytes(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

@@ -26,7 +26,7 @@ func declaredFileType(extension string, head []byte) string {
 
 // sniffWindow keeps a PDF marker quoted past byte 512 from typing another file.
 func sniffWindow(extension string, head []byte) []byte {
-	if strings.EqualFold(extension, ".pdf") {
+	if strings.EqualFold(extension, ".pdf") || !mimetype.Detect(head).Is("application/pdf") {
 		return head
 	}
 	return head[:min(len(head), 512)]
