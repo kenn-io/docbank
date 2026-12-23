@@ -96,7 +96,13 @@ func TestMappingRejectsDuplicateSingleValueTargets(t *testing.T) {
 }
 
 func TestMappingRejectsNonPortableVolumeRoots(t *testing.T) {
-	for _, volume := range []string{".", ".."} {
+	for _, volume := range []string{"Acme Inc.", "Case:1"} {
+		raw := []byte(`{"contract":"loadfile-mapping/v1","columns":[],"volume_roots":{` + quoteJSON(volume) + `:"VOL001"}}`)
+		mapping, _, err := DecodeMapping(raw, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "VOL001", mapping.VolumeRoots[volume])
+	}
+	for _, volume := range []string{"", ".", ".."} {
 		raw := []byte(`{"contract":"loadfile-mapping/v1","columns":[],"volume_roots":{` + quoteJSON(volume) + `:"VOL001"}}`)
 		_, _, err := DecodeMapping(raw, nil)
 		require.ErrorIs(t, err, ErrInvalidMapping)
