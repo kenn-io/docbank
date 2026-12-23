@@ -916,6 +916,10 @@ func (w *renditionHTMLWriter) startListItem(attributes []html.Attribute) {
 	}
 	frame := &w.lists[len(w.lists)-1]
 	if frame.list.ordered {
+		// Counting on copies every digit, and a book may start at a huge number.
+		if !w.charge(int64(len(frame.next))) {
+			return
+		}
 		w.numberListItem(frame, attributes)
 		frame.next = incrementNonnegativeDecimal(frame.next)
 	}
