@@ -1176,6 +1176,7 @@ paths. Every subcommand accepts the exact current tag name, and commands that
 operate on an existing tag also accept its UUID. Tag names are Unicode
 NFC-normalized, case-sensitive, and mutable, and they cannot contain control
 characters. New tag names lose surrounding spaces and cannot be blank.
+Photo sidecar sync ignores blank keywords and leaves existing blank tags in place.
 Renaming a tag never changes its ID. Deleting a tag removes all
 assignments without deleting nodes or content, and recreating the same name
 allocates a different ID.
