@@ -280,7 +280,7 @@
         : draft.all_documents
           ? "All documents"
           : `${draft.collection_ids?.length ?? 0} import${draft.collection_ids?.length === 1 ? "" : "s"}`,
-      draft.profile || "Default profile",
+      draft.profile || "All text",
       draft.timezone || "UTC",
       coverageOptions.find((option) => option.value === draft.coverage_mode)?.label ?? "",
     ].join(" · "),
@@ -733,7 +733,7 @@
             id="report-profile"
             value={draft.profile ?? ""}
             oninput={(value) => (draft.profile = value)}
-            placeholder="Default"
+            placeholder="All searchable text"
             block
           />
         </div>
