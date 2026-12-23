@@ -71,12 +71,12 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 		Summary: "Rewrite eligible sparse packs and retire dead pack files",
 	}, func(ctx context.Context, in *struct {
 		Body struct {
-			MaxBytes     int64  `json:"max_bytes,omitzero" minimum:"0"`
-			MinAge       string `json:"min_age,omitzero" example:"24h"`
-			MinDeadBytes int64  `json:"min_dead_bytes,omitzero" minimum:"0"`
+			MaxBytes     int64   `json:"max_bytes,omitzero" minimum:"0"`
+			MinAge       *string `json:"min_age,omitzero" nullable:"false" example:"24h"`
+			MinDeadBytes int64   `json:"min_dead_bytes,omitzero" minimum:"0"`
 		}
 	}) (*storageRepackOutput, error) {
-		minAge, err := ParseAge(in.Body.MinAge)
+		minAge, err := ParseOptionalAge(in.Body.MinAge)
 		if err != nil {
 			return nil, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 		}
@@ -273,11 +273,11 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 		Summary: "Report (run=false) or hard-delete (run=true) trash roots",
 	}, func(ctx context.Context, in *struct {
 		Body struct {
-			OlderThan string `json:"older_than,omitzero" example:"30d"`
-			Run       bool   `json:"run,omitzero" default:"false"`
+			OlderThan *string `json:"older_than,omitzero" nullable:"false" example:"30d"`
+			Run       bool    `json:"run,omitzero" default:"false"`
 		}
 	}) (*emptyOutput, error) {
-		age, err := ParseAge(in.Body.OlderThan)
+		age, err := ParseOptionalAge(in.Body.OlderThan)
 		if err != nil {
 			return nil, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
 		}
