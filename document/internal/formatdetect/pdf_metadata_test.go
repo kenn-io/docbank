@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -197,13 +198,23 @@ func TestInspectPDFImageStreams(t *testing.T) {
 	}
 }
 
+func TestDetectLinearizedPDFWithBOM(t *testing.T) {
+	pdf, err := os.ReadFile("../../mistral/testdata/linearized-xref-stream.pdf")
+	require.NoError(t, err)
+	// Keep the xref offsets absolute by trading three padding bytes for the BOM.
+	data := append([]byte("\xef\xbb\xbf"), bytes.Replace(pdf, []byte("endobj\n   "), []byte("endobj\n"), 1)...)
+	require.Len(t, data, len(pdf))
+	_, err = formatdetect.DetectFormat(bytes.NewReader(data), int64(len(data)), "application/pdf")
+	require.NoError(t, err)
+}
+
 func TestDetectPDFLeadingBytes(t *testing.T) {
 	pdf := mediatest.PDFTextPages([]string{"synthetic text"}, false)
 	detect := func(data []byte) error {
 		_, err := formatdetect.DetectFormat(bytes.NewReader(data), int64(len(data)), "application/pdf")
 		return err
 	}
-	for _, prefix := range []string{"\n", "\xef\xbb\xbf", strings.Repeat("x", 1023)} {
+	for _, prefix := range []string{"\n", "\xef\xbb\xbf", strings.Repeat("x", 1019)} {
 		require.NoError(t, detect(append([]byte(prefix), pdf...)), "prefix length %d", len(prefix))
 	}
 	require.Error(t, detect(append(make([]byte, 1024), pdf...)))

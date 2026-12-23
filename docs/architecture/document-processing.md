@@ -171,8 +171,8 @@ instead of arbitrary access to the vault, and the outbound transport checks the
 declared origin and allowed network ranges when it establishes the actual
 connection.
 
-PDF format detection requires a versioned `%PDF-` header starting within the
-first 1024 bytes and a `startxref` within the final 64 KiB whose offset points
+PDF format detection requires a versioned header with the entire `%PDF-` marker within the
+first 1,024 bytes and a `startxref` within the final 64 KiB whose offset points
 backward to a recognized cross-reference table or stream. Each cross-reference read is capped
 at 4 KiB. A cross-reference table uses its own trailer when that trailer fits
 in the read, and the final trailer otherwise; either way, a complete trailer

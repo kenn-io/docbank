@@ -144,7 +144,7 @@ describe("detectMediaType", () => {
 
 describe("detectUploadMediaType", () => {
   it("recognizes a late PDF header only in a PDF upload", async () => {
-    const data = " ".repeat(1023) + "%PDF-1.7\n";
+    const data = " ".repeat(1019) + "%PDF-1.7\n";
     await expect(detectUploadMediaType(new File([data], "report.PDF"))).resolves.toBe(
       "application/pdf",
     );

@@ -134,7 +134,7 @@ func DetectFormatContext(ctx context.Context, reader io.ReaderAt, size int64, de
 
 // PDFHeaderOffset locates the PDF marker within the first 1024 bytes.
 func PDFHeaderOffset(data []byte) int {
-	return excludeTar(data, bytes.Index(data[:min(len(data), 1024+len("%PDF-")-1)], []byte("%PDF-")))
+	return excludeTar(data, bytes.Index(data[:min(len(data), 1024)], []byte("%PDF-")))
 }
 
 // A tar archive can put its first member's PDF header at byte 512.
@@ -380,7 +380,9 @@ func validPDFLinearizedStreamClosure(
 	beforeStartXRef []byte,
 	tailOffset int64,
 ) bool {
-	header, ok := tokenizePDF(prefix[:min(int64(len(prefix)), xrefOffset, maxPDFXRefBytes)])
+	end := min(int64(len(prefix)), xrefOffset, maxPDFXRefBytes)
+	start := min(int64(max(0, PDFHeaderOffset(prefix))), end)
+	header, ok := tokenizePDF(prefix[start:end])
 	if !ok || len(header) < 5 || header[2] != "obj" {
 		return false
 	}

@@ -76,7 +76,7 @@ func (r *switchingReadSeeker) Seek(offset int64, whence int) (int64, error) {
 
 func TestPutPDFPrefix(t *testing.T) {
 	t.Parallel()
-	data := append(bytes.Repeat([]byte(" "), 1023), "%PDF-1.7\n"...)
+	data := append(bytes.Repeat([]byte(" "), 1019), "%PDF-1.7\n"...)
 	_, prefix, err := hashPutSource(bytes.NewReader(data), io.Discard)
 	require.NoError(t, err)
 	got, err := putSourceMIME("report.pdf", prefix, "")

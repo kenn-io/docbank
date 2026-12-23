@@ -1,7 +1,6 @@
 package ingest
 
 import (
-	"bytes"
 	"mime"
 	"path/filepath"
 	"slices"
@@ -10,19 +9,8 @@ import (
 	"github.com/gabriel-vasile/mimetype"
 )
 
-// MIMESniffBytes includes a complete PDF marker starting at byte 1023.
-const MIMESniffBytes = 1024 + len("%PDF-") - 1
-
-func declaredFileType(extension string, head []byte) string {
-	if strings.EqualFold(extension, ".eml") {
-		return "message/rfc822"
-	}
-	// mimetype only searches for markers ending within the first 1024 bytes.
-	if len(head) > 1024 && strings.EqualFold(extension, ".pdf") && bytes.Contains(head[1020:min(len(head), MIMESniffBytes)], []byte("%PDF-")) {
-		return "application/pdf"
-	}
-	return ""
-}
+// MIMESniffBytes covers the full PDF marker search window.
+const MIMESniffBytes = 1024
 
 // sniffWindow keeps a PDF marker quoted past byte 512 from typing another file.
 func sniffWindow(extension string, head []byte) []byte {
@@ -47,8 +35,8 @@ func detectMimeWithExtension(
 	byExtension func(string) string,
 ) string {
 	extension := filepath.Ext(path)
-	if declared := declaredFileType(extension, head); declared != "" {
-		return declared
+	if strings.EqualFold(extension, ".eml") {
+		return "message/rfc822"
 	}
 
 	detected := mimetype.Detect(sniffWindow(extension, head))

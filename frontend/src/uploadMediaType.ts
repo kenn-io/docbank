@@ -1,5 +1,5 @@
 const pdfMarker = "%PDF-";
-const uploadMediaSniffBytes = 1024 + pdfMarker.length - 1;
+const uploadMediaSniffBytes = 1024;
 const mediaTypePattern = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -155,9 +155,7 @@ function matchesASCII(bytes: Uint8Array, offset: number, text: string): boolean 
 function hasPDFMarker(head: Uint8Array, ext: string): boolean {
   if (matchesASCII(head, 0, pdfMarker)) return true;
   if (ext !== ".pdf") return false;
-  return head
-    .subarray(0, 1024)
-    .some((byte, i) => byte === 0x25 && matchesASCII(head, i, pdfMarker));
+  return head.some((byte, i) => byte === 0x25 && matchesASCII(head, i, pdfMarker));
 }
 
 function sniffBinaryMediaType(head: Uint8Array, ext: string): string {
