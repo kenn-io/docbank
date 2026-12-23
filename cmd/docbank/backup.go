@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -378,6 +379,10 @@ The target must be empty unless --overwrite.`,
 		}
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		// Restore default signal handling after the first interrupt so a
+		// second one can exit even if writing progress is blocked.
+		stopWatching := context.AfterFunc(ctx, stop)
+		defer stopWatching()
 		var report api.BackupRestoreReport
 		if backupRestoreJSON {
 			response, requestErr := c.API().RestoreBackupSnapshot(ctx, &apiclient.RestoreBackupSnapshotRequestOptions{Body: &apiclient.RestoreBackupSnapshotBody{Repo: new(opts.Repo), Target: opts.Target, SnapshotID: new(opts.SnapshotID), Overwrite: new(opts.Overwrite), Jobs: new(int64(opts.Jobs)), ForceUnlock: new(opts.ForceUnlock), StoreMap: new(opts.StoreMap)}})
