@@ -368,6 +368,7 @@ func TestObjectVaultKeepsNothingFromAFailedUploadPostgres(t *testing.T) {
 		"extra part":     func() int { return upload(t.Context(), "twice", identity("twice"), 2) },
 		"failed commit": func() int {
 			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			beforeCommit = cancel
 			defer func() { beforeCommit = func() {} }()
 			return upload(ctx, "never committed", identity("never committed"), 1)
