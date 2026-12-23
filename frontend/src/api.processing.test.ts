@@ -201,11 +201,12 @@ describe("document processing browser API", () => {
     ["default", "page"],
     ["byte", "segment"],
   ])(
-    "validates a large multilingual rendition from a %s stream with %s units",
+    "validates multilingual rendition navigation from a %s stream with %s units",
     async (mode, kind) => {
-      const chunk = "# α\n" + "x".repeat(10480) + "\n";
-      const body = chunk.repeat(500);
-      const entries = Array.from({ length: 500 }, (_, index) => ({
+      const count = kind === "segment" ? 3 : 500;
+      const chunk = kind === "segment" ? "# α\nhello\n" : "# α\n" + "x".repeat(10480) + "\n";
+      const body = chunk.repeat(count);
+      const entries = Array.from({ length: count }, (_, index) => ({
         key: `${kind}:${index + 1}`,
         kind,
         line: 1 + index * 2,

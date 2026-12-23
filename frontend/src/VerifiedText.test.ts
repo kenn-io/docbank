@@ -276,9 +276,12 @@ it.each([
   expect(screen.queryByText(sentence)).toBeNull();
 });
 
-it.each(["audio/wav", "video/mp4"])(
+it.each([
+  ["audio/wav", "archive"],
+  ["video/mp4", ""],
+])(
   "reads supplied text for a saved %s result that recorded none",
-  async (mimeType) => {
+  async (mimeType, profileName) => {
     const recording = { ...source, mimeType };
     vi.spyOn(rendition, "readVerifiedRenditionText").mockResolvedValue(body);
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -297,7 +300,7 @@ it.each(["audio/wav", "video/mp4"])(
           configuration: "configured",
           fingerprint: "b".repeat(64),
         },
-        generation_id: "a".repeat(64),
+        generation_id: "",
         attachment_id: "d".repeat(64),
         build_id: "e".repeat(64),
         artifact: {
@@ -309,7 +312,7 @@ it.each(["audio/wav", "video/mp4"])(
       }),
     );
     const observed = { ...savedNoText.observed, generationID: "a".repeat(64) };
-    render(VerifiedText, { ...savedNoText, observed, source: recording });
+    render(VerifiedText, { ...savedNoText, observed, profileName, source: recording });
     expect(await screen.findByText(body)).toBeTruthy();
     expect(sent(fetchMock).observed?.profile_fingerprint).toBe(savedFingerprint);
   },

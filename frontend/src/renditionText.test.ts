@@ -127,25 +127,6 @@ it("accepts the worker's bounded digest-form artifact identity", async () => {
   ).resolves.toMatchObject({ state: "ready", artifact: { id: "f".repeat(64) } });
 });
 
-it("rejects supplied text from outside a saved result's generation", async () => {
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    Response.json(
-      receipt({
-        profile: {
-          name: "supplied-captions",
-          configuration: "configured",
-          fingerprint: "1".repeat(64),
-        },
-        generation_id: "",
-      }),
-    ),
-  );
-  const unrecorded = { ...observation, attachmentID: undefined, buildID: undefined };
-  await expect(
-    resolveRenditionText("session", source, 9, "", unrecorded, new AbortController().signal),
-  ).rejects.toThrow("accepted snapshot");
-});
-
 it("validates page fields", async () => {
   const fetchMock = vi.spyOn(globalThis, "fetch");
   const signal = new AbortController().signal;

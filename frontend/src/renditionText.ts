@@ -217,7 +217,7 @@ export async function resolveRenditionText(
   const pinned = pinnedObservation(observed, name);
   if (
     !configurations.has(configuration) ||
-    (profileName && name !== profileName) ||
+    (profileName && name !== profileName && !suppliedProfiles.has(name)) ||
     (fingerprint !== "" && !sha.test(fingerprint)) ||
     changedProfile(pinned, configuration, fingerprint)
   ) {
@@ -227,7 +227,7 @@ export async function resolveRenditionText(
   const attachmentID = identity(raw.attachment_id, "attachment_id");
   const buildID = identity(raw.build_id, "build_id");
   if (
-    (observed?.generationID && generationID !== observed.generationID) ||
+    (pinned?.generationID && generationID !== pinned.generationID) ||
     (pinned?.attachmentID && attachmentID !== pinned.attachmentID) ||
     (pinned?.buildID && buildID !== pinned.buildID)
   ) {
