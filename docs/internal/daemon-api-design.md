@@ -614,8 +614,9 @@ authority.
 
 The original must exist before a caption or transcript artifact can be
 retained. A caption uses `application/x-subrip` and the built-in
-`supplied-captions` profile. The local `document/mediatranscript` parser keeps
-cue timing and styling tags. The profile cuts cue ends to the measured recording
+`supplied-captions` profile. Import runs the local `document/mediatranscript`
+parser on SubRip captions and refuses any it cannot read. The parser keeps cue
+timing and styling tags. The profile cuts cue ends to the measured recording
 duration, rejects the file if any cue starts at or after that duration, and
 records supplied provenance. The existing
 `supplied-transcript` profile remains unchanged. Captions retained before this

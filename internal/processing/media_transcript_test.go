@@ -195,7 +195,8 @@ func checkMediaTranscriptFollowsCoverageAndTheCurrentFile(t *testing.T, open pub
 	require.Equal(t, "synthetic cue", ready.Transcript.Units[0].Text)
 	require.Equal(t, &retrieval.MediaTimeSpan{StartMS: 0, EndMS: 1000}, ready.Transcript.Units[0].TimeSpan)
 
-	failedQueued := f.caption(t, f.remote.OccurrenceID, "caf\xe9")
+	// Readable at import, but the second cue starts after the recording ends.
+	failedQueued := f.caption(t, f.remote.OccurrenceID, "late\n\n2\n01:00:00,000 --> 01:00:01,000\nlater")
 	runLoomRenditionJob(t, f.captions, failedQueued.JobID)
 	failed := read()
 	require.Equal(t, mediaTranscriptEvidenceReady, failed.EvidenceState, "a failed retry keeps covering evidence")

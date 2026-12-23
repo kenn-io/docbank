@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
@@ -175,6 +176,9 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 		(errors.Is(err, daemonconn.ErrProcessingConsent) || errors.Is(err, daemonconn.ErrProcessingPlanChanged)) {
 		return `hint: review a fresh "docbank processing plan <path-or-id> --profile <profile>"; build only with its --plan-fingerprint and --consent`
 	}
+	if (cmd == mediaSubmitCmd || cmd == mediaRetryCmd) && errors.Is(err, daemonconn.ErrProcessingConsent) {
+		return mediaConsentHint(cmd, cmp.Or(mediaProfile, "<profile>"))
+	}
 	if cmd == processingBuildCmd && code == exitGeneral {
 		return `hint: if a job id was returned, inspect "docbank processing status <job-id> --json" before starting more work; otherwise inspect "docbank jobs" for an accepted job before retrying`
 	}
@@ -222,6 +226,18 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	default:
 		return "hint: " + help + `; inspect "docbank daemon status" before deciding whether to retry`
 	}
+}
+
+// mediaConsentHint names the commands that grant consent. Media receipts carry
+// no document ID, so it says where to find the recording's.
+func mediaConsentHint(cmd *cobra.Command, profile string) string {
+	// A refused submit retains nothing, so there may be no document yet.
+	find := `find the recording with "docbank document tree /media"`
+	if cmd == mediaSubmitCmd {
+		find = `submit without --processing-profile, then ` + find
+	}
+	return fmt.Sprintf(`hint: %s; run "docbank processing plan <path-or-id> --profile %s", then "docbank processing build <path-or-id> --profile %s --plan-fingerprint <fingerprint> --consent"`,
+		find, profile, profile)
 }
 
 func exitCodeName(code int) string {
