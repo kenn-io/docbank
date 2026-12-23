@@ -686,9 +686,11 @@ SQLite retains its released receipt trigger.
 
 The received-package worker also runs against both backends. The worker reads
 verified local files, resumes after a committed record or an interrupted staging
-write, and records missing files when the import accepts gaps. Cancellation
-removes unreceipted documents and supplied text while preserving committed
-representations and bytes shared with other documents.
+write, and records missing files when the import accepts gaps. Supplied text it
+cannot index is kept and recorded as a gap even in a strict import, which still
+refuses a missing file or a rejected record. Cancellation removes unreceipted
+documents and supplied text while preserving committed representations and bytes
+shared with other documents.
 
 The load-file round trip exports a sealed selection, uploads its ZIP and
 imports it into a separate vault. It verifies native bytes, family links,

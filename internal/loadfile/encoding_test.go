@@ -129,7 +129,8 @@ func TestDecoderEnforcesDeclaredBOM(t *testing.T) {
 	}{
 		{name: "required UTF-8 BOM", encoding: "utf-8-bom", raw: append([]byte{0xef, 0xbb, 0xbf}, []byte("A")...), want: "A"},
 		{name: "missing required UTF-8 BOM", encoding: "utf-8-bom", raw: []byte("A"), wantErr: true},
-		{name: "plain UTF-8 rejects BOM", encoding: "utf-8", raw: append([]byte{0xef, 0xbb, 0xbf}, []byte("A")...), wantErr: true},
+		{name: "UTF-8 strips BOM", encoding: "utf-8", raw: append([]byte{0xef, 0xbb, 0xbf}, []byte("A")...), want: "A"},
+		{name: "UTF-8 rejects UTF-16 BOM", encoding: "utf-8", raw: []byte{0xff, 0xfe, 0x41, 0x00}, wantErr: true},
 		{name: "UTF-16LE strips matching BOM", encoding: "utf-16le", raw: []byte{0xff, 0xfe, 0x41, 0x00}, want: "A"},
 		{name: "UTF-16BE strips matching BOM", encoding: "utf-16be", raw: []byte{0xfe, 0xff, 0x00, 0x41}, want: "A"},
 		{name: "UTF-16LE rejects opposite BOM", encoding: "utf-16le", raw: []byte{0xfe, 0xff, 0x00, 0x41}, wantErr: true},
@@ -146,6 +147,30 @@ func TestDecoderEnforcesDeclaredBOM(t *testing.T) {
 			}
 			require.NoError(t, readErr)
 			assert.Equal(t, tc.want, string(got))
+		})
+	}
+}
+
+func TestFileEncodingIsFoundForEachFile(t *testing.T) {
+	for _, tc := range []struct {
+		name, declared, raw, want string
+	}{
+		{"BOM decides", "utf-8", "\xff\xfeA\x00", "utf-16le"},
+		{"plain page map beside UTF-16", "utf-16le", "A,B\n", "utf-8"},
+		{"UTF-16 without BOM", "utf-16le", "A\x00", "utf-16le"},
+		{"plain file beside UTF-8 BOM", "utf-8-bom", "A", "utf-8"},
+		{"declared wins when both read", "windows-1252", "\xc3\xa9", "windows-1252"},
+		{"Windows-1252 text", "utf-8", "sender\x92s", "windows-1252"},
+		{"nothing reads", "utf-8", "\x81", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := FileEncoding(tc.declared, io.NewSectionReader(strings.NewReader(tc.raw), 0, int64(len(tc.raw))))
+			if tc.want == "" {
+				require.ErrorIs(t, err, ErrMalformedInput)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }
