@@ -634,6 +634,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		if err != nil {
 			return nil, fmt.Errorf("configuring watch %q: %w", watchConfig.Name, err)
 		}
+		watcher.QueueImport = watchImportQueue(watchConfig, processingService.RenditionConsentState, logger)
 		watcher.AfterImport = watchImportAdmission(watchConfig, processingService.AdmitImportedRendition)
 		configuredWatches = append(configuredWatches, configuredWatch{name: watchConfig.Name, watcher: watcher})
 	}

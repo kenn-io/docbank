@@ -1450,6 +1450,110 @@ func TestWatcherRenameAndEditBeforeFirstScanKeepsNode(t *testing.T) {
 	assert.Equal(t, 2, total)
 }
 
+func TestWatcherMarksUpdatedDocumentByCurrentName(t *testing.T) {
+	ctx := t.Context()
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"draft.txt": "first"})
+	cfg := config.WatchConfig{Name: "inbox", Source: source, Destination: "/archive"}
+	w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	root := openWatcherRoot(t, w)
+	require.NoError(t, w.scan(ctx, root))
+	node, err := ing.Store.NodeByPath(ctx, "/archive/draft.txt")
+	require.NoError(t, err)
+	_, _, err = ing.Store.Move(ctx, node.ID, ing.Store.RootID(), "report.pdf", node.Revision)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "draft.txt"), []byte("updated contents"), 0o644))
+	w.QueueImport = func(_ context.Context, _, name string) bool { return name == "report.pdf" }
+	w.AfterImport = func(context.Context, store.Node) error { return errors.New("queue unavailable") }
+	require.NoError(t, w.scan(ctx, root))
+	pending, err := ing.Store.PendingWatchImports(ctx, cfg.Name)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, "report.pdf", pending[0].Name)
+}
+
+func TestWatcherShutdownKeepsOnlyUnqueuedImports(t *testing.T) {
+	ing := newTestIngester(t)
+	source := writeTree(t, map[string]string{"a.txt": "first", "b.txt": "second"})
+	cfg := config.WatchConfig{Name: "inbox", Source: source, Destination: "/archive"}
+	w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	w.QueueImport = func(context.Context, string, string) bool { return true }
+	w.AfterImport = func(context.Context, store.Node) error { return errors.New("queue unavailable") }
+	require.NoError(t, w.scan(t.Context(), openWatcherRoot(t, w)))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var queued int64
+	w.AfterImport = func(_ context.Context, node store.Node) error {
+		queued = node.ID
+		cancel()
+		return nil
+	}
+	require.ErrorIs(t, w.Run(ctx), context.Canceled)
+	require.NotZero(t, queued)
+	pending, err := ing.Store.PendingWatchImports(t.Context(), cfg.Name)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.NotEqual(t, queued, pending[0].ID)
+}
+
+func TestWatcherResumesPendingImports(t *testing.T) {
+	unavailable := errors.New("queue unavailable")
+	for _, tc := range []struct {
+		name      string
+		admission error
+	}{
+		{"retry", unavailable},
+		{"without consent", unavailable},
+		{"queued", nil},
+		{"terminal", store.ErrRenditionJobTerminal},
+		{"operator required", store.ErrRenditionJobOperatorRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ing := newTestIngester(t)
+				source := writeTree(t, map[string]string{"a.pdf": "%PDF-1.4 first"})
+				cfg := config.WatchConfig{Name: "inbox", Source: source, Destination: "/archive", ScanInterval: config.Duration(time.Second)}
+				consent := tc.name != "without consent"
+				newWatcher := func() *Watcher {
+					t.Helper()
+					w, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
+					require.NoError(t, err)
+					w.QueueImport = func(context.Context, string, string) bool { return consent }
+					return w
+				}
+				w := newWatcher()
+				var imported []store.Node
+				w.AfterImport = func(_ context.Context, node store.Node) error { imported = append(imported, node); return tc.admission }
+				require.NoError(t, w.scan(t.Context(), openWatcherRoot(t, w)))
+				require.Len(t, imported, 1)
+				consent = true
+				cfg.Source = filepath.Join(t.TempDir(), "offline")
+				restart := func() []store.Node {
+					t.Helper()
+					w := newWatcher()
+					var offered []store.Node
+					w.AfterImport = func(_ context.Context, node store.Node) error {
+						offered = append(offered, node)
+						if len(offered) == 1 {
+							return unavailable
+						}
+						return nil
+					}
+					require.ErrorContains(t, w.Run(t.Context()), "opening watch")
+					return offered
+				}
+				if tc.name == "retry" {
+					require.Equal(t, []store.Node{imported[0], imported[0]}, restart())
+				}
+				require.Empty(t, restart())
+			})
+		})
+	}
+}
+
 func TestWatcherAfterImportKeepsCommittedVersionAndScannerStatus(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"report.txt": "first"})
@@ -1624,10 +1728,12 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 	}
 	at := time.Unix(1_700_000_000, 0)
+	lookups := 0
 	scanFresh := func() {
 		t.Helper()
 		watcher, err := NewWatcher(ing, t.TempDir(), cfg, runTestMutation, slog.New(slog.DiscardHandler))
 		require.NoError(t, err)
+		watcher.QueueImport = func(context.Context, string, string) bool { lookups++; return false }
 		root := openWatcherRoot(t, watcher)
 		require.NoError(t, scanWatcherAt(t.Context(), watcher, root, at))
 		at = at.Add(10 * time.Second)
@@ -1639,6 +1745,7 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 		at = at.Add(time.Second)
 	}
 	scanFresh()
+	require.Equal(t, len(paths), lookups)
 	edited := paths[0]
 	destination := "/archive/" + filepath.Base(edited)
 	before, err := ing.Store.NodeByPath(t.Context(), destination)
@@ -1646,6 +1753,7 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 
 	restore := blockStaging(t, fixture.staging)
 	scanFresh()
+	require.Equal(t, len(paths), lookups)
 	unchanged, err := ing.Store.NodeByPath(t.Context(), destination)
 	require.NoError(t, err)
 	assert.Equal(t, before, unchanged)
@@ -1659,6 +1767,7 @@ func TestWatcherRestartDoesNotStageUnchangedContent(t *testing.T) {
 	require.NoError(t, os.WriteFile(edited, replacement, 0o644))
 	require.NoError(t, os.Chtimes(edited, info.ModTime(), info.ModTime()))
 	scanFresh()
+	require.Equal(t, len(paths)+1, lookups)
 	after, err := ing.Store.NodeByPath(t.Context(), destination)
 	require.NoError(t, err)
 	assert.Equal(t, before.Revision+1, after.Revision)

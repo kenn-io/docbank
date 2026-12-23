@@ -38,10 +38,10 @@ type WatchResult struct {
 	Outcome WatchOutcome
 }
 
-func (ing *Ingester) recordWatchedFile(ctx context.Context, watchName, destination, sourceRef string, content localFileContent, tags []string) (result WatchResult, err error) {
+func (ing *Ingester) recordWatchedFile(ctx context.Context, watchName, destination, sourceRef string, content localFileContent, tags []string, queue bool) (result WatchResult, err error) {
 	existing, _, changed, err := ing.Store.SyncWatchedContent(
 		ctx, watchName, sourceRef,
-		content.hash, content.size, content.mimeType, content.physical,
+		content.hash, content.size, content.mimeType, queue, content.physical,
 	)
 	switch {
 	case err == nil:
@@ -67,7 +67,7 @@ func (ing *Ingester) recordWatchedFile(ctx context.Context, watchName, destinati
 	}
 	result.Node, err = ing.Store.IngestFileExactTagged(
 		ctx, run, parent.ID, path.Base(sourceRef), content.hash, content.size,
-		content.mimeType, sourceRef, content.mtime, tags, content.physical,
+		content.mimeType, sourceRef, content.mtime, tags, queue, content.physical,
 	)
 	if err != nil {
 		return result, fmt.Errorf("recording watched source %q: %w", sourceRef, err)
@@ -81,28 +81,29 @@ func (ing *Ingester) recordWatchedFile(ctx context.Context, watchName, destinati
 // sources whose file is still live keep recording edits. The import transaction checks tags again.
 func (ing *Ingester) admitWatchedSource(
 	ctx context.Context, watchName, destination, sourceRef string, tags []string,
-) (string, error) {
+) (store.WatchedTarget, error) {
 	sourceRef = filepath.ToSlash(sourceRef)
 	if sourceRef == "." || sourceRef == "" || path.IsAbs(sourceRef) ||
 		sourceRef == ".." || strings.HasPrefix(sourceRef, "../") ||
 		path.Clean(sourceRef) != sourceRef {
-		return "", fmt.Errorf("invalid watched source reference %q", sourceRef)
+		return store.WatchedTarget{}, fmt.Errorf("invalid watched source reference %q", sourceRef)
 	}
 	if err := validateSourcePath(sourceRef); err != nil {
-		return "", err
+		return store.WatchedTarget{}, err
 	}
 	if err := validateVirtualDestination(destination); err != nil {
-		return "", err
+		return store.WatchedTarget{}, err
 	}
-	if recorded, err := ing.Store.HasWatchSource(ctx, watchName, sourceRef); err != nil || recorded {
-		return sourceRef, err
+	target, err := ing.Store.WatchTarget(ctx, watchName, sourceRef)
+	if !errors.Is(err, store.ErrNotFound) {
+		return target, err
 	}
 	for _, name := range tags {
 		if _, err := ing.Store.ResolveWatchTag(ctx, name); err != nil {
-			return "", err
+			return store.WatchedTarget{}, err
 		}
 	}
-	return sourceRef, nil
+	return store.WatchedTarget{Name: path.Base(sourceRef)}, nil
 }
 
 func validateVirtualDestination(destination string) error {
@@ -280,6 +281,8 @@ func watchMountForRoot(root *os.Root) (watchMount, error) {
 // Watcher scans one configured local inbox. Settled observations are in memory,
 // so a restart begins a new settle window. Prompt mode skips that delay.
 type Watcher struct {
+	// QueueImport decides whether to persist a pending admission with this version.
+	QueueImport func(context.Context, string, string) bool
 	// AfterImport runs outside the mutation gate after a committed add or update.
 	// Failed admissions are retried on subsequent reconciliation scans.
 	AfterImport      func(context.Context, store.Node) error
@@ -446,11 +449,39 @@ func (w *Watcher) mutateVault(ctx context.Context, fn func() error) error {
 // Run scans immediately, then at the configured interval until cancellation.
 func (w *Watcher) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
+	if w.process == nil && w.AfterImport != nil {
+		nodes, err := w.ing.Store.PendingWatchImports(ctx, w.config.Name)
+		if err != nil {
+			return fmt.Errorf("loading pending watch imports: %w", err)
+		}
+		for _, node := range nodes {
+			if w.admissions == nil {
+				w.admissions = make(map[int64]pendingAdmission)
+			}
+			w.admissions[node.ID] = pendingAdmission{node: node}
+		}
+		if err := w.retryAdmissions(ctx, false); err != nil {
+			return err
+		}
+	}
 	jobs.ReportChecking(ctx, true)
 	root, err := w.openRoot(ctx)
 	jobs.ReportChecking(ctx, false)
 	if err != nil {
-		return err
+		for {
+			w.reportAdmission(ctx, err)
+			if len(w.admissions) == 0 {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-w.nextAdmissionRetry():
+				if retryErr := w.retryAdmissions(ctx, false); retryErr != nil {
+					return retryErr
+				}
+			}
+		}
 	}
 	defer func() { _ = root.Close() }()
 	return w.run(ctx, root, nil)
@@ -572,10 +603,6 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 		}
 		// Settle can ask for a reconciliation scan before the next tick.
 		settle, resume := jobs.Park(ctx, w.worked)
-		var retry <-chan time.Time
-		if due, ok := w.nextAdmissionRetry(); ok {
-			retry = time.After(max(0, due.Sub(w.now())))
-		}
 		select {
 		case <-ctx.Done():
 			resume()
@@ -602,7 +629,7 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 		case err := <-failures:
 			// Not a scan, so the next park keeps the work already recorded.
 			disable(err)
-		case <-retry:
+		case <-w.nextAdmissionRetry():
 			resume()
 			if err := w.retryAdmissions(ctx, false); err != nil {
 				return err
@@ -1129,28 +1156,39 @@ func (w *Watcher) scan(ctx context.Context, root *watchRoot) error {
 	return err
 }
 
+func admissionSettled(err error) bool {
+	return err == nil || errors.Is(err, store.ErrRenditionJobTerminal) || errors.Is(err, store.ErrRenditionJobOperatorRequired)
+}
+
+func (w *Watcher) clearAdmissions(ctx context.Context, nodes []store.Node) {
+	if len(nodes) == 0 {
+		return
+	}
+	if err := w.mutate(ctx, func() error { return w.ing.Store.ClearPendingWatchImports(ctx, nodes) }); err != nil {
+		w.logger.Warn("clearing pending watch imports", "watch", w.config.Name, "error", err)
+	}
+}
+
 func (w *Watcher) retryAdmissions(ctx context.Context, scan bool) error {
 	if len(w.admissions) == 0 {
 		return nil
 	}
 	now := w.now()
 	busy := false
+	var settled []store.Node
 	for id, pending := range w.admissions {
 		if now.Before(pending.next) && (!scan || pending.delay != 0) {
 			continue
 		}
-		if err := ctx.Err(); err != nil {
-			if busy {
-				jobs.ReportBusy(ctx, false)
-			}
-			return err
+		if ctx.Err() != nil {
+			break
 		}
 		if !busy {
 			jobs.ReportBusy(ctx, true)
 			busy = true
 		}
 		err := w.AfterImport(ctx, pending.node)
-		if err != nil {
+		if !admissionSettled(err) {
 			pending.err = err
 			if pending.delay == 0 {
 				pending.delay = 5 * time.Second
@@ -1161,23 +1199,31 @@ func (w *Watcher) retryAdmissions(ctx context.Context, scan bool) error {
 			w.admissions[id] = pending
 		} else {
 			delete(w.admissions, id)
+			settled = append(settled, pending.node)
 			w.worked = true
 		}
 	}
+	// Record completed retries even if shutdown interrupted the pass.
+	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobs.DrainTimeout)
+	defer cancel()
+	w.clearAdmissions(drain, settled)
 	if busy {
 		jobs.ReportBusy(ctx, false)
 	}
-	return nil
+	return ctx.Err()
 }
 
-func (w *Watcher) nextAdmissionRetry() (time.Time, bool) {
+func (w *Watcher) nextAdmissionRetry() <-chan time.Time {
 	var next time.Time
 	for _, pending := range w.admissions {
 		if !pending.next.IsZero() && (next.IsZero() || pending.next.Before(next)) {
 			next = pending.next
 		}
 	}
-	return next, !next.IsZero()
+	if next.IsZero() {
+		return nil
+	}
+	return time.After(max(0, next.Sub(w.now())))
 }
 
 // scanChecking scans the tree, reporting checking until one scan has read the
@@ -1764,6 +1810,8 @@ func (w *Watcher) processObservation(ctx context.Context, source watchSource, st
 }
 
 type pendingWatch struct {
+	target      store.WatchedTarget
+	queue       bool
 	source      watchSource
 	state       watchFileState
 	observation watchObservation
@@ -1783,16 +1831,19 @@ func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map
 		return w.ing.Blobs.WithMutation(ctx, func() error {
 			prepareBatch(pending, func(i int) (localFileContent, error) {
 				f := &batch[i]
-				ref, err := w.ing.admitWatchedSource(ctx, cfg.Name, cfg.Destination, f.source.ref, cfg.Tags)
+				target, err := w.ing.admitWatchedSource(ctx, cfg.Name, cfg.Destination, f.source.ref, cfg.Tags)
 				if err != nil {
 					return localFileContent{}, err
 				}
-				return w.ing.prepareLocalFileWith(ctx, f.source.open, ref, nil, &f.state.fingerprint)
+				f.target = target
+				return w.ing.prepareLocalFileWith(ctx, f.source.open, f.source.ref, nil, &f.state.fingerprint)
 			})
 			for i := range batch {
 				file := &pending[i]
 				if file.err == nil {
-					batch[i].result, file.err = w.ing.recordWatchedFile(ctx, cfg.Name, cfg.Destination, batch[i].source.ref, file.content, cfg.Tags)
+					f, content := &batch[i], file.content
+					f.queue = w.QueueImport != nil && !f.target.Matches(content.hash, content.size) && w.QueueImport(ctx, content.mimeType, f.target.Name)
+					f.result, file.err = w.ing.recordWatchedFile(ctx, cfg.Name, cfg.Destination, f.source.ref, content, cfg.Tags, f.queue)
 				}
 				if file.content.hash != "" {
 					file.err = mutationCleanupResult(file.err, w.ing.cleanupLoose(ctx, file.content.hash))
@@ -1816,6 +1867,7 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 	// Give all committed files one drain window after releasing the mutation gate.
 	admission, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobs.DrainTimeout)
 	defer cancel()
+	var settled []store.Node
 	var firstErr error
 	for i, f := range batch {
 		finishCtx := ctx
@@ -1826,7 +1878,24 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 		if err != nil && firstErr == nil && !onlyUnavailableTags(err) {
 			firstErr = err
 		}
+		if pending[i].err != nil || f.result.Outcome == WatchSkipped || w.AfterImport == nil {
+			continue
+		}
+		node := f.result.Node
+		if err := w.AfterImport(admission, node); !admissionSettled(err) {
+			if w.admissions == nil {
+				w.admissions = make(map[int64]pendingAdmission)
+			}
+			w.admissions[node.ID] = pendingAdmission{node: node, err: err, next: w.now().Add(5 * time.Second)}
+			w.logger.Warn("watched inbox processing admission failed", "watch", w.config.Name, "node_id", node.ID, "error", err)
+		} else {
+			delete(w.admissions, node.ID)
+			if f.queue {
+				settled = append(settled, node)
+			}
+		}
 	}
+	w.clearAdmissions(admission, settled)
 	return firstErr
 }
 
@@ -1869,17 +1938,6 @@ func (w *Watcher) finishObservation(ctx context.Context, rel string, state watch
 	}
 	if err != nil {
 		return fmt.Errorf("ingesting %q: %w", rel, w.ingestDenied(err))
-	}
-	if w.process == nil && result.Outcome != WatchSkipped && w.AfterImport != nil {
-		if err := w.AfterImport(ctx, result.Node); err != nil {
-			if w.admissions == nil {
-				w.admissions = make(map[int64]pendingAdmission)
-			}
-			w.admissions[result.Node.ID] = pendingAdmission{node: result.Node, err: err, next: w.now().Add(5 * time.Second)}
-			w.logger.Warn("watched inbox processing admission failed", "watch", w.config.Name, "node_id", result.Node.ID, "error", err)
-		} else {
-			delete(w.admissions, result.Node.ID)
-		}
 	}
 	delete(w.rejected, rel)
 	observation.processed = true

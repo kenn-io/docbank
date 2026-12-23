@@ -2153,7 +2153,7 @@ func TestWatchCursorSurvivesBackupWithoutRetainingPrunedSourceBytes(t *testing.T
 		}
 		unchanged, noVersion, changed, writeErr = restoredStore.SyncWatchedContent(
 			t.Context(), watchName, sourceRef,
-			incomingHash, incomingSize, "text/plain",
+			incomingHash, incomingSize, "text/plain", false,
 		)
 		return writeErr
 	}))

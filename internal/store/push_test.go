@@ -182,7 +182,7 @@ func TestPushTakesOverRestoredWatchCursorAndPreservesIndependentEdit(t *testing.
 	require.NoError(t, err)
 	node, err := s.IngestFileExact(ctx, run, s.RootID(), "notes.txt", fakeHash("a1"), 3, "text/plain", "nested/notes.txt", "")
 	require.NoError(t, err)
-	watched, _, _, err := s.SyncWatchedContent(ctx, "laptop", "nested/notes.txt", fakeHash("b2"), 4, "text/plain")
+	watched, _, _, err := s.SyncWatchedContent(ctx, "laptop", "nested/notes.txt", fakeHash("b2"), 4, "text/plain", false)
 	require.NoError(t, err)
 	edited, _, err := s.ReplaceContent(ctx, watched.ID, watched.Revision, fakeHash("c3"), 5, "text/plain")
 	require.NoError(t, err)

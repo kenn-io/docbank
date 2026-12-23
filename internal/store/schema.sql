@@ -1177,6 +1177,7 @@ CREATE TABLE IF NOT EXISTS watch_sources (
     node_id    INTEGER NOT NULL UNIQUE REFERENCES nodes(id) ON DELETE CASCADE,
     blob_hash  TEXT NOT NULL,
     size       INTEGER NOT NULL CHECK (size >= 0),
+    pending_version_id TEXT,
     PRIMARY KEY (watch_name, source_ref)
 ) WITHOUT ROWID;
 

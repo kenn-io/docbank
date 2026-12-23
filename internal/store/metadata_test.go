@@ -245,7 +245,7 @@ func TestMetadataJSONLRoundTripPreservesLogicalState(t *testing.T) {
 	require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(first.Bytes())))
 	assert.Equal(t, sourceVaultID, target.VaultID())
 	restoredWatched, noVersion, changed, err := target.SyncWatchedContent(
-		ctx, "sessions", "daily/session.jsonl", metadataHashVersion, 9, "application/json",
+		ctx, "sessions", "daily/session.jsonl", metadataHashVersion, 9, "application/json", false,
 	)
 	require.NoError(t, err)
 	assert.False(t, changed)

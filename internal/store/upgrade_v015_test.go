@@ -42,6 +42,9 @@ var schemaV0200SQL string
 //go:embed testdata/schema-nightly-v51.sql
 var schemaNightlyV51SQL string
 
+//go:embed testdata/schema-v0.22.0.sql
+var schemaV0220SQL string
+
 // releasedSchemaFixtures holds exact schemas for releases from v0.15.0 on and
 // supported nightly schemas, keyed by storage schema version.
 var releasedSchemaFixtures = map[int]string{
@@ -51,6 +54,7 @@ var releasedSchemaFixtures = map[int]string{
 	48: schemaV0170SQL,
 	50: schemaV0200SQL,
 	51: schemaNightlyV51SQL,
+	52: schemaV0220SQL,
 }
 
 // firstFixtureStorageSchemaVersion is the oldest schema in
@@ -185,9 +189,11 @@ func TestUpgradeReleasedV0170KeepsLocalState(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
 			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0170SQL, 48)
-			run, err := legacy.BeginIngest(ctx, "watch", "archive")
+			run, err := legacy.beginIngest(ctx, "watch", "archive", false)
 			require.NoError(t, err)
-			_, err = legacy.IngestFileExact(ctx, run, legacy.RootID(), "note.txt", fakeHash("c1"), 4, "text/plain", "note.txt", "")
+			note, err := legacy.IngestFileExact(ctx, run, legacy.RootID(), "note.txt", fakeHash("c1"), 4, "text/plain", "note.txt", "")
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size) VALUES('archive','note.txt',?,?,?)`, note.ID, note.BlobHash, note.Size)
 			require.NoError(t, err)
 			gone := WatchPresenceScan{ListedDirs: []string{""}}
 			require.NoError(t, legacy.ReconcileWatchSourcePresence(ctx, "archive", gone, time.Date(2026, 10, 30, 9, 0, 0, 0, time.UTC)))
