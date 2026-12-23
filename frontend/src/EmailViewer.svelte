@@ -97,12 +97,7 @@
       const message = result.evidence.inventory!.messages.find(
         (m) => m.path === result.evidence.inventory!.root_path,
       );
-      selected =
-        message?.alternatives.find((a) => a.kind === "html" && a.display_state === "available")
-          ?.part_path ??
-        message?.selected_body_path ??
-        message?.alternatives[0]?.part_path ??
-        "";
+      selected = message?.selected_body_path ?? message?.alternatives[0]?.part_path ?? "";
     })()
       .catch((cause: unknown) => {
         if (current) error = report(cause);

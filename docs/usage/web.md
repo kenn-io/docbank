@@ -818,7 +818,7 @@ rendering engine and fonts ship with Docbank; viewing a PDF needs no optional
 server runtime or external asset download. PDF previews are limited to 64 MiB.
 Markdown displays headings, lists, tables, and code blocks; Docbank sanitizes
 embedded HTML and removes form controls before display, and links open in a
-separate tab. Other eligible UTF-8 text appears as plain text, with text
+separate tab. Other eligible text appears as plain text, with text
 previews limited to 16 MiB.
 
 The inspector also previews bounded PNG, JPEG, and WebP images, and animated
@@ -830,7 +830,7 @@ area a consistent height while the next file loads.
 
 When you open a result from a text search, **Preview** shows verified text for
 that selected version. It uses the retained text rendition for PDFs, office
-files, scans, email and other processed formats, or an eligible original UTF-8
+files, scans, email and other processed formats, or an eligible original text
 file when a rendition is unavailable. The first supported literal query match
 is centered and highlighted. Scroll within the text to read surrounding
 context, or use the match arrows when more than one match appears. Open **Find
@@ -870,7 +870,7 @@ shows its matches in place of query and saved highlights; match counts and
 arrows appear when there is a query and matches, respectively. The **Text** tab
 stays available for plain-text files even when **Preview** shows the same text.
 Processing failures, verified-empty text, and unavailable historical renditions
-stay distinct. Eligible original UTF-8 text is a fallback for that same version
+stay distinct. Eligible original text is a fallback for that same version
 when no readable rendition is available. Without a processing profile,
 **Set up** opens the processing guide; with a profile, **Process…** opens the
 processing plan.
@@ -916,6 +916,22 @@ logical size. Docbank reports that verified bytes were handed to the browser,
 not that the browser or operating system completed its final save. Use
 `docbank document get` when automation needs a durable receipt after private
 staging, file sync, atomic publication, and parent-directory sync.
+
+## Browse a ZIP
+
+Select a ZIP in a local vault and open **Preview**. Docbank verifies the
+archive and lists names, sizes and dates one page at a time. Select a file to
+preview eligible text, images or PDFs. Choose **Back to archive** to return
+to the list. Browsing leaves the vault unchanged.
+
+Once the preview verifies, copy the archive version ID, entry path and entry
+SHA-256 together to cite the file. The hash covers that file alone. You can
+also [verify an entry through the HTTP API](../architecture/http-api.md#content-identity-and-verification-evidence)
+when its type or size prevents a browser preview.
+
+Directories, encrypted files, unsupported compression methods and duplicate
+paths after sanitization cannot be opened. Each open verifies the whole
+archive, so a small file inside a large ZIP can take time to appear.
 
 ## Inspect immutable versions
 
@@ -1000,7 +1016,10 @@ at its next launch instead and shows its address here. If setup fails, choose
 precedence over shared choices.
 
 To search, enter a word or phrase in the search box and press **Enter**.
-Results can match a live document name or verified extracted text. The results
+Results can match a live document name or verified extracted text. When search
+by meaning fails to load matching documents, the app shows the error (or lists
+the remaining matches under a notice that some could not be loaded) instead of
+reporting no matches. The results
 heading shows the count, each row shows the name with its folder beneath, and
 the **Match** column identifies which one matched. Use **Previous** and
 **Next** in the inspector to step through the results. Name matches keep their
@@ -1102,7 +1121,8 @@ workers. Queued operations stay in that list until they start.
 A worker waiting for work shows **Idle**, a watcher waiting to open or first
 scan its folder shows **Checking** (and if folder access is refused, the error
 explains how to allow access and restart Docbank), and the header counts only
-work in progress. Watched inboxes show their
+work in progress. If the folder is missing at startup, the error says to check
+the path or reconnect the drive, then restart Docbank. Watched inboxes show their
 [configured tags](../configuration.md#watched-inboxes), and a missing tag
 appears beside the configured tags separately from any worker error.
 
@@ -1527,10 +1547,13 @@ verification, or restore operations. Frozen-query tag actions are capped at
 250,000 documents. Use an authenticated API client for larger or different bulk
 workflows.
 
-Original-file previews support UTF-8 or ASCII text up to 16 MiB and PNG, JPEG,
-and WebP images up to 32 MiB, and animated WebP images may animate in the
-browser. PDF and PNG page rendering accepts sources up to 64 MiB within the
-[page runtime limits](../architecture/page-images.md). Empty or larger sources
+Original-file previews support text up to 16 MiB in the
+[encodings that search reads](searching.md#text-extraction) and PNG, JPEG, and
+WebP images up to 32 MiB, and animated WebP images may animate in the browser.
+If the stored media type specifies a character set, the preview accepts only
+UTF-8, US-ASCII, UTF-16LE, UTF-16BE, ISO-8859-1, or Windows-1252.
+PDF and PNG page rendering accepts sources up to 64 MiB
+within the [page runtime limits](../architecture/page-images.md). Empty or larger sources
 offer verified download without a page preview. Other document, image, audio,
 video, and archive formats use verified download.
 

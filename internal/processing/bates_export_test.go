@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/go-pdf/fpdf"
 	"github.com/google/uuid"
@@ -19,6 +22,7 @@ import (
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
+	"go.kenn.io/kit/packstore"
 )
 
 func TestBatesExportPublishesSelectedPagesBeforeCommittingAllocation(t *testing.T) {
@@ -320,6 +324,18 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 		SourcePage: pages[0].SourcePage}}
 	require.NoError(t, CheckBatesSources(t.Context(), env.blobs, inputs))
 
+	// Queue the annotated PDF behind a full set of valid sources.
+	for i := range 3 {
+		data := fmt.Appendf(batesEightPagePDF(t), "\n%% source %d\n", i)
+		written, err := env.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		_, err = env.catalog.CreateFile(t.Context(), env.catalog.RootID(), fmt.Sprintf("source-%d.pdf", i),
+			written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+		require.NoError(t, err)
+		inputs = append(inputs, store.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
+	}
+	require.NoError(t, CheckBatesSources(t.Context(), env.blobs, inputs))
+
 	annotated := fpdf.NewCustom(&fpdf.InitType{UnitStr: "pt", Size: fpdf.SizeType{Wd: 612, Ht: 792}})
 	annotated.AddPage()
 	annotated.LinkString(72, 72, 200, 20, "https://example.com/synthetic")
@@ -330,10 +346,44 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	_, err = env.catalog.CreateFile(t.Context(), env.catalog.RootID(), "annotated.pdf", written.Hash, written.Size,
 		"application/pdf", processingBlobPhysical(t, written))
 	require.NoError(t, err)
-	inputs[0].UnstampedSHA256 = written.Hash
+	inputs = append(inputs, store.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
 
 	err = CheckBatesSources(t.Context(), env.blobs, inputs)
 
 	require.ErrorIs(t, err, store.ErrBatesSourceUnstampable)
+	require.ErrorContains(t, err, written.Hash)
 	require.ErrorContains(t, err, "flatten annotations")
+
+	// The missing blob fails on open while the annotated PDF needs a worker.
+	err = CheckBatesSources(t.Context(), env.blobs, []store.BatesPageInput{
+		{UnstampedSHA256: written.Hash, SourcePage: 1},
+		{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1},
+	})
+	require.ErrorContains(t, err, "flatten annotations")
+}
+
+type stalledBatesCatalog struct{ *store.PackCatalog }
+
+func (stalledBatesCatalog) ResolveLocations(ctx context.Context, _ packstore.Hash) (packstore.Resolution, error) {
+	<-ctx.Done()
+	return packstore.Resolution{}, ctx.Err()
+}
+
+func TestCheckBatesSourcesGivesUpOnStalledStorage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		vault := t.TempDir()
+		catalog, err := store.Open(t.Context(), filepath.Join(vault, "docbank.db"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, catalog.Close()) }()
+		blobs, err := blob.New(stalledBatesCatalog{store.NewPackCatalog(catalog)}, filepath.Join(vault, "blobs"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, blobs.Close()) }()
+		start := time.Now()
+
+		err = CheckBatesSources(t.Context(), blobs, []store.BatesPageInput{{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1}})
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, batesWorkerTimeout, time.Since(start))
+	})
 }

@@ -43,8 +43,9 @@ type pdfiumEngine struct {
 }
 
 // newWazeroRuntimeConfig returns the base wazero runtime configuration for
-// PDFium instances. Tests swap it to exercise interpreter mode on non-darwin
-// hosts.
+// PDFium instances. ShareCompiledCodeFromEnv swaps it so test processes use the
+// compiler on macOS too, and individual tests swap it to exercise interpreter
+// mode on any host.
 var newWazeroRuntimeConfig = func() wazero.RuntimeConfig {
 	return wazeroRuntimeConfig(runtime.GOOS)
 }

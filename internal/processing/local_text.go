@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"path"
 	"slices"
 	"strconv"
@@ -23,6 +24,9 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+// ErrEmbeddingAccessRefused means the setup probe received HTTP 401 or 403.
+var ErrEmbeddingAccessRefused = errors.New("the embedding server refused access")
+
 const localTextSkipLimit = 262_144
 
 type localTextSkipKey struct{ version, name string }
@@ -34,6 +38,7 @@ func (e *LocalTextRetainedError) Error() string { return strings.Join(e.Reasons,
 
 type LocalTextTarget struct {
 	Server              string `json:"server"`
+	EmbeddingAPIKeyFile string `json:"embedding_api_key_file,omitempty"`
 	EmbeddingServer     string `json:"embedding_server"`
 	EmbeddingModel      string `json:"embedding_model"`
 	EmbeddingDimensions int    `json:"embedding_dimensions"`
@@ -501,6 +506,9 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 		break
 	}
 	if err != nil {
+		if response, ok := errors.AsType[*openaicompat.ProviderError](err); ok && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
+			return LocalTextPlan{}, ErrEmbeddingAccessRefused
+		}
 		return LocalTextPlan{}, fmt.Errorf("%w: %w", ErrEmbeddingRuntimeUnavailable, err)
 	}
 	for _, profile := range plan.Profiles {

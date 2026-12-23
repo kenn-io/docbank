@@ -1,9 +1,11 @@
 package store
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -204,4 +206,99 @@ func TestSupportsTextExtractionMIME(t *testing.T) {
 	} {
 		require.False(t, SupportsTextExtractionMIME(mediaType), "expected %q not to support text extraction", mediaType)
 	}
+}
+
+func TestHTMLExpansionLimit(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	page := strings.Repeat("&nGt;", (16<<20)/6+1)
+	node, err := s.CreateFile(ctx, s.RootID(), "page.html", testSHA256([]byte(page)), int64(len(page)), "text/html")
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: page}))
+	var status string
+	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT status FROM extracted_text WHERE blob_hash=$1", node.BlobHash).Scan(&status))
+	require.Equal(t, ExtractionFailed, status)
+}
+
+func TestHTMLSearch(t *testing.T) {
+	t.Parallel()
+	const page = "<style>p {color:red}</style><script>function run(){}</script><p>ban<b>ana</b> caf&eacute;</p>"
+	const html = "Text/HTML; charset=utf-8"
+	type file struct{ name, mime string }
+	htmlPage := file{"page.html", html}
+	plain := file{"notes", "text/plain"}
+	for _, tc := range []struct {
+		name, content string
+		files         []file
+		raw           bool
+	}{
+		{"plain", page, []file{plain}, true},
+		{"plain first", page, []file{plain, htmlPage}, false},
+		{"migration before extraction", page, []file{{"page.txt", "text/plain"}, htmlPage}, false},
+		{"HTML first", page, []file{htmlPage, plain}, false},
+		{"extensionless", page, []file{{"article", html}}, false},
+		{"code", page, []file{{"example.js", html}}, true},
+		{"deep copy", strings.Repeat("<div>", 600) + page, []file{plain, htmlPage}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s := newTestStore(t)
+			hash := testSHA256([]byte(tc.content))
+			for _, f := range tc.files {
+				if tc.name == "deep copy" && f.mime == html {
+					_, err := s.MigrateLegacyPlainText(ctx)
+					require.NoError(t, err)
+				}
+				_, err := s.CreateFile(ctx, s.RootID(), f.name, hash, int64(len(tc.content)), f.mime)
+				require.NoError(t, err)
+				if tc.name == "migration before extraction" && f.mime == html {
+					_, err = s.MigrateLegacyPlainText(ctx)
+					require.NoError(t, err)
+				}
+				pending, err := s.PendingTextExtractions(ctx, 10)
+				require.NoError(t, err)
+				require.Len(t, pending, 1)
+				require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: pending[0].BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: tc.content}))
+			}
+			pending, err := s.PendingTextExtractions(ctx, 10)
+			require.NoError(t, err)
+			require.Empty(t, pending)
+			check := func(word string, count int) {
+				t.Helper()
+				hits, _, err := s.SearchPage(ctx, word, 10)
+				require.NoError(t, err)
+				assert.Len(t, hits, count, word)
+			}
+			visible, raw := len(tc.files), 0
+			if tc.raw {
+				visible, raw = raw, visible
+			}
+			if tc.name == "deep copy" {
+				visible = 0
+			}
+			check("banana", visible)
+			check("café", visible)
+			check("function", raw)
+			check("color", raw)
+		})
+	}
+}
+
+func checkHTMLDiscovery(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := t.Context()
+	const page = "ban<b>ana</b>"
+	node, err := s.CreateFile(ctx, s.RootID(), "page.txt", testSHA256([]byte(page)), int64(len(page)), "text/plain")
+	require.NoError(t, err)
+	pending, err := s.PendingTextExtractions(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	_, err = s.CreateFile(ctx, s.RootID(), "page.HTM", node.BlobHash, node.Size, "Text/HTML\t; charset=utf-8")
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: pending[0].BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: page}))
+	var text string
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT text FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&text))
+	require.Equal(t, "banana", text)
 }

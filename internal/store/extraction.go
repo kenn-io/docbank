@@ -6,16 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/htmltext"
 	"go.kenn.io/kit/packstore"
 )
 
 const (
-	ExtractionOK     = "ok"
-	ExtractionFailed = "failed"
+	MaxExtractTextBytes = int64(16 << 20)
+	ExtractionOK        = "ok"
+	ExtractionFailed    = "failed"
 )
 
 // ExtractionCandidate is one catalog-authorized text blob that has not been
@@ -71,6 +74,15 @@ func enqueueTextBlobTx(ctx context.Context, tx *sql.Tx, blobHash string) error {
 		return fmt.Errorf("queueing text extraction for %s: %w", blobHash, err)
 	}
 	return nil
+}
+
+func (s *Store) queueVersionTextTx(ctx context.Context, tx *sql.Tx, versionID, blobHash, mimeType string, size int64) error {
+	// Match the base media type used by PDFTextTargetsAfter.
+	base, _, _ := strings.Cut(mimeType, ";")
+	if size > 0 && strings.EqualFold(strings.Trim(base, " "), "application/pdf") {
+		s.activeWriteTxs.Store(tx, true)
+	}
+	return queueTextExtractionTx(ctx, tx, versionID, blobHash, mimeType)
 }
 
 func queueTextExtractionTx(
@@ -243,24 +255,28 @@ func (s *Store) SeedTextExtractionQueue(
 	return s.SeedTextExtractionQueueBatched(ctx, extractor, version, 256, nil)
 }
 
+const legacyUTF8Failure = "content is not UTF-8 plain text"
+
 // textExtractionSeedDiscoveryQuery scans current versions in version_id keyset
 // order using CROSS JOIN so SQLite drives from content_versions(version_id) and
 // joins nodes by INTEGER PRIMARY KEY without building a temporary B-tree, while
 // remaining valid ANSI SQL for PostgreSQL.
 const textExtractionSeedDiscoveryQuery = `
 	SELECT v.version_id, v.blob_hash, COALESCE(v.mime_type, ''),
-	       CASE WHEN e.blob_hash IS NULL OR e.extractor_version < $1 THEN 1 ELSE 0 END
+	       CASE WHEN e.blob_hash IS NULL OR e.extractor_version < $1
+	            OR (e.extractor_version=$1 AND e.status='failed' AND e.error=$2) THEN 1 ELSE 0 END
 	FROM content_versions v
 	CROSS JOIN nodes n
 	LEFT JOIN extracted_text e
-	  ON e.blob_hash=v.blob_hash AND e.extractor=$2
+	  ON e.blob_hash=v.blob_hash AND e.extractor=$3
 	WHERE n.id = v.node_id
 	  AND n.current_version_id = v.version_id
-	  AND v.version_id > $3
+	  AND v.version_id > $4
 	  AND (NOT EXISTS (SELECT 1 FROM text_searchable_versions sv WHERE sv.version_id=v.version_id)
-	       OR e.blob_hash IS NULL OR e.extractor_version < $1)
+	       OR e.blob_hash IS NULL OR e.extractor_version < $1
+	       OR (e.extractor_version=$1 AND e.status='failed' AND e.error=$2))
 	ORDER BY v.version_id
-	LIMIT $4`
+	LIMIT $5`
 
 // SeedTextExtractionQueueBatched scans supported selected versions in bounded
 // read pages outside mutate and commits each non-empty page inside mutate when
@@ -299,7 +315,8 @@ func (s *Store) SeedTextExtractionQueueBatched(
 		scanned := 0
 		err := s.withReadTx(ctx, func(tx *sql.Tx) error {
 			rows, err := tx.QueryContext(ctx, textExtractionSeedDiscoveryQuery,
-				version, storedString(s.postgresSchema != "", extractor), after, batchSize)
+				version, storedString(s.postgresSchema != "", legacyUTF8Failure),
+				storedString(s.postgresSchema != "", extractor), after, batchSize)
 			if err != nil {
 				return fmt.Errorf("discovering text extraction work: %w", err)
 			}
@@ -495,7 +512,6 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 	legacyReplacement := result.Extractor == legacyPlainTextExtractor
 	exactLegacyResult := result.Extractor == legacyPlainTextExtractor &&
 		result.ExtractorVersion == legacyPlainTextExtractorVersion
-	exactLegacySuccess := exactLegacyResult && result.Status == ExtractionOK
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var exists bool
 		if err := tx.QueryRowContext(ctx,
@@ -518,26 +534,19 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 				)
 			}
 		}
+		// A copy can arrive after queue discovery. Choose the shared text under the writer lock.
+		original, converted, htmlFailed := result, result, false
 		if exactLegacyResult {
-			suppressed := false
-			if result.Status == ExtractionOK {
-				buildID := legacyPlainTextBuildFingerprint(
-					result.BlobHash, result.Extractor, result.ExtractorVersion,
-					result.Status, []byte(result.Text))
-				var suppressionErr error
-				suppressed, suppressionErr = derivativeBuildSuppressedTx(
-					ctx, tx, result.BlobHash, buildID)
-				if suppressionErr != nil {
-					return fmt.Errorf("checking extraction-result build suppression: %w", suppressionErr)
-				}
+			html, err := convertForHTMLCopiesTx(ctx, tx, &converted)
+			if err != nil {
+				return err
 			}
-			if !suppressed {
-				var suppressionErr error
-				suppressed, suppressionErr = legacyTextExtractionSuppressedTx(
-					ctx, tx, result.BlobHash)
-				if suppressionErr != nil {
-					return fmt.Errorf("checking extraction-result purge suppression: %w", suppressionErr)
-				}
+			if html {
+				result, htmlFailed = converted, converted.Status == ExtractionFailed
+			}
+			suppressed, err := extractionResultSuppressedTx(ctx, tx, original, converted)
+			if err != nil {
+				return err
 			}
 			if suppressed {
 				if s.postgresSchema == "" {
@@ -573,7 +582,7 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 			)
 		}
 		if err == nil && result.ExtractorVersion == storedVersion &&
-			storedStatus == ExtractionOK && result.Status == ExtractionFailed {
+			storedStatus == ExtractionOK && result.Status == ExtractionFailed && !htmlFailed {
 			return fmt.Errorf(
 				"cannot replace a successful extraction with a same-version failure for extractor %s version %d",
 				result.Extractor, result.ExtractorVersion,
@@ -616,7 +625,8 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 				return err
 			}
 		}
-		if exactLegacySuccess {
+		// Revoke published source text on conversion failure, then clear the queue below.
+		if exactLegacyResult && (result.Status == ExtractionOK || htmlFailed && storedStatus == ExtractionOK) {
 			published, publishErr := hasPublishedLexicalHeadTx(ctx, tx)
 			if publishErr != nil {
 				return publishErr
@@ -625,7 +635,9 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 				if _, err := s.migrateLegacyPlainTextTx(ctx, tx, result.BlobHash); err != nil {
 					return fmt.Errorf("publishing legacy extraction authority transition: %w", err)
 				}
-				return nil
+				if !htmlFailed {
+					return nil
+				}
 			}
 		}
 		if storedText != (sql.NullString{String: result.Text, Valid: result.Status == ExtractionOK}) {
@@ -640,6 +652,67 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 		}
 		return nil
 	})
+}
+
+// Check the converted form against purges even after a rename. Only publish it
+// when a current copy is HTML.
+func convertForHTMLCopiesTx(ctx context.Context, tx *sql.Tx, result *ExtractionResult) (bool, error) {
+	if result.Status != ExtractionOK {
+		return false, nil
+	}
+	if converted, err := htmltext.Convert(result.Text, htmltext.Options{}); err == nil && int64(len(converted)) <= MaxExtractTextBytes {
+		result.Text = converted
+	} else {
+		result.Status, result.Text, result.Error = ExtractionFailed, "", "cannot extract HTML within conversion limits"
+	}
+	return hasHTMLCopyTx(ctx, tx, result.BlobHash)
+}
+
+// A purged HTML copy still identifies the shared bytes as HTML.
+func hasHTMLCopyTx(ctx context.Context, tx *sql.Tx, blobHash string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT COALESCE(v.mime_type, '') FROM content_versions v
+		JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id
+		WHERE v.blob_hash=$1
+		  AND (lower(n.name) LIKE '%.html' OR lower(n.name) LIKE '%.htm' OR n.name NOT LIKE '%.%')`, blobHash)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var mimeType string
+		if err := rows.Scan(&mimeType); err != nil {
+			return false, err
+		}
+		if mediaType, _, err := mime.ParseMediaType(mimeType); err == nil && mediaType == "text/html" {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// extractionResultSuppressedTx reports whether a purge covers any of one blob's
+// forms of a legacy extraction result.
+func extractionResultSuppressedTx(ctx context.Context, tx metadataQuerier, forms ...ExtractionResult) (bool, error) {
+	for _, form := range slices.Compact(forms) {
+		if form.Status != ExtractionOK {
+			continue
+		}
+		buildID := legacyPlainTextBuildFingerprint(
+			form.BlobHash, form.Extractor, form.ExtractorVersion, form.Status, []byte(form.Text))
+		suppressed, err := derivativeBuildSuppressedTx(ctx, tx, form.BlobHash, buildID)
+		if err != nil {
+			return false, fmt.Errorf("checking extraction-result build suppression: %w", err)
+		}
+		if suppressed {
+			return true, nil
+		}
+	}
+	suppressed, err := legacyTextExtractionSuppressedTx(ctx, tx, forms[0].BlobHash)
+	if err != nil {
+		return false, fmt.Errorf("checking extraction-result purge suppression: %w", err)
+	}
+	return suppressed, nil
 }
 
 func hasPublishedLexicalHeadTx(ctx context.Context, tx *sql.Tx) (bool, error) {

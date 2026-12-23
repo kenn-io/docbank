@@ -778,3 +778,50 @@ func TestCheckoutStartupMissingStoreWaitsUntilSeparated(t *testing.T) {
 		require.NoError(t, supervisor.Shutdown(t.Context()))
 	})
 }
+
+func TestDaemonWakesPDFReadersAndRenditionWorker(t *testing.T) {
+	name, profile, err := processing.NewPDFTextProfile()
+	require.NoError(t, err)
+	for _, reader := range []string{name, "scanned-pdf"} {
+		t.Run(reader, func(t *testing.T) {
+			catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "test.db"))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, catalog.Close()) })
+			blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(t.TempDir(), "blobs"))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, blobs.Close()) })
+			gate := api.NewOperationGate()
+			registry := processing.NewRenditionRuntimeRegistry()
+			service, err := processing.NewService(t.Context(), processing.ServiceConfig{
+				Catalog: catalog, Blobs: blobs, Gate: gate, RenditionRuntimes: registry, SpoolDirectory: t.TempDir(),
+				Profiles: map[string]processing.ProfileConfig{name: profile, reader: profile},
+			})
+			require.NoError(t, err)
+			t.Cleanup(service.Stop)
+			runner := &processing.PDFTextRunner{Service: service, Profile: reader}
+			require.NoError(t, (&processing.PDFTextRunner{Service: service}).Initialize(t.Context()))
+			active, err := service.ProfileConsentActive(t.Context(), reader)
+			require.NoError(t, err)
+			require.True(t, active)
+			written, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDFTextPages([]string{"searchable"}, false)))
+			require.NoError(t, err)
+			encoding, err := written.EncodingName()
+			require.NoError(t, err)
+			synctest.Test(t, func(t *testing.T) {
+				supervisor := jobs.New(t.Context(), nil)
+				defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+				require.NoError(t, startRenditionWorker(supervisor, catalog, blobs, registry, 0, gate, slog.Default()))
+				require.NoError(t, supervisor.StartWorker("pdf", func(ctx context.Context) error { return runner.Backfill(ctx, slog.Default()) }))
+				time.Sleep(1500 * time.Millisecond)
+				synctest.Wait()
+				_, err := catalog.CreateFile(t.Context(), catalog.RootID(), "new.pdf", written.Hash, written.Size, "application/pdf",
+					store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
+				require.NoError(t, err)
+				synctest.Wait()
+				pending, err := runner.Pending(t.Context())
+				require.NoError(t, err)
+				require.False(t, pending)
+			})
+		})
+	}
+}

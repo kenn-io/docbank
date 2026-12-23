@@ -101,9 +101,24 @@
       "matchPackageNames": ["kenn-io/**", "github.com/kenn-io/**", "go.kenn.io/**", "@kenn-io/**"],
       "groupName": "kenn-io dependencies",
       "groupSlug": "kenn-io-dependencies"
+    },
+    {
+      "description": [
+        "Each fastgcl release, pinned in the Makefile, supports one golangci-lint version, pinned in .custom-gcl.yml."
+      ],
+      "matchDepNames": ["golangci/golangci-lint", "go.kenn.io/fastgcl"],
+      "groupName": "golangci-lint",
+      "groupSlug": "golangci-lint"
     }
   ],
   "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^Makefile$/"],
+      "matchStrings": ["FASTGCL_VERSION := (?<currentValue>v\\S+)"],
+      "depNameTemplate": "go.kenn.io/fastgcl",
+      "datasourceTemplate": "go"
+    },
     {
       "customType": "regex",
       "managerFilePatterns": ["/(^|/)\\.custom-gcl\\.yml$/"],

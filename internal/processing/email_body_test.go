@@ -131,6 +131,7 @@ func TestEmailBodyStructuralText(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{"<p>A &amp; B</p><div>C<br>D</div>", "A & B\n\nC\nD"},
 		{"<script>scriptsecret</script><style>stylesecret</style><noscript>nosecret</noscript><template>hidden<template>inner</template>stillhidden</template><p>visible</p>", "visible"},
+		{`<table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td><img alt="D"></td></tr></table>`, "A\tB\nC\tD"},
 		{"<script/>scriptsecret<p>stillsecret</p>", ""},
 		{"<!-- commentsecret --><p>visible &lt;literal&gt;</p>", "visible <literal>"},
 	} {
@@ -138,7 +139,9 @@ func TestEmailBodyStructuralText(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.want, got)
 	}
-	_, err := emailBodyText(t.Context(), "html", []byte("≂̸"))
+	_, err := emailBodyText(t.Context(), "html", []byte(strings.Repeat("<div>", 600)))
+	require.ErrorIs(t, err, emailBodyUnavailableError("unsupported_body"))
+	_, err = emailBodyText(t.Context(), "html", []byte("≂̸"))
 	require.NoError(t, err)
 	// Each five-byte entity expands to six UTF-8 bytes, crossing the text cap.
 	_, err = emailBodyText(t.Context(), "html", []byte(strings.Repeat("&nGt;", (16<<20)/5)))

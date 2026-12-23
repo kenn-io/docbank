@@ -25,19 +25,12 @@ var deferredBackendIndexes = map[string]string{
 	"one_active_evacuation_per_store": "storage_operations",
 }
 
-// Extra PostgreSQL indexes support foreign-key cascades. Pin their shape so an
+// These PostgreSQL indexes support foreign-key cascades. SQLite covers the same
+// columns with a unique key or a differently named index. Pin their shape so an
 // exception cannot hide their removal or a change to an unrelated access path.
 var postgresOnlyBackendIndexes = map[string]struct{ table, column string }{
-	"custodian_assignments_node":         {"custodian_assignments", "node_id"},
-	"custodian_assignments_version":      {"custodian_assignments", "content_version_id"},
 	"document_event_generations_version": {"document_event_generations", "content_version_id"},
-	"document_people_node":               {"document_people", "node_id"},
 	"mailbox_transfer_receipts_version":  {"mailbox_transfer_receipts", "target_version_id"},
-	"media_input_artifacts_version":      {"media_input_artifacts", "content_version_id"},
-	"package_import_receipts_version":    {"package_import_receipts", "content_version_id"},
-	"package_labels_version":             {"package_labels", "content_version_id"},
-	"page_render_jobs_node":              {"page_render_jobs", "node_id"},
-	"page_render_jobs_version":           {"page_render_jobs", "version_id"},
 }
 
 // Kit owns the vector-store bookkeeping tables, and its two backends lay them

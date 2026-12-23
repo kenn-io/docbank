@@ -134,6 +134,7 @@ jobs:
         run: |
           cd deploy/compose
           export COMPOSE_PROJECT_NAME=docbank-compose-smoke
+          export DOCBANK_HTTPS_PORT=0
           inbox="$RUNNER_TEMP/compose:in # box"'$x'
           cleanup() {
             docker compose --profile proxy logs || true
@@ -149,7 +150,9 @@ jobs:
           docker compose config -q
           docker compose --profile proxy config -q
           test "$(docker compose config --format json | jq '.services.docbank.ports // [] | length')" = 0
-          kit-retry 3 5 docker compose --profile proxy up -d --build
+          kit-retry 3 5 docker compose --profile proxy up -d --build --force-recreate
+          proxy_port="$(docker compose port proxy 443)"
+          proxy_port="${proxy_port##*:}"
           found=0
           for _ in $(seq 120); do
             # workflowretry: allow Wait for the watched file to settle and import.
@@ -174,7 +177,7 @@ jobs:
           test "$(status -H 'Host: docbank.localhost' -H "Authorization: Bearer $key")" = 200
           test "$(status -H 'Host: unlisted.example' -H "Authorization: Bearer $key")" = 403
           # workflowretry: allow Wait for the local HTTPS proxy.
-          test "$(curl -k --retry 30 --retry-delay 1 --retry-connrefused --fail --resolve docbank.localhost:443:127.0.0.1 \
+          test "$(curl -k --retry 30 --retry-delay 1 --retry-connrefused --fail --connect-to "docbank.localhost:443:127.0.0.1:$proxy_port" \
             -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" https://docbank.localhost/api/v1/info)" = 200
           docker compose exec -T docbank sed -i 's/docbank.localhost/docbank2.localhost/' /data/config.toml
           docker compose exec -T docbank touch /var/lib/docbank-locks/.persist-check

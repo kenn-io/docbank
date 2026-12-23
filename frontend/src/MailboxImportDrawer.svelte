@@ -293,7 +293,7 @@
           <h3>Source verified</h3>
           <span class="tool-muted"
             >{preview.entry_count}
-            {preview.entry_count === 1 ? "message" : "messages"} · {preview.dialect}</span
+            {preview.entry_count === 1 ? "mailbox file" : "mailbox files"} · {preview.dialect}</span
           >
         </div>
         {#if preview.samples.some((sample) => sample.rejection)}<p class="tool-error">

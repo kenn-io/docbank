@@ -44,9 +44,9 @@ Each capability reports one of four states:
 | `unsupported` | No implementation is available for this capability. |
 | `not_applicable` | The capability does not apply to this format. |
 
-Because the runtime has no archive decoder, archive `expand` reports
-`unsupported`. Catalog extensions and MIME hints do not turn a missing decoder
-into an unqualified implementation.
+Archive `expand` reports `unsupported` because processing does not extract
+archive members. [Browsing a ZIP](../usage/web.md#browse-a-zip) reads entries
+on demand and leaves the vault unchanged.
 
 ## Provider qualification
 
