@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	ExtractionOK     = "ok"
-	ExtractionFailed = "failed"
+	MaxExtractTextBytes = int64(16 << 20)
+	ExtractionOK        = "ok"
+	ExtractionFailed    = "failed"
 )
 
 // ExtractionCandidate is one catalog-authorized text blob that has not been
@@ -636,7 +637,7 @@ func convertForHTMLCopiesTx(ctx context.Context, tx *sql.Tx, result *ExtractionR
 	if result.Status != ExtractionOK {
 		return false, nil
 	}
-	if converted, err := htmltext.Convert(result.Text, htmltext.Options{}); err == nil {
+	if converted, err := htmltext.Convert(result.Text, htmltext.Options{}); err == nil && int64(len(converted)) <= MaxExtractTextBytes {
 		result.Text = converted
 	} else {
 		result.Status, result.Text, result.Error = ExtractionFailed, "", "cannot extract HTML within conversion limits"
@@ -650,7 +651,7 @@ func hasHTMLCopyTx(ctx context.Context, tx *sql.Tx, blobHash string) (bool, erro
 		SELECT COALESCE(v.mime_type, '') FROM content_versions v
 		JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id
 		WHERE v.blob_hash=$1
-		  AND (lower(n.name) LIKE '%.html' OR lower(n.name) LIKE '%.htm' OR n.name NOT LIKE '%.%')`, blobHash)
+		  AND (lower(n.name) LIKE '%.html' OR lower(n.name) LIKE '%.htm' OR lower(n.name) LIKE '%.xhtml' OR n.name NOT LIKE '%.%')`, blobHash)
 	if err != nil {
 		return false, err
 	}
