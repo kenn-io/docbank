@@ -159,6 +159,21 @@ func TestMediaRoutesAreAuthenticatedAndCoverTheTwelveContracts(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rendition.Close())
 	require.Contains(t, renditionBytes.String(), "synthetic exact phrase")
+	recording, err := catalog.NodeByID(t.Context(), version.NodeID)
+	require.NoError(t, err)
+	textResponse, textBody := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, map[string]any{
+		"node_id": version.NodeID, "revision": recording.Revision, "version_id": version.ID,
+		"blob_hash": version.BlobHash, "size": version.Size,
+	})
+	require.Equal(t, http.StatusOK, textResponse.StatusCode, textBody)
+	var text struct {
+		State        string `json:"state"`
+		AttachmentID string `json:"attachment_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(textBody), &text))
+	require.Equal(t, "ready", text.State)
+	require.Equal(t, waiter.AttachmentID, text.AttachmentID)
+
 	search, err := c.SearchDocuments(t.Context(), api.DocumentSearchRequest{Query: "synthetic exact phrase",
 		Mode: "lexical", Profile: processing.SuppliedMediaProfileName, Limit: 10,
 		Fence: api.DocumentSourceFence{VaultUID: catalog.VaultID(), ContentVersionIDs: []string{version.ID}}})

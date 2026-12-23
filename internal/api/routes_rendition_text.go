@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -145,6 +146,29 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		selection, err = selectCollectionProfile(d, request.Profile, true)
 		if err != nil {
 			return renditionTextReceipt{}, err
+		}
+		mediaType := sourceView.Version.MimeType
+		if request.Profile == "" && request.Observed == nil && len(d.Cfg.ProcessingProfiles) == 0 &&
+			d.Processing != nil && (strings.HasPrefix(mediaType, "audio/") || strings.HasPrefix(mediaType, "video/")) {
+			// Prefer the most recently published supplied text for this recording.
+			var latest string
+			for _, candidate := range d.Processing.Profiles() {
+				if candidate.Name != processing.SuppliedMediaProfileName && candidate.Name != processing.SuppliedCaptionProfileName {
+					continue
+				}
+				view, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, candidate.Fingerprint)
+				if errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return renditionTextReceipt{}, FromStoreError(err)
+				}
+				if view.Head.PublishedAt > latest {
+					latest = view.Head.PublishedAt
+					selection.Name = candidate.Name
+					selection.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: candidate.Fingerprint}
+				}
+			}
 		}
 	}
 	profile, binding, coverage, err := renditionTextState(request, selection)
