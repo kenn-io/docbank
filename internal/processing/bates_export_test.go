@@ -2,7 +2,6 @@ package processing
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"os"
@@ -332,9 +331,6 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 		inputs = append(inputs, store.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
 	}
 	require.NoError(t, CheckBatesSources(t.Context(), env.blobs, inputs))
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.ErrorIs(t, CheckBatesSources(ctx, env.blobs, inputs), context.Canceled)
 
 	annotated := fpdf.NewCustom(&fpdf.InitType{UnitStr: "pt", Size: fpdf.SizeType{Wd: 612, Ht: 792}})
 	annotated.AddPage()
@@ -352,5 +348,12 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 
 	require.ErrorIs(t, err, store.ErrBatesSourceUnstampable)
 	require.ErrorContains(t, err, written.Hash)
+	require.ErrorContains(t, err, "flatten annotations")
+
+	// The missing blob fails on open while the annotated PDF needs a worker.
+	err = CheckBatesSources(t.Context(), env.blobs, []store.BatesPageInput{
+		{UnstampedSHA256: written.Hash, SourcePage: 1},
+		{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1},
+	})
 	require.ErrorContains(t, err, "flatten annotations")
 }

@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 
-	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
 
 	"go.kenn.io/docbank/internal/blob"
@@ -155,40 +155,48 @@ func stampBatesGroup(ctx context.Context, blobs *blob.Store, sourceSHA256 string
 // watermarked PDF is refused here instead of after its numbers are consumed.
 // Sealed sources are content-addressed, so the result stays valid.
 func CheckBatesSources(ctx context.Context, blobs *blob.Store, pages []store.BatesPageInput) error {
+	groupCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	var group sync.WaitGroup
+	slots := semaphore.NewWeighted(4)
 	// Keep at most one maximum-size PDF worth of source bytes in flight.
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(4)
 	budget := semaphore.NewWeighted(pdfstamp.MaxOutputBytes)
 	checked := make(map[string]bool, len(pages))
-	for _, page := range pages {
+	results := make([]error, len(pages))
+	for i, page := range pages {
 		if checked[page.UnstampedSHA256] {
 			continue
 		}
 		checked[page.UnstampedSHA256] = true
-		if groupCtx.Err() != nil {
+		if slots.Acquire(groupCtx, 1) != nil {
 			break
 		}
-		group.Go(func() error {
-			if err := groupCtx.Err(); err != nil {
-				return err
+		group.Go(func() {
+			defer slots.Release(1)
+			results[i] = checkBatesSource(ctx, blobs, page.UnstampedSHA256, budget)
+			if results[i] != nil {
+				stop()
 			}
-			return checkBatesSource(groupCtx, blobs, page.UnstampedSHA256, budget)
 		})
 	}
-	if err := group.Wait(); err != nil {
-		return err
+	// Let earlier sources finish so refusals follow page order.
+	group.Wait()
+	for _, err := range results {
+		if err != nil {
+			return err
+		}
 	}
 	return ctx.Err()
 }
 
 func checkBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 string, budget *semaphore.Weighted) error {
-	workerContext, cancel := context.WithTimeout(ctx, batesWorkerTimeout)
-	defer cancel()
-	source, err := readVerifiedBatesSource(workerContext, blobs, sourceSHA256, budget)
+	source, err := readVerifiedBatesSource(ctx, blobs, sourceSHA256, budget)
 	if err != nil {
 		return err
 	}
 	defer budget.Release(int64(len(source)))
+	workerContext, cancel := context.WithTimeout(ctx, batesWorkerTimeout)
+	defer cancel()
 	if _, err := pdfstamp.InspectSupervised(workerContext, bytes.NewReader(source)); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
