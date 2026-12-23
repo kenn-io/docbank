@@ -111,6 +111,7 @@ func TestDecodeRecoversMalformedMail(t *testing.T) {
 		{name: "cut off nested parts", raw: mixed("m", "--m\r\nContent-Type: multipart/alternative; boundary=n\r\n\r\n--n\r\n\r\nwords"), want: "words", code: unclosed},
 		{name: "shift_jis in HTML", raw: "Content-Type: text/html\r\n\r\n<meta charset=shift_jis><p>\x93\xfa\x96\x7b</p>", want: "<meta charset=shift_jis><p>日本</p>", code: document.EmailDiagnosticCharsetMissing},
 		{name: "windows-1251 in HTML", raw: "Content-Type: text/html\r\n\r\n<meta http-equiv=Content-Type content=\"text/html; charset=windows-1251\">\xec\xe8\xf0", want: "<meta http-equiv=Content-Type content=\"text/html; charset=windows-1251\">мир", code: document.EmailDiagnosticCharsetMissing},
+		{name: "outdated charset in UTF-8 HTML", raw: "Content-Type: text/html\r\n\r\n<meta charset=windows-1251><p>café</p>", want: "<meta charset=windows-1251><p>café</p>", code: document.EmailDiagnosticCharsetMissing},
 		{name: "unquoted file name", raw: attached("filename=minutes of June.txt"), want: "words", file: "minutes of June.txt", code: invalidHeader},
 		{name: "brackets in file name", raw: attached("filename=scan(2).txt"), want: "words", file: "scan(2).txt", code: invalidHeader},
 		{name: "long file name", raw: attached("filename=\"" + longName + "\""), want: "words", file: strings.Repeat("長", 78) + ".txt"},

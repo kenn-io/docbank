@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"unicode/utf8"
 
@@ -44,7 +45,16 @@ func (d *decoder) deriveBody(partPath, mediaType, charsetName, payloadName strin
 		// Without a meta tag this guesses UTF-8 or Windows-1252, which the
 		// recovery below handles better. A byte order mark is certain.
 		if _, name, certain := charset.DetermineEncoding(head[:n], ""); !certain && name != "utf-8" && name != "windows-1252" {
-			charsetName = name
+			// Mail converted to UTF-8 on the way often keeps an outdated tag, so
+			// a body that holds valid non-ASCII UTF-8 is read as UTF-8.
+			var content bodyRecovery
+			whole := io.NewSectionReader(file, 0, math.MaxInt64)
+			if _, err := io.Copy(io.Discard, transform.NewReader(whole, &content)); err != nil {
+				return nil, document.EmailDisplayFailed, nil, &spoolIOError{err: err}
+			}
+			if content.invalid || !content.nonASCII {
+				charsetName = name
+			}
 		}
 	}
 	enc, canonical := charset.Lookup(charsetName)
