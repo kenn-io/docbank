@@ -1143,6 +1143,12 @@ func TestLocalTextReportLanes(t *testing.T) {
 				t.Fatalf("unexpected profile %q", lane.Profile)
 			}
 		}
+
+		// A profile that makes embeddings exists, so a first setup is not the next step.
+		delete(setup.Service.profiles, "other")
+		delete(setup.Service.profiles, "pdf")
+		_, err = setup.PlanTarget(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2})
+		require.EqualError(t, err, "inactive: profile consent is not active")
 	})
 }
 

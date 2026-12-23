@@ -234,6 +234,8 @@ func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool
 	return false, nil
 }
 
+const consentNotActive = "profile consent is not active"
+
 type targetCandidate struct {
 	name     string
 	service  *Service
@@ -258,7 +260,11 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 			return candidates, err
 		}
 		if !active {
-			candidates = append(candidates, targetCandidate{name: name, inactive: true})
+			candidate := targetCandidate{name: name, inactive: true}
+			if len(setup.Service.profiles[name].portable.Embeddings) > 0 {
+				candidate.retained = []LocalTextRetained{{Reason: consentNotActive}}
+			}
+			candidates = append(candidates, candidate)
 			continue
 		}
 		service, retained, err := setup.CandidateTarget(target, name)
@@ -444,7 +450,7 @@ func laneReason(moves, fallback bool, noteBindings []string, candidate targetCan
 	}
 	switch {
 	case candidate.inactive:
-		return "profile consent is not active"
+		return consentNotActive
 	case len(notes) > 0 && (!moves || fallback):
 		return strings.Join(notes, "; ")
 	case !moves:
