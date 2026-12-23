@@ -80,10 +80,10 @@ var (
 	}
 )
 
-// Revision 5 changes email search only; the metadata decoder remains at revision 4.
+// Revisions 5 and 6 change search and body display, not the headers used for metadata.
 func sourceMetadataEmailRecipe() document.EmailRecipeV1 {
 	recipe := emailmime.Recipe()
-	if recipe.ImplementationRevision == 5 {
+	if recipe.ImplementationRevision == 5 || recipe.ImplementationRevision == 6 {
 		recipe.ImplementationRevision = 4
 	}
 	return recipe
