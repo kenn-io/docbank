@@ -769,6 +769,17 @@ func TestClientRetriesUnsentUpload(t *testing.T) {
 	assert.Equal(t, document.RenditionErrorCapacity, failure.Code())
 }
 
+func TestClientRetriesUnsentUploadWithDefaultTransport(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	fixture := newFixture(t, "pdf", "application/pdf", "offline.pdf", []byte("synthetic PDF bytes"))
+	client := newClient(t, server.URL, fixture.descriptor, nil, &http.Client{})
+	_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
+	var failure *document.RenditionProviderError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, document.RenditionErrorCapacity, failure.Code())
+}
+
 func TestClientTreatsLostUploadReplyAsAmbiguousSubmission(t *testing.T) {
 	fixture := newFixture(t, "pdf", "application/pdf", "ambiguous.pdf", []byte("synthetic PDF bytes"))
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {

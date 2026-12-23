@@ -2,6 +2,7 @@ package providerutil
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -99,7 +100,7 @@ func (executor *Executor) Do(operation *Operation, usage *Usage, request Request
 		return Response{}, err
 	}
 	var attempted, connected atomic.Bool
-	if _, ok := executor.HTTP.Transport.(*http.Transport); ok && (request.Stage == StageResult || request.Upload != nil) {
+	if _, ok := cmp.Or(executor.HTTP.Transport, http.DefaultTransport).(*http.Transport); ok && (request.Stage == StageResult || request.Upload != nil) {
 		// A later dial failure cannot rule out a send on an earlier connection.
 		trace := &httptrace.ClientTrace{
 			GetConn: func(string) { attempted.Store(true) },
