@@ -158,9 +158,8 @@ func newProvenClientForDial(
 	}()
 	stop := context.AfterFunc(probeCtx, func() { _ = conn.Close() })
 	defer stop()
-	proof := &proofTransport{conn: conn}
 	hc := &http.Client{
-		Transport: proof,
+		Transport: proofTransport{conn: conn},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errors.New("daemon requests must not redirect")
 		},
@@ -193,9 +192,7 @@ func newProvenClientForDial(
 }
 
 // pinnedDaemon is the runtime record whose ownership a connection proved.
-type pinnedDaemon struct {
-	record kitdaemon.RuntimeRecord
-}
+type pinnedDaemon struct{ record kitdaemon.RuntimeRecord }
 
 // errTransferTransport reports a process whose default HTTP transport was replaced.
 var errTransferTransport = errors.New("default HTTP transport cannot be cloned")
@@ -221,11 +218,9 @@ func (c *Connection) TransferConnection(ctx context.Context) (*Connection, error
 var errInvalidProofResponse = errors.New("daemon ownership response")
 
 // proofTransport finishes the credential-free exchange before handing its socket away.
-type proofTransport struct {
-	conn net.Conn
-}
+type proofTransport struct{ conn net.Conn }
 
-func (t *proofTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t proofTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := req.Write(t.conn); err != nil {
 		return nil, fmt.Errorf("writing daemon ownership challenge: %w", err)
 	}

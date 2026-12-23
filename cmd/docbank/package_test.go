@@ -17,6 +17,17 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+func TestPackageImportRejectsInvalidIDBeforeConnecting(t *testing.T) {
+	setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL.Path)
+		http.NotFound(w, r)
+	})
+	for _, action := range []string{"status", "cancel"} {
+		_, err := runCLI(t, "package", "import", action, "bad-id")
+		assert.ErrorContains(t, err, "operation ID must be a UUID")
+	}
+}
+
 func TestPackageReceiptsCLITextContinuation(t *testing.T) {
 	packageID := uuid.NewString()
 	cursor := strings.Repeat("a", 64)
