@@ -14,13 +14,14 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/pdfstamp"
 )
 
 var ErrAmbiguousLabel = errors.New("ambiguous_label: label matches more than one scoped identity")
 
 const packageReceiptRejected = "rejected"
 
-// MaxPackageLabelBytes bounds received labels in import and lookup.
+// MaxPackageLabelBytes bounds received labels during import.
 const MaxPackageLabelBytes = 256
 
 type PackageRecordRow struct {
@@ -416,13 +417,15 @@ func (s *Store) PackageRecord(ctx context.Context, packageID, rowID string) (Pac
 
 // LookupPackageLabel requires the caller to scope a reused sender label.
 func (s *Store) LookupPackageLabel(ctx context.Context, label, packageID, labelSet, provenance string) ([]PackageLabelRow, error) {
-	if label == "" || len(label) > MaxPackageLabelBytes || packageID != "" && validateUUIDv4(packageID) != nil ||
+	if label == "" || len(label) > pdfstamp.MaxLabelChars || packageID != "" && validateUUIDv4(packageID) != nil ||
 		labelSet != "" && len(labelSet) > 256 ||
 		provenance != "" && !slices.Contains([]string{packageDirectionReceived, "assigned"}, provenance) {
 		return nil, ErrPackageConflict
 	}
-	rows, err := s.db.QueryContext(ctx, s.packageLabelLookupSQL()+`
-		ORDER BY package_id,occurrence_id,COALESCE(artifact_id,''),page_number,endpoint LIMIT 251`,
+	rows, err := s.db.QueryContext(ctx, `SELECT package_id,provenance,label_set,label,
+		occurrence_id,content_version_id,COALESCE(artifact_id,''),COALESCE(page_number,0),page_state,endpoint
+		FROM package_labels WHERE label=$1 AND ($2='' OR package_id=$3) AND ($4 OR label_set=$5)
+		AND ($6='' OR provenance=$7) ORDER BY package_id,occurrence_id,COALESCE(artifact_id,''),page_number,endpoint LIMIT 251`,
 		storedString(s.postgresSchema != "", label), packageID, packageID, labelSet == "", storedString(s.postgresSchema != "", labelSet), provenance, provenance)
 	if err != nil {
 		return nil, err

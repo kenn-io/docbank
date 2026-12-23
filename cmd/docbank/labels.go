@@ -70,7 +70,7 @@ var labelsLookupCmd = &cobra.Command{
 		for _, item := range page.Items {
 			pageRef := ""
 			if item.Provenance == "assigned" && item.PageNumber > 0 {
-				pageRef = fmt.Sprintf("\tpage %d", item.PageNumber)
+				pageRef = fmt.Sprintf("\tpage %d\t%s", item.PageNumber, item.ContentVersionID)
 			}
 			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%s%s\n",
 				strconv.QuoteToASCII(item.Label), item.Provenance, strconv.QuoteToASCII(item.LabelSet), item.PackageID, item.OccurrenceID, pageRef); err != nil {

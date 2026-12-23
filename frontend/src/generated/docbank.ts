@@ -10905,7 +10905,7 @@ export type UploadPackageChunkHeaders = {
 export type ListPackageLabelCandidatesParams = {
 /**
  * @minLength 1
- * @maxLength 256
+ * @maxLength 266
  */
 label: string;
 /**

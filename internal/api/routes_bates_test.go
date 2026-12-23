@@ -295,10 +295,12 @@ func TestBatesInputErrorsAreValidationFailures(t *testing.T) {
 func TestBatesCandidateRouteAcceptsTheLongestPossibleLabel(t *testing.T) {
 	t.Parallel()
 	srv, _ := newPackageTestServer(t)
-	longest := srv.get(t, "/api/v1/bates/exports/candidates?limit=10&bates_label="+strings.Repeat("A", pdfstamp.MaxLabelChars))
-	require.Equal(t, http.StatusOK, longest.Code, longest.Body.String())
-	tooLong := srv.get(t, "/api/v1/bates/exports/candidates?limit=10&bates_label="+strings.Repeat("A", pdfstamp.MaxLabelChars+1))
-	require.Equal(t, http.StatusUnprocessableEntity, tooLong.Code, tooLong.Body.String())
+	for _, path := range []string{"/api/v1/bates/exports/candidates?limit=10&bates_label=", "/api/v1/packages/label-candidates?limit=10&label="} {
+		longest := srv.get(t, path+strings.Repeat("A", pdfstamp.MaxLabelChars))
+		require.Equal(t, http.StatusOK, longest.Code, longest.Body.String())
+		tooLong := srv.get(t, path+strings.Repeat("A", pdfstamp.MaxLabelChars+1))
+		require.Equal(t, http.StatusUnprocessableEntity, tooLong.Code, tooLong.Body.String())
+	}
 }
 
 func TestBatesCandidateRouteRequiresOneSelectorAndReturnsBoundedCandidates(t *testing.T) {

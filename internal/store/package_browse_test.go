@@ -20,6 +20,28 @@ func checkPackageLabelCandidatesPublishedBates(t *testing.T, newStore func(*test
 	artifact, member := seedBatesSearchArtifact(t, s)
 	allocation, err := s.BatesAllocation(ctx, artifact.AllocationID)
 	require.NoError(t, err)
+	// Redaction snapshots have no package. Page three starts the second document.
+	other := artifact.Pages[2]
+	received, node := seedReceivedPackage(t, s, "same-label")
+	commitReceivedLabel(t, s, received, node.CurrentVersionID, other.Label)
+	first, cursor, err := s.PackageLabelCandidates(ctx, other.Label, "", "", "", "", 1)
+	require.NoError(t, err)
+	require.NotEmpty(t, cursor)
+	require.Len(t, first, 1)
+	require.Empty(t, first[0].PackageID)
+	require.Equal(t, other.OccurrenceID, first[0].OccurrenceID)
+	require.Equal(t, 1, first[0].PageNumber)
+	last, end, err := s.PackageLabelCandidates(ctx, other.Label, "", "", "", cursor, 1)
+	require.NoError(t, err)
+	require.Empty(t, end)
+	require.Len(t, last, 1)
+	require.Equal(t, received.PackageID, last[0].PackageID)
+	imported, _, err := s.PackageLabelCandidates(ctx, other.Label, received.PackageID, "", "", "", 2)
+	require.NoError(t, err)
+	require.Equal(t, last, imported)
+
+	_, _, err = s.MovePath(ctx, "/package.txt", "/received.txt")
+	require.NoError(t, err)
 	request := validPackageRequest(t, s)
 	request.SnapshotID = allocation.SnapshotID
 	pkg, err := s.CreatePackage(ctx, request)
@@ -34,7 +56,7 @@ func checkPackageLabelCandidatesPublishedBates(t *testing.T, newStore func(*test
 		OccurrenceID: member.OccurrenceID, ContentVersionID: member.ContentVersionID,
 		ArtifactID: artifact.ArtifactID, PageNumber: 2, PageState: "verified", Endpoint: "page",
 	}}, items)
-	scoped, err := s.LookupPackageLabel(ctx, label, pkg.PackageID, allocation.NamespaceID, "assigned")
+	scoped, _, err := s.PackageLabelCandidates(ctx, label, pkg.PackageID, allocation.NamespaceID, "assigned", "", 1)
 	require.NoError(t, err)
 	require.Equal(t, items, scoped)
 	for _, filter := range []struct{ pkg, set, provenance string }{

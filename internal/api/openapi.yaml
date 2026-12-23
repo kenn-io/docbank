@@ -30404,7 +30404,7 @@ paths:
           name: label
           required: true
           schema:
-            maxLength: 256
+            maxLength: 266
             minLength: 1
             type: string
         - explode: false

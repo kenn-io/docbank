@@ -28,6 +28,20 @@ func TestPackageImportRejectsInvalidIDBeforeConnecting(t *testing.T) {
 	}
 }
 
+func TestLabelsLookupShowsStampedSourcePageAndVersion(t *testing.T) {
+	version := uuid.NewString()
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/packages/label-candidates", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.MarshalWrite(w, api.PackageLabelCandidatePage{Items: []store.PackageLabelRow{{
+			Label: "ACME000002", Provenance: "assigned", LabelSet: "set", OccurrenceID: "occurrence", ContentVersionID: version, PageNumber: 2,
+		}}}))
+	})
+	out, err := runCLI(t, "labels", "lookup", "ACME000002")
+	require.NoError(t, err)
+	require.Equal(t, "\"ACME000002\"\tassigned\t\"set\"\t\toccurrence\tpage 2\t"+version+"\n", out)
+}
+
 func TestPackageReceiptsCLITextContinuation(t *testing.T) {
 	packageID := uuid.NewString()
 	cursor := strings.Repeat("a", 64)

@@ -351,7 +351,7 @@ func getPackageRecordSchemas() (schema, schema) {
 
 func lookupBatesLabelSchemas() (schema, schema) {
 	return rootObjectSchema(schema{
-			"label": stringSchema(256), packageIDField: uuidSchema(), "label_set": stringSchema(256),
+			"label": stringSchema(maxBatesLabelChars), packageIDField: uuidSchema(), "label_set": stringSchema(256),
 			"provenance": enumSchema("received", "assigned"), "cursor": stringSchema(maxCursorCharacters),
 			"page_size": integerSchema(1, 250),
 		}, "label"), rootObjectSchema(withPrivateCache(schema{
