@@ -2844,7 +2844,8 @@ that catch integration breakage between separately green PRs:
   (`TestEmbeddedMigrationChainValid`), and the embedded `modernc` restore check
   without FTS5 build tags.
 - `lint` (`golangci-lint`): timing-suppression check and `golangci-lint` for
-  Linux, Windows (`GOOS=windows`), and macOS (`GOOS=darwin`).
+  Linux, Windows, and macOS in one run. On Windows and macOS it lints the
+  packages that differ there and type checks the rest.
 - `frontend` (`Web application`): formatting, lint, type checks, kit-ui checks,
   screenshot checks, Vitest unit tests, and production build.
 - `report-export-browser` (`Browser reports and original exports`): Chromium
