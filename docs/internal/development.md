@@ -2857,8 +2857,8 @@ that catch integration breakage between separately green PRs:
   records from the pull-request or merge-group base.
 
 `release-commands` (`Released commands`) runs only on pull requests that change
-public docs, the README, the website, an install script, or the CI workflow. It
-compares the docs with the latest release, so a new release can change its
+public docs other than the changelog, the README, the website, an install
+script, or the CI workflow. It compares the docs with the latest release, so a new release can change its
 result.
 
 Merge groups skip `postgres` (PostgreSQL 16 and 18), `purego` (pure-Go SQLite
