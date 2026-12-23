@@ -213,7 +213,11 @@
     selectedSourceFromSnapshot,
     type SelectedSource,
   } from "./selectedSource.js";
-  import { listSavedQueries, refreshDefinitionViews, subscribeSavedQueries } from "./savedQueries.js";
+  import {
+    listSavedQueries,
+    refreshDefinitionViews,
+    subscribeSavedQueries,
+  } from "./savedQueries.js";
   import type { RenditionObservation } from "./renditionText.js";
   import {
     clearSelection,
