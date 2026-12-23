@@ -1000,7 +1000,10 @@ at its next launch instead and shows its address here. If setup fails, choose
 precedence over shared choices.
 
 To search, enter a word or phrase in the search box and press **Enter**.
-Results can match a live document name or verified extracted text. The results
+Results can match a live document name or verified extracted text. When search
+by meaning fails to load matching documents, the app shows the error (or lists
+the remaining matches under a notice that some could not be loaded) instead of
+reporting no matches. The results
 heading shows the count, each row shows the name with its folder beneath, and
 the **Match** column identifies which one matched. Use **Previous** and
 **Next** in the inspector to step through the results. Name matches keep their
