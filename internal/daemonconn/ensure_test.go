@@ -552,6 +552,40 @@ func TestEnsureReplacesIncompatibleDaemon(t *testing.T) {
 	assert.Equal(t, int64(2), asset.Revision)
 }
 
+func TestEnsureWebWaitsForVaultUpgrade(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DOCBANK_HOME", root)
+	var probes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case kitdaemon.DefaultPingPath:
+			_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: version.Version, PID: os.Getpid()})
+		case config.DaemonChallengePath:
+			_, _ = w.Write(challengeResponse(t, r, "token"))
+		case "/api/v1/vault":
+			if probes.Add(1) == 1 {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.MarshalWrite(w, api.Error{Status: http.StatusServiceUnavailable, Code: api.ProblemVaultUpgrading})
+				return
+			}
+			_, _ = io.WriteString(w, "{}")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	addr := server.Listener.Addr().String()
+	_, err := RuntimeStore(root).Write(NewRecord(addr, "key", "token", addr))
+	require.NoError(t, err)
+
+	c, err := EnsureWeb(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, c.Close())
+	assert.Equal(t, int32(2), probes.Load())
+}
+
 func TestEnsureWebReplacesWebIncapableDaemon(t *testing.T) {
 	root, rec := startUnresponsiveRuntime(t)
 	result, err := ensureDaemonWithOptions(t.Context(), root, false,

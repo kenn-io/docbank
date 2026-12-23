@@ -76,7 +76,7 @@ func NewStartupServer(d StartupDeps) *Server {
 	mux.Handle("GET "+kitPingPath, kitdaemon.NewPingHandler(kitdaemon.PingHandlerOptions{
 		Service: "docbank", Version: version.Version, PID: os.Getpid(),
 	}))
-	s.registerChallenge(mux, true)
+	s.registerChallenge(mux)
 	s.registerKeyChallenge(mux)
 	s.registerShutdown(mux)
 	mux.HandleFunc("GET /api/v1/jobs", func(w http.ResponseWriter, r *http.Request) {

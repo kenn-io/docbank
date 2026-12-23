@@ -361,7 +361,7 @@ func NewServer(d Deps) *Server {
 	mux.Handle("GET "+kitPingPath, kitdaemon.NewPingHandler(kitdaemon.PingHandlerOptions{
 		Service: "docbank", Version: version.Version, PID: os.Getpid(),
 	}))
-	s.registerChallenge(mux, false)
+	s.registerChallenge(mux)
 	s.registerKeyChallenge(mux)
 	s.registerShutdown(mux)
 	webLoginOrigin := ""
@@ -574,20 +574,14 @@ func (s *Server) registerHealth(mux *http.ServeMux) {
 	})
 }
 
-// VaultStartupHeader tells local clients to probe readiness before sending work.
-const VaultStartupHeader = "Docbank-Vault-Startup"
-
 // registerChallenge proves that the process answering public ping owns the
 // owner-private runtime record. The token never crosses the socket: the client
 // supplies a fresh nonce and verifies this HMAC before sending API credentials.
-func (s *Server) registerChallenge(mux *http.ServeMux, starting bool) {
+func (s *Server) registerChallenge(mux *http.ServeMux) {
 	if s.deps.ShutdownToken == "" {
 		return
 	}
 	mux.HandleFunc("GET "+config.DaemonChallengePath, func(w http.ResponseWriter, r *http.Request) {
-		if starting {
-			w.Header().Set(VaultStartupHeader, "1")
-		}
 		nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
 		if err != nil || len(nonce) != config.DaemonAuthNonceBytes {
 			writeError(w, NewError(http.StatusBadRequest, "invalid_challenge",

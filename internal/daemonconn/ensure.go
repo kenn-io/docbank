@@ -187,15 +187,14 @@ func newProvenClientForDial(
 	}
 	c := New("http://"+rec.Address, rec.Metadata[metaAPIKey])
 	c.hc = hc
-	c.pinned = &pinnedDaemon{record: rec, starting: proof.starting}
+	c.pinned = &pinnedDaemon{record: rec}
 	ready = true
 	return c, nil
 }
 
 // pinnedDaemon is the runtime record whose ownership a connection proved.
 type pinnedDaemon struct {
-	record   kitdaemon.RuntimeRecord
-	starting bool
+	record kitdaemon.RuntimeRecord
 }
 
 // errTransferTransport reports a process whose default HTTP transport was replaced.
@@ -223,8 +222,7 @@ var errInvalidProofResponse = errors.New("daemon ownership response")
 
 // proofTransport finishes the credential-free exchange before handing its socket away.
 type proofTransport struct {
-	conn     net.Conn
-	starting bool
+	conn net.Conn
 }
 
 func (t *proofTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -256,7 +254,6 @@ func (t *proofTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := resp.Body.Close(); err != nil {
 		return nil, fmt.Errorf("closing daemon ownership body: %w", err)
 	}
-	t.starting = resp.Header.Get(api.VaultStartupHeader) == "1"
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	return resp, nil
 }
@@ -344,14 +341,6 @@ func Ensure(ctx context.Context) (*Connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.WaitIfStarting(ctx)
-}
-
-// WaitIfStarting probes only when the startup server answered the challenge.
-func (c *Connection) WaitIfStarting(ctx context.Context) (*Connection, error) {
-	if c.pinned == nil || !c.pinned.starting {
-		return c, nil
-	}
 	return c.WaitForVault(ctx, os.Stderr)
 }
 
@@ -434,7 +423,7 @@ func EnsureWeb(ctx context.Context) (*Connection, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTransientDaemonAcquisition, err)
 	}
-	return c.WaitIfStarting(ctx)
+	return c.WaitForVault(ctx, os.Stderr)
 }
 
 // EnsureDaemon converges the vault on exactly one version- and

@@ -118,7 +118,7 @@ func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) 
 			Reason    string `json:"reason"`
 		}{false, "daemon_unavailable"})
 	}
-	if _, err := c.WaitIfStarting(cmd.Context()); err != nil {
+	if _, err := c.WaitForVault(cmd.Context(), cmd.ErrOrStderr()); err != nil {
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, c.Close()) }()
