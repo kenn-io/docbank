@@ -634,6 +634,12 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 				return publishErr
 			}
 			if published || result.PublishRendition && !htmlFailed {
+				// The first publication replaces legacy search and schedules retries for earlier failures.
+				if !published {
+					if _, err := s.migrateLegacyPlainTextTx(ctx, tx, ""); err != nil {
+						return fmt.Errorf("migrating legacy text before first publication: %w", err)
+					}
+				}
 				if _, err := s.migrateLegacyPlainTextTx(ctx, tx, result.BlobHash); err != nil {
 					return fmt.Errorf("publishing legacy extraction authority transition: %w", err)
 				}

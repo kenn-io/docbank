@@ -695,6 +695,35 @@ func TestLegacyMigrationRejectsUnsupportedNewerExtraction(t *testing.T) {
 	assert.Equal(t, before, after, "a rejected cutover must preserve serving authority")
 }
 
+func TestFirstExtractionPublicationPreservesSearch(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	seedLegacyMigrationRow(t, s, "older.txt", "71", ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "orchard",
+	})
+	seedLegacyMigrationRow(t, s, "new.txt", "72", ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "meadow", PublishRendition: true,
+	})
+
+	hits, _, err := s.SearchPage(t.Context(), "orchard", 20)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	assert.Equal(t, "/older.txt", hits[0].Path)
+}
+
+func TestFirstExtractionPublicationRetriesEarlierFailures(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	failed := seedLegacyMigrationRow(t, s, "failed.txt", "71", ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionFailed, Error: "synthetic failure",
+	})
+	seedLegacyMigrationRow(t, s, "new.txt", "72", ExtractionResult{
+		Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "meadow", PublishRendition: true,
+	})
+
+	assert.Equal(t, []string{failed}, queuedLegacyHashes(t, s))
+}
+
 // Mutation caught: restricting legacy convergence to released-schema staging
 // leaves an already-current database serving only its legacy cache forever.
 func TestOpenMigratesLegacyPlainTextInCurrentSchema(t *testing.T) {
