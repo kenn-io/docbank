@@ -23,8 +23,8 @@ Concepts:
   path-or-id  a node is "/abs/path" or "id:N"; id:N survives document move
   version     document put/edit add immutable versions (UUIDs);
               document revert restores one
-  text        search reads text/*, JSON and email bodies; PDFs and Office
-              files need a processing profile (see "docbank processing")
+  text        search reads text/*, JSON, email bodies, and PDF text layers;
+              Office files need "docbank processing"; scanned pages need OCR
   rendition   derived Markdown text made by a processing profile
   deletion    document remove -> trash empty -> vault gc -> storage repack
 
