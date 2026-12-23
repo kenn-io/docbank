@@ -60,7 +60,7 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			ref := FileRef{RelPath: field.Raw}
 			normalizeReference(&ref, in.Volumes, volumes)
 			if _, err := in.Resolver.nameFor(volumes[ref.Volume], ref.RelPath); err == nil {
-				d := packageDiagnostic("unmapped_file", record, "column references a package file but has no mapping")
+				d := packageDiagnostic("unmapped_file", record, fmt.Sprintf("Files listed in column %q won't be imported from it. To import them, rename the column to NATIVELINK for original files or TEXTLINK for text files, or assign it with docbank package preflight --map.", field.Column))
 				d.Column, d.Severity = field.Column, "warning"
 				if err := addDiagnostic(d); err != nil {
 					return files, diagnostics, err
