@@ -225,6 +225,10 @@ label is only unique inside its package and label set, so scope the lookup
 with `--package` when senders reuse numbering. Received labels come from the
 sender's load file, while assigned labels come from Docbank's own productions.
 
+For numbers Docbank stamped, the label set is the namespace ID shown by
+`docbank bates namespaces`. Numbers reserved with `docbank redaction reserve`
+belong to no package, so `--package` leaves them out.
+
 ## docbank email pdf
 
 ```text
