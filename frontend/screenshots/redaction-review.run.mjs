@@ -30,7 +30,7 @@ function run(command, args, env, timeout, mode) {
       createInterface({ input }).on("line", (line) => output.write(`[${mode}] ${line}\n`));
     }
     child.on("error", reject);
-    child.on("close", (code, signal) => {
+    child.on("exit", (code, signal) => {
       if (code === 0) resolve();
       else reject(new Error(`${path.basename(command)} ${args[0]} failed (${signal ?? code})`));
     });
@@ -134,7 +134,7 @@ try {
           path.join(repository, ".superpowers/playwright", mode),
         ],
         env,
-        600_000,
+        480_000,
         mode,
       );
       const result = JSON.parse(await readFile(report, "utf8"));
