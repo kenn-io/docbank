@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/go-pdf/fpdf"
 	"github.com/google/uuid"
@@ -19,6 +22,8 @@ import (
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
+	"go.kenn.io/kit/packstore"
+	"golang.org/x/sync/semaphore"
 )
 
 func TestBatesExportPublishesSelectedPagesBeforeCommittingAllocation(t *testing.T) {
@@ -356,4 +361,60 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 		{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1},
 	})
 	require.ErrorContains(t, err, "flatten annotations")
+}
+
+type stalledBatesCatalog struct{ *store.PackCatalog }
+
+func (stalledBatesCatalog) ResolveLocations(ctx context.Context, _ packstore.Hash) (packstore.Resolution, error) {
+	<-ctx.Done()
+	return packstore.Resolution{}, ctx.Err()
+}
+
+func TestCheckBatesSourcesGivesUpOnStalledStorage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		vault := t.TempDir()
+		catalog, err := store.Open(t.Context(), filepath.Join(vault, "docbank.db"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, catalog.Close()) }()
+		blobs, err := blob.New(stalledBatesCatalog{store.NewPackCatalog(catalog)}, filepath.Join(vault, "blobs"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, blobs.Close()) }()
+		start := time.Now()
+
+		err = CheckBatesSources(t.Context(), blobs, []store.BatesPageInput{{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1}})
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, batesWorkerTimeout, time.Since(start))
+	})
+}
+
+func TestBatesSourceReadLimitExcludesBudgetWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		vault := t.TempDir()
+		catalog, err := store.Open(t.Context(), filepath.Join(vault, "docbank.db"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, catalog.Close()) }()
+		blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(vault, "blobs"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, blobs.Close()) }()
+		source := batesEightPagePDF(t)
+		written, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(source))
+		require.NoError(t, err)
+		_, err = catalog.CreateFile(t.Context(), catalog.RootID(), "source.pdf", written.Hash, written.Size,
+			"application/pdf", processingBlobPhysical(t, written))
+		require.NoError(t, err)
+		budget := semaphore.NewWeighted(written.Size)
+		require.NoError(t, budget.Acquire(t.Context(), written.Size))
+		go func() {
+			time.Sleep(2 * batesWorkerTimeout)
+			budget.Release(written.Size)
+		}()
+
+		data, err := readVerifiedBatesSource(t.Context(), blobs, written.Hash, budget)
+
+		require.NoError(t, err)
+		require.Equal(t, source, data)
+	})
 }
