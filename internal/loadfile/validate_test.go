@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	pdfapi "github.com/pdfcpu/pdfcpu/pkg/api"
@@ -102,6 +103,22 @@ func TestPreflightRefusesEveryHostileReference(t *testing.T) {
 	} {
 		_, err = resolver.Open(volume, relPath)
 		require.ErrorIs(t, err, ErrUnsafeReference, name)
+	}
+	// A page map may start a path with ".\"; no other dot segment gets through.
+	for declared, safe := range map[string]bool{
+		`.\a.pdf`: true, `./.\a.pdf`: true,
+		`.\..\VOL001\a.pdf`: false, `.//a.pdf`: false, `./C:\a.pdf`: false, `VOL001\.\a.pdf`: false, `.`: false,
+	} {
+		images, _, err := ParseOPT(strings.NewReader("A,VOL001,"+declared+",Y,,,1\n"), mustProfile(t, "opt-standard-v1"))
+		require.NoError(t, err)
+		require.Len(t, images, 1)
+		file, err := resolver.Open(volume, images[0].RelPath)
+		if !safe {
+			require.ErrorIs(t, err, ErrUnsafeReference, declared)
+			continue
+		}
+		require.NoError(t, err, declared)
+		require.NoError(t, file.Close())
 	}
 	_, err = resolver.Open(Volume{Name: "VOL999"}, "a.pdf")
 	require.ErrorIs(t, err, ErrUnsafeReference)

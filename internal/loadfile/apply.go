@@ -236,8 +236,7 @@ func NormalizeFileReferences(records []Record, volumes []Volume) {
 }
 
 func normalizeReference(ref *FileRef, volumes []Volume, byName map[string]Volume) {
-	ref.RelPath = strings.ReplaceAll(ref.RelPath, `\`, "/")
-	ref.RelPath = strings.TrimPrefix(strings.TrimPrefix(ref.RelPath, "./"), "/")
+	ref.RelPath = slashPath(ref.RelPath)
 	first, rest, found := strings.Cut(ref.RelPath, "/")
 	if _, known := byName[first]; found && known {
 		ref.Volume, ref.RelPath = first, rest

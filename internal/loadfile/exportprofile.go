@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 var ErrPackageIncomplete = errors.New("package_incomplete: a required export role is missing")
@@ -45,7 +46,16 @@ func ReadExportProfile(id string) (ExportProfile, error) {
 			return cloneExportProfile(profile), nil
 		}
 	}
-	return ExportProfile{}, fmt.Errorf("%w: unknown export profile %q", ErrInvalidProfile, id)
+	return ExportProfile{}, fmt.Errorf("%w: unknown export profile %q; use one of %s", ErrInvalidProfile, id, ExportProfileIDs())
+}
+
+// ExportProfileIDs lists the accepted export profiles for help and errors.
+func ExportProfileIDs() string {
+	ids := make([]string, len(namedExportProfiles))
+	for index, profile := range namedExportProfiles {
+		ids[index] = profile.ID
+	}
+	return strings.Join(ids, ", ")
 }
 
 // ExportProfiles returns the closed table in its declared order.

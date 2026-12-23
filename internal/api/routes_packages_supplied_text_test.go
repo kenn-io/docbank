@@ -107,6 +107,58 @@ func TestPackageImportIndexesSuppliedTextWithOrWithoutNative(t *testing.T) {
 	}
 }
 
+// A Windows review tool writes ".\" paths, a BOM on the DAT only, and
+// Windows-1252 text. One empty text file must not fail the import.
+func TestPackageImportAcceptsWindowsReviewToolPackage(t *testing.T) {
+	t.Parallel()
+	srv, catalog := newPackageTestServer(t)
+	root := t.TempDir()
+	files := map[string]string{
+		"records.dat": "\ufeffþDOCIDþ\x14þNATIVEþ\x14þTEXTþ\r\n" +
+			"þDOC-Aþ\x14þ.\\NATIVES\\A.txtþ\x14þ.\\TEXT\\A.txtþ\r\n" +
+			"þDOC-Bþ\x14þ.\\NATIVES\\B.txtþ\x14þ.\\TEXT\\B.txtþ\r\n",
+		"images.opt":    "DOC-A,VOL001,.\\IMAGES\\A.tif,Y,,,1\r\n",
+		"IMAGES/A.tif":  "synthetic page",
+		"NATIVES/A.txt": "synthetic native A",
+		"NATIVES/B.txt": "synthetic native B",
+		"TEXT/A.txt":    "the sender\x92s quenchwood",
+		"TEXT/B.txt":    "",
+	}
+	for name, content := range files {
+		path := filepath.Join(root, "VOL001", filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+		Profile: "dat-concordance-v1", Encoding: "utf-8-bom", SourceKind: "root", SourceRef: root,
+	}))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var preview api.PackagePreflight
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
+	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/",
+		Name: "synthetic-package", OperationID: uuid.NewString(), IndexSuppliedText: true}
+	admitted := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+	require.Equal(t, http.StatusAccepted, admitted.Code, admitted.Body.String())
+	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
+	})
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	statusResponse := srv.get(t, "/api/v1/packages/imports/"+request.OperationID)
+	var status api.PackageImportJob
+	require.NoError(t, json.Unmarshal(statusResponse.Body.Bytes(), &status))
+	require.Equal(t, "partial", status.State)
+	require.Equal(t, 2, status.Committed)
+	require.Equal(t, []string{"VOL001/TEXT/B.txt: text not indexed: file is empty"}, status.Gaps)
+	search := srv.get(t, "/api/v1/search?q=quenchwood&limit=10")
+	var report api.SearchReport
+	require.NoError(t, json.Unmarshal(search.Body.Bytes(), &report))
+	require.Len(t, report.Hits, 1)
+	require.NoError(t, catalog.ValidateMetadata(t.Context()))
+}
+
 func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.T) {
 	t.Parallel()
 	srv, catalog := newPackageTestServer(t)

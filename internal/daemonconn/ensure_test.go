@@ -827,7 +827,7 @@ func TestProvenClientCloseBeforeFirstRequest(t *testing.T) {
 	ts.Start()
 	t.Cleanup(ts.Close)
 	rec := NewRecord(strings.TrimPrefix(ts.URL, "http://"), "synthetic-api-key", token, "")
-	c, err := newProvenClientFor(t.Context(), rec)
+	c, err := NewProvenClientFor(t.Context(), rec)
 	require.NoError(t, err)
 	require.NoError(t, c.Close())
 	select {
@@ -897,7 +897,7 @@ func TestProvenClientRejectsIncompleteProofHandoff(t *testing.T) {
 			}))
 			t.Cleanup(ts.Close)
 			rec := NewRecord(strings.TrimPrefix(ts.URL, "http://"), "synthetic-api-key", token, "")
-			c, err := newProvenClientFor(ctx, rec)
+			c, err := NewProvenClientFor(ctx, rec)
 			require.Error(t, err)
 			require.Nil(t, c)
 			switch scenario {

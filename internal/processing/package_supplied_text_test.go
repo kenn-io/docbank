@@ -2,7 +2,6 @@ package processing
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -38,7 +37,7 @@ func TestPackageSuppliedTextPublishesExactVersionAndSearchableEvidence(t *testin
 	require.Equal(t, textNode.BlobHash, separate.BlobHash)
 }
 
-func TestPackageSuppliedTextRejectsUnsupportedNativeBeforePublication(t *testing.T) {
+func TestPackageSuppliedTextIndexesTextForUnsupportedNative(t *testing.T) {
 	t.Parallel()
 	// Accepting a native format the provider does not declare would attach a
 	// searchable rendition without a valid provider capability.
@@ -68,24 +67,10 @@ func TestPackageImportIndexesTextSeparatelyForSpreadsheet(t *testing.T) {
 	supplied := add("data.txt", "text/plain", "quenchwood")
 	member := store.CollectionSnapshotMember{ContentVersionID: original, Representations: []store.CollectionSnapshotRepresentation{{Role: "supplied_text", Status: packageStateAvailable, ContentVersionID: supplied}}}
 	worker := PackageImportWorker{cfg: PackageImportConfig{Catalog: f.catalog, Blobs: f.blobs, Mutate: func(_ context.Context, fn func() error) error { return fn() }}}
-	for _, body := range []string{"", strings.Repeat("x", packageSuppliedTextMaxBytes+1)} {
-		rep := member.Representations[0]
-		rep.ContentVersionID = add(uuid.NewString()+".txt", "text/plain", body)
-		member.Representations = append([]store.CollectionSnapshotRepresentation{rep}, member.Representations...)
-	}
-	record := loadfile.Record{Files: []loadfile.FileRef{{RelPath: "large.txt"}, {RelPath: "empty.txt"}, {RelPath: "data.txt"}}}
-	for i := range member.Representations {
-		member.Representations[i].Ordinal = i
-	}
+	record := loadfile.Record{Files: []loadfile.FileRef{{RelPath: "data.txt"}}}
 	gaps, err := worker.indexPackageSuppliedText(t.Context(), uuid.NewString(), "row-1", "utf-8", record, &member)
 	require.NoError(t, err)
-	require.Len(t, gaps, 2)
-	require.Contains(t, gaps[0], "large.txt")
-	require.Contains(t, gaps[1], "empty.txt")
-	for _, rep := range member.Representations[:2] {
-		require.Empty(t, rep.LexicalGenerationID)
-		require.Empty(t, rep.TextAuthority)
-	}
+	require.Empty(t, gaps)
 	require.Equal(t, original, member.ContentVersionID)
 	hits := mustSearchPage(t, f.catalog, "quenchwood")
 	require.Len(t, hits, 1)

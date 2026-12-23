@@ -316,7 +316,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 	}
 	var stager *packageStager
 	var inputs [][]packageFileInput
-	committed, gaps := 0, 0
+	committed, rejected, gaps := 0, 0, 0
 	committedDocuments := make(map[string]bool, len(manifest.Records))
 	for index, record := range manifest.Records {
 		if err := ctx.Err(); err != nil {
@@ -378,11 +378,16 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 			}
 			committed++
 			committedDocuments[record.DocID] = true
-		} else if len(data.Gaps) == 0 {
-			gaps++
+		} else {
+			rejected++
+			if len(data.Gaps) == 0 {
+				gaps++
+			}
 		}
 	}
-	if committed == 0 || committed != len(manifest.Records) && !work.AcceptPartial {
+	// Only a partial import may drop a record. A strict import refuses missing
+	// files before commit, so its committed gaps are text kept but not indexed.
+	if committed == 0 || rejected > 0 && !work.AcceptPartial {
 		return store.ErrPackageConflict
 	}
 	familyIDs, err = packageFamilyIDs(pkg.PackageID, manifest.Records, keys, committedDocuments)
@@ -713,6 +718,7 @@ func packageImportSnapshotID(packageID string) string {
 	return id.String()
 }
 
+// indexPackageSuppliedText returns one gap for each text file it cannot index.
 func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, packageID,
 	occurrenceID, encoding string, record loadfile.Record, member *store.CollectionSnapshotMember,
 ) ([]string, error) {
@@ -740,7 +746,8 @@ func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, pack
 				packageID, occurrenceID, sourceVersion, textVersion, encoding)
 			return publishErr
 		}); err != nil {
-			if errors.Is(err, errUnindexableSuppliedText) {
+			if errors.Is(err, errSuppliedTextUnindexed) {
+				// A representation's ordinal is its file's position in the record.
 				ref := record.Files[rep.Ordinal]
 				gaps = append(gaps, fmt.Sprintf("%s/%s: %v", ref.Volume, ref.RelPath, err))
 				continue

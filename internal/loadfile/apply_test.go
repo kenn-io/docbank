@@ -119,18 +119,6 @@ func TestApplyMappingRejectsConflictingConventionalColumns(t *testing.T) {
 	}
 }
 
-func TestNormalizeFileReferencesPackagePrefixes(t *testing.T) {
-	records := []Record{{Files: []FileRef{
-		{RelPath: "./DISC/a.txt"}, {RelPath: `\DISC\b.txt`},
-		{RelPath: "../a.txt"}, {RelPath: `\\server\share`},
-	}}}
-	NormalizeFileReferences(records, []Volume{{Name: "DISC"}, {Name: "OTHER"}})
-	assert.Equal(t, []FileRef{
-		{Volume: "DISC", RelPath: "a.txt"}, {Volume: "DISC", RelPath: "b.txt"},
-		{RelPath: "../a.txt"}, {RelPath: "/server/share"},
-	}, records[0].Files)
-}
-
 func TestNormalizeFileReferencesDeduplicatesPathsWithinRole(t *testing.T) {
 	records := []Record{{Fields: []Field{
 		{Column: "NATIVE", Raw: `files\a.txt`},

@@ -26,6 +26,10 @@ import (
 const packageSuppliedTextMaxBytes = 4 << 20
 const packageSuppliedTextCredential = "credential:" + "package-local"
 
+// errSuppliedTextUnindexed marks a sender text file that cannot be indexed.
+// The import keeps the file and lists it as a gap.
+var errSuppliedTextUnindexed = errors.New("text not indexed")
+
 func suppliedTextSourceFormat(value string) (family, mediaType, filename string, err error) {
 	mediaType, _, err = mime.ParseMediaType(value)
 	if err != nil {
@@ -45,8 +49,6 @@ func suppliedTextSourceFormat(value string) (family, mediaType, filename string,
 	}
 	return family, mediaType, filename, nil
 }
-
-var errUnindexableSuppliedText = errors.New("supplied text was not indexed")
 
 // PublishPackageSuppliedText indexes sender-provided text against the primary
 // version when supported, or against the text version otherwise.
@@ -80,9 +82,43 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	if err != nil {
 		return "", err
 	}
-	decoded, err := readSuppliedText(ctx, blobs, sealedText, encoding)
+	if sealedText.Size > packageSuppliedTextMaxBytes {
+		return "", fmt.Errorf("%w: file is larger than 4 MiB", errSuppliedTextUnindexed)
+	}
+	stream, size, err := blobs.OpenStreamContext(ctx, sealedText.BlobHash)
 	if err != nil {
 		return "", err
+	}
+	if size != sealedText.Size {
+		return "", errors.Join(errors.New("supplied-text bytes differ from sealed version"), stream.Close())
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(stream, packageSuppliedTextMaxBytes+1))
+	if err := errors.Join(readErr, stream.Close()); err != nil {
+		return "", err
+	}
+	file := io.NewSectionReader(bytes.NewReader(raw), 0, int64(len(raw)))
+	encoding, err = loadfile.FileEncoding(encoding, file)
+	if errors.Is(err, loadfile.ErrMalformedInput) {
+		return "", fmt.Errorf("%w: its encoding could not be read", errSuppliedTextUnindexed)
+	}
+	if err != nil {
+		return "", err
+	}
+	decode, err := loadfile.Decoder(encoding)
+	if err != nil {
+		return "", err
+	}
+	decoded, err := io.ReadAll(io.LimitReader(decode(file), packageSuppliedTextMaxBytes+1))
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case strings.TrimSpace(string(decoded)) == "":
+		return "", fmt.Errorf("%w: file is empty", errSuppliedTextUnindexed)
+	case len(decoded) > packageSuppliedTextMaxBytes:
+		return "", fmt.Errorf("%w: text is larger than 4 MiB", errSuppliedTextUnindexed)
+	case bytes.IndexByte(decoded, 0) >= 0:
+		return "", fmt.Errorf("%w: file holds NUL bytes, so it is not plain text", errSuppliedTextUnindexed)
 	}
 	evidencePolicy, err := document.NewEvidencePolicy(packageSuppliedTextMaxBytes)
 	if err != nil {
@@ -329,32 +365,4 @@ func packageSuppliedTextProfile(descriptor document.RenditionDescriptor, binding
 			TrustBoundary: string(document.RenditionTrustLocalProcess),
 		},
 	}
-}
-
-func readSuppliedText(ctx context.Context, blobs *blob.Store, sealedText store.ContentVersion, encoding string) ([]byte, error) {
-	decode, err := loadfile.Decoder(encoding)
-	if err != nil {
-		return nil, err
-	}
-	if sealedText.Size > packageSuppliedTextMaxBytes {
-		return nil, fmt.Errorf("%w: file exceeds 4 MiB", errUnindexableSuppliedText)
-	}
-	stream, size, err := blobs.OpenStreamContext(ctx, sealedText.BlobHash)
-	if err != nil {
-		return nil, err
-	}
-	if size != sealedText.Size {
-		return nil, errors.Join(errors.New("supplied-text bytes differ from sealed version"), stream.Close())
-	}
-	decoded, readErr := io.ReadAll(io.LimitReader(decode(stream), packageSuppliedTextMaxBytes+1))
-	if err := errors.Join(readErr, stream.Close()); err != nil {
-		return nil, err
-	}
-	if len(decoded) > packageSuppliedTextMaxBytes {
-		return nil, fmt.Errorf("%w: decoded text exceeds 4 MiB", errUnindexableSuppliedText)
-	}
-	if strings.TrimSpace(string(decoded)) == "" {
-		return nil, fmt.Errorf("%w: text is empty", errUnindexableSuppliedText)
-	}
-	return decoded, nil
 }
