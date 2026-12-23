@@ -1478,3 +1478,60 @@ func next[T any](t *testing.T, ch <-chan T, what string) T {
 	var zero T
 	return zero
 }
+
+// One é is one character (NFC) in composed and two (NFD) in decomposed.
+func TestPushTreatsBothUnicodeFormsAsOneSource(t *testing.T) {
+	t.Parallel()
+	const composed, decomposed = "\u00e9\u00e9.txt", "e\u0301e\u0301.txt"
+	const mixed, otherMixed = "\u00e9e\u0301.txt", "e\u0301\u00e9.txt"
+	for _, tc := range []struct {
+		name          string
+		before, after map[string]string
+		first, second pushReport
+		kept          []string // Acceptable contents of the one document.
+	}{
+		{name: "stored composed", before: map[string]string{composed: "one"}, after: map[string]string{decomposed: "one"},
+			first: pushReport{Added: 1}, second: pushReport{Skipped: 1}, kept: []string{"one"}},
+		{name: "stored decomposed", before: map[string]string{decomposed: "one"}, after: map[string]string{composed: "two"},
+			first: pushReport{Added: 1}, second: pushReport{Updated: 1}, kept: []string{"two"}},
+		{name: "stored mixed", before: map[string]string{mixed: "one"}, after: map[string]string{composed: "two"},
+			first: pushReport{Added: 1}, second: pushReport{Updated: 1}, kept: []string{"two"}},
+		{name: "both forms", before: map[string]string{composed: "one", decomposed: "two"},
+			first: pushReport{Added: 1, Failed: 1}, second: pushReport{Skipped: 1, Failed: 1}, kept: []string{"two"}},
+		{name: "two other forms", before: map[string]string{composed: "one"}, after: map[string]string{mixed: "two", otherMixed: "three"},
+			first: pushReport{Added: 1}, second: pushReport{Updated: 1, Failed: 1}, kept: []string{"three"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			if tc.after == nil {
+				tc.after = tc.before
+			}
+			for i, run := range []struct {
+				files map[string]string
+				want  pushReport
+			}{{tc.before, tc.first}, {tc.after, tc.second}} {
+				dir := t.TempDir()
+				for name, content := range run.files {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0600))
+				}
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				if len(entries) != len(run.files) {
+					t.Skip("this filesystem treats both forms as one name")
+				}
+				report, err := executePush(t.Context(), f.connection, options(dir))
+				if run.want.Failed > 0 {
+					require.ErrorIs(t, err, errPushFilesFailed, "push %d", i+1)
+				} else {
+					require.NoError(t, err, "push %d", i+1)
+				}
+				assert.Equal(t, run.want, report, "push %d", i+1)
+			}
+			cursors, err := f.store.PushCursors(t.Context(), "laptop", "", 10)
+			require.NoError(t, err)
+			require.Len(t, cursors, 1)
+			assert.Contains(t, tc.kept, readNode(t, f, cursors[0].NodeID))
+		})
+	}
+}
