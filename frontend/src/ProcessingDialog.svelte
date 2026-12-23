@@ -292,6 +292,7 @@
     try {
       await generated.revokeDocumentProcessingConsent({ session });
       // The grants are gone even if reloading the plans below fails.
+      consented = false;
       options = options.map((option) =>
         option.plan.consent_state === "active"
           ? {
