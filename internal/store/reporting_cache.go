@@ -288,7 +288,7 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 	entry.summary.Counts = slices.Clone(result.Counts)
 	entry.summary.Coverage = result.Frame.Coverage
 	if result.FallbackLeftOut > 0 {
-		warning := fmt.Sprintf("Matching documents left out of a term's date range because Docbank used the import or recorded date: %d. Reports ignore file modification dates.", result.FallbackLeftOut)
+		warning := fmt.Sprintf("Matching documents left out of at least one term's counts: %d. Docbank dated them by when they were imported or recorded, which is outside that term's date range. Reports ignore file modification dates.", result.FallbackLeftOut)
 		entry.summary.Coverage.Warnings = append(slices.Clone(result.Frame.Coverage.Warnings), warning)
 	}
 	entry.summary.RowCoverage = slices.Clone(result.Frame.RowCoverage)

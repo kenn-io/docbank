@@ -331,10 +331,12 @@ require review. Docbank keeps signed, effective, and expiry dates for review
 instead of automatically treating them as creation dates, and it never silently turns coarse
 or unusable dates into precise ones.
 
-Reports ignore file modification dates. If Docbank automatically uses an import
-or recorded date outside a matching term’s range, the CLI and web app warn you
-how many documents that left out. Each document counts once, even if it missed
-several ranges or counted toward another term. The ZIP omits this warning.
+Reports ignore file modification dates. For example, if you import a text file
+from last year and Docbank finds no usable date in it, the report uses the
+import date, so a search limited to last year leaves the file out. When this
+happens to documents that match a term, the CLI and web app show a warning with
+how many were left out. Each document counts once, even if it missed several
+terms' date ranges or was counted for another term. The ZIP omits this warning.
 
 The coverage summary reports scoped documents, searchable documents, missing
 text, incomplete families, and fallback dates for each row as well as across

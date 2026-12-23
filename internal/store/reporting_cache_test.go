@@ -282,7 +282,7 @@ func TestCacheWarnsAboutFallbackLeftOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const warning = "Matching documents left out of a term's date range because Docbank used the import or recorded date: 1. Reports ignore file modification dates."
+	const warning = "Matching documents left out of at least one term's counts: 1. Docbank dated them by when they were imported or recorded, which is outside that term's date range. Reports ignore file modification dates."
 	if summary.Counts[0].Hits != 0 || !slices.Contains(summary.Coverage.Warnings, warning) {
 		t.Fatalf("counts=%+v warnings=%v", summary.Counts, summary.Coverage.Warnings)
 	}
