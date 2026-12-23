@@ -101,7 +101,8 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		return "", pdfPageError(operation, "render PDF page", err)
 	}
 	var raw []byte
-	var possiblySent bool // A lost reply can retry, but later dial failures must keep the retry limit.
+	// A sent page may be charged, so later dial failures must keep the retry limit.
+	possiblySent := usage.Requests > 0
 	for attempt := range 3 {
 		if err := operation.Check(); err != nil {
 			return "", err
