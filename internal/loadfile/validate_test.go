@@ -16,6 +16,33 @@ import (
 	"go.kenn.io/docbank/internal/canonical"
 )
 
+func TestValidatePageVolumePrefix(t *testing.T) {
+	root := syntheticRoot(t)
+	const page = "IMAGES/001/DOC-A-1.tif"
+	other := filepath.Join(root, "VOL001", "VOL001", page)
+	require.NoError(t, os.MkdirAll(filepath.Dir(other), 0o700))
+	require.NoError(t, os.WriteFile(other, []byte("other page"), 0o600))
+	resolver, err := NewResolver(t.Context(), root, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	files, diagnostics, err := Validate(t.Context(), ValidateInput{
+		Resolver: resolver,
+		Volumes:  []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}, {Name: "..", DeclaredRoot: "VOL001"}},
+		Records:  []Record{{DocID: "DOC-A"}},
+		Images: []ImageRef{
+			{ImageKey: "DOC-A", DocumentBreak: true, Volume: "VOL001", RelPath: "VOL001/" + page},
+			{ImageKey: "DOC-A", Volume: "VOL001", RelPath: "VOL001/IMAGES/001/DOC-A-2.tif"},
+			{ImageKey: "DOC-A", Volume: "..", RelPath: "../" + page},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, files, 3)
+	assert.Equal(t, page, files[0].RelPath)
+	assert.Equal(t, "VOL001/IMAGES/001/DOC-A-2.tif", files[1].Declared)
+	assert.Equal(t, "missing", files[2].Status)
+	assert.Equal(t, []string{"image_missing"}, diagnosticCodes(diagnostics))
+}
+
 func TestValidateCountsCapturedPDFWhenSourceChanges(t *testing.T) {
 	configuration, err := pdfapi.LoadConfiguration(pdfapi.ConfigurationOptions{Mode: pdfapi.ConfigurationModeStateless})
 	require.NoError(t, err)

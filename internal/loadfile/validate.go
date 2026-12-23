@@ -137,13 +137,11 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			}
 		}
 		volume, exists := volumes[image.Volume]
-		// A directory inside the volume can have the same name as the volume.
-		if prefix, rest := splitVolumePrefix(image.RelPath, volumes); exists && prefix == image.Volume {
-			if _, err := in.Resolver.nameFor(volume, image.RelPath); errors.Is(err, ErrUnsafeReference) {
-				image.RelPath = rest
-			}
+		declared := image.RelPath
+		if prefix, rest := splitVolumePrefix(declared, volumes); exists && prefix == image.Volume {
+			image.RelPath = rest
 		}
-		ref := FileRef{Role: "page_image", Volume: image.Volume, RelPath: image.RelPath, Declared: image.RelPath}
+		ref := FileRef{Role: "page_image", Volume: image.Volume, RelPath: image.RelPath, Declared: declared}
 		var err error
 		if exists {
 			ref, err = validatePackageFile(ctx, in.Resolver, volume, ref, nil)

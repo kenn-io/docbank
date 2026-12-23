@@ -709,14 +709,6 @@ func TestPreflightManifestBindsSameSizeSourceByteChanges(t *testing.T) {
 	t.Parallel()
 	srv, _ := newPackageTestServer(t)
 	root := syntheticPackageRoot(t)
-	volume := filepath.Join(root, "VOL001")
-	opt := filepath.Join(volume, "DATA", "ab-package.opt")
-	raw, err := os.ReadFile(opt)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(opt, []byte(strings.Replace(string(raw), "IMAGES", "VOL001\\IMAGES", 1)), 0o600))
-	source := filepath.Join(volume, "VOL001", "IMAGES", "001", "DOC-A-1.tif")
-	require.NoError(t, os.MkdirAll(filepath.Dir(source), 0o700))
-	require.NoError(t, os.Rename(filepath.Join(volume, "IMAGES", "001", "DOC-A-1.tif"), source))
 	request := func() api.PackagePreflight {
 		rawBody, err := json.Marshal(api.PackagePreflightRequest{Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root})
 		require.NoError(t, err)
@@ -726,9 +718,8 @@ func TestPreflightManifestBindsSameSizeSourceByteChanges(t *testing.T) {
 		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
 		return out
 	}
-	require.False(t, request().Blocking)
-	require.NoError(t, os.WriteFile(filepath.Join(volume, "IMAGES", "001", "DOC-A-1.tif"), []byte("other page"), 0o600))
 	before := request()
+	source := filepath.Join(root, "VOL001", "IMAGES", "001", "DOC-A-1.tif")
 	contents, err := os.ReadFile(source)
 	require.NoError(t, err)
 	contents[len(contents)-1] ^= 1
