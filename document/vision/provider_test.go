@@ -190,6 +190,19 @@ type testUpload struct {
 
 func (upload *testUpload) Metadata() document.AuthorizedUploadMetadata { return upload.metadata }
 
+func TestProviderRetriesUnsentImage(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	var data bytes.Buffer
+	require.NoError(t, jpeg.Encode(&data, image.NewRGBA(image.Rect(0, 0, 512, 1)), nil))
+	p, err := New(Profile{DescriptorID: ProviderID, Origin: server.URL, Model: "synthetic-vision", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+	require.NoError(t, err)
+	_, err = renderJPEG(t, p, data.Bytes())
+	var failure *document.RenditionProviderError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, document.RenditionErrorCapacity, failure.Code())
+}
+
 func TestProviderSendsItsBearerCredential(t *testing.T) {
 	t.Parallel()
 	var data bytes.Buffer

@@ -12,9 +12,11 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -32,6 +34,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/providerhttp"
 )
 
 //go:embed testdata/docling-pages.json
@@ -746,6 +749,38 @@ func TestClientClassifiesHTTPStatusByOperationBeforeContentType(t *testing.T) {
 	}
 }
 
+type offlineResolver struct{}
+
+func (offlineResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return nil, &net.DNSError{Err: "lookup failed", IsTemporary: true}
+}
+
+func TestClientRetriesUnsentUpload(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	transport, err := providerhttp.NewTransport(providerhttp.EgressPolicy{
+		Scheme: "https", Host: "offline.invalid", Port: 443, ProxyMode: providerhttp.ProxyDisabled,
+		AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+	}, offlineResolver{})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		origin string
+		http   *http.Client
+	}{
+		{server.URL, server.Client()},
+		{"https://offline.invalid", &http.Client{Transport: transport}},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			fixture := newFixture(t, "pdf", "application/pdf", "offline.pdf", []byte("synthetic PDF bytes"))
+			client := newClient(t, tc.origin, fixture.descriptor, nil, tc.http)
+			_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
+			var failure *document.RenditionProviderError
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, document.RenditionErrorCapacity, failure.Code())
+		})
+	}
+}
+
 func TestClientTreatsFailedUploadTransportAsAmbiguousSubmission(t *testing.T) {
 	fixture := newFixture(t, "pdf", "application/pdf", "ambiguous.pdf", []byte("synthetic PDF bytes"))
 	var consumed atomic.Bool
@@ -753,7 +788,7 @@ func TestClientTreatsFailedUploadTransportAsAmbiguousSubmission(t *testing.T) {
 		_, err := io.Copy(io.Discard, request.Body)
 		require.NoError(t, err)
 		consumed.Store(true)
-		return nil, errors.New("synthetic upload transport failure")
+		return nil, errors.Join(errors.New("lost reply"), &net.OpError{Op: "dial", Err: errors.New("backup refused")})
 	})})
 	_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
 	require.Error(t, err)

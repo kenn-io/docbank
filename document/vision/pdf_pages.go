@@ -111,13 +111,17 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 			break
 		}
 		// Transcription has no remote task to reconcile, so a lost reply can retry the page.
-		if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && classified.Code() == document.RenditionErrorAmbiguousSubmission {
+		classified, ok := errors.AsType[*document.RenditionProviderError](err)
+		capacity := ok && classified.Code() == document.RenditionErrorCapacity
+		if ok && classified.Code() == document.RenditionErrorAmbiguousSubmission {
 			if cause, ok := errors.AsType[*document.RenditionProviderError](classified.Unwrap()); ok {
 				err = cause
 			}
 		}
 		if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && document.IsRenditionProviderErrorRetryable(err) {
-			err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", classified.RetryAfter(), err)
+			if !capacity {
+				err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", classified.RetryAfter(), err)
+			}
 			if attempt < 2 {
 				delay := classified.RetryAfter()
 				if delay <= 0 {
