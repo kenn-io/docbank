@@ -162,13 +162,40 @@ func TestDaemonRealReleasedSchemaUpgradeDoesNotBlockReadiness(t *testing.T) {
 	assert.Contains(t, string(infoBody), "vault_upgrading")
 	assert.NotEmpty(t, infoResp.Header.Get("Retry-After"))
 
+	release := sync.OnceFunc(func() { close(releaseUpgrade) })
+	defer release()
 	path := writeSourceFile(t, "during-upgrade.txt", "added during upgrade")
 	ctx, cancel := context.WithTimeout(t.Context(), daemonStartTimeout)
 	defer cancel()
-	add := exec.CommandContext(ctx, buildDocbank(t), "document", "add", path)
+	bin := buildDocbank(t)
+	out, err = runCLI(t, "jobs")
+	require.NoError(t, err)
+	require.Contains(t, out, "maintenance:schema-upgrade")
+
+	listCmd := exec.CommandContext(ctx, bin, "document", "list")
+	var listing, listErr bytes.Buffer
+	listCmd.Stdout = &listing
+	waiting := make(chan struct{})
+	notify := sync.OnceFunc(func() { close(waiting) })
+	listCmd.Stderr = reportTestWriter(func(p []byte) (int, error) {
+		_, _ = listErr.Write(p)
+		if strings.Contains(listErr.String(), "Waiting for the vault upgrade") {
+			notify()
+		}
+		return len(p), nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- listCmd.Run() }()
+	select {
+	case err := <-done:
+		t.Fatalf("document list exited before cutover: %v: %s", err, listErr.String())
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	add := exec.CommandContext(ctx, bin, "document", "add", path)
 	var stderr bytes.Buffer
-	release := sync.OnceFunc(func() { close(releaseUpgrade) })
-	defer release()
 	add.Stderr = reportTestWriter(func(p []byte) (int, error) {
 		n, _ := stderr.Write(p)
 		if strings.Contains(stderr.String(), "Waiting for the vault upgrade to finish…") {
@@ -177,6 +204,9 @@ func TestDaemonRealReleasedSchemaUpgradeDoesNotBlockReadiness(t *testing.T) {
 		return n, nil
 	})
 	err = add.Run()
+	release()
+	require.NoError(t, <-done)
+	require.Contains(t, listing.String(), "hello.txt")
 	require.NoError(t, err, stderr.String())
 	require.Contains(t, stderr.String(), "Waiting for the vault upgrade to finish…")
 

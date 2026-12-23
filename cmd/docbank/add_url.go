@@ -107,7 +107,7 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 func addURL(cmd *cobra.Command, raw string) (rep api.IngestReport, retErr error) {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	c, err := daemonconn.Ensure(ctx)
+	c, err := daemonconn.EnsureStartup(ctx)
 	if err != nil {
 		return rep, err
 	}

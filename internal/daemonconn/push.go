@@ -136,7 +136,7 @@ func (p keyProver) prove(ctx context.Context, conn net.Conn) (net.Conn, error) {
 		return nil, fmt.Errorf("generating API key challenge: %w", err)
 	}
 	challenger := New(p.base, "")
-	challenger.hc = &http.Client{Transport: proofTransport{conn: conn}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+	challenger.hc = &http.Client{Transport: &proofTransport{conn: conn}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 		return errors.New("daemon key challenge must not redirect")
 	}}
 	proved, err := challenger.answersKeyChallenge(proofCtx, nonce, p.key)

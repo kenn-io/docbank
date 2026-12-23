@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/kit/selfupdate"
 	"golang.org/x/mod/semver"
 
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
@@ -157,8 +158,9 @@ func newProvenClientForDial(
 	}()
 	stop := context.AfterFunc(probeCtx, func() { _ = conn.Close() })
 	defer stop()
+	proof := &proofTransport{conn: conn}
 	hc := &http.Client{
-		Transport: proofTransport{conn: conn},
+		Transport: proof,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errors.New("daemon requests must not redirect")
 		},
@@ -185,13 +187,16 @@ func newProvenClientForDial(
 	}
 	c := New("http://"+rec.Address, rec.Metadata[metaAPIKey])
 	c.hc = hc
-	c.pinned = &pinnedDaemon{record: rec}
+	c.pinned = &pinnedDaemon{record: rec, starting: proof.starting}
 	ready = true
 	return c, nil
 }
 
 // pinnedDaemon is the runtime record whose ownership a connection proved.
-type pinnedDaemon struct{ record kitdaemon.RuntimeRecord }
+type pinnedDaemon struct {
+	record   kitdaemon.RuntimeRecord
+	starting bool
+}
 
 // errTransferTransport reports a process whose default HTTP transport was replaced.
 var errTransferTransport = errors.New("default HTTP transport cannot be cloned")
@@ -217,9 +222,12 @@ func (c *Connection) TransferConnection(ctx context.Context) (*Connection, error
 var errInvalidProofResponse = errors.New("daemon ownership response")
 
 // proofTransport finishes the credential-free exchange before handing its socket away.
-type proofTransport struct{ conn net.Conn }
+type proofTransport struct {
+	conn     net.Conn
+	starting bool
+}
 
-func (t proofTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (t *proofTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := req.Write(t.conn); err != nil {
 		return nil, fmt.Errorf("writing daemon ownership challenge: %w", err)
 	}
@@ -248,6 +256,7 @@ func (t proofTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := resp.Body.Close(); err != nil {
 		return nil, fmt.Errorf("closing daemon ownership body: %w", err)
 	}
+	t.starting = resp.Header.Get(api.VaultStartupHeader) == "1"
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	return resp, nil
 }
@@ -331,6 +340,51 @@ func WithLaunchLock(ctx context.Context, root string, fn func() error) error {
 // starting (and if needed, replacing an incompatible) one. CLI commands call
 // this.
 func Ensure(ctx context.Context) (*Connection, error) {
+	c, err := EnsureStartup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.WaitIfStarting(ctx)
+}
+
+// WaitIfStarting probes only when the startup server answered the challenge.
+func (c *Connection) WaitIfStarting(ctx context.Context) (*Connection, error) {
+	if c.pinned == nil || !c.pinned.starting {
+		return c, nil
+	}
+	return c.WaitForVault(ctx, os.Stderr)
+}
+
+// WaitForVault probes readiness without replaying work and closes c on failure.
+func (c *Connection) WaitForVault(ctx context.Context, out io.Writer) (*Connection, error) {
+	waiting := false
+	for {
+		_, err := c.API().VaultIdentity(ctx)
+		if err == nil {
+			return c, nil
+		}
+		if code, _ := ProblemCode(err); code != api.ProblemVaultUpgrading {
+			_ = c.Close()
+			if ctx.Err() == nil && waiting {
+				return nil, fmt.Errorf("the vault upgrade did not finish; check the daemon logs for the cause: %w", err)
+			}
+			return nil, err
+		}
+		if !waiting {
+			_, _ = fmt.Fprintln(out, "Waiting for the vault upgrade to finish…")
+			waiting = true
+		}
+		select {
+		case <-ctx.Done():
+			_ = c.Close()
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// EnsureStartup connects even during an upgrade so jobs can report progress.
+func EnsureStartup(ctx context.Context) (*Connection, error) {
 	layout, err := home.Resolve()
 	if err != nil {
 		return nil, err
@@ -380,7 +434,7 @@ func EnsureWeb(ctx context.Context) (*Connection, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTransientDaemonAcquisition, err)
 	}
-	return c, nil
+	return c.WaitIfStarting(ctx)
 }
 
 // EnsureDaemon converges the vault on exactly one version- and
