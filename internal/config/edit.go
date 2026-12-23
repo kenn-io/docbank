@@ -106,7 +106,7 @@ func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string, ma
 func parseSettings(data []byte) (*tomledit.Document, error) {
 	doc, err := tomledit.Parse(bytes.NewReader(data))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading TOML: %w", err)
 	}
 	var arrays []*tomledit.Section
 	for _, section := range doc.Sections {
@@ -136,6 +136,7 @@ func parseSettings(data []byte) (*tomledit.Document, error) {
 			depth++
 		case scanner.RBracket, scanner.RInline:
 			depth--
+		default:
 		}
 		if first == scanner.Invalid {
 			first = token
