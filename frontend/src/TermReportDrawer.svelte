@@ -1210,7 +1210,7 @@
     .term-row > span {
       grid-column: 1 / -1;
     }
-    .term-row > span:nth-child(3):has(+ span:not(:empty)) {
+    .term-row > span:has(~ span:nth-child(4):not(:empty)) {
       grid-column: 1;
     }
     .term-row > span:nth-child(4) {
