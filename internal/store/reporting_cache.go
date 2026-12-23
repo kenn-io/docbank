@@ -274,6 +274,10 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 		_ = artifactScope.Close()
 		return nil, err
 	}
+	if result.FallbackLeftOut > 0 {
+		warning := fmt.Sprintf("Matching documents left out of at least one term's counts: %d. Docbank dated them by when they were imported or recorded, which is outside that term's date range. Reports ignore file modification dates.", result.FallbackLeftOut)
+		result.Frame.Coverage.Warnings = append(result.Frame.Coverage.Warnings, warning)
+	}
 	bundle, err := report.BuildBundle(ctx, artifactScope, result)
 	if err != nil {
 		_ = artifactScope.Close()
@@ -287,10 +291,6 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 	}
 	entry.summary.Counts = slices.Clone(result.Counts)
 	entry.summary.Coverage = result.Frame.Coverage
-	if result.FallbackLeftOut > 0 {
-		warning := fmt.Sprintf("Matching documents left out of at least one term's counts: %d. Docbank dated them by when they were imported or recorded, which is outside that term's date range. Reports ignore file modification dates.", result.FallbackLeftOut)
-		entry.summary.Coverage.Warnings = append(slices.Clone(result.Frame.Coverage.Warnings), warning)
-	}
 	entry.summary.RowCoverage = slices.Clone(result.Frame.RowCoverage)
 	entry.summary.CSVBytes = int64(csv.Len())
 	entry.summary.BundleBytes = int64(len(bundle))

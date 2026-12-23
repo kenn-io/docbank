@@ -336,7 +336,8 @@ from last year and Docbank finds no usable date in it, the report uses the
 import date, so a search limited to last year leaves the file out. When this
 happens to documents that match a term, the CLI and web app show a warning with
 how many were left out. Each document counts once, even if it missed several
-terms' date ranges or was counted for another term. The ZIP omits this warning.
+terms' date ranges or was counted for another term. The ZIP's manifest includes
+this warning.
 
 The coverage summary reports scoped documents, searchable documents, missing
 text, incomplete families, and fallback dates for each row as well as across

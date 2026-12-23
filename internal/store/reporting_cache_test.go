@@ -1,9 +1,13 @@
 package store
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -285,5 +289,28 @@ func TestCacheWarnsAboutFallbackLeftOut(t *testing.T) {
 	const warning = "Matching documents left out of at least one term's counts: 1. Docbank dated them by when they were imported or recorded, which is outside that term's date range. Reports ignore file modification dates."
 	if summary.Counts[0].Hits != 0 || !slices.Contains(summary.Coverage.Warnings, warning) {
 		t.Fatalf("counts=%+v warnings=%v", summary.Counts, summary.Coverage.Warnings)
+	}
+
+	packet := readReleasePacket(t, cache, summary.ID)
+	verified, err := report.VerifyBundle(t.Context(), budget, bytes.NewReader(packet), int64(len(packet)))
+	if err != nil || !verified.InternallyConsistent {
+		t.Fatalf("verify: %+v, %v", verified, err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(packet), int64(len(packet)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := fs.ReadFile(archive, "manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Coverage report.Coverage `json:"coverage"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(manifest.Coverage.Warnings, warning) {
+		t.Fatalf("manifest warnings=%v", manifest.Coverage.Warnings)
 	}
 }
