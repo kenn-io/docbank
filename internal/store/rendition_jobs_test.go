@@ -603,6 +603,27 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 	}
 }
 
+func TestRenditionJobRestartBeforeLeaseExpiry(t *testing.T) {
+	t.Parallel()
+	s, versions := newRenditionCatalogFixture(t)
+	profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
+		profile.Rendition.Descriptor.ID = document.WorkerProviderID
+	})
+	request := renditionJobTestRequest(versions[0], profile)
+	request.ExecutionIdentity.Authorization.ProviderID = document.WorkerProviderID
+	job, waiter := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, job.ID, "daemon-rendition-worker-0")
+	beginRendition(t, s, claim, waiter.ID, request, now)
+	restart := now.Add(2 * time.Second)
+	require.NoError(t, s.ExpireInterruptedRenditionLeases(t.Context(), restart))
+	reclaimed, found, err := s.ClaimNextRenditionJob(t.Context(), claim.Owner, restart, time.Minute)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, job.ID, reclaimed.JobID)
+	require.Equal(t, claim.Epoch+1, reclaimed.Epoch)
+	require.Equal(t, RenditionPhaseQueued, reclaimed.Phase)
+}
+
 func TestRenditionJobsQuarantineProviderStartedWorkInQueuedPhase(t *testing.T) {
 	t.Parallel()
 	s, versions := newRenditionCatalogFixture(t)

@@ -589,6 +589,21 @@ func (s *Store) RenditionJobWaiterByID(ctx context.Context, id string) (Renditio
 	return waiter, nil
 }
 
+// ExpireInterruptedRenditionLeases requires the exclusive vault lock and must
+// run before any workers start. A local lock can't exclude other PostgreSQL
+// clients. Leave provider state intact for ClaimRenditionJob's replay checks.
+func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Time) error {
+	if s.postgresSchema != "" {
+		return nil
+	}
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE rendition_jobs SET lease_expires_at=$1
+			WHERE state='running' AND lease_expires_at>$1`, at.UTC().Format(timestampLayout))
+		return err
+	})
+}
+
 // ClaimRenditionJob claims or reclaims one exact job. An expired provider
 // phase without a durable provider handle is quarantined unless its immutable
 // binding qualifies for replay-safe preparation.
