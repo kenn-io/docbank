@@ -402,7 +402,7 @@ const modifiedDescending = canonicalQuery(
 );
 
 // A vault with one folder, one tag on it, and one saved search sorted by Modified, newest first.
-function startWithFolder() {
+function startWithFolder(saved = modifiedDescending) {
   const fetch = start(false, false, false);
   const backend = fetch.getMockImplementation()!;
   fetch.mockImplementation(async (input, init) => {
@@ -440,9 +440,9 @@ function startWithFolder() {
             name: "Newest",
             kind: "query",
             description: "",
-            payload: JSON.parse(modifiedDescending),
+            payload: JSON.parse(saved),
             revision: 1,
-            fingerprint: `sha256:${createHash("sha256").update(modifiedDescending).digest("hex")}`,
+            fingerprint: `sha256:${createHash("sha256").update(saved).digest("hex")}`,
             created_at: "2026-01-01T00:00:00Z",
             updated_at: "2026-01-01T00:00:00Z",
           },
@@ -696,3 +696,49 @@ it("drops a Sort by change that a saved search replaced", async () => {
   expect(sortOf(/Document/)).toBe("ascending");
   expect(localStorage.getItem("docbank.fileListSort")).toBeNull();
 });
+
+it.each([
+  [
+    { text: "", filters: { tag_ids: [tagID] } },
+    undefined,
+    `The tag "${tagID}" doesn't exist. Remove or replace it in "tag_ids" under Filter, More, Filters JSON.`,
+  ],
+  [
+    {
+      text: "",
+      filters: {
+        tag_ids: ["44444444-4444-4444-8444-444444444444"],
+        exclude_tag_ids: [tagID, "55555555-5555-4555-8555-555555555555"],
+      },
+    },
+    undefined,
+    `The tag "${tagID}" doesn't exist. Remove or replace it in "exclude_tag_ids" under Filter, More, Filters JSON.`,
+  ],
+  [
+    { text: "lease AND tag:legal", syntax: "advanced" },
+    { offset: 14, end: 19 },
+    "The tag “legal” doesn't exist. Replace or remove it in the search box or in the saved search that uses it (Searches, Rename, then Edit as JSON).",
+  ],
+] as const)(
+  "says how to fix a saved search whose tag is missing: %j",
+  async (query, position, message) => {
+    const fetch = startWithFolder(canonicalQuery(parseQuery(JSON.stringify(query))));
+    const backend = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) => {
+      if (String(input) === "/api/v1/workspace/queries")
+        return Response.json(
+          {
+            code: "invalid_query",
+            detail: `unknown tag reference: ${position ? "legal" : tagID}`,
+            position,
+          },
+          { status: 422 },
+        );
+      return backend(input, init);
+    });
+    await fireEvent.click(await screen.findByRole("button", { name: "Searches" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Run Newest" }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  },
+);
