@@ -2045,7 +2045,7 @@ var backendSuites = []backendSuite{
 	}},
 	{name: "text-extraction", postgres: "native operations", scope: "Plain-text queue discovery, retries, results and rendition authority publication; excludes ranked search and recovery.", scenarios: []backendScenario{
 		{"PDFTextDiscovery", func(t *testing.T) { t.Helper(); checkPDFTextDiscovery(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPDFTextDiscovery(t, newPostgresQueryStore) }},
-		{"HTMLDiscovery", func(t *testing.T) { checkHTMLDiscovery(t, newTestStore(t)) }, func(t *testing.T) { checkHTMLDiscovery(t, newPostgresQueryStore(t)) }},
+		{"HTMLDiscovery", func(t *testing.T) { t.Helper(); checkHTMLDiscovery(t, newTestStore(t)) }, func(t *testing.T) { t.Helper(); checkHTMLDiscovery(t, newPostgresQueryStore(t)) }},
 		{"TextPublication", nil, checkTextPublicationPostgres},
 		{"TextChangedResult", nil, checkTextChangedResultPostgres},
 		{"TextPublicationRollback", nil, checkTextPublicationRollbackPostgres},

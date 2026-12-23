@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -199,23 +200,64 @@ func TestSupportsTextExtractionMIME(t *testing.T) {
 	}
 }
 
-func TestHTMLCopiesWithTabBeforeMIMEParameters(t *testing.T) {
+func TestHTMLSearch(t *testing.T) {
 	t.Parallel()
-	s := newTestStore(t)
-	ctx := t.Context()
-	const page = "<script>function hidden() {}</script>ban<b>ana</b>"
-	hash := testSHA256([]byte(page))
-	for _, name := range []string{"first.html", "second.html"} {
-		_, err := s.CreateFile(ctx, s.RootID(), name, hash, int64(len(page)), "text/html\t; charset=utf-8")
-		require.NoError(t, err)
+	const page = "<style>p {color:red}</style><script>function run(){}</script><p>ban<b>ana</b> caf&eacute;</p>"
+	const html = "Text/HTML; charset=utf-8"
+	type file struct{ name, mime string }
+	htmlPage := file{"page.html", html}
+	plain := file{"notes", "text/plain"}
+	for _, tc := range []struct {
+		name, content string
+		files         []file
+		raw           bool
+	}{
+		{"plain", page, []file{plain}, true},
+		{"plain first", page, []file{plain, htmlPage}, false},
+		{"HTML first", page, []file{htmlPage, plain}, false},
+		{"extensionless", page, []file{{"article", html}}, false},
+		{"code", page, []file{{"example.js", html}}, true},
+		{"deep copy", strings.Repeat("<div>", 600) + page, []file{plain, htmlPage}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			s := newTestStore(t)
+			hash := testSHA256([]byte(tc.content))
+			for _, f := range tc.files {
+				if tc.name == "deep copy" && f.mime == html {
+					_, err := s.MigrateLegacyPlainText(ctx)
+					require.NoError(t, err)
+				}
+				_, err := s.CreateFile(ctx, s.RootID(), f.name, hash, int64(len(tc.content)), f.mime)
+				require.NoError(t, err)
+				pending, err := s.PendingTextExtractions(ctx, 10)
+				require.NoError(t, err)
+				require.Len(t, pending, 1)
+				require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: pending[0].BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: tc.content}))
+			}
+			pending, err := s.PendingTextExtractions(ctx, 10)
+			require.NoError(t, err)
+			require.Empty(t, pending)
+			check := func(word string, count int) {
+				t.Helper()
+				hits, _, err := s.SearchPage(ctx, word, 10)
+				require.NoError(t, err)
+				assert.Len(t, hits, count, word)
+			}
+			visible, raw := len(tc.files), 0
+			if tc.raw {
+				visible, raw = raw, visible
+			}
+			if tc.name == "deep copy" {
+				visible = 0
+			}
+			check("banana", visible)
+			check("café", visible)
+			check("function", raw)
+			check("color", raw)
+		})
 	}
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: hash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: page}))
-	hits, _, err := s.SearchPage(ctx, "function", 10)
-	require.NoError(t, err)
-	assert.Empty(t, hits, "function hits")
-	hits, _, err = s.SearchPage(ctx, "banana", 10)
-	require.NoError(t, err)
-	assert.Len(t, hits, 2, "banana hits")
 }
 
 func checkHTMLDiscovery(t *testing.T, s *Store) {
@@ -227,7 +269,7 @@ func checkHTMLDiscovery(t *testing.T, s *Store) {
 	pending, err := s.PendingTextExtractions(ctx, 10)
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
-	_, err = s.CreateFile(ctx, s.RootID(), "page.HTM", node.BlobHash, node.Size, "Text/HTML; charset=utf-8")
+	_, err = s.CreateFile(ctx, s.RootID(), "page.HTM", node.BlobHash, node.Size, "Text/HTML\t; charset=utf-8")
 	require.NoError(t, err)
 	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: pending[0].BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: page}))
 	var text string
