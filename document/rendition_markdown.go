@@ -163,6 +163,8 @@ type renditionListItem struct {
 type renditionListFrame struct {
 	list      *renditionList
 	itemIndex int
+	// next is the number an ordered list's following item gets by default.
+	next string
 }
 
 // renditionHTMLWriter builds the safe rendition's semantic blocks before any
@@ -571,7 +573,7 @@ func (w *renditionHTMLWriter) startTag(token html.Token, tokenOffset int, suppre
 		}
 		list := &renditionList{ordered: tag == "ol", start: start, tight: tight}
 		w.appendBlock(renditionBlock{kind: renditionListBlock, list: list})
-		w.lists = append(w.lists, renditionListFrame{list: list, itemIndex: -1})
+		w.lists = append(w.lists, renditionListFrame{list: list, itemIndex: -1, next: start})
 	case "table":
 		if w.inTable {
 			w.nestedTableDepth = 1
@@ -611,7 +613,7 @@ func (w *renditionHTMLWriter) startTag(token html.Token, tokenOffset int, suppre
 			w.pendingSpace = true
 			return
 		}
-		w.startListItem()
+		w.startListItem(token.Attr)
 	case "p", "div", "article", "section", "header", "footer", "main", "aside", "figure", "figcaption", "blockquote":
 		if tag == "p" && len(w.lists) > 0 && w.lists[len(w.lists)-1].itemIndex >= 0 {
 			w.lists[len(w.lists)-1].list.tight = false
@@ -902,7 +904,7 @@ func (w *renditionHTMLWriter) startBlock(kind renditionBlockKind, level int) {
 	w.currentLevel = level
 }
 
-func (w *renditionHTMLWriter) startListItem() {
+func (w *renditionHTMLWriter) startListItem(attributes []html.Attribute) {
 	if !w.charge(2 * int64(unsafe.Sizeof(renditionListItem{}))) {
 		return
 	}
@@ -913,9 +915,40 @@ func (w *renditionHTMLWriter) startListItem() {
 		return
 	}
 	frame := &w.lists[len(w.lists)-1]
+	if frame.list.ordered {
+		w.numberListItem(frame, attributes)
+		frame.next = incrementNonnegativeDecimal(frame.next)
+	}
 	frame.list.items = append(frame.list.items, renditionListItem{present: true})
 	frame.itemIndex = len(frame.list.items) - 1
 	w.currentKind = renditionParagraph
+}
+
+// numberListItem honors an ordered item's own value attribute. Markdown numbers
+// only the first item of a list, so a jump in numbering starts a new list.
+func (w *renditionHTMLWriter) numberListItem(frame *renditionListFrame, attributes []html.Attribute) {
+	for _, attribute := range attributes {
+		if attribute.Key != "value" {
+			continue
+		}
+		value, ok := canonicalNonnegativeDecimal(attribute.Val)
+		if ok && len(frame.list.items) == 0 {
+			frame.list.start, frame.next = value, value
+		} else if ok && value != frame.next {
+			if !w.charge(2 * int64(unsafe.Sizeof(renditionList{}))) {
+				return
+			}
+			list := &renditionList{ordered: true, start: value, tight: frame.list.tight}
+			// Drop this frame while appending, so the new list lands beside the
+			// old one in the enclosing item.
+			depth := len(w.lists) - 1
+			w.lists = w.lists[:depth]
+			w.appendBlock(renditionBlock{kind: renditionListBlock, list: list})
+			w.lists = w.lists[:depth+1]
+			frame.list, frame.next = list, value
+		}
+		break
+	}
 }
 
 func (w *renditionHTMLWriter) startBlockBoundary() {

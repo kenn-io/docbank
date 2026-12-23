@@ -1086,6 +1086,14 @@ func TestBuildRenditionV1PreservesEveryListTopologyAtFullAndBoundedBudgets(t *te
 			fullTopology:    `ol(start=2,tight=true)[item[paragraph("two")]] | ol(start=7,tight=true)[item[paragraph("seven")]]`,
 			boundedTopology: `ol(start=2,tight=true)[item[paragraph("two")]] | ol(start=7,tight=true)[item[paragraph("se")]]`,
 		},
+		{
+			name:            "items with their own numbers",
+			source:          `<ol><li value="7">seven<ol><li>a</li><li value="5">e</li></ol></li><li value="12">twelve</li><li>next</li></ol>`,
+			fullMarkdown:    "7. seven\n   1. a\n   5) e\n12) twelve\n13) next",
+			boundedMarkdown: "7. seven\n   1. a\n   5) e\n12) twelve\n13) ne",
+			fullTopology:    `ol(start=7,tight=true)[item[paragraph("seven"),ol(start=1,tight=true)[item[paragraph("a")]],ol(start=5,tight=true)[item[paragraph("e")]]]] | ol(start=12,tight=true)[item[paragraph("twelve")],item[paragraph("next")]]`,
+			boundedTopology: `ol(start=7,tight=true)[item[paragraph("seven"),ol(start=1,tight=true)[item[paragraph("a")]],ol(start=5,tight=true)[item[paragraph("e")]]]] | ol(start=12,tight=true)[item[paragraph("twelve")],item[paragraph("ne")]]`,
+		},
 	}
 
 	for _, test := range tests {
