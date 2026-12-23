@@ -116,7 +116,5 @@ func (s *HTTPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.vault.lifecycle.RUnlock()
-	ctx, release := s.vault.owned.WhileHeld(r.Context())
-	defer func() { _ = release(nil) }()
-	s.handler.ServeHTTP(w, r.WithContext(ctx))
+	s.handler.ServeHTTP(w, r)
 }

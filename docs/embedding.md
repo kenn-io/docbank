@@ -136,11 +136,19 @@ nothing durable, is created if missing, and can be new on every start.
 One process owns a vault at a time, through a PostgreSQL session lock.
 `OpenPostgresObjects` waits for the current owner to close until its context
 ends. The runtime connection must reach PostgreSQL directly or through a pooler
-in session mode. If the lock's connection drops, operations return
-`ErrOwnershipLost`. Close the vault and open it again.
+in session mode. If the lock's connection drops, operations that already
+started may finish, and later ones return `ErrOwnershipLost`. Close the vault
+and open it again.
 
-Docbank deletes an object only to clean up after a write that failed, so the
-credentials need permission to create, read, list, and delete objects.
+Docbank never replaces or deletes an object. The credentials need permission to
+create, read, and list objects. They do not need permission to delete them. On
+Amazon S3, create permission includes `s3:AbortMultipartUpload`.
+
+Docbank publishes content after it checks the declared size and checksum. For an
+HTTP upload, it publishes after `CommitUpload` allows the upload. A refused
+write stores nothing. If a write fails after Docbank publishes the content, for
+example because the database connection drops, the object stays and nothing
+refers to it. Storing the same content again uses it.
 
 `Pack`, `Repack`, `GarbageCollect`, `RepairContent`, and loose compression need
 local files. Those methods return `ErrObjectStorageUnsupported`, and opening

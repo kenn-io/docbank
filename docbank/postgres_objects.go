@@ -68,8 +68,13 @@ func InitializePostgresObjects(
 // A PostgreSQL session lock makes this process the vault's only owner, so the
 // runtime connection must not go through a transaction-mode pooler. The call
 // waits for the current owner to close until ctx ends. If the lock's connection
-// drops, waiting writes and every later operation return ErrOwnershipLost, and
-// a write in progress stops unless it already committed.
+// drops, operations that already started may finish and later ones return
+// ErrOwnershipLost.
+//
+// Docbank never replaces or deletes an object, so a process that lost the vault
+// cannot take content from its next owner. A write that fails after publishing
+// its content leaves an object that nothing refers to, and storing the same
+// content again uses it.
 //
 // Pack, Repack, GarbageCollect, and RepairContent need local files and return
 // ErrObjectStorageUnsupported.
@@ -120,23 +125,4 @@ func OpenPostgresObjects(
 	}
 	context.AfterFunc(owned.Held(), vault.processingCancel)
 	return vault, nil
-}
-
-// writeGate serializes a vault's writers. A writer that waited for its turn
-// while the vault's lock was lost gets ErrOwnershipLost instead of a turn.
-type writeGate struct {
-	store.WaitRWMutex
-
-	owned *store.PostgresVaultLock
-}
-
-func (g writeGate) Lock(ctx context.Context) error {
-	if err := g.WaitRWMutex.Lock(ctx); err != nil {
-		return err
-	}
-	if g.owned.Lost() {
-		g.Unlock()
-		return ErrOwnershipLost
-	}
-	return nil
 }

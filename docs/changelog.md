@@ -10,6 +10,15 @@ pre-1.0, so public interfaces may still evolve, but vaults created by v0.9.0 and
 later are within the
 [storage compatibility boundary](architecture/storage.md#released-upgrades).
 
+## Unreleased
+
+### New features
+
+- Keep document content for an embedded PostgreSQL vault in Google Cloud
+  Storage or Amazon S3 with `InitializePostgresObjects` and
+  `OpenPostgresObjects` (see
+  [Keep content in an object store](embedding.md#keep-content-in-an-object-store)).
+
 ## [v0.22.0](https://github.com/kenn-io/docbank/releases/tag/v0.22.0) — 2026-12-23
 
 ### Upgrading
@@ -80,10 +89,6 @@ later are within the
   and build `deploy/glmocr` on `amd64` Linux hosts.
 - Mask individual words in native PDF redaction on Docbank-rendered email PDFs
   that contain bulleted lists or attachment inventories.
-- Keep document content for an embedded PostgreSQL vault in Google Cloud
-  Storage or Amazon S3 with `InitializePostgresObjects` and
-  `OpenPostgresObjects` (see
-  [Keep content in an object store](embedding.md#keep-content-in-an-object-store)).
 
 ### Improvements
 

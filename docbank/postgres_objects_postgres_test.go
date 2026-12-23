@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -142,11 +143,12 @@ func TestObjectVaultKeepsContentWithoutItsLocalDirectoryPostgres(t *testing.T) {
 	}
 }
 
-func TestObjectVaultKeepsNothingFromAFailedWritePostgres(t *testing.T) {
+func TestObjectVaultKeepsNothingFromARefusedWritePostgres(t *testing.T) {
 	t.Parallel()
 	ownerDB, owner := pgtest.NewDatabase(t)
 	v := newObjectVault(t, ownerDB, owner, "documents")
-	vault, err := v.open(t.Context(), filepath.Join(t.TempDir(), "root"))
+	root := filepath.Join(t.TempDir(), "root")
+	vault, err := v.open(t.Context(), root)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	_, err = vault.Create(t.Context(), "/kept.txt", strings.NewReader("kept"), CreateOptions{Expected: contentIdentity([]byte("kept"))})
@@ -159,7 +161,22 @@ func TestObjectVaultKeepsNothingFromAFailedWritePostgres(t *testing.T) {
 	_, err = vault.Create(t.Context(), "/other.txt", strings.NewReader("kept"),
 		CreateOptions{Expected: contentIdentity([]byte("what was promised"))})
 	require.Error(t, err)
+	_, err = vault.Create(t.Context(), "/kept.txt", strings.NewReader("different"),
+		CreateOptions{Expected: contentIdentity([]byte("different"))})
+	require.ErrorIs(t, err, ErrContentConflict)
 	require.Equal(t, kept, v.contents(t), "a refused write leaves its own bytes nowhere and other documents alone")
+	requireNoStagedFiles(t, root)
+}
+
+// requireNoStagedFiles checks that every staged copy left the local disk.
+func requireNoStagedFiles(t *testing.T, root string) {
+	t.Helper()
+	require.NoError(t, filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			require.NotContains(t, entry.Name(), "object-", path)
+		}
+		return err
+	}))
 }
 
 func TestObjectVaultReportsDamagedContentPostgres(t *testing.T) {
@@ -216,11 +233,10 @@ func TestObjectVaultStopsWhenItsLockConnectionDropsPostgres(t *testing.T) {
 
 	_, err = vault.Create(t.Context(), "/late.txt", strings.NewReader("late"), CreateOptions{Expected: contentIdentity([]byte("late"))})
 	require.ErrorIs(t, err, ErrOwnershipLost)
+	require.Empty(t, v.contents(t))
 	response := httptest.NewRecorder()
 	service.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/path?path=/", nil))
 	require.Equal(t, http.StatusServiceUnavailable, response.Code)
-	// A writer that was already waiting for its turn gets no turn either.
-	require.ErrorIs(t, vault.mutation.Lock(t.Context()), ErrOwnershipLost)
 	require.NoError(t, vault.Close())
 
 	reopened, err := v.open(t.Context(), filepath.Join(t.TempDir(), "reopened"))
@@ -292,10 +308,9 @@ func (h *publishHook) Publish(
 	return receipt, err
 }
 
-func TestObjectVaultLosingItsLockMidWritePostgres(t *testing.T) {
+func TestObjectVaultFinishesAWriteThatLosesItsLockPostgres(t *testing.T) {
 	t.Parallel()
 	const data = "stored as the lock was lost"
-	create := CreateOptions{Expected: contentIdentity([]byte(data))}
 	ownerDB, owner := pgtest.NewDatabase(t)
 	v := newObjectVault(t, ownerDB, owner, "documents")
 	hook := &publishHook{ObjectStore: v.objects}
@@ -304,40 +319,68 @@ func TestObjectVaultLosingItsLockMidWritePostgres(t *testing.T) {
 	require.NoError(t, err)
 
 	hook.after = func() { v.dropLock(t, vault) }
-	_, err = vault.Create(t.Context(), "/late.txt", strings.NewReader(data), create)
-	require.ErrorIs(t, err, ErrOwnershipLost)
-	require.Equal(t, []string{create.Expected.SHA256}, v.contents(t),
-		"the next owner may be recording this object, so it stays")
+	created, err := vault.Create(t.Context(), "/late.txt", strings.NewReader(data), CreateOptions{Expected: contentIdentity([]byte(data))})
+	require.NoError(t, err)
+	_, err = vault.Stat(t.Context(), "/late.txt")
+	require.ErrorIs(t, err, ErrOwnershipLost, "the next operation learns the vault is gone")
 	require.NoError(t, vault.Close())
 
 	next, err := v.open(t.Context(), filepath.Join(t.TempDir(), "next"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, next.Close()) })
-	_, err = next.Stat(t.Context(), "/late.txt")
-	require.ErrorIs(t, err, ErrNotFound, "the interrupted write did not commit")
-	created, err := next.Create(t.Context(), "/late.txt", strings.NewReader(data), create)
-	require.NoError(t, err)
 	checkEmbeddedContent(t, next, "/late.txt", created.Node.ID, data)
 }
 
-func TestObjectVaultKeepsNothingFromAFailedUploadPostgres(t *testing.T) {
+func TestObjectVaultFailedWriteLeavesTheNextOwnersContentPostgres(t *testing.T) {
+	t.Parallel()
+	const data = "stored by two owners"
+	create := CreateOptions{Expected: contentIdentity([]byte(data))}
+	ownerDB, owner := pgtest.NewDatabase(t)
+	v := newObjectVault(t, ownerDB, owner, "documents")
+	hook := &publishHook{ObjectStore: v.objects}
+	v.objects = hook
+	vault, err := v.open(t.Context(), filepath.Join(t.TempDir(), "root"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+
+	// The first owner has published the content and not yet recorded it. It loses
+	// the vault, the next owner records the same content, and then its own write
+	// fails.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var next *Vault
+	var recorded PutReceipt
+	hook.after = func() {
+		v.dropLock(t, vault)
+		next, err = v.open(t.Context(), filepath.Join(t.TempDir(), "next"))
+		require.NoError(t, err)
+		recorded, err = next.Create(t.Context(), "/next.txt", strings.NewReader(data), create)
+		require.NoError(t, err)
+		cancel()
+	}
+	_, err = vault.Create(ctx, "/first.txt", strings.NewReader(data), create)
+	require.ErrorIs(t, err, context.Canceled)
+	t.Cleanup(func() { require.NoError(t, next.Close()) })
+	checkEmbeddedContent(t, next, "/next.txt", recorded.Node.ID, data)
+}
+
+func TestObjectVaultKeepsNothingFromARefusedUploadPostgres(t *testing.T) {
 	t.Parallel()
 	ownerDB, owner := pgtest.NewDatabase(t)
 	v := newObjectVault(t, ownerDB, owner, "documents")
-	vault, err := v.open(t.Context(), filepath.Join(t.TempDir(), "root"))
+	root := filepath.Join(t.TempDir(), "root")
+	vault, err := v.open(t.Context(), root)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	_, err = vault.Create(t.Context(), "/kept.txt", strings.NewReader("kept"), CreateOptions{Expected: contentIdentity([]byte("kept"))})
 	require.NoError(t, err)
 	kept := v.contents(t)
 
-	beforeCommit := func() {}
+	allow := func(_ context.Context, commit func() error) error { return commit() }
+	decide := allow
 	service, err := vault.NewHTTPService(HTTPServiceOptions{
 		Capabilities: []HTTPCapability{HTTPUpload},
-		CommitUpload: func(_ context.Context, commit func() error) error {
-			beforeCommit()
-			return commit()
-		},
+		CommitUpload: func(ctx context.Context, commit func() error) error { return decide(ctx, commit) },
 	})
 	require.NoError(t, err)
 	upload := func(ctx context.Context, content string, declared ContentIdentity, parts int) int {
@@ -366,12 +409,15 @@ func TestObjectVaultKeepsNothingFromAFailedUploadPostgres(t *testing.T) {
 		"wrong checksum": func() int { return upload(t.Context(), "arrived", identity("promise"), 1) },
 		"wrong size":     func() int { return upload(t.Context(), "shorter than declared", longer, 1) },
 		"extra part":     func() int { return upload(t.Context(), "twice", identity("twice"), 2) },
-		"failed commit": func() int {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			beforeCommit = cancel
-			defer func() { beforeCommit = func() {} }()
-			return upload(ctx, "never committed", identity("never committed"), 1)
+		"refused by the host": func() int {
+			decide = func(context.Context, func() error) error { return nil }
+			defer func() { decide = allow }()
+			return upload(t.Context(), "not allowed", identity("not allowed"), 1)
+		},
+		"undecided by the host": func() int {
+			decide = func(context.Context, func() error) error { return errors.New("no answer") }
+			defer func() { decide = allow }()
+			return upload(t.Context(), "not decided", identity("not decided"), 1)
 		},
 		// These bytes belong to another document, so they must stay.
 		"extra part with stored content": func() int { return upload(t.Context(), "kept", identity("kept"), 2) },
@@ -381,4 +427,5 @@ func TestObjectVaultKeepsNothingFromAFailedUploadPostgres(t *testing.T) {
 	}
 	require.Equal(t, http.StatusCreated, upload(t.Context(), "arrived", identity("arrived"), 1))
 	require.Len(t, v.contents(t), 2)
+	requireNoStagedFiles(t, root)
 }

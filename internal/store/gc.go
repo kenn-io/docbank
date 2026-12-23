@@ -1588,20 +1588,6 @@ func (s *Store) HasBlob(ctx context.Context, hash string) (bool, error) {
 	return recorded, nil
 }
 
-// HasBlobSettled is HasBlob once every storage transaction already running, in
-// any process, has ended. A commit whose reply was lost can still take effect
-// after its caller saw an error, so deleting content needs this answer.
-func (s *Store) HasBlobSettled(ctx context.Context, hash string) (bool, error) {
-	var recorded bool
-	err := s.withSerializedReadTx(ctx, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM blobs WHERE hash = $1)`, hash).Scan(&recorded)
-	})
-	if err != nil {
-		return false, fmt.Errorf("checking settled blob authority for %s: %w", hash, err)
-	}
-	return recorded, nil
-}
-
 // HasPrimaryLooseAuthority reports whether the built-in primary catalog still
 // authorizes a canonical loose representation for hash. Physical scans use
 // this narrower question so redundant files left by packing, placement, or a

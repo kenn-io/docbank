@@ -115,7 +115,7 @@ func (s *Store) releaseLocationRef(key string, lock *locationLock) {
 // ReadBackend returns one runtime-bound physical backend by stable store ID.
 func (s *Store) ReadBackend(id packstore.StoreID) (packstore.ReadBackend, bool) {
 	if catalog, ok := s.catalog.(primaryLocationCatalog); ok && s.objects != nil && id == catalog.PrimaryStoreID() {
-		return *s.objects, true
+		return s.objects, true
 	}
 	if catalog, ok := s.catalog.(primaryLocationCatalog); ok &&
 		id == catalog.PrimaryStoreID() && s.readBackend != nil {
@@ -930,8 +930,7 @@ func (s *Store) Remove(hash string) error {
 		return fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
 	}
 	if s.objects != nil {
-		_, err := s.removeObject(parsed)
-		return err
+		return ErrObjectStorageUnsupported
 	}
 	if err := s.loose.Remove(parsed, packstore.DurableRemoval); err != nil {
 		return fmt.Errorf("removing blob %s: %w", hash, err)
@@ -947,7 +946,7 @@ func (s *Store) RemoveIfExists(hash string) (int, error) {
 		return 0, fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
 	}
 	if s.objects != nil {
-		return s.removeObject(parsed)
+		return 0, ErrObjectStorageUnsupported
 	}
 	present := 0
 	for _, path := range []string{s.layout.LoosePath(parsed), s.layout.CompressedLoosePath(parsed)} {
@@ -961,16 +960,6 @@ func (s *Store) RemoveIfExists(hash string) (int, error) {
 		return 0, err
 	}
 	return present, nil
-}
-
-func (s *Store) removeObject(hash packstore.Hash) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), objectRemovalDeadline)
-	defer cancel()
-	present, err := s.objects.remove(ctx, hash)
-	if present {
-		return 1, err
-	}
-	return 0, err
 }
 
 // LooseInventory records the complete physical footprint of every canonical

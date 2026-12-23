@@ -151,7 +151,7 @@ type Vault struct {
 	owned *store.PostgresVaultLock
 
 	lifecycle    store.WaitRWMutex
-	mutation     writeGate
+	mutation     store.WaitRWMutex
 	preservation store.WaitRWMutex
 	closed       bool
 
@@ -354,8 +354,7 @@ func openVaultWithCatalog(
 		vaultRoot: config.Root, root: root, lock: lock, spoolLock: spoolLock, metadata: metadata, blobs: blobs,
 		emailSpoolParent: layout.BlobTmpDir(),
 		owned:            owned,
-		lifecycle:        store.NewWaitRWMutex(), mutation: writeGate{WaitRWMutex: store.NewWaitRWMutex(), owned: owned},
-		preservation: store.NewWaitRWMutex(),
+		lifecycle:        store.NewWaitRWMutex(), mutation: store.NewWaitRWMutex(), preservation: store.NewWaitRWMutex(),
 	}
 	profiles := make(map[string]internalprocessing.ProfileConfig, len(config.Processing.Profiles))
 	for name, profile := range config.Processing.Profiles {
@@ -499,7 +498,7 @@ func openVaultWithCatalog(
 
 func (v *Vault) startProcessingWorker(ctx context.Context, run func(context.Context) error) {
 	v.processingWG.Go(func() {
-		if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrOwnershipLost) {
+		if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			v.processingErrMu.Lock()
 			v.processingErr = errors.Join(v.processingErr, err)
 			v.processingErrMu.Unlock()
@@ -549,9 +548,8 @@ func (v *Vault) Close() error {
 	}
 	v.closed = true
 	if v.processingCancel != nil {
-		// Finish admitted mutations before canceling their transaction contexts,
-		// whoever owns the vault now.
-		if err := v.mutation.WaitRWMutex.Lock(ctx); err != nil {
+		// Finish admitted mutations before canceling their transaction contexts.
+		if err := v.mutation.Lock(ctx); err != nil {
 			return err
 		}
 		v.processingCancel()
@@ -1238,9 +1236,7 @@ func (v *Vault) write(
 func (v *Vault) writeHeld(
 	ctx context.Context, virtualPath string, content io.Reader, opts PutOptions, immutable bool,
 	provenance *ProvenanceSource,
-) (_ PutReceipt, retErr error) {
-	ctx, release := v.owned.WhileHeld(ctx)
-	defer func() { retErr = release(retErr) }()
+) (PutReceipt, error) {
 	if content == nil {
 		return PutReceipt{}, errors.New("docbank content reader is required")
 	}
@@ -1300,19 +1296,25 @@ func (v *Vault) writeHeld(
 	var receipt PutReceipt
 	var physicalCreated bool
 	err = v.blobs.WithMutation(ctx, func() (resultErr error) {
-		written, writeErr := v.blobs.WriteDetailedContext(ctx, content)
-		if writeErr != nil {
-			return writeErr
+		staged, stageErr := v.blobs.Stage(ctx, content)
+		if stageErr != nil {
+			return stageErr
 		}
-		hash, size := written.Hash, written.Size
-		physical, physicalErr := blobPhysical(written)
-		if physicalErr != nil {
-			return physicalErr
+		hash, size := staged.Identity()
+		// Publish last, so that a refused write stores nothing in an object store.
+		publish := func() (store.BlobPhysical, error) {
+			written, err := staged.Publish(ctx)
+			if err != nil {
+				return store.BlobPhysical{}, err
+			}
+			physical, err := blobPhysical(written)
+			physicalCreated = physical.Created
+			return physical, err
 		}
-		physicalCreated = physical.Created
 		defer func() {
+			discardErr := staged.Discard()
 			if resultErr != nil {
-				resultErr = errors.Join(resultErr, v.removeUnrecordedLoose(ctx, hash))
+				resultErr = errors.Join(resultErr, discardErr, v.removeUnrecordedLoose(ctx, hash))
 				return
 			}
 			if receipt.Physical.Kind == "" {
@@ -1330,9 +1332,6 @@ func (v *Vault) writeHeld(
 			}
 		}()
 		receipt.Computed = ContentIdentity{SHA256: hash, Size: size}
-		if v.owned.Lost() {
-			return ErrOwnershipLost
-		}
 		if opts.Expected != nil && opts.Expected.Size != size {
 			return fmt.Errorf("expected %d bytes, computed %d: %w",
 				opts.Expected.Size, size, ErrSizeMismatch)
@@ -1351,6 +1350,10 @@ func (v *Vault) writeHeld(
 		case errors.Is(lookupErr, store.ErrNotFound):
 			if opts.IfRevision > 0 {
 				return lookupErr
+			}
+			physical, publishErr := publish()
+			if publishErr != nil {
+				return publishErr
 			}
 			var created store.ContentWriteReceipt
 			var createErr error
@@ -1393,6 +1396,10 @@ func (v *Vault) writeHeld(
 			if opts.IfRevision > 0 {
 				revision = opts.IfRevision
 			}
+			physical, publishErr := publish()
+			if publishErr != nil {
+				return publishErr
+			}
 			var confirmed store.ContentWriteReceipt
 			var confirmErr error
 			if provenance == nil {
@@ -1425,6 +1432,10 @@ func (v *Vault) writeHeld(
 			revision := existing.Revision
 			if opts.IfRevision > 0 {
 				revision = opts.IfRevision
+			}
+			physical, publishErr := publish()
+			if publishErr != nil {
+				return publishErr
 			}
 			updated, replaceErr := v.metadata.ReplaceContentWithReceipt(
 				ctx, existing.ID, revision, hash, size, opts.MediaType, physical,
@@ -1508,16 +1519,16 @@ func (v *Vault) LooseBacklog(ctx context.Context) (LooseBacklog, error) {
 }
 
 func (v *Vault) removeUnrecordedLoose(ctx context.Context, hash string) error {
+	if v.blobs.UsesObjects() {
+		// Published objects are never deleted. See blob.Objects.
+		return nil
+	}
 	// Cleanup runs after a failed put, including one failed by cancellation.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	recorded, err := v.metadata.HasBlobSettled(ctx, hash)
+	recorded, err := v.metadata.HasBlob(ctx, hash)
 	if err != nil {
 		return fmt.Errorf("checking failed put cleanup for %s: %w", hash, err)
-	}
-	if v.owned.Lost() {
-		// The vault's next owner may be recording the same content now.
-		return ErrOwnershipLost
 	}
 	if recorded {
 		physical, err := v.metadata.PhysicalContent(ctx, hash)

@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 
 	"go.kenn.io/kit/objectstore"
 	"go.kenn.io/kit/pack"
@@ -20,11 +19,10 @@ import (
 )
 
 const (
-	objectOwnershipKey    = "ownership.json"
-	objectContentPrefix   = "objects/"
-	maxObjectMarkerBytes  = 64 << 10
-	objectInventoryPage   = 1000
-	objectRemovalDeadline = 30 * time.Second
+	objectOwnershipKey   = "ownership.json"
+	objectContentPrefix  = "objects/"
+	maxObjectMarkerBytes = 64 << 10
+	objectInventoryPage  = 1000
 )
 
 // ErrObjectStorageUnsupported reports physical maintenance that needs local
@@ -34,11 +32,14 @@ var ErrObjectStorageUnsupported = errors.New("operation needs local primary stor
 // Objects is an immutable object store that can hold a vault's primary
 // content. Publish must refuse to replace an existing key. Kit's local, S3, and
 // Google Cloud Storage object stores satisfy it.
+//
+// It has no delete. A process can lose its vault to another at any moment, and
+// nothing could stop a delete already under way from taking content that the
+// next owner has just recorded.
 type Objects interface {
 	objectstore.ReadStore
 	ListPage(ctx context.Context, prefix, token string, limit int) (objectstore.Page, error)
 	Publish(ctx context.Context, key string, src io.ReadSeeker, size int64, digest [32]byte) (objectstore.Receipt, error)
-	Delete(ctx context.Context, key, revision string) error
 }
 
 func objectKey(hash packstore.Hash) string {
@@ -107,7 +108,7 @@ func NewWithObjects(
 	if err := CheckObjectOwnership(ctx, objects, catalog.PrimaryOwnership()); err != nil {
 		return nil, err
 	}
-	primary := objectPrimary{objects: objects}
+	primary := &objectPrimary{objects: objects}
 	reader, err := packstore.NewMultiStore(
 		orderedResolver{resolver: catalog, primaryID: catalog.PrimaryStoreID(), registry: registry},
 		orderedRegistry{primaryID: catalog.PrimaryStoreID(), primary: primary, secondaries: registry},
@@ -117,7 +118,7 @@ func NewWithObjects(
 		return nil, fmt.Errorf("creating object storage reader: %w", err)
 	}
 	return &Store{
-		dir: scratchDir, catalog: catalog, reader: reader, objects: &primary,
+		dir: scratchDir, catalog: catalog, reader: reader, objects: primary,
 		coordinator: packstore.NewCoordinator(), registry: registry,
 	}, nil
 }
@@ -126,7 +127,7 @@ func NewWithObjects(
 type objectPrimary struct{ objects Objects }
 
 // OpenLoose streams one object and verifies its digest at the end.
-func (p objectPrimary) OpenLoose(
+func (p *objectPrimary) OpenLoose(
 	ctx context.Context, expected packstore.Hash, location packstore.LooseLocation,
 ) (packstore.VerifiedReadCloser, int64, error) {
 	if location.Encoding != packstore.LooseEncodingRaw {
@@ -145,7 +146,7 @@ func (p objectPrimary) OpenLoose(
 }
 
 // OpenPack refuses packed content, which object storage never holds.
-func (objectPrimary) OpenPack(context.Context, packstore.Hash, packstore.IndexEntry) (packstore.VerifiedReadCloser, int64, error) {
+func (*objectPrimary) OpenPack(context.Context, packstore.Hash, packstore.IndexEntry) (packstore.VerifiedReadCloser, int64, error) {
 	return nil, 0, fmt.Errorf("%w: object storage holds no packs", packstore.ErrStoreUnavailable)
 }
 
@@ -156,65 +157,116 @@ func classifyObjectError(operation string, err error) error {
 	return fmt.Errorf("%s: %w", operation, errors.Join(packstore.ErrStoreUnavailable, err))
 }
 
-// write stages r under scratchDir to learn its identity, then publishes it.
-func (p objectPrimary) write(ctx context.Context, scratchDir string, r io.Reader) (_ WriteReceipt, retErr error) {
-	staged, err := os.CreateTemp(scratchDir, "object-*")
-	if err != nil {
-		return WriteReceipt{}, fmt.Errorf("staging object: %w", err)
+// Staged is content that has been read and identified, and that its caller can
+// still refuse. An object store receives nothing until Publish. On the local
+// disk the content is already in place, and Publish only returns its receipt.
+type Staged struct {
+	receipt WriteReceipt
+	objects *objectPrimary
+	file    *os.File
+	digest  [sha256.Size]byte
+}
+
+// Stage reads r to the end and identifies it. Call Discard when done with the
+// result, whether or not it was published.
+func (s *Store) Stage(ctx context.Context, r io.Reader) (*Staged, error) {
+	if s.objects != nil {
+		return s.objects.stage(ctx, s.tmpDir(), r)
 	}
+	receipt, err := s.WriteDetailedContext(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	return &Staged{receipt: receipt}, nil
+}
+
+// Identity returns the SHA-256 and size of the staged content.
+func (st *Staged) Identity() (hash string, size int64) { return st.receipt.Hash, st.receipt.Size }
+
+// Publish makes the content durable under its hash. Record it only after
+// Publish succeeds.
+func (st *Staged) Publish(ctx context.Context) (WriteReceipt, error) {
+	if st.objects == nil {
+		return st.receipt, nil
+	}
+	return st.objects.publish(ctx, st)
+}
+
+// Discard removes the local copy that staging for an object store made. It
+// never touches published content.
+func (st *Staged) Discard() error {
+	if st == nil || st.file == nil {
+		return nil
+	}
+	file := st.file
+	st.file = nil
+	if err := errors.Join(file.Close(), os.Remove(file.Name())); err != nil {
+		return fmt.Errorf("discarding staged content: %w", err)
+	}
+	return nil
+}
+
+func (p *objectPrimary) stage(ctx context.Context, scratchDir string, r io.Reader) (_ *Staged, retErr error) {
+	file, err := os.CreateTemp(scratchDir, "object-*")
+	if err != nil {
+		return nil, fmt.Errorf("staging object: %w", err)
+	}
+	staged := &Staged{objects: p, file: file}
 	defer func() {
-		retErr = errors.Join(retErr, staged.Close(), os.Remove(staged.Name()))
+		if retErr != nil {
+			retErr = errors.Join(retErr, staged.Discard())
+		}
 	}()
 	sha, md5 := sha256.New(), NewMD5Digest()
-	buffered := bufio.NewWriterSize(staged, 1<<20)
+	buffered := bufio.NewWriterSize(file, 1<<20)
 	size, err := io.Copy(io.MultiWriter(buffered, sha, md5),
 		io.LimitReader(contextReader{ctx: ctx, reader: r}, MaxIngestBytes+1))
 	if err := errors.Join(err, buffered.Flush()); err != nil {
-		return WriteReceipt{}, fmt.Errorf("staging object: %w", err)
+		return nil, fmt.Errorf("staging object: %w", err)
 	}
 	if size > MaxIngestBytes {
-		return WriteReceipt{}, fmt.Errorf("staging object: content exceeds %d bytes", MaxIngestBytes)
+		return nil, fmt.Errorf("staging object: content exceeds %d bytes", MaxIngestBytes)
 	}
-	hash, err := packstore.ParseHash(hex.EncodeToString(sha.Sum(nil)))
+	sha.Sum(staged.digest[:0])
+	staged.receipt = WriteReceipt{
+		Hash: hex.EncodeToString(staged.digest[:]), MD5: md5.MD5(),
+		Size: size, StoredSize: size, Encoding: packstore.LooseEncodingRaw,
+	}
+	return staged, nil
+}
+
+func (p *objectPrimary) publish(ctx context.Context, staged *Staged) (WriteReceipt, error) {
+	receipt := staged.receipt
+	hash, err := packstore.ParseHash(receipt.Hash)
 	if err != nil {
 		return WriteReceipt{}, fmt.Errorf("identifying object: %w", err)
 	}
-	receipt := WriteReceipt{
-		Hash: hash.String(), MD5: md5.MD5(), Size: size, StoredSize: size, Encoding: packstore.LooseEncodingRaw,
-	}
 	meta, err := p.objects.Inspect(ctx, objectKey(hash))
 	switch {
-	case err == nil && meta.Size == size:
+	case err == nil && meta.Size == receipt.Size:
 		return receipt, nil
 	case err == nil:
-		return WriteReceipt{}, fmt.Errorf("object %s has %d bytes, expected %d: %w", hash, meta.Size, size, packstore.ErrPhysicalCorrupt)
+		return WriteReceipt{}, fmt.Errorf("object %s has %d bytes, expected %d: %w", hash, meta.Size, receipt.Size, packstore.ErrPhysicalCorrupt)
 	case !errors.Is(err, objectstore.ErrNotFound):
 		return WriteReceipt{}, classifyObjectError("checking object", err)
 	}
-	if _, err := p.objects.Publish(ctx, objectKey(hash), staged, size, [32]byte(sha.Sum(nil))); err != nil {
+	if _, err := p.objects.Publish(ctx, objectKey(hash), staged.file, receipt.Size, staged.digest); err != nil {
 		return WriteReceipt{}, fmt.Errorf("publishing object %s: %w", hash, err)
 	}
 	receipt.Created = true
 	return receipt, nil
 }
 
-// remove deletes the object seen now. A caller proves nothing refers to it.
-func (p objectPrimary) remove(ctx context.Context, hash packstore.Hash) (present bool, _ error) {
-	key := objectKey(hash)
-	meta, err := p.objects.Inspect(ctx, key)
-	if errors.Is(err, objectstore.ErrNotFound) {
-		return false, nil
-	}
-	if err == nil {
-		err = p.objects.Delete(ctx, key, meta.Revision)
-	}
+func (p *objectPrimary) write(ctx context.Context, scratchDir string, r io.Reader) (_ WriteReceipt, retErr error) {
+	staged, err := p.stage(ctx, scratchDir, r)
 	if err != nil {
-		return false, fmt.Errorf("removing object %s: %w", hash, err)
+		return WriteReceipt{}, err
 	}
-	return true, nil
+	defer func() { retErr = errors.Join(retErr, staged.Discard()) }()
+	return staged.Publish(ctx)
 }
 
-func (p objectPrimary) list(ctx context.Context) (map[string]LooseInventory, error) {
+func (p *objectPrimary) list(ctx context.Context) (map[string]LooseInventory, error) {
 	out := map[string]LooseInventory{}
 	for token := ""; ; {
 		page, err := p.objects.ListPage(ctx, objectContentPrefix, token, objectInventoryPage)
