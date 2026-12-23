@@ -466,9 +466,10 @@ func mediaStateFixtureWithoutConsentWithPublication(tb testing.TB, fixture publi
 		ID: "synthetic.media-worker-v1", ContractVersion: document.RenditionProviderContractVersion,
 		PolicyFingerprint: processingHash("media-worker-policy"),
 		TrustBoundary:     document.RenditionTrustLocalProcess,
-		SupportedFormats: []document.RenditionFormatCapability{{
-			MediaFamily: "audio", MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile,
-		}},
+		SupportedFormats: []document.RenditionFormatCapability{
+			{MediaFamily: "audio", MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile},
+			{MediaFamily: "audio", MediaType: "audio/mp4", InputKind: document.RenditionInputOriginalFile},
+		},
 		ReturnsStructured: true,
 		ArtifactRoles:     []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
 	})
@@ -802,6 +803,35 @@ func TestWatchImportAdmission(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, node.CurrentVersionID, work.Waiter.ContentVersionID)
 			}
+		})
+	}
+}
+
+func TestWatchImportAudioAliases(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, mime string
+		raw        []byte
+	}{
+		{"memo.m4a", "audio/x-m4a", mediatest.M4A("mp4a")},
+		{"memo.wav", "audio/x-wav", mediatest.WAV()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newMediaStateFixtureWithoutConsent(t)
+			written, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(tc.raw))
+			require.NoError(t, err)
+			node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), tc.name, written.Hash, written.Size, tc.mime, processingBlobPhysical(t, written))
+			require.NoError(t, err)
+			selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "speech"}
+			plan, err := f.service.Plan(t.Context(), selector)
+			require.NoError(t, err)
+			_, err = f.service.GrantConsent(t.Context(), ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+			require.NoError(t, err)
+			require.NoError(t, f.service.AdmitImportedRendition(t.Context(), node, "speech"))
+			_, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute)
+			require.NoError(t, err)
+			require.True(t, queued)
 		})
 	}
 }
