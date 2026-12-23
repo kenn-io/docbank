@@ -1395,8 +1395,9 @@ exist, the command tells you that the result is truncated. Output columns are
 stable UUID using the same selector rules as `docbank tag show`. The CLI
 resolves names before searching, so the request is bound to stable identity.
 
-`--mime-type` accepts one valid parameter-free media type and matches the
-current version's base type case-insensitively. Stored parameters do not affect
+`--mime-type` accepts one parameter-free `type/subtype` media type, such as
+`application/pdf`, and matches the current version's base type
+case-insensitively. Stored parameters do not affect
 the match, so `text/plain` includes `text/plain; charset=utf-8`. MIME filtering
 excludes directories and retained non-current versions.
 

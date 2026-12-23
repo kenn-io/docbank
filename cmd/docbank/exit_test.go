@@ -192,6 +192,7 @@ func TestRunProcessRefusesMistakenArguments(t *testing.T) {
 		{[]string{"document", "move", "/inbox/keep.txt", "/2027/"}, exitNotFound},
 		{[]string{"document", "move", "id:3", "/inbox/2027/"}, exitNotFound},
 		{[]string{"document", "move", "batch", slashPlan}, exitUsage},
+		{[]string{"search", "first", "--mime-type", "pdf"}, exitUsage},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			resetFlags(rootCmd)
