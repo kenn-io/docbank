@@ -142,6 +142,7 @@ func TestPDFTextBackfillRetainsPages(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, pending)
 			require.NoError(t, setup.process(t.Context(), items[0]))
+			require.Len(t, fixture.catalog.RenditionQueued(), 1)
 			runPDFTextWorker(t, service)
 			active := service.profiles[name]
 			view, err := fixture.catalog.ResolveRenditionText(t.Context(), store.RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, SourceSize: node.Size, ProfileFingerprint: active.record.Fingerprint})

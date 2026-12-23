@@ -126,11 +126,14 @@ func TestIngestFileIdempotency(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, added)
 	assert.Equal(t, "report.pdf", n1.Name)
+	require.Len(t, s.PDFAdded(), 1)
+	<-s.PDFAdded()
 
 	// Same content, same name: skipped.
 	skipped, added, err := s.IngestFile(ctx, ing, s.RootID(),
 		"report.pdf", fakeHash("a1"), 10, "application/pdf", "/src/docs/report.pdf", "")
 	require.NoError(t, err)
+	require.Empty(t, s.PDFAdded())
 	assert.False(t, added)
 	assert.Equal(t, n1.ID, skipped.ID)
 

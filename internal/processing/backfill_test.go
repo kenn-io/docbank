@@ -580,3 +580,29 @@ func retryKeys(retries backfillRetrySet) []string {
 	}
 	return keys
 }
+
+func TestBackfillWakesAfterIdleAndBatchesArrivals(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wake := make(chan struct{}, 1)
+		var scans, revision int
+		lane := Backfill[string]{Name: "pdf", Page: 50, IdleDelay: time.Second, Wake: wake,
+			WriteRevision: func() uint64 { return uint64(revision) },
+			List:          func(context.Context, string, int) ([]string, error) { scans++; return nil, nil },
+			Key:           func(s string) string { return s }, Process: func(context.Context, string) error { return nil }}
+		go func() { _ = lane.Run(ctx) }()
+		time.Sleep(500 * time.Millisecond)
+		revision++
+		wake <- struct{}{}
+		synctest.Wait()
+		require.Equal(t, 2, scans)
+		revision++
+		wake <- struct{}{}
+		synctest.Wait()
+		require.Equal(t, 2, scans)
+		time.Sleep(backfillBatchPause)
+		synctest.Wait()
+		require.Equal(t, 3, scans)
+	})
+}

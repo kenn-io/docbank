@@ -354,5 +354,8 @@ func (r *PDFTextRunner) Pending(ctx context.Context) (bool, error) {
 
 func (r *PDFTextRunner) Backfill(ctx context.Context, logger *slog.Logger) error {
 	lane := Backfill[store.DocumentSummary]{Name: r.profileName(), Page: 50, IdleDelay: time.Second, MaxIdleDelay: time.Second, Logger: logger, WriteRevision: func() uint64 { return r.Service.catalog.WriteRevision() + r.checkPasswordFile() }, List: r.targets, Key: func(v store.DocumentSummary) string { return v.ContentVersionID }, Process: r.process}
+	if r.profileName() == PDFTextProfileName {
+		lane.Wake = r.Service.catalog.PDFAdded()
+	}
 	return lane.Run(ctx)
 }

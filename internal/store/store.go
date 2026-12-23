@@ -25,8 +25,34 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
+// Keep one pending hint even when a commit races the worker's last poll.
+type workSignal struct {
+	once sync.Once
+	ch   chan struct{}
+}
+
+func (w *workSignal) channel() chan struct{} {
+	w.once.Do(func() { w.ch = make(chan struct{}, 1) })
+	return w.ch
+}
+
+func (w *workSignal) notify() {
+	select {
+	case w.channel() <- struct{}{}:
+	default:
+	}
+}
+
+// PDFAdded wakes the automatic text scan after PDF ingest.
+func (s *Store) PDFAdded() <-chan struct{} { return s.pdfAdded.channel() }
+
+// RenditionQueued wakes one worker to drain ready jobs.
+func (s *Store) RenditionQueued() <-chan struct{} { return s.renditionQueued.channel() }
+
 // Store is the single access path to the docbank database.
 type Store struct {
+	pdfAdded                 workSignal
+	renditionQueued          workSignal
 	db                       *sql.DB
 	writeDB                  *sql.DB
 	writeRevision            atomic.Uint64

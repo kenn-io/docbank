@@ -470,6 +470,9 @@ func (s *Store) ingestFile(
 	if stored {
 		run.state.stored.Store(true)
 	}
+	if added && receipt.Node.MimeType == "application/pdf" {
+		s.pdfAdded.notify()
+	}
 	return receipt, added, resolution, nil
 }
 

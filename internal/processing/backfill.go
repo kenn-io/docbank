@@ -35,6 +35,8 @@ type Backfill[T any] struct {
 	// IdleDelay is the first wait after an empty scan; it doubles up to ten
 	// seconds while the scan stays empty unless MaxIdleDelay is set.
 	IdleDelay time.Duration
+	// Wake interrupts an empty scan wait when new targets arrive.
+	Wake <-chan struct{}
 	// MaxIdleDelay caps the empty-scan wait; zero defaults to ten seconds.
 	MaxIdleDelay time.Duration
 	// DrainOnce makes Run return nil once a scan finds nothing to do and no
@@ -87,6 +89,7 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 	passFound := false
 	passSucceeded := false
 	var settled bool
+	var lastScan time.Time
 	var revision, settledRevision uint64
 	for {
 		if !b.DrainOnce && b.WriteRevision != nil && cursor == "" {
@@ -98,6 +101,9 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 		var targets []T
 		var err error
 		if !settled {
+			if b.Wake != nil {
+				lastScan = time.Now()
+			}
 			targets, err = b.List(ctx, cursor, b.Page)
 		}
 		if err != nil {
@@ -131,7 +137,14 @@ func (b *Backfill[T]) Run(ctx context.Context) error {
 			// Only a completed scan reports no work to Settle. Targets in retry
 			// backoff become ready only with time.
 			jobs.ReportRetryPending(ctx, len(retries) > 0)
-			if err := jobs.Idle(ctx, retries.waitDelay(b.now(), idleDelay), passFound); err != nil {
+			// During continuous imports, batch arrivals at the normal page cadence.
+			wake := b.Wake
+			delay := retries.waitDelay(b.now(), idleDelay)
+			if wake != nil && time.Since(lastScan) < backfillBatchPause {
+				delay = min(delay, backfillBatchPause-time.Since(lastScan))
+				wake = nil
+			}
+			if err := jobs.IdleUntil(ctx, delay, passFound, wake); err != nil {
 				return err
 			}
 			passFound = false
