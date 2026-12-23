@@ -269,6 +269,7 @@ func TestSanitizedTextPositionsAcrossMaskAndLines(t *testing.T) {
 	raster, recipe := whiteRaster(t)
 	raster.Page.Span = m.Pages[0].Span
 	m.Pages[0] = raster.Page
+	var atoms []redaction.Atom
 	for i, atom := range m.Atoms {
 		x, y := int64(i*1000+500), int64(1500)
 		if i >= 11 {
@@ -278,8 +279,12 @@ func TestSanitizedTextPositionsAcrossMaskAndLines(t *testing.T) {
 			x += 1600
 		}
 		atom.Boxes[0] = redaction.Box{Page: 1, FrameSHA256: raster.Page.FrameSHA256, X0: x, X1: x + 650, Y0: y, Y1: y + 1500}
+		// Like native alignment, give whitespace no box.
+		if !whitespaceOnly(text[atom.Span.Start:atom.Span.End]) {
+			atoms = append(atoms, atom)
+		}
 	}
-	m.Atoms = append(m.Atoms[:9], m.Atoms[11:20]...)
+	m.Atoms = atoms
 	_, hash, err := redaction.CanonicalTextMap(m)
 	require.NoError(t, err)
 	m.SHA256 = hash
@@ -287,18 +292,23 @@ func TestSanitizedTextPositionsAcrossMaskAndLines(t *testing.T) {
 		ID: "11111111-1111-4111-8111-111111111111", MemberID: "22222222-2222-4222-8222-222222222222", Action: "redact",
 		Selector: redaction.Selector{Kind: "text", MapSHA256: hash, Span: &redaction.Span{Start: 4, End: 5}},
 	}
-	t.Run("mask at end of line", func(t *testing.T) {
-		mask := decision
-		mask.Selector.Span = &redaction.Span{Start: 4, End: 9}
-		plan := mustResolve(t, m, []redaction.Decision{mask}, recipe)
-		require.Equal(t, "\r\n7777 ", plan.Runs[2].Text)
-		require.NotEmpty(t, plan.Runs[2].Boxes)
-	})
-	for _, version := range []string{writerVersion, writerV3} {
-		t.Run(version, func(t *testing.T) {
+	// Each retained word lies from its first glyph box to its last one.
+	edges := map[string][2]float64{"1500": {3.6, 29.88}, "4500": {39.6, 65.88}, "7777": {3.6, 23.4}, "9000": {40.32, 60.12}}
+	for _, example := range []struct {
+		name, version string
+		maskEnd       int64
+		words         []string
+	}{
+		{"mask inside line", writerVersion, 5, []string{"1500", "[REDACTED]", "4500", "7777", "9000"}},
+		{"mask at end of line", writerVersion, 9, []string{"1500", "[REDACTED]", "7777", "9000"}},
+		{"original writer", writerV3, 5, nil},
+	} {
+		t.Run(example.name, func(t *testing.T) {
 			r := recipe
-			r.WriterVersion = version
-			plan := mustResolve(t, m, []redaction.Decision{decision}, r)
+			r.WriterVersion = example.version
+			mask := decision
+			mask.Selector.Span = &redaction.Span{Start: 4, End: example.maskEnd}
+			plan := mustResolve(t, m, []redaction.Decision{mask}, r)
 			_, a, _ := sanitizedFixture(t, text)
 			a.Runs, a.ResolvedSHA256 = plan.Runs, plan.SHA256
 			burned := mustBurn(t, raster, plan.RedactBoxes, r)
@@ -306,13 +316,13 @@ func TestSanitizedTextPositionsAcrossMaskAndLines(t *testing.T) {
 			var out bytes.Buffer
 			require.NoError(t, WriteFresh(t.Context(), &out, &artifactSequence{pages: []PageArtifact{a}}, plan, PDFWriteOptions{Recipe: r, StagingDirectory: t.TempDir(), MaxBytes: r.MaxStagingBytes}))
 			require.NoError(t, VerifySaved(t.Context(), bytes.NewReader(out.Bytes()), int64(out.Len()), plan, r, nil))
-			if version == writerV3 {
+			if example.version == writerV3 {
 				require.Len(t, plan.Runs, 3)
 				// The original writer fit all four digits into the first 650 units.
 				require.True(t, bytes.Contains(out.Bytes(), []byte("0.106363636 0 0 1 3.6 50.4 Tm")))
 				return
 			}
-			require.Len(t, plan.Runs, 5)
+			require.Len(t, plan.Runs, len(example.words))
 			if _, err := exec.LookPath("pdftotext"); err != nil {
 				t.Skip("optional Poppler unavailable")
 			}
@@ -329,20 +339,17 @@ func TestSanitizedTextPositionsAcrossMaskAndLines(t *testing.T) {
 				} `xml:"body>doc>page>word"`
 			}
 			require.NoError(t, xml.Unmarshal(data, &doc))
-			require.Len(t, doc.Words, 5, string(data))
-			for i, want := range []string{"1500", "[REDACTED]", "4500", "7777", "9000"} {
+			require.Len(t, doc.Words, len(example.words), string(data))
+			for i, want := range example.words {
 				require.Equal(t, want, doc.Words[i].Text)
+				if edge, ok := edges[want]; ok {
+					require.InDelta(t, edge[0], doc.Words[i].Left, 0.1, want)
+					require.InDelta(t, edge[1], doc.Words[i].Right, 0.1, want)
+				}
 			}
-			left, mask, right, below := doc.Words[0], doc.Words[1], doc.Words[2], doc.Words[3]
-			require.Greater(t, left.Right-left.Left, 24.0)
-			require.Less(t, left.Right, mask.Left)
-			require.Less(t, mask.Right, right.Left)
-			require.InDelta(t, 26.28, right.Right-right.Left, 0.1)
-			require.InDelta(t, 40.32, doc.Words[4].Left, 0.1)
-			require.InDelta(t, 60.12, doc.Words[4].Right, 0.1)
-			require.InDelta(t, left.Top, right.Top, 0.1)
-			require.InDelta(t, left.Left, below.Left, 0.1)
-			require.InDelta(t, 28.8, below.Top-left.Top, 0.1)
+			first, below := doc.Words[0], doc.Words[len(doc.Words)-2]
+			require.Less(t, first.Right, doc.Words[1].Left)
+			require.InDelta(t, 28.8, below.Top-first.Top, 0.1)
 		})
 	}
 }

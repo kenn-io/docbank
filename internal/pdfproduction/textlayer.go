@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/canonical"
@@ -245,14 +246,6 @@ func validateBoundPixels(img image.Image, a PageArtifact, r redaction.Recipe) er
 	return nil
 }
 
-// CR and LF each encode a 1000-unit glyph but have no source ink.
-func retainedAdvance(text string, advance int) int {
-	if word := strings.TrimRight(text, "\r\n"); word != "" {
-		return advance - (len(text)-len(word))*1000
-	}
-	return advance
-}
-
 func runPlacement(run redaction.Run, page redaction.Page, version string) redaction.Box {
 	if len(run.Boxes) == 0 {
 		// A whitespace-only run has no source ink.
@@ -268,7 +261,21 @@ func runPlacement(run redaction.Run, page redaction.Page, version string) redact
 		bounds.X1 = max(bounds.X1, box.X1)
 		bounds.Y1 = max(bounds.Y1, box.Y1)
 	}
-	return bounds
+	return coverSpaces(bounds, run.Text)
+}
+
+// Whitespace has no source box. Give each space one glyph width outside the
+// word's box, so the visible glyphs exactly fill it.
+func coverSpaces(box redaction.Box, text string) redaction.Box {
+	fromWord := strings.TrimLeftFunc(text, unicode.IsSpace)
+	word := strings.TrimRightFunc(fromWord, unicode.IsSpace)
+	if word == "" {
+		return box
+	}
+	width, glyphs := box.X1-box.X0, int64(utf8.RuneCountInString(word))
+	box.X0 -= width * int64(utf8.RuneCountInString(text)-utf8.RuneCountInString(fromWord)) / glyphs
+	box.X1 += width * int64(utf8.RuneCountInString(fromWord)-utf8.RuneCountInString(word)) / glyphs
+	return box
 }
 func whitespaceOnly(text string) bool {
 	return text != "" && strings.IndexFunc(text, func(r rune) bool { return !unicode.IsSpace(r) }) < 0

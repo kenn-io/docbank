@@ -432,9 +432,6 @@ func parseFreshContent(ctx context.Context, content []byte, unicode map[uint16]s
 		if decoded.String() != text || advance <= 0 {
 			return nil, pdfIntegrity("fresh decoded text differs from sanitized evidence")
 		}
-		if version == writerVersion && role == "SanitizedSource" {
-			advance = retainedAdvance(text, advance)
-		}
 		xscale := float64(box.X1-box.X0) * 72 * 100 / (float64(advance) * float64(size))
 		x, err := freshPhysicalPointDecimal(box.X0)
 		if err != nil {

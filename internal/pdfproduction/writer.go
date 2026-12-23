@@ -442,11 +442,7 @@ func writePage(ctx context.Context, w *objectWriter, img image.Image, a PageArti
 		}
 		// Invisible text overlays the already burned/endorsed pixels. Every run
 		// has a marked role and deterministic origin; no source PDF object is reused.
-		advance := utf8.RuneCountInString(text) * 1000
-		if version == writerVersion && role == "SanitizedSource" {
-			advance = retainedAdvance(text, advance)
-		}
-		xscale := float64(b.X1-b.X0) * 72 * 100 / (float64(advance) * float64(size))
+		xscale := float64(b.X1-b.X0) * 72 * 100 / (float64(utf8.RuneCountInString(text)*1000) * float64(size))
 		x, err := physicalPointDecimal(b.X0)
 		if err != nil {
 			return err
