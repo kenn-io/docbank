@@ -402,6 +402,8 @@ func TestReadToolMapsSanitizedDaemonDomainErrors(t *testing.T) {
 		status           int
 		failProfileList  bool
 	}{
+		{name: "unknown rendition profile", tool: "resolve_rendition", code: "processing_profile_unavailable", status: http.StatusUnprocessableEntity,
+			arguments: map[string]any{"node_id": 7, "content_version_id": testVersionID, "profile": "missing"}},
 		{name: "unknown plan profile when listing fails", tool: "get_processing_plan", code: "processing_profile_unavailable", status: http.StatusUnprocessableEntity, failProfileList: true,
 			arguments: map[string]any{"node_id": 7, "content_version_id": testVersionID, "profile": "missing"}},
 		{name: "unknown plan profile", tool: "get_processing_plan", code: "processing_profile_unavailable", status: http.StatusUnprocessableEntity,
