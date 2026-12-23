@@ -42,8 +42,11 @@ func printEnsured(cmd *cobra.Command, res daemonconn.EnsureResult) {
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "already running: pid %d at %s (%s)\n",
 		res.Record.PID, res.Record.Address, res.Record.Version)
-	if lifetime := daemonLifetime(res.Record); lifetime != "" && !daemonconn.Explicit(res.Record) {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), lifetime)
+	_, lifetime := readDaemonStatus(cmd.Context(), res.Record, false)
+	if lifetime.line != "" && !lifetime.explicit {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), lifetime.line)
+	}
+	if lifetime.exits {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Run docbank daemon restart to keep it running.")
 	}
 }
@@ -90,6 +93,11 @@ var daemonStatusCmd = &cobra.Command{
 		}
 		rec, info, ok, err := daemonconn.Find(cmd.Context(), layout.Root)
 		out := map[string]any{"running": ok}
+		meaning := meaningStatus{State: "unreadable"}
+		var lifetime daemonLifetime
+		if ok {
+			meaning, lifetime = readDaemonStatus(cmd.Context(), rec, true)
+		}
 		if daemonStatusJSON {
 			var unreachable *kitdaemon.UnreachableError
 			live := rec.PID != 0 || (errors.As(err, &unreachable) && unreachable.Record.PID != 0)
@@ -98,7 +106,6 @@ var daemonStatusCmd = &cobra.Command{
 				err = nil
 			}
 			if ok || live {
-				meaning, _ := readDaemonStatus(cmd.Context(), ok, false)
 				out["search_by_meaning"] = meaning
 			}
 		}
@@ -110,8 +117,6 @@ var daemonStatusCmd = &cobra.Command{
 			return errors.New("daemon not running")
 		case !daemonStatusJSON:
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "running: pid %d at %s (%s), up %s\n", rec.PID, rec.Address, info.Version, time.Since(rec.StartedAt).Round(time.Second))
-			timeout, _ := time.ParseDuration(rec.Metadata[daemonconn.MetaIdleTimeout])
-			meaning, backupLifetime := readDaemonStatus(cmd.Context(), true, timeout > 0 && !daemonconn.Explicit(rec))
 			switch meaning.PhotoSetup {
 			case "models_starting":
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Setting up photo search")
@@ -120,22 +125,18 @@ var daemonStatusCmd = &cobra.Command{
 			case "provider_unavailable":
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Photo search setup failed")
 			}
-			if reason := rec.Metadata[daemonconn.MetaIdleReason]; reason != "" {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Stays running for "+reason)
-			} else if backupLifetime != "" {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), backupLifetime)
-			} else if lifetime := daemonLifetime(rec); lifetime != "" {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), lifetime)
+			if lifetime.line != "" {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), lifetime.line)
 			}
 			return nil
 		case ok:
 			out["pid"], out["address"] = rec.PID, rec.Address
 			out["version"], out["started_at"] = info.Version, rec.StartedAt.Format(time.RFC3339)
 			if _, found := rec.Metadata[daemonconn.MetaExplicitStart]; found {
-				out["explicit_start"] = daemonconn.Explicit(rec)
+				out["explicit_start"] = lifetime.explicit
 			}
-			if timeout, found := rec.Metadata[daemonconn.MetaIdleTimeout]; found {
-				out["idle_timeout"] = timeout
+			if lifetime.timeout != "" {
+				out["idle_timeout"] = lifetime.timeout
 			}
 		}
 		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  ")), out)
@@ -186,22 +187,60 @@ type meaningStatus struct {
 	PhotoSetup      string `json:"photo_setup,omitempty"`
 }
 
-func readDaemonStatus(ctx context.Context, discovered, checkBackups bool) (meaningStatus, string) {
-	var lifetime string
-	if checkBackups {
-		lifetime = backupLifetimeUnavailable
+type daemonLifetime struct {
+	explicit bool
+	timeout  string
+	line     string
+	exits    bool
+}
+
+func readDaemonStatus(ctx context.Context, rec kitdaemon.RuntimeRecord, includeMeaning bool) (meaningStatus, daemonLifetime) {
+	lifetime := daemonLifetime{explicit: daemonconn.Explicit(rec), timeout: rec.Metadata[daemonconn.MetaIdleTimeout]}
+	timeout, parseErr := time.ParseDuration(lifetime.timeout)
+	reason := rec.Metadata[daemonconn.MetaIdleReason]
+	checkBackups := !lifetime.explicit && (timeout > 0 || reason != "")
+	var connection *daemonconn.Connection
+	if includeMeaning || checkBackups {
+		if c, found, err := daemonconn.Running(ctx); err == nil && found {
+			connection = c
+			defer func() { _ = c.Close() }()
+		}
 	}
+	known := true
+	if checkBackups {
+		active, available := scheduledBackups(ctx, connection)
+		known = available
+		if active {
+			if reason != "" {
+				reason += ", "
+			}
+			reason += "scheduled backups"
+			lifetime.timeout = "0s"
+		}
+	}
+	switch {
+	case lifetime.explicit:
+		lifetime.line = "Stays running until docbank daemon stop"
+	case reason != "":
+		lifetime.line = "Stays running for " + reason
+	case !known:
+		lifetime.line = "Idle exit unknown (backup schedule unavailable)"
+	case parseErr == nil && timeout == 0:
+		lifetime.line = "Idle exit is off (started automatically)"
+	case parseErr == nil:
+		duration := timeout.String()
+		if timeout%time.Minute == 0 {
+			duration = fmt.Sprintf("%dm", timeout/time.Minute)
+		}
+		lifetime.line = fmt.Sprintf("Exits after %s idle (started automatically)", duration)
+		lifetime.exits = true
+	case rec.Metadata[daemonconn.MetaExplicitStart] == "":
+		lifetime.line = "Lifetime unavailable (daemon predates lifetime reporting)"
+	}
+
 	unreadable := meaningStatus{State: "unreadable"}
-	if !discovered {
+	if !includeMeaning || connection == nil {
 		return unreadable, lifetime
-	}
-	connection, found, err := daemonconn.Running(ctx)
-	if err != nil || !found {
-		return unreadable, lifetime
-	}
-	defer func() { _ = connection.Close() }()
-	if checkBackups {
-		lifetime = scheduledBackupLifetime(ctx, connection)
 	}
 	status, err := connection.API().GetLocalTextStatus(ctx)
 	if err != nil || status == nil || !slices.Contains([]string{"on", "off", "awaiting_restart", "starting", "failed", "unreadable"}, status.State) || !slices.Contains([]string{"", "local", "ollama", "configured"}, status.Provider) {
@@ -210,44 +249,24 @@ func readDaemonStatus(ctx context.Context, discovered, checkBackups bool) (meani
 	return meaningStatus{State: status.State, Reason: status.Reason, Provider: status.Provider, Server: status.Server, RestartRequired: status.RestartRequired, PhotoSetup: status.PhotoSetup}, lifetime
 }
 
-const backupLifetimeUnavailable = "Idle exit unknown (backup schedule unavailable)"
-
-func scheduledBackupLifetime(ctx context.Context, connection *daemonconn.Connection) string {
+func scheduledBackups(ctx context.Context, connection *daemonconn.Connection) (active, known bool) {
+	if connection == nil {
+		return false, false
+	}
 	schedule, err := connection.BackupSchedule(ctx)
 	if err != nil {
-		return backupLifetimeUnavailable
+		return false, false
 	}
 	if schedule.EffectiveIntervalSeconds <= 0 {
-		return ""
+		return false, true
 	}
 	// A restored vault can have an interval but no backup folder on this machine.
 	settings, err := connection.API().GetSettings(ctx)
 	if err != nil || settings == nil {
-		return backupLifetimeUnavailable
+		return false, false
 	}
 	cfg := config.BackupConfig{Repo: settings.BackupFolder, Interval: config.Duration(time.Duration(schedule.EffectiveIntervalSeconds) * time.Second), KeepLast: schedule.EffectiveKeepLast}
-	if cfg.ValidateSchedule() != nil {
-		return ""
-	}
-	return "Stays running for scheduled backups"
-}
-
-// daemonLifetime is empty for a foreground daemon, which has no idle exit.
-func daemonLifetime(rec kitdaemon.RuntimeRecord) string {
-	timeout, err := time.ParseDuration(rec.Metadata[daemonconn.MetaIdleTimeout])
-	switch {
-	case daemonconn.Explicit(rec):
-		return "Stays running until docbank daemon stop"
-	case err == nil && timeout == 0:
-		return "Idle exit is off (started automatically)"
-	case err == nil && timeout%time.Minute == 0:
-		return fmt.Sprintf("Exits after %dm idle (started automatically)", timeout/time.Minute)
-	case err == nil:
-		return fmt.Sprintf("Exits after %s idle (started automatically)", timeout)
-	case rec.Metadata[daemonconn.MetaExplicitStart] == "":
-		return "Lifetime unavailable (daemon predates lifetime reporting)"
-	}
-	return ""
+	return cfg.ValidateSchedule() == nil, true
 }
 
 var daemonStopCmd = &cobra.Command{
