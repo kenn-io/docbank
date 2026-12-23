@@ -468,7 +468,20 @@ func (w *Watcher) Run(ctx context.Context) error {
 	root, err := w.openRoot(ctx)
 	jobs.ReportChecking(ctx, false)
 	if err != nil {
-		return err
+		for {
+			w.reportAdmission(ctx, err)
+			if len(w.admissions) == 0 {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-w.nextAdmissionRetry():
+				if retryErr := w.retryAdmissions(ctx, false); retryErr != nil {
+					return retryErr
+				}
+			}
+		}
 	}
 	defer func() { _ = root.Close() }()
 	return w.run(ctx, root, nil)
@@ -590,10 +603,6 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 		}
 		// Settle can ask for a reconciliation scan before the next tick.
 		settle, resume := jobs.Park(ctx, w.worked)
-		var retry <-chan time.Time
-		if due, ok := w.nextAdmissionRetry(); ok {
-			retry = time.After(max(0, due.Sub(w.now())))
-		}
 		select {
 		case <-ctx.Done():
 			resume()
@@ -620,7 +629,7 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 		case err := <-failures:
 			// Not a scan, so the next park keeps the work already recorded.
 			disable(err)
-		case <-retry:
+		case <-w.nextAdmissionRetry():
 			resume()
 			if err := w.retryAdmissions(ctx, false); err != nil {
 				return err
@@ -1204,14 +1213,17 @@ func (w *Watcher) retryAdmissions(ctx context.Context, scan bool) error {
 	return nil
 }
 
-func (w *Watcher) nextAdmissionRetry() (time.Time, bool) {
+func (w *Watcher) nextAdmissionRetry() <-chan time.Time {
 	var next time.Time
 	for _, pending := range w.admissions {
 		if !pending.next.IsZero() && (next.IsZero() || pending.next.Before(next)) {
 			next = pending.next
 		}
 	}
-	return next, !next.IsZero()
+	if next.IsZero() {
+		return nil
+	}
+	return time.After(max(0, next.Sub(w.now())))
 }
 
 // scanChecking scans the tree, reporting checking until one scan has read the

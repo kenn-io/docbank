@@ -1509,12 +1509,18 @@ func TestWatcherResumesPendingImports(t *testing.T) {
 					t.Helper()
 					w := newWatcher()
 					var offered []store.Node
-					w.AfterImport = func(_ context.Context, node store.Node) error { offered = append(offered, node); return nil }
+					w.AfterImport = func(_ context.Context, node store.Node) error {
+						offered = append(offered, node)
+						if len(offered) == 1 {
+							return unavailable
+						}
+						return nil
+					}
 					require.ErrorContains(t, w.Run(t.Context()), "opening watch")
 					return offered
 				}
 				if tc.name == "retry" {
-					require.Equal(t, imported, restart())
+					require.Equal(t, []store.Node{imported[0], imported[0]}, restart())
 				}
 				require.Empty(t, restart())
 			})
