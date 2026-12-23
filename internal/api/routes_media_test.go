@@ -908,6 +908,14 @@ func TestRenditionTextSavedRecordingResultReadsOnlySuppliedText(t *testing.T) {
 	require.Equal(t, "unprocessed", state, "a saved result must not show a later default transcript")
 	require.Empty(t, attachment)
 
+	captions := processRecordingText(t, c, &worker, receipt, version, recordingText{
+		"caption", "call.srt", "application/x-subrip", processing.SuppliedCaptionProfileName, "1\n00:00:00,000 --> 00:00:00,005\ncall captions\n"})
+	captionWaiter, err := catalog.RenditionJobWaiterByID(t.Context(), captions.JobID)
+	require.NoError(t, err)
+	_, state, attachment = resolve()
+	require.Equal(t, "ready", state)
+	require.Equal(t, captionWaiter.AttachmentID, attachment)
+
 	queued := processRecordingText(t, c, &worker, receipt, version, recordingText{
 		"transcript", "call.txt", "text/plain", processing.SuppliedMediaProfileName, "call transcript\n"})
 	waiter, err := catalog.RenditionJobWaiterByID(t.Context(), queued.JobID)
