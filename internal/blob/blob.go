@@ -913,8 +913,13 @@ func (s *Store) Exists(ctx context.Context, hash string) (bool, error) {
 	return false, err
 }
 
-// HasLoose reports, without syncing, whether written bytes are still loose.
+// HasLoose reports, without syncing, whether bytes this process wrote are still
+// loose. Local maintenance can remove or pack them. Nothing removes content from
+// an object store, so there they always are.
 func (s *Store) HasLoose(hash string, size int64) (bool, error) {
+	if s.objects != nil {
+		return true, nil
+	}
 	_, found, err := s.loose.Verify(packstore.Hash(hash), size, packstore.VerifyTypeAndSize, packstore.AtomicPublication)
 	if err != nil {
 		return false, fmt.Errorf("checking loose blob %s: %w", hash, err)
