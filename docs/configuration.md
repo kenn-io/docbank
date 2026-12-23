@@ -586,7 +586,9 @@ source age, scan interval, and exclusion policy. JSON output reports
 `capture_on_change` as a boolean. `docbank watch list` shows a waiting watcher
 as `idle` and an ingesting watcher as `running`. While a watcher waits to read
 its folder, it shows `checking`. If access is refused, the failure explains how
-to allow access and restart Docbank. `EXCLUDES` counts both literal
+to allow access and restart Docbank. If the folder is missing at startup, the
+failure says to check the path or reconnect the drive, then restart Docbank.
+`EXCLUDES` counts both literal
 and glob rules, including the default patterns unless `default_excludes = false`.
 When an agent needs the separate `exclude` and `exclude_patterns` lists, pass
 `--json`. `docbank jobs` and `GET /api/v1/jobs` remain the all-task view. A

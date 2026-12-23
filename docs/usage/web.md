@@ -1102,7 +1102,8 @@ workers. Queued operations stay in that list until they start.
 A worker waiting for work shows **Idle**, a watcher waiting to open or first
 scan its folder shows **Checking** (and if folder access is refused, the error
 explains how to allow access and restart Docbank), and the header counts only
-work in progress. Watched inboxes show their
+work in progress. If the folder is missing at startup, the error says to check
+the path or reconnect the drive, then restart Docbank. Watched inboxes show their
 [configured tags](../configuration.md#watched-inboxes), and a missing tag
 appears beside the configured tags separately from any worker error.
 
