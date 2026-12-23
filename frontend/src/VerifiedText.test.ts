@@ -297,7 +297,7 @@ it.each(["audio/wav", "video/mp4"])(
           configuration: "configured",
           fingerprint: "b".repeat(64),
         },
-        generation_id: "",
+        generation_id: "a".repeat(64),
         attachment_id: "d".repeat(64),
         build_id: "e".repeat(64),
         artifact: {

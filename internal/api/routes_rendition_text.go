@@ -38,6 +38,15 @@ type renditionTextRequest struct {
 	Profile        string                 `json:"profile,omitempty" maxLength:"128"`
 	ExactRendition bool                   `json:"exact_rendition,omitempty" doc:"Resolve the exact observed active rendition independently of the current default profile"`
 	Observed       *renditionTextObserved `json:"observed,omitempty"`
+	// generation is Observed.GenerationID, which outlives a supplied text selection.
+	generation string
+}
+
+func (o *renditionTextObserved) generationID() string {
+	if o == nil {
+		return ""
+	}
+	return o.GenerationID
 }
 
 type renditionTextSource struct {
@@ -94,14 +103,14 @@ func renditionTextState(request renditionTextRequest, selection collectionProfil
 	profile := renditionTextProfile{Name: selection.Name, Configuration: selection.Coverage.Configuration,
 		Fingerprint: selection.Coverage.ProfileFingerprint}
 	binding := store.RenditionTextBinding{NodeID: request.NodeID, NodeRevision: request.Revision,
-		ContentVersionID: request.VersionID, SourceSHA256: request.BlobHash, SourceSize: request.Size}
+		ContentVersionID: request.VersionID, SourceSHA256: request.BlobHash, SourceSize: request.Size,
+		GenerationID: request.generation}
 	coverageState := ""
 	if request.Observed != nil {
 		observed := request.Observed
 		profile.Configuration = observed.Configuration
 		profile.Fingerprint = observed.ProfileFingerprint
 		coverageState = observed.CoverageState
-		binding.GenerationID = observed.GenerationID
 		binding.AttachmentID = observed.AttachmentID
 		binding.BuildID = observed.BuildID
 		if observed.Configuration == "configured" && observed.ProfileFingerprint == "" {
@@ -191,6 +200,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 	if err != nil {
 		return renditionTextReceipt{}, err
 	}
+	request.generation = request.Observed.generationID()
 	var selection collectionProfileSelection
 	if request.ExactRendition {
 		if request.Profile != "" || request.Observed == nil || request.Observed.Configuration != "configured" ||
@@ -256,7 +266,6 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 	if err != nil {
 		return renditionTextReceipt{}, FromStoreError(err)
 	}
-	receipt.GenerationID = binding.GenerationID
 	receipt.AttachmentID = view.Rendition.Attachment.ID
 	receipt.BuildID = view.Rendition.Build.ID
 	if view.Empty {

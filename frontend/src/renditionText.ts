@@ -227,7 +227,7 @@ export async function resolveRenditionText(
   const attachmentID = identity(raw.attachment_id, "attachment_id");
   const buildID = identity(raw.build_id, "build_id");
   if (
-    (pinned?.generationID && generationID !== pinned.generationID) ||
+    (observed?.generationID && generationID !== observed.generationID) ||
     (pinned?.attachmentID && attachmentID !== pinned.attachmentID) ||
     (pinned?.buildID && buildID !== pinned.buildID)
   ) {

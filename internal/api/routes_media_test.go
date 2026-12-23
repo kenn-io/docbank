@@ -951,3 +951,51 @@ func TestRenditionTextSavedRecordingResultReadsOnlySuppliedText(t *testing.T) {
 	status, _, _ := resolve()
 	require.Equal(t, http.StatusConflict, status, "a changed default profile is still reported")
 }
+
+func TestRenditionTextSavedRecordingResultKeepsItsGeneration(t *testing.T) {
+	t.Parallel()
+	var worker renditionTestWorker
+	ts, catalog := newTestServer(t, func(d *api.Deps) {
+		configureLoomManualTestService(t, &worker)(d)
+		renditionTextConfig(d)
+	})
+	c := daemonconn.New(ts.URL, testAPIKey)
+	receipt := submitTestRecording(t, c, "call.wav", "call")
+	version, err := catalog.ContentVersionByID(t.Context(), receipt.ContentVersionID)
+	require.NoError(t, err)
+	processRecordingText(t, c, &worker, receipt, version, recordingText{
+		"transcript", "call.txt", "text/plain", processing.SuppliedMediaProfileName, "saved transcript\n"})
+
+	response, encoded := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", nil, map[string]any{
+		"query":     map[string]any{"v": 1, "mode": "lexical", "syntax": "advanced", "text": "transcript"},
+		"page_size": 100,
+	})
+	require.Equal(t, http.StatusOK, response.StatusCode, encoded)
+	var page api.WorkspaceQueryResponse
+	require.NoError(t, json.Unmarshal([]byte(encoded), &page))
+	require.NotEmpty(t, page.Generation.GenerationID)
+	require.Len(t, page.Rows, 1)
+	row := page.Rows[0]
+	body := map[string]any{"node_id": row.NodeID, "revision": row.Revision,
+		"version_id": row.ContentVersionID, "blob_hash": row.BlobHash, "size": row.Size,
+		"observed": map[string]any{
+			"configuration": page.Coverage.Configuration, "profile_fingerprint": page.Coverage.ProfileFingerprint,
+			"generation_id": page.Generation.GenerationID, "coverage_state": row.CoverageState,
+		}}
+
+	response, encoded = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, body)
+	require.Equal(t, http.StatusOK, response.StatusCode, encoded)
+	var text struct {
+		State        string `json:"state"`
+		GenerationID string `json:"generation_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(encoded), &text))
+	require.Equal(t, "ready", text.State)
+	require.Equal(t, page.Generation.GenerationID, text.GenerationID)
+
+	processRecordingText(t, c, &worker, receipt, version, recordingText{
+		"caption", "call.srt", "application/x-subrip", processing.SuppliedCaptionProfileName,
+		"1\n00:00:00,001 --> 00:00:00,004\nlater cue\n"})
+	response, encoded = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, body)
+	require.Equal(t, http.StatusConflict, response.StatusCode, "captions published after the search: %s", encoded)
+}
