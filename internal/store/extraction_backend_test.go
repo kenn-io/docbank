@@ -201,9 +201,16 @@ func TestSupportsTextExtractionMIME(t *testing.T) {
 func checkHTMLDiscovery(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "page.html", testSHA256([]byte("page")), 4, "Text/HTML; charset=utf-8")
+	const page = "ban<b>ana</b>"
+	node, err := s.CreateFile(ctx, s.RootID(), "page.txt", testSHA256([]byte(page)), int64(len(page)), "text/plain")
 	require.NoError(t, err)
 	pending, err := s.PendingTextExtractions(ctx, 10)
 	require.NoError(t, err)
-	require.Equal(t, []ExtractionCandidate{{BlobHash: node.BlobHash, Size: node.Size, HTML: true}}, pending)
+	require.Len(t, pending, 1)
+	_, err = s.CreateFile(ctx, s.RootID(), "page.HTM", node.BlobHash, node.Size, "Text/HTML; charset=utf-8")
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: pending[0].BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: page}))
+	var text string
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT text FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&text))
+	require.Equal(t, "banana", text)
 }

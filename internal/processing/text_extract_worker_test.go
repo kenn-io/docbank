@@ -427,19 +427,15 @@ func TestWorkerHTMLSearch(t *testing.T) {
 		{"plain", page, []string{"text/plain"}, true},
 		{"plain first", page, []string{"text/plain", html}, false},
 		{"HTML first", page, []string{html, "text/plain"}, false},
-		{"deep", strings.Repeat("<div>", 600) + page + " pear", []string{html}, true},
+		{"code", page, []string{html}, true},
+		{"deep", strings.Repeat("<div>", 600) + page + " pear", []string{html}, false},
+		{"deep copy", strings.Repeat("<div>", 600) + page + " pear", []string{"text/plain", html}, false},
 		{"stored", page, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			dir := t.TempDir()
-			s, err := store.Open(ctx, filepath.Join(dir, "docbank.db"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, s.Close()) })
-			blobs, err := blob.New(store.NewPackCatalog(s), filepath.Join(dir, "blobs"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, blobs.Close()) })
+			s, blobs := packageImportStorage(t, sqlitePackageImportCatalog)
 			hash, size, err := blobs.WriteContext(ctx, strings.NewReader(tc.content))
 			require.NoError(t, err)
 			add := func(mime string) {
@@ -447,18 +443,28 @@ func TestWorkerHTMLSearch(t *testing.T) {
 				name := "example.txt"
 				if mime == html {
 					name = "page.html"
+					if tc.name == "code" {
+						name = "example.js"
+					}
 				}
 				_, err := s.CreateFile(ctx, s.RootID(), name, hash, size, mime)
 				require.NoError(t, err)
 			}
 			if tc.types == nil {
-				add(html)
+				node, err := s.CreateFile(ctx, s.RootID(), "page.txt", hash, size, html)
+				require.NoError(t, err)
 				require.NoError(t, s.RecordExtraction(ctx, store.ExtractionResult{BlobHash: hash, Extractor: TextExtractorName, ExtractorVersion: TextExtractorVersion, Status: store.ExtractionOK, Text: page}))
+				_, _, err = s.Move(ctx, node.ID, s.RootID(), "page.html", -1)
+				require.NoError(t, err)
 				require.NoError(t, s.SeedTextExtractionQueue(ctx, TextExtractorName, TextExtractorVersion))
 			}
 			w, err := NewTextExtractWorker(s, blobs, nil)
 			require.NoError(t, err)
 			for _, mime := range tc.types {
+				if tc.name == "deep copy" && mime == html {
+					_, err := s.MigrateLegacyPlainText(ctx)
+					require.NoError(t, err)
+				}
 				add(mime)
 				n, err := w.ScanOnce(ctx)
 				require.NoError(t, err)
@@ -477,13 +483,14 @@ func TestWorkerHTMLSearch(t *testing.T) {
 			if tc.raw {
 				visible, raw = raw, visible
 			}
+			if strings.HasPrefix(tc.name, "deep") {
+				visible = 0
+				check("pear", 0)
+			}
 			check("banana", visible)
 			check("café", visible)
 			check("function", raw)
 			check("color", raw)
-			if tc.name == "deep" {
-				check("pear", 1)
-			}
 		})
 	}
 }

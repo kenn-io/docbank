@@ -10,18 +10,19 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/kit/htmltext"
 	"go.kenn.io/kit/packstore"
 )
 
 const (
-	ExtractionOK     = "ok"
-	ExtractionFailed = "failed"
+	MaxExtractTextBytes = int64(16 << 20)
+	ExtractionOK        = "ok"
+	ExtractionFailed    = "failed"
 )
 
 // ExtractionCandidate is one catalog-authorized text blob that has not been
 // processed by the current extractor version.
 type ExtractionCandidate struct {
-	HTML     bool
 	BlobHash string
 	Size     int64
 }
@@ -400,18 +401,17 @@ func (s *Store) PendingTextExtractions(
 	if limit < 1 || limit > 1000 {
 		return nil, errors.New("extraction batch limit must be between 1 and 1000")
 	}
-	const currentVersions = `SELECT 1
-		  FROM content_versions v
-		  JOIN nodes n ON n.current_version_id=v.version_id
-		  JOIN text_searchable_versions sv ON sv.version_id=v.version_id
-		  WHERE v.blob_hash=q.blob_hash`
-	// Copies share search text, so prefer HTML if any current copy is HTML.
-	mimeType := mimeBaseSQL(s.postgresSchema != "", "v.mime_type")
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT q.blob_hash, b.size, EXISTS(`+currentVersions+` AND `+mimeType+`='text/html')
+		SELECT q.blob_hash, b.size
 		FROM text_extraction_queue q
 		JOIN blobs b ON b.hash=q.blob_hash
-		WHERE EXISTS(`+currentVersions+`)
+		WHERE EXISTS(
+		  SELECT 1
+		  FROM content_versions v
+		  JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id
+		  JOIN text_searchable_versions sv ON sv.version_id=v.version_id
+		  WHERE v.blob_hash=q.blob_hash
+		)
 		  AND q.next_attempt_at <= $1
 		ORDER BY q.next_attempt_at, q.blob_hash
 		LIMIT $2`, nowRFC3339(), limit)
@@ -422,7 +422,7 @@ func (s *Store) PendingTextExtractions(
 	items := make([]ExtractionCandidate, 0)
 	for rows.Next() {
 		var item ExtractionCandidate
-		if err := rows.Scan(&item.BlobHash, &item.Size, &item.HTML); err != nil {
+		if err := rows.Scan(&item.BlobHash, &item.Size); err != nil {
 			return nil, fmt.Errorf("listing pending text extractions: scanning row: %w", err)
 		}
 		items = append(items, item)
@@ -488,7 +488,6 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 	legacyReplacement := result.Extractor == legacyPlainTextExtractor
 	exactLegacyResult := result.Extractor == legacyPlainTextExtractor &&
 		result.ExtractorVersion == legacyPlainTextExtractorVersion
-	exactLegacySuccess := exactLegacyResult && result.Status == ExtractionOK
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var exists bool
 		if err := tx.QueryRowContext(ctx,
@@ -509,6 +508,31 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 					"unsupported newer plain-text extraction version %d after legacy authority migration",
 					result.ExtractorVersion,
 				)
+			}
+		}
+		// A copy can arrive after queue discovery. Choose the shared text under the writer lock.
+		htmlFailed := false
+		if exactLegacyResult && result.Status == ExtractionOK {
+			var html bool
+			mimeType := mimeBaseSQL(s.postgresSchema != "", "v.mime_type")
+			if err := tx.QueryRowContext(ctx, `
+				SELECT EXISTS(
+					SELECT 1 FROM content_versions v
+					JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id
+					JOIN text_searchable_versions sv ON sv.version_id=v.version_id
+					WHERE v.blob_hash=$1 AND `+mimeType+`='text/html'
+					  AND (lower(n.name) LIKE '%.html' OR lower(n.name) LIKE '%.htm')
+				)`, result.BlobHash).Scan(&html); err != nil {
+				return fmt.Errorf("checking HTML copies: %w", err)
+			}
+			if html {
+				converted, err := htmltext.Convert(result.Text, htmltext.Options{})
+				if err != nil || int64(len(converted)) > MaxExtractTextBytes {
+					htmlFailed = true
+					result.Status, result.Text, result.Error = ExtractionFailed, "", "cannot extract HTML within conversion limits"
+				} else {
+					result.Text = converted
+				}
 			}
 		}
 		if exactLegacyResult {
@@ -566,7 +590,7 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 			)
 		}
 		if err == nil && result.ExtractorVersion == storedVersion &&
-			storedStatus == ExtractionOK && result.Status == ExtractionFailed {
+			storedStatus == ExtractionOK && result.Status == ExtractionFailed && !htmlFailed {
 			return fmt.Errorf(
 				"cannot replace a successful extraction with a same-version failure for extractor %s version %d",
 				result.Extractor, result.ExtractorVersion,
@@ -609,7 +633,8 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 				return err
 			}
 		}
-		if exactLegacySuccess {
+		// Revoke published source text on conversion failure, then clear the queue below.
+		if exactLegacyResult && (result.Status == ExtractionOK || htmlFailed && storedStatus == ExtractionOK) {
 			published, publishErr := hasPublishedLexicalHeadTx(ctx, tx)
 			if publishErr != nil {
 				return publishErr
@@ -618,7 +643,9 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 				if _, err := s.migrateLegacyPlainTextTx(ctx, tx, result.BlobHash); err != nil {
 					return fmt.Errorf("publishing legacy extraction authority transition: %w", err)
 				}
-				return nil
+				if !htmlFailed {
+					return nil
+				}
 			}
 		}
 		if storedText != (sql.NullString{String: result.Text, Valid: result.Status == ExtractionOK}) {

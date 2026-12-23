@@ -10,8 +10,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"go.kenn.io/kit/htmltext"
-
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -23,7 +21,7 @@ const (
 	TextExtractorVersion = int64(1)
 
 	// MaxExtractTextBytes bounds both memory and SQLite/FTS growth for one document.
-	MaxExtractTextBytes        = int64(16 << 20)
+	MaxExtractTextBytes        = store.MaxExtractTextBytes
 	textExtractBatchSize       = 64
 	textExtractSeedBatchSize   = 256
 	textExtractDefaultInterval = 2 * time.Second
@@ -186,16 +184,9 @@ func (w *TextExtractWorker) extractOne(ctx context.Context, item store.Extractio
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 		return w.recordFailure(ctx, item.BlobHash, "content is not UTF-8 plain text")
 	}
-	text := string(data)
-	if item.HTML {
-		// Keep the source searchable if the parser rejects deeply nested markup.
-		if converted, err := htmltext.Convert(text, htmltext.Options{}); err == nil && int64(len(converted)) <= MaxExtractTextBytes {
-			text = converted
-		}
-	}
 	return w.catalog.RecordExtraction(ctx, store.ExtractionResult{
 		BlobHash: item.BlobHash, Extractor: TextExtractorName,
-		ExtractorVersion: TextExtractorVersion, Status: store.ExtractionOK, Text: text,
+		ExtractorVersion: TextExtractorVersion, Status: store.ExtractionOK, Text: string(data),
 	})
 }
 
