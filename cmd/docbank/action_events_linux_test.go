@@ -67,7 +67,7 @@ func TestCLICompletedSearchAndContentActions(t *testing.T) {
 	badDigest := false
 	var concurrentDestination string
 	var hits []api.SearchHit
-	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+	setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/v1/miss-log":
 			w.WriteHeader(http.StatusNoContent)

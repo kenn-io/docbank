@@ -145,7 +145,7 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 }
 
 func TestAddURLValidatesBeforeVaultProbe(t *testing.T) {
-	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+	setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.NotEqual(t, "/api/v1/vault", r.URL.Path)
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
@@ -193,7 +193,7 @@ func TestAddURLInterruptRemovesSpool(t *testing.T) {
 	defer server.Close()
 	executable, err := os.Executable()
 	require.NoError(t, err)
-	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+	setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/vault" {
 			assert.NoError(t, json.MarshalWrite(w, api.VaultInfo{VaultID: "test"}))
 			return

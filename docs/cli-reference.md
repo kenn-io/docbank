@@ -683,7 +683,7 @@ docbank document add <https-url> [--dest <virtual-dir>] [--allow-http] [--max-by
 Import files or directory trees into the vault. Docbank copies sources and
 never modifies or deletes them.
 
-During a vault upgrade, `docbank document add` and `docbank search` wait for the upgrade to finish.
+Commands that need the local vault, including `docbank web`, `docbank document list`, `docbank document add`, and `docbank search`, wait for an upgrade to finish. Run `docbank jobs` to check progress.
 
 | Flag | Default | Meaning |
 |------|---------|---------|
