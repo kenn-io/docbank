@@ -282,6 +282,31 @@ func TestPackageRecordLabelsKeepReceivedAndAssignedProvenanceSeparate(t *testing
 	require.Equal(t, "CASE000002", assigned[1].Label)
 }
 
+func TestPackageImportWorkerReclaimsInterruptedImportOnStartup(t *testing.T) {
+	t.Parallel()
+	env := buildPackageImportFixture(t, sqlitePackageImportCatalog, 1, false, false, false, "", nil)
+	cfg := env.config()
+	_, err := env.Catalog.ClaimPackageImportJob(t.Context(), cfg.Owner, 5*time.Minute)
+	require.NoError(t, err)
+
+	// Stop at the first empty poll, before the worker can sleep or the lease expires.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cfg.Mutate = func(_ context.Context, fn func() error) error {
+		err := fn()
+		if errors.Is(err, store.ErrNotFound) {
+			cancel()
+		}
+		return err
+	}
+	worker, err := NewPackageImportWorker(cfg)
+	require.NoError(t, err)
+	require.ErrorIs(t, worker.Run(ctx), context.Canceled)
+	pkg, err := env.Catalog.Package(t.Context(), env.PackageID)
+	require.NoError(t, err)
+	require.Equal(t, "complete", pkg.State)
+}
+
 func TestPackageImportWorkerResumesAfterCommittedRecord(t *testing.T) {
 	t.Parallel()
 	checkPackageImportWorkerResumesAfterCommittedRecord(t, sqlitePackageImportCatalog)

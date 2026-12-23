@@ -89,13 +89,25 @@ func NewPackageImportWorker(cfg PackageImportConfig) (*PackageImportWorker, erro
 	return &PackageImportWorker{cfg: cfg}, nil
 }
 
+// Run starts the daemon's sole package worker under the exclusive vault lock.
 func (w *PackageImportWorker) Run(ctx context.Context) error {
 	jobs.ReportBusy(ctx, false)
 	delay := w.cfg.IdleDelay
+	starting := true
 	// found records whether any job since the last idle wait was processed.
 	found := false
 	for {
-		more, err := w.ProcessOnce(ctx)
+		var more bool
+		var err error
+		if starting {
+			err = w.cfg.Mutate(ctx, func() error {
+				return w.cfg.Catalog.RequeuePackageImportJobs(ctx, w.cfg.Owner)
+			})
+			starting = err != nil
+		}
+		if err == nil {
+			more, err = w.ProcessOnce(ctx)
+		}
 		if err != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}

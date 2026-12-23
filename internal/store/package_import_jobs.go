@@ -294,6 +294,17 @@ func (s *Store) PackageImportProgress(ctx context.Context, packageID string) (_ 
 	return progress, tx.Commit()
 }
 
+// RequeuePackageImportJobs fences claims left by a previous instance of the
+// exclusive worker. Keep committed receipts so the next claim resumes in place.
+func (s *Store) RequeuePackageImportJobs(ctx context.Context, worker string) error {
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='queued',epoch=epoch+1,
+			claim_owner=NULL,lease_expires_at=NULL,token='',updated_at=$1
+			WHERE state='running' AND claim_owner=$2`, nowRFC3339(), storedString(s.postgresSchema != "", worker))
+		return err
+	})
+}
+
 // ClaimPackageImportJob atomically replaces an expired lease with a new epoch.
 func (s *Store) ClaimPackageImportJob(ctx context.Context, worker string, lease time.Duration) (PackageImportJob, error) {
 	if worker == "" || len(worker) > 256 || lease < time.Second || lease > time.Hour {
