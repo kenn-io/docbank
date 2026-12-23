@@ -787,6 +787,16 @@ func planWebPhotos(
 			skipReasons[index] = reason
 			continue
 		}
+		// The first part of a longer path is the folder that the user chose.
+		_, inside, nested := strings.Cut(name, "/")
+		if !nested {
+			inside = name
+		}
+		if strings.HasPrefix(inside, ".") || strings.Contains(inside, "/.") {
+			unsupported = append(unsupported, index)
+			skipReasons[index] = "Hidden file"
+			continue
+		}
 		source := store.ClassifyPhotoSource(name)
 		if source.Kind == store.PhotoSourceUnsupported {
 			unsupported = append(unsupported, index)

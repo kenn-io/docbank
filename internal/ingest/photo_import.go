@@ -156,7 +156,8 @@ func (report *PhotoImportReport) addFailure(path string, err error) {
 
 // discoverPhotoCandidatesChecked returns the supported camera files under
 // root, with their Takeout date files, and how many other regular files it
-// skipped.
+// skipped. A hidden folder, such as the .Trashes that macOS leaves on a memory
+// card, counts once and isn't read.
 func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, check func() error) ([]PhotoImportCandidate, int64, error) {
 	if root == "" {
 		return nil, 0, errors.New("photo import root is empty")
@@ -189,14 +190,19 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 			report.addFailure(path, errors.Unwrap(walkErr))
 			return fs.SkipDir
 		}
+		hidden := path != absRoot && strings.HasPrefix(entry.Name(), ".")
 		if entry.IsDir() {
+			if hidden {
+				unsupported++
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if entry.Type()&fs.ModeSymlink != 0 || !entry.Type().IsRegular() {
 			return nil
 		}
 		source := store.ClassifyPhotoSource(entry.Name())
-		if source.Kind == store.PhotoSourceUnsupported {
+		if hidden || source.Kind == store.PhotoSourceUnsupported {
 			unsupported++
 			keepTakeoutDate(jsonDates, path)
 			return nil
