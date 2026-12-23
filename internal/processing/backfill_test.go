@@ -592,16 +592,25 @@ func TestBackfillWakesAfterIdleAndBatchesArrivals(t *testing.T) {
 			List:          func(context.Context, string, int) ([]string, error) { scans++; return nil, nil },
 			Key:           func(s string) string { return s }, Process: func(context.Context, string) error { return nil }}
 		go func() { _ = lane.Run(ctx) }()
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(1500 * time.Millisecond)
 		revision++
 		wake <- struct{}{}
 		synctest.Wait()
 		require.Equal(t, 2, scans)
-		revision++
-		wake <- struct{}{}
-		synctest.Wait()
-		require.Equal(t, 2, scans)
-		time.Sleep(backfillBatchPause)
+
+		for i := range 4 {
+			time.Sleep(200 * time.Millisecond)
+			revision++ // Unrelated writes change the revision without signaling.
+			if i%2 == 1 {
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}
+			synctest.Wait()
+			require.Equal(t, 2, scans)
+		}
+		time.Sleep(200 * time.Millisecond)
 		synctest.Wait()
 		require.Equal(t, 3, scans)
 	})

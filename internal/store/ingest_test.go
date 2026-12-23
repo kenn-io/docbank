@@ -112,6 +112,36 @@ func checkFindUploadedFile(t *testing.T, s *Store) {
 	require.False(t, found)
 }
 
+func TestPDFWakeAfterIngestTransaction(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	run, err := s.BeginIngest(ctx, "cli", "/src/docs")
+	require.NoError(t, err)
+	parent := s.RootID()
+	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "report.pdf", fakeHash("a1"), 10, "application/pdf; version=1.7", "/src/docs/report.pdf", "", ingestFileOptions{})
+		assert.Empty(t, s.PDFAdded())
+		return err
+	})
+	require.NoError(t, err)
+	require.Len(t, s.PDFAdded(), 1)
+}
+
+func TestPDFWakeOnReplacement(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	run, err := s.BeginIngest(ctx, "cli", "/src/docs")
+	require.NoError(t, err)
+	node, _, err := s.IngestFile(ctx, run, s.RootID(), "report", fakeHash("a1"), 10, "text/plain", "/src/docs/report", "")
+	require.NoError(t, err)
+	require.Empty(t, s.PDFAdded())
+	_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("b2"), 11, "Application/PDF ; version=1.7")
+	require.NoError(t, err)
+	require.Len(t, s.PDFAdded(), 1)
+}
+
 func TestIngestFileIdempotency(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

@@ -43,7 +43,7 @@ func (w *workSignal) notify() {
 	}
 }
 
-// PDFAdded wakes the automatic text scan after PDF ingest.
+// PDFAdded wakes the automatic text scan after a PDF version commits.
 func (s *Store) PDFAdded() <-chan struct{} { return s.pdfAdded.channel() }
 
 // RenditionQueued wakes one worker to drain ready jobs.
@@ -81,7 +81,7 @@ type Store struct {
 	vectorSourceMu           sync.Mutex
 	vectorSourceMemos        map[string]vectorSourceMemo
 	vectorBackend            vectorStoreState
-	activeWriteTxs           sync.Map // *sql.Tx -> struct{}, active storageTx handles holding the single-writer lock.
+	activeWriteTxs           sync.Map // *sql.Tx -> bool, whether the active write installed PDF content.
 	photoHiddenNow           func() time.Time
 	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu    sync.Mutex
@@ -688,7 +688,7 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 			return err
 		}
 	}
-	s.activeWriteTxs.Store(tx, struct{}{})
+	s.activeWriteTxs.Store(tx, false)
 	defer s.activeWriteTxs.Delete(tx)
 	if err := fn(tx); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
@@ -733,6 +733,9 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 	}
 	if commitErr != nil {
 		return fmt.Errorf("%w: %w", errCommitTx, commitErr)
+	}
+	if pdf, _ := s.activeWriteTxs.Load(tx); pdf == true {
+		s.pdfAdded.notify()
 	}
 	if dropped {
 		s.photoEvents.installed.Store(false)
