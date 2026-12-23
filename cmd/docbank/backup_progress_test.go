@@ -2,7 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,6 +19,82 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 )
+
+func TestBackupRestoreInterruptWarnsBeforeRetry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.Process.Signal cannot deliver os.Interrupt on Windows")
+	}
+	binary := buildDocbank(t)
+	for _, mode := range []string{"--json=false", "--json=true"} {
+		t.Run(mode, func(t *testing.T) {
+			started := make(chan struct{})
+			setupFakeDaemon(t, func(_ http.ResponseWriter, r *http.Request) {
+				// Read the request so the server can detect the disconnect.
+				_, _ = io.Copy(io.Discard, r.Body)
+				close(started)
+				<-r.Context().Done()
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			child := exec.CommandContext(ctx, binary, "backup", "restore", "--target", t.TempDir(), mode)
+			var stderr bytes.Buffer
+			child.Stderr = &stderr
+			require.NoError(t, child.Start())
+			select {
+			case <-started:
+				if err := child.Process.Signal(os.Interrupt); err != nil {
+					t.Errorf("interrupt restore: %v", err)
+				}
+			case <-ctx.Done():
+				t.Error("restore request never reached the daemon")
+			}
+			require.Error(t, child.Wait())
+			require.Contains(t, stderr.String(), "check the target before retrying")
+		})
+	}
+}
+
+func TestBackupRestoreSecondSignalStopsBlockedOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.Process.Signal cannot deliver os.Interrupt on Windows")
+	}
+	binary := buildDocbank(t)
+	disconnected := make(chan struct{})
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		// A stage label larger than the unread stderr pipe blocks the renderer.
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = io.WriteString(w, `{"type":"progress","progress":{"stage":"`+strings.Repeat("x", 2<<20)+`"}}`+"\n")
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+		close(disconnected)
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, binary, "backup", "restore", "--target", t.TempDir(), "--progress=plain")
+	stderr, err := child.StderrPipe()
+	require.NoError(t, err)
+	require.NoError(t, child.Start())
+	defer func() {
+		if child.ProcessState == nil {
+			cancel()
+			_ = child.Wait()
+		}
+	}()
+	_, err = io.ReadFull(stderr, make([]byte, 1))
+	require.NoError(t, err)
+	require.NoError(t, child.Process.Signal(os.Interrupt))
+	select {
+	case <-disconnected:
+	case <-ctx.Done():
+		t.Fatal("first interrupt did not cancel the restore request")
+	}
+	require.NoError(t, child.Process.Signal(syscall.SIGTERM))
+	require.Error(t, child.Wait())
+	status, ok := child.ProcessState.Sys().(syscall.WaitStatus)
+	require.True(t, ok)
+	require.Equal(t, syscall.SIGTERM, status.Signal())
+}
 
 func TestBackupProgressRendererPlain(t *testing.T) {
 	var out bytes.Buffer

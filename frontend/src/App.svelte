@@ -1509,6 +1509,8 @@
   let readerRequest = 0;
   let loading = $state(false);
   let searchPending = $state(false);
+  // The search to run again: the pending one, else the one shown. The box may hold an unsent draft.
+  const submittedQuery = $derived(searchPending ? submittedSearchQuery : activeQuery);
   let naturalProfiles = $state<ProcessingProfileSummary[]>([]);
   let naturalSearchMode = $state<NaturalSearchMode>("names");
   let searchSyntax = $state<Query["syntax"]>("simple");
@@ -2348,7 +2350,7 @@
         naturalProfileDefaultPending = null;
         naturalSearchMode = defaultMode;
         naturalRerank = false;
-        if (activeQuery) void runSearch(selectedID, activeQuery);
+        if (activeQuery) void runSearch(activeQuery);
         return;
       }
       naturalProfileDefaultPending = null;
@@ -2873,11 +2875,12 @@
         nextRows.push(preferredRow);
       }
       replaceRows(nextRows, refreshing);
+      applyKeptSort(false);
       selectNode(
         rows.some((row) => row.node.id === preferredSelectedID)
           ? preferredSelectedID
           : preferredSelectedID === undefined
-            ? rows[0]?.node.id
+            ? sortedRows[0]?.node.id
             : undefined,
       );
       activeQuery = "";
@@ -2887,7 +2890,6 @@
       taggedTotal = 0;
       taggedTrashed = 0;
       truncated = page.total > rows.length;
-      applyKeptSort(false);
     } catch (cause) {
       if (request === generation) {
         if (cause instanceof APIError && cause.status === 404) {
@@ -2916,14 +2918,14 @@
   }
 
   async function runSearch(
+    queryText: string,
     preferredSelectedID = selectedID,
-    queryOverride?: string,
     submitted = false,
     requestedSort?: Query["sort"],
   ): Promise<{ type: string; empty: boolean; receipt: generated.MissLogRequest } | undefined> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
-    const query = (queryOverride ?? searchQuery).trim();
+    const query = queryText.trim();
     if (!query) {
       submittedSearchQuery = "";
       naturalSearchController?.abort();
@@ -2954,7 +2956,7 @@
     const retry = () => {
       naturalSearchMode = mode;
       naturalRerank = rerank;
-      void runSearch(preferredSelectedID, query, submitted, requestedSort).then((outcome) => {
+      void runSearch(query, preferredSelectedID, submitted, requestedSort).then((outcome) => {
         if (submitted) reportSubmittedSearch(outcome);
       });
     };
@@ -3210,7 +3212,7 @@
           const rerun = naturalSearchMode !== defaultMode;
           naturalSearchMode = defaultMode;
           naturalRerank = false;
-          if (rerun) void runSearch(selectedID, acceptedQuery);
+          if (rerun) void runSearch(acceptedQuery);
         }
       }
     }
@@ -3398,7 +3400,7 @@
       selectNode(
         liveRows.some((row) => row.node.id === selectedToPreserve)
           ? selectedToPreserve
-          : liveRows[0]?.node.id,
+          : sortedRows[0]?.node.id,
       );
     } catch (cause) {
       if (request === generation) {
@@ -3444,7 +3446,7 @@
     error = "";
     loading = false;
     void loadTagCatalog();
-    if (activeQuery) void runSearch(preferredSelectedID);
+    if (activeQuery) void runSearch(activeQuery, preferredSelectedID);
     else if (activeTagID) {
       void loadTaggedNodes(activeTagID, preferredSelectedID);
     } else {
@@ -3502,7 +3504,7 @@
     leavePage();
     queryBarOpen = false;
     naturalSearchMode = naturalProfile ? "auto" : "names";
-    reportSubmittedSearch(await runSearch(undefined, undefined, true, sortOnly));
+    reportSubmittedSearch(await runSearch(searchQuery, undefined, true, sortOnly));
   }
 
   // Whether the draft is the plain-words search plus an order, which the ranked search can run.
@@ -3534,7 +3536,7 @@
     queryBarOpen = false;
     searchQuery = query.text;
     naturalSearchMode = "auto";
-    reportSubmittedSearch(await runSearch(undefined, undefined, true, query.sort));
+    reportSubmittedSearch(await runSearch(query.text, undefined, true, query.sort));
   }
 
   function applyResultSort(sort: Query["sort"]): void {
@@ -3571,15 +3573,14 @@
   function changeNaturalRerank(checked: boolean): void {
     naturalProfileDefaultPending = null;
     naturalRerank = checked;
-    const query = searchPending ? submittedSearchQuery : activeQuery;
-    if (!query) return;
+    if (!submittedQuery) return;
     leavePage();
-    void runSearch(selectedID, query);
+    void runSearch(submittedQuery);
   }
 
   function changeTagFilter(tagID: string): void {
     tagFilterID = tagID;
-    if (activeQuery || searchPending) void runSearch();
+    if (submittedQuery) void runSearch(submittedQuery);
     else if (tagID) void loadTaggedNodes(tagID);
     else if (directory) void loadDirectory(directory.id, false);
   }
@@ -3742,7 +3743,6 @@
       tagCatalogTotal = page.total;
       tagCatalogListed = (append ? tagCatalogListed : 0) + page.items.length;
       if (selectedMissing && tagFilterID === selectedTagID) {
-        const rerunSearch = Boolean(activeQuery || searchPending);
         const leaveTagBrowse = activeQuery === "" && activeTagID === selectedTagID;
         clearBulkSelection();
         tagFilterID = "";
@@ -3750,7 +3750,7 @@
         taggedInspected = 0;
         taggedTotal = 0;
         taggedTrashed = 0;
-        if (rerunSearch && searchQuery.trim()) void runSearch();
+        if (submittedQuery) void runSearch(submittedQuery);
         else if (leaveTagBrowse && directory) void loadDirectory(directory.id, false);
       }
     } catch (cause) {
@@ -3853,7 +3853,7 @@
 
   function refreshDocumentsView(): void {
     if (snapshotActive) runSnapshotAgain();
-    else if (activeQuery) void runSearch(selectedID, activeQuery);
+    else if (activeQuery) void runSearch(activeQuery);
     else if (activeTagID) void loadTaggedNodes(activeTagID);
     else if (directory) void loadDirectory(directory.id, false, selectedID);
     else void loadRoot();
@@ -3980,7 +3980,7 @@
       if (acceptedQuery && naturalSearchMode !== defaultMode) {
         naturalSearchMode = defaultMode;
         naturalRerank = false;
-        void runSearch(selectedID, acceptedQuery);
+        void runSearch(acceptedQuery);
       }
     }
   }
@@ -4457,7 +4457,7 @@
           selectNode(rows[0]?.node.id);
         }
       }
-      if (activeQuery) void runSearch(selectedID, activeQuery);
+      if (activeQuery) void runSearch(activeQuery);
       else void loadTaggedNodes(receipt.tag.id);
     }
     void loadTagCatalog();
@@ -4504,7 +4504,7 @@
       taggedTotal = 0;
       taggedTrashed = 0;
     }
-    if (activeQuery) void runSearch(preferredSelectedID);
+    if (submittedQuery) void runSearch(submittedQuery, preferredSelectedID);
     else if (activeTagID) {
       void loadTaggedNodes(activeTagID, preferredSelectedID);
     } else if (directory) {
@@ -4758,8 +4758,7 @@
   function discardQueryDraft(): void {
     if (snapshotActive && !snapshot.state.firstPage) leaveSnapshotMode(true);
     closeQueryDraft();
-    searchQuery =
-      snapshot.state.query?.text ?? (searchPending ? submittedSearchQuery : activeQuery);
+    searchQuery = snapshot.state.query?.text ?? submittedQuery;
     searchSyntax = snapshot.state.query?.syntax ?? "simple";
   }
 

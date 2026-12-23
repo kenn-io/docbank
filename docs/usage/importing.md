@@ -118,8 +118,6 @@ If a package import fails or you cancel it, copy the `package_id` from
 before sealing a snapshot, `package members` is empty. List the committed
 receipts and use a `row_id` to read the sender's row.
 
-Not in the latest release yet
-
 ```text
 docbank package receipts <package-id> --json
 docbank package record <package-id> <row-id> --json

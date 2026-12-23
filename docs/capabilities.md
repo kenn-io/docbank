@@ -57,8 +57,9 @@ Start with [Importing documents](usage/importing.md) and
   `to:`, `author:`), or tag ID.
 - Sort search results by **Document date** in either direction, with undated
   documents last.
-- Search verified extracted text across UTF-8 text, Markdown, JSON, related
-  text formats, and the text layer of PDFs.
+- Search verified text from plain text, Markdown, JSON, related text formats,
+  and the text layer of PDFs. Text can be
+  [UTF-8, marked UTF-16, or Windows-1252](usage/searching.md#text-extraction).
 - List documents using filters alone, without entering a text query.
 - Save complete queries and reusable highlight sets in the web app or through
   the HTTP API.

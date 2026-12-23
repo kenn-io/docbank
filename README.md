@@ -79,7 +79,7 @@ release's `SHA256SUMS`. You can also download the archives from
 [GitHub Releases](https://github.com/kenn-io/docbank/releases) and verify them
 yourself.
 
-To build from source, install Go 1.27.5 or newer, CGO, a C compiler, Node 24+, and npm. Linux builds also need the SQLite development header, such as `libsqlite3-dev`:
+To build from source, install Go 1.27.5 or newer, CGO, a C compiler, Node 24.22.1 or newer, and npm. Linux builds also need the SQLite development header, such as `libsqlite3-dev`:
 
 ```bash
 git clone https://github.com/kenn-io/docbank.git

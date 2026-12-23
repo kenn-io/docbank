@@ -493,7 +493,7 @@ func (policy responsePolicy) RoundTrip(request *http.Request) (*http.Response, e
 			}
 			return nil, ErrUnauthorized
 		}
-		if !validSecret(secret) {
+		if !ValidSecret(secret) {
 			return nil, ErrUnauthorized
 		}
 		request.Header.Set("Authorization", "Bearer "+secret)
@@ -844,7 +844,8 @@ func validRevisionHeader(name string) bool {
 	}
 }
 
-func validSecret(secret string) bool {
+// ValidSecret reports whether secret is a usable bearer token.
+func ValidSecret(secret string) bool {
 	if secret == "" || len(secret) > maxSecretBytes {
 		return false
 	}

@@ -568,7 +568,15 @@ func webSessionRequestAllowed(r *http.Request) bool {
 	if after, ok := strings.CutPrefix(path, webMapTilePath+"/"); ok {
 		return r.URL.RawQuery == "" && len(strings.Split(after, "/")) == 3
 	}
-	if path == "/api/v1/duplicates" {
+	version, isVersion := strings.CutPrefix(path, "/api/v1/versions/")
+	id, isZIP := strings.CutSuffix(version, "/zip-entries")
+	if isVersion && isZIP {
+		parsed, err := uuid.Parse(id)
+		if err != nil || parsed.String() != id {
+			return false
+		}
+	}
+	if path == "/api/v1/duplicates" || (isVersion && isZIP) {
 		values, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			return false

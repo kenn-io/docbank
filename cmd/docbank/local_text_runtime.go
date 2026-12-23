@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/kit/secretref"
 )
 
 func readLocalText(root string) (config.LocalTextConfig, error) {
@@ -106,6 +107,21 @@ func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(str
 	}
 }
 
+func retainedMediaServer(profile config.LocalTextSelection, target processing.LocalTextTarget) *config.LocalTextServer {
+	if mediaCapable(target.EmbeddingModel) {
+		return nil
+	}
+	media := profile.Media
+	if mediaCapable(profile.Target.Model) {
+		media = &profile.Target
+	}
+	if media != nil && media.Server == target.EmbeddingServer && target.EmbeddingAPIKeyFile != "" {
+		media = new(*media)
+		media.APIKeyFile = target.EmbeddingAPIKeyFile
+	}
+	return media
+}
+
 func mergeLocalTextTargets(root string, names []string, target processing.LocalTextTarget) (config.LocalTextConfig, error) {
 	previous, err := readLocalText(root)
 	if err != nil {
@@ -117,12 +133,8 @@ func mergeLocalTextTargets(root string, names []string, target processing.LocalT
 	}
 	for _, name := range names {
 		profile := choice.Targets[name]
-		if mediaCapable(target.EmbeddingModel) {
-			profile.Media = nil
-		} else if mediaCapable(profile.Target.Model) {
-			profile.Media = new(profile.Target)
-		}
-		profile.Target = config.LocalTextServer{Server: target.EmbeddingServer, Model: target.EmbeddingModel, Dimensions: target.EmbeddingDimensions}
+		profile.Media = retainedMediaServer(profile, target)
+		profile.Target = config.LocalTextServer{Server: target.EmbeddingServer, Model: target.EmbeddingModel, Dimensions: target.EmbeddingDimensions, APIKeyFile: target.EmbeddingAPIKeyFile}
 		choice.Targets[name] = profile
 	}
 	return choice, nil
@@ -269,17 +281,11 @@ func localTextCandidate(cfg config.Config, mode, name, model string) (config.Con
 
 func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (config.Config, []processing.LocalTextRetained, error) {
 	selected := choice.Targets[name]
-	if !mediaCapable(target.EmbeddingModel) {
-		previous := selected.Media
-		if mediaCapable(selected.Target.Model) {
-			previous = &selected.Target
-		}
-		if previous != nil {
-			var err error
-			cfg, _, err = localTextServerCandidateWithBindings(cfg, processing.LocalTextTarget{EmbeddingServer: previous.Server, EmbeddingModel: previous.Model, EmbeddingDimensions: previous.Dimensions}, name, selected.Bindings)
-			if err != nil {
-				return cfg, nil, err
-			}
+	if previous := retainedMediaServer(selected, target); previous != nil {
+		var err error
+		cfg, _, err = localTextServerCandidateWithBindings(cfg, savedLocalTextTarget(*previous), name, selected.Bindings)
+		if err != nil {
+			return cfg, nil, err
 		}
 	}
 	return localTextServerCandidateWithBindings(cfg, target, name, selected.Bindings)
@@ -384,6 +390,10 @@ func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, 
 	return "", fmt.Errorf("embedding binding %q cannot be created", binding)
 }
 
+func savedLocalTextTarget(server config.LocalTextServer) processing.LocalTextTarget {
+	return processing.LocalTextTarget{EmbeddingServer: server.Server, EmbeddingModel: server.Model, EmbeddingDimensions: server.Dimensions, EmbeddingAPIKeyFile: server.APIKeyFile}
+}
+
 func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTextTarget, direct bool, fallback string) (config.EmbeddingProfileConfig, error) {
 	identity := store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
 	compatibility := "server/" + store.LengthPrefixedSHA256(target.EmbeddingModel) + "/search/v1"
@@ -435,6 +445,11 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	}
 	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: openAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,
 		AllowedCIDRs: []string{"0.0.0.0/0", "::/0"}, ProxyMode: "disabled", ConnectTimeout: config.Duration(10 * time.Second), KeepAlive: config.Duration(30 * time.Second), TLSHandshakeTimeout: config.Duration(10 * time.Second)}
+	if target.EmbeddingAPIKeyFile != "" {
+		p.CredentialBinding = "credential:embedding-server-" + store.LengthPrefixedSHA256(target.EmbeddingAPIKeyFile)[:32]
+		p.Embedder.APIKey = secretref.Ref{File: target.EmbeddingAPIKeyFile}
+		p.Runtime.Anonymous = false
+	}
 	endpoint, _ := url.Parse(target.EmbeddingServer)
 	if endpoint != nil && strings.EqualFold(endpoint.Scheme, "http") {
 		p.Runtime.AllowedCIDRs = []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "::1/128", "fc00::/7"}
@@ -456,7 +471,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	if err != nil {
 		return p, err
 	}
-	profile := openaicompat.Profile{API: embedconfig.APIKit, Origin: resolved.Runtime.Endpoint, Descriptor: config.EmbeddingDescriptor(resolved, modelInput), ModelInput: modelInput, DeploymentEpoch: resolved.Runtime.DeploymentEpoch, RequestTimeout: resolved.Runtime.RequestTimeout.Std(), MaxBatchItems: resolved.MaxBatchItems, MaxInputBytes: resolved.MaxInputBytes, MaxRequestBytes: resolved.Runtime.MaxRequestBytes, MaxResponseBytes: resolved.MaxResponseBytes, EgressPolicy: providerEgressPolicy(resolved.Runtime.ProviderEgressConfig)}
+	profile := openAIRuntimeProfile(resolved, modelInput)
 	descriptor, _, err := finalizeOpenAIEmbeddingDescriptor(profile)
 	if err != nil {
 		return p, err
@@ -510,7 +525,7 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 	var selectedProfiles []string
 	for _, name := range slices.Sorted(maps.Keys(choice.Targets)) {
 		server := choice.Targets[name].Target
-		target := processing.LocalTextTarget{EmbeddingServer: server.Server, EmbeddingModel: server.Model, EmbeddingDimensions: server.Dimensions}
+		target := savedLocalTextTarget(server)
 		selected, projected, _, err := candidate(target, name)
 		if err == nil {
 			cfg, err = projectLocalTextProfile(cfg, profiles, projected, name, selected[name])
@@ -599,7 +614,7 @@ func trialLocalTextConsent(ctx context.Context, setup *processing.LocalTextSetup
 func trialLocalTextTargets(ctx context.Context, setup *processing.LocalTextSetup, targets iter.Seq2[string, config.LocalTextSelection]) (bool, error) {
 	for name, selected := range targets {
 		target := selected.Target
-		trial, _, err := setup.CandidateTarget(processing.LocalTextTarget{EmbeddingServer: target.Server, EmbeddingModel: target.Model, EmbeddingDimensions: target.Dimensions}, name)
+		trial, _, err := setup.CandidateTarget(savedLocalTextTarget(target), name)
 		active, err := trialLocalTextProfile(ctx, trial, err, name)
 		if err != nil || active {
 			return active, err
