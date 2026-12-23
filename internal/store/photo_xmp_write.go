@@ -116,7 +116,7 @@ func (s *Store) publishPhotoXMPTx(ctx context.Context, tx *sql.Tx, run IngestRun
 	}
 
 	if plan.Import {
-		receipt, err := s.importPhotoXMPTx(ctx, tx, w, plan)
+		receipt, err := s.importPhotoXMPTx(ctx, tx, w, &plan)
 		if err != nil {
 			return nil, err
 		}
@@ -249,9 +249,9 @@ func (s *Store) CheckPhotoXMPClaim(ctx context.Context, w PhotoXMPWork, sourcePa
 
 // importPhotoXMPTx applies imported decisions and keywords as one undoable
 // sidecar edit.
-func (s *Store) importPhotoXMPTx(ctx context.Context, tx *sql.Tx, w PhotoXMPWork, imp PhotoXMPPlan) (PhotoAuthoredReceipt, error) {
+func (s *Store) importPhotoXMPTx(ctx context.Context, tx *sql.Tx, w PhotoXMPWork, imp *PhotoXMPPlan) (PhotoAuthoredReceipt, error) {
 	f, n := w.Original, w.Node
-	edits, err := s.photoXMPKeywordEditsTx(ctx, tx, n.ID, imp.Keywords)
+	edits, err := s.photoXMPKeywordEditsTx(ctx, tx, n.ID, imp)
 	if err != nil {
 		return PhotoAuthoredReceipt{}, err
 	}
@@ -271,7 +271,7 @@ func (s *Store) importPhotoXMPTx(ctx context.Context, tx *sql.Tx, w PhotoXMPWork
 
 // photoXMPKeywordEditsTx turns a keyword set into tag edits, creating tags
 // that do not exist yet.
-func (s *Store) photoXMPKeywordEditsTx(ctx context.Context, tx *sql.Tx, nodeID int64, names []string) ([]PhotoKeywordEdit, error) {
+func (s *Store) photoXMPKeywordEditsTx(ctx context.Context, tx *sql.Tx, nodeID int64, imp *PhotoXMPPlan) ([]PhotoKeywordEdit, error) {
 	current := map[string]string{}
 	err := queryRows(ctx, tx, `SELECT t.id,t.name FROM node_tags nt JOIN tags t ON t.id=nt.tag_id WHERE nt.node_id=$1`, []any{nodeID}, func(rows *sql.Rows) error {
 		var id, name string
@@ -285,27 +285,39 @@ func (s *Store) photoXMPKeywordEditsTx(ctx context.Context, tx *sql.Tx, nodeID i
 		return nil, err
 	}
 	edits := []PhotoKeywordEdit{}
-	for _, name := range names {
+	resolved := make([]string, 0, len(imp.Keywords))
+	seen := map[string]bool{}
+	for _, name := range imp.Keywords {
+		id, assigned := current[name]
+		if !assigned {
+			err = tx.QueryRowContext(ctx, `SELECT id FROM tags WHERE name=$1`, name).Scan(&id)
+			if errors.Is(err, sql.ErrNoRows) {
+				name = strings.TrimSpace(name)
+				if name == "" {
+					continue
+				}
+				id, err = s.suggestedTagTx(ctx, tx, name)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		resolved = append(resolved, name)
 		if _, exists := current[name]; exists {
 			delete(current, name)
 			continue
-		}
-		var id string
-		err = tx.QueryRowContext(ctx, `SELECT id FROM tags WHERE name=$1`, name).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			if id, err = newUUIDv4(); err != nil {
-				return nil, err
-			}
-			err = s.createTagTx(ctx, tx, Tag{ID: id, Name: name, Revision: 1})
-		}
-		if err != nil {
-			return nil, err
 		}
 		edits = append(edits, PhotoKeywordEdit{TagID: id, Assign: true})
 	}
 	for _, id := range current {
 		edits = append(edits, PhotoKeywordEdit{TagID: id, Assign: false})
 	}
+	// Compare the next sync against the names actually assigned, keeping the packet verbatim.
+	imp.Keywords = PhotoXMPKeywords(resolved)
 	return edits, nil
 }
 
