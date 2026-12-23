@@ -181,6 +181,11 @@ is harmless because no `blobs` row authorizes it; GC's physical scan can remove
 it. Reversing the order could commit a node whose bytes vanish after power
 loss, which is not recoverable through metadata.
 
+Load-file imports save up to 32 files concurrently, then add documents in
+input order. Documents can appear up to one group ahead of their record
+receipts. Retries reuse them. Cancellation, failure, and partial completion
+remove documents without receipts.
+
 Local filesystem imports prepare up to 32 files concurrently through
 the same durable writer. All preparations in a group finish before metadata
 transactions run in input order. Successful preparations share verified creation

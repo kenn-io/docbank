@@ -28,6 +28,8 @@ func checkPackageImportCancellationRemovesOnlyUnreceiptedDocuments(t *testing.T,
 			occurrence := store.PackageOccurrenceID(env.PackageID, key)
 			pendingPath := "/" + env.PackageID + "/" + occurrence + "-00-native.txt"
 			textPath := "/" + env.PackageID + "/" + occurrence + "-01-supplied_text.txt"
+			firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
+			require.NoError(t, err)
 			var cancelled, textStaged bool
 			var pending store.Node
 			var shared store.Node
@@ -37,6 +39,11 @@ func checkPackageImportCancellationRemovesOnlyUnreceiptedDocuments(t *testing.T,
 				if err != nil || cancelled {
 					return err
 				}
+				_, err = env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey)
+				if errors.Is(err, store.ErrNotFound) {
+					return nil
+				}
+				require.NoError(t, err)
 				pending, err = env.Catalog.NodeByPath(ctx, pendingPath)
 				if errors.Is(err, store.ErrNotFound) {
 					return nil
@@ -88,8 +95,6 @@ func checkPackageImportCancellationRemovesOnlyUnreceiptedDocuments(t *testing.T,
 			require.NoError(t, err)
 			require.NoError(t, stream.Close())
 			require.Equal(t, env.Contents[1], content)
-			firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
-			require.NoError(t, err)
 			first, err := env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey)
 			require.NoError(t, err)
 			var receipt packageImportReceiptData

@@ -449,7 +449,7 @@ func (s *Store) FinishPackageImportJob(ctx context.Context, id string, epoch int
 				return ErrPackageConflict
 			}
 		}
-		if state == packageStateFailed {
+		if state == packageStateFailed || state == packageStatePartial {
 			if err := s.discardUnreceiptedPackageFilesTx(ctx, tx, pkg); err != nil {
 				return err
 			}
