@@ -257,6 +257,14 @@ label is only unique inside its package and label set, so scope the lookup
 with `--package` when senders reuse numbering. Received labels come from the
 sender's load file, while assigned labels come from Docbank's own productions.
 
+For numbers Docbank stamped, the label set is the namespace ID shown by
+`docbank bates namespaces`. Numbers reserved with `docbank redaction reserve`
+belong to no package, so `--package` leaves them out.
+
+In text output, an assigned match with a known page ends with `page N`, its page
+in the document, and the document's version ID. Save that version with
+`docbank document versions cat <version-uuid> > <local-file>`.
+
 ## docbank email pdf
 
 ```text

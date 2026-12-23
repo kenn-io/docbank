@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -159,6 +160,17 @@ func TestTUIPackagesLabelLookupStaysScopedToSelectedPackage(t *testing.T) {
 	view := resultModel.View().Content
 	assert.Contains(t, view, "EXT000001")
 	assert.Contains(t, view, "received")
+}
+
+func TestTUIPackageLabelMatchKeepsPageOnScreen(t *testing.T) {
+	model, err := New(t.Context(), newFakeBackend())
+	require.NoError(t, err)
+	model.width, model.height, model.packagesOpen = 80, 24, true
+	model.packageLabel = "ACME000002"
+	model.packageLabelMatches = []store.PackageLabelRow{{Label: "ACME000002",
+		LabelSet: "11111111-1111-4111-8111-111111111111", Provenance: "assigned", PageState: "verified", PageNumber: 2}}
+
+	assert.Regexp(t, `"11111111-1111-\S*… +assigned +2 *\n`, ansi.Strip(model.renderPackages(4)))
 }
 
 func TestTUIPackagesScreenReportsTruncatedPagesAndHelp(t *testing.T) {
