@@ -701,7 +701,7 @@ it.each([
   [
     { text: "", filters: { tag_ids: [tagID] } },
     undefined,
-    `This search can't run because it filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${tagID}" in "tag_ids" in Filters JSON. In Searches, also fix any saved search that uses this tag (Rename, then Edit as JSON), or it will fail again.`,
+    `This search can't run because it filters by a tag that doesn't exist. Choose Filter, open More, and remove or replace only "${tagID}" in "tag_ids" in Filters JSON. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).`,
   ],
   [
     {
@@ -712,31 +712,47 @@ it.each([
       },
     },
     undefined,
-    `This search can't run because it filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${tagID}" in "exclude_tag_ids" in Filters JSON. In Searches, also fix any saved search that uses this tag (Rename, then Edit as JSON), or it will fail again.`,
+    `This search can't run because it filters by a tag that doesn't exist. Choose Filter, open More, and remove or replace only "${tagID}" in "exclude_tag_ids" in Filters JSON. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).`,
   ],
   [
     { text: "lease AND tag:legal", syntax: "advanced" },
     { offset: 14, end: 19 },
-    "This search can't run because “tag:legal” uses a tag that was deleted or renamed. Replace the deleted tag, or remove it and any AND, OR, or NOT joining it, where it's written: in the search box or, if the quoted term starts with “saved:”, inside that saved search (Searches, Rename, then Edit as JSON), keeping the “saved:” term. In Searches, also fix any saved search that uses this tag, or it will fail again.",
+    "This search can't run because “tag:legal” doesn't match any tag. In the search box, replace it, or remove it and any AND, OR, or NOT joining it. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).",
   ],
   [
     { text: "tag:(legal OR nothing)", syntax: "advanced" },
     { offset: 5, end: 10 },
-    "This search can't run because “tag:legal” uses a tag that was deleted or renamed. Replace the deleted tag, or remove it and any AND, OR, or NOT joining it, where it's written: in the search box or, if the quoted term starts with “saved:”, inside that saved search (Searches, Rename, then Edit as JSON), keeping the “saved:” term. In Searches, also fix any saved search that uses this tag, or it will fail again.",
+    "This search can't run because “tag:legal” doesn't match any tag. In the search box, replace it, or remove it and any AND, OR, or NOT joining it. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).",
   ],
   [
     { text: "name:lease AND tag:((kept OR nothing) AND NOT legal)", syntax: "advanced" },
     { offset: 46, end: 51 },
-    "This search can't run because “tag:legal” uses a tag that was deleted or renamed. Replace the deleted tag, or remove it and any AND, OR, or NOT joining it, where it's written: in the search box or, if the quoted term starts with “saved:”, inside that saved search (Searches, Rename, then Edit as JSON), keeping the “saved:” term. In Searches, also fix any saved search that uses this tag, or it will fail again.",
+    "This search can't run because “tag:legal” doesn't match any tag. In the search box, replace it, or remove it and any AND, OR, or NOT joining it. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).",
   ],
   [
     { text: "lease AND saved:chosen", syntax: "advanced" },
     { offset: 16, end: 22 },
-    "This search can't run because “saved:chosen” uses a tag that was deleted or renamed. Replace the deleted tag, or remove it and any AND, OR, or NOT joining it, where it's written: in the search box or, if the quoted term starts with “saved:”, inside that saved search (Searches, Rename, then Edit as JSON), keeping the “saved:” term. In Searches, also fix any saved search that uses this tag, or it will fail again.",
+    "This search can't run because “saved:chosen” uses a tag that doesn't exist. In Searches, choose Rename, then Edit as JSON, on that saved search or one it uses. Replace the tag, or remove it and any AND, OR, or NOT joining it.",
+  ],
+  [
+    { text: "saved:Review", syntax: "advanced" },
+    { offset: 6, end: 12 },
+    `This search can't run because “saved:Review” uses a tag that doesn't exist: "${tagID}". In Searches, choose Rename, then Edit as JSON, on that saved search or one it uses. Replace the tag, or remove it and any AND, OR, or NOT joining it.`,
+    `unknown tag reference: ${tagID}`,
+  ],
+  [
+    { text: 'tag:("saved:work" OR legal)', syntax: "advanced" },
+    { offset: 21, end: 26 },
+    "This search can't run because “tag:legal” doesn't match any tag. In the search box, replace it, or remove it and any AND, OR, or NOT joining it. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).",
+  ],
+  [
+    { text: 'tag:("a\\" saved:b" OR legal)', syntax: "advanced" },
+    { offset: 22, end: 27 },
+    "This search can't run because “tag:legal” doesn't match any tag. In the search box, replace it, or remove it and any AND, OR, or NOT joining it. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).",
   ],
 ] as const)(
-  "says how to fix a saved search whose tag is gone: %j",
-  async (query, position, message) => {
+  "says how to fix a saved search whose tag is missing: %j",
+  async (query, position, message, detail?: string) => {
     const fetch = startWithFolder(canonicalQuery(parseQuery(JSON.stringify(query))));
     const backend = fetch.getMockImplementation()!;
     fetch.mockImplementation(async (input, init) => {
@@ -744,7 +760,8 @@ it.each([
         return Response.json(
           {
             code: "invalid_query",
-            detail: position ? "unknown tag reference" : `unknown tag reference: ${tagID}`,
+            detail:
+              detail ?? (position ? "unknown tag reference" : `unknown tag reference: ${tagID}`),
             position,
           },
           { status: 422 },
