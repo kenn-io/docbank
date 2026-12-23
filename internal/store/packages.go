@@ -387,7 +387,6 @@ func snapshotPageDocuments(ctx context.Context, tx metadataQuerier, members []Co
 func validateSnapshotMembersTx(ctx context.Context, tx metadataQuerier, request SnapshotSealRequest, postgres bool) error {
 	versions := make([]snapshotContentCheck, len(request.Members))
 	var representations []snapshotContentCheck
-	malformedRepresentation := -1
 	for i, member := range request.Members {
 		versions[i] = snapshotContentCheck{Position: i, VersionID: member.ContentVersionID,
 			NodeID: member.NodeID, BlobSHA256: member.BlobSHA256, Size: member.Size}
@@ -395,16 +394,13 @@ func validateSnapshotMembersTx(ctx context.Context, tx metadataQuerier, request 
 			if rep.Status != roleAvailable {
 				continue
 			}
-			// A malformed ID names no version, and PostgreSQL rejects JSON text
-			// that holds a NUL.
-			if rep.ContentVersionID != "" && validateUUIDv4(rep.ContentVersionID) != nil {
-				if malformedRepresentation < 0 {
-					malformedRepresentation = i
-				}
-				continue
+			version := rep.ContentVersionID
+			if version != "" && validateUUIDv4(version) != nil {
+				// Matches no version. PostgreSQL rejects JSON text that holds a NUL.
+				version = "malformed"
 			}
 			representations = append(representations, snapshotContentCheck{Position: i,
-				VersionID: rep.ContentVersionID, BlobSHA256: rep.BlobSHA256, Size: rep.Size})
+				VersionID: version, BlobSHA256: rep.BlobSHA256, Size: rep.Size})
 		}
 	}
 	badVersion, err := firstSnapshotMismatch(ctx, tx, versions,
@@ -446,7 +442,7 @@ func validateSnapshotMembersTx(ctx context.Context, tx metadataQuerier, request 
 				return ErrPackageConflict
 			}
 		}
-		if i == badRepresentation || i == malformedRepresentation {
+		if i == badRepresentation {
 			return ErrPackageConflict
 		}
 	}

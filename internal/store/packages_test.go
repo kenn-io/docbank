@@ -189,6 +189,8 @@ func checkSnapshotValidationReportsFirstFailureInMemberOrder(t *testing.T, newSt
 			SourcePageCount: 2, SelectedPDFSHA256: node.BlobHash,
 			Representations: []CollectionSnapshotRepresentation{image, missing, native}}
 	}
+	other, err := s.CreateFile(t.Context(), s.RootID(), "other.pdf", fakeHash("b1"), 100, "application/pdf")
+	require.NoError(t, err)
 	validate := func(members []CollectionSnapshotMember) (int, error) {
 		q := &membershipCountingQuerier{metadataQuerier: s.db}
 		err := validateSnapshotMembersTx(t.Context(), q, SnapshotSealRequest{Members: members}, s.postgresSchema != "")
@@ -212,7 +214,7 @@ func checkSnapshotValidationReportsFirstFailureInMemberOrder(t *testing.T, newSt
 		want    error
 	}{
 		"unknown version":                {changes{3: {badVersion}}, ErrPackageConflict},
-		"another node's version":         {changes{1: {func(m *CollectionSnapshotMember) { m.NodeID = members[0].NodeID }}}, ErrPackageConflict},
+		"another node's version":         {changes{1: {func(m *CollectionSnapshotMember) { m.NodeID = other.ID }}}, ErrPackageConflict},
 		"wrong hash":                     {changes{1: {func(m *CollectionSnapshotMember) { m.BlobSHA256 = members[0].BlobSHA256 }}}, ErrPackageConflict},
 		"wrong size":                     {changes{1: {func(m *CollectionSnapshotMember) { m.Size++ }}}, ErrPackageConflict},
 		"unknown representation blob":    {changes{1: {func(m *CollectionSnapshotMember) { m.Representations[0].BlobSHA256 = fakeHash("ff") }}}, ErrPackageConflict},
