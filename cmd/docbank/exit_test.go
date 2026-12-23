@@ -201,6 +201,7 @@ func TestRunProcessRefusesMistakenArguments(t *testing.T) {
 		{[]string{"document", "move", "id:3", "/inbox/2027/"}, exitNotFound},
 		{[]string{"document", "move", "batch", slashPlan}, exitUsage},
 		{[]string{"search", "first", "--mime-type", "pdf"}, exitUsage},
+		{[]string{"agent", "setup", "--agent", "codx"}, exitUsage},
 		{[]string{"storage", "status", "nope"}, exitNotFound},
 		{[]string{"mcp", "config", "--client", "cursor"}, exitUsage},
 		{[]string{"mcp", "--transport", "sse"}, exitUsage},

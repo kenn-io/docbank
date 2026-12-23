@@ -1902,7 +1902,8 @@ docbank agent setup [--agent claude|codex] [--check] [--json] [--print] [--repla
 Register the selected vault with installed Claude Code and Codex clients. Pass
 `--check` to report readiness without installing, or `--print` to print manual
 commands. Setup enables Codex's MCP feature, which causes an under-development
-feature notice each session.
+feature notice each session. `--agent` also accepts `claude-code` for `claude`,
+and refuses an unknown name with the list of valid ones.
 
 Setup leaves an existing `docbank` MCP entry it identifies as foreign unchanged.
 The report, including with `--check`, shows `foreign` and names the manager if
