@@ -595,6 +595,39 @@ func TestRestartWhenNotRunningStartsFresh(t *testing.T) {
 	assert.Contains(t, out, "started (was not running)")
 }
 
+func TestDaemonStatusIdleReasons(t *testing.T) {
+	bin := buildDocbank(t)
+	root := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), bin, args...)
+		cmd.Env = append(os.Environ(), "DOCBANK_HOME="+root)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return string(out)
+	}
+	t.Cleanup(func() { _, _ = daemonconn.Stop(context.WithoutCancel(t.Context()), root) })
+
+	cfg := fmt.Sprintf("[backup]\nrepo = %q\nkeep_last = 3\n", filepath.Join(t.TempDir(), "repo"))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(cfg), 0600))
+	run("backup", "init")
+	run("backup", "schedule", "set", "interval", "1h")
+	status := run("daemon", "status")
+	t.Log(status)
+	assert.Contains(t, status, "Stays running for scheduled backups")
+	assert.NotContains(t, status, "Exits after")
+	run("backup", "schedule", "set", "interval", "0s")
+	status = run("daemon", "status")
+	t.Log(status)
+	assert.Contains(t, status, "Exits after 30m idle")
+	run("daemon", "stop")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte("[storage]\npack_interval = '1h'\n"), 0600))
+	run("search", "missing")
+	status = run("daemon", "status")
+	t.Log(status)
+	assert.Contains(t, status, "Stays running for scheduled packing")
+}
+
 func TestDaemonLifetimeTransitions(t *testing.T) {
 	bin := buildDocbank(t)
 	root := t.TempDir()

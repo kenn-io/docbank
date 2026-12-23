@@ -14,6 +14,7 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 )
@@ -97,7 +98,8 @@ var daemonStatusCmd = &cobra.Command{
 				err = nil
 			}
 			if ok || live {
-				out["search_by_meaning"] = readMeaningStatus(cmd.Context(), ok)
+				meaning, _ := readDaemonStatus(cmd.Context(), ok, false)
+				out["search_by_meaning"] = meaning
 			}
 		}
 		switch {
@@ -108,7 +110,9 @@ var daemonStatusCmd = &cobra.Command{
 			return errors.New("daemon not running")
 		case !daemonStatusJSON:
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "running: pid %d at %s (%s), up %s\n", rec.PID, rec.Address, info.Version, time.Since(rec.StartedAt).Round(time.Second))
-			switch readMeaningStatus(cmd.Context(), true).PhotoSetup {
+			timeout, _ := time.ParseDuration(rec.Metadata[daemonconn.MetaIdleTimeout])
+			meaning, backupLifetime := readDaemonStatus(cmd.Context(), true, timeout > 0 && !daemonconn.Explicit(rec))
+			switch meaning.PhotoSetup {
 			case "models_starting":
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Setting up photo search")
 			case "models_downloading":
@@ -116,7 +120,11 @@ var daemonStatusCmd = &cobra.Command{
 			case "provider_unavailable":
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Photo search setup failed")
 			}
-			if lifetime := daemonLifetime(rec); lifetime != "" {
+			if reason := rec.Metadata[daemonconn.MetaIdleReason]; reason != "" {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Stays running for "+reason)
+			} else if backupLifetime != "" {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), backupLifetime)
+			} else if lifetime := daemonLifetime(rec); lifetime != "" {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), lifetime)
 			}
 			return nil
@@ -178,21 +186,50 @@ type meaningStatus struct {
 	PhotoSetup      string `json:"photo_setup,omitempty"`
 }
 
-func readMeaningStatus(ctx context.Context, discovered bool) meaningStatus {
+func readDaemonStatus(ctx context.Context, discovered, checkBackups bool) (meaningStatus, string) {
+	var lifetime string
+	if checkBackups {
+		lifetime = backupLifetimeUnavailable
+	}
 	unreadable := meaningStatus{State: "unreadable"}
 	if !discovered {
-		return unreadable
+		return unreadable, lifetime
 	}
 	connection, found, err := daemonconn.Running(ctx)
 	if err != nil || !found {
-		return unreadable
+		return unreadable, lifetime
 	}
 	defer func() { _ = connection.Close() }()
+	if checkBackups {
+		lifetime = scheduledBackupLifetime(ctx, connection)
+	}
 	status, err := connection.API().GetLocalTextStatus(ctx)
 	if err != nil || status == nil || !slices.Contains([]string{"on", "off", "awaiting_restart", "starting", "failed", "unreadable"}, status.State) || !slices.Contains([]string{"", "local", "ollama", "configured"}, status.Provider) {
-		return unreadable
+		return unreadable, lifetime
 	}
-	return meaningStatus{State: status.State, Reason: status.Reason, Provider: status.Provider, Server: status.Server, RestartRequired: status.RestartRequired, PhotoSetup: status.PhotoSetup}
+	return meaningStatus{State: status.State, Reason: status.Reason, Provider: status.Provider, Server: status.Server, RestartRequired: status.RestartRequired, PhotoSetup: status.PhotoSetup}, lifetime
+}
+
+const backupLifetimeUnavailable = "Idle exit unknown (backup schedule unavailable)"
+
+func scheduledBackupLifetime(ctx context.Context, connection *daemonconn.Connection) string {
+	schedule, err := connection.BackupSchedule(ctx)
+	if err != nil {
+		return backupLifetimeUnavailable
+	}
+	if schedule.EffectiveIntervalSeconds <= 0 {
+		return ""
+	}
+	// A restored vault can have an interval but no backup folder on this machine.
+	settings, err := connection.API().GetSettings(ctx)
+	if err != nil || settings == nil {
+		return backupLifetimeUnavailable
+	}
+	cfg := config.BackupConfig{Repo: settings.BackupFolder, Interval: config.Duration(time.Duration(schedule.EffectiveIntervalSeconds) * time.Second), KeepLast: schedule.EffectiveKeepLast}
+	if cfg.ValidateSchedule() != nil {
+		return ""
+	}
+	return "Stays running for scheduled backups"
 }
 
 // daemonLifetime is empty for a foreground daemon, which has no idle exit.
