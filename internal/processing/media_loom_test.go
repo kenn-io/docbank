@@ -168,7 +168,7 @@ func TestRemoteRecordingVideoAdmission(t *testing.T) {
 				Kind: "media", Origin: "supplied", Filename: name + ".mp4", MediaType: "video/mp4",
 				SHA256: hash, ByteLength: int64(len(data)), Content: bytes.NewReader(data),
 			})
-			require.ErrorContains(t, err, "unqualified_codec: visual_bounds_exceeded")
+			require.ErrorContains(t, err, "media file refused: visual_bounds_exceeded")
 			status, statusErr := service.MediaStatus(t.Context(), other.SourceID)
 			require.NoError(t, statusErr)
 			assert.Empty(t, status.ContentVersionID)

@@ -325,6 +325,19 @@ func (s *Store) RetainSuppliedMedia(
 				return "", err
 			}
 			request.ContentVersion = version
+		} else {
+			node, err := nodeByIDTx(ctx, tx, request.ContentVersion.NodeID)
+			if err != nil {
+				return "", err
+			}
+			if node.TrashedAt != nil {
+				root, err := trashRootTx(ctx, tx, node)
+				if err != nil {
+					return "", err
+				}
+				return "", fmt.Errorf("%w; run `docbank document restore id:%d`, then submit it again",
+					ErrMediaRecordingTrashed, root.ID)
+			}
 		}
 		if err := s.ensureSuppliedMediaSourceTx(ctx, tx, request.SourceID); err != nil {
 			return "", err

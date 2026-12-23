@@ -2358,7 +2358,10 @@ the trash, and [`trash empty` keeps it there](usage/trash-and-gc.md#what-emptyin
 declared size and SHA-256 computed by the CLI, retains the original bytes, and
 records the caller occurrence separately. Submitting the same bytes again
 reuses one source version while keeping each occurrence independently
-revocable. An empty processing profile means retention only.
+revocable. If that recording is in the trash, `media submit` refuses and names
+the `document restore` command; it does not restore the recording itself. A
+damaged or unsupported file is refused with the reason. An empty processing
+profile means retention only.
 
 M4A uses `.m4a` and `audio/mp4`; the HTTP and embedded APIs also accept
 `audio/x-m4a` and store the canonical `audio/mp4` type. The MP4 container must
