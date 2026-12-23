@@ -1027,6 +1027,7 @@ func (s *packageStager) stage(ctx context.Context) {
 		group.Go(func() { f.err = s.save(ctx, f, source) })
 	}
 	group.Wait()
+	shareCreatedWrites(s.ready)
 	for i := range s.ready {
 		f := &s.ready[i]
 		if f.err != nil {
@@ -1035,9 +1036,24 @@ func (s *packageStager) stage(ctx context.Context) {
 		if f.absent {
 			continue
 		}
-		f.err = s.catalog(ctx, f)
-		if f.err != nil {
+		if f.err = s.catalog(ctx, f); f.err != nil {
 			break
+		}
+	}
+}
+
+// shareCreatedWrites gives duplicates the publishing writer's receipt, which may
+// restore missing authority before that writer's turn, even if it was rejected.
+func shareCreatedWrites(files []stagedPackageFile) {
+	created := make(map[string]blob.WriteReceipt, len(files))
+	for i := range files {
+		if files[i].written.Created {
+			created[files[i].written.Hash] = files[i].written
+		}
+	}
+	for i := range files {
+		if written, ok := created[files[i].written.Hash]; ok {
+			files[i].written = written
 		}
 	}
 }

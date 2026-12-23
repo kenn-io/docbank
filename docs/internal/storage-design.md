@@ -184,7 +184,7 @@ loss, which is not recoverable through metadata.
 Load-file imports save up to 32 files concurrently, then add documents in
 input order. Documents can appear up to one group ahead of their record
 receipts. Retries reuse them. Cancellation and failure remove documents
-without receipts.
+without receipts, except those whose content was replaced.
 
 Local filesystem imports prepare up to 32 files concurrently through
 the same durable writer. All preparations in a group finish before metadata

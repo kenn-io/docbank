@@ -1,6 +1,7 @@
 package processing
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -113,6 +114,63 @@ func checkPackageImportCancellationRemovesOnlyUnreceiptedDocuments(t *testing.T,
 					require.NoError(t, err, "committed representations must survive")
 				}
 			}
+			require.NoError(t, env.Catalog.ValidateMetadata(ctx))
+		})
+	}
+}
+
+func TestPackageImportDiscardKeepsReplacedDocuments(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"cancelled", "failed"} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
+			env := newPackageImportTestEnv(t, 2, false)
+			ctx := t.Context()
+			firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
+			require.NoError(t, err)
+			key, err := store.PackageRecordKey("VOL001/DATA.DAT", 2, "DOC-B")
+			require.NoError(t, err)
+			pendingPath := "/" + env.PackageID + "/" + store.PackageOccurrenceID(env.PackageID, key) + "-00-native.txt"
+			var replaced store.ContentVersion
+			cfg := env.config()
+			cfg.Mutate = func(ctx context.Context, fn func() error) error {
+				err := fn()
+				if err != nil || replaced.ID != "" {
+					return err
+				}
+				if _, err = env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey); errors.Is(err, store.ErrNotFound) {
+					return nil
+				}
+				require.NoError(t, err)
+				pending, err := env.Catalog.NodeByPath(ctx, pendingPath)
+				require.NoError(t, err)
+				written, err := env.Blobs.WriteDetailedContext(ctx, bytes.NewReader([]byte("Synthetic user edit\n")))
+				require.NoError(t, err)
+				_, replaced, err = env.Catalog.ReplaceContent(ctx, pending.ID, pending.Revision,
+					written.Hash, written.Size, pending.MimeType, packageImportTestPhysical(t, written))
+				require.NoError(t, err)
+				if outcome == "cancelled" {
+					_, err = env.Catalog.CancelPackageImportJob(ctx, env.Owner, env.OperationID)
+				} else {
+					job, jobErr := env.Catalog.PackageImportJob(ctx, env.Owner, env.OperationID)
+					require.NoError(t, jobErr)
+					_, err = env.Catalog.FinishPackageImportJob(ctx, job.ID, job.Epoch, job.Token,
+						"failed", "source_changed", "", nil)
+				}
+				require.NoError(t, err)
+				return nil
+			}
+			worker, err := NewPackageImportWorker(cfg)
+			require.NoError(t, err)
+			_, err = worker.ProcessOnce(ctx)
+			require.Error(t, err)
+			require.NotEmpty(t, replaced.ID)
+			pkg, err := env.Catalog.Package(ctx, env.PackageID)
+			require.NoError(t, err)
+			require.Equal(t, outcome, pkg.State)
+			kept, err := env.Catalog.NodeByPath(ctx, pendingPath)
+			require.NoError(t, err)
+			require.Equal(t, replaced.ID, kept.CurrentVersionID)
 			require.NoError(t, env.Catalog.ValidateMetadata(ctx))
 		})
 	}

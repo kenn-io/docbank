@@ -14,6 +14,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/pack"
+	"go.kenn.io/kit/packstore"
 	"golang.org/x/image/tiff"
 )
 
@@ -100,6 +102,8 @@ func buildPackageImportPages(t *testing.T, openCatalog openPackageImportCatalog,
 		content := []byte("Synthetic native document " + letter + "\n")
 		if index == 0 && nativeName != "" {
 			name, content = nativeName, nativeContent
+		} else if nativeName == "" && nativeContent != nil {
+			content = nativeContent // every record shares these bytes
 		}
 		contents[index] = content
 		require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", name), content, 0o600))
@@ -895,5 +899,52 @@ func TestPackageImportPagesAcrossGroups(t *testing.T) {
 			require.Equal(t, packageImportTestHash(data), rep.BlobSHA256)
 		}
 		require.Equal(t, []int{33, 1}[i], pages)
+	}
+}
+
+func TestPackageImportSharesCreatedWriteAcrossDuplicates(t *testing.T) { //nolint:paralleltest // Pins GOMAXPROCS.
+	for _, rejected := range []bool{false, true} {
+		t.Run(fmt.Sprintf("publisher_rejected=%t", rejected), func(t *testing.T) {
+			content := []byte("Synthetic native document A\n")
+			var env *packageImportTestEnv
+			if rejected {
+				// B holds A's bytes, so its write succeeds before its hash check fails.
+				env = newPackageImportTestEnv(t, 2, true)
+				require.NoError(t, os.WriteFile(filepath.Join(env.Root, "VOL001", "B.txt"), content, 0o600))
+			} else {
+				env = buildPackageImportFixture(t, sqlitePackageImportCatalog, 2, false, false, false, "", content)
+			}
+			ctx := t.Context()
+			// Pack an existing copy, then lose its pack location.
+			written, err := env.Blobs.WriteDetailedContext(ctx, bytes.NewReader(content))
+			require.NoError(t, err)
+			run, err := env.Catalog.BeginIngest(ctx, "manual", "synthetic packed document")
+			require.NoError(t, err)
+			root, err := env.Catalog.NodeByPath(ctx, "/")
+			require.NoError(t, err)
+			_, err = env.Catalog.IngestFileExact(ctx, run, root.ID, "packed.txt", written.Hash, written.Size,
+				"text/plain", "packed.txt", "", packageImportTestPhysical(t, written))
+			require.NoError(t, err)
+			_, err = env.Blobs.Maintainer().Pack(ctx, packstore.PackOptions{})
+			require.NoError(t, err)
+			require.NoError(t, store.NewPackCatalog(env.Catalog).DeleteIndexEntry(ctx, packstore.Hash(written.Hash)))
+			_, err = env.Catalog.PhysicalContent(ctx, written.Hash)
+			require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
+			worker, err := NewPackageImportWorker(env.config())
+			require.NoError(t, err)
+
+			// With one processor the writer started last runs first.
+			defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+			_, err = worker.ProcessOnce(ctx)
+			if rejected {
+				require.ErrorIs(t, err, errPackageSourceChanged)
+			} else {
+				require.NoError(t, err)
+			}
+			key, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
+			require.NoError(t, err)
+			_, err = env.Catalog.PackageImportHead(ctx, env.PackageID, key)
+			require.NoError(t, err)
+		})
 	}
 }
