@@ -276,7 +276,8 @@ func (s *Store) RecordBlob(ctx context.Context, hash string, size int64, physica
 }
 
 // EnsureBlobTx records a blob row if missing. The blob file must already be
-// durable on disk before the enclosing transaction commits. If a blob row
+// durable on disk before the enclosing transaction commits. Callers that
+// write bytes must pass their physical storage description. If a blob row
 // already exists under hash, its recorded size must match size and it must
 // still have catalog-authorized loose or packed bytes. Missing physical
 // authority requires explicit verified repair; an ordinary write receipt is
@@ -326,7 +327,7 @@ func (s *Store) EnsureBlobTx(ctx context.Context, tx *sql.Tx, hash string, size 
 		}
 		return fmt.Errorf("verifying blob %s: %w", hash, err)
 	}
-	if current.Kind == "packed" ||
+	if len(physical) == 0 || current.Kind == "packed" ||
 		(current.Encoding == storage.Encoding && current.StoredBytes == storage.StoredBytes) {
 		return nil
 	}
