@@ -34,6 +34,11 @@ func newBenchmarkVault(b *testing.B) (string, *Ingester, func()) {
 }
 
 func BenchmarkFolderWatchFirstImport(b *testing.B) {
+	b.Run("plain", func(b *testing.B) { benchmarkFolderWatchFirstImport(b, false) })
+	b.Run("routed", func(b *testing.B) { benchmarkFolderWatchFirstImport(b, true) })
+}
+
+func benchmarkFolderWatchFirstImport(b *testing.B, routed bool) {
 	source := b.TempDir()
 	for i := range 200 {
 		content := fmt.Sprintf("%04d", i) + strings.Repeat("x", 58*1024-4)
@@ -47,6 +52,28 @@ func BenchmarkFolderWatchFirstImport(b *testing.B) {
 			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 		}, runTestMutation, slog.New(slog.DiscardHandler))
 		require.NoError(b, err)
+		if routed {
+			w.config.Profile = "reader"
+			req := store.ProviderOperationAuthorizationRequest{
+				Principal: "operator:benchmark", Scope: "document-processing",
+				ProfileFingerprint: strings.Repeat("a", 64), DisclosureFingerprint: strings.Repeat("b", 64),
+				InputClasses: []string{"original_file"}, RetainedArtifactClasses: []string{"normalized_evidence"},
+			}
+			_, err = ing.Store.GrantConsent(b.Context(), store.ProcessingConsentGrantRequest{
+				Principal: req.Principal, Scope: req.Scope, ProfileFingerprint: req.ProfileFingerprint,
+				DisclosureFingerprint: req.DisclosureFingerprint, InputClasses: req.InputClasses, RetainedArtifactClasses: req.RetainedArtifactClasses,
+			})
+			require.NoError(b, err)
+			w.AfterImport = func(context.Context, store.Node) error { return nil }
+			w.QueueImport = func(ctx context.Context, mimeType, name string) bool {
+				if w.config.ProcessingProfileFor(mimeType, name) == "" {
+					return false
+				}
+				_, err := ing.Store.AuthorizeProviderOperation(ctx, req)
+				require.NoError(b, err)
+				return true
+			}
+		}
 		root, err := w.openRoot(b.Context())
 		require.NoError(b, err)
 		now := time.Now()

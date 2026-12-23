@@ -2735,6 +2735,7 @@ var backendSuites = []backendSuite{
 		{"IngestObservationCurrentVersionAndLabel", func(t *testing.T) { t.Helper(); checkIngestObservationCurrentVersionAndLabel(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkIngestObservationCurrentVersionAndLabel(t, newPostgresQueryStore) }},
 		{"PlannedIngest", nil, checkPlannedIngestPostgres},
 		{"WatchAndPush", nil, checkWatchAndPushPostgres},
+		{"PendingWatchImports", func(t *testing.T) { t.Helper(); checkPendingWatchImports(t, newTestStore(t)) }, func(t *testing.T) { t.Helper(); checkPendingWatchImports(t, newPostgresQueryStore(t)) }},
 	}},
 	{name: "sources", postgres: "native operations", scope: "Provenance, collections, labels and related photo/event effects.", scenarios: []backendScenario{
 		{"ProvenancePhotoEffects", nil, checkProvenancePhotoEffectsPostgres},

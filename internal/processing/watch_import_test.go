@@ -223,7 +223,7 @@ func TestWatchEmbeddingsProcessesReplacementAfterConsent(t *testing.T) {
 	require.Empty(t, items)
 	updated, err := fixture.blobs.WriteDetailedContext(ctx, bytes.NewReader(append(bytes.Clone(source), '\n')))
 	require.NoError(t, err)
-	current, _, changed, err := fixture.catalog.SyncWatchedContent(ctx, "inbox", "watched.pdf", updated.Hash, updated.Size, "application/pdf", processingBlobPhysical(t, updated))
+	current, _, changed, err := fixture.catalog.SyncWatchedContent(ctx, "inbox", "watched.pdf", updated.Hash, updated.Size, "application/pdf", false, processingBlobPhysical(t, updated))
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.NotEqual(t, node.CurrentVersionID, current.CurrentVersionID)

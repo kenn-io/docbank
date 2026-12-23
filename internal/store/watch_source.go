@@ -88,3 +88,36 @@ func (s *Store) RebindWatchedSource(ctx context.Context, watchName, oldRef, newR
 	}
 	return node, nil
 }
+
+// PendingWatchImports lists only live versions still current after a restart.
+func (s *Store) PendingWatchImports(ctx context.Context, watch string) ([]Node, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+nodeCols+` FROM `+nodeFrom+`
+		JOIN watch_sources AS w ON w.node_id=n.id AND w.pending_version_id=n.current_version_id
+		WHERE w.watch_name=$1 AND n.trashed_at IS NULL`, storedString(s.postgresSchema != "", watch))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var nodes []Node
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		nodes = append(nodes, n)
+	}
+	return nodes, rows.Err()
+}
+
+// ClearPendingWatchImports leaves any newer import pending.
+func (s *Store) ClearPendingWatchImports(ctx context.Context, nodes []Node) error {
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		for _, n := range nodes {
+			if _, err := tx.ExecContext(ctx, `UPDATE watch_sources SET pending_version_id=NULL
+				WHERE node_id=$1 AND pending_version_id=$2`, n.ID, n.CurrentVersionID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

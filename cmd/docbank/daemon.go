@@ -1358,6 +1358,21 @@ func localTextIdle(ctx context.Context, tracker *api.ActivityTracker, timeout ti
 	return tracker.IdleFor() >= timeout
 }
 
+func watchImportQueue(watch config.WatchConfig, consent func(context.Context, string) (string, error), logger *slog.Logger) func(context.Context, string, string) bool {
+	return func(ctx context.Context, mimeType, name string) bool {
+		profile := watch.ProcessingProfileFor(mimeType, name)
+		if profile == "" {
+			return false
+		}
+		state, err := consent(ctx, profile)
+		if err != nil {
+			logger.Warn("checking watched inbox processing consent", "watch", watch.Name, "error", err)
+			return false
+		}
+		return state == "active"
+	}
+}
+
 func watchImportAdmission(watch config.WatchConfig, admit func(context.Context, store.Node, string) error) func(context.Context, store.Node) error {
 	return func(ctx context.Context, node store.Node) error {
 		name := watch.ProcessingProfileFor(node.MimeType, node.Name)

@@ -204,11 +204,11 @@ func checkWatchAndPushPostgres(t *testing.T) {
 	require.NoError(t, err)
 	edited, _, err := s.ReplaceContent(ctx, node.ID, moved.Revision, fakeHash("c2"), 8, "text/plain")
 	require.NoError(t, err)
-	unchanged, _, changed, err := s.SyncWatchedContent(ctx, "archive", "renamed.txt", fakeHash("c1"), 4, "text/plain")
+	unchanged, _, changed, err := s.SyncWatchedContent(ctx, "archive", "renamed.txt", fakeHash("c1"), 4, "text/plain", false)
 	require.NoError(t, err)
 	require.False(t, changed)
 	require.Equal(t, edited, unchanged, "an unchanged source must preserve an independent edit")
-	observed, _, changed, err := s.SyncWatchedContent(ctx, "archive", "renamed.txt", fakeHash("c3"), 12, "text/plain")
+	observed, _, changed, err := s.SyncWatchedContent(ctx, "archive", "renamed.txt", fakeHash("c3"), 12, "text/plain", false)
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.Equal(t, "local.txt", observed.Name)
@@ -265,4 +265,33 @@ func checkWatchAndPushPostgres(t *testing.T) {
 		}
 		return s.validateMetadataState(ctx, tx, high)
 	}))
+}
+
+func checkPendingWatchImports(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := t.Context()
+	run, err := s.BeginIngest(ctx, "watch", "archive")
+	require.NoError(t, err)
+	node, err := s.IngestFileExactTagged(ctx, run, s.RootID(), "note.txt", fakeHash("c1"), 4, "text/plain", "note.txt", "", nil, true)
+	require.NoError(t, err)
+	check := func(want ...Node) {
+		t.Helper()
+		got, err := s.PendingWatchImports(ctx, "archive")
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	check(node)
+	_, err = s.RebindWatchedSource(ctx, "archive", "note.txt", "renamed.txt", node.ID)
+	require.NoError(t, err)
+	_, _, changed, err := s.SyncWatchedContent(ctx, "archive", "renamed.txt", fakeHash("c1"), 4, "text/plain", false)
+	require.NoError(t, err)
+	require.False(t, changed)
+	check(node)
+	updated, _, changed, err := s.SyncWatchedContent(ctx, "archive", "renamed.txt", fakeHash("c2"), 8, "text/plain", true)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.NoError(t, s.ClearPendingWatchImports(ctx, []Node{node}))
+	check(updated)
+	require.NoError(t, s.ClearPendingWatchImports(ctx, []Node{updated}))
+	check()
 }

@@ -415,7 +415,7 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 
 	updated, version, changed, err := s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
-		fakeHash("b2"), 2, "application/json",
+		fakeHash("b2"), 2, "application/json", false,
 	)
 	require.NoError(t, err)
 	require.True(t, changed)
@@ -426,7 +426,7 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 
 	unchanged, noVersion, changed, err := s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
-		fakeHash("b2"), 2, "application/json",
+		fakeHash("b2"), 2, "application/json", false,
 		BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true, Created: true},
 	)
 	require.NoError(t, err)
@@ -443,7 +443,7 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 	require.NoError(t, err)
 	unchanged, noVersion, changed, err = s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
-		fakeHash("b2"), 2, "application/json",
+		fakeHash("b2"), 2, "application/json", false,
 		BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true},
 	)
 	require.NoError(t, err)
@@ -457,7 +457,7 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 	}))
 	missingNode, missingVersion, missingChanged, err := s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
-		fakeHash("b2"), 2, "application/json",
+		fakeHash("b2"), 2, "application/json", false,
 		BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true},
 	)
 	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
@@ -812,14 +812,14 @@ func TestIngestFileExactTaggedRollsBackOnMissingTag(t *testing.T) {
 			run, err := s.BeginIngest(t.Context(), "watch", "receipts")
 			require.NoError(t, err)
 			for name, want := range map[string]error{"missing": ErrNotFound, "": ErrInvalidTag} {
-				_, err = s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", name})
+				_, err = s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", name}, false)
 				require.ErrorIs(t, err, want)
 				require.ErrorAs(t, err, new(*TagResolutionError))
 				var retained int
 				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM nodes WHERE name = 'receipt.txt') + (SELECT COUNT(*) FROM provenance WHERE original_path = 'receipt.txt')`).Scan(&retained))
 				assert.Zero(t, retained)
 			}
-			node, err := s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", "cafe\u0301", "café", "2026"})
+			node, err := s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", "cafe\u0301", "café", "2026"}, false)
 			require.NoError(t, err)
 			tags, total, err := s.NodeTags(t.Context(), node.ID, 10, 0)
 			require.NoError(t, err)
