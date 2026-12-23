@@ -844,30 +844,29 @@ func selectedTextBytes(ctx context.Context, blobs *blob.Store, member store.Coll
 	var role string
 	var values []store.CollectionSnapshotRepresentation
 	for _, candidate := range []string{"supplied_text", "rendition_text"} {
-		if !slices.Contains(allowedRoles, candidate) || len(available[candidate]) == 0 {
-			continue
+		if slices.Contains(allowedRoles, candidate) && len(available[candidate]) > 0 {
+			role, values = candidate, available[candidate]
+			break
 		}
-		values = available[candidate]
-		if member.SelectedSourcePages != nil && len(member.SelectedSourcePages) < member.SourcePageCount {
-			selected, err := selectedPageRepresentations(member, values)
-			if err != nil {
+	}
+	if len(values) == 0 {
+		return nil, "", nil
+	}
+	if member.SelectedSourcePages != nil && len(member.SelectedSourcePages) < member.SourcePageCount {
+		selected := make([]store.CollectionSnapshotRepresentation, 0, len(member.SelectedSourcePages))
+		for _, page := range member.SelectedSourcePages {
+			index := slices.IndexFunc(values, func(value store.CollectionSnapshotRepresentation) bool { return value.PageNumber == page })
+			if index < 0 {
 				return nil, "", nil
 			}
-			values = selected
-		} else if whole := slices.IndexFunc(values, func(value store.CollectionSnapshotRepresentation) bool { return value.PageNumber == 0 }); whole >= 0 {
-			values = values[whole : whole+1]
+			selected = append(selected, values[index])
 		}
-		role = candidate
-		break
-	}
-	if role == "" {
-		return nil, "", nil
+		values = selected
+	} else if whole := slices.IndexFunc(values, func(value store.CollectionSnapshotRepresentation) bool { return value.PageNumber == 0 }); whole >= 0 {
+		values = values[whole : whole+1]
 	}
 	output := bytes.NewBuffer([]byte{})
 	for index, rep := range values {
-		if index > 0 {
-			output.WriteString("\n\f\n")
-		}
 		remaining := maxLoadFileTextBytes - int64(output.Len())
 		data, err := readExportBlob(ctx, blobs, rep.BlobSHA256, rep.Size, remaining)
 		if err != nil {
@@ -883,6 +882,9 @@ func selectedTextBytes(ctx context.Context, blobs *blob.Store, member store.Coll
 			}
 		} else if !utf8.Valid(data) {
 			return nil, "", loadfile.ErrUnrepresentable
+		}
+		if index > 0 {
+			output.WriteString("\n\f\n")
 		}
 		output.Write(data)
 	}
