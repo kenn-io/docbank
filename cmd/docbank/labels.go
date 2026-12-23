@@ -68,8 +68,12 @@ var labelsLookupCmd = &cobra.Command{
 			return writeCLIJSON(cmd.OutOrStdout(), page)
 		}
 		for _, item := range page.Items {
-			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%s\n",
-				strconv.QuoteToASCII(item.Label), item.Provenance, strconv.QuoteToASCII(item.LabelSet), item.PackageID, item.OccurrenceID); err != nil {
+			pageRef := ""
+			if item.Provenance == "assigned" && item.PageNumber > 0 {
+				pageRef = fmt.Sprintf("\tpage %d", item.PageNumber)
+			}
+			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\t%s%s\n",
+				strconv.QuoteToASCII(item.Label), item.Provenance, strconv.QuoteToASCII(item.LabelSet), item.PackageID, item.OccurrenceID, pageRef); err != nil {
 				return fmt.Errorf("writing label matches: %w", err)
 			}
 		}

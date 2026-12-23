@@ -12,6 +12,40 @@ import (
 	"go.kenn.io/docbank/internal/loadfile"
 )
 
+func checkPackageLabelCandidatesPublishedBates(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	s := newStore(t)
+	artifact, member := seedBatesSearchArtifact(t, s)
+	allocation, err := s.BatesAllocation(ctx, artifact.AllocationID)
+	require.NoError(t, err)
+	request := validPackageRequest(t, s)
+	request.SnapshotID = allocation.SnapshotID
+	pkg, err := s.CreatePackage(ctx, request)
+	require.NoError(t, err)
+
+	label := artifact.Pages[1].Label
+	items, next, err := s.PackageLabelCandidates(ctx, label, "", "", "", "", 1)
+	require.NoError(t, err)
+	require.Empty(t, next)
+	require.Equal(t, []PackageLabelRow{{
+		PackageID: pkg.PackageID, Provenance: "assigned", LabelSet: allocation.NamespaceID, Label: label,
+		OccurrenceID: member.OccurrenceID, ContentVersionID: member.ContentVersionID,
+		ArtifactID: artifact.ArtifactID, PageNumber: 2, PageState: "verified", Endpoint: "page",
+	}}, items)
+	scoped, err := s.LookupPackageLabel(ctx, label, pkg.PackageID, allocation.NamespaceID, "assigned")
+	require.NoError(t, err)
+	require.Equal(t, items, scoped)
+	for _, filter := range []struct{ pkg, set, provenance string }{
+		{allocation.NamespaceID, "", ""}, {"", "sender", ""}, {"", "", "received"},
+	} {
+		rows, _, err := s.PackageLabelCandidates(ctx, label, filter.pkg, filter.set, filter.provenance, "", 1)
+		require.NoError(t, err)
+		require.Empty(t, rows)
+	}
+}
+
 func checkPackageMembersReadSealedOccurrenceThroughPackageID(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()

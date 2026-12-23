@@ -257,6 +257,26 @@ func (s *Store) PackageTimelineInputs(ctx context.Context, packageID, afterRowID
 	return inputs, tx.Commit()
 }
 
+// Published pages carry their own labels, even for packages imported before
+// stamping. Use the namespace as the label set and the stamped PDF's page.
+func (s *Store) packageLabelLookupSQL() string {
+	pg := s.postgresSchema != ""
+	return `SELECT package_id,provenance,label_set,label,
+		occurrence_id,content_version_id,COALESCE(artifact_id,''),COALESCE(page_number,0),page_state,endpoint
+		FROM (
+			SELECT package_id,provenance,label_set,label,occurrence_id,content_version_id,artifact_id,page_number,page_state,endpoint
+			FROM package_labels
+			UNION ALL
+			SELECT p.package_id,'assigned',` + storedStringSQL(pg, "l.namespace_id") + `,` + storedStringSQL(pg, "ap.label") + `,
+				ap.occurrence_id,sm.content_version_id,` + storedStringSQL(pg, "a.artifact_id") + `,ap.output_page,'verified','page'
+			FROM bates_artifact_pages ap JOIN bates_artifacts a USING(artifact_id)
+			JOIN bates_allocations l USING(allocation_id)
+			JOIN packages p ON p.snapshot_id=l.snapshot_id
+			JOIN collection_snapshot_members sm ON sm.snapshot_id=l.snapshot_id AND sm.occurrence_id=ap.occurrence_id
+		) labels WHERE label=$1 AND ($2='' OR package_id=$3) AND ($4 OR label_set=$5)
+		AND ($6='' OR provenance=$7)`
+}
+
 // PackageLabelCandidates returns a bounded stable page without collapsing
 // reused sender labels. The opaque cursor is safe to pass directly to an API.
 func (s *Store) PackageLabelCandidates(ctx context.Context, label, packageID, labelSet, provenance, after string, limit int) ([]PackageLabelRow, string, error) {
@@ -279,10 +299,8 @@ func (s *Store) PackageLabelCandidates(ctx context.Context, label, packageID, la
 			return nil, "", ErrPackageConflict
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT package_id,provenance,label_set,label,
-		occurrence_id,content_version_id,COALESCE(artifact_id,''),COALESCE(page_number,0),page_state,endpoint
-		FROM package_labels WHERE label=$1 AND ($2='' OR package_id=$3) AND ($4 OR label_set=$5)
-		AND ($6='' OR provenance=$7) AND ($8='' OR (package_id,provenance,label_set,occurrence_id,
+	rows, err := s.db.QueryContext(ctx, s.packageLabelLookupSQL()+`
+		AND ($8='' OR (package_id,provenance,label_set,occurrence_id,
 		COALESCE(artifact_id,''),COALESCE(page_number,0),endpoint)>($9,$10,$11,$12,$13,$14,$15))
 		ORDER BY package_id,provenance,label_set,occurrence_id,COALESCE(artifact_id,''),COALESCE(page_number,0),endpoint
 		LIMIT $16`, storedString(s.postgresSchema != "", label), packageID, packageID, labelSet == "", storedString(s.postgresSchema != "", labelSet), provenance, provenance,
