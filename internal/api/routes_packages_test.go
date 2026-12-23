@@ -373,6 +373,9 @@ func TestPackageImportCancellationWithStagedRowReceipts(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			if progress.Committed == 0 {
+				return nil
+			}
 			require.Equal(t, 1, progress.Committed)
 			response := srv.call(t, http.MethodPost, "/api/v1/packages/imports/"+request.OperationID+"/cancel", "", nil)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())

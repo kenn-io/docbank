@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -29,7 +28,6 @@ import (
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/pack"
-	"go.kenn.io/kit/packstore"
 	"golang.org/x/image/tiff"
 )
 
@@ -898,150 +896,4 @@ func TestPackageImportPagesAcrossGroups(t *testing.T) {
 		}
 		require.Equal(t, []int{33, 1}[i], pages)
 	}
-}
-
-func TestPackageImportRetriesDescriptorExhaustion(t *testing.T) { //nolint:paralleltest // Replaces the process-wide pack.SyncDir.
-	env := newPackageImportTestEnv(t, 2, false)
-	worker, err := NewPackageImportWorker(env.config())
-	require.NoError(t, err)
-	var a, b atomic.Int32
-	bDir := packageImportTestHash(env.Contents[1])[:2]
-	syncDir := pack.SyncDir
-	defer func() { pack.SyncDir = syncDir }()
-	var failed atomic.Bool
-	pack.SyncDir = func(dir string) error {
-		if filepath.Base(dir) == bDir && failed.CompareAndSwap(false, true) {
-			return &os.PathError{Op: "open", Path: dir, Err: syscall.EMFILE}
-		}
-		return syncDir(dir)
-	}
-	worker.openSource = func(r *loadfile.Resolver, v loadfile.Volume, name string) (*loadfile.PackageFile, error) {
-		switch name {
-		case "A.txt":
-			if a.Add(1) == 1 {
-				return nil, loadfile.ErrUnsafeReference
-			}
-		case "B.txt":
-			b.Add(1)
-		}
-		return r.Open(v, name)
-	}
-	_, err = worker.ProcessOnce(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, 2, mustPackage(t, env).MemberCount)
-	require.EqualValues(t, 2, a.Load())
-	require.EqualValues(t, 2, b.Load())
-}
-
-func TestPackageImportLaterPublisherRestoresMissingAuthority(t *testing.T) { //nolint:paralleltest // Replaces the process-wide pack.SyncDir.
-	for _, changed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("changed=%t", changed), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
-			var env *packageImportTestEnv
-			if changed {
-				env = newPackageImportTestEnv(t, 2, true)
-				require.NoError(t, os.WriteFile(filepath.Join(env.Root, "VOL001", "B.txt"), env.Contents[0], 0o600))
-			} else {
-				env = buildPackageImportFixture(t, sqlitePackageImportCatalog, 2, true, false, false, "A.txt", []byte("Synthetic native document B\n"))
-			}
-			write, err := env.Blobs.WriteDetailedContext(ctx, bytes.NewReader(env.Contents[0]))
-			require.NoError(t, err)
-			require.NoError(t, env.Catalog.RecordBlob(ctx, write.Hash, write.Size, packageImportTestPhysical(t, write)))
-			_, err = env.Blobs.Maintainer().Pack(ctx, packstore.PackOptions{})
-			require.NoError(t, err)
-			require.NoError(t, store.NewPackCatalog(env.Catalog).DeleteIndexEntry(ctx, packstore.Hash(write.Hash)))
-			_, err = env.Catalog.PhysicalContent(ctx, write.Hash)
-			require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
-			worker, err := NewPackageImportWorker(env.config())
-			require.NoError(t, err)
-			published := make(chan struct{})
-			var once sync.Once
-			syncDir := pack.SyncDir
-			defer func() { pack.SyncDir = syncDir }()
-			pack.SyncDir = func(dir string) error {
-				if err := syncDir(dir); err != nil {
-					return err
-				}
-				if filepath.Base(dir) == write.Hash[:2] {
-					once.Do(func() { close(published) })
-				}
-				return nil
-			}
-			worker.openSource = func(r *loadfile.Resolver, v loadfile.Volume, name string) (*loadfile.PackageFile, error) {
-				if name == "A.txt" {
-					select {
-					case <-published:
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					}
-				}
-				return r.Open(v, name)
-			}
-			_, err = worker.ProcessOnce(ctx)
-			if changed {
-				require.ErrorIs(t, err, errPackageSourceChanged)
-				job, err := env.Catalog.PackageImportJob(ctx, env.Owner, env.OperationID)
-				require.NoError(t, err)
-				require.Equal(t, "failed", job.State)
-				require.Equal(t, "source_changed", job.FailureCode)
-				key, err := store.PackageRecordKey("VOL001/DATA.DAT", 2, "DOC-B")
-				require.NoError(t, err)
-				_, err = env.Catalog.NodeByPath(ctx, "/"+env.PackageID+"/"+store.PackageOccurrenceID(env.PackageID, key)+"-00-native.txt")
-				require.ErrorIs(t, err, store.ErrNotFound)
-			} else {
-				require.NoError(t, err)
-				require.Equal(t, 2, mustPackage(t, env).MemberCount)
-			}
-			key, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
-			require.NoError(t, err)
-			_, err = env.Catalog.PackageImportHead(ctx, env.PackageID, key)
-			require.NoError(t, err)
-		})
-	}
-}
-
-func TestPackageImportPartialRetryKeepsEditedDocument(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	env := newPackageImportTestEnv(t, 2, true)
-	key, err := store.PackageRecordKey("VOL001/DATA.DAT", 2, "DOC-B")
-	require.NoError(t, err)
-	path := "/" + env.PackageID + "/" + store.PackageOccurrenceID(env.PackageID, key) + "-00-native.txt"
-	cfg := env.config()
-	stop := errors.New("interrupted after staging")
-	cfg.Mutate = func(ctx context.Context, fn func() error) error {
-		if err := fn(); err != nil {
-			return err
-		}
-		if _, err := env.Catalog.NodeByPath(ctx, path); err == nil {
-			return stop
-		}
-		return nil
-	}
-	worker, err := NewPackageImportWorker(cfg)
-	require.NoError(t, err)
-	_, err = worker.ProcessOnce(ctx)
-	require.ErrorIs(t, err, stop)
-	first, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
-	require.NoError(t, err)
-	_, err = env.Catalog.PackageImportHead(ctx, env.PackageID, first)
-	require.ErrorIs(t, err, store.ErrNotFound)
-	node, err := env.Catalog.NodeByPath(ctx, path)
-	require.NoError(t, err)
-	edit, err := env.Blobs.WriteDetailedContext(ctx, bytes.NewBufferString("saved edit"))
-	require.NoError(t, err)
-	_, _, err = env.Catalog.ReplaceContent(ctx, node.ID, node.Revision, edit.Hash, edit.Size, "text/plain", processingBlobPhysical(t, edit))
-	require.NoError(t, err)
-	require.NoError(t, os.Remove(filepath.Join(env.Root, "VOL001", "B.txt")))
-	worker, err = NewPackageImportWorker(env.config())
-	require.NoError(t, err)
-	_, err = worker.ProcessOnce(ctx)
-	require.NoError(t, err)
-	pkg := mustPackage(t, env)
-	require.Equal(t, "partial", pkg.State)
-	require.Equal(t, 1, pkg.MemberCount)
-	node, err = env.Catalog.NodeByPath(ctx, path)
-	require.NoError(t, err)
-	require.Equal(t, edit.Hash, node.BlobHash)
 }

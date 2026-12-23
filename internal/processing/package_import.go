@@ -12,7 +12,6 @@ import (
 	"path"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -43,8 +42,7 @@ type PackageImportConfig struct {
 }
 
 type PackageImportWorker struct {
-	cfg        PackageImportConfig
-	openSource func(*loadfile.Resolver, loadfile.Volume, string) (*loadfile.PackageFile, error)
+	cfg PackageImportConfig
 }
 
 var (
@@ -92,7 +90,7 @@ func NewPackageImportWorker(cfg PackageImportConfig) (*PackageImportWorker, erro
 	if cfg.Mutate == nil {
 		cfg.Mutate = func(_ context.Context, fn func() error) error { return fn() }
 	}
-	return &PackageImportWorker{cfg: cfg, openSource: (*loadfile.Resolver).Open}, nil
+	return &PackageImportWorker{cfg: cfg}, nil
 }
 
 func (w *PackageImportWorker) Run(ctx context.Context) error {
@@ -1012,26 +1010,23 @@ func (s *packageStager) stage(ctx context.Context) {
 	var group sync.WaitGroup
 	for i := range s.ready {
 		f := &s.ready[i]
-		group.Go(func() { f.err = s.save(ctx, f) })
+		volume, ok := s.volumes[f.ref.Volume]
+		if !ok {
+			f.err = store.ErrPackageConflict
+			break
+		}
+		source, err := s.resolver.Open(volume, f.ref.RelPath)
+		if errors.Is(err, loadfile.ErrUnsafeReference) {
+			f.absent = true
+			continue
+		}
+		if err != nil {
+			f.err = packageSizeChanged(err)
+			break
+		}
+		group.Go(func() { f.err = s.save(ctx, f, source) })
 	}
 	group.Wait()
-	// The resolver reports open failures, including descriptor exhaustion, as unsafe references.
-	// Retry those and explicit descriptor errors after all concurrent writers have closed their files.
-	for i := range s.ready {
-		f := &s.ready[i]
-		if f.absent || errors.Is(f.err, syscall.EMFILE) {
-			f.absent = false
-			f.err = s.save(ctx, f)
-		}
-	}
-	// A durable write can match an earlier file even if its own manifest or close check failed.
-	created := make(map[string]blob.WriteReceipt)
-	for i := range s.ready {
-		written := s.ready[i].written
-		if written.Created {
-			created[written.Hash] = written
-		}
-	}
 	for i := range s.ready {
 		f := &s.ready[i]
 		if f.err != nil {
@@ -1040,9 +1035,6 @@ func (s *packageStager) stage(ctx context.Context) {
 		if f.absent {
 			continue
 		}
-		if written, ok := created[f.written.Hash]; ok {
-			f.written = written
-		}
 		f.err = s.catalog(ctx, f)
 		if f.err != nil {
 			break
@@ -1050,20 +1042,8 @@ func (s *packageStager) stage(ctx context.Context) {
 	}
 }
 
-func (s *packageStager) save(ctx context.Context, f *stagedPackageFile) (err error) {
+func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *loadfile.PackageFile) (err error) {
 	ref := f.ref
-	volume, ok := s.volumes[ref.Volume]
-	if !ok {
-		return store.ErrPackageConflict
-	}
-	source, err := s.worker.openSource(s.resolver, volume, ref.RelPath)
-	if errors.Is(err, loadfile.ErrUnsafeReference) {
-		f.absent = true
-		return nil
-	}
-	if err != nil {
-		return packageSizeChanged(err)
-	}
 	defer func() { err = errors.Join(err, packageSizeChanged(source.Close())) }()
 	if ref.SHA256 == "" || ref.Size < 0 {
 		return store.ErrPackageConflict
