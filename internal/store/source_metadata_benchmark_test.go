@@ -77,9 +77,8 @@ func BenchmarkNodeSourceMetadataView(b *testing.B) {
 			parentPath := strings.Repeat("/folder", depth-1)
 			parent, err := s.MkdirAll(b.Context(), parentPath)
 			require.NoError(b, err)
-			node, err := s.CreateFile(b.Context(), parent.ID, "file.pdf",
+			node := mustFile(b, s, parent.ID, "file.pdf",
 				fmt.Sprintf("%064x", 1), 8192, "application/pdf")
-			require.NoError(b, err)
 			canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{
 				ContractVersion: document.SourceMetadataContractV1,
 			})

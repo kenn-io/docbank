@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/kit/backup"
 
 	"go.kenn.io/docbank/internal/backupapp"
-	"go.kenn.io/docbank/internal/blob"
+
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -46,24 +46,18 @@ func TestLargeObjectBackupRoundTrip(t *testing.T) {
 	}))
 	wantHash := hex.EncodeToString(digest.Sum(nil))
 	require.Equal(t, wantHash, hash)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	manifest, err := backupapp.Create(t.Context(), repo, "test", fixture.metadata, fixture.blobs, backup.CreateOptions{Jobs: 1})
-	require.NoError(t, err)
+	repo := newBackupRepo(t)
+	manifest := mustBackup(t, repo, "test", fixture.metadata, fixture.blobs, backup.CreateOptions{Jobs: 1})
 	require.NotEmpty(t, manifest.Attachments.Recipes)
 	verified, err := backup.Verify(t.Context(), repo, backupapp.New("test"), backup.VerifyOptions{Jobs: 1})
 	require.NoError(t, err)
 	require.Empty(t, verified.Problems)
 	target := filepath.Join(t.TempDir(), "restored")
-	result, err := backupapp.Restore(t.Context(), repo, "test", backup.RestoreOptions{TargetDir: target, Jobs: 1})
-	require.NoError(t, err)
+	result := mustRestoreBackup(t, repo, "test", backup.RestoreOptions{TargetDir: target, Jobs: 1})
 	assert.Positive(t, result.PackedAttachmentBlobs, "small fixture files still restore into managed packs")
 	assert.Equal(t, int64(1), result.LooseAttachmentBlobs, "the large logical object restores as one loose file")
-	restored, err := store.OpenForRestore(t.Context(), filepath.Join(target, "docbank.db"), store.DefaultSQLiteDriver())
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(restored), filepath.Join(target, "blobs"))
-	require.NoError(t, err)
+	restored := openRestored(t, target)
+	blobs := mustBlobs(t, store.NewPackCatalog(restored), filepath.Join(target, "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	stream, restoredSize, err := blobs.OpenStreamContext(t.Context(), hash)
 	require.NoError(t, err)

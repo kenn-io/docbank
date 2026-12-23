@@ -121,8 +121,7 @@ func TestBlobReachabilityRuleAgreesAcrossConsumers(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{purgePending}, blobHashes(purgeTargets))
 
-	_, err = s.db.ExecContext(ctx, `DELETE FROM rendition_blob_staging WHERE blob_hash=?`, staged)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM rendition_blob_staging WHERE blob_hash=?`, staged)
 	unreachable, err = s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []string{staged, orphan}, blobHashes(unreachable),

@@ -1053,6 +1053,7 @@ competing destinations. Cursor updates, scan identity, reports, and callbacks
 are serialized; hashing and HTTP requests overlap. Uploads in the same client
 sharing the first hash byte wait for one another's metadata receipts, so a
 duplicate cannot race the upload that restores missing physical authority.
-This uses at most 256 client-local slots. Watch scans remain serial.
+This uses at most 256 client-local slots. Watch scans run serially, but each
+scan prepares settled files concurrently and records them in order.
 The dedicated digest-checked push route shares ordinary upload envelope checking
 and keeps server-side filesystem ingest out of this workflow.

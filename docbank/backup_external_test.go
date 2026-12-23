@@ -24,9 +24,7 @@ import (
 func TestEmbeddedBackupCapturesHostFilePreparedInsideFreeze(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
 		createRangeFixture(t, vault, "/archive/photo.txt", []byte("snapshot content\n"))
 		repository, err := docbank.InitBackupRepository(filepath.Join(t.TempDir(), "backups"))
 		require.NoError(t, err)
@@ -102,9 +100,7 @@ func TestEmbeddedBackupCapturesHostFilePreparedInsideFreeze(t *testing.T) {
 
 func TestEmbeddedBackupRefusesSensitiveHostFileWithoutPlaintextOptIn(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
 	createRangeFixture(t, vault, "/archive/photo.txt", []byte("snapshot content\n"))
 	repository, err := docbank.InitBackupRepository(filepath.Join(t.TempDir(), "backups"))
 	require.NoError(t, err)
@@ -125,9 +121,7 @@ func TestEmbeddedBackupRefusesSensitiveHostFileWithoutPlaintextOptIn(t *testing.
 func TestEmbeddedBackupPreparationFailureReleasesMutationGate(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
 		createRangeFixture(t, vault, "/archive/photo.txt", []byte("snapshot content\n"))
 		repository, err := docbank.InitBackupRepository(filepath.Join(t.TempDir(), "backups"))
 		require.NoError(t, err)
@@ -158,9 +152,7 @@ func TestEmbeddedBackupPreparationFailureReleasesMutationGate(t *testing.T) {
 func TestEmbeddedBackupPreparationPanicReleasesMutationGate(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
 		createRangeFixture(t, vault, "/archive/photo.txt", []byte("snapshot content\n"))
 		repository, err := docbank.InitBackupRepository(filepath.Join(t.TempDir(), "backups"))
 		require.NoError(t, err)
@@ -193,9 +185,7 @@ func TestEmbeddedBackupPreparationPanicReleasesMutationGate(t *testing.T) {
 
 func TestEmbeddedBackup(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
 
 	content := []byte("embedded backup content\n")
 	created := createRangeFixture(t, vault, "/archive/photo.txt", content)
@@ -237,9 +227,7 @@ func TestEmbeddedBackup(t *testing.T) {
 		require.True(t, restored.Proof.SQLiteIntegrity)
 		require.True(t, restored.Proof.ManifestStats)
 
-		restoredVault, err := docbank.New(t.Context(), docbank.Config{Root: target})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, restoredVault.Close()) })
+		restoredVault := docbank.OpenTestVault(t, docbank.Config{Root: target})
 		opened, err := restoredVault.OpenVersionContent(t.Context(), created.Version.ID)
 		require.NoError(t, err)
 		got, err := io.ReadAll(opened.Reader)
@@ -291,9 +279,7 @@ func TestEmbeddedBackup(t *testing.T) {
 func TestEmbeddedBackupFencesPhysicalMaintenance(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
 		createRangeFixture(t, vault, "/archive/photo.txt", []byte("backup fence content\n"))
 		repository, err := docbank.InitBackupRepository(filepath.Join(t.TempDir(), "backups"))
 		require.NoError(t, err)
@@ -345,9 +331,7 @@ func TestEmbeddedBackupFencesPhysicalMaintenance(t *testing.T) {
 func TestEmbeddedBackupAllowsAppendsAfterFreeze(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
 		createRangeFixture(t, vault, "/archive/photo.txt", []byte("snapshot content\n"))
 		repository, err := docbank.InitBackupRepository(filepath.Join(t.TempDir(), "backups"))
 		require.NoError(t, err)
@@ -401,9 +385,7 @@ func TestEmbeddedBackupAllowsAppendsAfterFreeze(t *testing.T) {
 func TestEmbeddedRestoreRejectsLiveVaultOverlap(t *testing.T) {
 	t.Parallel()
 	liveRoot := filepath.Join(t.TempDir(), "live")
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: liveRoot})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: liveRoot})
 	createRangeFixture(t, vault, "/archive/photo.txt", []byte("overlap content\n"))
 	repository, err := docbank.InitBackupRepository(filepath.Join(t.TempDir(), "backups"))
 	require.NoError(t, err)
@@ -420,9 +402,7 @@ func TestEmbeddedRestoreRejectsLiveVaultOverlap(t *testing.T) {
 func TestEmbeddedRestoreRejectsHostProtectedRoot(t *testing.T) {
 	t.Parallel()
 	liveRoot := filepath.Join(t.TempDir(), "live")
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: liveRoot})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: liveRoot})
 	createRangeFixture(t, vault, "/archive/photo.txt", []byte("protected content\n"))
 	repository, err := docbank.InitBackupRepository(filepath.Join(t.TempDir(), "backups"))
 	require.NoError(t, err)

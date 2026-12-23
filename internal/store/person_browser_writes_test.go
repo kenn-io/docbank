@@ -23,29 +23,24 @@ func checkBrowserMergeHiddenCustodian(t *testing.T, newStore func(*testing.T) *S
 				t.Parallel()
 				s := newStore(t)
 				ctx := t.Context()
-				survivor, err := s.CreatePerson(ctx, "Ada", "operator")
-				require.NoError(t, err)
-				absorbed, err := s.CreatePerson(ctx, "Grace", "operator")
-				require.NoError(t, err)
+				survivor := mustPerson(t, s, "Ada", "operator")
+				absorbed := mustPerson(t, s, "Grace", "operator")
 				for _, person := range []Person{survivor, absorbed} {
 					photo := browsePhotoNode(t, s, person.DisplayName+".jpg", fakeHash(person.DisplayName), "image/jpeg")
-					_, err = s.MarkPersonInPhoto(ctx, photo.CurrentVersionID, person.PersonID, "")
-					require.NoError(t, err)
+					mustMarkPerson(t, s, photo.CurrentVersionID, person.PersonID, "")
 				}
 				hidden := browsePhotoNode(t, s, "hidden.jpg", fakeHash("hidden"), "image/jpeg")
 				scope := CustodianScope{Kind: "document", NodeID: hidden.ID, ContentVersionID: hidden.CurrentVersionID}
 				switch scopeKind {
 				case "collection":
-					ingest, err := s.BeginIngest(ctx, "cli", "Synthetic photos")
-					require.NoError(t, err)
+					ingest := mustIngestRun(t, s, "cli", "Synthetic photos")
 					addCollectionMembership(t, s, ingest, hidden.ID, "hidden.jpg", nil)
 					scope = CustodianScope{Kind: "collection", IngestID: ingest.ID()}
 				case "package", "package-snapshot", "package-record":
 					request, run, _ := prepareReceivedPackage(t, s, "synthetic-custody")
 					_, err := s.AdmitPackageImport(ctx, run, request, packageImportJobRequest(t, s, request))
 					require.NoError(t, err)
-					hidden, err = s.IngestFileExact(ctx, run, s.RootID(), "package-hidden.jpg", fakeHash("abc123"), 20, "image/jpeg", "package-hidden.jpg", "")
-					require.NoError(t, err)
+					hidden = mustIngestExact(t, s, run, s.RootID(), "package-hidden.jpg", fakeHash("abc123"), 20, "image/jpeg", "package-hidden.jpg", "")
 					pkg, err := s.Package(ctx, request.PackageID)
 					require.NoError(t, err)
 					scope = CustodianScope{Kind: "package", PackageID: pkg.PackageID}
@@ -62,20 +57,17 @@ func checkBrowserMergeHiddenCustodian(t *testing.T, newStore func(*testing.T) *S
 				if ownerRole == "survivor" {
 					owner = survivor
 				}
-				assignment, err := s.SetCustodian(ctx, CustodianRequest{Scope: scope, PersonID: owner.PersonID,
+				assignment := mustSetCustodian(t, s, CustodianRequest{Scope: scope, PersonID: owner.PersonID,
 					RawLabel: owner.DisplayName, Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1})
-				require.NoError(t, err)
 				if ownerRole == "unrelated hidden" {
 					hidden = browsePhotoNode(t, s, "unrelated.jpg", fakeHash("unrelated"), "image/jpeg")
 				}
-				asset, err := s.PhotoAssetForNode(ctx, hidden.ID)
-				require.NoError(t, err)
+				asset := mustAssetOf(t, s, hidden.ID)
 				require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-				_, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
-				require.NoError(t, err)
+				mustHideAsset(t, s, asset.ID, asset.Revision, true)
 				require.NoError(t, s.LockPhotoHidden(ctx))
 				operation := uuid.NewString()
-				_, err = s.MergePersons(WithVisiblePeopleOnly(ctx), survivor.PersonID, absorbed.PersonID, operation, survivor.Revision, absorbed.Revision)
+				_, err := s.MergePersons(WithVisiblePeopleOnly(ctx), survivor.PersonID, absorbed.PersonID, operation, survivor.Revision, absorbed.Revision)
 				if ownerRole == "unrelated hidden" {
 					require.NoError(t, err)
 					after, err := s.custodianByID(ctx, assignment.AssignmentID)
@@ -94,9 +86,7 @@ func checkBrowserMergeHiddenCustodian(t *testing.T, newStore func(*testing.T) *S
 					require.Empty(t, through)
 					require.Equal(t, person, after)
 				}
-				token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
-				require.NoError(t, err)
-				_, err = s.MergePersons(WithVisiblePeopleOnly(WithPhotoHiddenToken(ctx, token)), survivor.PersonID, absorbed.PersonID, operation, survivor.Revision, absorbed.Revision)
+				_, err = s.MergePersons(WithVisiblePeopleOnly(unlockedContext(ctx, t, s, "synthetic-passcode")), survivor.PersonID, absorbed.PersonID, operation, survivor.Revision, absorbed.Revision)
 				require.NoError(t, err)
 				after, err = s.custodianByID(ctx, assignment.AssignmentID)
 				require.NoError(t, err)
@@ -122,27 +112,21 @@ func checkBrowserMergeRequiresHiddenUnlock(t *testing.T, newStore func(*testing.
 					t.Run(client, func(t *testing.T) {
 						s := newStore(t)
 						ctx := t.Context()
-						left, err := s.CreatePerson(ctx, "Ada", "operator")
-						require.NoError(t, err)
-						right, err := s.CreatePerson(ctx, "Grace", "operator")
-						require.NoError(t, err)
+						left := mustPerson(t, s, "Ada", "operator")
+						right := mustPerson(t, s, "Grace", "operator")
 						for _, person := range []Person{left, right} {
 							photo := browsePhotoNode(t, s, person.DisplayName+".jpg", fakeHash(person.DisplayName), "image/jpeg")
-							_, err = s.MarkPersonInPhoto(ctx, photo.CurrentVersionID, person.PersonID, "")
-							require.NoError(t, err)
+							mustMarkPerson(t, s, photo.CurrentVersionID, person.PersonID, "")
 						}
 						hidden := browsePhotoNode(t, s, "hidden.jpg", fakeHash("hidden"), "image/jpeg")
 						owner := right
 						if hiddenSurvivor {
 							owner = left
 						}
-						_, err = s.MarkPersonInPhoto(ctx, hidden.CurrentVersionID, owner.PersonID, "")
-						require.NoError(t, err)
-						asset, err := s.PhotoAssetForNode(ctx, hidden.ID)
-						require.NoError(t, err)
+						mustMarkPerson(t, s, hidden.CurrentVersionID, owner.PersonID, "")
+						asset := mustAssetOf(t, s, hidden.ID)
 						require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-						_, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
-						require.NoError(t, err)
+						mustHideAsset(t, s, asset.ID, asset.Revision, true)
 						write := ctx
 						if client != "api key" {
 							write = WithVisiblePeopleOnly(ctx)
@@ -152,21 +136,18 @@ func checkBrowserMergeRequiresHiddenUnlock(t *testing.T, newStore func(*testing.
 							require.NoError(t, err)
 							write = WithPhotoHiddenToken(write, token)
 						}
-						_, err = s.MergePersons(write, left.PersonID, right.PersonID, uuid.NewString(), left.Revision, right.Revision)
+						_, err := s.MergePersons(write, left.PersonID, right.PersonID, uuid.NewString(), left.Revision, right.Revision)
 						if client == "browser" {
 							require.ErrorIs(t, err, ErrHiddenLocked)
 							require.ErrorContains(t, err, "unlock Hidden and retry the merge")
-							assertions, err := s.DocumentPersonAssertions(ctx, hidden.CurrentVersionID)
-							require.NoError(t, err)
+							assertions := mustAssertions(t, s, hidden.CurrentVersionID)
 							require.Len(t, assertions, 1)
 							require.Equal(t, owner.PersonID, assertions[0].PersonID)
-							person, _, err := s.PersonByID(ctx, right.PersonID)
-							require.NoError(t, err)
+							person := mustPersonByID(t, s, right.PersonID)
 							require.Equal(t, right.Revision, person.Revision)
 						} else {
 							require.NoError(t, err)
-							assertions, err := s.DocumentPersonAssertions(ctx, hidden.CurrentVersionID)
-							require.NoError(t, err)
+							assertions := mustAssertions(t, s, hidden.CurrentVersionID)
 							require.Equal(t, left.PersonID, assertions[0].PersonID)
 						}
 					})
@@ -180,14 +161,11 @@ func checkBrowserMergeRequiresHiddenUnlock(t *testing.T, newStore func(*testing.
 			t.Run(strconv.FormatBool(rejectSurvivor), func(t *testing.T) {
 				s := newStore(t)
 				ctx := t.Context()
-				left, err := s.CreatePerson(ctx, "Ada", "operator")
-				require.NoError(t, err)
-				right, err := s.CreatePerson(ctx, "Grace", "operator")
-				require.NoError(t, err)
+				left := mustPerson(t, s, "Ada", "operator")
+				right := mustPerson(t, s, "Grace", "operator")
 				for _, person := range []Person{left, right} {
 					photo := browsePhotoNode(t, s, person.DisplayName+".jpg", fakeHash(person.DisplayName), "image/jpeg")
-					_, err = s.MarkPersonInPhoto(ctx, photo.CurrentVersionID, person.PersonID, "")
-					require.NoError(t, err)
+					mustMarkPerson(t, s, photo.CurrentVersionID, person.PersonID, "")
 				}
 				hidden, face := faceForDecisionTest(t, s, "")
 				rejected := right
@@ -195,18 +173,13 @@ func checkBrowserMergeRequiresHiddenUnlock(t *testing.T, newStore func(*testing.
 					rejected = left
 				}
 				decideFaceForTest(t, s, hidden, face.FaceID, rejected.PersonID, "reject")
-				before, _, _, err := s.PhotoFacePersonNames(ctx, hidden.CurrentVersionID)
-				require.NoError(t, err)
-				asset, err := s.PhotoAssetForNode(ctx, hidden.ID)
-				require.NoError(t, err)
+				before, _ := mustFacesOf(t, s, hidden.CurrentVersionID)
+				asset := mustAssetOf(t, s, hidden.ID)
 				require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-				_, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
-				require.NoError(t, err)
-				_, err = s.MergePersons(WithVisiblePeopleOnly(ctx), left.PersonID, right.PersonID, uuid.NewString(), left.Revision, right.Revision)
+				mustHideAsset(t, s, asset.ID, asset.Revision, true)
+				_, err := s.MergePersons(WithVisiblePeopleOnly(ctx), left.PersonID, right.PersonID, uuid.NewString(), left.Revision, right.Revision)
 				require.ErrorIs(t, err, ErrHiddenLocked)
-				token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
-				require.NoError(t, err)
-				unlocked := WithPhotoHiddenToken(ctx, token)
+				unlocked := unlockedContext(ctx, t, s, "synthetic-passcode")
 				after, _, _, err := s.PhotoFacePersonNames(unlocked, hidden.CurrentVersionID)
 				require.NoError(t, err)
 				require.Equal(t, before, after, "a refused merge preserves the rejection and face revision")
@@ -229,35 +202,26 @@ func TestBrowserPersonWritesRequireVisibility(t *testing.T) {
 		ActorKey: "email:sensitive@example.test", Address: "sensitive@example.test", DisplayName: "Sensitive Only",
 		Claim: "Sensitive Only", Role: "author", Sensitive: true,
 	}})
-	input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
-	require.NoError(t, err)
+	input := mustPeopleInputs(t, s, version.ID)
 	publication := documentPeoplePublicationForInput(t, input)
 	publication.People.Edges[0].Sensitive = true
-	_, err = s.PublishDocumentPeople(ctx, publication)
-	require.NoError(t, err)
+	mustPublishPeople(t, s, publication)
 	sensitiveID := publication.People.Edges[0].PersonID
 
 	hiddenPhoto := browsePhotoNode(t, s, "hidden.jpg", fakeHash("c2"), "image/jpeg")
-	asset, err := s.PhotoAssetForNode(ctx, hiddenPhoto.ID)
-	require.NoError(t, err)
+	asset := mustAssetOf(t, s, hiddenPhoto.ID)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-	_, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
-	require.NoError(t, err)
-	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
-	require.NoError(t, err)
-	unlocked := WithPhotoHiddenToken(ctx, token)
-	hiddenOnly, err := s.CreatePerson(ctx, "Hidden Only", "operator")
-	require.NoError(t, err)
-	_, err = s.MarkPersonInPhoto(unlocked, hiddenPhoto.CurrentVersionID, hiddenOnly.PersonID, "")
+	mustHideAsset(t, s, asset.ID, asset.Revision, true)
+	unlocked := unlockedContext(ctx, t, s, "synthetic-passcode")
+	hiddenOnly := mustPerson(t, s, "Hidden Only", "operator")
+	_, err := s.MarkPersonInPhoto(unlocked, hiddenPhoto.CurrentVersionID, hiddenOnly.PersonID, "")
 	require.NoError(t, err)
 
 	revision := func(id string) int64 {
-		person, _, err := s.PersonByID(ctx, id)
-		require.NoError(t, err)
+		person := mustPersonByID(t, s, id)
 		return person.Revision
 	}
-	visible, err := s.CreatePerson(ctx, "Visible", "operator")
-	require.NoError(t, err)
+	visible := mustPerson(t, s, "Visible", "operator")
 	browser := WithVisiblePeopleOnly(ctx)
 	for _, concealed := range []string{sensitiveID, hiddenOnly.PersonID} {
 		// A stale revision does not reveal that a concealed person exists.
@@ -277,16 +241,14 @@ func TestBrowserPersonWritesRequireVisibility(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("replays the receipt after the absorbed person retires", func(t *testing.T) {
-		absorbed, err := s.CreatePerson(ctx, "Absorbed", "operator")
-		require.NoError(t, err)
+		absorbed := mustPerson(t, s, "Absorbed", "operator")
 		operation, survivorRevision := uuid.NewString(), revision(visible.PersonID)
 		first, err := s.MergePersons(browser, visible.PersonID, absorbed.PersonID, operation, survivorRevision, absorbed.Revision)
 		require.NoError(t, err)
 		replayed, err := s.MergePersons(browser, visible.PersonID, absorbed.PersonID, operation, survivorRevision, absorbed.Revision)
 		require.NoError(t, err)
 		require.Equal(t, first.MergeID, replayed.MergeID)
-		lin, err := s.CreatePerson(ctx, "Lin", "operator")
-		require.NoError(t, err)
+		lin := mustPerson(t, s, "Lin", "operator")
 		_, err = s.MergePersons(browser, lin.PersonID, visible.PersonID, uuid.NewString(), lin.Revision, first.SurvivorRevisionAfter)
 		require.NoError(t, err)
 		replayed, err = s.MergePersons(browser, visible.PersonID, absorbed.PersonID, operation, survivorRevision, absorbed.Revision)

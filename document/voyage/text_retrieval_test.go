@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/voyage"
-	"go.kenn.io/docbank/document/voyage/voyagetest"
 )
 
 func TestVoyageRetainedTextDocumentAndQuery(t *testing.T) {
@@ -180,8 +179,7 @@ func TestVoyageTextRetrievalIdentityAndNormalization(t *testing.T) {
 
 func TestVoyageDeploymentEpochIsTextOnly(t *testing.T) {
 	policy := testPolicy(t)
-	manifest, err := voyagetest.SyntheticManifest(policy)
-	require.NoError(t, err)
+	manifest := mustManifest(t, policy)
 	for name, profile := range map[string]voyage.EmbeddingProfile{
 		"contextual":  voyageTextProfile(t, voyage.EmbeddingModeContextual),
 		"direct file": voyageDirectFileProfile(t, policy, manifest),

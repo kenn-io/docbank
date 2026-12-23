@@ -19,7 +19,7 @@ import (
 	"github.com/tetratelabs/wazero/experimental"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/redaction"
-	"go.kenn.io/docbank/internal/canonical"
+
 	"go.kenn.io/docbank/internal/redactiontest"
 )
 
@@ -29,13 +29,11 @@ func qualificationRecipe() redaction.Recipe {
 
 func TestPDFiumLocalRender(t *testing.T) {
 	pdf := redactiontest.PDF(t, []string{"synthetic page"}, "synthetic qualification")
-	engine, err := NewPDFium(qualificationRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, qualificationRecipe())
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	page := redaction.Page{Number: 1, FrameSHA256: digest([]byte("frame")), Width: 85000, Height: 110000}
-	raster, err := engine.Render(t.Context(), Source{t.TempDir(),
+	raster := mustRender(t, engine, Source{t.TempDir(),
 		bytes.NewReader(pdf), int64(len(pdf)), digest(pdf)}, page, qualificationRecipe())
-	require.NoError(t, err)
 	require.Equal(t, image.Rect(0, 0, 2550, 3300), raster.Pixels.Bounds())
 	require.Equal(t, 300, raster.DPI)
 	require.Equal(t, page, raster.Page)
@@ -83,8 +81,7 @@ func TestFreshWriterUsesInchTenThousandGeometry(t *testing.T) {
 	artifact := unicodeArtifact(t)
 	artifact.Page.Width, artifact.Page.Height = 85000, 110000
 	artifact.Layout.Source, artifact.Layout.Output = artifact.Page, artifact.Page
-	layout, err := canonical.Marshal(artifact.Layout)
-	require.NoError(t, err)
+	layout := mustCanonical(t, artifact.Layout)
 	artifact.LayoutSHA256 = digest(layout)
 	img := image.NewNRGBA(image.Rect(0, 0, 2550, 3300))
 	for i := 3; i < len(img.Pix); i += 4 {
@@ -164,11 +161,9 @@ func unicodeArtifact(tb testing.TB) PageArtifact {
 	require.NoError(tb, png.Encode(&encoded, img))
 	data := bytes.Clone(encoded.Bytes())
 	layout := redaction.PageLayout{Source: page, Output: page}
-	layoutJSON, err := canonical.Marshal(layout)
-	require.NoError(tb, err)
+	layoutJSON := mustCanonical(tb, layout)
 	endorsements := []redaction.Endorsement{}
-	endorsementsJSON, err := canonical.Marshal(endorsements)
-	require.NoError(tb, err)
+	endorsementsJSON := mustCanonical(tb, endorsements)
 	return PageArtifact{Page: page, PNGSHA256: digest(data), ResolvedSHA256: digest([]byte("sanitized plan")),
 		EndorsementsSHA256: digest(endorsementsJSON), LayoutSHA256: digest(layoutJSON), PNGSize: int64(len(data)),
 		OpenPNG: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }, Runs: runs, Layout: layout, Endorsements: endorsements}

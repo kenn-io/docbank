@@ -14,7 +14,7 @@ func TestMediaMutationsWaitForMaintenance(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
 			gate := &observedMutationGate{workerTestGate: newWorkerTestGate(), arrived: make(chan struct{}, 1)}
-			service, err := NewService(t.Context(), ServiceConfig{
+			service := mustService(t, ServiceConfig{
 				Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: gate,
 				SpoolDirectory: t.TempDir(), Principal: "daemon:operator", MediaTokenKey: [32]byte{1},
 				MediaOrigins: map[string]MediaOriginPolicy{"synthetic": {
@@ -24,12 +24,10 @@ func TestMediaMutationsWaitForMaintenance(t *testing.T) {
 					RetainedClasses: []string{"recording_bytes"}, ReferencePrefixes: []string{"https://recordings.invalid/"},
 				}},
 			})
-			require.NoError(t, err)
-			retained, err := service.SubmitRemoteRecording(t.Context(), RemoteRecordingRequest{
+			retained := mustSubmitRecording(t, service, RemoteRecordingRequest{
 				OperationID: "00000000-0000-4000-8000-000000000501", ReferenceURL: "https://recordings.invalid/call",
 				Occurrence: MediaOccurrenceInput{Ref: "call", Revision: "1"},
 			})
-			require.NoError(t, err)
 			mutate := func(ctx context.Context) (MediaReceipt, error) {
 				const operationID = "00000000-0000-4000-8000-000000000502"
 				switch operation {

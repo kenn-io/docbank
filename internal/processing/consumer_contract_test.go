@@ -374,7 +374,7 @@ func consumerVectorFixture(t *testing.T, documents []consumerCorpusDocument) (do
 		Query:    document.ModelInputEncoder{Mode: document.ModelInputModeText, Template: "query: {{content}}"},
 	})
 	require.NoError(t, err)
-	descriptor, err := document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{ID: "synthetic-consumer",
+	descriptor := mustEmbeddingDescriptor(t, document.EmbeddingDescriptor{ID: "synthetic-consumer",
 		ContractVersion: document.EmbeddingProviderContractVersion, PolicyFingerprint: strings.Repeat("a", 64),
 		TrustBoundary: document.EmbeddingTrustLocalProcess, Model: "synthetic", ModelRevision: "v1",
 		Dimension: 2, Metric: document.VectorMetricCosine, Normalization: document.VectorNormalizationUnitLength,
@@ -382,7 +382,6 @@ func consumerVectorFixture(t *testing.T, documents []consumerCorpusDocument) (do
 		InputKinds:      []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile},
 		CompatibilityID: contract.CompatibilityID, SupportsTextQuery: true, ModelInput: contract,
 		SupportedRequestModes: []document.ModelInputMode{document.ModelInputModeText}})
-	require.NoError(t, err)
 	inputKeys := make([]string, len(documents))
 	inputChecksums := make([]string, len(documents))
 	vectors := make([][]float32, len(documents))

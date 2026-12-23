@@ -122,8 +122,7 @@ func TestRenderLaneLibreOfficeRoute(t *testing.T) {
 			})
 			require.NoError(t, err)
 			defer func() { require.NoError(t, prepared.Release()) }()
-			authorization, err := policy.Authorize(syntheticManifest(t, policy, true), testCase.id)
-			require.NoError(t, err)
+			authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), testCase.id)
 			var uploaded []byte
 			var handlerErr error
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -145,8 +144,7 @@ func TestRenderLaneLibreOfficeRoute(t *testing.T) {
 			}))
 			defer server.Close()
 			client := newServerClient(t, server, policy, ClientConfig{MaxRetries: 0})
-			result, err := client.Process(t.Context(), prepared, authorization)
-			require.NoError(t, err)
+			result := mustProcess(t, client, prepared, authorization)
 			require.NoError(t, handlerErr)
 			require.NotNil(t, result.ConversionReceipt)
 			pages, err := media.CountPDFPages(t.Context(), uploaded)
@@ -331,8 +329,7 @@ func TestDOCXLibreOfficeRoute(t *testing.T) {
 			require.NoError(t, err)
 			defer func() { require.NoError(t, prepared.Release()) }()
 			manifest := syntheticManifest(t, policy, true)
-			authorization, err := policy.Authorize(manifest, "docx")
-			require.NoError(t, err)
+			authorization := mustAuthorize(t, policy, manifest, "docx")
 			var uploaded []byte
 			var handlerErr error
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -354,8 +351,7 @@ func TestDOCXLibreOfficeRoute(t *testing.T) {
 			}))
 			defer server.Close()
 			client := newServerClient(t, server, policy, ClientConfig{MaxRetries: 0})
-			result, err := client.Process(t.Context(), prepared, authorization)
-			require.NoError(t, err)
+			result := mustProcess(t, client, prepared, authorization)
 			require.NoError(t, handlerErr)
 			require.NotNil(t, result.ConversionReceipt)
 			pages, err := media.CountPDFPages(t.Context(), uploaded)

@@ -17,8 +17,7 @@ import (
 func albumAsset(t *testing.T, s *Store, name string) PhotoAsset {
 	t.Helper()
 	node := browsePhotoNode(t, s, name, browseHash(name), "image/jpeg")
-	asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
-	require.NoError(t, err)
+	asset := mustAssetOf(t, s, node.ID)
 	return asset
 }
 
@@ -29,12 +28,10 @@ func checkPhotoSetLifecycle(t *testing.T, newStore func(*testing.T) *Store) {
 	ctx := t.Context()
 	a := albumAsset(t, s, "first.jpg")
 	b := albumAsset(t, s, "second.jpg")
-	set, err := s.CreatePhotoSet(ctx, "Holiday")
-	require.NoError(t, err)
-	set, err = s.ChangePhotoSetMembers(ctx, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: []string{a.ID, b.ID, a.ID}})
-	require.NoError(t, err)
+	set := mustCreatePhotoSet(t, s, "Holiday")
+	set = mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: []string{a.ID, b.ID, a.ID}})
 	require.Equal(t, int64(2), set.Revision)
-	_, err = s.ChangePhotoSetMembers(ctx, set.ID, 1, false, PhotoSetSelection{AssetIDs: []string{a.ID}})
+	_, err := s.ChangePhotoSetMembers(ctx, set.ID, 1, false, PhotoSetSelection{AssetIDs: []string{a.ID}})
 	require.ErrorIs(t, err, ErrStaleRevision)
 	cover := &a.ID
 	set, err = s.UpdatePhotoSet(ctx, set.ID, set.Revision, new("Trip"), new(true), &cover)
@@ -54,8 +51,7 @@ func checkPhotoSetLifecycle(t *testing.T, newStore func(*testing.T) *Store) {
 	copyIDs, err := photoSetMemberIDs(ctx, s.db, duplicate.ID)
 	require.NoError(t, err)
 	require.Equal(t, ids, copyIDs)
-	set, err = s.ChangePhotoSetMembers(ctx, set.ID, set.Revision, false, PhotoSetSelection{AssetIDs: []string{a.ID}})
-	require.NoError(t, err)
+	set = mustChangeMembers(t, s, set.ID, set.Revision, false, PhotoSetSelection{AssetIDs: []string{a.ID}})
 	require.Nil(t, set.CoverAssetID)
 	deleted, err := s.DeletePhotoSet(ctx, set.ID, set.Revision)
 	require.NoError(t, err)
@@ -67,8 +63,7 @@ func checkPhotoSetLifecycle(t *testing.T, newStore func(*testing.T) *Store) {
 	require.Len(t, albums, 1)
 	require.Equal(t, duplicate.ID, albums[0].ID)
 	for _, asset := range []PhotoAsset{a, b} {
-		actual, err := s.PhotoAssetByID(ctx, asset.ID)
-		require.NoError(t, err)
+		actual := mustAsset(t, s, asset.ID)
 		require.Equal(t, asset, actual)
 	}
 	require.NoError(t, validatePhotoMetadataState(ctx, s.db, currentStorageSchemaVersion, s.postgresSchema != ""))
@@ -79,8 +74,7 @@ func TestPhotoSetSelectionRollback(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	a := albumAsset(t, s, "selected.jpg")
-	set, err := s.CreatePhotoSet(ctx, "Selection")
-	require.NoError(t, err)
+	set := mustCreatePhotoSet(t, s, "Selection")
 	for _, selection := range []PhotoSetSelection{
 		{}, {AssetIDs: []string{a.ID, "00000000-0000-4000-8000-000000000001"}},
 		{AssetIDs: []string{a.ID}, Query: new(snapshotTestQuery(t, `{}`))},
@@ -90,8 +84,7 @@ func TestPhotoSetSelectionRollback(t *testing.T) {
 	} {
 		_, err := s.ChangePhotoSetMembers(ctx, set.ID, set.Revision, true, selection)
 		require.Error(t, err)
-		actual, err := s.PhotoSet(ctx, set.ID, "")
-		require.NoError(t, err)
+		actual := mustPhotoSet(t, s, set.ID, "")
 		require.Zero(t, actual.MemberCount)
 		require.Equal(t, set.Revision, actual.Revision)
 	}
@@ -101,8 +94,7 @@ func TestPhotoSetMembersRejectOversizeSelectionAsAlbumError(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	set, err := s.CreatePhotoSet(ctx, "Oversize")
-	require.NoError(t, err)
+	set := mustCreatePhotoSet(t, s, "Oversize")
 	ids := make([]string, maxBatchTagTargets+1)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
@@ -139,14 +131,11 @@ func TestPhotoSetQueryReceiptsCoverCompleteLargeScope(t *testing.T) {
 		}
 		return nil
 	}))
-	set, err := s.CreatePhotoSet(ctx, "Large")
-	require.NoError(t, err)
+	set := mustCreatePhotoSet(t, s, "Large")
 	value := snapshotTestQuery(t, `{}`)
-	set, err = s.ChangePhotoSetMembers(ctx, set.ID, set.Revision, true, PhotoSetSelection{Query: &value})
-	require.NoError(t, err)
+	set = mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{Query: &value})
 	require.Equal(t, int64(2), set.Revision)
-	summary, err := s.PhotoSet(ctx, set.ID, "")
-	require.NoError(t, err)
+	summary := mustPhotoSet(t, s, set.ID, "")
 	require.Equal(t, int64(total), summary.MemberCount)
 	rows, err := s.db.QueryContext(ctx, `SELECT before_revision,after_revision,before_json,after_json FROM photo_change_receipts WHERE set_id=? AND operation='set_add'`, set.ID)
 	require.NoError(t, err)
@@ -176,11 +165,9 @@ func TestPhotoSetQueryReceiptsCoverCompleteLargeScope(t *testing.T) {
 	require.NoError(t, rows.Close())
 	require.Equal(t, (total+chunkSize-1)/chunkSize, count)
 	require.Len(t, seen, total)
-	set, err = s.ChangePhotoSetMembers(ctx, set.ID, set.Revision, false, PhotoSetSelection{Query: &value})
-	require.NoError(t, err)
+	set = mustChangeMembers(t, s, set.ID, set.Revision, false, PhotoSetSelection{Query: &value})
 	require.Equal(t, int64(3), set.Revision)
-	summary, err = s.PhotoSet(ctx, set.ID, "")
-	require.NoError(t, err)
+	summary = mustPhotoSet(t, s, set.ID, "")
 	require.Zero(t, summary.MemberCount)
 	require.NoError(t, validatePhotoMetadataState(ctx, s.db, currentStorageSchemaVersion, false))
 }
@@ -189,30 +176,23 @@ func TestPhotoSetBrowseFiltersVisibilityAndCursor(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	set, err := s.CreatePhotoSet(ctx, "Ordered")
-	require.NoError(t, err)
+	set := mustCreatePhotoSet(t, s, "Ordered")
 	var ids []string
 	for i := range 5 {
 		asset := albumAsset(t, s, fmt.Sprintf("photo-%d.jpg", i))
 		ids = append(ids, asset.ID)
 		if i < 4 {
-			node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-			require.NoError(t, err)
+			node := mustNode(t, s, asset.Files[0].NodeID)
 			browsePhotoMetadata(t, s, node, strconv.Itoa(i), photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(fmt.Sprintf("2024-01-%02d", i+1), fmt.Sprintf("2024-01-%02d", i+1), document.SourceMetadataPrecisionDate, document.SourceMetadataTimezoneOmitted, "")))
 		}
 	}
-	set, err = s.ChangePhotoSetMembers(ctx, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: ids})
-	require.NoError(t, err)
-	otherAlbum, err := s.CreatePhotoSet(ctx, "Shared members")
-	require.NoError(t, err)
-	_, err = s.ChangePhotoSetMembers(ctx, otherAlbum.ID, otherAlbum.Revision, true, PhotoSetSelection{AssetIDs: ids})
-	require.NoError(t, err)
+	set = mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: ids})
+	otherAlbum := mustCreatePhotoSet(t, s, "Shared members")
+	mustChangeMembers(t, s, otherAlbum.ID, otherAlbum.Revision, true, PhotoSetSelection{AssetIDs: ids})
 	for i, id := range ids {
-		_, err := s.db.ExecContext(ctx, `UPDATE photo_set_members SET added_at=? WHERE set_id=? AND asset_id=?`, fmt.Sprintf("2024-02-%02dT00:00:00.000000000Z", i+1), set.ID, id)
-		require.NoError(t, err)
+		mustExec(t, s.db, `UPDATE photo_set_members SET added_at=? WHERE set_id=? AND asset_id=?`, fmt.Sprintf("2024-02-%02dT00:00:00.000000000Z", i+1), set.ID, id)
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET created_at='2024-01-01T00:00:00.000000000Z' WHERE kind='file'`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE nodes SET created_at='2024-01-01T00:00:00.000000000Z' WHERE kind='file'`)
 	for _, sort := range []string{"added_time", "import_time", "capture_time"} {
 		for _, direction := range []string{"asc", "desc"} {
 			request := PhotoBrowseRequest{Query: snapshotTestQuery(t, sprintfPhotoSort(sort, direction)), PageSize: 2}
@@ -221,8 +201,7 @@ func TestPhotoSetBrowseFiltersVisibilityAndCursor(t *testing.T) {
 			var got []string
 			var keys []string
 			for {
-				page, err := s.ListPhotoAssets(ctx, request, boundary)
-				require.NoError(t, err)
+				page := mustBrowse(t, s, request, boundary)
 				require.Equal(t, int64(5), page.Total)
 				for _, item := range page.Items {
 					got = append(got, item.AssetID)
@@ -258,15 +237,13 @@ func TestPhotoSetBrowseFiltersVisibilityAndCursor(t *testing.T) {
 			}
 		}
 	}
-	_, err = s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: snapshotTestQuery(t, sprintfPhotoSort("added_time", "asc"))}, nil)
+	_, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: snapshotTestQuery(t, sprintfPhotoSort("added_time", "asc"))}, nil)
 	require.ErrorIs(t, err, ErrInvalidPhotoQuery)
 	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, sprintfPhotoSort("added_time", "asc")), PageSize: 2}
 	request.Query.Filters.SetIDs = []string{set.ID, set.ID}
-	page, err := s.ListPhotoAssets(ctx, request, nil)
-	require.NoError(t, err)
+	page := mustBrowse(t, s, request, nil)
 	require.NotNil(t, page.Next)
-	other, err := s.CreatePhotoSet(ctx, "Other")
-	require.NoError(t, err)
+	other := mustCreatePhotoSet(t, s, "Other")
 	request.Query.Filters.SetIDs = []string{other.ID}
 	_, err = s.ListPhotoAssets(ctx, request, page.Next)
 	require.ErrorIs(t, err, ErrInvalidPhotoCursor)
@@ -275,32 +252,24 @@ func TestPhotoSetBrowseFiltersVisibilityAndCursor(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidPhotoQuery)
 	for _, id := range []string{other.ID, "00000000-0000-4000-8000-000000000001"} {
 		request.Query.Filters.SetIDs = []string{id}
-		empty, err := s.ListPhotoAssets(ctx, request, nil)
-		require.NoError(t, err)
+		empty := mustBrowse(t, s, request, nil)
 		require.Zero(t, empty.Total)
 		require.Empty(t, empty.Items)
 	}
 	_, err = s.DeletePhotoSet(ctx, other.ID, other.Revision)
 	require.NoError(t, err)
 	request.Query.Filters.SetIDs = []string{other.ID}
-	empty, err := s.ListPhotoAssets(ctx, request, nil)
-	require.NoError(t, err)
+	empty := mustBrowse(t, s, request, nil)
 	require.Zero(t, empty.Total)
 	for _, raw := range []string{`{"filters":{"set_ids":["` + set.ID + `"]}}`, `{"syntax":"advanced","text":"set:` + set.ID + `"}`} {
 		require.Equal(t, int64(5), browsePhotoPage(t, s, raw).Total)
 	}
-	asset, err := s.PhotoAssetByID(ctx, ids[0])
-	require.NoError(t, err)
-	_, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
-	require.NoError(t, err)
-	asset, err = s.PhotoAssetByID(ctx, ids[1])
-	require.NoError(t, err)
-	node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, node.ID, node.Revision)
-	require.NoError(t, err)
-	summary, err := s.PhotoSet(ctx, set.ID, "")
-	require.NoError(t, err)
+	asset := mustAsset(t, s, ids[0])
+	mustExclude(t, s, asset.ID, asset.Revision)
+	asset = mustAsset(t, s, ids[1])
+	node := mustNode(t, s, asset.Files[0].NodeID)
+	mustTrash(t, s, node.ID, node.Revision)
+	summary := mustPhotoSet(t, s, set.ID, "")
 	require.Equal(t, int64(5), summary.MemberCount)
 	require.Equal(t, int64(3), summary.IncludedCount)
 }
@@ -313,27 +282,24 @@ func photoSetCoverScenario(t *testing.T, newStore func(*testing.T) *Store) (*Sto
 	b := albumAsset(t, s, "last.jpg")
 	var recipe string
 	for _, asset := range []PhotoAsset{a, b} {
-		node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-		require.NoError(t, err)
+		node := mustNode(t, s, asset.Files[0].NodeID)
 		grid := visualPreviewRecipe()
 		grid.MaxEdgePixels = 512
 		g, err := s.PublishVisualPreviewGeneration(ctx, node.CurrentVersionID, readyVisualPreviewWithRecipe(t, node.BlobHash, browseHash("preview-"+asset.ID), 9, grid), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
 		require.NoError(t, err)
 		recipe = g.RecipeFingerprint
 	}
-	_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: b.Files[0].ID, Revision: b.Files[0].Revision, Patch: PhotoAuthoredPatch{Rotation: new(90)}}})
-	require.NoError(t, err)
-	set, err := s.CreatePhotoSet(ctx, "Covers")
-	require.NoError(t, err)
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: b.Files[0].ID, Revision: b.Files[0].Revision, Patch: PhotoAuthoredPatch{Rotation: new(90)}}})
+	set := mustCreatePhotoSet(t, s, "Covers")
 	require.NoError(t, s.withLogicalTx(ctx, func(tx *sql.Tx) error {
+		var err error
 		set, err = s.changePhotoSetMembersTx(ctx, tx, set, true, []string{a.ID, b.ID}, []photoSetMemberStamp{
 			{ID: a.ID, AddedAt: "2024-01-01T00:00:00.000000000Z"},
 			{ID: b.ID, AddedAt: "2024-01-02T00:00:00.000000000Z"},
 		})
 		return err
 	}))
-	summary, err := s.PhotoSet(ctx, set.ID, recipe)
-	require.NoError(t, err)
+	summary := mustPhotoSet(t, s, set.ID, recipe)
 	require.Equal(t, b.ID, *summary.EffectiveCoverAssetID)
 	require.Equal(t, 90, summary.CoverRotation)
 	if s.postgresSchema == "" {
@@ -354,36 +320,26 @@ func photoSetCoverScenario(t *testing.T, newStore func(*testing.T) *Store) (*Sto
 		require.Contains(t, strings.Join(plan, "\n"), "SEARCH m USING COVERING INDEX photo_set_members_added (set_id=?)")
 		require.NotContains(t, strings.Join(plan, "\n"), "USE TEMP B-TREE FOR ORDER BY")
 	}
-	wrongRecipe, err := s.PhotoSet(ctx, set.ID, browseHash("old-recipe"))
-	require.NoError(t, err)
+	wrongRecipe := mustPhotoSet(t, s, set.ID, browseHash("old-recipe"))
 	require.Nil(t, wrongRecipe.EffectiveCoverAssetID)
 	cover := &a.ID
-	set, err = s.UpdatePhotoSet(ctx, set.ID, set.Revision, nil, nil, &cover)
+	set, err := s.UpdatePhotoSet(ctx, set.ID, set.Revision, nil, nil, &cover)
 	require.NoError(t, err)
-	summary, err = s.PhotoSet(ctx, set.ID, recipe)
-	require.NoError(t, err)
+	summary = mustPhotoSet(t, s, set.ID, recipe)
 	require.Equal(t, a.ID, *summary.EffectiveCoverAssetID)
-	_, err = s.SetPhotoAssetExcluded(ctx, a.ID, a.Revision, true)
-	require.NoError(t, err)
-	summary, err = s.PhotoSet(ctx, set.ID, recipe)
-	require.NoError(t, err)
+	mustExclude(t, s, a.ID, a.Revision)
+	summary = mustPhotoSet(t, s, set.ID, recipe)
 	require.Equal(t, b.ID, *summary.EffectiveCoverAssetID)
 	require.Equal(t, a.ID, *summary.CoverAssetID)
-	node, err := s.NodeByID(ctx, b.Files[0].NodeID)
-	require.NoError(t, err)
-	_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, browseHash("new-display"), 20, "image/jpeg")
-	require.NoError(t, err)
-	summary, err = s.PhotoSet(ctx, set.ID, recipe)
-	require.NoError(t, err)
+	node := mustNode(t, s, b.Files[0].NodeID)
+	mustReplace(t, s, node.ID, node.Revision, browseHash("new-display"), 20, "image/jpeg")
+	summary = mustPhotoSet(t, s, set.ID, recipe)
 	require.Nil(t, summary.EffectiveCoverAssetID)
-	deleted, err := s.CreatePhotoSet(ctx, "Deleted")
-	require.NoError(t, err)
+	deleted := mustCreatePhotoSet(t, s, "Deleted")
 	_, err = s.DeletePhotoSet(ctx, deleted.ID, deleted.Revision)
 	require.NoError(t, err)
-	empty, err := s.PhotoAssetByID(ctx, a.ID)
-	require.NoError(t, err)
-	_, err = s.DetachPhotoFile(ctx, empty.ID, empty.Revision, empty.Files[0].ID, PhotoDetachOptions{})
-	require.NoError(t, err)
+	empty := mustAsset(t, s, a.ID)
+	mustDetach(t, s, empty.ID, empty.Revision, empty.Files[0].ID, PhotoDetachOptions{})
 	return s, set, a
 }
 
@@ -413,29 +369,20 @@ func checkPhotoSetSelectionMatchesGroupedAndCollapsedBrowse(t *testing.T, open f
 	ctx := t.Context()
 	raw := browsePhotoNode(t, s, "capture.raw", browseHash("raw-member"), "application/octet-stream")
 	jpeg := browsePhotoNode(t, s, "capture.jpg", browseHash("jpeg-member"), "image/jpeg")
-	jpegAsset, err := s.PhotoAssetForNode(ctx, jpeg.ID)
-	require.NoError(t, err)
-	_, err = s.DetachPhotoFile(ctx, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
-	require.NoError(t, err)
-	pair, err := s.PromotePhotoNode(ctx, raw.ID, nil, PhotoRoleRAW, "")
-	require.NoError(t, err)
-	pair, err = s.AttachPhotoFile(ctx, pair.ID, pair.Revision, jpeg.ID, PhotoRoleImage, nil)
-	require.NoError(t, err)
+	jpegAsset := mustAssetOf(t, s, jpeg.ID)
+	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
+	pair := mustPromote(t, s, raw.ID, nil, PhotoRoleRAW, "")
+	pair = mustAttach(t, s, pair.ID, pair.Revision, jpeg.ID, PhotoRoleImage, nil)
 	browsePhotoMetadata(t, s, raw, "raw-camera", photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Camera A")))
 	browsePhotoMetadata(t, s, jpeg, "jpeg-lens", photoMetadataField("image.exif.lens_model", "image.exif", "LensModel", photoString("Lens B")))
 	hash := browseHash("duplicate")
 	outside := browsePhotoNode(t, s, "outside.jpg", hash, "image/jpeg")
 	inside := browsePhotoNode(t, s, "inside.jpg", hash, "image/jpeg")
-	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, outside.ID)
-	require.NoError(t, err)
-	asset, err := s.PhotoAssetForNode(ctx, inside.ID)
-	require.NoError(t, err)
-	scope, err := s.CreatePhotoSet(ctx, "Selected")
-	require.NoError(t, err)
-	scope, err = s.ChangePhotoSetMembers(ctx, scope.ID, scope.Revision, true, PhotoSetSelection{AssetIDs: []string{asset.ID}})
-	require.NoError(t, err)
-	_, err = s.CreateSavedQuery(ctx, "Camera", "", SavedQueryKindQuery, []byte(`{"filters":{"cameras":["Camera A"]}}`))
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, outside.ID)
+	asset := mustAssetOf(t, s, inside.ID)
+	scope := mustCreatePhotoSet(t, s, "Selected")
+	scope = mustChangeMembers(t, s, scope.ID, scope.Revision, true, PhotoSetSelection{AssetIDs: []string{asset.ID}})
+	mustSavedQuery(t, s, "Camera", []byte(`{"filters":{"cameras":["Camera A"]}}`))
 	for _, text := range []string{
 		`{"syntax":"advanced","text":"extension:jpg AND camera:\"Camera A\""}`,
 		`{"filters":{"lenses":["Lens B"]}}`,
@@ -444,16 +391,13 @@ func checkPhotoSetSelectionMatchesGroupedAndCollapsedBrowse(t *testing.T, open f
 		`{"filters":{"set_ids":["` + scope.ID + `"],"collapse_duplicates":true},"sort":{"field":"added_time","direction":"desc"}}`,
 	} {
 		value := snapshotTestQuery(t, text)
-		page, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: value}, nil)
-		require.NoError(t, err)
+		page := mustBrowse(t, s, PhotoBrowseRequest{Query: value}, nil)
 		want := make([]string, 0, len(page.Items))
 		for _, row := range page.Items {
 			want = append(want, row.AssetID)
 		}
-		set, err := s.CreatePhotoSet(ctx, "Selection")
-		require.NoError(t, err)
-		set, err = s.ChangePhotoSetMembers(ctx, set.ID, set.Revision, true, PhotoSetSelection{Query: &value})
-		require.NoError(t, err)
+		set := mustCreatePhotoSet(t, s, "Selection")
+		set = mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{Query: &value})
 		ids, err := photoSetMemberIDs(ctx, s.db, set.ID)
 		require.NoError(t, err)
 		require.ElementsMatch(t, want, ids, text)

@@ -907,7 +907,7 @@ func (files *filesystemIngest) addOne(
 		}
 	}
 	files.pending = append(files.pending, file)
-	if len(files.pending) < 32 {
+	if len(files.pending) < localBatchSize {
 		return nil
 	}
 	return files.flush(ctx, rep, progress)

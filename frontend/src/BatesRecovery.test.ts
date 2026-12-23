@@ -7,25 +7,10 @@ import {
   recoveryJSON as json,
 } from "./bates-recovery.test-fixtures.js";
 
-beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
-});
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 function deferredResponse() {
   let resolve!: (value: Response) => void;
@@ -82,8 +67,8 @@ it("downloads the stamped candidate's allocation and reports a refused ticket", 
     if (url.includes("/candidates?")) return json({ items: [candidate] });
     if (url.endsWith(candidate.allocation_id)) return json(receipt);
     if (url.endsWith("/download"))
-      return new Response(
-        JSON.stringify({ detail: "Synthetic ticket refused", code: "not_found" }),
+      return Response.json(
+        { detail: "Synthetic ticket refused", code: "not_found" },
         { status: 404 },
       );
     return json({ items: [], total: 0 });
@@ -130,7 +115,7 @@ it.each(["new search", "clear"])("discards an obsolete response after %s", async
 it("reports failed search and closes on session expiry", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     if (String(input).includes("/candidates?"))
-      return new Response(JSON.stringify({ detail: "Session expired" }), { status: 401 });
+      return Response.json({ detail: "Session expired" }, { status: 401 });
     return json({ items: [], total: 0 });
   });
   const callbacks = mount();
@@ -147,7 +132,7 @@ it("keeps lookup usable after a history failure", async () => {
     if (url.includes("/candidates?")) return json({ items: [candidate] });
     if (url.endsWith(candidate.allocation_id)) return json(recoveryReceipt());
     if (url.startsWith("/api/v1/bates/exports?"))
-      return new Response(JSON.stringify({ detail: "History unavailable" }), { status: 503 });
+      return Response.json({ detail: "History unavailable" }, { status: 503 });
     return json({ items: [], total: 0 });
   });
   mount();

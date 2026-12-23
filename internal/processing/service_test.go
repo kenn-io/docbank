@@ -36,12 +36,8 @@ func TestRenditionReadinessPreservesMalformedJSONForPlaintext(t *testing.T) {
 	var portable document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(stored.CanonicalProfile, &portable))
 	profile := configuredProfile{portable: portable, record: stored, provider: provider}
-	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewBufferString("{broken"))
-	require.NoError(t, err)
-	node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "broken.json", written.Hash, written.Size, "application/json", processingBlobPhysical(t, written))
-	require.NoError(t, err)
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
-	require.NoError(t, err)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "broken.json", []byte("{broken"), "application/json")
+	version := mustVersion(t, fixture.catalog, node.CurrentVersionID)
 	capability, err := inspectRenditionSource(t.Context(), fixture.blobs, node, version, profile, false)
 	require.NoError(t, err)
 	require.False(t, capability.Eligible)
@@ -56,18 +52,13 @@ func TestProcessingServiceRefusesUnsupportedFormatBeforeEnqueue(t *testing.T) {
 	var profile document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(stored.CanonicalProfile, &profile))
 	profile.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
 		Profiles: map[string]ProfileConfig{"pdf": {Profile: profile, RenditionProvider: provider}},
 	})
-	require.NoError(t, err)
-	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewBufferString("synthetic text"))
-	require.NoError(t, err)
-	node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "notes.txt", written.Hash, written.Size, "text/plain", processingBlobPhysical(t, written))
-	require.NoError(t, err)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "notes.txt", []byte("synthetic text"), "text/plain")
 	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "pdf"}
-	plan, err := service.Plan(t.Context(), selector)
-	require.NoError(t, err)
+	plan := mustPlan(t, service, selector)
 	require.Equal(t, string(media.CapabilityReasonUnsupported), plan.RenditionIneligibleReason)
 	job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.ErrorIs(t, err, ErrSourceIneligible)
@@ -209,8 +200,7 @@ func embeddingServiceFixture(t *testing.T, fixture publicationFixture, fake *emb
 	require.NoError(t, err)
 	var portable document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &portable))
-	_, fingerprints, err := document.CanonicalProfile(portable)
-	require.NoError(t, err)
+	_, fingerprints := mustCanonicalProfile(t, portable)
 	profile := configuredProfile{vectorSpaces: fingerprints.VectorSpace, portable: portable, record: request.Profile,
 		embedders:         map[string]document.EmbeddingProvider{request.BindingID: provider},
 		embeddingRuntimes: map[string]*ProviderEmbeddingRuntime{request.BindingID: runtime}}
@@ -233,40 +223,28 @@ func TestProcessingServiceHoldBlocksRerun(t *testing.T) {
 		config := ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
 			Principal: original.Authorization.Principal, Scope: original.Authorization.Scope,
 			Profiles: map[string]ProfileConfig{"direct": {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{original.BindingID: provider}, EmbeddingClassifiers: map[string]func(error) (EmbeddingProviderFailure, time.Duration){original.BindingID: func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 }}}}}
-		service, err := NewService(t.Context(), config)
-		require.NoError(t, err)
-		version, err := fixture.catalog.ContentVersionByID(t.Context(), original.ContentVersionID)
-		require.NoError(t, err)
+		service := mustService(t, config)
+		version := mustVersion(t, fixture.catalog, original.ContentVersionID)
 		selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
-		plan, err := service.Plan(t.Context(), selector)
-		require.NoError(t, err)
-		completedJob, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-		require.NoError(t, err)
-		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), completedJob.EmbeddingJobIDs[0])
-		require.NoError(t, err)
+		plan := mustPlan(t, service, selector)
+		completedJob := mustStart(t, service, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		status := mustEmbeddingJob(t, fixture.catalog, completedJob.EmbeddingJobIDs[0])
 		require.Equal(t, "completed", status.State)
 		fake.runtime.failures[original.BindingID] = []error{nil, errors.New("synthetic credential denied")}
 		completedSelector, completedPlan := selector, plan
-		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
-		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "refused.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
-		require.NoError(t, err)
+		receipt := mustWriteBlob(t, fixture.blobs, bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
+		node := mustFile(t, fixture.catalog, fixture.catalog.RootID(), "refused.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
 		selector = Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "direct"}
-		plan, err = service.Plan(t.Context(), selector)
-		require.NoError(t, err)
-		_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		plan = mustPlan(t, service, selector)
+		_, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 		require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
 		require.Equal(t, 2, fake.runtime.calls())
 		config.EmbeddingHoldsFrom = service
-		candidate, err := NewService(t.Context(), config)
-		require.NoError(t, err)
-		receipt, err = fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
-		require.NoError(t, err)
-		node, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "candidate.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
-		require.NoError(t, err)
+		candidate := mustService(t, config)
+		receipt = mustWriteBlob(t, fixture.blobs, bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
+		node = mustFile(t, fixture.catalog, fixture.catalog.RootID(), "candidate.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
 		selector = Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "direct"}
-		plan, err = candidate.Plan(t.Context(), selector)
-		require.NoError(t, err)
+		plan = mustPlan(t, candidate, selector)
 		announced := false
 		_, err = candidate.StartWithProgress(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}, func(Job) { announced = true })
 		require.ErrorIs(t, err, ErrEmbeddingAuthorizationHeld)
@@ -296,8 +274,7 @@ func TestProcessingServiceWaitsForEmbeddingRetryAndHonorsCancellation(t *testing
 		var clockOffset atomic.Int64
 		clockOffset.Store(int64(time.Second))
 		service.clock = func() time.Time { return time.Now().UTC().Add(time.Duration(clockOffset.Load())) }
-		version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
-		require.NoError(t, err)
+		version := mustVersion(t, fixture.catalog, request.ContentVersionID)
 		ctx, cancel := context.WithCancel(t.Context())
 		var jobs []string
 		var runErr error
@@ -310,8 +287,7 @@ func TestProcessingServiceWaitsForEmbeddingRetryAndHonorsCancellation(t *testing
 		<-exhausted
 		// The service now polls the job through its retry backoff.
 		synctest.Wait()
-		statuses, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), version.ID, profile.record.Fingerprint)
-		require.NoError(t, err)
+		statuses := mustEmbeddingJobs(t, fixture.catalog, version.ID, profile.record.Fingerprint)
 		var pendingID string
 		for _, status := range statuses {
 			if status.State == "retry_wait" {
@@ -328,8 +304,7 @@ func TestProcessingServiceWaitsForEmbeddingRetryAndHonorsCancellation(t *testing
 		retried, err := service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
 		require.NoError(t, err)
 		require.Equal(t, jobs, retried)
-		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), jobs[0])
-		require.NoError(t, err)
+		status := mustEmbeddingJob(t, fixture.catalog, jobs[0])
 		require.Equal(t, "completed", status.State)
 	})
 }
@@ -344,13 +319,11 @@ func TestProcessingServiceReturnsAfterEmbeddingRetryBudget(t *testing.T) {
 			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
 		}
 		profile, service := embeddingServiceFixture(t, fixture, fake, request, fake.runtime.Classify)
-		version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
-		require.NoError(t, err)
+		version := mustVersion(t, fixture.catalog, request.ContentVersionID)
 		jobIDs, err := service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
 		require.NoError(t, err)
 		require.Len(t, jobIDs, 1)
-		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), jobIDs[0])
-		require.NoError(t, err)
+		status := mustEmbeddingJob(t, fixture.catalog, jobIDs[0])
 		require.Equal(t, "retry_wait", status.State)
 		require.Equal(t, store.EmbeddingJobMaxClaims, status.ClaimCount)
 		require.Equal(t, store.EmbeddingFailureProviderUnavailable, status.FailureCode)
@@ -374,21 +347,17 @@ func checkProcessingServiceCompletesEmbeddingAfterWorkerStops(t *testing.T, make
 	profile.RetentionDisclosure.RetainSanitizedMarkdown = false
 	profile.RetentionDisclosure.RetainProviderMarkdown = false
 	provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: original.BindingID, descriptor: original.Descriptor}
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(),
 		Principal: original.Authorization.Principal, Scope: original.Authorization.Scope,
 		Profiles: map[string]ProfileConfig{"direct": {Profile: profile,
 			EmbeddingProviders: map[string]document.EmbeddingProvider{original.BindingID: provider}}}})
-	require.NoError(t, err)
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), original.ContentVersionID)
-	require.NoError(t, err)
+	version := mustVersion(t, fixture.catalog, original.ContentVersionID)
 	selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
-	plan, err := service.Plan(t.Context(), selector)
-	require.NoError(t, err)
+	plan := mustPlan(t, service, selector)
 	job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.NoError(t, err, "foreground processing must progress without a background worker")
-	status, err := service.Status(t.Context(), job.ID)
-	require.NoError(t, err)
+	status := mustStatus(t, service, job.ID)
 	require.Equal(t, "completed", status.State)
 	require.Equal(t, 1, status.CompletedBindings)
 	space := service.profiles["direct"].vectorSpaces[original.BindingID]
@@ -419,16 +388,13 @@ func TestProcessingServiceAnnouncesFirstEmbeddingBeforeLaterEnqueues(t *testing.
 				profile.Embeddings = append(profile.Embeddings, binding)
 				providers[name] = provider
 			}
-			service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+			service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 				Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(),
 				Principal: original.Authorization.Principal, Scope: original.Authorization.Scope,
 				Profiles: map[string]ProfileConfig{"direct": {Profile: profile, EmbeddingProviders: providers}}})
-			require.NoError(t, err)
-			version, err := fixture.catalog.ContentVersionByID(t.Context(), original.ContentVersionID)
-			require.NoError(t, err)
+			version := mustVersion(t, fixture.catalog, original.ContentVersionID)
 			selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
-			plan, err := service.Plan(t.Context(), selector)
-			require.NoError(t, err)
+			plan := mustPlan(t, service, selector)
 			var grants []store.ProcessingConsentGrantRequest
 			for _, binding := range profile.Embeddings {
 				if stop == "later-consent-missing" && binding.Name == "third" {
@@ -440,15 +406,14 @@ func TestProcessingServiceAnnouncesFirstEmbeddingBeforeLaterEnqueues(t *testing.
 					InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
 				})
 			}
-			_, err = fixture.catalog.GrantConsentSet(t.Context(), grants)
+			_, err := fixture.catalog.GrantConsentSet(t.Context(), grants)
 			require.NoError(t, err)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var announced []Job
 			job, err := service.StartWithProgress(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint}, func(job Job) {
 				announced = append(announced, job)
-				jobs, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), version.ID, plan.ProfileFingerprint)
-				require.NoError(t, err)
+				jobs := mustEmbeddingJobs(t, fixture.catalog, version.ID, plan.ProfileFingerprint)
 				require.Len(t, jobs, 1, "the first durable binding must be announced before later enqueues")
 				if stop == "request-canceled" {
 					cancel()
@@ -492,13 +457,10 @@ func TestProcessingServiceCoverageBeforeProfileRegistration(t *testing.T) {
 	service := &Service{catalog: fixture.catalog, profiles: map[string]configuredProfile{
 		"private": {portable: profile, record: record},
 	}}
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-	require.NoError(t, err)
-	trashed, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "trashed.pdf",
+	version := mustVersion(t, fixture.catalog, fixture.versionID)
+	trashed := mustFile(t, fixture.catalog, fixture.catalog.RootID(), "trashed.pdf",
 		version.BlobHash, version.Size, version.MimeType)
-	require.NoError(t, err)
-	_, _, err = fixture.catalog.Trash(t.Context(), trashed.ID, -1)
-	require.NoError(t, err)
+	mustTrash(t, fixture.catalog, trashed.ID, -1)
 	fence := SourceFence{VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{
 		version.ID, trashed.CurrentVersionID, "00000000-0000-4000-8000-000000000001",
 	}}
@@ -513,8 +475,7 @@ func TestProcessingServiceCoverageBeforeProfileRegistration(t *testing.T) {
 		require.Equal(t, 1, binding.Unavailable)
 		require.Zero(t, binding.Complete)
 	}
-	_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, -1)
-	require.NoError(t, err)
+	mustTrash(t, fixture.catalog, version.NodeID, -1)
 	coverage, err = service.Coverage(t.Context(), "private", fence)
 	require.NoError(t, err)
 	for _, binding := range coverage.Embeddings {
@@ -557,8 +518,7 @@ func TestProcessingServiceCoverageMissingClassesTakePrecedenceOverRebuilding(t *
 					portable.Embeddings[i].Activation = document.EmbeddingRequired
 				}
 			}
-			canonical, fingerprints, err := document.CanonicalProfile(portable)
-			require.NoError(t, err)
+			canonical, fingerprints := mustCanonicalProfile(t, portable)
 			request.Profile = store.ProcessingProfileRecord{
 				Fingerprint: fingerprints.Profile, CanonicalProfile: canonical,
 				RenditionRequestFingerprint:    fingerprints.RenditionRequest,
@@ -575,16 +535,14 @@ func TestProcessingServiceCoverageMissingClassesTakePrecedenceOverRebuilding(t *
 			request.InputGeneration.ProcessingProfileFingerprint = fingerprints.Profile
 			request.Authorization.ProfileFingerprint = fingerprints.Profile
 			// Enqueue registers the new profile before its consent check.
-			_, err = fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
+			_, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
 			require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
-			_, err = fixture.catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{
+			mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{
 				Principal: request.Authorization.Principal, Scope: request.Authorization.Scope,
 				ProfileFingerprint: fingerprints.Profile, DisclosureFingerprint: request.Authorization.DisclosureFingerprint,
 				InputClasses: request.Authorization.InputClasses, RetainedArtifactClasses: request.Authorization.RetainedArtifactClasses,
 			})
-			require.NoError(t, err)
-			_, err = fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
-			require.NoError(t, err)
+			mustEnqueueEmbedding(t, fixture.catalog, request)
 			service := &Service{catalog: fixture.catalog, profiles: map[string]configuredProfile{
 				"private": {portable: portable, record: request.Profile},
 			}}
@@ -632,27 +590,23 @@ func TestProcessingServiceRejectsRevokedRenditionWaiter(t *testing.T) {
 	profile := workerProcessingProfile(t, provider.Descriptor())
 	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
 	grantWorkerConsent(t, fixture.catalog, request)
-	job, published, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
+	job, published := mustEnqueueRendition(t, fixture.catalog, request)
 	request.Authorization.Principal = "operator:revoked"
 	grantWorkerConsent(t, fixture.catalog, request)
-	_, rejected, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
-	_, err = fixture.catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{
+	_, rejected := mustEnqueueRendition(t, fixture.catalog, request)
+	_, err := fixture.catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{
 		Principal: request.Authorization.Principal, Scope: request.Authorization.Scope,
 	})
 	require.NoError(t, err)
-	worker, err := NewRenditionWorker(RenditionWorkerConfig{
+	worker := mustRenditionWorker(t, RenditionWorkerConfig{
 		Catalog: fixture.catalog, Blobs: fixture.blobs, Runtime: workerRuntime{provider: provider},
 		Gate: newTestOperationGate(), Owner: "rendition-waiter-test",
 		LeaseDuration: time.Minute, IdleDelay: time.Millisecond,
 	})
-	require.NoError(t, err)
 	processed, err := worker.RunJob(t.Context(), job.ID)
 	require.NoError(t, err)
 	require.True(t, processed)
-	current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
-	require.NoError(t, err)
+	current := mustRenditionJob(t, fixture.catalog, job.ID)
 	require.Equal(t, store.RenditionJobCompleted, current.State)
 	service := &Service{catalog: fixture.catalog}
 	result, err := service.renditionResult(t.Context(), published.ID)
@@ -689,23 +643,18 @@ func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 					configured.EmbeddingClassifiers = map[string]func(error) (EmbeddingProviderFailure, time.Duration){original.BindingID: func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 }}
 					config.Profiles["direct"] = configured
 				}
-				service, err := NewService(t.Context(), config)
-				require.NoError(t, err)
-				version, err := fixture.catalog.ContentVersionByID(t.Context(), original.ContentVersionID)
-				require.NoError(t, err)
+				service := mustService(t, config)
+				version := mustVersion(t, fixture.catalog, original.ContentVersionID)
 				selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
-				plan, err := service.Plan(t.Context(), selector)
-				require.NoError(t, err)
+				plan := mustPlan(t, service, selector)
 				if phase != "missing" {
 					var expiry *time.Time
 					if phase == "expired-before" || phase == "expired-during" {
 						expiry = new(time.Now().Add(2 * time.Second))
 					}
-					_, err = service.GrantConsent(t.Context(), ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, ExpiresAt: expiry})
-					require.NoError(t, err)
+					mustServiceConsent(t, service, ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, ExpiresAt: expiry})
 					if phase == "revoked" {
-						_, err = service.RevokeConsent(t.Context())
-						require.NoError(t, err)
+						mustServiceRevoke(t, service)
 					}
 					if phase == "expired-before" {
 						time.Sleep(time.Until(*expiry) + time.Second)
@@ -878,28 +827,24 @@ func TestProcessingServiceCoverageReportsRebuildWhilePreviousGenerationServes(t 
 	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &portable, json.RejectUnknownMembers(true)))
 	portable.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
 	gate := newWorkerTestGate()
-	service, err := NewService(t.Context(), ServiceConfig{
+	service := mustService(t, ServiceConfig{
 		Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: gate,
 		SpoolDirectory: filepath.Join(t.TempDir(), "spool"),
 		Profiles: map[string]ProfileConfig{"private": {
 			Profile: portable, RenditionProvider: provider,
 		}},
 	})
-	require.NoError(t, err)
 	profile = service.profiles["private"].record
 	fixture.profile = profile
-	publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-	require.NoError(t, err)
-	_, err = publisher.PublishRendition(t.Context(), fixture.stage(t,
+	publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
+	mustPublishRendition(t, publisher, fixture.stage(t,
 		publicationIDs{"coverage-old-build", "coverage-old-attachment"},
 		"old searchable evidence", "old markdown",
 	))
-	require.NoError(t, err)
 
 	request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
 	grantWorkerConsent(t, fixture.catalog, request)
-	job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
+	job, _ := mustEnqueueRendition(t, fixture.catalog, request)
 
 	coverage, err := service.Coverage(t.Context(), "private", SourceFence{
 		VaultUID: fixture.catalog.VaultID(), ContentVersionIDs: []string{fixture.versionID},
@@ -950,16 +895,12 @@ func TestProcessingMissingImageBindingCompletesOptionalAndKeepsRequiredPartial(t
 			x.binding.Activation = activation
 			service, original, image := newMixedImageTextProfileService(t, f, x)
 			f.grant(t, service, "mixed")
-			node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "without-preview.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
-			require.NoError(t, err)
+			node := mustFile(t, f.catalog, f.catalog.RootID(), "without-preview.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
 			selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "mixed"}
-			plan, err := service.Plan(t.Context(), selector)
-			require.NoError(t, err)
-			job, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
-			require.NoError(t, err)
+			plan := mustPlan(t, service, selector)
+			job := mustStart(t, service, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
 			require.Len(t, job.EmbeddingJobIDs, 1)
-			sibling, err := f.catalog.EmbeddingJobByID(t.Context(), job.EmbeddingJobIDs[0])
-			require.NoError(t, err)
+			sibling := mustEmbeddingJob(t, f.catalog, job.EmbeddingJobIDs[0])
 			require.Equal(t, original, sibling.BindingID)
 			require.Equal(t, "completed", sibling.State)
 			require.Zero(t, x.fake.runtime.callCount(image))
@@ -968,28 +909,22 @@ func TestProcessingMissingImageBindingCompletesOptionalAndKeepsRequiredPartial(t
 			if activation == document.EmbeddingRequired {
 				expectedState = "partial"
 			}
-			status, err := service.Status(t.Context(), job.ID)
-			require.NoError(t, err)
+			status := mustStatus(t, service, job.ID)
 			require.Equal(t, expectedState, status.State)
 
-			restarted, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs,
+			restarted := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs,
 				Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(),
 				Principal: "synthetic-operator", Scope: "document-processing"})
-			require.NoError(t, err)
-			status, err = restarted.Status(t.Context(), job.ID)
-			require.NoError(t, err)
+			status = mustStatus(t, restarted, job.ID)
 			require.Equal(t, expectedState, status.State)
 
-			_, err = EnsureVisualPreview(t.Context(), f.catalog, f.blobs, node.CurrentVersionID, f.recipe)
+			_, err := EnsureVisualPreview(t.Context(), f.catalog, f.blobs, node.CurrentVersionID, f.recipe)
 			require.NoError(t, err)
-			plan, err = service.Plan(t.Context(), selector)
-			require.NoError(t, err)
-			recovered, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
-			require.NoError(t, err)
+			plan = mustPlan(t, service, selector)
+			recovered := mustStart(t, service, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
 			require.Len(t, recovered.EmbeddingJobIDs, 2)
 			for _, id := range []string{job.ID, recovered.ID} {
-				status, err = service.Status(t.Context(), id)
-				require.NoError(t, err)
+				status = mustStatus(t, service, id)
 				require.Equal(t, "completed", status.State)
 				require.Equal(t, 2, status.CompletedBindings)
 			}
@@ -1001,11 +936,9 @@ func TestImageOnlyStartRefusesMissingPreviewBeforeSavingConsent(t *testing.T) {
 	t.Parallel()
 	f := newPhotoDescriptionFixture(t)
 	x := newImageEmbeddingService(t, f)
-	node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "without-preview.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
-	require.NoError(t, err)
+	node := mustFile(t, f.catalog, f.catalog.RootID(), "without-preview.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
 	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "images"}
-	plan, err := x.service.Plan(t.Context(), selector)
-	require.NoError(t, err)
+	plan := mustPlan(t, x.service, selector)
 	require.Equal(t, "Granting consent automatically queues eligible photos throughout this vault.", plan.Estimate.Scope)
 	require.Equal(t, []string{"byte_length", "content_hash", "detected_media_type"}, plan.Flow[0].RuntimeDisclosure.MetadataClasses)
 	require.True(t, plan.ConsentRequired)
@@ -1016,8 +949,7 @@ func TestImageOnlyStartRefusesMissingPreviewBeforeSavingConsent(t *testing.T) {
 	require.True(t, imageSource)
 	require.NotErrorIs(t, err, ErrConsentSaved)
 	require.Empty(t, job.ID)
-	plan, err = x.service.Plan(t.Context(), selector)
-	require.NoError(t, err)
+	plan = mustPlan(t, x.service, selector)
 	require.True(t, plan.ConsentRequired, "an ineligible image must be refused before saving vault-wide consent")
 	require.Zero(t, x.fake.runtime.callCount(x.binding.Name))
 }
@@ -1032,12 +964,9 @@ func checkProcessingServiceCompletesImageEmbedding(t *testing.T, makeFixture pho
 	f := makeFixture(t)
 	x := newImageEmbeddingService(t, f)
 	selector := Selector{NodeID: f.node.ID, ContentVersionID: f.node.CurrentVersionID, Profile: "images"}
-	plan, err := x.service.Plan(t.Context(), selector)
-	require.NoError(t, err)
-	job, err := x.service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-	require.NoError(t, err)
-	status, err := x.service.Status(t.Context(), job.ID)
-	require.NoError(t, err)
+	plan := mustPlan(t, x.service, selector)
+	job := mustStart(t, x.service, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	status := mustStatus(t, x.service, job.ID)
 	require.Equal(t, "completed", status.State)
 	require.Equal(t, 1, status.CompletedBindings)
 	require.Equal(t, 1, x.fake.runtime.calls())
@@ -1052,8 +981,7 @@ func TestProcessingServiceContinuesAfterHeldBinding(t *testing.T) {
 	fixture, fake, _, request := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile, "later")
 	var portable document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &portable))
-	_, fingerprints, err := document.CanonicalProfile(portable)
-	require.NoError(t, err)
+	_, fingerprints := mustCanonicalProfile(t, portable)
 	profile := configuredProfile{vectorSpaces: fingerprints.VectorSpace, portable: portable, record: request.Profile,
 		embedders: make(map[string]document.EmbeddingProvider), embeddingRuntimes: make(map[string]*ProviderEmbeddingRuntime)}
 	for _, binding := range portable.Embeddings {
@@ -1065,10 +993,9 @@ func TestProcessingServiceContinuesAfterHeldBinding(t *testing.T) {
 	}
 	service := &Service{catalog: fixture.catalog, blobs: fixture.blobs, gate: fake.gate,
 		clock: func() time.Time { return time.Now().UTC().Add(time.Second) }, embeddings: NewEmbeddingRuntimeRegistry()}
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
-	require.NoError(t, err)
+	version := mustVersion(t, fixture.catalog, request.ContentVersionID)
 	fake.runtime.failures[request.BindingID] = []error{errors.New("synthetic refusal")}
-	_, err = service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
+	_, err := service.runEmbeddings(t.Context(), version, profile, request.Authorization.Principal, request.Authorization.Scope, "", nil, processingRunOptions{})
 	require.NoError(t, err)
 	require.Equal(t, 1, fake.runtime.callCount("later"))
 	_, err = fixture.catalog.ActiveVectorIndexGeneration(t.Context(), profile.vectorSpaces["later"])

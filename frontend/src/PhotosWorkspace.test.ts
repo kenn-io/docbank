@@ -77,21 +77,60 @@ vi.mock("./action-events.js", () => ({
 
 const tiles = { tile_url: "", host: "", attribution: "", max_zoom: 19, provider: "off" };
 
+const mapTiles = {
+  tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
+  host: "tiles.example.org",
+  attribution: "Example",
+  max_zoom: 19,
+  provider: "custom",
+};
+
+type OptionalPhotosArguments =
+  ConstructorParameters<typeof Photos> extends [unknown, unknown, ...infer Rest] ? Rest : never;
+
+// Stores and caches built by a test, disposed when it ends.
+const opened: { dispose: () => unknown }[] = [];
+
+function openPhotos(
+  session = "scoped",
+  onauthfailure: (cause: unknown) => void = vi.fn(),
+  ...options: OptionalPhotosArguments
+): Photos {
+  const photos = new Photos(session, onauthfailure, ...options);
+  opened.push(photos);
+  return photos;
+}
+
+// A store that already holds `items`, so the workspace renders them without reading a page.
+function loadedPhotos(items: Photos["items"]): Photos {
+  const photos = openPhotos();
+  photos.items = items;
+  photos.started = true;
+  return photos;
+}
+
+function previewCache(session = "scoped"): PhotoPreviewCache {
+  const cache = new PhotoPreviewCache(session, vi.fn());
+  opened.push(cache);
+  return cache;
+}
+
+// A cache whose previews are never read.
+const idleCache = () => ({ get: vi.fn() }) as unknown as PhotoPreviewCache;
+
+function sizeViewport(height = 800) {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(height);
+}
+
 beforeEach(() => {
   localStorage.setItem("docbank.photoMetadata", "closed");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   stubPhotoTimeline();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  for (const resource of opened.splice(0)) await resource.dispose();
   map.onvisible = undefined;
   map.props = undefined;
   history.replaceState(null, "", "/");
@@ -102,14 +141,12 @@ afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
   new Photos("scoped", vi.fn()).setDensity("comfortable");
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 it.each([false, true])(
   "preserves subsequent scrolling when an interrupted refresh resumes after remount, map=%s",
   async (mapMode) => {
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    sizeViewport(400);
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
       this: HTMLElement,
     ) {
@@ -136,25 +173,19 @@ it.each([false, true])(
           () => new Promise<Response>((resolve) => (finishRefresh = resolve)),
         ),
     );
-    const photos = new Photos("scoped", vi.fn(), false, photoQuery, {
+    const photos = openPhotos("scoped", vi.fn(), false, photoQuery, {
       projection: mapMode ? "map" : undefined,
     });
     photos.items = items;
     photos.total = items.length;
     photos.started = true;
     photos.scrollTop = 500;
-    const cache = new PhotoPreviewCache("scoped", vi.fn());
+    const cache = previewCache();
     const props = {
       photos,
       cache,
       mapMode,
-      tiles: {
-        tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-        host: "tiles.example.org",
-        attribution: "Example",
-        max_zoom: 19,
-        provider: "custom",
-      },
+      tiles: mapTiles,
     };
     const view = render(PhotosWorkspace, props);
     if (mapMode) {
@@ -181,9 +212,7 @@ it.each([false, true])(
       previews: { ...item.previews, grid: { state: "ready", generation_id: "refreshed" } },
     }));
     finishRefresh(
-      new Response(
-        JSON.stringify({ [mapMode ? "map_items" : "items"]: refreshed, total: items.length }),
-      ),
+      Response.json({ [mapMode ? "map_items" : "items"]: refreshed, total: items.length }),
     );
     await waitFor(() => expect(photos.loading).toBe(false));
     await tick();
@@ -191,8 +220,6 @@ it.each([false, true])(
     // significant digits as browsers do, so the restored anchor can land a fraction of a pixel off.
     expect(scroll.scrollTop).toBeCloseTo(1000);
     expect(photos.scrollTop).toBeCloseTo(1000);
-    photos.dispose();
-    await cache.dispose();
   },
 );
 
@@ -206,9 +233,7 @@ it("disables filters until a delayed Hide finishes", async () => {
         : Promise.resolve(Response.json({ items: [], total: 0, facets: [] })),
     ),
   );
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [photo(1)];
-  photos.started = true;
+  const photos = loadedPhotos([photo(1)]);
   photos.query = { ...photos.query, text: "Canon" };
   photos.facets = [
     {
@@ -221,7 +246,7 @@ it("disables filters until a delayed Hide finishes", async () => {
       values: [{ key: "Canon", label: "Canon", count: 1, selected: false }],
     },
   ];
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache });
   await fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   const controls = [
@@ -235,20 +260,14 @@ it("disables filters until a delayed Hide finishes", async () => {
   finish(Response.json({ id: "photo-1", revision: 2 }));
   await pending;
   await waitFor(() => expect(controls[0].hasAttribute("disabled")).toBe(false));
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("keeps empty-library guidance when clearing filters", async () => {
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
   const fetcher = vi
     .fn()
     .mockImplementation(() => Promise.resolve(Response.json({ items: [], total: 0, facets: [] })));
   vi.stubGlobal("fetch", fetcher);
-  const photos = new Photos("scoped", vi.fn());
+  const photos = openPhotos();
   photos.started = true;
   photos.facets = [
     {
@@ -261,7 +280,7 @@ it("keeps empty-library guidance when clearing filters", async () => {
       values: [{ key: "Canon", label: "Canon", count: 1, selected: false }],
     },
   ];
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache });
   await fireEvent.click(screen.getByRole("button", { name: "Filters" }));
   await screen.findByText("Your photo library is empty");
@@ -287,13 +306,10 @@ it("keeps empty-library guidance when clearing filters", async () => {
       /Choose a folder or files with Add photos\. Large camera cards on the daemon's own disk import faster with docbank photos import\./,
     ),
   ).toBeTruthy();
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("keeps failed confirmation visible and closes after cancellation or success", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  sizeViewport();
   let listings = 0;
   const fetcher = vi.fn(async (url: string, options: RequestInit) => {
     if (url.endsWith("/query")) {
@@ -311,11 +327,9 @@ it("keeps failed confirmation visible and closes after cancellation or success",
     return Response.json({ id: url.split("/").at(-2), revision: 2 });
   });
   stubPhotoFetch(fetcher);
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [photo(1), photo(2)];
-  photos.started = true;
+  const photos = loadedPhotos([photo(1), photo(2)]);
   photos.selectLoaded();
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   const ontrashed = vi.fn();
   render(PhotosWorkspace, { photos, cache, ontrashed, photoID: "", onphotochange: vi.fn() });
   await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
@@ -337,37 +351,29 @@ it("keeps failed confirmation visible and closes after cancellation or success",
     expect(screen.queryByRole("dialog", { name: "Move selected photos to trash" })).toBeNull(),
   );
   expect(ontrashed).toHaveBeenCalledTimes(2);
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("renders surviving photos beside collapsed stacks after a failed refresh", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-  const photos = new Photos("scoped", vi.fn());
+  sizeViewport();
+  const photos = openPhotos();
   const otherStack = { asset_ids: ["photo-3", "photo-4"], representative_id: "photo-3" };
   photos.items = [photo(2), ...[photo(3), photo(4)].map((row) => ({ ...row, stack: otherStack }))];
   photos.total = 3;
   photos.started = true;
   photos.error = "Refresh unavailable";
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache });
   await screen.findByRole("button", { name: "Select Photo 2.jpg" });
   expect(screen.getByRole("button", { name: "Select Photo 3.jpg" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Select Photo 4.jpg" })).toBeNull();
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("does not write the user's scroll position back to the grid", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  sizeViewport(400);
   stubPhotoFetch(vi.fn());
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = Array.from({ length: 60 }, (_, index) => photo(index + 1));
+  const photos = loadedPhotos(Array.from({ length: 60 }, (_, index) => photo(index + 1)));
   photos.total = 60;
-  photos.started = true;
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache, photoID: "", onphotochange: vi.fn() });
   await screen.findByRole("button", { name: "Select Photo 1.jpg" });
   const scroll = screen.getByTestId("photo-scroll");
@@ -385,12 +391,10 @@ it("does not write the user's scroll position back to the grid", async () => {
   await fireEvent.scroll(scroll);
   await waitFor(() => expect(photos.scrollTop).toBe(500));
   expect(writes).toEqual([]);
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("starts no extra detail request after a successful reload", async () => {
-  const photos = new Photos("scoped", vi.fn());
+  const photos = openPhotos();
   photos.started = true;
   vi.spyOn(photos, "resume").mockResolvedValue();
   const lookup = vi
@@ -403,7 +407,7 @@ it("starts no extra detail request after a successful reload", async () => {
     .mockResolvedValue({ state: "unsupported" });
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     photoID: "photo-1",
   });
   await screen.findByRole("dialog", { name: "Photo viewer, Photo 1.jpg" });
@@ -414,30 +418,24 @@ it("starts no extra detail request after a successful reload", async () => {
   await tick();
   expect(lookup).toHaveBeenCalledTimes(2);
   expect(screen.queryByText("Duplicate lookup failed")).toBeNull();
-  photos.dispose();
 });
 
 it("keeps loaded photos visible on paging failure and selects with touch checkboxes", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  sizeViewport();
   const fetcher = vi
     .fn()
     .mockResolvedValueOnce(
-      new Response(JSON.stringify({ items: [photo(1), photo(2)], total: 3, next_cursor: "next" })),
+      Response.json({ items: [photo(1), photo(2)], total: 3, next_cursor: "next" }),
     )
-    .mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "Page unavailable" }), { status: 503 }),
-    )
-    .mockResolvedValueOnce(
-      new Response(JSON.stringify({ items: [photo(3, "2024-01-01T12:00:00")], total: 3 })),
-    );
+    .mockResolvedValueOnce(Response.json({ detail: "Page unavailable" }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ items: [photo(3, "2024-01-01T12:00:00")], total: 3 }));
   vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
     JSON.parse(init.body as string).page_size === 1
-      ? Promise.resolve(new Response(JSON.stringify({ facets: [] })))
+      ? Promise.resolve(Response.json({ facets: [] }))
       : fetcher(url, init),
   );
-  const photos = new Photos("scoped", vi.fn());
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const photos = openPhotos();
+  const cache = previewCache();
   const view = render(PhotosWorkspace, { photos, cache, photoID: "", onphotochange: vi.fn() });
   await screen.findByText("Page unavailable");
   expect(screen.getByRole("button", { name: "Select Photo 1.jpg" })).toBeTruthy();
@@ -453,13 +451,10 @@ it("keeps loaded photos visible on paging failure and selects with touch checkbo
   await fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
   view.unmount();
   expect(fetcher.mock.calls[3][1].signal.aborted).toBe(true);
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("retains visible cells and pending previews across a prepend larger than the window", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  sizeViewport(400);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
   ) {
@@ -483,7 +478,7 @@ it("retains visible cells and pending previews across a prepend larger than the 
       static revokeObjectURL() {}
     },
   );
-  const photos = new Photos("scoped", vi.fn());
+  const photos = openPhotos();
   const initial = Array.from({ length: 6 }, (_, index) =>
     photo(index + 1, `2025-06-01T${12 + index}:00:00`),
   );
@@ -510,12 +505,10 @@ it("retains visible cells and pending previews across a prepend larger than the 
   await waitFor(() => expect(get).toHaveBeenCalledTimes(6));
   const pendingSignal = get.mock.calls.find(([id]) => id === "photo-2")![2];
   finishPage(
-    new Response(
-      JSON.stringify({
-        items: Array.from({ length: 60 }, (_, index) => photo(index + 7, "2025-06-01T11:00:00")),
-        total: 66,
-      }),
-    ),
+    Response.json({
+      items: Array.from({ length: 60 }, (_, index) => photo(index + 7, "2025-06-01T11:00:00")),
+      total: 66,
+    }),
   );
   await waitFor(() => expect(photos.loading).toBe(false));
   expect(image.isConnected).toBe(true);
@@ -526,20 +519,12 @@ it("retains visible cells and pending previews across a prepend larger than the 
   ).toHaveLength(6);
   finishPreview(new Blob(["completed"]));
   await screen.findByRole("img", { name: "Photo 2.jpg" });
-  photos.dispose();
 });
 
 it("clears selection with Escape from focused photo controls while honoring shortcut suppression", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [photo(1)];
-  photos.started = true;
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  sizeViewport();
+  const photos = loadedPhotos([photo(1)]);
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache, photoID: "", onphotochange: vi.fn() });
   const cell = await screen.findByRole("button", { name: "Select Photo 1.jpg" });
   await fireEvent.click(cell);
@@ -562,24 +547,17 @@ it("clears selection with Escape from focused photo controls while honoring shor
   expect(screen.getByText("1 selected photo")).toBeTruthy();
   await fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(screen.queryByText("1 selected photo")).toBeNull();
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("keeps the retained scroll position when density changed in another view", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = Array.from({ length: 60 }, (_, index) => photo(index + 1));
+  sizeViewport(400);
+  const photos = loadedPhotos(Array.from({ length: 60 }, (_, index) => photo(index + 1)));
   photos.total = 60;
-  photos.started = true;
   photos.scrollTop = 1000;
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   new Photos("scoped", vi.fn()).setDensity("compact");
   render(PhotosWorkspace, { photos, cache, photoID: "", onphotochange: vi.fn() });
   await waitFor(() => expect(screen.getByTestId("photo-scroll").scrollTop).toBe(1000));
-  photos.dispose();
-  await cache.dispose();
 });
 
 it.each([
@@ -589,8 +567,7 @@ it.each([
 ])("keeps the top photo after $title", async ({ kind }) => {
   const density = kind.endsWith("density");
   const relevance = kind === "relevance density";
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  sizeViewport(400);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
   ) {
@@ -606,8 +583,8 @@ it.each([
         )
       : new DOMRect(0, 0, 1000, 400);
   });
-  const photos = new Photos("scoped", vi.fn());
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const photos = openPhotos();
+  const cache = previewCache();
   if (relevance)
     photos.query = {
       ...photos.query,
@@ -616,7 +593,7 @@ it.each([
     };
   const items = Array.from({ length: 60 }, (_, index) => photo(index + 1));
   const page = (rows: typeof items, cursor?: string) =>
-    new Response(JSON.stringify({ items: rows, total: 60, next_cursor: cursor }));
+    Response.json({ items: rows, total: 60, next_cursor: cursor });
   const fetcher = vi.fn();
   if (kind === "album trash") {
     photos.query = {
@@ -628,8 +605,8 @@ it.each([
     photos.total = 60;
     photos.started = true;
     fetcher
-      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "photo-1", revision: 2 })))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ items: items.slice(1), total: 59 })));
+      .mockResolvedValueOnce(Response.json({ id: "photo-1", revision: 2 }))
+      .mockResolvedValueOnce(Response.json({ items: items.slice(1), total: 59 }));
   } else if (relevance) {
     fetcher.mockResolvedValueOnce(page(items));
   } else {
@@ -679,18 +656,12 @@ it.each([
     );
     await waitFor(() => expect(photos.trashing).toBe(false));
   } else {
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value: vi.fn(),
-    });
     await fireEvent.click(screen.getByRole("combobox", { name: "Grid density: Comfortable" }));
     await fireEvent.click(screen.getByRole("option", { name: "Compact" }));
     await waitFor(() => expect(scroll.scrollTop).not.toBe(1000));
   }
   const moved = scroll.querySelector<HTMLElement>(`[data-asset="${anchor.dataset.asset}"]`)!;
   expect(moved.getBoundingClientRect().top).toBeCloseTo(offset);
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("opens on touch with empty selection and toggles membership on touch taps", async () => {
@@ -698,15 +669,12 @@ it("opens on touch with empty selection and toggles membership on touch taps", a
     "matchMedia",
     vi.fn(() => Object.assign(new EventTarget(), { matches: true })),
   );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [photo(1), photo(2)];
-  photos.started = true;
+  sizeViewport();
+  const photos = loadedPhotos([photo(1), photo(2)]);
   const open = vi.fn();
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     photoID: "",
     onphotochange: open,
   });
@@ -739,38 +707,33 @@ it.each(["success", "grid", "removed", "pending"])(
     const removed = expired || scenario === "pending";
     const initial = [photo(1, "2024-04-30T23:30:00-02:00"), photo(2, "2024-05-01T00:00:00Z")],
       following = photo(3, "2024-05-01T00:30:00+02:00");
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+    sizeViewport();
     const fetcher = vi.fn(async (url: string, init: RequestInit) => {
-      if (url.endsWith("/preview")) return new Response(JSON.stringify({ state: "unsupported" }));
+      if (url.endsWith("/preview")) return Response.json({ state: "unsupported" });
       const body = JSON.parse(String(init.body));
       if (!failed) {
         failed = true;
-        return new Response(
-          JSON.stringify({
+        return Response.json(
+          {
             detail: "Continuation failed",
             code: expired ? "cursor_expired" : "unavailable",
-          }),
+          },
           { status: expired ? 422 : 503 },
         );
       }
       if (expired && !body.cursor)
-        return new Response(
-          JSON.stringify({
-            items: scenario === "removed" ? [initial[0]] : initial,
-            total: 3,
-            next_cursor: "replacement",
-          }),
-        );
-      return new Response(JSON.stringify({ items: [following], total: 3 }));
+        return Response.json({
+          items: scenario === "removed" ? [initial[0]] : initial,
+          total: 3,
+          next_cursor: "replacement",
+        });
+      return Response.json({ items: [following], total: 3 });
     });
     let failed = scenario === "success" || scenario === "grid";
     stubPhotoFetch(fetcher);
-    const photos = new Photos("scoped", vi.fn());
-    photos.items = initial;
+    const photos = loadedPhotos(initial);
     photos.total = 3;
     photos.cursor = "old";
-    photos.started = true;
     photos.loading = true;
     if (scenario === "grid") photos.error = "Continuation failed";
     let finishLookup!: (row: ReturnType<typeof photo>) => void;
@@ -785,7 +748,7 @@ it.each(["success", "grid", "removed", "pending"])(
             .spyOn(photos, "loadMore")
             .mockImplementation(() => new Promise<void>((resolve) => (finishPage = resolve)))
         : undefined;
-    const cache = { get: vi.fn() } as unknown as PhotoPreviewCache;
+    const cache = idleCache();
     let view: ReturnType<typeof render>;
     const onphotochange = vi.fn((id: string) => {
       history.replaceState(null, "", `/photos#photo=${id}`);
@@ -885,13 +848,10 @@ it.each(["success", "grid", "removed", "pending"])(
 it.each(["close", "photo", "unmount", "live"])(
   "keeps deferred continuation scoped to its %s photo visit",
   async (interruption) => {
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-    const photos = new Photos("scoped", vi.fn());
-    photos.items = [photo(1), photo(2)];
+    sizeViewport();
+    const photos = loadedPhotos([photo(1), photo(2)]);
     photos.total = 3;
     photos.cursor = "next";
-    photos.started = true;
     photos.loading = true;
     vi.spyOn(photos, "preview").mockResolvedValue({ state: "unsupported" });
     let finish!: () => void;
@@ -899,7 +859,7 @@ it.each(["close", "photo", "unmount", "live"])(
       photos.loading = true;
       return new Promise<void>((resolve) => (finish = resolve));
     });
-    const cache = { get: vi.fn() } as unknown as PhotoPreviewCache;
+    const cache = idleCache();
     let view: ReturnType<typeof render>;
     const onphotochange = vi.fn((id: string) => {
       void view.rerender({ photos, cache, photoID: id, onphotochange });
@@ -961,7 +921,7 @@ it.each(["listing", "late", "navigation", "retry", "fresh"])(
       content_version_id: "fresh-version",
       previews: { ...old.previews, grid: { state: "ready" as const, generation_id: "fresh-grid" } },
     };
-    const photos = new Photos("scoped", vi.fn());
+    const photos = openPhotos();
     photos.started = true;
     photos.loading = true;
     if (["navigation", "retry", "fresh"].includes(scenario)) photos.items = [old];
@@ -1083,7 +1043,7 @@ it("shows a suggestion published after the inspector opened once previews refres
   stubPhotoFetch(async () => Response.json({ items: [photo(1)], total: 1 }));
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
   });
   photos.authored.stage({ rating: 3 });
   await fireEvent.click(await screen.findByRole("button", { name: "Metadata" }));
@@ -1095,13 +1055,11 @@ it("shows a suggestion published after the inspector opened once previews refres
   await screen.findByRole("region", { name: "Suggested photo metadata" });
   expect(prepared).toHaveBeenCalledTimes(2);
   expect(photos.authored.patch).toEqual({ rating: 3 });
-  photos.dispose();
 });
 
 function workspaceWithPreparedPhoto(target = preparedPhoto(1), projection?: "map") {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-  const photos = new Photos("scoped", vi.fn(), false, photoQuery, { projection });
+  sizeViewport();
+  const photos = openPhotos("scoped", vi.fn(), false, photoQuery, { projection });
   photos.started = true;
   photos.items = [projection ? mapPhoto(1) : photo(1)];
   photos.authored.targets = [target];
@@ -1109,7 +1067,6 @@ function workspaceWithPreparedPhoto(target = preparedPhoto(1), projection?: "map
 }
 
 it("preserves the caption draft when creating a keyword and applies both together", async () => {
-  Element.prototype.scrollIntoView = vi.fn();
   const photos = workspaceWithPreparedPhoto();
   photos.selectLoaded();
   const tag = { id: "new-keyword", name: "Harbor", revision: 1, assignment_count: 0 };
@@ -1120,7 +1077,7 @@ it("preserves the caption draft when creating a keyword and applies both togethe
   stubPhotoFetch(vi.fn());
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
   });
   await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
   const caption = await screen.findByRole("textbox", { name: "Caption" });
@@ -1137,14 +1094,9 @@ it("preserves the caption draft when creating a keyword and applies both togethe
     patch: { caption: "Unfinished caption" },
     keywords: [{ tag_id: tag.id, assign: true }],
   });
-  photos.dispose();
 });
 
 it("refreshes a filtered view and restarts pending reads after a metadata edit", async () => {
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
   const old = photo(1);
   const before = preparedPhoto(1, { file_id: "file-1" });
   const photos = workspaceWithPreparedPhoto(before);
@@ -1176,7 +1128,7 @@ it("refreshes a filtered view and restarts pending reads after a metadata edit",
   } as PhotoAuthoredReceipt;
   const view = render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
   });
   photos.authored.stage({ rating: 0 });
   await fireEvent.click(await screen.findByRole("button", { name: "Metadata" }));
@@ -1195,16 +1147,11 @@ it("refreshes a filtered view and restarts pending reads after a metadata edit",
   expect(JSON.parse(fetcher.mock.calls[1]![1].body as string).query.filters).toEqual({
     flags: ["pick"],
   });
-  photos.dispose();
 });
 
 it.each(["edit", "Undo"] as const)(
   "reloads an unfiltered Map only after a rotation %s",
   async (action) => {
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value: vi.fn(),
-    });
     const before = preparedPhoto(1, { file_id: "file-1" });
     const mapped = workspaceWithPreparedPhoto(before, "map");
     vi.spyOn(mapped, "lookup").mockResolvedValue(photo(1));
@@ -1216,15 +1163,9 @@ it.each(["edit", "Undo"] as const)(
     const undo = vi.spyOn(mapped.authored, "undo").mockResolvedValue(undefined);
     render(PhotosWorkspace, {
       photos: mapped,
-      cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+      cache: idleCache(),
       mapMode: true,
-      tiles: {
-        tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-        host: "tiles.example.org",
-        attribution: "Example",
-        max_zoom: 19,
-        provider: "custom",
-      },
+      tiles: mapTiles,
     });
     let notify: (receipt: PhotoAuthoredReceipt, tags: api.Tag[]) => Promise<void>;
     if (action === "edit") {
@@ -1260,10 +1201,6 @@ it.each(["edit", "Undo"] as const)(
 );
 
 it("restarts a pending viewer lookup when Undo changes a rotation before the display file is known", async () => {
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
   const before = preparedPhoto(1, {
     file_id: "file-1",
     values: { ...preparedPhoto(1).values, rotation: 90 },
@@ -1277,7 +1214,7 @@ it("restarts a pending viewer lookup when Undo changes a rotation before the dis
   stubPhotoFetch(vi.fn());
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     photoID: "photo-1",
   });
   await waitFor(() => expect(lookup).toHaveBeenCalledOnce());
@@ -1293,14 +1230,9 @@ it("restarts a pending viewer lookup when Undo changes a rotation before the dis
   );
   await waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
   expect(stale.aborted).toBe(true);
-  photos.dispose();
 });
 
 it("patches an unfiltered view in place after a metadata edit", async () => {
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
   const before = preparedPhoto(1, { file_id: "file-1" });
   const photos = workspaceWithPreparedPhoto(before);
   photos.items = [{ ...photo(1), display_file_id: "file-1" }];
@@ -1314,7 +1246,7 @@ it("patches an unfiltered view in place after a metadata edit", async () => {
       { ...before, revision: 2, values: { ...before.values, rating: 3, rotation: 90 as const } },
     ],
   } as PhotoAuthoredReceipt;
-  render(PhotosWorkspace, { photos, cache: { get: vi.fn() } as unknown as PhotoPreviewCache });
+  render(PhotosWorkspace, { photos, cache: idleCache() });
   photos.authored.stage({ rating: 3 });
   await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
   await fireEvent.click(screen.getByRole("button", { name: "Apply" }));
@@ -1323,7 +1255,6 @@ it("patches an unfiltered view in place after a metadata edit", async () => {
   expect(photos.loading).toBe(false);
   expect(photos.authored.concealed).toBe(false);
   expect((photos.items[0] as PhotoBrowseRow).rotation).toBe(90);
-  photos.dispose();
 });
 
 it.each([
@@ -1348,9 +1279,7 @@ it.each([
         ...photo(1),
         content_version_id: version === "changed" ? "fresh-version" : old.content_version_id,
       };
-    const photos = new Photos("scoped", vi.fn());
-    photos.items = [old, photo(2)];
-    photos.started = true;
+    const photos = loadedPhotos([old, photo(2)]);
     photos.cursor = "next";
     photos.check("photo-2", true, false, ["photo-1", "photo-2"]);
     const record = {
@@ -1393,7 +1322,7 @@ it.each([
     }
     await waitFor(() => expect(finish).toBeTypeOf("function"));
     expect(preview).toHaveBeenCalledTimes(preparations);
-    finish(new Response(JSON.stringify({ items: [fresh], total: 2 })));
+    finish(Response.json({ items: [fresh], total: 2 }));
     await waitFor(() =>
       expect((photos.items[0] as PhotoBrowseRow).content_version_id).toBe(fresh.content_version_id),
     );
@@ -1416,9 +1345,7 @@ it.each([
 it.each(["success", "failure", "interrupted", "late"] as const)(
   "consumes a %s reload before revisiting the listed photo",
   async (outcome) => {
-    const photos = new Photos("scoped", vi.fn());
-    photos.items = [photo(1), photo(2)];
-    photos.started = true;
+    const photos = loadedPhotos([photo(1), photo(2)]);
     photos.viewerReturn = {
       contextID: photos.contextID,
       assetID: "photo-1",
@@ -1437,7 +1364,7 @@ it.each(["success", "failure", "interrupted", "late"] as const)(
       .mockResolvedValue({ state: "unsupported" });
     const props = {
       photos,
-      cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+      cache: idleCache(),
       photoID: "photo-1",
       onphotochange: vi.fn(),
     };
@@ -1463,24 +1390,14 @@ it.each(["success", "failure", "interrupted", "late"] as const)(
 );
 
 it("explains the live metadata relevance limit and hides it for complete results or capture dates", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const photos = new Photos("scoped", vi.fn());
-  photos.started = true;
-  photos.items = [photo(1)];
+  const photos = loadedPhotos([photo(1)]);
   photos.total = 5000;
   photos.query = {
     ...photos.query,
     text: "Canon",
     sort: { field: "relevance", direction: "desc" },
   };
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache });
   const note =
     "Showing the best 250 of 5,000 matches. Refine the search or sort by capture date to see all.";
@@ -1503,22 +1420,10 @@ it("explains the live metadata relevance limit and hides it for complete results
   photos.query = { ...photos.query, sort: { field: "capture_time", direction: "desc" } };
   await tick();
   await waitFor(() => expect(screen.queryByText(note)).toBeNull());
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("locks Meaning to Relevance sort", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const photos = new Photos("scoped", vi.fn());
-  photos.started = true;
-  photos.items = [photo(1)];
+  const photos = loadedPhotos([photo(1)]);
   photos.query = {
     ...photos.query,
     mode: "semantic",
@@ -1526,7 +1431,7 @@ it("locks Meaning to Relevance sort", async () => {
     sort: { field: "relevance", direction: "desc" },
   };
   photos.snapshotID = "accepted";
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache });
   await waitFor(() =>
     expect(screen.getByRole("combobox", { name: "Sort photos: Relevance" })).toHaveProperty(
@@ -1534,21 +1439,18 @@ it("locks Meaning to Relevance sort", async () => {
       true,
     ),
   );
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("applies the selected Relevance sort", async () => {
-  Element.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal(
     "fetch",
     vi.fn(async () =>
       Response.json({ items: [], total: 0, facets: [], relevance_available: false }),
     ),
   );
-  const photos = new Photos("scoped", vi.fn());
+  const photos = openPhotos();
   const setSort = vi.spyOn(photos, "setSort");
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache });
   await screen.findByText("Your photo library is empty");
   await fireEvent.click(screen.getByRole("combobox", { name: "Sort photos: Capture date" }));
@@ -1558,8 +1460,6 @@ it("applies the selected Relevance sort", async () => {
   await fireEvent.click(screen.getByRole("combobox", { name: "Sort photos: Capture date" }));
   await fireEvent.click(await screen.findByRole("option", { name: "Relevance" }));
   expect(setSort).toHaveBeenCalledWith({ field: "relevance", direction: "desc" });
-  photos.dispose();
-  await cache.dispose();
 });
 
 it.each([
@@ -1570,15 +1470,13 @@ it.each([
   ["9", { label: "blue" }],
   ["v", { label: "purple" }],
 ])("applies the registered %s photo shortcut", async (key, patch) => {
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [photo(1)];
-  photos.started = true;
+  const photos = loadedPhotos([photo(1)]);
   photos.selectLoaded();
   const edit = vi.spyOn(photos.authored, "edit").mockResolvedValue();
   const shortcuts = createShortcutManager();
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     shortcuts,
   });
   shortcuts.handleKeydown(new KeyboardEvent("keydown", { key, cancelable: true }));
@@ -1589,7 +1487,6 @@ it.each([
     expect.any(Function),
     { keywords: undefined, rotationDelta: undefined },
   );
-  photos.dispose();
 });
 
 it.each([
@@ -1599,9 +1496,7 @@ it.each([
   ["trashing", "trashing"],
   ["busy", "busy"],
 ] as const)("gates metadata shortcuts for %s", async (_scenario, pending) => {
-  const photos = new Photos("scoped", vi.fn());
-  photos.started = true;
-  photos.items = [photo(1)];
+  const photos = loadedPhotos([photo(1)]);
   if (pending) {
     photos.selectLoaded();
     photos.authored.targets = [preparedPhoto(1)];
@@ -1613,7 +1508,7 @@ it.each([
   const shortcuts = createShortcutManager();
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     shortcuts,
   });
   if (pending) {
@@ -1633,11 +1528,9 @@ it.each([
   }
   expect(edit).not.toHaveBeenCalled();
   expect(undo).not.toHaveBeenCalled();
-  photos.dispose();
 });
 
 it.each([false, true])("keeps RAW after a refused flag, reload fails=%s", async (reloadFails) => {
-  Element.prototype.scrollIntoView = vi.fn();
   const photos = workspaceWithPreparedPhoto();
   const prepared = photoPreparation([
     preparedPhoto(1),
@@ -1661,7 +1554,7 @@ it.each([false, true])("keeps RAW after a refused flag, reload fails=%s", async 
   const shortcuts = createShortcutManager();
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     photoID: row.asset_id,
     shortcuts,
   });
@@ -1695,7 +1588,6 @@ it.each([false, true])("keeps RAW after a refused flag, reload fails=%s", async 
       { file_id: "raw", content_version_id: "replacement-version" },
     ]);
   }
-  photos.dispose();
 });
 
 it("blocks a loupe flag while the photo is loading", async () => {
@@ -1708,7 +1600,7 @@ it("blocks a loupe flag while the photo is loading", async () => {
   const shortcuts = createShortcutManager();
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     photoID: "photo-1",
     shortcuts,
   });
@@ -1716,7 +1608,6 @@ it("blocks a loupe flag while the photo is loading", async () => {
   shortcuts.handleKeydown(new KeyboardEvent("keydown", { key: "p", cancelable: true }));
   await screen.findByText("Photo is loading. Try again when it finishes.");
   expect(edit).not.toHaveBeenCalled();
-  photos.dispose();
 });
 
 it("keeps the Metadata draft after a refused loupe edit until Reload metadata", async () => {
@@ -1735,7 +1626,7 @@ it("keeps the Metadata draft after a refused loupe edit until Reload metadata", 
   const shortcuts = createShortcutManager();
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     photoID: row.asset_id,
     shortcuts,
   });
@@ -1757,13 +1648,10 @@ it("keeps the Metadata draft after a refused loupe edit until Reload metadata", 
   shortcuts.handleKeydown(new KeyboardEvent("keydown", { key: "5", cancelable: true }));
   await waitFor(() => expect(edit).toHaveBeenCalledTimes(2));
   expect(edit.mock.calls[1]![0].patch).toEqual({ caption: "Draft caption", rating: 5 });
-  photos.dispose();
 });
 
 it("guards loupe navigation through the metadata editor", async () => {
-  const photos = new Photos("scoped", vi.fn());
-  photos.started = true;
-  photos.items = [photo(1), photo(2)];
+  const photos = loadedPhotos([photo(1), photo(2)]);
   vi.spyOn(photos, "lookup").mockImplementation(async (id) =>
     photo(Number(id.slice("photo-".length))),
   );
@@ -1777,7 +1665,7 @@ it("guards loupe navigation through the metadata editor", async () => {
   const view = render(PhotosWorkspace, {
     photos,
     onphotochange,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     shortcuts: createShortcutManager(),
     photoID: "photo-1",
   });
@@ -1800,7 +1688,6 @@ it("guards loupe navigation through the metadata editor", async () => {
   expect(onphotochange).toHaveBeenCalledWith("photo-2", "step");
   expect(actions.reportAction).not.toHaveBeenCalled();
   view.unmount();
-  photos.dispose();
 });
 
 it.each([
@@ -1810,8 +1697,7 @@ it.each([
 ])("opens the viewer with details on double-click with $state", async ({ stacked, collapsed }) => {
   if (collapsed) localStorage.setItem("docbank.photoMetadata", "closed");
   else localStorage.removeItem("docbank.photoMetadata");
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  sizeViewport();
   const prepare = vi
     .spyOn(api, "preparePhotoAuthored")
     .mockImplementation((scope) =>
@@ -1819,7 +1705,7 @@ it.each([
         ? Promise.resolve(photoPreparation([preparedPhoto(1), preparedPhoto(2)]))
         : new Promise(() => {}),
     );
-  const photos = new Photos("scoped", vi.fn());
+  const photos = openPhotos();
   photos.started = true;
   photos.items = stacked
     ? [
@@ -1836,7 +1722,7 @@ it.each([
   const view = render(PhotosWorkspace, {
     photos,
     onphotochange,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
   });
   const image = await screen.findByRole("button", { name: "Select Photo 1.jpg" });
   if (collapsed) {
@@ -1854,14 +1740,13 @@ it.each([
   const viewer = await screen.findByRole("dialog", { name: "Photo viewer, Photo 1.jpg" });
   expect(within(viewer).getByRole("complementary", { name: "Photo details" })).toBeTruthy();
   expect(photos.authored.patch).toEqual({});
-  photos.dispose();
 });
 
 it("puts Add photos, the more menu, and the details toggle last, in that order", () => {
   const photos = workspaceWithPreparedPhoto();
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     onadd: vi.fn(),
   });
   const add = screen.getByRole("button", { name: "Add photos" });
@@ -1871,18 +1756,16 @@ it("puts Add photos, the more menu, and the details toggle last, in that order",
     Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
   expect(follows(add, more)).toBe(true);
   expect(follows(more, details)).toBe(true);
-  photos.dispose();
 });
 
 it("opens the details panel at the width saved for Photos", () => {
   localStorage.setItem("docbank.photoMetadata", "open");
   localStorage.setItem("docbank.panelWidth.photos", "400");
   const photos = workspaceWithPreparedPhoto();
-  render(PhotosWorkspace, { photos, cache: { get: vi.fn() } as unknown as PhotoPreviewCache });
+  render(PhotosWorkspace, { photos, cache: idleCache() });
   const panel = screen.getByRole("complementary", { name: "Photo details" });
   expect(panel.style.getPropertyValue("--details-width")).toBe("min(400px, 50vw)");
   expect(screen.getByRole("separator", { name: "Resize photo details" })).toBeTruthy();
-  photos.dispose();
 });
 
 it("starts metadata open and remembers the toggle across the library, viewer, and remounts", async () => {
@@ -1892,7 +1775,7 @@ it("starts metadata open and remembers the toggle across the library, viewer, an
   photos.authored.inspectedID = "";
   vi.spyOn(photos, "lookup").mockResolvedValue(photo(1));
   vi.spyOn(api, "preparePhotoAuthored").mockResolvedValue(photoPreparation([preparedPhoto(1)]));
-  const props = { photos, cache: { get: vi.fn() } as unknown as PhotoPreviewCache, photoID: "" };
+  const props = { photos, cache: idleCache(), photoID: "" };
   const view = render(PhotosWorkspace, props);
   expect(screen.getByRole("complementary", { name: "Photo details" })).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
@@ -1911,7 +1794,6 @@ it("starts metadata open and remembers the toggle across the library, viewer, an
   expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
   await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
   expect(screen.getByRole("complementary", { name: "Photo details" })).toBeTruthy();
-  photos.dispose();
 });
 
 it.each(["library", "filters", "album"])(
@@ -1925,7 +1807,7 @@ it.each(["library", "filters", "album"])(
     photos.filtersOpen = view === "filters";
     render(PhotosWorkspace, {
       photos,
-      cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+      cache: idleCache(),
       albumID: view === "album" ? "album-1" : "",
     });
     expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
@@ -1935,7 +1817,6 @@ it.each(["library", "filters", "album"])(
     await fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
     expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
     expect(screen.queryByRole("separator", { name: "Resize photo details" })).toBeNull();
-    photos.dispose();
   },
 );
 
@@ -1947,17 +1828,14 @@ it("keeps the metadata toggle usable when browser storage is blocked", async () 
     throw new Error("Blocked");
   });
   const photos = workspaceWithPreparedPhoto();
-  render(PhotosWorkspace, { photos, cache: { get: vi.fn() } as unknown as PhotoPreviewCache });
+  render(PhotosWorkspace, { photos, cache: idleCache() });
   expect(screen.getByRole("complementary", { name: "Photo details" })).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
   expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
-  photos.dispose();
 });
 
 it("keeps a Library reload error through a list refresh", async () => {
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [photo(1)];
-  photos.started = true;
+  const photos = loadedPhotos([photo(1)]);
   photos.viewerReturn = {
     contextID: photos.contextID,
     assetID: "photo-1",
@@ -1970,7 +1848,7 @@ it("keeps a Library reload error through a list refresh", async () => {
   );
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     photoID: "photo-1",
   });
   await fireEvent.click(await screen.findByRole("button", { name: "Reload photo" }));
@@ -1979,15 +1857,14 @@ it("keeps a Library reload error through a list refresh", async () => {
   await tick();
   expect(screen.getByText("Reload failed")).toBeTruthy();
   expect(lookup).toHaveBeenCalledOnce();
-  photos.dispose();
 });
 
 it("keeps Library recovery below its toolbar and inside the grid", async () => {
-  const photos = new Photos("scoped", vi.fn());
+  const photos = openPhotos();
   photos.started = true;
   photos.error = "Page unavailable";
   const retry = vi.spyOn(photos, "retry").mockResolvedValue();
-  render(PhotosWorkspace, { photos, cache: { get: vi.fn() } as unknown as PhotoPreviewCache });
+  render(PhotosWorkspace, { photos, cache: idleCache() });
   const alert = screen.getByRole("alert");
   expect(alert.closest(".library-grid")).toBeTruthy();
   expect(
@@ -1996,20 +1873,19 @@ it("keeps Library recovery below its toolbar and inside the grid", async () => {
   ).toBeTruthy();
   await fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
   expect(retry).toHaveBeenCalledOnce();
-  photos.dispose();
 });
 
 it("renders disabled maps without fetching and keeps the Library selection on Escape", async () => {
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);
-  const photos = new Photos("scoped", vi.fn());
+  const photos = openPhotos();
   photos.items = [photo(1)];
   photos.selectLoaded();
   render(PhotosWorkspace, {
     tiles,
     photos,
     mapMode: true,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     photoID: "",
     onphotochange: vi.fn(),
   });
@@ -2021,11 +1897,10 @@ it("renders disabled maps without fetching and keeps the Library selection on Es
   await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
   expect([...photos.selection.selectedIDs]).toEqual(["photo-1"]);
   expect(fetcher).not.toHaveBeenCalled();
-  photos.dispose();
 });
 
 it("shows the Map limit notice only for capped results and bounds loading progress", async () => {
-  const photos = new Photos("scoped", vi.fn(), false, photoQuery, { projection: "map" });
+  const photos = openPhotos("scoped", vi.fn(), false, photoQuery, { projection: "map" });
   photos.items = [mapPhoto(1), mapPhoto(2)];
   photos.started = true;
   photos.total = 3000;
@@ -2035,14 +1910,8 @@ it("shows the Map limit notice only for capped results and bounds loading progre
   render(PhotosWorkspace, {
     photos,
     mapMode: true,
-    tiles: {
-      tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-      host: "tiles.example.org",
-      attribution: "Example",
-      max_zoom: 19,
-      provider: "custom",
-    },
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    tiles: mapTiles,
+    cache: idleCache(),
   });
   const note = `Showing the newest ${mapPhotoLimit.toLocaleString()} of ${(mapPhotoLimit + 1000).toLocaleString()} located photos. Narrow your search to see the rest.`;
   expect(screen.queryByText(/^Showing the newest /)).toBeNull();
@@ -2069,26 +1938,17 @@ it("shows the Map limit notice only for capped results and bounds loading progre
       `Showing the newest ${(mapPhotoLimit - 1).toLocaleString()} of ${(mapPhotoLimit + 1000).toLocaleString()} located photos. Narrow your search to see the rest.`,
     ),
   ).toBeTruthy();
-  photos.dispose();
 });
 
 it("reopens the map where it was after a remount", async () => {
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [mapPhoto(1)];
+  const photos = loadedPhotos([mapPhoto(1)]);
   photos.total = 1;
-  photos.started = true;
   vi.spyOn(photos, "resume").mockResolvedValue();
   const props = {
     photos,
     mapMode: true,
-    tiles: {
-      tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-      host: "tiles.example.org",
-      attribution: "Example",
-      max_zoom: 19,
-      provider: "custom",
-    },
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    tiles: mapTiles,
+    cache: idleCache(),
     photoID: "",
     onphotochange: vi.fn(),
   };
@@ -2100,21 +1960,11 @@ it("reopens the map where it was after a remount", async () => {
   render(PhotosWorkspace, props);
   await vi.dynamicImportSettled();
   expect(map.props!.view).toEqual({ lat: 48.8, lng: 2.3, zoom: 12 });
-  photos.dispose();
 });
 
 function openMapViewerSetup(mapMode = true, hidden = false) {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-  const photos = new Photos("scoped", vi.fn(), hidden, photoQuery, {
+  sizeViewport();
+  const photos = openPhotos("scoped", vi.fn(), hidden, photoQuery, {
     projection: mapMode ? "map" : undefined,
   });
   photos.items = mapMode ? [mapPhoto(1), mapPhoto(2)] : [photo(1), photo(2)];
@@ -2126,14 +1976,8 @@ function openMapViewerSetup(mapMode = true, hidden = false) {
   const props = {
     photos,
     mapMode,
-    tiles: {
-      tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-      host: "tiles.example.org",
-      attribution: "Example",
-      max_zoom: 19,
-      provider: "custom",
-    },
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    tiles: mapTiles,
+    cache: idleCache(),
     photoID: "",
     onphotochange: vi.fn(),
   };
@@ -2180,7 +2024,6 @@ it.each([true, false])(
       );
     }
     expect(actions.reportAction).not.toHaveBeenCalled();
-    photos.dispose();
   },
 );
 it.each(
@@ -2231,7 +2074,6 @@ it.each(
         expect.objectContaining({ status: 404 }),
       );
     else expect(actions.reportFailure).not.toHaveBeenCalled();
-    photos.dispose();
   },
 );
 
@@ -2266,7 +2108,6 @@ it("disables viewer continuation at the Map ceiling while retaining its cursor",
       .getAllByRole("button", { name: "Next photo" })
       .every((button) => (button as HTMLButtonElement).disabled),
   ).toBe(false);
-  photos.dispose();
 });
 it("revalidates the open Map photo after a reload and a list refresh", async () => {
   const setup = openMapViewerSetup();
@@ -2314,7 +2155,6 @@ it("revalidates the open Map photo after a reload and a list refresh", async () 
       expect.any(AbortSignal),
     ),
   );
-  photos.dispose();
 });
 
 it("reconciles a Map list refresh after its detail generation changes", async () => {
@@ -2348,7 +2188,6 @@ it("reconciles a Map list refresh after its detail generation changes", async ()
   await waitFor(() =>
     expect(get).toHaveBeenCalledWith("photo-1", "fit-2", expect.any(AbortSignal), false),
   );
-  photos.dispose();
 });
 
 it("keeps an open Map photo's detail request through appended pages", async () => {
@@ -2371,19 +2210,15 @@ it("keeps an open Map photo's detail request through appended pages", async () =
   photos.items = [...photos.items, mapPhoto(4)];
   await tick();
   expect(lookup).toHaveBeenCalledOnce();
-  photos.dispose();
 });
 
 it("viewer follows the Map query while the viewport filters its grid", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [
+  sizeViewport();
+  const photos = loadedPhotos([
     { ...mapPhoto(1), longitude: 120 },
     { ...mapPhoto(2), latitude: -85 },
-  ];
+  ]);
   photos.total = 2;
-  photos.started = true;
   vi.spyOn(photos, "resume").mockResolvedValue();
   vi.spyOn(photos, "lookup").mockResolvedValue(photo(1));
   vi.spyOn(photos, "preview").mockResolvedValue({ state: "unsupported" });
@@ -2391,14 +2226,8 @@ it("viewer follows the Map query while the viewport filters its grid", async () 
   const props = {
     photos,
     mapMode: true,
-    tiles: {
-      tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-      host: "tiles.example.org",
-      attribution: "Example",
-      max_zoom: 19,
-      provider: "custom",
-    },
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    tiles: mapTiles,
+    cache: idleCache(),
     photoID: "",
     onphotochange,
   };
@@ -2417,29 +2246,20 @@ it("viewer follows the Map query while the viewport filters its grid", async () 
     expect(document.querySelector('.photo-layout [data-asset="photo-1"]')).toBeNull(),
   );
   expect(screen.getByRole("dialog", { name: "Photo viewer, Photo 1.jpg" })).toBeTruthy();
-  photos.dispose();
 });
 
 function mapRecoverySetup() {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(400);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [{ ...photo(1), latitude: 0, longitude: 120 }];
-  photos.started = true;
+  const photos = loadedPhotos([{ ...photo(1), latitude: 0, longitude: 120 }]);
   photos.error = "Page unavailable";
   photos.selectLoaded();
   const retry = vi.spyOn(photos, "retry").mockResolvedValue();
   render(PhotosWorkspace, {
     photos,
     mapMode: true,
-    tiles: {
-      tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-      host: "tiles.example.org",
-      attribution: "Example",
-      max_zoom: 19,
-      provider: "custom",
-    },
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    tiles: mapTiles,
+    cache: idleCache(),
     photoID: "",
     onphotochange: vi.fn(),
   });
@@ -2455,7 +2275,6 @@ it("keeps Map recovery outside mobile tabs", async () => {
   expect(retry).toHaveBeenCalledOnce();
   await fireEvent.click(screen.getByRole("button", { name: "Photos" }));
   expect(screen.getByRole("alert")).toBe(alert);
-  photos.dispose();
 });
 it("discloses offscreen selection and replaces it with the visible photos", async () => {
   const { photos } = mapRecoverySetup();
@@ -2474,7 +2293,6 @@ it("discloses offscreen selection and replaces it with the visible photos", asyn
   const select = screen.getByRole("button", { name: "Select visible photos" });
   await fireEvent.click(select);
   expect([...photos.selection.selectedIDs]).toEqual(["photo-1"]);
-  photos.dispose();
 });
 it("distinguishes an empty Map area from no located photos", async () => {
   const { photos } = mapRecoverySetup();
@@ -2485,7 +2303,6 @@ it("distinguishes an empty Map area from no located photos", async () => {
   await screen.findByText("No photos in this area");
   photos.items = [];
   await screen.findByText("No located photos");
-  photos.dispose();
 });
 it("shows the Map count without Library controls", async () => {
   const { photos } = mapRecoverySetup();
@@ -2499,7 +2316,6 @@ it("shows the Map count without Library controls", async () => {
   await fireEvent.keyDown(document, { key: "Escape" });
   expect(document.querySelector(".photo-stack-controls")).toBeNull();
   await screen.findByText("1 located photo");
-  photos.dispose();
 });
 
 it("shows the Map viewport count as empty before loading, loading, then zero", async () => {
@@ -2518,7 +2334,6 @@ it("shows the Map viewport count as empty before loading, loading, then zero", a
   map.onvisible!([]);
   await tick();
   expect(document.querySelector(".photo-count-value")?.textContent).toBe("0 photos");
-  photos.dispose();
 });
 
 it.each(["library", "map", "hidden", "album"])(
@@ -2528,21 +2343,15 @@ it.each(["library", "map", "hidden", "album"])(
       "fetch",
       vi.fn().mockResolvedValue(Response.json({ items: [], total: 0, facets: [] })),
     );
-    const photos = new Photos("scoped", vi.fn(), scope === "hidden");
+    const photos = openPhotos("scoped", vi.fn(), scope === "hidden");
     photos.started = true;
-    const cache = new PhotoPreviewCache("scoped", vi.fn());
+    const cache = previewCache();
     const add = vi.fn();
     render(PhotosWorkspace, {
       photos,
       cache,
       mapMode: scope === "map",
-      tiles: {
-        tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-        host: "tiles.example.org",
-        attribution: "Example",
-        max_zoom: 19,
-        provider: "custom",
-      },
+      tiles: mapTiles,
       albumID: scope === "album" ? "album-1" : "",
       onadd: add,
     });
@@ -2556,8 +2365,6 @@ it.each(["library", "map", "hidden", "album"])(
       if (scope === "map") await screen.findByText("Photos in view");
       expect(screen.queryByRole("button", { name: "Add photos" })).toBeNull();
     }
-    photos.dispose();
-    await cache.dispose();
   },
 );
 
@@ -2566,31 +2373,26 @@ it("explains why Add photos is unavailable", async () => {
     "fetch",
     vi.fn().mockResolvedValue(Response.json({ items: [], total: 0, facets: [] })),
   );
-  const photos = new Photos("scoped", vi.fn());
+  const photos = openPhotos();
   photos.started = true;
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache, uploadChannelError: "The upload channel ended." });
   for (const button of screen.getAllByRole("button", { name: "Add photos" })) {
     expect((button as HTMLButtonElement).disabled).toBe(true);
     expect(button.title).toBe("The upload channel ended.");
   }
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("explains the photo export cap before offering scope or selected export", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = Array.from({ length: 17 }, (_, i) => photo(i + 1));
+  sizeViewport();
+  const photos = loadedPhotos(Array.from({ length: 17 }, (_, i) => photo(i + 1)));
   photos.total = 17;
-  photos.started = true;
   photos.selectLoaded();
   vi.stubGlobal(
     "fetch",
     vi.fn().mockResolvedValue(Response.json({ items: photos.items, total: 17 })),
   );
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   const onexport = vi.fn();
   render(PhotosWorkspace, { photos, cache, onexport });
   await fireEvent.click(screen.getByRole("button", { name: "More photo actions" }));
@@ -2608,17 +2410,14 @@ it("explains the photo export cap before offering scope or selected export", asy
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select photo Photo 1.jpg" }));
   await fireEvent.click(screen.getByRole("button", { name: "Export selection" }));
   expect(onexport).toHaveBeenCalledWith(expect.objectContaining({ total: 1 }));
-  photos.dispose();
-  await cache.dispose();
 });
 it("exports the visible scope, including album filters and all-results selections", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  sizeViewport();
   const albumQuery = {
     ...photoQuery,
     filters: { set_ids: ["11111111-1111-4111-8111-111111111111"] },
   };
-  const photos = new Photos("scoped", vi.fn(), false, albumQuery);
+  const photos = openPhotos("scoped", vi.fn(), false, albumQuery);
   photos.items = [photo(1), photo(2)];
   photos.total = 3;
   photos.started = true;
@@ -2626,7 +2425,7 @@ it("exports the visible scope, including album filters and all-results selection
     "fetch",
     vi.fn().mockResolvedValue(Response.json({ items: photos.items, total: 3 })),
   );
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   const onexport = vi.fn();
   render(PhotosWorkspace, { photos, cache, onexport });
   await fireEvent.click(screen.getByRole("button", { name: "More photo actions" }));
@@ -2650,12 +2449,10 @@ it("exports the visible scope, including album filters and all-results selection
       photos: { query: albumQuery, asset_ids: [], hidden: false },
     }),
   );
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("exports explicit Map selections without offering the broader Library query", async () => {
-  const photos = new Photos("scoped", vi.fn(), false, photoQuery, { projection: "map" });
+  const photos = openPhotos("scoped", vi.fn(), false, photoQuery, { projection: "map" });
   photos.items = [mapPhoto(1), mapPhoto(2)];
   photos.total = 2;
   photos.started = true;
@@ -2665,14 +2462,8 @@ it("exports explicit Map selections without offering the broader Library query",
   render(PhotosWorkspace, {
     photos,
     mapMode: true,
-    tiles: {
-      tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-      host: "tiles.example.org",
-      attribution: "Example",
-      max_zoom: 19,
-      provider: "custom",
-    },
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    tiles: mapTiles,
+    cache: idleCache(),
     onexport,
   });
   await vi.dynamicImportSettled();
@@ -2688,14 +2479,11 @@ it("exports explicit Map selections without offering the broader Library query",
     total: 2,
     photos: { query: photoQuery, asset_ids: ["photo-1", "photo-2"], hidden: false },
   });
-  photos.dispose();
 });
 
 it("exports the prepared metadata selection after the query grows beyond the export cap", async () => {
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [photo(1)];
+  const photos = loadedPhotos([photo(1)]);
   photos.total = 3;
-  photos.started = true;
   photos.selectAllResults();
   vi.stubGlobal(
     "fetch",
@@ -2713,7 +2501,7 @@ it("exports the prepared metadata selection after the query grows beyond the exp
   const onexport = vi.fn();
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     onexport,
   });
   expect(screen.getByText("All 3 photos selected")).toBeTruthy();
@@ -2725,26 +2513,22 @@ it("exports the prepared metadata selection after the query grows beyond the exp
     total: 3,
     photos: { query: photoQuery, asset_ids: ["photo-1", "photo-2", "photo-3"], hidden: false },
   });
-  photos.dispose();
 });
 
 it("disables selected export when a metadata draft keeps an empty selection open", async () => {
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [photo(1)];
+  const photos = loadedPhotos([photo(1)]);
   photos.total = 1;
-  photos.started = true;
   photos.authored.stage({ caption: "Retained draft" });
   const onexport = vi.fn();
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     onexport,
   });
   const button = screen.getByRole("button", { name: "Export selection" }) as HTMLButtonElement;
   expect(button.disabled).toBe(true);
   button.click();
   expect(onexport).not.toHaveBeenCalled();
-  photos.dispose();
 });
 
 it.each([false, true])(
@@ -2761,10 +2545,8 @@ it.each([false, true])(
     vi.spyOn(PhotoCull.prototype, "restore").mockResolvedValue(false);
     vi.spyOn(PhotoCull.prototype, "flush").mockResolvedValue();
     const rows = [photo(1), photo(2)];
-    const photos = new Photos("scoped", vi.fn());
-    photos.items = rows;
+    const photos = loadedPhotos(rows);
     photos.total = rows.length;
-    photos.started = true;
     const ids = rows.map((row) => row.asset_id);
     photos.select(ids[0]!, new MouseEvent("click"), ids);
     photos.select(ids[1]!, new MouseEvent("click", { ctrlKey: true }), ids);
@@ -2808,7 +2590,7 @@ it.each([false, true])(
       }
       throw new Error(`Unexpected request ${url}`);
     });
-    const cache = new PhotoPreviewCache("scoped", vi.fn());
+    const cache = previewCache();
     render(PhotosWorkspace, { photos, cache, vaultID: "vault" });
     await fireEvent.click(screen.getByRole("button", { name: "Cull" }));
     const cull = await screen.findByRole("dialog", { name: "Cull photos" });
@@ -2818,16 +2600,12 @@ it.each([false, true])(
     expect([...photos.selectedIDs]).toEqual(ids);
     await fireEvent.click(within(cull).getByRole("button", { name: "Exit cull" }));
     await waitFor(() => expect([...photos.selectedIDs]).toEqual(oneUnavailable ? [ids[1]!] : ids));
-    photos.dispose();
-    await cache.dispose();
   },
 );
 
 it("reloads durable culls and retains their draft only for the same vault", async () => {
   const rows = [photo(1), photo(2)];
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = rows;
-  photos.started = true;
+  const photos = loadedPhotos(rows);
   vi.spyOn(photos, "lookup").mockImplementation(async (id) =>
     rows.find((row) => row.asset_id === id)!,
   );
@@ -2857,7 +2635,7 @@ it("reloads durable culls and retains their draft only for the same vault", asyn
   });
   const props = {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     vaultID: "vault",
   };
   const view = render(PhotosWorkspace, props);
@@ -2881,7 +2659,6 @@ it("reloads durable culls and retains their draft only for the same vault", asyn
   await fireEvent.click(screen.getByRole("button", { name: "Resume cull" }));
   const replacement = await screen.findByRole("dialog", { name: "Cull photos" });
   expect(within(replacement).queryByRole("button", { name: "Discard edit" })).toBeNull();
-  photos.dispose();
 });
 
 async function captureWorkspace() {
@@ -2889,10 +2666,8 @@ async function captureWorkspace() {
   vi.spyOn(PhotoCull.prototype, "flush").mockResolvedValue();
   const rows = [photo(1), photo(2)];
   const ids = rows.map((row) => row.asset_id);
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = rows;
+  const photos = loadedPhotos(rows);
   photos.total = rows.length;
-  photos.started = true;
   vi.spyOn(photos, "lookup").mockImplementation(async (id) =>
     rows.find((row) => row.asset_id === id)!,
   );
@@ -2922,7 +2697,7 @@ async function captureWorkspace() {
   });
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     vaultID: "vault",
   });
   await fireEvent.click(screen.getByRole("button", { name: "Cull" }));
@@ -2933,16 +2708,14 @@ async function captureWorkspace() {
 it("compares eight selected photos and asks to narrow a larger selection", async () => {
   const rows = Array.from({ length: 9 }, (_, index) => photo(index + 1));
   const ids = rows.map((row) => row.asset_id);
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = rows;
+  const photos = loadedPhotos(rows);
   photos.total = rows.length;
-  photos.started = true;
   vi.spyOn(photos, "lookupMany").mockImplementation(async (members) =>
     members.map((id) => rows.find((row) => row.asset_id === id)!),
   );
   vi.spyOn(photos, "preview").mockResolvedValue({ state: "unsupported" });
   for (const id of ids) photos.select(id, new MouseEvent("click", { ctrlKey: true }), ids);
-  render(PhotosWorkspace, { photos, cache: { get: vi.fn() } as unknown as PhotoPreviewCache });
+  render(PhotosWorkspace, { photos, cache: idleCache() });
   expect((screen.getByRole("button", { name: "Compare" }) as HTMLButtonElement).disabled).toBe(
     true,
   );
@@ -2969,7 +2742,6 @@ it("compares eight selected photos and asks to narrow a larger selection", async
       "Photo 8.jpg",
     ]),
   );
-  photos.dispose();
 });
 
 it.each(["compare", "draft"])(
@@ -2992,7 +2764,6 @@ it.each(["compare", "draft"])(
       expect(screen.queryByRole("dialog", { name: "Cull photos" })).toBeNull();
       expect(photos.authored.dirty).toBe(true);
     }
-    photos.dispose();
   },
 );
 
@@ -3002,11 +2773,9 @@ it("uses the resolved vault identity when Cull mounted before audit status arriv
     throw new Error("Synthetic storage reached");
   });
   vi.stubGlobal("indexedDB", { open });
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [photo(1)];
+  const photos = loadedPhotos([photo(1)]);
   photos.total = 1;
-  photos.started = true;
-  const cache = { get: vi.fn() } as unknown as PhotoPreviewCache;
+  const cache = idleCache();
   const view = render(PhotosWorkspace, { photos, cache, vaultID: "" });
   expect((screen.getByRole("button", { name: "Cull" }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByRole("button", { name: "Cull" }).title).toBe(
@@ -3021,7 +2790,6 @@ it("uses the resolved vault identity when Cull mounted before audit status arriv
     expect(screen.getByRole("alert").textContent).toBe("Synthetic storage reached"),
   );
   expect(open).toHaveBeenCalledWith("docbank-photo-cull-v1", 1);
-  photos.dispose();
 });
 
 it.each(
@@ -3061,17 +2829,15 @@ it.each(
         db.close();
       }
     }
-    const photos = new Photos("scoped", vi.fn());
-    photos.items = [photo(1)];
+    const photos = loadedPhotos([photo(1)]);
     photos.total = 1;
-    photos.started = true;
     const capture = vi
       .spyOn(api, "createWorkspaceQuery")
       .mockResolvedValue(Response.json(await snapshotEnvelope(photos.query, [])));
     render(PhotosWorkspace, {
       photos,
       vaultID: "synthetic-vault",
-      cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+      cache: idleCache(),
     });
     if (formatVersion === 2) {
       await screen.findByText(
@@ -3100,21 +2866,12 @@ it.each(
       await photos.cull!.flush();
       expect((await store.load())?.ids).toEqual([]);
     }
-    photos.dispose();
   },
 );
 
 it.each(["resolution", "background import"])(
   "refreshes the workspace after an XMP %s",
   async (change) => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
     vi.stubGlobal(
       "Image",
       class {
@@ -3188,15 +2945,14 @@ it.each(["resolution", "background import"])(
       await waitFor(() => expect(lookup).toHaveBeenCalled());
       await waitFor(() => expect(viewer()!.getAttribute("style")).toContain("rotate(90deg)"));
     }
-    photos.dispose();
   },
 );
 
 it("toggles the Filters panel", async () => {
   stubPhotoFetch(() => Promise.resolve(Response.json({ items: [photo(1)], total: 1, facets: [] })));
-  const photos = new Photos("scoped", vi.fn());
+  const photos = openPhotos();
   photos.started = true;
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache });
   const toggle = screen.getByRole("button", { name: "Filters" });
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -3214,8 +2970,6 @@ it("toggles the Filters panel", async () => {
   await fireEvent.click(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(screen.queryByRole("complementary", { name: "Photo facets" })).toBeNull();
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("edits and clears a saved capture range in the Library Filters panel", async () => {
@@ -3247,7 +3001,7 @@ it("edits and clears a saved capture range in the Library Filters panel", async 
         : [],
     });
   });
-  const photos = new Photos("scoped", vi.fn(), false, {
+  const photos = openPhotos("scoped", vi.fn(), false, {
     ...photoQuery,
     filters: {
       capture_after: "2024-01-01",
@@ -3255,7 +3009,7 @@ it("edits and clears a saved capture range in the Library Filters panel", async 
     },
   });
   await photos.loadMore();
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache });
   await fireEvent.click(
     screen.getByRole("button", {
@@ -3265,8 +3019,6 @@ it("edits and clears a saved capture range in the Library Filters panel", async 
   await fireEvent.click(await screen.findByRole("button", { name: "2024, 1 photos, selected" }));
   expect(photos.query.filters.capture_after).toBeUndefined();
   expect(photos.query.filters.capture_before).toBeUndefined();
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("retries timeline counts with no loaded photos", async () => {
@@ -3283,8 +3035,6 @@ it("retries timeline counts with no loaded photos", async () => {
   await fireEvent.click(within(rail).getByRole("button", { name: "Retry timeline" }));
   await waitFor(() => expect(photos.timelineError).toBe(""));
   await screen.findByText("Your photo library is empty");
-  photos.dispose();
-  await cache.dispose();
 });
 
 it.each(["counts", "error", "pending"])(
@@ -3305,22 +3055,18 @@ it.each(["counts", "error", "pending"])(
       expect(within(rail).getByText("Timeline counts are unavailable.")).toBeTruthy();
     else expect(within(rail).getByText("Loading…")).toBeTruthy();
     expect(screen.getByText("Photo listing unavailable")).toBeTruthy();
-    photos.dispose();
-    await cache.dispose();
   },
 );
 
 it("renders the active filter badge", async () => {
-  const photos = new Photos("scoped", vi.fn());
+  const photos = openPhotos();
   photos.started = true;
   photos.query = { ...photos.query, filters: { rating_min: 1 } };
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache });
   expect(screen.getByRole("button", { name: "Filters, 1 active filter" }).textContent).toContain(
     "1",
   );
-  photos.dispose();
-  await cache.dispose();
 });
 
 it.each([false, true])(
@@ -3329,26 +3075,19 @@ it.each([false, true])(
     vi.stubGlobal("matchMedia", (media: string) =>
       Object.assign(new EventTarget(), { media, matches: media === "(max-width: 640px)" }),
     );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-    const photos = new Photos("scoped", vi.fn(), false, photoQuery, {
+    sizeViewport();
+    const photos = openPhotos("scoped", vi.fn(), false, photoQuery, {
       projection: mapMode ? "map" : undefined,
     });
     photos.started = true;
     photos.items = [photo(1)];
     photos.total = 1;
-    const cache = new PhotoPreviewCache("scoped", vi.fn());
+    const cache = previewCache();
     const view = render(PhotosWorkspace, {
       photos,
       cache,
       mapMode,
-      tiles: {
-        tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-        host: "tiles.example.org",
-        attribution: "Example",
-        max_zoom: 19,
-        provider: "custom",
-      },
+      tiles: mapTiles,
     });
     if (mapMode) {
       await vi.dynamicImportSettled();
@@ -3377,22 +3116,17 @@ it.each([false, true])(
       expect(screen.getByRole("menuitem", { name: "Cull" })).toBeTruthy();
       await fireEvent.keyDown(document, { key: "Escape" });
     }
-    photos.dispose();
-    await cache.dispose();
   },
 );
 
 it("shows a loading pill while a page loads and Load more when it settles", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
+  sizeViewport(200);
   let finish!: (response: Response) => void;
   stubPhotoFetch(() => new Promise<Response>((resolve) => (finish = resolve)));
-  const photos = new Photos("scoped", vi.fn());
-  photos.started = true;
-  photos.items = Array.from({ length: 60 }, (_, index) => photo(index + 1));
+  const photos = loadedPhotos(Array.from({ length: 60 }, (_, index) => photo(index + 1)));
   photos.total = 100;
   photos.cursor = "next";
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache });
   const status = document.querySelector(".photo-results > [role=status]");
   expect(status).toBeTruthy();
@@ -3405,8 +3139,6 @@ it("shows a loading pill while a page loads and Load more when it settles", asyn
   await waitFor(() => expect(screen.queryByText("Loading photos…")).toBeNull());
   expect(document.querySelector(".photo-results > [role=status]")).toBe(status);
   expect(screen.getByRole("button", { name: "Load more" })).toBeTruthy();
-  photos.dispose();
-  await cache.dispose();
 });
 
 it.each(["library", "map"] as const)(
@@ -3415,11 +3147,11 @@ it.each(["library", "map"] as const)(
     let finish!: (response: Response) => void;
     stubPhotoFetch(() => new Promise<Response>((resolve) => (finish = resolve)));
     const mapMode = state === "map";
-    const photos = new Photos("scoped", vi.fn(), false, photoQuery, {
+    const photos = openPhotos("scoped", vi.fn(), false, photoQuery, {
       projection: mapMode ? "map" : undefined,
     });
     photos.started = true;
-    const cache = new PhotoPreviewCache("scoped", vi.fn());
+    const cache = previewCache();
     render(PhotosWorkspace, {
       photos,
       cache,
@@ -3448,15 +3180,13 @@ it.each(["library", "map"] as const)(
       await refreshing;
     });
     expect(screen.getByText(title)).toBeTruthy();
-    photos.dispose();
-    await cache.dispose();
   },
 );
 
 it("keeps the removed-photo note through a live refresh", async () => {
   let finish!: (response: Response) => void;
   stubPhotoFetch(() => new Promise<Response>((resolve) => (finish = resolve)));
-  const photos = new Photos("scoped", vi.fn());
+  const photos = openPhotos();
   photos.started = true;
   photos.viewerReturn = {
     contextID: photos.contextID,
@@ -3466,7 +3196,7 @@ it("keeps the removed-photo note through a live refresh", async () => {
   };
   vi.spyOn(photos, "lookup").mockResolvedValue(photo(1));
   vi.spyOn(photos, "preview").mockResolvedValue({ state: "unsupported" });
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache, photoID: "photo-1" });
   const note = "This photo is no longer in the refreshed result.";
   await screen.findByText(note);
@@ -3480,13 +3210,10 @@ it("keeps the removed-photo note through a live refresh", async () => {
     await refreshing;
   });
   expect(screen.getByText(note)).toBeTruthy();
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("keeps Load more and counts on screen through unchanged live refreshes", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
+  sizeViewport(200);
   const facet = {
     dimension: "camera",
     available: true,
@@ -3501,12 +3228,12 @@ it("keeps Load more and counts on screen through unchanged live refreshes", asyn
       total: 100,
       next_cursor: "next",
     });
-  const photos = new Photos("scoped", vi.fn(), false, {
+  const photos = openPhotos("scoped", vi.fn(), false, {
     ...photoQuery,
     filters: { cameras: ["Canon EOS R6"] },
   });
   photos.filtersOpen = true;
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache });
   await waitFor(() => expect(rows).toHaveLength(1));
   expect(screen.getByText("Loading photos…")).toBeTruthy();
@@ -3536,23 +3263,18 @@ it("keeps Load more and counts on screen through unchanged live refreshes", asyn
   await waitFor(() =>
     expect(JSON.parse(String(fetcher.mock.calls.at(-1)![1].body)).cursor).toBe("next"),
   );
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("explains paused grouping inside the selected photo's details", async () => {
   localStorage.setItem("docbank.photoMetadata", "open");
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [photo(1)];
+  const photos = loadedPhotos([photo(1)]);
   photos.total = 1;
-  photos.started = true;
   photos.groupingIncomplete = true;
   photos.selection = { selectedIDs: new Set(["photo-1"]), anchorID: "photo-1" };
-  render(PhotosWorkspace, { photos, cache: new PhotoPreviewCache("scoped", vi.fn()) });
+  render(PhotosWorkspace, { photos, cache: previewCache() });
   const panel = await screen.findByRole("complementary", { name: "Photo details" });
   await within(panel).findByText(/Some camera details are missing or outdated/);
   expect(screen.queryByRole("spinbutton", { name: /Burst gap/ })).toBeNull();
-  photos.dispose();
 });
 
 function viewerWithCachedImage(photos: Photos, lookup: () => Promise<PhotoBrowseRow>) {
@@ -3593,7 +3315,6 @@ it("reads the open photo again on a live change and conceals its cached image on
   expect(screen.queryByText("Fit preview")).toBeNull();
   expect(screen.getByText("No preview")).toBeTruthy();
   expect(photos.items).toEqual([]);
-  photos.dispose();
 });
 
 it("keeps View original through an unrelated refresh of the same row", async () => {
@@ -3616,7 +3337,6 @@ it("keeps View original through an unrelated refresh of the same row", async () 
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.getByText("Original")).toBeTruthy();
   expect(screen.queryByText("Fit preview")).toBeNull();
-  photos.dispose();
 });
 
 it.each([undefined, "map"] as const)(
@@ -3641,7 +3361,6 @@ it.each([undefined, "map"] as const)(
     expect(lookup).toHaveBeenCalledTimes(projection ? 2 : 1);
     expect(photos.items[0]).toEqual(refreshed);
     expect(screen.getByText("Fit preview")).toBeTruthy();
-    photos.dispose();
   },
 );
 
@@ -3661,7 +3380,7 @@ it("ignores a live detail response after leaving and returning to Photos", async
   await act(() => photos.refresh());
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     photoID: "",
   });
   await screen.findByRole("button", { name: "Open Fresh.jpg" });
@@ -3671,7 +3390,6 @@ it("ignores a live detail response after leaving and returning to Photos", async
   });
   expect(screen.getByRole("button", { name: "Open Fresh.jpg" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Open Older.jpg" })).toBeNull();
-  photos.dispose();
 });
 
 it.each([
@@ -3710,7 +3428,6 @@ it.each([
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByText("This photo is no longer in this view.")).toBeNull();
     expect(screen.getByRole("dialog", { name: `Photo viewer, ${name}` })).toBeTruthy();
-    photos.dispose();
   },
 );
 
@@ -3721,12 +3438,11 @@ it("forwards live changes to the metadata editor", async () => {
   stubPhotoFetch(vi.fn());
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     photoID: "",
   });
   await act(() => photos.changed({}));
   expect(invalidate).toHaveBeenCalledOnce();
-  photos.dispose();
 });
 
 it("keeps shortcuts and stack decisions usable during refresh", async () => {
@@ -3745,7 +3461,7 @@ it("keeps shortcuts and stack decisions usable during refresh", async () => {
   const shortcuts = createShortcutManager();
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
     shortcuts,
   });
   await waitFor(() => expect(photos.authored.stackTargets).toHaveLength(2));
@@ -3769,7 +3485,6 @@ it("keeps shortcuts and stack decisions usable during refresh", async () => {
     finish(Response.json({ items: [row], total: 1, stacks: [stack] }));
     expect(await refreshing).toBe(true);
   });
-  photos.dispose();
 });
 
 it("keeps newer Library values across an older live read", async () => {
@@ -3786,7 +3501,7 @@ it("keeps newer Library values across an older live read", async () => {
     photos,
     shortcuts,
     photoID: "photo-1",
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
   });
   await screen.findByRole("dialog", { name: "Photo viewer, Photo 1.jpg" });
   let finishRead!: (row: PhotoBrowseRow) => void;
@@ -3808,7 +3523,6 @@ it("keeps newer Library values across an older live read", async () => {
   finishRead(photo(1));
   await reading;
   expect(photos.items[0]!.rotation).toBe(90);
-  photos.dispose();
 });
 
 // A Library of three months, 60 photos each; only the newest is loaded.
@@ -3817,8 +3531,7 @@ function railLibrary(
   filters: Query["filters"] = {},
   hiddenAccess?: HiddenAccess,
 ) {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  sizeViewport(400);
   const month = (offset: number, date: string) =>
     Array.from({ length: 60 }, (_, i) => photo(offset + i + 1, date));
   const pages: Record<string, () => Promise<Response>> = {
@@ -3835,7 +3548,7 @@ function railLibrary(
     bodies.push(body);
     return pages[body.jump_month ? "jump" : (body.cursor ?? "first")]!();
   });
-  const photos = new Photos(
+  const photos = openPhotos(
     "scoped",
     vi.fn(),
     false,
@@ -3851,7 +3564,7 @@ function railLibrary(
     ["2024-06-01", 60],
     ["2023-06-01", 60],
   ]).facets[0];
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   return { photos, cache, pages, bodies };
 }
 
@@ -3870,8 +3583,6 @@ it("loads a chosen year with the query and count unchanged", async () => {
   expect(photos.items[0]?.asset_id).toBe("photo-121");
   expect(screen.getByText("180 photos")).toBeTruthy();
   expect([...photos.selectedIDs]).toEqual(["photo-1"]);
-  photos.dispose();
-  await cache.dispose();
 });
 
 it.each(["", "river"])("disables the date rail outside capture order, text=%s", async (text) => {
@@ -3888,8 +3599,6 @@ it.each(["", "river"])("disables the date rail outside capture order, text=%s", 
   ).toBeTruthy();
   const year = within(rail).getByRole("button", { name: "2023, 60 photos" });
   expect((year as HTMLButtonElement).disabled).toBe(true);
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("passes loaded stack members to the grid for a date jump without paging", async () => {
@@ -3937,8 +3646,6 @@ it("shows loading and retry when a timeline jump fails", async () => {
   finish(Response.json({ detail: "Page unavailable" }, { status: 503 }));
   await screen.findByText("Page unavailable");
   expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("keeps a jump pending through a paging failure and finishes it on Retry", async () => {
@@ -3958,8 +3665,6 @@ it("keeps a jump pending through a paging failure and finishes it on Retry", asy
   expect(bodies.map((body) => body.jump_month)).toEqual(["2023-06", "2023-06"]);
   expect(photos.items[0]?.asset_id).toBe("photo-121");
   expect(screen.getByTestId("photo-scroll").scrollTop).toBe(0);
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("finishes a date jump during Hidden setup and keeps it after cancellation", async () => {
@@ -3988,35 +3693,23 @@ it("finishes a date jump during Hidden setup and keeps it after cancellation", a
   expect(bodies.map((body) => body.jump_month)).toEqual(["2023-06"]);
   expect(photos.items[0]?.asset_id).toBe("photo-121");
   expect(screen.getByTestId("photo-scroll").scrollTop).toBe(0);
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("shows the person filter chip and clears its query filter", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   stubPhotoFetch(async () => Response.json({ items: [], total: 0 }));
-  const photos = new Photos("scoped", vi.fn());
+  const photos = openPhotos();
   photos.personFilter = { id: "10000000-0000-4000-8000-000000000001", name: "Ada" };
   await photos.setQuery({
     ...photoQuery,
     filters: { person_ids: ["10000000-0000-4000-8000-000000000001"] },
   });
   photos.started = true;
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache });
   expect(await screen.findByText("Person: Ada")).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
   await waitFor(() => expect(screen.queryByText("Person: Ada")).toBeNull());
   expect(photos.query.filters.person_ids).toBeUndefined();
-  photos.dispose();
-  await cache.dispose();
 });
 
 function photoFacePageFor(
@@ -4030,16 +3723,7 @@ function photoFacePageFor(
 }
 
 async function facesWorkspaceSetup() {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  sizeViewport(400);
   Object.defineProperty(URL, "createObjectURL", {
     configurable: true,
     value: vi.fn(() => "blob:synthetic"),
@@ -4051,7 +3735,7 @@ async function facesWorkspaceSetup() {
   });
   const read = vi.spyOn(api, "listPhotoFaces").mockResolvedValue(photoFacePageFor(photo(1)));
   stubPhotoFetch(async () => Response.json({ items: [photo(1)], total: 1, facets: [] }));
-  const photos = new Photos("session", vi.fn());
+  const photos = openPhotos("session", vi.fn());
   photos.items = [photo(1)];
   photos.selectedIDs = new Set(["photo-1"]);
   photos.total = 1;
@@ -4224,16 +3908,7 @@ it("retries a live refresh after a stalled lookup read", async () => {
 });
 
 it("reports an uncertain clear after remount", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  sizeViewport(400);
   const row = photo(1);
   let committed = false;
   let finish!: () => void;
@@ -4264,11 +3939,11 @@ it("reports an uncertain clear after remount", async () => {
     const rows = committed && dependent && !query?.filters?.asset_ids ? [] : [row];
     return Response.json({ items: rows, total: rows.length, facets: [] });
   });
-  const photos = new Photos("session", vi.fn(), false, { ...photoQuery, text: "person:Ada" });
+  const photos = openPhotos("session", vi.fn(), false, { ...photoQuery, text: "person:Ada" });
   photos.items = [row];
   photos.total = 1;
   photos.started = true;
-  let cache = new PhotoPreviewCache("session", vi.fn());
+  let cache = previewCache("session");
   const props = {
     photos,
     cache,
@@ -4285,13 +3960,11 @@ it("reports an uncertain clear after remount", async () => {
   await waitFor(() => expect(finish).toBeTypeOf("function"));
   view.unmount();
   await cache.dispose();
-  cache = new PhotoPreviewCache("session", vi.fn());
+  cache = previewCache("session");
   finish();
   view = render(PhotosWorkspace, { ...props, cache, photoID: "" });
   expect((await screen.findAllByText("Response lost")).length).toBeGreaterThan(0);
   await screen.findByText("No matching photos");
-  photos.dispose();
-  await cache.dispose();
 });
 
 async function cullFacesWorkspaceSetup(rows: ReturnType<typeof photo>[], filtered = false) {
@@ -4417,12 +4090,11 @@ it("names the photo being edited in the metadata panel header", async () => {
   photos.selectLoaded();
   render(PhotosWorkspace, {
     photos,
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    cache: idleCache(),
   });
   const panel = await screen.findByRole("complementary", { name: "Photo details" });
   expect(within(panel).getByRole("heading", { level: 2, name: photo(1).name })).toBeTruthy();
   expect(within(panel).queryByRole("heading", { name: "Metadata" })).toBeNull();
-  photos.dispose();
 });
 it("forwards the accepted photo action scope to Cull", async () => {
   vi.stubGlobal("indexedDB", new IDBFactory());
@@ -4430,7 +4102,7 @@ it("forwards the accepted photo action scope to Cull", async () => {
   vi.spyOn(api, "getPhotoSettings").mockResolvedValue({ revision: 1, burst_gap_seconds: 2 });
   vi.spyOn(PhotoCull.prototype, "probe").mockResolvedValue();
   const start = vi.spyOn(PhotoCull.prototype, "start").mockResolvedValue(false);
-  const photos = new Photos("scoped", vi.fn(), false, {
+  const photos = openPhotos("scoped", vi.fn(), false, {
     ...photoQuery,
     mode: "semantic",
     text: "sunset",
@@ -4441,30 +4113,18 @@ it("forwards the accepted photo action scope to Cull", async () => {
   photos.snapshotID = "ranked-snapshot";
   const scope = { query: photoQuery, asset_ids: ["photo-2"] };
   vi.spyOn(photos, "actionScope").mockResolvedValue(scope);
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache, vaultID: "vault" });
   await fireEvent.click(screen.getByRole("button", { name: "Cull" }));
   await waitFor(() => expect(start.mock.calls[0]?.[2]).toEqual(scope.asset_ids));
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("forwards the accepted photo action scope to export", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const photos = new Photos("scoped", vi.fn());
-  photos.items = [photo(1)];
+  const photos = loadedPhotos([photo(1)]);
   photos.total = 1;
-  photos.started = true;
   const scope = { query: photoQuery, asset_ids: ["photo-1"] };
   vi.spyOn(photos, "actionScope").mockResolvedValue(scope);
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   const onexport = vi.fn();
   render(PhotosWorkspace, { photos, cache, onexport });
   await fireEvent.click(screen.getByRole("button", { name: "More photo actions" }));
@@ -4474,20 +4134,10 @@ it("forwards the accepted photo action scope to export", async () => {
       expect.objectContaining({ photos: expect.objectContaining(scope) }),
     ),
   );
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("renders Map search status for a fallback", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const photos = new Photos(
+  const photos = openPhotos(
     "scoped",
     vi.fn(),
     false,
@@ -4508,17 +4158,10 @@ it("renders Map search status for a fallback", async () => {
   render(PhotosWorkspace, {
     photos,
     mapMode: true,
-    tiles: {
-      tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-      host: "tiles.example.org",
-      attribution: "Example",
-      max_zoom: 19,
-      provider: "custom",
-    },
-    cache: { get: vi.fn() } as unknown as PhotoPreviewCache,
+    tiles: mapTiles,
+    cache: idleCache(),
   });
   expect(screen.getByRole("status").classList.contains("photo-search-limit")).toBe(true);
-  photos.dispose();
 });
 
 it("stops Cull when the accepted snapshot cannot be captured", async () => {
@@ -4527,7 +4170,7 @@ it("stops Cull when the accepted snapshot cannot be captured", async () => {
   vi.spyOn(api, "getPhotoSettings").mockResolvedValue({ revision: 1, burst_gap_seconds: 2 });
   vi.spyOn(PhotoCull.prototype, "probe").mockResolvedValue();
   const start = vi.spyOn(PhotoCull.prototype, "start").mockResolvedValue(false);
-  const photos = new Photos("scoped", vi.fn(), false, {
+  const photos = openPhotos("scoped", vi.fn(), false, {
     ...photoQuery,
     mode: "semantic",
     text: "sunset",
@@ -4539,15 +4182,13 @@ it("stops Cull when the accepted snapshot cannot be captured", async () => {
   photos.fallbackReason = "provider_unavailable";
   photos.cursor = "tail";
   vi.spyOn(api, "listPhotoAssets").mockRejectedValue(new Error("Snapshot read failed"));
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   const onactionerror = vi.fn();
   render(PhotosWorkspace, { photos, cache, vaultID: "vault", onactionerror });
   await fireEvent.click(screen.getByRole("button", { name: "Cull" }));
   await waitFor(() => expect(onactionerror).toHaveBeenCalledWith("Snapshot read failed"));
   expect(start).not.toHaveBeenCalled();
   expect(photos.culling).toBe(false);
-  photos.dispose();
-  await cache.dispose();
 });
 
 it.each([
@@ -4566,7 +4207,7 @@ it.each([
   const before = preparedPhoto(1);
   const photos = authoredChange
     ? workspaceWithPreparedPhoto(before)
-    : new Photos("scoped", vi.fn(), false, {
+    : openPhotos("scoped", vi.fn(), false, {
         ...photoQuery,
         mode: "semantic",
         text: "sunset",
@@ -4642,7 +4283,7 @@ it.each([
     }
   }
   const refresh = vi.spyOn(photos, "refresh").mockResolvedValue(true);
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache, vaultID: "vault" });
   await tick();
   if (change === "suggestion acceptance") {
@@ -4661,8 +4302,6 @@ it.each([
     await act(() => photos.faceEditor.ondecision?.());
   }
   await waitFor(() => expect(refresh).toHaveBeenCalledWith(expect.any(Function), true));
-  photos.dispose();
-  await cache.dispose();
 });
 
 it("submits the KEEP/CUT choices displayed in Library when preparation has newer measurements", async () => {
@@ -4689,7 +4328,7 @@ it("submits the KEEP/CUT choices displayed in Library when preparation has newer
     ],
   });
   vi.spyOn(photos, "refresh").mockResolvedValue(true);
-  render(PhotosWorkspace, { photos, cache: { get: vi.fn() } as unknown as PhotoPreviewCache });
+  render(PhotosWorkspace, { photos, cache: idleCache() });
   await waitFor(() => expect(photos.authored.stackTargets).toHaveLength(2));
   expect(screen.getByLabelText("Suggested keep")).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Accept all" }));
@@ -4697,21 +4336,19 @@ it("submits the KEEP/CUT choices displayed in Library when preparation has newer
   expect(respond.mock.calls[0]![0].responses).toEqual(
     proposals.map((p) => ({ asset_id: p.asset_id, flag: p.flag, response: "accepted" })),
   );
-  photos.dispose();
 });
 
 it("keeps Metadata selection work bounded when a page appends", async () => {
   const selectedID = "photo-19999";
   localStorage.setItem("docbank.photoMetadata", "open");
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  const photos = new Photos("scoped", vi.fn());
+  sizeViewport(400);
+  const photos = openPhotos();
   const rows = Array.from({ length: 20_000 }, (_, id) => photo(id));
   photos.items = rows;
   photos.started = true;
   photos.total = 20_250;
   photos.cursor = "next";
-  const cache = new PhotoPreviewCache("scoped", vi.fn());
+  const cache = previewCache();
   render(PhotosWorkspace, { photos, cache, photoID: "", onphotochange: vi.fn() });
   photos.select(selectedID, new MouseEvent("click"), [selectedID]);
   await tick();
@@ -4745,6 +4382,4 @@ it("keeps Metadata selection work bounded when a page appends", async () => {
       name: `Photo ${selectedID.slice(6)}.jpg`,
     }),
   ).toBeTruthy();
-  photos.dispose();
-  await cache.dispose();
 });

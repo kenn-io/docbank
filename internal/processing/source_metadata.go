@@ -22,6 +22,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	documentmedia "go.kenn.io/docbank/document/media"
+	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/emailmime"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -187,11 +188,11 @@ func sourceMetadataForTarget(
 		return document.SourceMetadataV1{}, sourceContentUnavailable(errors.Join(
 			fmt.Errorf("size changed: catalog=%d opened=%d", target.Size, size), reader.Close()))
 	}
-	if err := verifySeekableSource(ctx, reader, target.SourceSHA256, size); err != nil {
+	if err := blob.VerifySeekableSource(ctx, reader, target.SourceSHA256, size); err != nil {
 		return document.SourceMetadataV1{}, sourceContentUnavailable(errors.Join(
 			fmt.Errorf("verifying seekable content: %w", err), reader.Close()))
 	}
-	metadata, extractErr := extractLargeSourceMetadata(ctx, &seekReaderAt{seeker: reader}, size, spoolParent)
+	metadata, extractErr := extractLargeSourceMetadata(ctx, &blob.SeekReaderAt{Seeker: reader}, size, spoolParent)
 	return metadata, errors.Join(extractErr, reader.Close())
 }
 
@@ -202,52 +203,6 @@ func sourceContentUnavailable(err error) error {
 func emptySourceMetadata() document.SourceMetadataV1 {
 	return document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1,
 		Fields: []document.SourceMetadataFieldV1{}, Warnings: []document.SourceMetadataWarningV1{}}
-}
-
-func verifySeekableSource(ctx context.Context, reader io.ReadSeeker, expectedSHA256 string, expectedSize int64) error {
-	if _, err := reader.Seek(0, io.SeekStart); err != nil {
-		return fmt.Errorf("seeking to start: %w", err)
-	}
-	hasher := sha256.New()
-	buffer := make([]byte, 128<<10)
-	var read int64
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n, err := reader.Read(buffer)
-		if n > 0 {
-			read += int64(n)
-			_, _ = hasher.Write(buffer[:n])
-		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return io.ErrNoProgress
-		}
-	}
-	if read != expectedSize {
-		return fmt.Errorf("length changed: catalog=%d read=%d", expectedSize, read)
-	}
-	if actual := hex.EncodeToString(hasher.Sum(nil)); actual != expectedSHA256 {
-		return fmt.Errorf("SHA-256 changed: expected=%s actual=%s", expectedSHA256, actual)
-	}
-	return nil
-}
-
-type seekReaderAt struct {
-	seeker io.ReadSeeker
-}
-
-func (r *seekReaderAt) ReadAt(target []byte, offset int64) (int, error) {
-	if _, err := r.seeker.Seek(offset, io.SeekStart); err != nil {
-		return 0, err
-	}
-	return io.ReadFull(r.seeker, target)
 }
 
 func extractLargeSourceMetadata(ctx context.Context, reader io.ReaderAt, size int64, spoolParent string) (document.SourceMetadataV1, error) {

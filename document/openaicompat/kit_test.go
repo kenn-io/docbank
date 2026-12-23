@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kenn-io/kennembed/embedserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -19,7 +20,6 @@ import (
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
-	"go.kenn.io/kit/kennembed/embedserver"
 )
 
 type kitBackend struct{ inputs []embedclient.Input }

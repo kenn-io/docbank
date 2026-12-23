@@ -2,6 +2,7 @@ package processing
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -131,6 +132,7 @@ func TestEmailBodyStructuralText(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{"<p>A &amp; B</p><div>C<br>D</div>", "A & B\n\nC\nD"},
 		{"<script>scriptsecret</script><style>stylesecret</style><noscript>nosecret</noscript><template>hidden<template>inner</template>stillhidden</template><p>visible</p>", "visible"},
+		{`<table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td><img alt="D"></td></tr></table>`, "A\tB\nC\tD"},
 		{"<script/>scriptsecret<p>stillsecret</p>", ""},
 		{"<!-- commentsecret --><p>visible &lt;literal&gt;</p>", "visible <literal>"},
 	} {
@@ -138,7 +140,9 @@ func TestEmailBodyStructuralText(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.want, got)
 	}
-	_, err := emailBodyText(t.Context(), "html", []byte("≂̸"))
+	_, err := emailBodyText(t.Context(), "html", []byte(strings.Repeat("<div>", 600)))
+	require.ErrorIs(t, err, emailBodyUnavailableError("unsupported_body"))
+	_, err = emailBodyText(t.Context(), "html", []byte("≂̸"))
 	require.NoError(t, err)
 	// Each five-byte entity expands to six UTF-8 bytes, crossing the text cap.
 	_, err = emailBodyText(t.Context(), "html", []byte(strings.Repeat("&nGt;", (16<<20)/5)))
@@ -175,4 +179,23 @@ func TestEmailBodyFullUnicodeNeedsSeventeenUnits(t *testing.T) {
 		recovered.WriteString(unit.Text[first+1 : last])
 	}
 	require.Equal(t, text, recovered.String())
+}
+
+// The first part leaves no room for the selected body, but the footer fits after it.
+func TestEmailSearchTextKeepsRoomForSelectedBody(t *testing.T) {
+	t.Parallel()
+	f := newPublicationFixture(t)
+	message := document.EmailMessageV1{Path: "1"}
+	parts := []document.EmailPartV1{{Path: "1", MessagePath: "1"}}
+	for index, text := range []string{strings.Repeat("a", 9<<20), strings.Repeat("b", 9<<20), "footer"} {
+		blob := mustWriteBlob(t, f.blobs, strings.NewReader(text))
+		path := fmt.Sprintf("1.%d", index+1)
+		mustFile(t, f.catalog, f.catalog.RootID(), path, blob.Hash, blob.Size, "text/plain", processingBlobPhysical(t, blob))
+		parts = append(parts, document.EmailPartV1{Path: path, ParentPath: &message.Path, MessagePath: "1"})
+		message.Alternatives = append(message.Alternatives, document.EmailAlternativeV1{PartPath: path, Kind: "plain",
+			DisplayState: document.EmailDisplayAvailable, Display: &document.EmailArtifactRefV1{SHA256: blob.Hash, Size: blob.Size}})
+	}
+	text, err := emailSearchText(t.Context(), f.blobs, parts, message, message.Alternatives[1])
+	require.NoError(t, err)
+	require.True(t, text == strings.Repeat("b", 9<<20)+"\n\nfooter", "indexed %d bytes", len(text))
 }

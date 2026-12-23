@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -117,9 +116,7 @@ func TestPublishNumberedPDFUsesPageRuntimeProvider(t *testing.T) {
 		Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size},
 	}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/redaction/prepare", nil, processing.RedactionPreparationRequest{Selection: selection})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var preparation processing.RedactionPreparation
-	require.NoError(t, json.Unmarshal([]byte(body), &preparation))
+	preparation := decodeReply[processing.RedactionPreparation](t, http.StatusOK, response, body)
 	rawPreparation := jsontext.Value(body)
 	masks := []processing.RedactionMask{{
 		ID:       uuid.New(),
@@ -129,9 +126,7 @@ func TestPublishNumberedPDFUsesPageRuntimeProvider(t *testing.T) {
 	response, body = do(t, ts, http.MethodPost, "/api/v1/redaction/resolve", nil, map[string]any{
 		"preparation": rawPreparation, "masks": masks,
 	})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var review processing.RedactionReview
-	require.NoError(t, json.Unmarshal([]byte(body), &review))
+	review := decodeReply[processing.RedactionReview](t, http.StatusOK, response, body)
 
 	ns, err := s.EnsureBatesNamespace(t.Context(), "PT", "", 4)
 	require.NoError(t, err)
@@ -140,15 +135,11 @@ func TestPublishNumberedPDFUsesPageRuntimeProvider(t *testing.T) {
 		"preparation": rawPreparation, "masks": masks, "review_sha256": review.SHA256,
 		"namespace_id": ns.NamespaceID, "start_at": 1, "retain_original": true,
 	})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var reservation processing.NumberedReservation
-	require.NoError(t, json.Unmarshal([]byte(body), &reservation))
+	reservation := decodeReply[processing.NumberedReservation](t, http.StatusOK, response, body)
 
 	response, body = do(t, ts, http.MethodPost, "/api/v1/redaction/publications", nil, map[string]any{
 		"preparation": rawPreparation, "masks": masks, "review_sha256": review.SHA256, "allocation_id": reservation.AllocationID,
 	})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var published api.BatesExport
-	require.NoError(t, json.Unmarshal([]byte(body), &published))
+	published := decodeReply[api.BatesExport](t, http.StatusOK, response, body)
 	assert.Equal(t, reservation.AllocationID.String(), published.ArtifactID)
 }

@@ -106,6 +106,7 @@ func TestDecodeRecoversMalformedMail(t *testing.T) {
 		{name: "base64 trailing space", raw: encoded("base64", "d29y \r\nZHM= \r\n"), want: "words", code: badTransfer},
 		{name: "base64 leading space", raw: encoded("base64", " d29y\r\n ZHM=\r\n"), want: "words", code: badTransfer},
 		{name: "base64 footer", raw: encoded("base64", "d29yZHMu\r\n_____\r\nList footer\r\n"), want: "words.", code: badTransfer},
+		{name: "base64 stray character", raw: encoded("base64", "d29y\r\n!ZHM=\r\n"), want: "words", code: badTransfer},
 		{name: "base64 text after padding", raw: encoded("base64", "d29yZHM=\r\nList footer\r\n"), want: "words", code: badTransfer},
 		{name: "missing closing line", raw: mixed("m", "--m\r\n\r\nwords"), want: "words", code: unclosed},
 		{name: "cut off nested parts", raw: mixed("m", "--m\r\nContent-Type: multipart/alternative; boundary=n\r\n\r\n--n\r\n\r\nwords"), want: "words", code: unclosed},

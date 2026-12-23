@@ -24,10 +24,7 @@ func TestRoleSearchBrowserPrivacyRouteMatrix(t *testing.T) {
 	ts, s := newTestServer(t, nil)
 	person, err := s.CreatePerson(t.Context(), "Matrix Concealed", "operator")
 	require.NoError(t, err)
-	hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic letter"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "letter.txt", hash, size, "text/plain")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "letter.txt", "synthetic letter", "text/plain")
 	_, err = s.AssertDocumentPerson(t.Context(), store.PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "blind_copy", Action: "assert", Revision: 1})
 	require.NoError(t, err)
 	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts), "If-Match": `"1"`}
@@ -54,9 +51,7 @@ func TestRoleSearchBrowserPrivacyRouteMatrix(t *testing.T) {
 	}
 	t.Run("API key retains Bcc", func(t *testing.T) {
 		resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries", map[string]string{"X-Api-Key": testAPIKey}, `{"query":{"syntax":"advanced","text":"bcc:\"Matrix Concealed\""},"page_size":50}`)
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var page api.WorkspaceQueryResponse
-		require.NoError(t, json.Unmarshal([]byte(body), &page))
+		page := decodeReply[api.WorkspaceQueryResponse](t, http.StatusOK, resp, body)
 		require.Len(t, page.Rows, 1)
 		require.Equal(t, "letter.txt", page.Rows[0].Name)
 	})
@@ -65,10 +60,7 @@ func TestRoleSearchBrowserPrivacyRouteMatrix(t *testing.T) {
 func TestRoleSearchPeopleEvidenceWireFields(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
-	hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic letter"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "letter.txt", hash, size, "text/plain")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "letter.txt", "synthetic letter", "text/plain")
 	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 
 	visible, err := s.CreatePerson(t.Context(), "Matrix Sender", "operator")
@@ -99,9 +91,7 @@ func TestRoleSearchPeopleEvidenceWireFields(t *testing.T) {
 	require.NoError(t, err)
 	request := fmt.Sprintf(`{"query":{"syntax":"advanced","text":"from:\"Matrix Sender\"","filters":{"people":[{"person_id":%q,"roles":["sender"]},{"person_id":%q,"roles":["author"]}]}},"facets":["person_role"]}`, visible.PersonID, visible.PersonID)
 	resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries", browser, request)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var page api.WorkspaceQueryResponse
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.WorkspaceQueryResponse](t, http.StatusOK, resp, body)
 	require.Len(t, page.Rows, 1)
 	require.NotEmpty(t, page.Rows[0].MatchedRoles)
 	require.Len(t, page.Facets, 1)
@@ -114,10 +104,7 @@ func TestSavedDateRunUsesSameSafeDisclosureAsWorkspace(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
 	ctx := t.Context()
-	hash, size, err := s.Blobs.WriteContext(ctx, strings.NewReader("synthetic letter"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(ctx, s.RootID(), "letter.txt", hash, size, "text/plain")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "letter.txt", "synthetic letter", "text/plain")
 	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, store.DocumentEventsDeriverFingerprint))
 	targets, err := s.MissingDocumentEventTargetsAfter(ctx, store.DocumentEventsDeriverFingerprint, "", 100)
 	require.NoError(t, err)
@@ -181,10 +168,7 @@ func dateZoneFixture(t *testing.T) *httptest.Server {
 	t.Helper()
 	ts, s := newTestServer(t, nil)
 	ctx := t.Context()
-	hash, size, err := s.Blobs.WriteContext(ctx, strings.NewReader("synthetic letter"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(ctx, s.RootID(), "letter.txt", hash, size, "text/plain")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "letter.txt", "synthetic letter", "text/plain")
 	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, store.DocumentEventsDeriverFingerprint))
 	targets, err := s.MissingDocumentEventTargetsAfter(ctx, store.DocumentEventsDeriverFingerprint, "", 100)
 	require.NoError(t, err)
@@ -233,9 +217,7 @@ func TestTermReportDateZoneAndSafeDisclosure(t *testing.T) {
 			body, err := json.Marshal(request)
 			require.NoError(t, err)
 			resp, result := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports", map[string]string{"X-Api-Key": testAPIKey}, string(body))
-			require.Equal(t, http.StatusOK, resp.StatusCode, result)
-			var summary report.Summary
-			require.NoError(t, json.Unmarshal([]byte(result), &summary))
+			summary := decodeReply[report.Summary](t, http.StatusOK, resp, result)
 			require.Len(t, summary.Counts, 1)
 			if tc.name != "plain EST grammar" {
 				require.Equal(t, tc.want, summary.Counts[0].Hits)
@@ -250,10 +232,7 @@ func TestSettingsChangeWorkspaceQueryDateZone(t *testing.T) {
 	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 	search := func() int64 {
 		t.Helper()
-		resp, body := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", headers, map[string]any{"query": map[string]any{"syntax": "advanced", "text": "date_kind:modified date:2020-03-05"}})
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var result api.WorkspaceQueryResponse
-		require.NoError(t, json.Unmarshal([]byte(body), &result))
+		result := doJSON[api.WorkspaceQueryResponse](t, ts, http.MethodPost, "/api/v1/workspace/queries", headers, map[string]any{"query": map[string]any{"syntax": "advanced", "text": "date_kind:modified date:2020-03-05"}}, http.StatusOK)
 		return result.Total
 	}
 	require.Zero(t, search())

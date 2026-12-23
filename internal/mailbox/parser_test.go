@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/store"
 	"io"
 	"os"
 	"path/filepath"
@@ -83,6 +84,10 @@ func TestTakeoutPreflightCRCAndForgedDirectoryCounts(t *testing.T) {
 		_, err = PreflightZIP(t.Context(), bytes.NewReader(bad), int64(len(bad)), DefaultArchiveLimits())
 		require.Error(t, err)
 	}
+	limits := DefaultArchiveLimits()
+	limits.Entries++
+	_, err = PreflightZIP(t.Context(), bytes.NewReader(original), int64(len(original)), limits)
+	require.ErrorIs(t, err, store.ErrMailboxInvalid)
 	// A valid small ZIP64 archive exercises the same path as large offsets,
 	// without claiming this fixture measures multi-gigabyte throughput.
 	end := original[len(original)-22:]
@@ -110,6 +115,10 @@ func TestTakeoutPreflightCRCAndForgedDirectoryCounts(t *testing.T) {
 	entries, err := PreflightZIP(t.Context(), bytes.NewReader(z64), int64(len(z64)), DefaultArchiveLimits())
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
+	listing, err := ListArchive(t.Context(), bytes.NewReader(z64), int64(len(z64)))
+	require.NoError(t, err)
+	require.Len(t, listing, 1)
+	require.Equal(t, entries[0].Name, listing[0].Path)
 }
 func syntheticZIP(t *testing.T, name string, mode os.FileMode, content string) []byte {
 	t.Helper()
@@ -145,4 +154,48 @@ func TestTakeoutPreflightRejectsUnsafeAndActualExpansion(t *testing.T) {
 	b = syntheticZIP(t, "readme.txt", 0600, "no messages")
 	_, err = PreflightZIP(t.Context(), bytes.NewReader(b), int64(len(b)), DefaultArchiveLimits())
 	require.Error(t, err)
+}
+
+func TestTakeoutPreflightDirectoryVariants(t *testing.T) {
+	t.Parallel()
+	original := syntheticZIP(t, "Takeout/Mail/All.mbox", 0600, separator+"Subject: Synthetic\n\nBody\n")
+	comment := bytes.Repeat([]byte{'x'}, 40)
+	copy(comment[2:], "PK\x05\x06")
+	binary.LittleEndian.PutUint16(comment[22:], 1000) // false signature with truncated comment
+	withComment := bytes.Clone(original)
+	binary.LittleEndian.PutUint16(withComment[len(withComment)-2:], uint16(len(comment)))
+	withComment = append(withComment, comment...)
+	aligned := bytes.Clone(original)
+	binary.LittleEndian.PutUint16(aligned[len(aligned)-2:], 22)
+	aligned = append(aligned, []byte("PK\x05\x06"+strings.Repeat("\x00", 18))...)
+	prefixed := append([]byte("synthetic prefix"), original...)
+	end := len(original) - 22
+	signed := append(bytes.Clone(original[:end]), []byte{'P', 'K', 5, 5, 0, 0}...)
+	signed = append(signed, original[end:]...)
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"comment", withComment}, {"aligned comment", aligned}, {"prefix", prefixed}, {"signature", signed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries, err := PreflightZIP(t.Context(), bytes.NewReader(tc.data), int64(len(tc.data)), DefaultArchiveLimits())
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			listing, err := ListArchive(t.Context(), bytes.NewReader(tc.data), int64(len(tc.data)))
+			require.NoError(t, err)
+			require.Len(t, listing, 1)
+		})
+	}
+	// A later self-consistent end record must not let the preflight check
+	// different records from those archive/zip parses.
+	forged := bytes.Clone(withComment)
+	fake := len(original) + 2
+	clear(forged[fake+4 : fake+22])
+	binary.LittleEndian.PutUint16(forged[fake+10:], 1)
+	binary.LittleEndian.PutUint16(forged[fake+20:], uint16(len(forged)-fake-22))
+	listing, err := ListArchive(t.Context(), bytes.NewReader(forged), int64(len(forged)))
+	require.NoError(t, err)
+	require.Len(t, listing, 1)
+	require.Equal(t, "Takeout/Mail/All.mbox", listing[0].Path)
 }

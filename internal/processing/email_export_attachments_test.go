@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
-	"go.kenn.io/docbank/internal/canonical"
+
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -27,15 +27,12 @@ func TestExportOriginalAttachmentOccurrences(t *testing.T) {
 	t.Parallel()
 	f := newEmailPipelineFixture(t)
 	target := f.add(t, "source.eml", emailPipelineSource, "message/rfc822")
-	view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-	require.NoError(t, err)
-	publication, err := PublishEmailDocuments(t.Context(), f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "export-attachments"))
-	require.NoError(t, err)
+	view := mustEmailTarget(t, f.catalog, f.blobs, f.spool, target)
+	publication := mustPublishEmail(t, f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "export-attachments"))
 	source, err := f.catalog.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.NewString(), Kind: "nodes", NodeIDs: []int64{target.Version.NodeID}}, nil)
 	require.NoError(t, err)
 	request := bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}, {Role: "attachment_original"}}}
-	plan, err := f.catalog.CreateExportPlan(t.Context(), "owner", request)
-	require.NoError(t, err)
+	plan := mustExportPlan(t, f.catalog, request)
 	require.Equal(t, 1, plan.Total)
 	require.Equal(t, 3, plan.RoleEntries)
 	var rows []bundle.Document
@@ -63,8 +60,7 @@ func TestExportOriginalAttachmentOccurrences(t *testing.T) {
 	require.NoError(t, err)
 	var metadata bytes.Buffer
 	require.NoError(t, f.catalog.ExportMetadata(t.Context(), &metadata))
-	restored, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(t.TempDir(), "restored.db"))
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes())))
 	require.NoError(t, restored.ValidateMetadata(t.Context()))
@@ -120,18 +116,14 @@ func TestExportAttachmentVolumeJobRetryAndReadback(t *testing.T) {
 	t.Parallel()
 	f := newEmailPipelineFixture(t)
 	target := f.add(t, "volumes.eml", emailPipelineSource, "message/rfc822")
-	view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-	require.NoError(t, err)
-	_, err = PublishEmailDocuments(t.Context(), f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "volume-attachments"))
-	require.NoError(t, err)
+	view := mustEmailTarget(t, f.catalog, f.blobs, f.spool, target)
+	mustPublishEmail(t, f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "volume-attachments"))
 	source, err := f.catalog.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.NewString(), Kind: "nodes", NodeIDs: []int64{target.Version.NodeID}}, nil)
 	require.NoError(t, err)
 	r := bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}, {Role: "attachment_original"}}, VolumeLimits: &bundle.VolumeLimits{Roles: 1, RoleBytes: 1 << 20}}
-	plan, err := f.catalog.CreateExportPlan(t.Context(), "owner", r)
-	require.NoError(t, err)
+	plan := mustExportPlan(t, f.catalog, r)
 	require.Equal(t, 3, plan.Volumes)
-	again, err := f.catalog.CreateExportPlan(t.Context(), "owner", r)
-	require.NoError(t, err)
+	again := mustExportPlan(t, f.catalog, r)
 	require.Equal(t, plan, again)
 	request := bundle.JobRequest{OperationID: uuid.NewString(), PlanID: plan.ID, Fingerprint: plan.Fingerprint}
 	job, err := f.catalog.QueueExportJob(t.Context(), "owner", request)
@@ -155,8 +147,7 @@ func TestExportAttachmentVolumeJobRetryAndReadback(t *testing.T) {
 	require.NoError(t, err)
 	var metadata bytes.Buffer
 	require.NoError(t, f.catalog.ExportMetadata(t.Context(), &metadata))
-	restored, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "volume-restored.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(t.TempDir(), "volume-restored.db"))
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes())))
 	require.NoError(t, restored.ValidateMetadata(t.Context()))
@@ -167,15 +158,11 @@ func TestExportQualifiedAttachmentPDFAndUnsupportedChild(t *testing.T) {
 	f := newEmailPipelineFixture(t)
 	raw := "Subject: Parent\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain\r\n\r\nParent body\r\n--m\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=child.eml\r\n\r\nSubject: Nested child\r\nContent-Type: text/plain\r\n\r\nNested child body\r\n--m\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=note.txt\r\n\r\nUnsupported plain text child\r\n--m--\r\n"
 	target := f.add(t, "parent.eml", raw, "message/rfc822")
-	view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-	require.NoError(t, err)
-	publication, err := PublishEmailDocuments(t.Context(), f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "nested-publication"))
-	require.NoError(t, err)
+	view := mustEmailTarget(t, f.catalog, f.blobs, f.spool, target)
+	publication := mustPublishEmail(t, f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "nested-publication"))
 	require.Len(t, publication.Relations, 2)
-	childVersion, err := f.catalog.ContentVersionByID(t.Context(), publication.Relations[0].Child.VersionID)
-	require.NoError(t, err)
-	childView, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, store.EmailTarget{Version: childVersion})
-	require.NoError(t, err)
+	childVersion := mustVersion(t, f.catalog, publication.Relations[0].Child.VersionID)
+	childView := mustEmailTarget(t, f.catalog, f.blobs, f.spool, store.EmailTarget{Version: childVersion})
 	pdf := fpdf.New("P", "mm", "A4", "")
 	pdf.AddPage()
 	pdf.SetFont("Helvetica", "", 12)
@@ -186,19 +173,14 @@ func TestExportQualifiedAttachmentPDFAndUnsupportedChild(t *testing.T) {
 	render, err := runtime.Request(t.Context(), childVersion.ID, childView.Generation.ID, "A4")
 	require.NoError(t, err)
 	grantWorkerConsent(t, f.catalog, render)
-	job, _, err := f.catalog.EnqueueRenditionJob(t.Context(), render)
-	require.NoError(t, err)
-	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: runtime, Gate: newTestOperationGate(), Owner: "attachment-export", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
-	require.NoError(t, err)
-	_, err = worker.RunOne(t.Context())
-	require.NoError(t, err)
-	status, err := f.catalog.RenditionJobByID(t.Context(), job.ID)
-	require.NoError(t, err)
+	job, _ := mustEnqueueRendition(t, f.catalog, render)
+	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: runtime, Gate: newTestOperationGate(), Owner: "attachment-export", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
+	mustRunRendition(t, worker)
+	status := mustRenditionJob(t, f.catalog, job.ID)
 	require.Equal(t, store.RenditionJobCompleted, status.State)
 	var profile document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(render.Profile.CanonicalProfile, &profile))
-	recipe, err := canonical.Marshal(profile.Rendition.EmailPDF.Recipe)
-	require.NoError(t, err)
+	recipe := mustCanonical(t, profile.Rendition.EmailPDF.Recipe)
 	source, err := f.catalog.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.NewString(), Kind: "nodes", NodeIDs: []int64{target.Version.NodeID}}, nil)
 	require.NoError(t, err)
 	request := bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "attachment_original"}, {Role: "attachment_pdf", RecipeSHA256: renditionBytesSHA256(recipe)}}}
@@ -206,8 +188,7 @@ func TestExportQualifiedAttachmentPDFAndUnsupportedChild(t *testing.T) {
 	require.ErrorIs(t, err, bundle.ErrUnavailable)
 	request.OperationID = uuid.NewString()
 	request.Roles[1].AllowUnavailable = true
-	plan, err := f.catalog.CreateExportPlan(t.Context(), "owner", request)
-	require.NoError(t, err)
+	plan := mustExportPlan(t, f.catalog, request)
 	require.Equal(t, 3, plan.RoleEntries)
 	validator := bundle.RowValidator{Plan: plan}
 	require.NoError(t, f.catalog.WalkExportDocuments(t.Context(), plan.ID, func(d bundle.Document) error {
@@ -232,8 +213,7 @@ func TestExportAttachmentEmptyMissingAndAmbiguousPublication(t *testing.T) {
 	t.Parallel()
 	f := newEmailPipelineFixture(t)
 	target := f.add(t, "empty.eml", "Subject: Empty\r\nContent-Type: text/plain\r\n\r\nNo attachments.\r\n", "message/rfc822")
-	view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-	require.NoError(t, err)
+	view := mustEmailTarget(t, f.catalog, f.blobs, f.spool, target)
 	source, err := f.catalog.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.NewString(), Kind: "nodes", NodeIDs: []int64{target.Version.NodeID}}, nil)
 	require.NoError(t, err)
 	request := bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}, {Role: "attachment_original"}}}
@@ -241,28 +221,23 @@ func TestExportAttachmentEmptyMissingAndAmbiguousPublication(t *testing.T) {
 	require.ErrorIs(t, err, bundle.ErrUnavailable)
 	request.OperationID = uuid.NewString()
 	request.Roles[1].AllowUnavailable = true
-	missing, err := f.catalog.CreateExportPlan(t.Context(), "owner", request)
-	require.NoError(t, err)
+	missing := mustExportPlan(t, f.catalog, request)
 	require.NoError(t, f.catalog.WalkExportDocuments(t.Context(), missing.ID, func(d bundle.Document) error { require.Equal(t, "unavailable", d.Inventory.State); return nil }))
-	_, err = PublishEmailDocuments(t.Context(), f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "empty-first"))
-	require.NoError(t, err)
+	mustPublishEmail(t, f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "empty-first"))
 	request.OperationID = uuid.NewString()
 	request.Roles[1].AllowUnavailable = false
-	empty, err := f.catalog.CreateExportPlan(t.Context(), "owner", request)
-	require.NoError(t, err)
+	empty := mustExportPlan(t, f.catalog, request)
 	preview, err := f.catalog.ExportPlanPreview(t.Context(), "owner", empty.ID)
 	require.NoError(t, err)
 	require.Equal(t, 1, preview.Roles[1].AvailableMembers)
 	require.Zero(t, preview.Roles[1].Files)
-	_, err = PublishEmailDocuments(t.Context(), f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "empty-second"))
-	require.NoError(t, err)
+	mustPublishEmail(t, f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "empty-second"))
 	request.OperationID = uuid.NewString()
 	_, err = f.catalog.CreateExportPlan(t.Context(), "owner", request)
 	require.ErrorIs(t, err, bundle.ErrConflict)
 	request.OperationID = uuid.NewString()
 	request.Publications = []bundle.PublicationSelection{{VersionID: target.Version.ID, OperationID: "empty-first"}}
-	_, err = f.catalog.CreateExportPlan(t.Context(), "owner", request)
-	require.NoError(t, err)
+	mustExportPlan(t, f.catalog, request)
 }
 
 func TestExportAttachmentInventoryLargerThanOneMember(t *testing.T) {
@@ -275,15 +250,12 @@ func TestExportAttachmentInventoryLargerThanOneMember(t *testing.T) {
 	}
 	sourceText.WriteString("--m--\r\n")
 	target := f.add(t, "many.eml", sourceText.String(), "message/rfc822")
-	view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-	require.NoError(t, err)
-	publication, err := PublishEmailDocuments(t.Context(), f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "many-parts"))
-	require.NoError(t, err)
+	view := mustEmailTarget(t, f.catalog, f.blobs, f.spool, target)
+	publication := mustPublishEmail(t, f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "many-parts"))
 	require.Len(t, publication.Relations, 200)
 	source, err := f.catalog.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.NewString(), Kind: "nodes", NodeIDs: []int64{target.Version.NodeID}}, nil)
 	require.NoError(t, err)
-	plan, err := f.catalog.CreateExportPlan(t.Context(), "owner", bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "attachment_original"}}})
-	require.NoError(t, err)
+	plan := mustExportPlan(t, f.catalog, bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "attachment_original"}}})
 	require.Equal(t, 201, plan.Rows())
 	require.Equal(t, 200, plan.RoleEntries)
 	validator := bundle.RowValidator{Plan: plan}

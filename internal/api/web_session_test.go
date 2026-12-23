@@ -29,6 +29,11 @@ func TestWebSessionDeniesPersonRoutes(t *testing.T) {
 	for _, path := range paths {
 		require.False(t, webSessionRequestAllowed(httptest.NewRequestWithContext(t.Context(), path.method, path.path, nil)), path.method+" "+path.path)
 	}
+	zipRoute := "/api/v1/versions/11111111-1111-4111-8111-111111111111/zip-entries"
+	require.True(t, webSessionRequestAllowed(httptest.NewRequestWithContext(t.Context(), http.MethodGet, zipRoute+"?limit=1&offset=0", nil)))
+	for _, suffix := range []string{"/content?path=empty.txt", "?other=1", "?limit=1&limit=2"} {
+		require.False(t, webSessionRequestAllowed(httptest.NewRequestWithContext(t.Context(), http.MethodGet, zipRoute+suffix, nil)))
+	}
 	version := "/api/v1/photos/versions/11111111-1111-4111-8111-111111111111"
 	for _, route := range []struct{ method, path string }{
 		{http.MethodGet, version + "/face-decisions"}, {http.MethodPost, version + "/faces?extra=1"}, {http.MethodGet, version + "/faces/extra"},

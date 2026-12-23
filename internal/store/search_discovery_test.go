@@ -14,8 +14,7 @@ import (
 
 func discoveryFile(t *testing.T, s *Store, parent int64, name string) Node {
 	t.Helper()
-	n, err := s.CreateFile(t.Context(), parent, name, fakeHash("ad"), 4, "application/pdf")
-	require.NoError(t, err)
+	n := mustFile(t, s, parent, name, fakeHash("ad"), 4, "application/pdf")
 	return n
 }
 
@@ -24,8 +23,7 @@ func TestSearchDiscoveryPrecedence(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	name := discoveryFile(t, s, s.RootID(), "invocie.pdf")
-	content, err := s.CreateFile(ctx, s.RootID(), "memo.txt", fakeHash("bc"), 4, "text/plain")
-	require.NoError(t, err)
+	content := mustFile(t, s, s.RootID(), "memo.txt", fakeHash("bc"), 4, "text/plain")
 	typo := discoveryFile(t, s, s.RootID(), "invoice.pdf")
 	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: content.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "invocie"}))
 	ordinary, oldTruncated, err := s.SearchPageWithOptions(ctx, "invocie", 20, SearchOptions{})
@@ -61,12 +59,9 @@ func TestSearchDiscoverySupplementalAndPaths(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	nested, err := s.Mkdir(ctx, s.RootID(), "資料")
-	require.NoError(t, err)
-	cases, err := s.Mkdir(ctx, nested.ID, "cases")
-	require.NoError(t, err)
-	acme, err := s.Mkdir(ctx, cases.ID, "acme")
-	require.NoError(t, err)
+	nested := mustDir(t, s, s.RootID(), "資料")
+	cases := mustDir(t, s, nested.ID, "cases")
+	acme := mustDir(t, s, cases.ID, "acme")
 	target := discoveryFile(t, s, acme.ID, "invoice.pdf")
 	hits, _, receipt, err := discoverUnbudgeted(t, s, `"invocie"`, 20, SearchOptions{})
 	require.NoError(t, err)
@@ -180,14 +175,11 @@ func TestSearchDiscoveryScopeAndSnapshot(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	scope, err := s.Mkdir(ctx, s.RootID(), "cases")
-	require.NoError(t, err)
+	scope := mustDir(t, s, s.RootID(), "cases")
 	target := discoveryFile(t, s, scope.ID, "invoice.pdf")
 	discoveryFile(t, s, s.RootID(), "invoice-other.pdf")
-	tag, err := s.CreateTag(ctx, "reviewed")
-	require.NoError(t, err)
-	_, err = s.AssignTag(ctx, tag.ID, target.ID, target.Revision)
-	require.NoError(t, err)
+	tag := mustTag(t, s, "reviewed")
+	mustAssignTag(t, s, tag.ID, target.ID, target.Revision)
 	opts := SearchOptions{UnderNodeID: scope.ID, TagID: tag.ID, MIMEType: "APPLICATION/PDF", ModifiedSince: target.ModifiedAt, ModifiedBefore: time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano), ContentVersionIDs: []string{target.CurrentVersionID}}
 	h, _, _, err := discoverUnbudgeted(t, s, "invocie", 20, opts)
 	require.NoError(t, err)
@@ -226,10 +218,8 @@ func TestSearchDiscoveryScopeAndSnapshot(t *testing.T) {
 	h, _, _, err = discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{UnderNodeID: scope.ID})
 	require.NoError(t, err)
 	require.Equal(t, "/renamed/invoice.pdf", h[0].Path)
-	current, err := s.NodeByID(ctx, target.ID)
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, target.ID, current.Revision)
-	require.NoError(t, err)
+	current := mustNode(t, s, target.ID)
+	mustTrash(t, s, target.ID, current.Revision)
 	h, _, _, err = discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{UnderNodeID: scope.ID})
 	require.NoError(t, err)
 	require.Empty(t, h)
@@ -394,8 +384,7 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, tr)
 		require.Equal(t, FuzzyReceipt{"limited", []string{"candidate_limit"}}, r)
-		scoped, err := s.Mkdir(t.Context(), s.RootID(), "scoped")
-		require.NoError(t, err)
+		scoped := mustDir(t, s, s.RootID(), "scoped")
 		target := discoveryFile(t, s, scoped.ID, "invoice.pdf")
 		h, _, r, err = discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{UnderNodeID: scoped.ID})
 		require.NoError(t, err)
@@ -416,8 +405,7 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 		s := newTestStore(t)
 		parent := s.RootID()
 		for i := range 64 {
-			n, err := s.Mkdir(t.Context(), parent, fmt.Sprintf("a%d", i))
-			require.NoError(t, err)
+			n := mustDir(t, s, parent, fmt.Sprintf("a%d", i))
 			parent = n.ID
 			if i == 62 {
 				discoveryFile(t, s, parent, "invoice-ok.pdf")
@@ -448,12 +436,10 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 			s := newTestStore(t)
 			parent := s.RootID()
 			for range 7 {
-				n, err := s.Mkdir(t.Context(), parent, strings.Repeat("a", 512))
-				require.NoError(t, err)
+				n := mustDir(t, s, parent, strings.Repeat("a", 512))
 				parent = n.ID
 			}
-			n, err := s.Mkdir(t.Context(), parent, strings.Repeat("b", 492+extra))
-			require.NoError(t, err)
+			n := mustDir(t, s, parent, strings.Repeat("b", 492+extra))
 			discoveryFile(t, s, n.ID, "invoice.pdf")
 			h, _, r, err := discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{})
 			require.NoError(t, err)
@@ -470,10 +456,8 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 	t.Run("known-suffix", func(t *testing.T) {
 		// The oversized ancestor stops the walk after [wrong, invoice.pdf].
 		s := newTestStore(t)
-		huge, err := s.Mkdir(t.Context(), s.RootID(), strings.Repeat("x", 600))
-		require.NoError(t, err)
-		wrong, err := s.Mkdir(t.Context(), huge.ID, "wrong")
-		require.NoError(t, err)
+		huge := mustDir(t, s, s.RootID(), strings.Repeat("x", 600))
+		wrong := mustDir(t, s, huge.ID, "wrong")
 		discoveryFile(t, s, wrong.ID, "invoice.pdf")
 		for _, tc := range []struct {
 			query  string
@@ -491,8 +475,7 @@ func TestSearchDiscoveryLimits(t *testing.T) {
 	})
 	t.Run("enormous-ancestor", func(t *testing.T) {
 		s := newTestStore(t)
-		n, err := s.Mkdir(t.Context(), s.RootID(), strings.Repeat("x", 100000))
-		require.NoError(t, err)
+		n := mustDir(t, s, s.RootID(), strings.Repeat("x", 100000))
 		discoveryFile(t, s, n.ID, "invoice.pdf")
 		h, _, r, err := discoverUnbudgeted(t, s, "invocie", 20, SearchOptions{})
 		require.NoError(t, err)

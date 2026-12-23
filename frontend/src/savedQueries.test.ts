@@ -27,11 +27,10 @@ const record = {
   updated_at: "2026-01-02T00:00:00Z",
 };
 function respond(value: unknown, etag = '"3"') {
-  return vi.spyOn(globalThis, "fetch").mockImplementation(
-    async () =>
-      new Response(JSON.stringify(value), {
-        headers: { ETag: etag, "Content-Type": "application/json" },
-      }),
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json(value, {
+      headers: { ETag: etag, "Content-Type": "application/json" },
+    }),
   );
 }
 afterEach(() => vi.restoreAllMocks());
@@ -42,11 +41,11 @@ describe("saved definition receipts", () => {
     const fetch = respond({ items: [saved], total: 1, limit: 100, offset: 0 });
     const page = await listSavedQueries("session");
     expect(page.items[0].name).toBe("\ufeff");
-    fetch.mockResolvedValueOnce(new Response(JSON.stringify(saved), { headers: { ETag: '"3"' } }));
+    fetch.mockResolvedValueOnce(Response.json(saved, { headers: { ETag: '"3"' } }));
     expect((await updateSavedQuery("session", page.items[0], { name: "\ufeff" })).name).toBe(
       "\ufeff",
     );
-    fetch.mockResolvedValueOnce(new Response(JSON.stringify(saved), { headers: { ETag: '"3"' } }));
+    fetch.mockResolvedValueOnce(Response.json(saved, { headers: { ETag: '"3"' } }));
     expect((await deleteSavedQuery("session", page.items[0])).id).toBe(id);
   });
 
@@ -64,15 +63,11 @@ describe("saved definition receipts", () => {
       expect(listener).toHaveBeenCalledExactlyOnceWith("session");
       listener.mockClear();
       const renamed = { ...saved, name: "Renamed", revision: 2 };
-      fetch.mockResolvedValueOnce(
-        new Response(JSON.stringify(renamed), { headers: { ETag: '"2"' } }),
-      );
+      fetch.mockResolvedValueOnce(Response.json(renamed, { headers: { ETag: '"2"' } }));
       const updated = await updateSavedQuery("session", saved, { name: "Renamed" });
       expect(listener).toHaveBeenCalledExactlyOnceWith("session");
       listener.mockClear();
-      fetch.mockResolvedValueOnce(
-        new Response(JSON.stringify(updated), { headers: { ETag: '"2"' } }),
-      );
+      fetch.mockResolvedValueOnce(Response.json(updated, { headers: { ETag: '"2"' } }));
       await deleteSavedQuery("session", updated);
       expect(listener).toHaveBeenCalledExactlyOnceWith("session");
     } finally {
@@ -108,11 +103,11 @@ describe("saved definition receipts", () => {
     expect((await listSavedQueries("session", "query")).items[0].payload).toEqual(payload);
     expect(String(fetch.mock.calls[0][0])).toContain("kind=query");
     fetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ items: [record, record], total: 2, limit: 100, offset: 0 })),
+      Response.json({ items: [record, record], total: 2, limit: 100, offset: 0 }),
     );
     await expect(listSavedQueries("session", "query")).rejects.toThrow(/receipt/i);
     fetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ items: [record], total: 1, limit: 100, offset: 0 })),
+      Response.json({ items: [record], total: 1, limit: 100, offset: 0 }),
     );
     await expect(listSavedQueries("session", "highlight_set")).rejects.toThrow(/receipt/i);
   });
@@ -140,9 +135,12 @@ describe("saved definition receipts", () => {
       payload,
     });
     fetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ ...record, name: "Wrong", revision: 1 }), {
-        headers: { ETag: '"1"' },
-      }),
+      Response.json(
+        { ...record, name: "Wrong", revision: 1 },
+        {
+          headers: { ETag: '"1"' },
+        },
+      ),
     );
     await expect(
       createSavedQuery("session", {
@@ -239,7 +237,7 @@ describe("saved definition receipts", () => {
         "timezone",
       );
       fetch.mockResolvedValueOnce(
-        new Response(JSON.stringify(stored({ ...dated, timezone: "UTC" }, { revision: 4 })), {
+        Response.json(stored({ ...dated, timezone: "UTC" }, { revision: 4 }), {
           headers: { ETag: '"4"' },
         }),
       );
@@ -267,9 +265,12 @@ describe("saved definition receipts", () => {
 
   it("does not retry a stale mutation or claim deletion", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ code: "stale_revision", detail: "Changed elsewhere" }), {
-        status: 412,
-      }),
+      Response.json(
+        { code: "stale_revision", detail: "Changed elsewhere" },
+        {
+          status: 412,
+        },
+      ),
     );
     await expect(deleteSavedQuery("session", record)).rejects.toEqual(
       new APIError("Changed elsewhere", 412, "stale_revision"),
@@ -282,9 +283,12 @@ describe("saved definition receipts", () => {
     expect((await deleteSavedQuery("session", record)).id).toBe(id);
     expect(new Headers(fetch.mock.calls[0][1]?.headers).get("If-Match")).toBe('"3"');
     fetch.mockResolvedValueOnce(
-      new Response(JSON.stringify({ ...record, name: "Someone else" }), {
-        headers: { ETag: '"3"' },
-      }),
+      Response.json(
+        { ...record, name: "Someone else" },
+        {
+          headers: { ETag: '"3"' },
+        },
+      ),
     );
     await expect(deleteSavedQuery("session", record)).rejects.toThrow(/receipt/i);
   });

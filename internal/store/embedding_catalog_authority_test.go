@@ -52,10 +52,9 @@ func TestEmbeddingCatalogDoesNotPersistGenerationTextInSQLiteOrMetadata(t *testi
 	columns += columnsSb34.String()
 	require.NotContains(t, columns, "generation_json")
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	require.NotContains(t, exported.String(), "Synthetic evidence")
-	require.Contains(t, exported.String(), record.InputGeneration.GenerationBlobHash)
+	exported := exportMetadata(t, s)
+	require.NotContains(t, string(exported), "Synthetic evidence")
+	require.Contains(t, string(exported), record.InputGeneration.GenerationBlobHash)
 }
 
 func TestEmbeddingCatalogRejectsOriginalFileAttachmentBypassAndVectorHeaderMismatch(t *testing.T) {
@@ -279,11 +278,10 @@ func TestEmbeddingCatalogMetadataRejectsDivergentE1Projection(t *testing.T) {
 	s, versionID, profile, _ := newEmbeddingCatalogFixture(t)
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	mutated := strings.Replace(exported.String(),
+	exported := exportMetadata(t, s)
+	mutated := strings.Replace(string(exported),
 		`"provider_revision":"2026-08-25"`, `"provider_revision":"forged-revision"`, 1)
-	require.NotEqual(t, exported.String(), mutated)
+	require.NotEqual(t, string(exported), mutated)
 	target := newTestStore(t)
 	require.ErrorContains(t, target.ImportMetadata(t.Context(), strings.NewReader(mutated)), "projection")
 }
@@ -367,16 +365,12 @@ func TestEmbeddingCatalogRestoreVerifiesArtifactsRetainedAfterVersionPrune(t *te
 	require.NoError(t, source.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return source.EnsureBlobTx(t.Context(), tx, replacementHash, 24)
 	}))
-	updated, _, err := source.ReplaceContent(
-		t.Context(), nodeID, revision, replacementHash, 24, "application/pdf",
-	)
-	require.NoError(t, err)
-	_, err = source.PruneContentVersions(t.Context(), nodeID, updated.Revision,
+	updated, _ := mustReplace(t, source, nodeID, revision, replacementHash, 24, "application/pdf")
+	_, err := source.PruneContentVersions(t.Context(), nodeID, updated.Revision,
 		VersionPruneSelector{VersionIDs: []string{versionID}}, true)
 	require.NoError(t, err)
 
-	var metadata bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &metadata))
+	metadata := exportMetadata(t, source)
 	target := newTestStore(t)
 	layout := materializeEmbeddingRestoreArtifacts(t, target, map[string][]byte{
 		catalogSourceHash:                              catalogBlobContents[catalogSourceHash],
@@ -387,7 +381,7 @@ func TestEmbeddingCatalogRestoreVerifiesArtifactsRetainedAfterVersionPrune(t *te
 		chunk.InputGeneration.GenerationBlobHash:       chunk.InputGeneration.GenerationJSON,
 		testSHA256(chunk.InputGeneration.EvidenceJSON): chunk.InputGeneration.EvidenceJSON,
 	})
-	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes())))
+	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(metadata)))
 	require.NoError(t, target.VerifyRenditionBlobAuthority(t.Context()))
 	backend, err := packstore.NewFilesystemBackend(*layout, packstore.FilesystemBackendOptions{})
 	require.NoError(t, err)
@@ -584,8 +578,7 @@ func TestEmbeddingCatalogRestoreVerificationAllowsOnlyMissingVectorPayloads(t *t
 			record := embeddingSetFixture(t.Context(), source, versionID, profile.Fingerprint,
 				document.EmbeddingInputRenditionChunk, "chunk", attachmentID)
 			require.NoError(t, source.StageEmbeddingSet(t.Context(), record))
-			var metadata bytes.Buffer
-			require.NoError(t, source.ExportMetadata(t.Context(), &metadata))
+			metadata := exportMetadata(t, source)
 
 			artifacts := map[string][]byte{
 				catalogSourceHash:                               catalogBlobContents[catalogSourceHash],
@@ -604,7 +597,7 @@ func TestEmbeddingCatalogRestoreVerificationAllowsOnlyMissingVectorPayloads(t *t
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, backend.Close()) })
 			reader := &embeddingRestoreReader{store: target, backend: backend, errorHash: record.VectorSet.PayloadBlobHash, readError: testCase.vectorReadError}
-			require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes())))
+			require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(metadata)))
 			if testCase.corruptVector {
 				hash, err := packstore.ParseHash(record.VectorSet.PayloadBlobHash)
 				require.NoError(t, err)

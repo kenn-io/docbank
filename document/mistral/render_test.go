@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/renderpdf"
 )
 
@@ -244,15 +245,14 @@ func TestDOCXExplicitBreakLimit(t *testing.T) {
 	renderPolicy := testRenderPDFPolicy(t, testMultipagePDF(11), nil)
 	policy := testPolicyWithRenderPDF(t, renderPolicy, 1<<20, 10)
 	manifest := syntheticManifest(t, policy, true)
-	authorization, err := policy.Authorize(manifest, "docx")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, manifest, "docx")
 
 	var requests int
-	client := clientWithTransport(t, policy, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := clientWithTransport(t, policy, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests++
 		return nil, errors.New("unexpected provider request")
 	}))
-	_, err = client.Process(t.Context(), prepareTestDOCX(t, policy, loadDOCXFixture(t, "explicit-breaks.docx")), authorization)
+	_, err := client.Process(t.Context(), prepareTestDOCX(t, policy, loadDOCXFixture(t, "explicit-breaks.docx")), authorization)
 	require.ErrorIs(t, err, ErrCapabilityContract)
 	assert.Contains(t, err.Error(), "generated PDF")
 	assert.Zero(t, requests)
@@ -262,16 +262,14 @@ func TestDOCXExplicitBreakLimit(t *testing.T) {
 func TestDOCXRouteNegativeSpace(t *testing.T) {
 	pdf := testPDF("PDF remains direct")
 	policy := testPolicyWithRenderPDF(t, testRenderPDFPolicy(t, testMultipagePDF(1), renderpdf.ErrUnavailable), 1<<20, 10)
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, ocrResponse(1, len(pdf)))
 	}))
 	defer server.Close()
 	client := newServerClient(t, server, policy, ClientConfig{MaxRetries: 0})
-	result, err := client.Process(t.Context(), prepareTestDocument(t, policy, pdf), authorization)
-	require.NoError(t, err)
+	result := mustProcess(t, client, prepareTestDocument(t, policy, pdf), authorization)
 	assert.Nil(t, result.ConversionReceipt)
 	assert.Equal(t, "pdf", result.Document.Family)
 }
@@ -281,8 +279,7 @@ func TestDOCXClientUpload(t *testing.T) {
 	renderPolicy, runner := testRenderPDFPolicyAndRunner(t, pdf, nil)
 	policy := testPolicyWithRenderPDF(t, renderPolicy, 1<<20, 11)
 	manifest := syntheticManifest(t, policy, true)
-	authorization, err := policy.Authorize(manifest, "docx")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, manifest, "docx")
 	original := loadDOCXFixture(t, "explicit-breaks.docx")
 	prepared := prepareTestDOCX(t, policy, original)
 
@@ -321,8 +318,7 @@ func TestDOCXClientUpload(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newServerClient(t, server, policy, ClientConfig{MaxRetries: 1})
-	result, err := client.Process(t.Context(), prepared, authorization)
-	require.NoError(t, err)
+	result := mustProcess(t, client, prepared, authorization)
 	require.Len(t, bodies, 2)
 	assert.Equal(t, bodies[0], bodies[1])
 	assert.Equal(t, pdf, bodies[0])
@@ -347,8 +343,7 @@ func TestRenderLaneClientUpload(t *testing.T) {
 			renderPolicy, runner := testRenderPDFPolicyAndRunnerForFormat(t, formatID, pdf, nil)
 			policy := testPolicyWithRenderPDF(t, renderPolicy, 1<<20, 10)
 			manifest := syntheticManifest(t, policy, true)
-			authorization, err := policy.Authorize(manifest, formatID)
-			require.NoError(t, err)
+			authorization := mustAuthorize(t, policy, manifest, formatID)
 			original := renderLaneFixture(t, formatID)
 			prepared := prepareTestRenderLane(t, policy, formatID, original)
 
@@ -390,8 +385,7 @@ func TestRenderLaneClientUpload(t *testing.T) {
 			defer server.Close()
 
 			client := newServerClient(t, server, policy, ClientConfig{MaxRetries: 1})
-			result, err := client.Process(t.Context(), prepared, authorization)
-			require.NoError(t, err)
+			result := mustProcess(t, client, prepared, authorization)
 			require.Len(t, bodies, 2)
 			assert.Equal(t, bodies[0], bodies[1])
 			assert.Equal(t, pdf, bodies[0])
@@ -414,14 +408,13 @@ func TestRenderLaneClientUpload(t *testing.T) {
 func TestRenderLaneRejectsOverLimitPDFBeforeUpload(t *testing.T) {
 	pdf := testMultipagePDF(11)
 	policy := testPolicyWithRenderPDF(t, testRenderPDFPolicyForFormat(t, "xlsx", pdf, nil), 1<<20, 10)
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "xlsx")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "xlsx")
 	requests := 0
-	client := clientWithTransport(t, policy, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := clientWithTransport(t, policy, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests++
 		return nil, errors.New("unexpected provider request")
 	}))
-	_, err = client.Process(t.Context(), prepareTestRenderLane(t, policy, "xlsx", renderLaneFixture(t, "xlsx")), authorization)
+	_, err := client.Process(t.Context(), prepareTestRenderLane(t, policy, "xlsx", renderLaneFixture(t, "xlsx")), authorization)
 	require.ErrorIs(t, err, ErrCapabilityContract)
 	assert.Contains(t, err.Error(), "generated PDF")
 	assert.Zero(t, requests)
@@ -446,14 +439,13 @@ func TestRenderLaneConversionFailures(t *testing.T) {
 				runner.normalized = testCase.normalized
 			}
 			policy := testPolicyWithRenderPDF(t, renderPolicy, 1<<20, 10)
-			authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "xlsx")
-			require.NoError(t, err)
+			authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "xlsx")
 			requests := 0
-			client := clientWithTransport(t, policy, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := clientWithTransport(t, policy, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				requests++
 				return nil, errors.New("unexpected provider request")
 			}))
-			_, err = client.Process(t.Context(), prepareTestRenderLane(t, policy, "xlsx", renderLaneFixture(t, "xlsx")), authorization)
+			_, err := client.Process(t.Context(), prepareTestRenderLane(t, policy, "xlsx", renderLaneFixture(t, "xlsx")), authorization)
 			require.ErrorIs(t, err, testCase.want)
 			assert.Zero(t, requests)
 			if testCase.name == "unsafe XML" || testCase.name == "wrong kind" {
@@ -466,8 +458,7 @@ func TestRenderLaneConversionFailures(t *testing.T) {
 func TestRenderLaneReleaseStopsRetry(t *testing.T) {
 	pdf := testMultipagePDF(1)
 	policy := testPolicyWithRenderPDF(t, testRenderPDFPolicyForFormat(t, "xlsx", pdf, nil), 1<<20, 10)
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "xlsx")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "xlsx")
 	prepared := prepareTestRenderLane(t, policy, "xlsx", renderLaneFixture(t, "xlsx"))
 	requests := 0
 	released := make(chan error, 1)
@@ -482,7 +473,7 @@ func TestRenderLaneReleaseStopsRetry(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newServerClient(t, server, policy, ClientConfig{MaxRetries: 1})
-	_, err = client.Process(t.Context(), prepared, authorization)
+	_, err := client.Process(t.Context(), prepared, authorization)
 	select {
 	case releaseErr := <-released:
 		require.NoError(t, releaseErr)
@@ -500,10 +491,9 @@ func TestDOCXConversionErrorClassification(t *testing.T) {
 	limits.MaxPages = 1
 	renderPolicy := testRenderPDFPolicyWithRunnerLimits(t, runner, limits)
 	policy := testPolicyWithRenderPDF(t, renderPolicy, 1<<20, 10)
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "docx")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "docx")
 	client := baseClientForTest(t, policy)
-	_, err = client.Process(t.Context(), prepareTestDOCX(t, policy, loadDOCXFixture(t, "explicit-breaks.docx")), authorization)
+	_, err := client.Process(t.Context(), prepareTestDOCX(t, policy, loadDOCXFixture(t, "explicit-breaks.docx")), authorization)
 	require.ErrorIs(t, err, ErrCapabilityContract)
 	require.ErrorIs(t, err, renderpdf.ErrPageLimit)
 	require.ErrorIs(t, classifyRenderConversionError(t.Context(), renderpdf.ErrRendererChanged), ErrTransientResponse)
@@ -529,8 +519,7 @@ func TestDOCXConversionErrorClassification(t *testing.T) {
 	limits.MaxSourceBytes = 1
 	renderPolicy = testRenderPDFPolicyWithRunnerLimits(t, runner, limits)
 	policy = testPolicyWithRenderPDF(t, renderPolicy, 1<<20, 10)
-	authorization, err = policy.Authorize(syntheticManifest(t, policy, true), "docx")
-	require.NoError(t, err)
+	authorization = mustAuthorize(t, policy, syntheticManifest(t, policy, true), "docx")
 	client = baseClientForTest(t, policy)
 	_, err = client.Process(t.Context(), prepareTestDOCX(t, policy, loadDOCXFixture(t, "explicit-breaks.docx")), authorization)
 	require.ErrorIs(t, err, ErrCapabilityContract)
@@ -542,8 +531,7 @@ func TestDOCXConversionErrorClassification(t *testing.T) {
 	limits.MaxXMLDepth = 1
 	renderPolicy = testRenderPDFPolicyWithRunnerLimits(t, runner, limits)
 	policy = testPolicyWithRenderPDF(t, renderPolicy, 1<<20, 10)
-	authorization, err = policy.Authorize(syntheticManifest(t, policy, true), "docx")
-	require.NoError(t, err)
+	authorization = mustAuthorize(t, policy, syntheticManifest(t, policy, true), "docx")
 	client = baseClientForTest(t, policy)
 	_, err = client.Process(t.Context(), prepareTestDOCX(t, policy, loadDOCXFixture(t, "explicit-breaks.docx")), authorization)
 	require.ErrorIs(t, err, ErrCapabilityContract)
@@ -553,8 +541,7 @@ func TestDOCXConversionErrorClassification(t *testing.T) {
 	renderPolicy = testRenderPDFPolicyWithRunner(t, runner)
 	runner.identity = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	policy = testPolicyWithRenderPDF(t, renderPolicy, 1<<20, 10)
-	authorization, err = policy.Authorize(syntheticManifest(t, policy, true), "docx")
-	require.NoError(t, err)
+	authorization = mustAuthorize(t, policy, syntheticManifest(t, policy, true), "docx")
 	client = baseClientForTest(t, policy)
 	_, err = client.Process(t.Context(), prepareTestDOCX(t, policy, loadDOCXFixture(t, "explicit-breaks.docx")), authorization)
 	require.ErrorIs(t, err, ErrTransientResponse)
@@ -564,8 +551,7 @@ func TestDOCXConversionErrorClassification(t *testing.T) {
 	runner.normalized = bytes.ReplaceAll(runner.normalized, []byte("Synthetic DOCX conversion"), []byte(`<draw:object xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"/>`))
 	renderPolicy = testRenderPDFPolicyWithRunner(t, runner)
 	policy = testPolicyWithRenderPDF(t, renderPolicy, 1<<20, 10)
-	authorization, err = policy.Authorize(syntheticManifest(t, policy, true), "docx")
-	require.NoError(t, err)
+	authorization = mustAuthorize(t, policy, syntheticManifest(t, policy, true), "docx")
 	client = baseClientForTest(t, policy)
 	_, err = client.Process(t.Context(), prepareTestDOCX(t, policy, loadDOCXFixture(t, "explicit-breaks.docx")), authorization)
 	require.ErrorIs(t, err, ErrInvalidSource)
@@ -575,14 +561,13 @@ func TestDOCXConversionErrorClassification(t *testing.T) {
 func TestDOCXNoNativeFallback(t *testing.T) {
 	renderPolicy := testRenderPDFPolicy(t, testMultipagePDF(1), renderpdf.ErrUnavailable)
 	policy := testPolicyWithRenderPDF(t, renderPolicy, 1<<20, 10)
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "docx")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "docx")
 	requests := 0
-	client := clientWithTransport(t, policy, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := clientWithTransport(t, policy, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests++
 		return nil, errors.New("unexpected provider request")
 	}))
-	_, err = client.Process(t.Context(), prepareTestDOCX(t, policy, loadDOCXFixture(t, "realistic-word.docx")), authorization)
+	_, err := client.Process(t.Context(), prepareTestDOCX(t, policy, loadDOCXFixture(t, "realistic-word.docx")), authorization)
 	require.ErrorIs(t, err, ErrTransientResponse)
 	require.ErrorIs(t, err, renderpdf.ErrUnavailable)
 	assert.Zero(t, requests)
@@ -592,33 +577,31 @@ func TestDOCXProviderCountMismatch(t *testing.T) {
 	pdf := testMultipagePDF(3)
 	renderPolicy := testRenderPDFPolicy(t, pdf, nil)
 	policy := testPolicyWithRenderPDF(t, renderPolicy, 1<<20, 10)
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "docx")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "docx")
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, ocrResponse(2, len(pdf)))
 	}))
 	defer server.Close()
 	client := newServerClient(t, server, policy, ClientConfig{MaxRetries: 0})
-	_, err = client.Process(t.Context(), prepareTestDOCX(t, policy, loadDOCXFixture(t, "libreoffice.docx")), authorization)
+	_, err := client.Process(t.Context(), prepareTestDOCX(t, policy, loadDOCXFixture(t, "libreoffice.docx")), authorization)
 	require.ErrorIs(t, err, ErrCapabilityContract)
 	assert.Contains(t, err.Error(), "local exact count 3")
 }
 
 func baseClientForTest(t *testing.T, policy Policy) *Client {
 	t.Helper()
-	return clientWithTransport(t, policy, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	return clientWithTransport(t, policy, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("unexpected provider request")
 	}))
 }
 
 func clientWithTransport(t *testing.T, policy Policy, transport http.RoundTripper) *Client {
 	t.Helper()
-	client, err := NewClient(policy, ClientConfig{
+	client := mustClient(t, policy, ClientConfig{
 		APIKey: "synthetic-key", MaxRetries: 0,
 		HTTPClient: &http.Client{Transport: transport},
 	})
-	require.NoError(t, err)
 	return client
 }
 

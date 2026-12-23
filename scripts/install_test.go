@@ -84,7 +84,38 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 			archive := installerArchive(t, binaryName, []byte("new docbank\n"), layout.includeNotices, false)
 			hash := fmt.Sprintf("%x", sha256.Sum256(archive))
 			fixture.set(archive, fmt.Sprintf("%s  %s\n", hash, archiveName))
-			writeExisting(t, destination)
+			if runtime.GOOS == "windows" && layout.includeNotices {
+				manual := filepath.Join(installDir, ".docbank-install-manual.old")
+				if err := os.WriteFile(manual, []byte("manual backup"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				// Keep a real executable mapped until the installer returns.
+				shell, err := os.ReadFile(os.Getenv("ComSpec"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(destination, shell, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.CommandContext(t.Context(), destination, "/d", "/q")
+				stdin, err := cmd.StdinPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					_, writeErr := fmt.Fprintln(stdin, "exit 0")
+					_ = stdin.Close()
+					if err := cmd.Wait(); err != nil || writeErr != nil {
+						t.Fatalf("running binary did not survive upgrade: write: %v, wait: %v", writeErr, err)
+					}
+					assertContent(t, manual, "manual backup")
+				}()
+			} else {
+				writeExisting(t, destination)
+			}
 			output, err := runInstaller(t, server.URL, installDir)
 			if err != nil {
 				t.Fatalf("installing verified fixture: %v\n%s", err, output)

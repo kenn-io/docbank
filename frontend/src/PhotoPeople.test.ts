@@ -24,14 +24,6 @@ beforeEach(() => {
       }
     },
   );
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
 });
 const face = photoFace({ revision: 3, assertion_id: undefined });
 it("marks existing people and creates a new person in the whole photo", async () => {

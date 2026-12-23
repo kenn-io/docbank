@@ -13,7 +13,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
-	"golang.org/x/net/html"
+	"go.kenn.io/kit/htmltext"
 )
 
 const emailBodyMaxBytes = 16 << 20
@@ -145,77 +145,17 @@ func emailBodyText(ctx context.Context, kind document.EmailBodyKind, body []byte
 	default:
 		return "", emailBodyUnavailableError("unsupported_body")
 	}
-	tokenizer := html.NewTokenizer(strings.NewReader(string(body)))
-	tokenizer.SetMaxBuf(emailBodyMaxBytes + 1)
-	var out strings.Builder
-	appendText := func(text []byte) error {
-		if len(text) > emailBodyMaxBytes-out.Len() {
-			return emailBodyUnavailableError("body_text_limit")
-		}
-		_, _ = out.Write(text)
-		return nil
+	text, err := htmltext.Convert(string(body), htmltext.Options{})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
 	}
-	templateDepth := 0
-	rawIgnored := ""
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		token := tokenizer.Next()
-		switch token {
-		case html.ErrorToken:
-			if !errors.Is(tokenizer.Err(), io.EOF) {
-				return "", tokenizer.Err()
-			}
-			return strings.TrimSpace(out.String()), nil
-		case html.TextToken:
-			if templateDepth == 0 && rawIgnored == "" {
-				if err := appendText(tokenizer.Text()); err != nil {
-					return "", err
-				}
-			}
-		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
-			name, _ := tokenizer.TagName()
-			tag := string(name)
-			if rawIgnored != "" {
-				if token == html.EndTagToken && tag == rawIgnored {
-					rawIgnored = ""
-				}
-				continue
-			}
-			if tag == "template" {
-				if token == html.EndTagToken {
-					templateDepth = max(0, templateDepth-1)
-				} else {
-					templateDepth++
-				}
-				continue
-			}
-			if tag == "script" || tag == "style" || tag == "noscript" {
-				if token != html.EndTagToken {
-					rawIgnored = tag
-				}
-				continue
-			}
-			if templateDepth > 0 {
-				continue
-			}
-			if emailBodyBlock(tag) {
-				if err := appendText([]byte{'\n'}); err != nil {
-					return "", err
-				}
-			}
-		case html.CommentToken, html.DoctypeToken:
-		}
+	if err != nil {
+		return "", emailBodyUnavailableError("unsupported_body")
 	}
-}
-func emailBodyBlock(tag string) bool {
-	switch tag {
-	case "address", "article", "aside", "blockquote", "br", "caption", "dd", "details", "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "main", "nav", "ol", "p", "pre", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul":
-		return true
-	default:
-		return false
+	if len(text) > emailBodyMaxBytes {
+		return "", emailBodyUnavailableError("body_text_limit")
 	}
+	return text, nil
 }
 
 // emailRenditionCatalog keeps ArtifactPublisher's staging and verification flow,
@@ -338,6 +278,8 @@ func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.Ema
 		}
 	}
 	var out strings.Builder
+	// Leave room for the selected body until the walk reaches it.
+	reserved := int64(len("\n\n")) + selected.Display.Size
 	var walk func(path string) error
 	walk = func(path string) error {
 		if body, ok := bodies[path]; ok {
@@ -356,12 +298,10 @@ func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.Ema
 			if out.Len() > 0 {
 				separator = "\n\n"
 			}
-			length := int64(out.Len() + len(separator) + len(text))
-			if path != selected.PartPath {
-				// Leave room for the selected body, wherever it comes in the message.
-				length += int64(len("\n\n")) + selected.Display.Size
+			if path == selected.PartPath {
+				reserved = 0
 			}
-			if length <= emailBodyMaxBytes {
+			if int64(out.Len()+len(separator)+len(text))+reserved <= emailBodyMaxBytes {
 				out.WriteString(separator + text)
 			}
 			return nil

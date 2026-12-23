@@ -63,8 +63,8 @@ func transferEncodingName(value string) string {
 }
 
 // base64Text skips bytes outside the base64 alphabet, as RFC 2045 asks. A later
-// line that starts with one ends the data: mailing lists add footers below a
-// line of "_" or "-".
+// line that starts with the same such byte twice ends the data: mailing lists
+// add footers below a line of "_" or "-".
 type base64Text struct {
 	source                          *bufio.Reader
 	lineStart, seen, ended, dropped bool
@@ -95,7 +95,8 @@ func (r *base64Text) Read(p []byte) (n int, err error) {
 		default:
 			r.dropped = true
 			if value != ' ' && value != '\t' {
-				r.ended = r.lineStart && r.seen
+				next, _ := r.source.Peek(1) // A read error returns on the next read.
+				r.ended = r.lineStart && r.seen && len(next) == 1 && next[0] == value
 				r.lineStart = false
 			}
 		}

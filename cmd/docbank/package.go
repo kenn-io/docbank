@@ -140,13 +140,13 @@ var packageImportStatusCmd = &cobra.Command{
 	Short:   "Read load-file import progress",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
 		operation, err := uuid.Parse(args[0])
 		if err != nil {
 			return usageError(errors.New("operation ID must be a UUID"))
+		}
+		client, err := daemonconn.Ensure(cmd.Context())
+		if err != nil {
+			return err
 		}
 		result, err := client.API().ReadPackageImport(cmd.Context(), &apiclient.ReadPackageImportRequestOptions{
 			PathParams: &apiclient.ReadPackageImportPath{OperationID: operation},
@@ -164,13 +164,13 @@ var packageImportCancelCmd = &cobra.Command{
 	Short:   "Cancel a queued or running load-file import",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
 		operation, err := uuid.Parse(args[0])
 		if err != nil {
 			return usageError(errors.New("operation ID must be a UUID"))
+		}
+		client, err := daemonconn.Ensure(cmd.Context())
+		if err != nil {
+			return err
 		}
 		result, err := client.API().CancelPackageImport(cmd.Context(), &apiclient.CancelPackageImportRequestOptions{
 			PathParams: &apiclient.CancelPackageImportPath{OperationID: operation},

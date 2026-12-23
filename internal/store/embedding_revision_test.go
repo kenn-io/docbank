@@ -23,8 +23,7 @@ func checkEmbeddingWriteRevision(t *testing.T, open func(*testing.T) *Store) {
 	require.Equal(t, revision, s.WriteRevision(), "read-only transactions leave the vault idle")
 	rollback := errors.New("synthetic rollback")
 	require.ErrorIs(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(t.Context(), `UPDATE nodes SET name=name WHERE id=$1`, s.RootID())
-		require.NoError(t, err)
+		mustExec(t, tx, `UPDATE nodes SET name=name WHERE id=$1`, s.RootID())
 		return rollback
 	}), rollback)
 	require.Equal(t, revision, s.WriteRevision(), "rolled-back writes leave the vault idle")

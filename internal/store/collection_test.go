@@ -14,8 +14,7 @@ func TestCollectionsExposeActiveOperationalMembership(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	first, err := s.BeginIngest(ctx, "cli", "First synthetic import")
-	require.NoError(t, err)
+	first := mustIngestRun(t, s, "cli", "First synthetic import")
 	first.record.StartedAt = "2026-01-01T00:00:00.000000000Z"
 	firstNode, added, err := s.IngestFile(ctx, first, s.RootID(), "b.txt", fakeHash("a1"),
 		4, "text/plain", "/synthetic/b.txt", "")
@@ -26,8 +25,7 @@ func TestCollectionsExposeActiveOperationalMembership(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, added)
 
-	second, err := s.BeginIngest(ctx, "watch", "Second synthetic import")
-	require.NoError(t, err)
+	second := mustIngestRun(t, s, "watch", "Second synthetic import")
 	second.record.StartedAt = "2026-01-01T00:00:01.000000000Z"
 	thirdNode, err := s.IngestFileExact(ctx, second, s.RootID(), "c.txt", fakeHash("c3"),
 		8, "text/plain", "c.txt", "")
@@ -119,11 +117,10 @@ func TestCollectionsOrderEqualStartTimesByID(t *testing.T) {
 	// SQLite's query plan may coincidentally return ascending IDs even
 	// without the ORDER BY tie-breaker; this test documents the contract.
 	for _, id := range []string{ids[1], ids[0]} {
-		run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-		require.NoError(t, err)
+		run := mustIngestRun(t, s, "cli", "Synthetic import")
 		run.record.ID = id
 		run.record.StartedAt = "2026-01-01T00:00:00.000000000Z"
-		_, _, err = s.IngestFile(ctx, run, s.RootID(), id+".txt", fakeHash("a1"),
+		_, _, err := s.IngestFile(ctx, run, s.RootID(), id+".txt", fakeHash("a1"),
 			4, "text/plain", "/synthetic/"+id+".txt", "")
 		require.NoError(t, err)
 	}
@@ -143,8 +140,7 @@ func TestCollectionMemberPathsFollowPagingAndMoves(t *testing.T) {
 	ctx := t.Context()
 	directory, err := s.MkdirAll(ctx, "/資料/deep")
 	require.NoError(t, err)
-	run, err := s.BeginIngest(ctx, "cli", "Synthetic paths")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "Synthetic paths")
 	nested, err := s.IngestFileExact(ctx, run, directory.ID, "same.txt", fakeHash("a1"),
 		4, "text/plain", "/synthetic/first.txt", "")
 	require.NoError(t, err)
@@ -165,8 +161,7 @@ func TestCollectionMemberPathsFollowPagingAndMoves(t *testing.T) {
 	assert.Equal(t, rootFile.ID, page.Items[1].Node.ID)
 	assert.Equal(t, "/same.txt", page.Items[1].Path)
 
-	_, _, err = s.Move(ctx, directory.ID, s.RootID(), "renamed", UnconditionalRev)
-	require.NoError(t, err)
+	mustMove(t, s, directory.ID, s.RootID(), "renamed", UnconditionalRev)
 	page, err = s.CollectionMembers(ctx, run.ID(), 1, 1)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
@@ -183,10 +178,8 @@ func TestCollectionMembershipFollowsSupersessionAndTrash(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	dir, err := s.Mkdir(ctx, s.RootID(), "records")
-	require.NoError(t, err)
-	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
+	dir := mustDir(t, s, s.RootID(), "records")
+	run := mustIngestRun(t, s, "cli", "Synthetic import")
 	node, added, err := s.IngestFile(ctx, run, dir.ID, "note.txt", fakeHash("a1"),
 		4, "text/plain", "/synthetic/note.txt", "")
 	require.NoError(t, err)
@@ -196,8 +189,7 @@ func TestCollectionMembershipFollowsSupersessionAndTrash(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), collection.FileCount)
 
-	_, _, err = s.Trash(ctx, dir.ID, UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, s, dir.ID, UnconditionalRev)
 	_, err = s.CollectionByID(ctx, run.ID())
 	require.ErrorIs(t, err, ErrNotFound)
 	collections, total, err := s.Collections(ctx, 100, 0)
@@ -236,9 +228,8 @@ func TestCollectionReadBounds(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	_, _, err = s.IngestFile(ctx, run, s.RootID(), "note.txt", fakeHash("a1"),
+	run := mustIngestRun(t, s, "cli", "Synthetic import")
+	_, _, err := s.IngestFile(ctx, run, s.RootID(), "note.txt", fakeHash("a1"),
 		4, "text/plain", "/synthetic/note.txt", "")
 	require.NoError(t, err)
 

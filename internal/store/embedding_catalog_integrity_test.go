@@ -74,8 +74,7 @@ func TestEmbeddingCatalogRejectsJobRootsBeforePersistence(t *testing.T) {
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM current_rendition_roots WHERE root_id=?`, root.ID).Scan(&count))
 			assert.Zero(t, count)
 			require.NoError(t, s.ValidateMetadata(t.Context()))
-			var exported bytes.Buffer
-			require.NoError(t, s.ExportMetadata(t.Context(), &exported))
+			exportMetadata(t, s)
 		})
 	}
 }
@@ -128,11 +127,9 @@ func TestEmbeddingCatalogExplicitPurgePreservesEveryActiveRoot(t *testing.T) {
 			assert.Equal(t, 4, authorities)
 			assert.Equal(t, 1, activeRoots)
 			require.NoError(t, s.ValidateMetadata(t.Context()))
-			var exported bytes.Buffer
-			require.NoError(t, s.ExportMetadata(t.Context(), &exported))
+			exportMetadata(t, s)
 
-			_, _, err = s.Trash(t.Context(), nodeID, revision)
-			require.NoError(t, err)
+			mustTrash(t, s, nodeID, revision)
 			plan, err := s.DerivativeGCPlan(t.Context())
 			require.NoError(t, err)
 			assert.Empty(t, plan.EmbeddingSets, "an active root must retain the complete selected set")
@@ -337,8 +334,7 @@ func TestEmbeddingCatalogCurrentSchemaMissingTableFailsClosedBeforeBootstrap(t *
 					Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 				})
 				require.NoError(t, err)
-				_, err = db.ExecContext(t.Context(), `DROP TABLE `+table)
-				require.NoError(t, err)
+				mustExec(t, db, `DROP TABLE `+table)
 				require.NoError(t, db.Close())
 
 				reopened, openErr := Open(t.Context(), path, driverCase.driver)
@@ -365,8 +361,7 @@ func TestEmbeddingCatalogRestoreRejectsNoncanonicalDescriptorBytes(t *testing.T)
 	source, versionID, profile, _ := newEmbeddingCatalogFixture(t)
 	record := embeddingSetFixture(t.Context(), source, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, source.StageEmbeddingSet(t.Context(), record))
-	var metadata bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &metadata))
+	metadata := exportMetadata(t, source)
 
 	const privateMaterial = "synthetic-private-token"
 	canonicalPrefix := fmt.Sprintf(`{"id":%q,"contract_version":1,`, record.VectorSpace.Descriptor.ID)
@@ -384,7 +379,7 @@ func TestEmbeddingCatalogRestoreRejectsNoncanonicalDescriptorBytes(t *testing.T)
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			mutated := mutateFirstProcessingMetadataRecord(
-				t, metadata.Bytes(), metadataEmbeddingVectorSpaceType,
+				t, metadata, metadataEmbeddingVectorSpaceType,
 				func(fields map[string]jsontext.Value) {
 					var descriptor []byte
 					require.NoError(t, json.Unmarshal(fields["descriptor_json"], &descriptor))
@@ -474,8 +469,7 @@ func TestEmbeddingCatalogMetadataImportRequiresCanonicalTimestamps(t *testing.T)
 		BindingID: "required", InputKind: document.EmbeddingInputOriginalFile,
 		FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
 	}))
-	var metadata bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &metadata))
+	metadata := exportMetadata(t, source)
 
 	for _, testCase := range []struct {
 		name, kind, field, value, want string
@@ -487,7 +481,7 @@ func TestEmbeddingCatalogMetadataImportRequiresCanonicalTimestamps(t *testing.T)
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			mutated := mutateFirstProcessingMetadataRecord(
-				t, metadata.Bytes(), testCase.kind,
+				t, metadata, testCase.kind,
 				func(fields map[string]jsontext.Value) {
 					fields[testCase.field] = jsonStringForTest(t, testCase.value)
 				},

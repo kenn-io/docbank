@@ -1,8 +1,6 @@
 package store
 
 import (
-	"bytes"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,24 +11,19 @@ import (
 func TestAuditedTrashRecordsSubtreeAndRoundTrips(t *testing.T) {
 	t.Parallel()
 	s := newAuditedMoveStore(t)
-	work, err := s.NodeByPath(t.Context(), "/Projects/Work")
-	require.NoError(t, err)
-	child, err := s.NodeByPath(t.Context(), "/Projects/Work/child.txt")
-	require.NoError(t, err)
-	projects, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
+	work := mustNodeAt(t, s, "/Projects/Work")
+	child := mustNodeAt(t, s, "/Projects/Work/child.txt")
+	projects := mustNodeAt(t, s, "/Projects")
 
 	trashed, priorPath, err := s.Trash(t.Context(), work.ID, work.Revision)
 	require.NoError(t, err)
 	assert.Equal(t, "/Projects/Work", priorPath)
 	assert.NotNil(t, trashed.TrashedAt)
 	assert.Equal(t, work.Revision+1, trashed.Revision)
-	trashedChild, err := s.NodeByID(t.Context(), child.ID)
-	require.NoError(t, err)
+	trashedChild := mustNode(t, s, child.ID)
 	assert.NotNil(t, trashedChild.TrashedAt)
 	assert.Equal(t, child.Revision+1, trashedChild.Revision)
-	updatedProjects, err := s.NodeByID(t.Context(), projects.ID)
-	require.NoError(t, err)
+	updatedProjects := mustNode(t, s, projects.ID)
 	assert.Equal(t, projects.Revision+1, updatedProjects.Revision)
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 
@@ -52,15 +45,7 @@ func TestAuditedTrashRecordsSubtreeAndRoundTrips(t *testing.T) {
 		t, effects[1], "new", "@trash/known/Projects/Work/child.txt", "trash",
 	)
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
-	var roundTrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &roundTrip))
-	assert.Equal(t, exported.Bytes(), roundTrip.Bytes())
+	_, restored := assertAuditMetadataRoundTrip(t, s)
 	restoredTrash, err := restored.TrashedRoots(t.Context())
 	require.NoError(t, err)
 	var found bool
@@ -73,8 +58,7 @@ func TestAuditedTrashRecordsSubtreeAndRoundTrips(t *testing.T) {
 func TestAuditedTrashPathUsesSameTransaction(t *testing.T) {
 	t.Parallel()
 	s := newAuditedMoveStore(t)
-	report, err := s.NodeByPath(t.Context(), "/Projects/report.txt")
-	require.NoError(t, err)
+	report := mustNodeAt(t, s, "/Projects/report.txt")
 
 	trashed, priorPath, err := s.TrashPath(t.Context(), "/Projects/report.txt")
 	require.NoError(t, err)
@@ -86,22 +70,17 @@ func TestAuditedTrashPathUsesSameTransaction(t *testing.T) {
 
 func TestAuditedRootScopeTrashRecordsRootParentTouch(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	empty, err := s.NodeByPath(t.Context(), "/Empty")
-	require.NoError(t, err)
-	root, err := s.NodeByID(t.Context(), s.RootID())
-	require.NoError(t, err)
+	empty := mustNodeAt(t, s, "/Empty")
+	root := mustNode(t, s, s.RootID())
 	seedInitialAuditAuthority(t, s, s.RootID())
 
 	trashed, priorPath, err := s.Trash(t.Context(), empty.ID, empty.Revision)
 	require.NoError(t, err)
 	assert.Equal(t, "/Empty", priorPath)
 	assert.NotNil(t, trashed.TrashedAt)
-	updatedRoot, err := s.NodeByID(t.Context(), s.RootID())
-	require.NoError(t, err)
+	updatedRoot := mustNode(t, s, s.RootID())
 	assert.Equal(t, root.Revision+1, updatedRoot.Revision)
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 }
@@ -109,32 +88,27 @@ func TestAuditedRootScopeTrashRecordsRootParentTouch(t *testing.T) {
 func TestAuditedTrashRefusesScopeBoundaryWitnessChange(t *testing.T) {
 	t.Parallel()
 	s := newAuditedMoveStore(t)
-	projects, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
+	projects := mustNodeAt(t, s, "/Projects")
 
 	trashed, _, err := s.Trash(t.Context(), projects.ID, projects.Revision)
 	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
 	assert.Zero(t, trashed)
-	unchanged, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
+	unchanged := mustNodeAt(t, s, "/Projects")
 	assert.Equal(t, projects, unchanged)
 }
 
 func TestAuditedTrashRollsBackTreeAndHistory(t *testing.T) {
 	t.Parallel()
 	s := newAuditedMoveStore(t)
-	work, err := s.NodeByPath(t.Context(), "/Projects/Work")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `CREATE TRIGGER reject_audit_trash_scope_advance
+	work := mustNodeAt(t, s, "/Projects/Work")
+	mustExec(t, s.db, `CREATE TRIGGER reject_audit_trash_scope_advance
 		BEFORE UPDATE ON audit_scopes BEGIN
 		SELECT RAISE(ABORT, 'forced audit trash failure'); END`)
-	require.NoError(t, err)
 
 	trashed, _, err := s.Trash(t.Context(), work.ID, work.Revision)
 	require.ErrorContains(t, err, "forced audit trash failure")
 	assert.Zero(t, trashed)
-	unchanged, err := s.NodeByPath(t.Context(), "/Projects/Work/child.txt")
-	require.NoError(t, err)
+	unchanged := mustNodeAt(t, s, "/Projects/Work/child.txt")
 	assert.Equal(t, work.ID, *unchanged.ParentID)
 	var sequence, records int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
@@ -148,21 +122,11 @@ func TestAuditedTrashRollsBackTreeAndHistory(t *testing.T) {
 func TestAuditedTrashReplayRejectsOmittedDescendant(t *testing.T) {
 	t.Parallel()
 	s := newAuditedMoveStore(t)
-	work, err := s.NodeByPath(t.Context(), "/Projects/Work")
-	require.NoError(t, err)
-	child, err := s.NodeByPath(t.Context(), "/Projects/Work/child.txt")
-	require.NoError(t, err)
-	_, _, err = s.Trash(t.Context(), work.ID, work.Revision)
-	require.NoError(t, err)
+	work := mustNodeAt(t, s, "/Projects/Work")
+	child := mustNodeAt(t, s, "/Projects/Work/child.txt")
+	mustTrash(t, s, work.ID, work.Revision)
 
-	authority, scope, err := loadInitialAuditProjection(t.Context(), s.db)
-	require.NoError(t, err)
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
-	require.NoError(t, err)
-	initial, err := selectInitialAuditRecords(authority, scope, records)
-	require.NoError(t, err)
-	replay, err := newAuditedHistoryReplay(authority, scope, initial)
-	require.NoError(t, err)
+	replay, records, authority, _ := loadAuditReplayFixture(t, s)
 	mutations, err := auditRecordsBySequence(records["canonical_mutation"], authority.sequence)
 	require.NoError(t, err)
 	mutation := mutations[2]

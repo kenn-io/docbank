@@ -58,18 +58,14 @@ func TestPhotoExportAPIPlanZIPAndTicket(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, response.StatusCode, body)
 	sourceRequest.OperationID = uuid.New().String()
 	response, body = do(t, ts, http.MethodPost, "/api/v1/exports/sources", headers, sourceRequest)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var source bundle.Source
-	require.NoError(t, json.Unmarshal([]byte(body), &source))
+	source := decodeReply[bundle.Source](t, http.StatusOK, response, body)
 	require.Equal(t, 1, source.Total)
 	r := bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "photo_rendered"}}, PhotoRender: &bundle.PhotoRenderProfile{Format: "png", Quality: 90, LongEdge: 3, IncludeMetadata: true, RemoveGPS: true}}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/exports/plans", nil, r)
 	require.Equal(t, http.StatusForbidden, response.StatusCode, body)
 	raw := fmt.Sprintf(`{"operation_id":%q,"source_id":%q,"member_hash":%q,"roles":[{"role":"photo_rendered"}],"photo_render":{"format":"png","long_edge":3,"include_metadata":true,"remove_gps":true}}`, r.OperationID, r.SourceID, r.MemberHash)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/exports/plans", headers, jsontext.Value(raw))
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var plan bundle.Plan
-	require.NoError(t, json.Unmarshal([]byte(body), &plan))
+	plan := decodeReply[bundle.Plan](t, http.StatusOK, response, body)
 	func() {
 		release, err := s.AcquirePhotoExportPreparation(t.Context())
 		require.NoError(t, err)
@@ -78,9 +74,7 @@ func TestPhotoExportAPIPlanZIPAndTicket(t *testing.T) {
 		defer func() { ts.Client().Timeout = 0 }()
 		response, body = do(t, ts, http.MethodPost, "/api/v1/exports/plans", headers, jsontext.Value(raw))
 	}()
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var retry bundle.Plan
-	require.NoError(t, json.Unmarshal([]byte(body), &retry))
+	retry := decodeReply[bundle.Plan](t, http.StatusOK, response, body)
 	require.Equal(t, plan, retry)
 	_, _, err = connection.PhotoHidden(t.Context(), "lock", "", cookie)
 	require.NoError(t, err)

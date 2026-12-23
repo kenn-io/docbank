@@ -16,6 +16,9 @@ import (
 	"go.kenn.io/docbank/internal/recordtime"
 )
 
+// DrainTimeout bounds the daemon's wait for background jobs to stop.
+const DrainTimeout = 10 * time.Second
+
 var (
 	ErrClosed    = errors.New("background job supervisor is stopping")
 	ErrDuplicate = errors.New("background job name is already registered")

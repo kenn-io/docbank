@@ -70,12 +70,8 @@ func TestDaemonWatchTranscriptEmbeddingConsent(t *testing.T) {
 
 	seed := filepath.Join(t.TempDir(), "review.wav")
 	require.NoError(t, os.WriteFile(seed, mediatest.WAV(), 0600))
-	_, err := runCLI(t, "add", seed, "--dest", "/review")
-	require.NoError(t, err)
-	node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{
-		Query: &apiclient.ResolvePathQuery{Path: "/review/review.wav"},
-	})
-	require.NoError(t, err)
+	mustCLI(t, "add", seed, "--dest", "/review")
+	node := resolveNode(t, daemon, "/review/review.wav")
 	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "asr"}
 	preview := func() *api.ProcessingPlan {
 		t.Helper()
@@ -102,10 +98,9 @@ func TestDaemonWatchTranscriptEmbeddingConsent(t *testing.T) {
 	require.Zero(t, embeddingCalls.Load(), "build consent permits transcription alone")
 
 	args := []string{"processing", "consent-watch-embeddings", "/review/review.wav", "--profile", "asr", "--plan-fingerprint", plan.WatchEmbeddingConsent.Fingerprint}
-	_, err = runCLI(t, args...)
+	_, err := runCLI(t, args...)
 	require.ErrorContains(t, err, "--consent is required")
-	_, err = runCLI(t, append(args, "--consent")...)
-	require.NoError(t, err)
+	mustCLI(t, append(args, "--consent")...)
 	settleDaemon(t)
 	require.Positive(t, embeddingCalls.Load(), "opt-in picks up the published transcript")
 	require.EqualValues(t, 1, asr.submissions.Load(), "backfill reuses the transcript")
@@ -205,10 +200,8 @@ func TestDaemonWatchMediaProfilesAdmitImports(t *testing.T) {
 	for _, source := range sources {
 		path := filepath.Join(t.TempDir(), source.name)
 		require.NoError(t, os.WriteFile(path, source.content, 0600))
-		_, err := runCLI(t, "add", path, "--dest", "/consent")
-		require.NoError(t, err)
-		node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/consent/" + source.name}})
-		require.NoError(t, err)
+		mustCLI(t, "add", path, "--dest", "/consent")
+		node := resolveNode(t, daemon, "/consent/"+source.name)
 		selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: source.profile}
 		plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 		require.NoError(t, err)

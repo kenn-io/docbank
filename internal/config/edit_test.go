@@ -56,6 +56,21 @@ func TestPrepareWindowSettingsEditAndPublish(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, folder, parsed.Backup.Repo)
 	require.Equal(t, zone, parsed.Web.TimelineTimezone)
+
+	// Each [[watch]] comment stays on its own heading, after values that hold
+	// brackets, comments, and several lines.
+	root = t.TempDir()
+	watch := func(heading, name string) string {
+		return heading + "\nname = \"" + name + "\"\nsource = " + strconv.Quote(filepath.Join(root, name)) +
+			"\ndestination = \"/" + name + "\"\nexclude = [\n  \"\"\"\ncache\"\"\", # [[not a heading]]\n]\n"
+	}
+	commented := watch("[[watch]] # scanner", "one") + watch("[[watch]]", "two") + watch("[[watch]] # office", "three")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(commented), 0o600))
+	data, err = PrepareWindowSettings(root, nil, &zone, nil)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "[[watch]]  # scanner\nname = \"one\"")
+	require.Contains(t, string(data), "[[watch]]\nname = \"two\"")
+	require.Contains(t, string(data), "[[watch]]  # office\nname = \"three\"")
 }
 
 func TestPrepareWindowSettingsMapTiles(t *testing.T) {
@@ -151,7 +166,7 @@ func TestWatchSettingsEditSections(t *testing.T) {
 	t.Parallel()
 	t.Run("preserve configuration", func(t *testing.T) {
 		root := t.TempDir()
-		original := `[[watch]]
+		original := `[[watch]] # scanner
 name = "inbox"
 source = "/tmp/inbox"
 destination = "/Inbox"
@@ -170,6 +185,7 @@ enabled = true
 		edit := WatchSettings{Name: "inbox", Source: source, Destination: "/New", Tags: []string{}, Exclude: []string{"cache"}, ExcludePatterns: []string{}, DefaultExcludes: true}
 		candidate, cfg, err := PrepareWatchSettings(root, "update", "inbox", edit)
 		require.NoError(t, err)
+		require.Contains(t, string(candidate), "[[watch]]  # scanner")
 		require.Contains(t, string(candidate), "# keep this rule")
 		require.Contains(t, string(candidate), "# profile route")
 		require.Equal(t, "/New", cfg.Watches[0].Destination)

@@ -70,10 +70,9 @@ func TestApplyMappingBoundsDateDiagnostics(t *testing.T) {
 }
 
 func TestApplyMappingHydratesConventionalColumnsWithDefaultCustodian(t *testing.T) {
-	profile, err := ReadProfile("dat-concordance-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "dat-concordance-v1")
 	records := []Record{{LoadFile: "package.dat", RowOrdinal: 1, Fields: []Field{{Column: "DOCID", Raw: "DOC-A"}, {Column: "NATIVE", Raw: "NATIVES/a.pdf"}}}}
-	_, err = ApplyMapping(records, Mapping{Contract: MappingContractV1, DefaultCustodian: "synthetic"}, profile, func(int64) error { return nil })
+	_, err := ApplyMapping(records, Mapping{Contract: MappingContractV1, DefaultCustodian: "synthetic"}, profile, func(int64) error { return nil })
 	require.NoError(t, err)
 	assert.Equal(t, "DOC-A", records[0].DocID)
 	require.Len(t, records[0].Files, 1)
