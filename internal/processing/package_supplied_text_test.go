@@ -1,8 +1,6 @@
 package processing
 
 import (
-	"bytes"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -15,16 +13,10 @@ func TestPackageSuppliedTextPublishesExactVersionAndSearchableEvidence(t *testin
 	// Omitting rendition publication, binding the text as the source, or
 	// indexing another version must make this end-to-end assertion fail.
 	f := newPublicationFixture(t)
-	source, err := f.catalog.ContentVersionByID(t.Context(), f.versionID)
-	require.NoError(t, err)
+	source := mustVersion(t, f.catalog, f.versionID)
 	textBytes := []byte("quenchwood sender text")
-	textReceipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(textBytes))
-	require.NoError(t, err)
-	textNode, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "sender.txt",
-		textReceipt.Hash, textReceipt.Size, "text/plain", processingBlobPhysical(t, textReceipt))
-	require.NoError(t, err)
-	textVersion, err := f.catalog.ContentVersionByID(t.Context(), textNode.CurrentVersionID)
-	require.NoError(t, err)
+	textNode := storeFile(t, f.catalog, f.blobs, "sender.txt", textBytes, "text/plain")
+	textVersion := mustVersion(t, f.catalog, textNode.CurrentVersionID)
 
 	generationID, err := PublishPackageSuppliedText(t.Context(), f.catalog, f.blobs,
 		uuid.NewString(), "row-1", source, textVersion, "utf-8")
@@ -33,16 +25,14 @@ func TestPackageSuppliedTextPublishesExactVersionAndSearchableEvidence(t *testin
 	active, err := f.catalog.ActiveLexicalGeneration(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, generationID, active.ID)
-	hits, _, err := f.catalog.SearchPage(t.Context(), "quenchwood", 10)
-	require.NoError(t, err)
+	hits := mustSearchPage(t, f.catalog, "quenchwood")
 	require.Len(t, hits, 1)
 	require.Equal(t, source.ID, hits[0].Node.CurrentVersionID)
 	require.Equal(t, store.SearchMatchContent, hits[0].Match)
 
 	// The sender's text remains a separate immutable content version.
-	separate, err := f.catalog.ContentVersionByID(t.Context(), textVersion.ID)
-	require.NoError(t, err)
-	require.Equal(t, textReceipt.Hash, separate.BlobHash)
+	separate := mustVersion(t, f.catalog, textVersion.ID)
+	require.Equal(t, textNode.BlobHash, separate.BlobHash)
 }
 
 func TestPackageSuppliedTextRejectsUnsupportedNativeBeforePublication(t *testing.T) {
@@ -50,28 +40,17 @@ func TestPackageSuppliedTextRejectsUnsupportedNativeBeforePublication(t *testing
 	// Accepting a native format the provider does not declare would attach a
 	// searchable rendition without a valid provider capability.
 	f := newPublicationFixture(t)
-	receipt, err := f.blobs.WriteDetailedContext(t.Context(), strings.NewReader("synthetic image bytes"))
-	require.NoError(t, err)
-	node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "source.jpg",
-		receipt.Hash, receipt.Size, "image/jpeg", processingBlobPhysical(t, receipt))
-	require.NoError(t, err)
-	source, err := f.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
-	require.NoError(t, err)
-	_, err = PublishPackageSuppliedText(t.Context(), f.catalog, f.blobs,
+	node := storeFile(t, f.catalog, f.blobs, "source.jpg", []byte("synthetic image bytes"), "image/jpeg")
+	source := mustVersion(t, f.catalog, node.CurrentVersionID)
+	_, err := PublishPackageSuppliedText(t.Context(), f.catalog, f.blobs,
 		uuid.NewString(), "row-2", source, source, "utf-8")
 	require.ErrorContains(t, err, "unsupported native media type")
 	// A valid distinct text version still cannot authorize this native.
-	textReceipt, err := f.blobs.WriteDetailedContext(t.Context(), strings.NewReader("unicorn text"))
-	require.NoError(t, err)
-	textNode, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "sender.txt",
-		textReceipt.Hash, textReceipt.Size, "text/plain", processingBlobPhysical(t, textReceipt))
-	require.NoError(t, err)
-	textVersion, err := f.catalog.ContentVersionByID(t.Context(), textNode.CurrentVersionID)
-	require.NoError(t, err)
+	textNode := storeFile(t, f.catalog, f.blobs, "sender.txt", []byte("unicorn text"), "text/plain")
+	textVersion := mustVersion(t, f.catalog, textNode.CurrentVersionID)
 	_, err = PublishPackageSuppliedText(t.Context(), f.catalog, f.blobs,
 		uuid.NewString(), "row-2", source, textVersion, "utf-8")
 	require.ErrorContains(t, err, "unsupported native media type")
-	hits, _, err := f.catalog.SearchPage(t.Context(), "unicorn", 10)
-	require.NoError(t, err)
+	hits := mustSearchPage(t, f.catalog, "unicorn")
 	require.Empty(t, hits)
 }

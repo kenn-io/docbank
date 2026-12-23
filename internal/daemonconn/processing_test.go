@@ -27,6 +27,27 @@ import (
 const processingStreamVersionID = "11111111-1111-4111-8111-111111111111"
 const processingStreamProfile = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 
+// rawReply is written as it stands, for replies that are not a marshaled value.
+type rawReply string
+
+// fixedDaemon is a client of a daemon that answers every request with replies.
+func fixedDaemon(t *testing.T, contentType string, replies ...any) *daemonconn.Connection {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		for _, reply := range replies {
+			if raw, ok := reply.(rawReply); ok {
+				_, err := io.WriteString(w, string(raw))
+				assert.NoError(t, err)
+				continue
+			}
+			assert.NoError(t, json.MarshalWrite(w, reply))
+		}
+	}))
+	t.Cleanup(server.Close)
+	return daemonconn.New(server.URL, serverKey)
+}
+
 func TestProcessingClientUsesTypedRoutesAndVerifiesRenditionStream(t *testing.T) {
 	const versionID = "11111111-1111-4111-8111-111111111111"
 	const attachmentID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -254,14 +275,9 @@ func TestProcessingClientRejectsFailedStatesAndPreservesOptionalResults(t *testi
 			job := api.ProcessingJob{ContentVersionID: processingStreamVersionID, ProfileFingerprint: processingStreamProfile, ID: strings.Repeat("a", 64)}
 			status := api.ProcessingStatus{JobID: job.ID, State: test.state, Phase: "embedding", FailureCode: test.code,
 				EmbeddingJobIDs: []string{strings.Repeat("b", 64)}}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/x-ndjson")
-				assert.NoError(t, json.MarshalWrite(w, api.ProcessingJobEvent{Sequence: 1, Type: "job", Job: &job}))
-				assert.NoError(t, json.MarshalWrite(w, api.ProcessingJobEvent{
-					Sequence: 2, Type: "status", Status: &status, Terminal: true}))
-			}))
-			t.Cleanup(server.Close)
-			got, err := daemonconn.New(server.URL, serverKey).StartProcessing(t.Context(), api.StartProcessingRequest{Selector: api.ProcessingSelector{ContentVersionID: processingStreamVersionID}}, processingStreamProfile)
+			client := fixedDaemon(t, "application/x-ndjson", api.ProcessingJobEvent{Sequence: 1, Type: "job", Job: &job}, api.ProcessingJobEvent{
+				Sequence: 2, Type: "status", Status: &status, Terminal: true})
+			got, err := client.StartProcessing(t.Context(), api.StartProcessingRequest{Selector: api.ProcessingSelector{ContentVersionID: processingStreamVersionID}}, processingStreamProfile)
 			if test.state == "partial" {
 				require.NoError(t, err)
 			} else {
@@ -325,14 +341,10 @@ func TestProcessingClientPreservesCompletedJobWhenStatusIsUnavailable(t *testing
 }
 
 func TestDerivativePurgeClientPreservesDeferredReceipt(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/x-ndjson")
-		_ = json.MarshalWrite(w, api.DerivativePurgeEvent{Sequence: 1, Type: "result", Terminal: true,
-			Receipt: &api.DerivativePurgeReceipt{ID: strings.Repeat("a", 64), Outcome: "deferred", RemovedAttachments: 1},
-			Error:   api.NewError(http.StatusServiceUnavailable, "pack_retirement_deferred", "source-file cleanup was deferred")})
-	}))
-	t.Cleanup(server.Close)
-	receipt, err := daemonconn.New(server.URL, serverKey).RunDerivativePurge(t.Context(), api.DerivativePurgeJobRequest{})
+	client := fixedDaemon(t, "application/x-ndjson", api.DerivativePurgeEvent{Sequence: 1, Type: "result", Terminal: true,
+		Receipt: &api.DerivativePurgeReceipt{ID: strings.Repeat("a", 64), Outcome: "deferred", RemovedAttachments: 1},
+		Error:   api.NewError(http.StatusServiceUnavailable, "pack_retirement_deferred", "source-file cleanup was deferred")})
+	receipt, err := client.RunDerivativePurge(t.Context(), api.DerivativePurgeJobRequest{})
 	require.Error(t, err)
 	code, ok := daemonconn.ProblemCode(err)
 	require.True(t, ok)
@@ -398,12 +410,8 @@ func TestProcessingClientRejectsMalformedAndTrailingIncrementalEvents(t *testing
 		{name: "oversized stream", body: job + strings.Repeat(" ", 64<<10), want: "too large"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/x-ndjson")
-				_, _ = io.WriteString(w, testCase.body)
-			}))
-			t.Cleanup(server.Close)
-			stream, err := daemonconn.New(server.URL, serverKey).StartProcessingStream(t.Context(), api.StartProcessingRequest{Selector: api.ProcessingSelector{ContentVersionID: processingStreamVersionID}}, processingStreamProfile)
+			client := fixedDaemon(t, "application/x-ndjson", rawReply(testCase.body))
+			stream, err := client.StartProcessingStream(t.Context(), api.StartProcessingRequest{Selector: api.ProcessingSelector{ContentVersionID: processingStreamVersionID}}, processingStreamProfile)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, stream.Close()) })
 			_, err = stream.Next()
@@ -514,12 +522,8 @@ func TestProcessingClientValidatesSearchResponseAgainstExactFence(t *testing.T) 
 		t.Run(testCase.name, func(t *testing.T) {
 			report := validReport()
 			testCase.mutate(&report)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				assert.NoError(t, json.MarshalWrite(w, report))
-			}))
-			t.Cleanup(server.Close)
-			result, err := daemonconn.New(server.URL, serverKey).SearchDocuments(t.Context(), request)
+			client := fixedDaemon(t, "application/json", report)
+			result, err := client.SearchDocuments(t.Context(), request)
 			require.ErrorContains(t, err, "search response")
 			assert.Empty(t, result.Results)
 		})
@@ -539,12 +543,8 @@ func TestProcessingClientValidatesSearchResponseAgainstExactFence(t *testing.T) 
 
 	image := validReport()
 	imageEvidence(&image)
-	imageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.MarshalWrite(w, image))
-	}))
-	t.Cleanup(imageServer.Close)
-	report, err = daemonconn.New(imageServer.URL, serverKey).SearchDocuments(t.Context(), request)
+	imageClient := fixedDaemon(t, "application/json", image)
+	report, err = imageClient.SearchDocuments(t.Context(), request)
 	require.NoError(t, err)
 	assert.Equal(t, "image", report.Results[0].Evidence[0].InputKind)
 
@@ -554,12 +554,8 @@ func TestProcessingClientValidatesSearchResponseAgainstExactFence(t *testing.T) 
 	fallback.RequestedMode, fallback.ActualMode = "hybrid", "lexical"
 	fallback.Results[0].SemanticRank, fallback.Results[0].LexicalRank = 0, 1
 	fallback.Results[0].Evidence = []api.DocumentEvidenceReference{{Kind: "node_name"}}
-	fallbackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.MarshalWrite(w, fallback))
-	}))
-	t.Cleanup(fallbackServer.Close)
-	report, err = daemonconn.New(fallbackServer.URL, serverKey).SearchDocuments(t.Context(), hybridRequest)
+	fallbackClient := fixedDaemon(t, "application/json", fallback)
+	report, err = fallbackClient.SearchDocuments(t.Context(), hybridRequest)
 	require.NoError(t, err)
 	assert.Equal(t, "hybrid", report.RequestedMode)
 	assert.Equal(t, "lexical", report.ActualMode)
@@ -600,16 +596,12 @@ func TestProcessingClientAcceptsOneSelectedResultPerBuild(t *testing.T) {
 				Degradations: []string{}, Trace: []api.DocumentSearchTrace{},
 				Results: []api.DocumentSearchResult{result(1, strings.Repeat("a", 64)),
 					result(2, testCase.secondBuildID)}}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				assert.NoError(t, json.MarshalWrite(w, report))
-			}))
-			t.Cleanup(server.Close)
+			client := fixedDaemon(t, "application/json", report)
 			requestValue := request
 			if !testCase.selection {
 				requestValue.MediaSources = nil
 			}
-			got, err := daemonconn.New(server.URL, serverKey).SearchDocuments(t.Context(), requestValue)
+			got, err := client.SearchDocuments(t.Context(), requestValue)
 			if testCase.wantErr {
 				require.ErrorContains(t, err, "duplicates a document identity")
 				return
@@ -678,12 +670,8 @@ func TestProcessingClientValidatesRerankingReceiptAgainstRequest(t *testing.T) {
 			if testCase.name == "unrequested" {
 				requestValue.Rerank = false
 			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				assert.NoError(t, json.MarshalWrite(w, report))
-			}))
-			t.Cleanup(server.Close)
-			_, err := daemonconn.New(server.URL, serverKey).SearchDocuments(t.Context(), requestValue)
+			client := fixedDaemon(t, "application/json", report)
+			_, err := client.SearchDocuments(t.Context(), requestValue)
 			require.ErrorContains(t, err, "search response")
 		})
 	}
@@ -799,24 +787,16 @@ func TestProcessingClientValidatesSourceFenceResponseAuthority(t *testing.T) {
 			response := valid
 			response.Fence.ContentVersionIDs = append([]string(nil), valid.Fence.ContentVersionIDs...)
 			testCase.mutate(&response)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				assert.NoError(t, json.MarshalWrite(w, response))
-			}))
-			t.Cleanup(server.Close)
-			result, err := daemonconn.New(server.URL, serverKey).ResolveDocumentSourceFence(t.Context(),
+			client := fixedDaemon(t, "application/json", response)
+			result, err := client.ResolveDocumentSourceFence(t.Context(),
 				api.DocumentSourceFenceResolveRequest{Filters: &api.DocumentSourceFenceFilters{}})
 			require.ErrorContains(t, err, "source fence response")
 			assert.Empty(t, result.Fence.ContentVersionIDs)
 		})
 	}
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.MarshalWrite(w, valid))
-	}))
-	t.Cleanup(server.Close)
-	result, err := daemonconn.New(server.URL, serverKey).ResolveDocumentSourceFence(t.Context(),
+	client := fixedDaemon(t, "application/json", valid)
+	result, err := client.ResolveDocumentSourceFence(t.Context(),
 		api.DocumentSourceFenceResolveRequest{Filters: &api.DocumentSourceFenceFilters{}})
 	require.NoError(t, err)
 	assert.Equal(t, valid, result)
@@ -828,16 +808,12 @@ func TestProcessingClientBindsExplicitFenceResponseToRequestedIDs(t *testing.T) 
 		firstID  = "22222222-2222-4222-8222-222222222222"
 		secondID = "33333333-3333-4333-8333-333333333333"
 	)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.MarshalWrite(w, api.DocumentSourceFenceResolution{
-			Fence:              api.ResolvedDocumentSourceFence{VaultUID: vaultID, ContentVersionIDs: []string{firstID}},
-			FenceFingerprint:   "sha256:e0fab7ab0d999b45c0686583a338626c6cb791a4bc3261b3148a72630baaa1f6",
-			ObservedScopeCount: 1,
-		}))
-	}))
-	t.Cleanup(server.Close)
-	_, err := daemonconn.New(server.URL, serverKey).ResolveDocumentSourceFence(t.Context(),
+	client := fixedDaemon(t, "application/json", api.DocumentSourceFenceResolution{
+		Fence:              api.ResolvedDocumentSourceFence{VaultUID: vaultID, ContentVersionIDs: []string{firstID}},
+		FenceFingerprint:   "sha256:e0fab7ab0d999b45c0686583a338626c6cb791a4bc3261b3148a72630baaa1f6",
+		ObservedScopeCount: 1,
+	})
+	_, err := client.ResolveDocumentSourceFence(t.Context(),
 		api.DocumentSourceFenceResolveRequest{ContentVersionIDs: []string{secondID, firstID}})
 	require.ErrorContains(t, err, "explicit source authority changed")
 }
@@ -882,13 +858,9 @@ func TestProcessingClientAcceptsEmptyFenceAndRejectsNullIDs(t *testing.T) {
 		{name: "null array", idsJSON: `null`, wantErr: "non-null"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"fence":{"vault_uid":"`+vaultID+`","content_version_ids":`+
-					testCase.idsJSON+`},"fence_fingerprint":"sha256:460b958d02d96944be00a74a720c0b8af0248239d91c4351141b65d4b9551700","observed_scope_count":0}`)
-			}))
-			t.Cleanup(server.Close)
-			resolved, err := daemonconn.New(server.URL, serverKey).ResolveDocumentSourceFence(t.Context(),
+			client := fixedDaemon(t, "application/json", rawReply(`{"fence":{"vault_uid":"`+vaultID+`","content_version_ids":`+
+				testCase.idsJSON+`},"fence_fingerprint":"sha256:460b958d02d96944be00a74a720c0b8af0248239d91c4351141b65d4b9551700","observed_scope_count":0}`))
+			resolved, err := client.ResolveDocumentSourceFence(t.Context(),
 				api.DocumentSourceFenceResolveRequest{Filters: &api.DocumentSourceFenceFilters{}})
 			if testCase.wantErr != "" {
 				require.ErrorContains(t, err, testCase.wantErr)
@@ -963,19 +935,15 @@ func TestProcessingClientNormalizesSourceFenceFiltersOnTheWire(t *testing.T) {
 
 func TestProcessingClientRejectsResultRevokedFromConsumerFence(t *testing.T) {
 	const vaultID = "11111111-1111-4111-8111-111111111111"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.MarshalWrite(w, api.DocumentSearchReport{
-			RequestedMode: "lexical", ActualMode: "lexical", Degradations: []string{}, Trace: []api.DocumentSearchTrace{},
-			Coverage: api.DocumentSearchCoverage{State: "unknown"}, Results: []api.DocumentSearchResult{{
-				VaultUID: vaultID, NodeID: 7, ContentVersionID: "33333333-3333-4333-8333-333333333333",
-				Rank: 1, LexicalRank: 1, Score: 1, Path: "/revoked.pdf",
-				Evidence: []api.DocumentEvidenceReference{{Kind: "node_name"}},
-			}},
-		}))
-	}))
-	t.Cleanup(server.Close)
-	report, err := daemonconn.New(server.URL, serverKey).SearchDocuments(t.Context(), api.DocumentSearchRequest{
+	client := fixedDaemon(t, "application/json", api.DocumentSearchReport{
+		RequestedMode: "lexical", ActualMode: "lexical", Degradations: []string{}, Trace: []api.DocumentSearchTrace{},
+		Coverage: api.DocumentSearchCoverage{State: "unknown"}, Results: []api.DocumentSearchResult{{
+			VaultUID: vaultID, NodeID: 7, ContentVersionID: "33333333-3333-4333-8333-333333333333",
+			Rank: 1, LexicalRank: 1, Score: 1, Path: "/revoked.pdf",
+			Evidence: []api.DocumentEvidenceReference{{Kind: "node_name"}},
+		}},
+	})
+	report, err := client.SearchDocuments(t.Context(), api.DocumentSearchRequest{
 		Query: "revoked", Mode: "lexical", Limit: 20, Profile: "private",
 		Fence: api.DocumentSourceFence{VaultUID: vaultID,
 			ContentVersionIDs: []string{"22222222-2222-4222-8222-222222222222"}},
@@ -1013,14 +981,9 @@ func TestProcessingClientValidatesStreamJobIdentities(t *testing.T) {
 						test.mutate(&firstJob)
 					}
 				}
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "application/x-ndjson")
-					assert.NoError(t, json.MarshalWrite(w, api.ProcessingJobEvent{Sequence: 1, Type: "job", Job: &firstJob}))
-					assert.NoError(t, json.MarshalWrite(w, api.ProcessingJobEvent{Sequence: 2, Type: "error", Terminal: true,
-						Job: &lastJob, Error: api.NewError(503, "processing_status_unavailable", "Check the job status.")}))
-				}))
-				t.Cleanup(server.Close)
-				stream, err := daemonconn.New(server.URL, serverKey).StartProcessingStream(t.Context(), api.StartProcessingRequest{
+				client := fixedDaemon(t, "application/x-ndjson", api.ProcessingJobEvent{Sequence: 1, Type: "job", Job: &firstJob}, api.ProcessingJobEvent{Sequence: 2, Type: "error", Terminal: true,
+					Job: &lastJob, Error: api.NewError(503, "processing_status_unavailable", "Check the job status.")})
+				stream, err := client.StartProcessingStream(t.Context(), api.StartProcessingRequest{
 					Selector:        api.ProcessingSelector{NodeID: 7, ContentVersionID: processingStreamVersionID, Profile: "private"},
 					PlanFingerprint: strings.Repeat("c", 64), Consent: true}, processingStreamProfile)
 				require.NoError(t, err)
@@ -1051,14 +1014,9 @@ func TestProcessingClientValidatesStatusEmbeddingIdentities(t *testing.T) {
 	for _, ids := range [][]string{{"invalid"}, {strings.Repeat("a", 64), strings.Repeat("a", 64)}} {
 		t.Run(strings.Join(ids, ","), func(t *testing.T) {
 			job := api.ProcessingJob{ID: strings.Repeat("b", 64), ContentVersionID: processingStreamVersionID, ProfileFingerprint: processingStreamProfile}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/x-ndjson")
-				assert.NoError(t, json.MarshalWrite(w, api.ProcessingJobEvent{Sequence: 1, Type: "job", Job: &job}))
-				assert.NoError(t, json.MarshalWrite(w, api.ProcessingJobEvent{Sequence: 2, Type: "status", Terminal: true,
-					Status: &api.ProcessingStatus{JobID: job.ID, State: "completed", Phase: "published", EmbeddingJobIDs: ids}}))
-			}))
-			t.Cleanup(server.Close)
-			got, err := daemonconn.New(server.URL, serverKey).StartProcessing(t.Context(), api.StartProcessingRequest{
+			client := fixedDaemon(t, "application/x-ndjson", api.ProcessingJobEvent{Sequence: 1, Type: "job", Job: &job}, api.ProcessingJobEvent{Sequence: 2, Type: "status", Terminal: true,
+				Status: &api.ProcessingStatus{JobID: job.ID, State: "completed", Phase: "published", EmbeddingJobIDs: ids}})
+			got, err := client.StartProcessing(t.Context(), api.StartProcessingRequest{
 				Selector: api.ProcessingSelector{ContentVersionID: processingStreamVersionID}}, processingStreamProfile)
 			require.Error(t, err)
 			assert.Equal(t, job.ID, got.ID, "retain the already validated durable receipt")
@@ -1088,12 +1046,8 @@ func TestProcessingClientValidatesScopedSearchResponse(t *testing.T) {
 					{VaultUID: vaultA, NodeID: 7, ContentVersionID: "22222222-2222-4222-8222-222222222222", Rank: 1, LexicalRank: 1, Score: 1, Path: "/visible.txt", Evidence: []api.DocumentEvidenceReference{{Kind: "node_name"}}},
 					{VaultUID: test.secondVault, NodeID: 8, ContentVersionID: "33333333-3333-4333-8333-333333333333", Rank: 2, LexicalRank: 2, Score: .5, Path: "/visible-2.txt", Evidence: []api.DocumentEvidenceReference{{Kind: "node_name"}}},
 				}}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				assert.NoError(t, json.MarshalWrite(w, report))
-			}))
-			t.Cleanup(server.Close)
-			result, err := daemonconn.New(server.URL, serverKey).SearchDocuments(t.Context(), request)
+			client := fixedDaemon(t, "application/json", report)
+			result, err := client.SearchDocuments(t.Context(), request)
 			if test.wantErrorMsg != "" {
 				require.ErrorContains(t, err, test.wantErrorMsg)
 				return

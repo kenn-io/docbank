@@ -92,9 +92,7 @@ func TestNonBlockingWriterBuffersDropsAndBoundsClose(t *testing.T) {
 }
 
 func TestDaemonDiscoverySucceedsWhenStderrBlocked(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
+	isolateUserHome(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -118,8 +116,7 @@ func TestDaemonDiscoverySucceedsWhenStderrBlocked(t *testing.T) {
 	require.True(t, ok, "CLI discovery must find the ready daemon even when stderr is blocked")
 	assert.True(t, info.OK)
 
-	out, err := runCLI(t, "ls", "/")
-	require.NoError(t, err)
+	out := mustCLI(t, "ls", "/")
 	assert.Contains(t, out, "SELECTOR")
 
 	bw.Release()

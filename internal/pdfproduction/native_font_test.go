@@ -60,9 +60,8 @@ func TestNativeFontProofLimitsAndRestoration(t *testing.T) {
 		object references.FPDF_PAGEOBJECT) {
 		source := document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
 			SHA256: hashBytes(data), Size: int64(len(data))}
-		frame, err := document.NewPDFPageFrame(source, 1,
+		frame := mustPageFrame(t, source, 1,
 			[4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-		require.NoError(t, err)
 		before, cleanup, err := renderNativePage(proof.instance, proof.document, page, frame)
 		require.NoError(t, err)
 		defer cleanup()
@@ -102,12 +101,11 @@ func TestNativeFontProofLimitsAndRestoration(t *testing.T) {
 func withNativeFont(t *testing.T, data []byte, check func(context.Context, *nativeFontProof,
 	requests.Page, references.FPDF_PAGEOBJECT)) {
 	t.Helper()
-	engine, err := NewPDFium(QualifiedRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, QualifiedRecipe())
 	defer func() { require.NoError(t, engine.Close()) }()
 	native, ok := engine.(*pdfiumEngine)
 	require.True(t, ok)
-	err = native.withInstanceContext(t.Context(), func(ctx context.Context,
+	err := native.withInstanceContext(t.Context(), func(ctx context.Context,
 		p pdfium.Pdfium) error {
 		doc, err := p.OpenDocument(&requests.OpenDocument{File: &data})
 		require.NoError(t, err)

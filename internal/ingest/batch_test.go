@@ -105,8 +105,7 @@ func TestAddRecoversMissingAuthorityWhenLaterInputPublishesFirst(t *testing.T) {
 			assert.Equal(t, tc.existing, report.Skipped == 1)
 			assert.Equal(t, len(names), report.Added+report.Skipped)
 			for _, name := range names {
-				node, err := ing.Store.NodeByPath(t.Context(), "/recovered/"+name)
-				require.NoError(t, err)
+				node := mustNodeAt(t, ing.Store, "/recovered/"+name)
 				assert.Equal(t, hash, node.BlobHash)
 			}
 			reader, err := ing.Blobs.OpenContext(t.Context(), hash)
@@ -190,8 +189,7 @@ func TestAddOverlapsDurableWritesBeforeMetadata(t *testing.T) {
 			synctest.Wait()
 			require.EqualValues(t, 32, active.Load(), "all writers must reach durable publication concurrently")
 			parentPath := "/inbox/" + filepath.Base(source)
-			parent, err := ing.Store.NodeByPath(t.Context(), parentPath)
-			require.NoError(t, err)
+			parent := mustNodeAt(t, ing.Store, parentPath)
 			children, err := ing.Store.Children(t.Context(), parent.ID)
 			require.NoError(t, err)
 			if tc.replace {
@@ -257,8 +255,7 @@ func TestAddOverlapsDurableWritesBeforeMetadata(t *testing.T) {
 					}
 				}
 				assert.Equal(t, expected, string(data))
-				_, total, err := ing.Store.ContentVersions(t.Context(), node.ID, 10, 0)
-				require.NoError(t, err)
+				_, total := mustContentVersions(t, ing.Store, node.ID)
 				assert.Equal(t, versionCount, total)
 			}
 		}
@@ -330,8 +327,7 @@ func TestAddKeepsFileAndDirectoryOrder(t *testing.T) {
 			for name, content := range map[string]string{
 				"same.txt": "first", "same (2).txt": "second", "album": "file before directory",
 			} {
-				node, err := ing.Store.NodeByPath(t.Context(), "/inbox/"+name)
-				require.NoError(t, err)
+				node := mustNodeAt(t, ing.Store, "/inbox/"+name)
 				assert.False(t, node.IsDir())
 				assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256([]byte(content))), node.BlobHash)
 			}
@@ -370,10 +366,8 @@ func TestAddReplaceKeepsNormalizedTargetOrder(t *testing.T) {
 				require.Empty(t, report.Failed)
 				require.Equal(t, 3, report.Added)
 				require.Equal(t, 1, report.Skipped)
-				node, err := ing.Store.NodeByPath(t.Context(), "/inbox/caf\u00e9.txt")
-				require.NoError(t, err)
-				versions, total, err := ing.Store.ContentVersions(t.Context(), node.ID, 10, 0)
-				require.NoError(t, err)
+				node := mustNodeAt(t, ing.Store, "/inbox/caf\u00e9.txt")
+				versions, total := mustContentVersions(t, ing.Store, node.ID)
 				expected := []string{"third", "second", "first"}
 				if seeded {
 					expected = append(expected, "seed")

@@ -76,7 +76,7 @@ func BenchmarkFolderWatchIdleTick(b *testing.B) {
 				require.NoError(b, os.WriteFile(filepath.Join(source, fmt.Sprintf("file-%04d.bin", i)), content, 0o600))
 			}
 			processed := 0
-			scanner, err := NewFolderScanner(config.WatchConfig{
+			scanner := mustFolderScanner(b, config.WatchConfig{
 				Name: "benchmark", Source: source, Destination: "/archive",
 				SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 			}, func(ctx context.Context, file FolderFile) error {
@@ -87,7 +87,6 @@ func BenchmarkFolderWatchIdleTick(b *testing.B) {
 				b.Fatalf("rejected %s: %v", ref, err)
 				return err
 			})
-			require.NoError(b, err)
 			now := time.Now()
 			scanner.watcher.now = func() time.Time { return now }
 			root, err := scanner.openRoot()
@@ -99,8 +98,7 @@ func BenchmarkFolderWatchIdleTick(b *testing.B) {
 			require.Equal(b, 64, processed)
 			b.ReportAllocs()
 			for b.Loop() {
-				complete, err := scanner.watcher.scanWithHints(b.Context(), root, watchScanHints{Reconcile: true})
-				require.NoError(b, err)
+				complete := mustScanWithHints(b, scanner.watcher, root, watchScanHints{Reconcile: true})
 				require.True(b, complete)
 				require.Equal(b, 64, processed)
 			}

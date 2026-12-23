@@ -76,38 +76,32 @@ func TestWatchEmbeddingJobCannotResumeWithBuildConsent(t *testing.T) {
 	_, err := fixture.catalog.EnqueueEmbeddingJob(ctx, watch)
 	require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
 	auth := watch.Authorization
-	_, err = fixture.catalog.GrantConsent(ctx, store.ProcessingConsentGrantRequest{
+	mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{
 		Principal: auth.Principal, Scope: auth.Scope, ProfileFingerprint: auth.ProfileFingerprint,
 		DisclosureFingerprint: auth.DisclosureFingerprint, InputClasses: auth.InputClasses,
 		RetainedArtifactClasses: auth.RetainedArtifactClasses,
 	})
-	require.NoError(t, err)
-	job, err := fixture.catalog.EnqueueEmbeddingJob(ctx, watch)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, fixture.catalog, watch)
 	_, err = fixture.catalog.RevokeConsent(ctx, store.ProcessingConsentRevocationRequest{Principal: auth.Principal, Scope: auth.Scope})
 	require.NoError(t, err)
-	_, err = fixture.catalog.GrantConsent(ctx, store.ProcessingConsentGrantRequest{
+	mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{
 		Principal: auth.Principal, Scope: auth.Scope, ProfileFingerprint: auth.ProfileFingerprint,
 		DisclosureFingerprint: auth.DisclosureFingerprint, InputClasses: ordinary.Authorization.InputClasses,
 		RetainedArtifactClasses: auth.RetainedArtifactClasses,
 	})
-	require.NoError(t, err)
 
 	_, err = worker.RunJob(ctx, job.ID)
 	require.NoError(t, err)
 	require.Zero(t, fake.runtime.calls(), "a worker must not submit a revoked watch job")
-	status, err := fixture.catalog.EmbeddingJobByID(ctx, job.ID)
-	require.NoError(t, err)
+	status := mustEmbeddingJob(t, fixture.catalog, job.ID)
 	require.Equal(t, store.EmbeddingFailureAuthorization, status.FailureCode)
 
 	catalog := &countedReconcileCatalog{Store: fixture.catalog, pauseClaims: true}
 	worker.catalog = catalog
-	_, err = worker.ScanOnce(ctx)
-	require.NoError(t, err)
+	mustScanOnce(t, worker)
 	require.Positive(t, catalog.examined)
 	require.Zero(t, catalog.enqueued, "the reconciler cannot replace watch authority with build consent")
-	manual, err := fixture.catalog.EnqueueEmbeddingJob(ctx, ordinary)
-	require.NoError(t, err)
+	manual := mustEnqueueEmbedding(t, fixture.catalog, ordinary)
 	require.NotEqual(t, job.ID, manual.ID, "explicit processing still works")
 }
 
@@ -121,34 +115,28 @@ func checkEmbeddingWorkerWakesForConsentAndExpiry(t *testing.T, makeFixture publ
 	scan := func() {
 		t.Helper()
 		catalog.examined, catalog.enqueued = 0, 0
-		_, err := worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		mustScanOnce(t, worker)
 		now = now.Add(time.Minute)
 	}
 	scan()
 	scan()
 	require.Zero(t, catalog.examined)
-	old, err := f.catalog.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
-	claim, _, found, err := f.catalog.ClaimEmbeddingWork(t.Context(), old.ID, "old-worker", now, time.Minute, worker.descriptorFingerprints)
-	require.NoError(t, err)
+	old := mustEnqueueEmbedding(t, f.catalog, request)
+	claim, _, found := mustClaimEmbedding(t, f.catalog, old.ID, "old-worker", now, worker.descriptorFingerprints)
 	require.True(t, found)
 	require.NoError(t, f.catalog.AbandonEmbeddingWork(t.Context(), claim, now))
 	expires := now.Add(5 * time.Minute)
 	consent := request.Authorization
-	_, err = f.catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{
+	mustConsent(t, f.catalog, store.ProcessingConsentGrantRequest{
 		Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
 		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
 		RetainedArtifactClasses: consent.RetainedArtifactClasses, ExpiresAt: &expires,
 	})
-	require.NoError(t, err)
 	scan()
 	require.Positive(t, catalog.enqueued, "a fresh grant creates its own authorized job")
-	newer, err := f.catalog.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	newer := mustEnqueueEmbedding(t, f.catalog, request)
 	require.NotEqual(t, old.ID, newer.ID)
-	claim, work, found, err := f.catalog.ClaimEmbeddingWork(t.Context(), newer.ID, "new-worker", now, time.Minute, worker.descriptorFingerprints)
-	require.NoError(t, err)
+	claim, work, found := mustClaimEmbedding(t, f.catalog, newer.ID, "new-worker", now, worker.descriptorFingerprints)
 	require.True(t, found)
 	require.NoError(t, f.catalog.FailEmbeddingWork(t.Context(), claim, work, store.EmbeddingFailureInputRejected, store.EmbeddingAttemptReceipt{}, now))
 	scan() // Observe the terminal job write before settling.
@@ -160,13 +148,11 @@ func checkEmbeddingWorkerWakesForConsentAndExpiry(t *testing.T, makeFixture publ
 	scan() // Observe the resumed job write.
 	scan()
 	require.Zero(t, catalog.examined)
-	restarted, err := NewEmbeddingWorker(config)
-	require.NoError(t, err)
+	restarted := mustEmbeddingWorker(t, config)
 	restarted.catalog = catalog
 	restarted.clock = worker.clock
 	catalog.examined = 0
-	_, err = restarted.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, restarted)
 	require.Positive(t, catalog.examined, "restart always recovers durable authority")
 
 	expires = now.Add(5 * time.Minute)
@@ -175,15 +161,11 @@ func checkEmbeddingWorkerWakesForConsentAndExpiry(t *testing.T, makeFixture publ
 		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
 		RetainedArtifactClasses: consent.RetainedArtifactClasses, ExpiresAt: &expires,
 	}
-	_, err = f.catalog.GrantConsent(t.Context(), grantRequest)
-	require.NoError(t, err)
+	mustConsent(t, f.catalog, grantRequest)
 	grantRequest.ExpiresAt = nil
-	_, err = f.catalog.GrantConsent(t.Context(), grantRequest)
-	require.NoError(t, err)
-	permanent, err := f.catalog.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
-	claim, work, found, err = f.catalog.ClaimEmbeddingWork(t.Context(), permanent.ID, "permanent-worker", now, time.Minute, worker.descriptorFingerprints)
-	require.NoError(t, err)
+	mustConsent(t, f.catalog, grantRequest)
+	permanent := mustEnqueueEmbedding(t, f.catalog, request)
+	claim, work, found = mustClaimEmbedding(t, f.catalog, permanent.ID, "permanent-worker", now, worker.descriptorFingerprints)
 	require.True(t, found)
 	require.NoError(t, f.catalog.FailEmbeddingWork(t.Context(), claim, work, store.EmbeddingFailureInputRejected, store.EmbeddingAttemptReceipt{}, now))
 	scan()
@@ -220,23 +202,19 @@ func TestEmbeddingWorkerSettlesOnlyPermanentInputFailures(t *testing.T) {
 		catalog := &countedReconcileCatalog{Store: f.catalog, pauseClaims: true}
 		preparations := 0
 		catalog.beforePrepareImage = func() { preparations++ }
-		worker, err := NewEmbeddingWorker(EmbeddingWorkerConfig{Catalog: catalog, Authority: f.catalog, Blobs: f.blobs, GenerationBlobs: f.blobs, Runtime: x.service.EmbeddingRuntimes(), Gate: newTestOperationGate(), Owner: "synthetic-images", RetryLimit: 3, RetryBaseDelay: time.Millisecond, MaxRetryDelay: time.Second, AttemptLifetime: 10 * time.Minute, MaxRows: 100, MaxDimensions: 100, MaxVectorBlobBytes: 1 << 20, LeaseDuration: time.Minute, IdleDelay: time.Millisecond, DescriptorFingerprints: []string{x.descriptor.Fingerprint}})
-		require.NoError(t, err)
+		worker := mustEmbeddingWorker(t, EmbeddingWorkerConfig{Catalog: catalog, Authority: f.catalog, Blobs: f.blobs, GenerationBlobs: f.blobs, Runtime: x.service.EmbeddingRuntimes(), Gate: newTestOperationGate(), Owner: "synthetic-images", RetryLimit: 3, RetryBaseDelay: time.Millisecond, MaxRetryDelay: time.Second, AttemptLifetime: 10 * time.Minute, MaxRows: 100, MaxDimensions: 100, MaxVectorBlobBytes: 1 << 20, LeaseDuration: time.Minute, IdleDelay: time.Millisecond, DescriptorFingerprints: []string{x.descriptor.Fingerprint}})
 		now := time.Now().UTC()
 		worker.clock = func() time.Time { return now }
-		_, err = worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		mustScanOnce(t, worker)
 		require.Equal(t, 1, preparations)
 		require.Zero(t, catalog.enqueued)
 
 		revision := f.catalog.WriteRevision()
-		_, err = f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(raw))
-		require.NoError(t, err)
+		mustWriteBlob(t, f.blobs, bytes.NewReader(raw))
 		require.Equal(t, revision, f.catalog.WriteRevision(), "blob recovery needs no catalog write")
 		now = now.Add(time.Minute)
 		catalog.pauseClaims = false
-		processed, err := worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		processed := mustScanOnce(t, worker)
 		require.Equal(t, 1, processed, "retry image preparation after the preview blob recovers")
 	})
 	for _, tc := range []struct {
@@ -249,8 +227,7 @@ func TestEmbeddingWorkerSettlesOnlyPermanentInputFailures(t *testing.T) {
 		}},
 		{"evidence over limit", "evidence_fingerprint", func(t *testing.T, f publicationFixture) string {
 			t.Helper()
-			receipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(make([]byte, (64<<20)+1)))
-			require.NoError(t, err)
+			receipt := mustWriteBlob(t, f.blobs, bytes.NewReader(make([]byte, (64<<20)+1)))
 			require.NoError(t, f.catalog.RecordRenditionBlob(t.Context(), receipt.Hash, receipt.Size, processingBlobPhysical(t, receipt)))
 			return receipt.Hash
 		}},
@@ -258,10 +235,8 @@ func TestEmbeddingWorkerSettlesOnlyPermanentInputFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f, _, worker, request := newRealEmbeddingWorker(t, document.EmbeddingInputRenditionChunk)
-			job, err := f.catalog.EnqueueEmbeddingJob(t.Context(), request)
-			require.NoError(t, err)
-			claim, _, found, err := f.catalog.ClaimEmbeddingWork(t.Context(), job.ID, "abandoned-worker", time.Now(), time.Minute, worker.descriptorFingerprints)
-			require.NoError(t, err)
+			job := mustEnqueueEmbedding(t, f.catalog, request)
+			claim, _, found := mustClaimEmbedding(t, f.catalog, job.ID, "abandoned-worker", time.Now(), worker.descriptorFingerprints)
 			require.True(t, found)
 			require.NoError(t, f.catalog.AbandonEmbeddingWork(t.Context(), claim, time.Now()))
 			// Damage catalog authority while retaining hash-valid physical blobs.
@@ -285,14 +260,12 @@ func TestEmbeddingWorkerSettlesOnlyPermanentInputFailures(t *testing.T) {
 			worker.catalog = catalog
 			now := time.Now().UTC()
 			worker.clock = func() time.Time { return now }
-			_, err = worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			mustScanOnce(t, worker)
 			require.Positive(t, catalog.examined)
 			require.Zero(t, catalog.enqueued)
 			now = now.Add(time.Minute)
 			catalog.examined = 0
-			_, err = worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			mustScanOnce(t, worker)
 			require.Zero(t, catalog.examined, "permanently rejected input lets the vault settle")
 		})
 	}
@@ -309,19 +282,16 @@ func checkEmbeddingWorkerRecoversBlobOperationContextErrors(t *testing.T, makeFi
 		t.Run(inputErr.Error(), func(t *testing.T) {
 			t.Parallel()
 			f, _, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputRenditionChunk)
-			job, err := f.catalog.EnqueueEmbeddingJob(t.Context(), request)
-			require.NoError(t, err)
+			job := mustEnqueueEmbedding(t, f.catalog, request)
 			now := time.Now().UTC()
-			claim, _, found, err := f.catalog.ClaimEmbeddingWork(t.Context(), job.ID, "abandoned-worker", now, time.Minute, worker.descriptorFingerprints)
-			require.NoError(t, err)
+			claim, _, found := mustClaimEmbedding(t, f.catalog, job.ID, "abandoned-worker", now, worker.descriptorFingerprints)
 			require.True(t, found)
 			require.NoError(t, f.catalog.AbandonEmbeddingWork(t.Context(), claim, now))
 			catalog := &countedReconcileCatalog{Store: f.catalog}
 			worker.catalog = catalog
 			worker.clock = func() time.Time { return now }
 			worker.generationBlobs = &embeddingRuntimeTestBlobs{openErr: inputErr}
-			processed, err := worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			processed := mustScanOnce(t, worker)
 			require.Zero(t, processed)
 			require.Positive(t, catalog.examined)
 			require.Zero(t, catalog.enqueued)
@@ -330,12 +300,10 @@ func checkEmbeddingWorkerRecoversBlobOperationContextErrors(t *testing.T, makeFi
 			worker.generationBlobs = f.blobs
 			now = now.Add(time.Minute)
 			require.Equal(t, revision, f.catalog.WriteRevision(), "blob recovery needs no catalog write")
-			processed, err = worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			processed = mustScanOnce(t, worker)
 			require.Equal(t, 1, catalog.enqueued, "retry discovery after the blob operation recovers")
 			require.Equal(t, 1, processed)
-			completed, err := f.catalog.EmbeddingJobByID(t.Context(), job.ID)
-			require.NoError(t, err)
+			completed := mustEmbeddingJob(t, f.catalog, job.ID)
 			require.Equal(t, "completed", completed.State)
 		})
 	}
@@ -380,15 +348,13 @@ func newWatchedMP4Fixture(t *testing.T) *watchedMP4Fixture {
 
 func (f *watchedMP4Fixture) open(t *testing.T) {
 	t.Helper()
-	var err error
-	f.service, err = NewService(t.Context(), f.config)
-	require.NoError(t, err)
+
+	f.service = mustService(t, f.config)
 	f.profile = f.service.profiles["video"]
 	f.binding = f.profile.portable.Embeddings[0]
-	_, fingerprints, err := document.CanonicalProfile(f.profile.portable)
-	require.NoError(t, err)
+	_, fingerprints := mustCanonicalProfile(t, f.profile.portable)
 	f.inputFingerprint = fingerprints.EmbeddingInput[f.binding.Name]
-	f.worker, err = NewEmbeddingWorker(EmbeddingWorkerConfig{
+	f.worker = mustEmbeddingWorker(t, EmbeddingWorkerConfig{
 		Clock:   func() time.Time { return f.now },
 		Catalog: f.config.Catalog, Authority: f.config.Catalog, Blobs: f.config.Blobs, GenerationBlobs: f.config.Blobs,
 		Runtime: f.service.embeddings, Gate: f.config.Gate, Owner: "watched-video-worker",
@@ -396,14 +362,12 @@ func (f *watchedMP4Fixture) open(t *testing.T) {
 		AttemptLifetime: time.Minute, MaxRows: 100, MaxDimensions: 8, MaxVectorBlobBytes: 1 << 20,
 		DescriptorFingerprints: f.service.embeddings.Fingerprints(),
 	})
-	require.NoError(t, err)
 }
 
 func (f *watchedMP4Fixture) add(t *testing.T, name string, data []byte) Selector {
 	t.Helper()
 	ctx := t.Context()
-	receipt, err := f.config.Blobs.WriteDetailedContext(ctx, bytes.NewReader(data))
-	require.NoError(t, err)
+	receipt := mustWriteBlob(t, f.config.Blobs, bytes.NewReader(data))
 	run, err := f.config.Catalog.BeginIngest(ctx, "watch", "synthetic-watch")
 	require.NoError(t, err)
 	node, err := f.config.Catalog.IngestFileExact(ctx, run, f.config.Catalog.RootID(), name, receipt.Hash, receipt.Size,
@@ -414,21 +378,19 @@ func (f *watchedMP4Fixture) add(t *testing.T, name string, data []byte) Selector
 
 func (f *watchedMP4Fixture) enqueue(t *testing.T, selector Selector, automatic bool) string {
 	t.Helper()
-	ctx := t.Context()
-	version, err := f.config.Catalog.ContentVersionByID(ctx, selector.ContentVersionID)
-	require.NoError(t, err)
+
+	version := mustVersion(t, f.config.Catalog, selector.ContentVersionID)
 	requests := f.service.profileConsentRequests(f.profile)
 	consent := requests[0]
 	if automatic {
 		consent = requests[1]
 	}
 	generation := store.DirectEmbeddingGeneration(version, f.profile.record.Fingerprint, f.inputFingerprint, f.binding)
-	job, err := f.config.Catalog.EnqueueEmbeddingJob(ctx, store.EmbeddingJobRequest{
+	job := mustEnqueueEmbedding(t, f.config.Catalog, store.EmbeddingJobRequest{
 		ContentVersionID: version.ID, Profile: f.profile.record, BindingID: f.binding.Name,
 		VectorSpaceID: f.profile.vectorSpaces[f.binding.Name], Descriptor: f.provider.descriptor,
 		InputGeneration: generation, Authorization: consent,
 	})
-	require.NoError(t, err)
 	return job.ID
 }
 
@@ -499,12 +461,11 @@ func TestEmbeddingWorkerDiscoversWatchedMP4s(t *testing.T) {
 	require.Empty(t, oversizedJobs)
 
 	// Opt-out abandons queued automatic work and stops new discovery, while keeping vectors searchable.
-	index, err := NewIndexWorker(IndexWorkerConfig{Catalog: f.config.Catalog, Mutate: f.config.Gate.MutateContext,
+	index := mustIndexWorker(t, IndexWorkerConfig{Catalog: f.config.Catalog, Mutate: f.config.Gate.MutateContext,
 		Owner: "video-index", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Second,
 		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 			return f.config.Catalog.ReadVectorIndexVectorSet(ctx, f.config.Blobs, member)
 		}})
-	require.NoError(t, err)
 	_, err = index.Rebuild(ctx, f.profile.vectorSpaces["direct"])
 	require.NoError(t, err)
 
@@ -552,11 +513,9 @@ func TestWatchedMP4ManualAndAutomaticShareGeneration(t *testing.T) {
 				_, err := f.worker.RunJob(t.Context(), manual)
 				require.NoError(t, err)
 			}
-			_, err := f.worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			mustScanOnce(t, f.worker)
 			require.Equal(t, 1, f.provider.runtime.calls())
-			jobs, err := f.config.Catalog.EmbeddingJobsForVersionProfile(t.Context(), sel.ContentVersionID, f.profile.record.Fingerprint)
-			require.NoError(t, err)
+			jobs := mustEmbeddingJobs(t, f.config.Catalog, sel.ContentVersionID, f.profile.record.Fingerprint)
 			require.Len(t, jobs, 1)
 			require.Equal(t, "completed", jobs[0].State)
 		})
@@ -574,11 +533,9 @@ func TestWatchedMP4ManualAndAutomaticShareGeneration(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, processed)
 		require.Equal(t, 1, f.provider.runtime.calls())
-		manualStatus, err := f.config.Catalog.EmbeddingJobByID(t.Context(), manual)
-		require.NoError(t, err)
+		manualStatus := mustEmbeddingJob(t, f.config.Catalog, manual)
 		require.True(t, manualStatus.Satisfied)
-		_, err = f.worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		mustScanOnce(t, f.worker)
 		require.Equal(t, 1, f.provider.runtime.calls(), "satisfied peer must not upload again")
 	})
 
@@ -589,10 +546,8 @@ func TestWatchedMP4ManualAndAutomaticShareGeneration(t *testing.T) {
 			ctx := t.Context()
 			f := newWatchedMP4Fixture(t)
 			sel := f.add(t, "overlap.mp4", mediatest.H265MP4())
-			plan, err := f.service.Plan(ctx, sel)
-			require.NoError(t, err)
-			_, err = f.service.GrantConsent(ctx, ConsentGrantRequest{Selector: sel, PlanFingerprint: plan.Fingerprint})
-			require.NoError(t, err)
+			plan := mustPlan(t, f.service, sel)
+			mustServiceConsent(t, f.service, ConsentGrantRequest{Selector: sel, PlanFingerprint: plan.Fingerprint})
 
 			entered, release := make(chan struct{}), make(chan struct{})
 			f.provider.runtime.inspectInputs = func([]document.EmbeddingInput) {
@@ -631,16 +586,13 @@ func TestWatchedMP4ManualAndAutomaticShareGeneration(t *testing.T) {
 			require.NoError(t, <-autoErr)
 			result := <-startDone
 			require.NoError(t, result.err)
-			status, err := f.service.Status(ctx, result.job.ID)
-			require.NoError(t, err)
+			status := mustStatus(t, f.service, result.job.ID)
 			require.Equal(t, "completed", status.State)
 			require.Equal(t, 1, status.CompletedBindings)
 			require.Equal(t, 1, f.provider.runtime.calls(), "waiting explicit build reuses the automatic upload")
-			jobs, err := f.config.Catalog.EmbeddingJobsForVersionProfile(ctx, sel.ContentVersionID, f.profile.record.Fingerprint)
-			require.NoError(t, err)
+			jobs := mustEmbeddingJobs(t, f.config.Catalog, sel.ContentVersionID, f.profile.record.Fingerprint)
 			require.Len(t, jobs, 2)
-			manualStatus, err := f.config.Catalog.EmbeddingJobByID(ctx, queuedJob.EmbeddingJobIDs[0])
-			require.NoError(t, err)
+			manualStatus := mustEmbeddingJob(t, f.config.Catalog, queuedJob.EmbeddingJobIDs[0])
 			require.True(t, manualStatus.Satisfied)
 		})
 	})
@@ -657,8 +609,7 @@ func TestWatchedMP4RestoreAfterOptOutSendsNothing(t *testing.T) {
 
 	var metadata bytes.Buffer
 	require.NoError(t, f.config.Catalog.ExportMetadata(t.Context(), &metadata))
-	restored, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(t.TempDir(), "restored.db"))
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	require.NoError(t, restored.ImportMetadata(t.Context(), &metadata))
 	f.config.Catalog = restored
@@ -668,14 +619,11 @@ func TestWatchedMP4RestoreAfterOptOutSendsNothing(t *testing.T) {
 	f.open(t)
 	require.NoError(t, f.service.grantProfileConsent(t.Context(), f.profile, nil))
 
-	_, err = f.worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, f.worker)
 	require.Equal(t, 1, f.provider.runtime.calls(), "only the explicit request recovers after restore")
-	autoJobs, err := restored.EmbeddingJobsForVersionProfile(t.Context(), autoOnly.ContentVersionID, f.profile.record.Fingerprint)
-	require.NoError(t, err)
+	autoJobs := mustEmbeddingJobs(t, restored, autoOnly.ContentVersionID, f.profile.record.Fingerprint)
 	require.Empty(t, autoJobs)
-	manualJobs, err := restored.EmbeddingJobsForVersionProfile(t.Context(), manual.ContentVersionID, f.profile.record.Fingerprint)
-	require.NoError(t, err)
+	manualJobs := mustEmbeddingJobs(t, restored, manual.ContentVersionID, f.profile.record.Fingerprint)
 	require.Len(t, manualJobs, 1)
 	require.Equal(t, "completed", manualJobs[0].State)
 }
@@ -700,11 +648,9 @@ func TestWatchedMP4ConsentScopedPerBindingAndFitsMaxProfile(t *testing.T) {
 	video.AutomaticVideoBindings = map[string]struct{}{sibling.Name: {}}
 	f.config.Profiles["video"] = video
 	f.open(t)
-	plan, err := f.service.Plan(t.Context(), sel)
-	require.NoError(t, err)
+	plan := mustPlan(t, f.service, sel)
 	require.True(t, plan.ConsentRequired)
-	_, err = f.worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, f.worker)
 	require.Zero(t, f.provider.runtime.calls())
 
 	// The maximum 64-binding automatic profile fits in one consent set.
@@ -722,12 +668,9 @@ func TestWatchedMP4ConsentScopedPerBindingAndFitsMaxProfile(t *testing.T) {
 	}
 	f.config.Profiles["video"] = video
 	f.open(t)
-	plan, err = f.service.Plan(t.Context(), sel)
-	require.NoError(t, err)
+	plan = mustPlan(t, f.service, sel)
 	require.LessOrEqual(t, len(plan.Flow), store.MaxProcessingConsentGrants)
-	_, err = f.service.GrantConsent(t.Context(), ConsentGrantRequest{Selector: sel, PlanFingerprint: plan.Fingerprint})
-	require.NoError(t, err)
-	plan, err = f.service.Plan(t.Context(), sel)
-	require.NoError(t, err)
+	mustServiceConsent(t, f.service, ConsentGrantRequest{Selector: sel, PlanFingerprint: plan.Fingerprint})
+	plan = mustPlan(t, f.service, sel)
 	require.False(t, plan.ConsentRequired)
 }

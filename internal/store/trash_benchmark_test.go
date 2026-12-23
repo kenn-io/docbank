@@ -181,8 +181,7 @@ func BenchmarkVersionDeletionLinkedRecords(b *testing.B) {
 		b.Run(fmt.Sprintf("documents=%d", documents), func(b *testing.B) {
 			ctx := b.Context()
 			s := newTestStore(b)
-			seed, err := s.CreateFile(ctx, s.RootID(), "seed.txt", fakeHash("a1"), 1, "text/plain")
-			require.NoError(b, err)
+			seed := mustFile(b, s, s.RootID(), "seed.txt", fakeHash("a1"), 1, "text/plain")
 			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 				if err := bulkBenchmarkFileVersionsTx(ctx, tx, seed, seed.ID, documents); err != nil {
 					return err
@@ -212,15 +211,13 @@ func BenchmarkVersionDeletionLinkedRecords(b *testing.B) {
 				}
 			})
 			b.Run("prune", func(b *testing.B) {
-				node, err := s.CreateFile(ctx, s.RootID(), "history.txt", fakeHash("c3"), 1, "text/plain")
-				require.NoError(b, err)
+				node := mustFile(b, s, s.RootID(), "history.txt", fakeHash("c3"), 1, "text/plain")
 				for b.Loop() {
 					b.StopTimer()
 					old := make([]string, removed)
 					for i := range old {
 						old[i] = node.CurrentVersionID
-						node, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash(fmt.Sprintf("%02x", i+1)), 1, "text/plain")
-						require.NoError(b, err)
+						node, _ = mustReplace(b, s, node.ID, node.Revision, fakeHash(fmt.Sprintf("%02x", i+1)), 1, "text/plain")
 					}
 					b.StartTimer()
 					result, err := s.PruneContentVersions(ctx, node.ID, node.Revision, VersionPruneSelector{VersionIDs: old}, true)

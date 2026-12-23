@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"encoding/json/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -30,10 +29,7 @@ func TestMailboxMappedTagDeletionReturnsConflict(t *testing.T) {
 		Settings: store.MailboxSettings{DestinationID: s.RootID(), LabelTags: map[string]string{"Project": tag.ID}},
 	})
 	require.NoError(t, err)
-	response, body := do(t, ts, http.MethodDelete, "/api/v1/tags/"+tag.ID,
-		map[string]string{"If-Match": strconv.Quote(strconv.FormatInt(tag.Revision, 10))}, nil)
-	require.Equal(t, http.StatusConflict, response.StatusCode, body)
-	var problem api.Error
-	require.NoError(t, json.Unmarshal([]byte(body), &problem))
+	problem := doJSON[api.Error](t, ts, http.MethodDelete, "/api/v1/tags/"+tag.ID,
+		map[string]string{"If-Match": strconv.Quote(strconv.FormatInt(tag.Revision, 10))}, nil, http.StatusConflict)
 	require.Equal(t, "mailbox_conflict", problem.Code)
 }

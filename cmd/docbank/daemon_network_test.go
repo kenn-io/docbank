@@ -35,8 +35,7 @@ func TestWildcardDaemonKeepsAuthenticatedLocalDiscovery(t *testing.T) {
 	ip := net.ParseIP(host)
 	require.NotNil(t, ip)
 	assert.True(t, ip.IsLoopback(), host)
-	client, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
+	client := daemonClient(t)
 	info, err := client.API().VaultInfo(t.Context())
 	require.NoError(t, err)
 	assert.NotEmpty(t, info.VaultID)
@@ -123,23 +122,19 @@ func TestConcreteNetworkDaemonKeepsLocalImports(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, net.ParseIP(host).IsLoopback(), rec.Address)
 	require.NotEqual(t, networkAddress, rec.Address)
-	client, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
+	client := daemonClient(t)
 	_, err = client.API().VaultInfo(t.Context())
 	require.NoError(t, err)
 
 	source := writeSourceFile(t, "synthetic-note.txt", "synthetic note")
-	out, err := runCLI(t, "add", source, "--preflight", "--json")
-	require.NoError(t, err, out)
-	var preflight api.IngestPreflightReport
-	require.NoError(t, json.Unmarshal([]byte(out), &preflight))
+	out := mustCLI(t, "add", source, "--preflight", "--json")
+	preflight := decodeJSON[api.IngestPreflightReport](t, out)
 	assert.Zero(t, preflight.Errors)
 	for _, args := range [][]string{
 		{"add", source, "--dest", "/json-import", "--json"},
 		{"add", source, "--dest", "/stream-import", "--progress", "plain"},
 	} {
-		out, err = runCLI(t, args...)
-		require.NoError(t, err, out)
+		mustCLI(t, args...)
 	}
 
 	// Use the advertised endpoint with the same key for photo imports and

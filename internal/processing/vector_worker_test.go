@@ -28,8 +28,7 @@ func TestIndexWorkerRebuildPublishesSourceMembership(t *testing.T) {
 	catalog, space := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
 
-	record, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
+	record := mustRebuild(t, worker, space)
 	assert.Equal(t, space, record.VectorSpaceID)
 	assert.Equal(t, catalog.source.ManifestChecksum, record.SourceManifestChecksum)
 	assert.Equal(t, record, catalog.active[space])
@@ -131,8 +130,7 @@ func TestIndexWorkerUpdatesPublishedGenerationInPlace(t *testing.T) {
 	t.Parallel()
 	catalog, space := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
-	first, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
+	first := mustRebuild(t, worker, space)
 	firstSet := catalog.source.Members[0].VectorSetID
 
 	// A new document brings a new vector set, and a second profile reuses the
@@ -143,8 +141,7 @@ func TestIndexWorkerUpdatesPublishedGenerationInPlace(t *testing.T) {
 	catalog.setMembers(space, "with-added", append(slices.Clone(catalog.source.Members), added, shared))
 	reads := catalog.readCalls
 
-	second, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
+	second := mustRebuild(t, worker, space)
 	assert.Equal(t, first.ID, second.ID, "new members update the published generation in place")
 	assert.Equal(t, catalog.source.ManifestChecksum, second.SourceManifestChecksum)
 	assert.Equal(t, 3, second.RowCount)
@@ -153,8 +150,7 @@ func TestIndexWorkerUpdatesPublishedGenerationInPlace(t *testing.T) {
 
 	catalog.setMembers(space, "without-added", []store.VectorIndexMember{catalog.source.Members[0], shared})
 	reads = catalog.readCalls
-	third, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
+	third := mustRebuild(t, worker, space)
 	assert.Equal(t, first.ID, third.ID)
 	assert.Equal(t, []string{added.VectorSetID}, catalog.removed)
 	assert.Equal(t, reads, catalog.readCalls, "removing a member reads no payload")
@@ -181,8 +177,7 @@ func TestIndexWorkerRebuildsUnusableGenerationOnce(t *testing.T) {
 			catalog, space := newIndexCatalogFixture(t)
 			worker := newIndexWorkerForTest(t, catalog)
 			retryEverything(worker)
-			first, err := worker.Rebuild(t.Context(), space)
-			require.NoError(t, err)
+			first := mustRebuild(t, worker, space)
 			added := catalog.addMember(t, space, "added", [][]float64{{1, 1}})
 			catalog.setMembers(space, "with-added", append(slices.Clone(catalog.source.Members), added))
 			catalog.failGeneration, catalog.saveErr = first.ID, testCase.saveErr
@@ -232,8 +227,7 @@ func TestIndexWorkerRenewsBuildClaimDuringLongUpdate(t *testing.T) {
 	worker.buildLease = 30 * time.Second
 	worker.clock = func() time.Time { at = at.Add(5 * time.Second); return at }
 
-	record, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
+	record := mustRebuild(t, worker, space)
 	assert.Equal(t, 3*vectorIndexSaveBatchRows, record.RowCount)
 	assert.GreaterOrEqual(t, len(catalog.renewals), 2)
 	assert.Len(t, catalog.saveBatches, 3, "each full batch is saved on its own")
@@ -407,10 +401,9 @@ func (c *fakeIndexCatalog) setMembers(space, manifest string, members []store.Ve
 
 func newIndexWorkerForTest(t *testing.T, catalog *fakeIndexCatalog) *IndexWorker {
 	t.Helper()
-	worker, err := NewIndexWorker(IndexWorkerConfig{Mutate: func(_ context.Context, fn func() error) error { return fn() }, Catalog: catalog, ReadVectorSet: catalog.ReadVectorIndexVectorSet, Owner: "test-index-worker",
+	worker := mustIndexWorker(t, IndexWorkerConfig{Mutate: func(_ context.Context, fn func() error) error { return fn() }, Catalog: catalog, ReadVectorSet: catalog.ReadVectorIndexVectorSet, Owner: "test-index-worker",
 		Clock: func() time.Time { return indexWorkerNow }, BuildLease: time.Minute,
 		ReaderLease: time.Minute, IdleDelay: time.Millisecond})
-	require.NoError(t, err)
 	return worker
 }
 
@@ -689,15 +682,14 @@ func indexWorkerTime(value time.Time) string {
 
 func TestIndexWorkerRunReturnsDiscoveryFailure(t *testing.T) {
 	t.Parallel()
-	metadata, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "index.db"))
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, filepath.Join(t.TempDir(), "index.db"))
 	require.NoError(t, metadata.Close())
 	catalog, _ := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
 	worker.catalog = metadata
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	err = worker.Run(ctx)
+	err := worker.Run(ctx)
 	require.Error(t, err, "a broken catalog must not leave the supervised worker appearing healthy")
 	require.NotErrorIs(t, err, context.DeadlineExceeded)
 }
@@ -755,8 +747,7 @@ func TestIndexWorkerScanDoesNotReloadUnchangedGeneration(t *testing.T) {
 	t.Parallel()
 	catalog, space := newIndexCatalogFixture(t)
 	worker := newIndexWorkerForTest(t, catalog)
-	_, err := worker.Rebuild(t.Context(), space)
-	require.NoError(t, err)
+	mustRebuild(t, worker, space)
 	catalog.activeLoads = 0
 	require.NoError(t, worker.scan(t.Context()))
 	require.NoError(t, worker.scan(t.Context()))
@@ -942,8 +933,7 @@ func TestIndexWorkerTransientUnavailableReadRetriesInPlaceWithoutReplacingGenera
 	}
 
 	// Publish the initial generation holding firstMember.
-	initial, err := worker.Rebuild(ctx, space)
-	require.NoError(t, err)
+	initial := mustRebuild(t, worker, space)
 	require.Equal(t, 1, catalog.readCalls)
 
 	// Add a second member whose payload read transiently fails once.
@@ -953,7 +943,7 @@ func TestIndexWorkerTransientUnavailableReadRetriesInPlaceWithoutReplacingGenera
 		secondMember.PayloadBlobHash: fmt.Errorf("temporary storage outage: %w", packstore.ErrStoreUnavailable),
 	}
 
-	err = worker.scan(ctx)
+	err := worker.scan(ctx)
 	require.ErrorIs(t, err, packstore.ErrStoreUnavailable)
 	assert.Equal(t, []bool{false, false}, catalog.prepared,
 		"transient unavailable read must not trigger a replacement generation rebuild")
@@ -985,8 +975,7 @@ func TestIndexWorkerRebuildAndRestoreRecoverDamagedGenerationWithUnchangedMember
 	worker := newIndexWorkerForTest(t, catalog)
 
 	// Publish the initial healthy generation.
-	initial, err := worker.Rebuild(ctx, space)
-	require.NoError(t, err)
+	initial := mustRebuild(t, worker, space)
 	require.Equal(t, 1, catalog.readCalls)
 	require.Zero(t, catalog.intactChecks)
 
@@ -1015,16 +1004,14 @@ func TestIndexWorkerRebuildAndRestoreRecoverDamagedGenerationWithUnchangedMember
 
 	// Mark the published generation damaged while leaving membership unchanged.
 	catalog.damaged[initial.ID] = true
-	recovered, err := worker.Rebuild(ctx, space)
-	require.NoError(t, err)
+	recovered := mustRebuild(t, worker, space)
 	assert.Equal(t, 1, catalog.intactChecks)
 	assert.NotEqual(t, initial.ID, recovered.ID, "explicit Rebuild must replace a damaged generation even when membership is unchanged")
 	assert.Equal(t, []bool{false, false, false, true}, catalog.prepared, "damaged generation recovery must request a fresh replacement generation")
 	assert.Equal(t, 3, catalog.readCalls, "recovery must reread retained canonical vectors")
 
 	// A healthy explicit Rebuild still short-circuits without rebuilding.
-	same, err := worker.Rebuild(ctx, space)
-	require.NoError(t, err)
+	same := mustRebuild(t, worker, space)
 	assert.Equal(t, recovered.ID, same.ID)
 	assert.Equal(t, 3, catalog.readCalls, "healthy explicit Rebuild must not reread retained vectors")
 

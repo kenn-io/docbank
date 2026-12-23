@@ -62,10 +62,7 @@ func TestPhotoFaceDetectionReconciliation(t *testing.T) {
 		{new(0.0), nil, 6},
 		{new(0.0), new(false), 7},
 	} {
-		var exported bytes.Buffer
-		require.NoError(t, s.ExportMetadata(ctx, &exported))
-		restored := newTestStore(t)
-		require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+		restored := restoredFromExport(t, s)
 		s = restored
 		fixture.s = restored
 		_, checkpoint, err := s.VaultChanges(ctx, "", 500)
@@ -117,14 +114,12 @@ func checkPhotoFaceDetectionProtectsCandidatesAndUndoReceipts(t *testing.T, post
 			ctx := t.Context()
 			observation := document.FaceObservation{Box: document.FaceBox{Width: .2, Height: .2}, Facing: new(.9)}
 			if action == "manual" {
-				_, _, err := s.CreatePhotoFace(ctx, version, uuid.New().String(), observation.Box, "")
-				require.NoError(t, err)
+				mustPhotoFace(t, s, version, uuid.New().String(), observation.Box, "")
 			} else {
 				require.NoError(t, scan("b1", observation))
 			}
 			face := read()[0]
-			person, err := s.CreatePerson(ctx, "Ada", "operator")
-			require.NoError(t, err)
+			person := mustPerson(t, s, "Ada", "operator")
 			var receipt PhotoFaceDecisionReceipt
 			switch action {
 			case "manual":
@@ -135,12 +130,11 @@ func checkPhotoFaceDetectionProtectsCandidatesAndUndoReceipts(t *testing.T, post
 				decision := "name"
 				request := PhotoFaceDecisionRequest{FaceID: face.FaceID, Revision: face.Revision, Action: decision}
 				request.PersonID = person.PersonID
-				receipt, err = s.DecidePhotoFace(ctx, version, request)
-				require.NoError(t, err)
+
+				receipt = mustDecideFace(t, s, version, request)
 			}
 			if action == "undone name" {
-				_, err = s.UndoPhotoFaceDecision(ctx, receipt.ReceiptID)
-				require.NoError(t, err)
+				mustUndoFace(t, s, receipt.ReceiptID)
 				require.Empty(t, read()[0].AssertionID)
 			}
 			if postgres {
@@ -208,8 +202,7 @@ func TestPhotoFaceDetectionReleasedFaces(t *testing.T) {
 			node := createReleasedFixtureFile(t, legacy, "portrait.jpg", fakeHash("a1"), 4, "image/jpeg")
 			seedReleasedPhotoAsset(t, db, node.ID)
 			faceID := uuid.New().String()
-			_, err := db.ExecContext(ctx, `INSERT INTO photo_faces(face_id,content_version_id,x,y,width,height,revision,created_at) VALUES(?,?,0,0,0.2,0.3,1,?)`, faceID, node.CurrentVersionID, nowRFC3339())
-			require.NoError(t, err)
+			mustExec(t, db, `INSERT INTO photo_faces(face_id,content_version_id,x,y,width,height,revision,created_at) VALUES(?,?,0,0,0.2,0.3,1,?)`, faceID, node.CurrentVersionID, nowRFC3339())
 			require.NoError(t, db.Close())
 			upgraded, err := Open(t.Context(), path, driver.driver)
 			require.NoError(t, err)
@@ -242,8 +235,7 @@ func checkPhotoFaceDetectionStableOverlap(t *testing.T, newStore func(*testing.T
 			require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 				return s.publishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b2"), document.FaceDetection{Faces: []document.FaceObservation{observation}}, time.Now())
 			}))
-			faces, _, _, err := s.PhotoFacePersonNames(ctx, node.CurrentVersionID)
-			require.NoError(t, err)
+			faces, _ := mustFacesOf(t, s, node.CurrentVersionID)
 			require.Len(t, faces, 1)
 			if shift == .15 {
 				require.Equal(t, original.FaceID, faces[0].FaceID)
@@ -265,8 +257,7 @@ func checkPhotoFaceDetectionStableOverlap(t *testing.T, newStore func(*testing.T
 		}
 		return s.publishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b2"), document.FaceDetection{Faces: []document.FaceObservation{{Box: box, Facing: new(.3)}, {Box: box, Facing: new(.7)}}}, time.Now())
 	}))
-	faces, _, _, err := s.PhotoFacePersonNames(ctx, node.CurrentVersionID)
-	require.NoError(t, err)
+	faces, _ := mustFacesOf(t, s, node.CurrentVersionID)
 	require.Len(t, faces, 2)
 	require.Equal(t, ids[0], faces[0].FaceID)
 	require.InDelta(t, .3, *faces[0].Facing, 1e-12)
@@ -294,12 +285,10 @@ func TestPhotoFaceDetectionLooseManualBox(t *testing.T) {
 			node := browsePhotoNode(t, s, "portrait.jpg", fakeHash("a1"), "image/jpeg")
 			personID := ""
 			if tc.named {
-				person, err := s.CreatePerson(ctx, "Ada", "operator")
-				require.NoError(t, err)
+				person := mustPerson(t, s, "Ada", "operator")
 				personID = person.PersonID
 			}
-			manual, _, err := s.CreatePhotoFace(ctx, node.CurrentVersionID, uuid.New().String(), tc.saved, personID)
-			require.NoError(t, err)
+			manual := mustPhotoFace(t, s, node.CurrentVersionID, uuid.New().String(), tc.saved, personID)
 			observations := make([]document.FaceObservation, len(tc.boxes))
 			for i, box := range tc.boxes {
 				observations[i].Box = box
@@ -307,8 +296,7 @@ func TestPhotoFaceDetectionLooseManualBox(t *testing.T) {
 			require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 				return s.publishFaceDetectionTx(ctx, tx, node.CurrentVersionID, fakeHash("b1"), document.FaceDetection{Faces: observations}, time.Now())
 			}))
-			faces, _, _, err := s.PhotoFacePersonNames(ctx, node.CurrentVersionID)
-			require.NoError(t, err)
+			faces, _ := mustFacesOf(t, s, node.CurrentVersionID)
 			require.Len(t, faces, tc.want)
 			require.Contains(t, faces, manual, "the manual face remains unchanged")
 			if tc.name == "overlap wins over nested observation" {

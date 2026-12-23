@@ -59,36 +59,27 @@ func TestPhotoCheckoutCLICreateEstimateListRetireAndYears(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	out, err := runCLI(t, "photos", "checkout", "create", destination, "--asset", checkoutID, "--album", operationID, "--byte-limit", "100000")
-	require.NoError(t, err, out)
-	var createOutput api.PhotoCheckoutCreateResult
-	require.NoError(t, json.Unmarshal([]byte(out), &createOutput))
+	out := mustCLI(t, "photos", "checkout", "create", destination, "--asset", checkoutID, "--album", operationID, "--byte-limit", "100000")
+	createOutput := decodeJSON[api.PhotoCheckoutCreateResult](t, out)
 	require.Equal(t, created, createOutput)
 	require.Len(t, inputs, 1)
 	input := <-inputs
 	require.Equal(t, checkout.Selection, input.Selection)
 	require.Equal(t, int64(100000), input.ByteLimit)
 	require.Equal(t, absoluteDestination, input.Destination)
-	out, err = runCLI(t, "photos", "checkout", "list")
-	require.NoError(t, err, out)
+	out = mustCLI(t, "photos", "checkout", "list")
 	summary, out, found := strings.Cut(out, "\n")
 	require.True(t, found)
 	require.Equal(t, checkoutID+": 1 photos skipped", summary)
-	var listOutput []store.PhotoCheckout
-	require.NoError(t, json.Unmarshal([]byte(out), &listOutput))
+	listOutput := decodeJSON[[]store.PhotoCheckout](t, out)
 	require.Equal(t, listed, listOutput)
-	out, err = runCLI(t, "photos", "checkout", "status", checkoutID)
-	require.NoError(t, err, out)
+	out = mustCLI(t, "photos", "checkout", "status", checkoutID)
 	summary, out, found = strings.Cut(out, "\n")
 	require.True(t, found)
 	require.Equal(t, "1 photos skipped", summary)
-	var statusOutput api.PhotoCheckoutStatus
-	require.NoError(t, json.Unmarshal([]byte(out), &statusOutput))
+	statusOutput := decodeJSON[api.PhotoCheckoutStatus](t, out)
 	require.Equal(t, checkout, statusOutput.Checkout)
-	out, err = runCLI(t, "photos", "checkout", "retire", checkoutID)
-	require.NoError(t, err, out)
-	var retireOutput store.PhotoCheckout
-	require.NoError(t, json.Unmarshal([]byte(out), &retireOutput))
+	retireOutput := cliJSON[store.PhotoCheckout](t, "photos", "checkout", "retire", checkoutID)
 	require.Equal(t, retired, retireOutput)
 	for _, tc := range []struct {
 		years     string
@@ -104,8 +95,7 @@ func TestPhotoCheckoutCLICreateEstimateListRetireAndYears(t *testing.T) {
 			require.ErrorContains(t, err, "years must be YYYY or YYYY:YYYY", out)
 		} else {
 			require.NoError(t, err, out)
-			var estimateOutput store.PhotoCheckoutEstimate
-			require.NoError(t, json.Unmarshal([]byte(out), &estimateOutput))
+			estimateOutput := decodeJSON[store.PhotoCheckoutEstimate](t, out)
 			require.Equal(t, estimate, estimateOutput)
 			require.Len(t, estimates, 1)
 			received := <-estimates
@@ -158,8 +148,7 @@ func TestPhotoCheckoutCLIScanCommitRebind(t *testing.T) {
 			if action == "rebind" {
 				args = append(args, "checkout-edits")
 			}
-			out, err := runCLI(t, args...)
-			require.NoError(t, err, out)
+			out := mustCLI(t, args...)
 			require.Equal(t, action, <-seen)
 			if action == "commit" {
 				require.Contains(t, out, "photo_checkout_commit")

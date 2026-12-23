@@ -3,7 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"path/filepath"
+
 	"strings"
 	"testing"
 	"time"
@@ -42,9 +42,7 @@ func benchmarkPeopleRecent(b *testing.B, people, contacts, photos int, hidden bo
 	b.Helper()
 	const evidencePeople, photosPerPerson = 100, 250
 	const heavyPeople, heavyPhotos = 8, 300
-	s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
-	require.NoError(b, err)
-	b.Cleanup(func() { require.NoError(b, s.Close()) })
+	s := newTestStore(b)
 	ctx := b.Context()
 	photoCount := heavyPhotos
 	if photos > 0 {

@@ -21,27 +21,22 @@ func BenchmarkDeleteBlobRows(b *testing.B) {
 			conn, err := s.writeDB.Conn(ctx)
 			require.NoError(b, err)
 			defer func() { _ = conn.Close() }()
-			_, err = conn.ExecContext(ctx, `PRAGMA foreign_keys=OFF`)
-			require.NoError(b, err)
+			mustExec(b, conn, `PRAGMA foreign_keys=OFF`)
 			tx, err := conn.BeginTx(ctx, nil)
 			require.NoError(b, err)
 			for i := range retained {
 				hash := fmt.Sprintf("%064x", i+1)
-				_, err = tx.ExecContext(ctx, `INSERT INTO blobs(hash, size, created_at) VALUES(?, 1, '2026-01-01T00:00:00Z')`, hash)
-				require.NoError(b, err)
-				_, err = tx.ExecContext(ctx, `INSERT INTO export_role_roots(plan_id, blob_hash) VALUES(?, ?)`, strconv.Itoa(i%50), hash)
-				require.NoError(b, err)
-				_, err = tx.ExecContext(ctx, `INSERT INTO rendition_jobs(
+				mustExec(b, tx, `INSERT INTO blobs(hash, size, created_at) VALUES(?, 1, '2026-01-01T00:00:00Z')`, hash)
+				mustExec(b, tx, `INSERT INTO export_role_roots(plan_id, blob_hash) VALUES(?, ?)`, strconv.Itoa(i%50), hash)
+				mustExec(b, tx, `INSERT INTO rendition_jobs(
 					job_id, vault_uid, source_sha256, rendition_request_fingerprint,
 					evidence_lexical_fingerprint, captured_artifact_policy_fingerprint,
 					execution_identity_fingerprint, execution_identity_json, captured_artifact_policy_json,
 					state, phase, available_at, created_at, updated_at
 				) VALUES(?, ?, ?, '', '', '', '', '{}', '{}', 'queued', 'queued', '', '', '')`, hash, s.VaultID(), hash)
-				require.NoError(b, err)
 			}
 			require.NoError(b, tx.Commit())
-			_, err = conn.ExecContext(ctx, `PRAGMA foreign_keys=ON`)
-			require.NoError(b, err)
+			mustExec(b, conn, `PRAGMA foreign_keys=ON`)
 			require.NoError(b, conn.Close())
 			require.NoError(b, s.Checkpoint(ctx))
 			hashes := make([]string, batch)
@@ -53,8 +48,7 @@ func BenchmarkDeleteBlobRows(b *testing.B) {
 				tx, err := s.writeDB.BeginTx(ctx, nil)
 				require.NoError(b, err)
 				for _, hash := range hashes {
-					_, err = tx.ExecContext(ctx, `INSERT INTO blobs(hash, size, created_at) VALUES(?, 1, '2026-01-01T00:00:00Z')`, hash)
-					require.NoError(b, err)
+					mustExec(b, tx, `INSERT INTO blobs(hash, size, created_at) VALUES(?, 1, '2026-01-01T00:00:00Z')`, hash)
 				}
 				require.NoError(b, tx.Commit())
 				b.StartTimer()

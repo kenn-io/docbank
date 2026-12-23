@@ -58,8 +58,7 @@ func TestMailboxJobsNewestFirstWithStablePages(t *testing.T) {
 	require.NoError(t, err)
 	// Page order must not depend on SQLite's traversal of the selected-row join.
 	s.db.SetMaxOpenConns(1)
-	_, err = s.db.ExecContext(ctx, `PRAGMA reverse_unordered_selects=ON`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `PRAGMA reverse_unordered_selects=ON`)
 	first, err := s.MailboxJobs(ctx, c.Owner, "", 1)
 	require.NoError(t, err)
 	require.Len(t, first, 1)
@@ -98,8 +97,7 @@ func TestMailboxJobsNewestFirstWithStablePages(t *testing.T) {
 			if tc.name == "oversized" {
 				args = append(args, strings.Repeat(" ", 128<<10))
 			}
-			_, err = s.db.ExecContext(ctx, `UPDATE mailbox_jobs SET job_json=`+tc.update+` WHERE id='oldest'`, args...)
-			require.NoError(t, err)
+			mustExec(t, s.db, `UPDATE mailbox_jobs SET job_json=`+tc.update+` WHERE id='oldest'`, args...)
 			t.Cleanup(func() {
 				_, err := s.db.ExecContext(ctx, `UPDATE mailbox_jobs SET job_json=? WHERE id='oldest'`, original)
 				require.NoError(t, err)

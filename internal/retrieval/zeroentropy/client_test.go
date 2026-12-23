@@ -16,13 +16,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 	"go.kenn.io/docbank/internal/retrieval"
 )
 
 func TestRerankSendsOnlyScopedExcerptsAndMapsEveryStableID(t *testing.T) {
 	profile := testProfile(LatencyFast)
-	client := testClient(t, profile, testSecrets{"secret:zeroentropy-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, profile, mediatest.Secrets{"secret:zeroentropy-rerank": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		assert.Equal(t, "https://api.zeroentropy.dev/v1/models/rerank", request.URL.String())
 		assert.Equal(t, "Bearer synthetic-key", request.Header.Get("Authorization"))
 		body, err := io.ReadAll(request.Body)
@@ -73,7 +74,7 @@ func TestRerankOmitsAutoLatencyAndRejectsIncompleteOrInvalidResults(t *testing.T
 	for name, response := range tests {
 		t.Run(name, func(t *testing.T) {
 			profile := testProfile(LatencyAuto)
-			client := testClient(t, profile, testSecrets{"secret:zeroentropy-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := testClient(t, profile, mediatest.Secrets{"secret:zeroentropy-rerank": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				body, err := io.ReadAll(request.Body)
 				require.NoError(t, err)
 				assert.NotContains(t, string(body), `"latency"`)
@@ -90,7 +91,7 @@ func TestRerankRejectsDuplicateStableIDsAndProviderPayloadBeforeSecrets(t *testi
 	profile := testProfile(LatencySlow)
 	secrets := &countingSecrets{value: "synthetic-key"}
 	var requests atomic.Int32
-	client := testClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := testClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return nil, assert.AnError
 	}))
@@ -120,7 +121,7 @@ func TestRerankRejectsIncompleteStableIDsBeforeSecretsOrEgress(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			secrets := &countingSecrets{value: "synthetic-key"}
 			var requests atomic.Int32
-			client := testClient(t, testProfile(LatencyFast), secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := testClient(t, testProfile(LatencyFast), secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				requests.Add(1)
 				return nil, assert.AnError
 			}))
@@ -137,7 +138,7 @@ func TestRerankRejectsIncompleteStableIDsBeforeSecretsOrEgress(t *testing.T) {
 
 func TestRerankRequiresExplicitLatencyToMatchProviderMode(t *testing.T) {
 	profile := testProfile(LatencyFast)
-	client := testClient(t, profile, testSecrets{"secret:zeroentropy-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, profile, mediatest.Secrets{"secret:zeroentropy-rerank": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		response := []byte(`{"results":[{"index":0,"relevance_score":0.2},{"index":1,"relevance_score":0.9}],"total_bytes":360,"total_tokens":12,"actual_latency_mode":"slow","e2e_latency":12.5,"inference_latency":11.5}`)
 		return rerankJSONResponse(request, http.StatusOK, response), nil
 	}))
@@ -148,7 +149,7 @@ func TestRerankRequiresExplicitLatencyToMatchProviderMode(t *testing.T) {
 
 func TestRerankPreservesCancellationDuringResponseRead(t *testing.T) {
 	started := make(chan struct{})
-	client := testClient(t, testProfile(LatencyFast), testSecrets{"secret:zeroentropy-rerank": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, testProfile(LatencyFast), mediatest.Secrets{"secret:zeroentropy-rerank": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		close(started)
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 			Body: &contextBody{ctx: request.Context()}, Request: request}, nil
@@ -180,15 +181,9 @@ func rerankingRequest() retrieval.RerankingRequest {
 	}}
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
-}
-
 func testClient(t *testing.T, profile Profile, secrets SecretResolver, transport http.RoundTripper) *Client {
 	t.Helper()
-	client, err := New(profile, secrets, testResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+	client, err := New(profile, secrets, mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 	require.NoError(t, err)
 	client.http.Transport = transport
 	return client
@@ -219,8 +214,8 @@ func (body *contextBody) Read([]byte) (int, error) {
 func (*contextBody) Close() error { return nil }
 
 func TestRerankClassifiesDeniedDNSAsPermanent(t *testing.T) {
-	client, err := New(testProfile(LatencyAuto), testSecrets{"secret:zeroentropy-rerank": "synthetic-key"},
-		testResolver{netip.MustParseAddr("198.51.100.10")}, &http.Client{})
+	client, err := New(testProfile(LatencyAuto), mediatest.Secrets{"secret:zeroentropy-rerank": "synthetic-key"},
+		mediatest.Resolver{netip.MustParseAddr("198.51.100.10")}, &http.Client{})
 	require.NoError(t, err)
 
 	_, err = client.Rerank(context.Background(), rerankingRequest())
@@ -239,8 +234,8 @@ func TestRerankClassifiesTransportFailures(t *testing.T) {
 		{"connection failure", assert.AnError, ErrTransientResponse},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			client := testClient(t, testProfile(LatencyAuto), testSecrets{"secret:zeroentropy-rerank": "synthetic-key"},
-				roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := testClient(t, testProfile(LatencyAuto), mediatest.Secrets{"secret:zeroentropy-rerank": "synthetic-key"},
+				mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 					return nil, fmt.Errorf("provider transport: %w", test.failure)
 				}))
 
@@ -276,7 +271,7 @@ func TestRerankDistinguishesAdapterTimeoutFromCallerCancellation(t *testing.T) {
 						return "synthetic-key", nil
 					})
 					var bodyDone chan struct{}
-					client := testClient(t, testProfile(LatencyAuto), secrets, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					client := testClient(t, testProfile(LatencyAuto), secrets, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 						if phase == "request" {
 							return nil, waitForContext(request.Context())
 						}

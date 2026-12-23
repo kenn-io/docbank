@@ -39,17 +39,12 @@ func TestCompiledQuerySQLiteReferenceAndFacetScopes(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	alpha, err := s.CreateFile(ctx, s.RootID(), "alpha.txt", fakeHash("a1"), 10, "text/plain")
-	require.NoError(t, err)
-	beta, err := s.CreateFile(ctx, s.RootID(), "beta.pdf", fakeHash("b2"), 20, "application/pdf")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "gamma.txt", fakeHash("c3"), 5, "text/plain")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(ctx, "urgent")
-	require.NoError(t, err)
-	_, err = s.AssignTag(ctx, tag.ID, beta.ID, beta.Revision)
-	require.NoError(t, err)
-	_, err = s.CreateSavedQuery(ctx, "Choice", "", SavedQueryKindQuery,
+	alpha := mustFile(t, s, s.RootID(), "alpha.txt", fakeHash("a1"), 10, "text/plain")
+	beta := mustFile(t, s, s.RootID(), "beta.pdf", fakeHash("b2"), 20, "application/pdf")
+	mustFile(t, s, s.RootID(), "gamma.txt", fakeHash("c3"), 5, "text/plain")
+	tag := mustTag(t, s, "urgent")
+	mustAssignTag(t, s, tag.ID, beta.ID, beta.Revision)
+	_, err := s.CreateSavedQuery(ctx, "Choice", "", SavedQueryKindQuery,
 		[]byte(`{"syntax":"advanced","text":"name:(alpha OR beta)","filters":{"size_max":15}}`))
 	require.NoError(t, err)
 	compiled := compileFixtureQuery(t, s, `saved:Choice OR tag:urgent`, query.Filters{MIMETypes: []string{"application/pdf"}})
@@ -69,11 +64,10 @@ func TestCompiledQuerySQLiteCollectionUnionDeduplicatesMembership(t *testing.T) 
 	s := newTestStore(t)
 	first := createCollectionRun(t, s, "first.txt", "a1")
 	second := createCollectionRun(t, s, "second.txt", "b2")
-	node, err := s.NodeByPath(t.Context(), "/first.txt")
-	require.NoError(t, err)
+	node := mustNodeAt(t, s, "/first.txt")
 	addCollectionMembership(t, s, second, node.ID, "/synthetic/other/first.txt", nil)
 	addCollectionMembership(t, s, first, node.ID, "/synthetic/duplicate/first.txt", nil)
-	_, err = s.SetCollectionLabel(t.Context(), first.ID(), 1, new("First"))
+	_, err := s.SetCollectionLabel(t.Context(), first.ID(), 1, new("First"))
 	require.NoError(t, err)
 	_, err = s.SetCollectionLabel(t.Context(), second.ID(), 1, new("Second"))
 	require.NoError(t, err)
@@ -89,17 +83,12 @@ func TestCompiledQuerySQLiteCollectionUnionDeduplicatesMembership(t *testing.T) 
 func TestCompiledQuerySQLitePathMediaAndTime(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	ctx := t.Context()
-	dir, err := s.Mkdir(ctx, s.RootID(), "case_1")
-	require.NoError(t, err)
-	otherDir, err := s.Mkdir(ctx, s.RootID(), "caseX1")
-	require.NoError(t, err)
-	inside, err := s.CreateFile(ctx, dir.ID, "REPORT.PDF", fakeHash("d4"), 10, "application/octet-stream")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, otherDir.ID, "REPORT.PDF", fakeHash("e5"), 10, "application/pdf")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at=? WHERE id=?`, "2026-01-02T03:04:05.000000001Z", inside.ID)
-	require.NoError(t, err)
+
+	dir := mustDir(t, s, s.RootID(), "case_1")
+	otherDir := mustDir(t, s, s.RootID(), "caseX1")
+	inside := mustFile(t, s, dir.ID, "REPORT.PDF", fakeHash("d4"), 10, "application/octet-stream")
+	mustFile(t, s, otherDir.ID, "REPORT.PDF", fakeHash("e5"), 10, "application/pdf")
+	mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id=?`, "2026-01-02T03:04:05.000000001Z", inside.ID)
 	compiled := compileFixtureQuery(t, s, `path:/case_1 AND media_family:document AND extension:pdf`, query.Filters{
 		ModifiedAfter: "2026-01-02T04:04:05+01:00", ModifiedBefore: "2026-01-02T04:04:05.000000002+01:00",
 	})
@@ -115,8 +104,7 @@ func TestCompiledQuerySQLiteExtensionRequiresBasename(t *testing.T) {
 	s := newTestStore(t)
 	want := []int64{}
 	for _, name := range []string{".pdf", ".PDF", "README", "report.", "report.pdf", ".report.pdf", "REPORT.PDF"} {
-		node, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash("a1"), 10, "application/octet-stream")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), name, fakeHash("a1"), 10, "application/octet-stream")
 		if name == "report.pdf" || name == ".report.pdf" || name == "REPORT.PDF" {
 			want = append(want, node.ID)
 		}
@@ -141,10 +129,8 @@ func TestCompiledQuerySQLitePhrasesNearAndSimpleSourceSemantics(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	adjacent, err := s.CreateFile(ctx, s.RootID(), "alpha beta.txt", fakeHash("f6"), 10, "text/plain")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "alpha distant distant beta.txt", fakeHash("a7"), 10, "text/plain")
-	require.NoError(t, err)
+	adjacent := mustFile(t, s, s.RootID(), "alpha beta.txt", fakeHash("f6"), 10, "text/plain")
+	mustFile(t, s, s.RootID(), "alpha distant distant beta.txt", fakeHash("a7"), 10, "text/plain")
 	seedCompiledLegacyText(t, s, adjacent, "gamma")
 	for _, text := range []string{`name:"alpha beta"`, `name:(alpha NEAR/0 beta)`, `name:alpha AND gamma`} {
 		compiled := compileFixtureQuery(t, s, text, query.Filters{})
@@ -161,10 +147,8 @@ func TestCompiledQuerySQLitePhrasesNearAndSimpleSourceSemantics(t *testing.T) {
 
 func seedCompiledLegacyText(t *testing.T, s *Store, node Node, text string) {
 	t.Helper()
-	_, err := s.db.ExecContext(t.Context(), `INSERT INTO content_fts(blob_hash,extractor,text) VALUES(?,?,?)`, node.BlobHash, "synthetic-test", text)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT OR IGNORE INTO text_searchable_versions(version_id) VALUES(?)`, node.CurrentVersionID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `INSERT INTO content_fts(blob_hash,extractor,text) VALUES(?,?,?)`, node.BlobHash, "synthetic-test", text)
+	mustExec(t, s.db, `INSERT OR IGNORE INTO text_searchable_versions(version_id) VALUES(?)`, node.CurrentVersionID)
 }
 
 // A selected rendition generation makes the legacy cache non-serving, and
@@ -183,18 +167,15 @@ func TestCompiledQuerySQLiteCurrentRenditionGeneration(t *testing.T) {
 	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment, RenditionHeadRecord{
 		ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
 		AttachmentID: attachment.ID, PublishedAt: embeddingCatalogTime}, generation.ID))
-	legacy, err := s.CreateFile(ctx, s.RootID(), "legacy.txt", fakeHash("b8"), 10, "text/plain")
-	require.NoError(t, err)
+	legacy := mustFile(t, s, s.RootID(), "legacy.txt", fakeHash("b8"), 10, "text/plain")
 	seedCompiledLegacyText(t, s, legacy, "mercury phrase")
-	node, err := s.NodeByPath(ctx, "/synthetic-source-a.pdf")
-	require.NoError(t, err)
+	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
 	compiled := compileFixtureQuery(t, s, `"mercury phrase"`, query.Filters{})
 	require.NoError(t, s.withLexicalGenerationRead(ctx, func(q metadataQuerier, selected LexicalGeneration) error {
 		require.Equal(t, []int64{node.ID}, compiledFixtureIDs(t, q, compiled, selected.ID))
 		return nil
 	}))
-	_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("c8"), 11, "application/pdf")
-	require.NoError(t, err)
+	mustReplace(t, s, node.ID, node.Revision, fakeHash("c8"), 11, "application/pdf")
 	require.NoError(t, s.withLexicalGenerationRead(ctx, func(q metadataQuerier, selected LexicalGeneration) error {
 		require.Empty(t, compiledFixtureIDs(t, q, compiled, selected.ID))
 		return nil
@@ -206,12 +187,10 @@ func TestCompiledQuerySQLiteCurrentRenditionGeneration(t *testing.T) {
 func TestCompiledQuerySQLiteRequiresPopulationRelations(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	first, err := s.CreateFile(t.Context(), s.RootID(), "first.txt", fakeHash("relation-shared"), 10, "text/plain")
-	require.NoError(t, err)
-	second, err := s.CreateFile(t.Context(), s.RootID(), "second.txt", first.BlobHash, first.Size, first.MimeType)
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "first.txt", fakeHash("relation-shared"), 10, "text/plain")
+	second := mustFile(t, s, s.RootID(), "second.txt", first.BlobHash, first.Size, first.MimeType)
 	compiled := compileFixtureQuery(t, s, `has_duplicates:true`, query.Filters{})
-	_, _, err = compiled.Bind("")
+	_, _, err := compiled.Bind("")
 	require.ErrorContains(t, err, "matched population bindings")
 
 	population, err := matchedPopulation(compiled, "", nil)

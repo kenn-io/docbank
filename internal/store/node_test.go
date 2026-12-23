@@ -30,10 +30,8 @@ func TestNodeViewPinsNodeAndPathAcrossConcurrentTrash(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	parent, err := s.Mkdir(ctx, s.RootID(), "archive")
-	require.NoError(t, err)
-	node, err := s.Mkdir(ctx, parent.ID, "records")
-	require.NoError(t, err)
+	parent := mustDir(t, s, s.RootID(), "archive")
+	node := mustDir(t, s, parent.ID, "records")
 
 	trashStarted := make(chan struct{})
 	trashed := make(chan error, 1)
@@ -67,25 +65,21 @@ func TestMkdirAndLookup(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	docs, err := s.Mkdir(ctx, s.RootID(), "docs")
-	require.NoError(t, err)
+	docs := mustDir(t, s, s.RootID(), "docs")
 	assert.Equal(t, "docs", docs.Name)
 	assert.True(t, docs.IsDir())
 	assert.Equal(t, int64(1), docs.Revision)
 
-	byID, err := s.NodeByID(ctx, docs.ID)
-	require.NoError(t, err)
+	byID := mustNode(t, s, docs.ID)
 	assert.Equal(t, docs.ID, byID.ID)
 
-	byPath, err := s.NodeByPath(ctx, "/docs")
-	require.NoError(t, err)
+	byPath := mustNodeAt(t, s, "/docs")
 	assert.Equal(t, docs.ID, byPath.ID)
 
-	root, err := s.NodeByPath(ctx, "/")
-	require.NoError(t, err)
+	root := mustNodeAt(t, s, "/")
 	assert.Equal(t, s.RootID(), root.ID)
 
-	_, err = s.NodeByPath(ctx, "/nope")
+	_, err := s.NodeByPath(ctx, "/nope")
 	require.ErrorIs(t, err, ErrNotFound)
 
 	p, err := s.Path(ctx, docs.ID)
@@ -97,17 +91,14 @@ func TestChildByNameNormalizesAndExcludesTrash(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	created, err := s.Mkdir(ctx, s.RootID(), "café")
-	require.NoError(t, err)
+	created := mustDir(t, s, s.RootID(), "café")
 
 	got, err := s.ChildByName(ctx, s.RootID(), "cafe\u0301")
 	require.NoError(t, err)
 	assert.Equal(t, created.ID, got.ID)
 
-	trashed, err := s.CreateFile(ctx, s.RootID(), "old.txt", fakeHash("child-trash"), 1, "text/plain")
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, trashed.ID, trashed.Revision)
-	require.NoError(t, err)
+	trashed := mustFile(t, s, s.RootID(), "old.txt", fakeHash("child-trash"), 1, "text/plain")
+	mustTrash(t, s, trashed.ID, trashed.Revision)
 	_, err = s.ChildByName(ctx, s.RootID(), "old.txt")
 	assert.ErrorIs(t, err, ErrNotFound)
 }
@@ -126,9 +117,8 @@ func TestMkdirRejectsCollisionAndBadNames(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
+	mustDir(t, s, s.RootID(), "docs")
 	_, err := s.Mkdir(ctx, s.RootID(), "docs")
-	require.NoError(t, err)
-	_, err = s.Mkdir(ctx, s.RootID(), "docs")
 	require.ErrorIs(t, err, ErrExists)
 	_, err = s.Mkdir(ctx, s.RootID(), "a/b")
 	require.ErrorIs(t, err, ErrInvalidName)
@@ -139,16 +129,14 @@ func TestMkdirPathCreatesOneExactDirectory(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	projects, err := s.Mkdir(ctx, s.RootID(), "Projects")
-	require.NoError(t, err)
+	projects := mustDir(t, s, s.RootID(), "Projects")
 	created, path, err := s.MkdirPath(ctx, "/Projects/Reports/")
 	require.NoError(t, err)
 	assert.Equal(t, "/Projects/Reports", path)
 	assert.Equal(t, "Reports", created.Name)
 	assert.Equal(t, projects.ID, *created.ParentID)
 
-	resolved, err := s.NodeByPath(ctx, path)
-	require.NoError(t, err)
+	resolved := mustNodeAt(t, s, path)
 	assert.Equal(t, created.ID, resolved.ID)
 
 	_, _, err = s.MkdirPath(ctx, "/Projects/Reports")
@@ -166,26 +154,19 @@ func TestMkdirPathCreatesOneExactDirectory(t *testing.T) {
 func TestMkdirPathRejectsFileParent(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(
-		t.Context(), s.RootID(), "document.txt", fakeHash("mkdir-parent"), 1, "text/plain",
-	)
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "document.txt", fakeHash("mkdir-parent"), 1, "text/plain")
 
-	_, _, err = s.MkdirPath(t.Context(), "/document.txt/child")
+	_, _, err := s.MkdirPath(t.Context(), "/document.txt/child")
 	require.ErrorIs(t, err, ErrNotDir)
 }
 
 func TestMkdirBumpsParentRevision(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	ctx := t.Context()
 
-	before, err := s.NodeByID(ctx, s.RootID())
-	require.NoError(t, err)
-	_, err = s.Mkdir(ctx, s.RootID(), "docs")
-	require.NoError(t, err)
-	after, err := s.NodeByID(ctx, s.RootID())
-	require.NoError(t, err)
+	before := mustNode(t, s, s.RootID())
+	mustDir(t, s, s.RootID(), "docs")
+	after := mustNode(t, s, s.RootID())
 	assert.Equal(t, before.Revision+1, after.Revision)
 }
 
@@ -242,12 +223,9 @@ func TestChildrenSortedDirsFirst(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	_, err := s.Mkdir(ctx, s.RootID(), "zdir")
-	require.NoError(t, err)
-	_, err = s.Mkdir(ctx, s.RootID(), "adir")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "alpha.txt", strings.Repeat("a", 64), 1, "text/plain")
-	require.NoError(t, err)
+	mustDir(t, s, s.RootID(), "zdir")
+	mustDir(t, s, s.RootID(), "adir")
+	mustFile(t, s, s.RootID(), "alpha.txt", strings.Repeat("a", 64), 1, "text/plain")
 
 	kids, err := s.Children(ctx, s.RootID())
 	require.NoError(t, err)
@@ -265,22 +243,15 @@ func TestChildrenPageBoundsResultsAndPreservesTotal(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	dir, err := s.Mkdir(ctx, s.RootID(), "inbox")
-	require.NoError(t, err)
-	_, err = s.Mkdir(ctx, dir.ID, "zdir")
-	require.NoError(t, err)
-	_, err = s.Mkdir(ctx, dir.ID, "adir")
-	require.NoError(t, err)
+	dir := mustDir(t, s, s.RootID(), "inbox")
+	mustDir(t, s, dir.ID, "zdir")
+	mustDir(t, s, dir.ID, "adir")
 	for _, name := range []string{"bravo.txt", "alpha.txt"} {
-		_, err = s.CreateFile(ctx, dir.ID, name, strings.Repeat("a", 64), 1, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, dir.ID, name, strings.Repeat("a", 64), 1, "text/plain")
 	}
-	_, err = s.Mkdir(ctx, s.RootID(), "outside")
-	require.NoError(t, err)
-	deleted, err := s.Mkdir(ctx, dir.ID, "deleted")
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, deleted.ID, UnconditionalRev)
-	require.NoError(t, err)
+	mustDir(t, s, s.RootID(), "outside")
+	deleted := mustDir(t, s, dir.ID, "deleted")
+	mustTrash(t, s, deleted.ID, UnconditionalRev)
 
 	first, total, err := s.ChildrenPage(ctx, dir.ID, 3, 0)
 	require.NoError(t, err)

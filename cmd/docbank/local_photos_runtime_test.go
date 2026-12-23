@@ -146,10 +146,7 @@ func TestLocalPhotosRequireConsentedTextProvider(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
 	cfg, err := config.Default().WithLocalText(embedlocal.TextModel)
 	require.NoError(t, err)
-	bundle, err := configureEmbeddingRuntimeBundle(cfg)
-	require.NoError(t, err)
-	profiles, err := executableProcessingProfiles(cfg, bundle)
-	require.NoError(t, err)
+	profiles := runtimeProfiles(t, cfg)
 	require.False(t, hasTextEmbedding(nil))
 	require.True(t, hasTextEmbedding(profiles))
 	active, expiry, err := hasConsentedTextQuery(t.Context(), catalog, profiles)
@@ -194,10 +191,7 @@ func TestConsentedTextQueryUsesLongestConsent(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
 	cfg, err := config.Default().WithLocalText(embedlocal.TextModel)
 	require.NoError(t, err)
-	bundle, err := configureEmbeddingRuntimeBundle(cfg)
-	require.NoError(t, err)
-	profiles, err := executableProcessingProfiles(cfg, bundle)
-	require.NoError(t, err)
+	profiles := runtimeProfiles(t, cfg)
 	first := profiles[config.LocalTextProfile]
 	second := first
 	second.Profile.Embeddings = slices.Clone(first.Profile.Embeddings)

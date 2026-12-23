@@ -19,7 +19,7 @@ import (
 	"github.com/yuin/goldmark/v2/text"
 	"github.com/yuin/goldmark/v2/util"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/blob"
+
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
@@ -44,12 +44,10 @@ func TestTextNavigationService(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before.Text, quote.Text)
 	require.Equal(t, before.TextSHA256, quote.TextSHA256)
-	publisher, err := NewArtifactPublisher(f.Catalog, f.Blobs)
-	require.NoError(t, err)
-	_, err = publisher.PublishRendition(t.Context(), f.fixture.stage(t,
+	publisher := mustPublisher(t, f.Catalog, f.Blobs)
+	mustPublishRendition(t, publisher, f.fixture.stage(t,
 		publicationIDs{"navigation-next-build", "navigation-next-attachment"},
 		"replacement rendition", "Other quote"))
-	require.NoError(t, err)
 	f.ReplaceSource(t)
 	after, err := f.Service.ReadTextSection(t.Context(), request)
 	require.NoError(t, err)
@@ -152,8 +150,7 @@ func TestTextNavigationAdmission(t *testing.T) {
 			entered: make(chan struct{}, 2), resume: make(chan struct{})}
 		release := sync.OnceFunc(func() { close(paused.resume) })
 		defer release()
-		blobs, err := blob.New(paused, filepath.Join(filepath.Dir(f.fixture.databasePath), "blobs"))
-		require.NoError(t, err)
+		blobs := mustBlobs(t, paused, filepath.Join(filepath.Dir(f.fixture.databasePath), "blobs"))
 		t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 		f.Service.blobs = blobs
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -172,7 +169,7 @@ func TestTextNavigationAdmission(t *testing.T) {
 		}
 		waiting, stop := context.WithTimeout(ctx, 50*time.Millisecond)
 		defer stop()
-		_, err = f.Service.GetTextOutline(waiting, request)
+		_, err := f.Service.GetTextOutline(waiting, request)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.Equal(t, int32(2), paused.calls.Load(), "third read must not reach physical I/O")
 		quote, err := f.Service.ResolveTextCitation(ctx, f.Citation)
@@ -264,9 +261,8 @@ func TestTextNavigationMutationAfterSnapshot(t *testing.T) {
 	entered, resume := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(resume) })
 	defer release()
-	blobs, err := blob.New(&citationPausedCatalog{PackCatalog: store.NewPackCatalog(f.Catalog),
+	blobs := mustBlobs(t, &citationPausedCatalog{PackCatalog: store.NewPackCatalog(f.Catalog),
 		entered: entered, resume: resume}, filepath.Join(filepath.Dir(f.fixture.databasePath), "blobs"))
-	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	f.Service.blobs = blobs
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

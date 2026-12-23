@@ -58,6 +58,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const mountAuditHistoryDrawer = (props = {}) =>
+  render(AuditHistoryDrawer, {
+    session: "short-lived",
+    node,
+    path: "/Taxes/return.pdf",
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+    ...props,
+  });
+
 describe("audited history drawer", () => {
   it("shows every authored value in both state cards", async () => {
     const fileID = "44444444-4444-4444-8444-444444444444";
@@ -92,30 +102,21 @@ describe("audited history drawer", () => {
     ] satisfies PhotoAuthored[]) {
       const after = { ...before, revision: 2, values };
       vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-        new Response(
-          JSON.stringify(
-            page([
-              event({
+        Response.json(
+          page([
+            event({
+              kind: "photo_authored",
+              attachment: {
                 kind: "photo_authored",
-                attachment: {
-                  kind: "photo_authored",
-                  identity: { file_id: fileID },
-                  before: { photo: before },
-                  after: { photo: after },
-                },
-              }),
-            ]),
-          ),
-          { status: 200, headers: { "Content-Type": "application/json" } },
+                identity: { file_id: fileID },
+                before: { photo: before },
+                after: { photo: after },
+              },
+            }),
+          ]),
         ),
       );
-      render(AuditHistoryDrawer, {
-        session: "short-lived",
-        node,
-        path: "/Photos/capture.jpg",
-        onclose: vi.fn(),
-        onauthfailure: vi.fn(),
-      });
+      mountAuditHistoryDrawer({ path: "/Photos/capture.jpg" });
       const confirmed = await screen.findAllByText("Confirmed fields");
       expect(confirmed.map((label) => label.nextElementSibling?.textContent)).toEqual([
         "none",
@@ -155,20 +156,9 @@ describe("audited history drawer", () => {
     const response = page([event({})]);
     response.path = "/Filed/return.pdf";
     response.node = { ...node, parent_id: 99, revision: 4 };
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify(response), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(response));
 
-    render(AuditHistoryDrawer, {
-      session: "short-lived",
-      node,
-      path: "/Taxes/return.pdf",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
+    mountAuditHistoryDrawer();
 
     expect(await screen.findByText("/Filed/return.pdf")).toBeTruthy();
   });
@@ -250,13 +240,7 @@ describe("audited history drawer", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
     for (const { item, values } of fixtures) {
       fetchMock.mockResolvedValueOnce(Response.json(page([item])));
-      render(AuditHistoryDrawer, {
-        session: "short-lived",
-        node,
-        path: "/Taxes/return.pdf",
-        onclose: vi.fn(),
-        onauthfailure: vi.fn(),
-      });
+      mountAuditHistoryDrawer();
       await screen.findByText("Complete event authority");
       for (const [label, expectedValues] of [
         ["event ID", [item.id]],
@@ -279,20 +263,9 @@ describe("audited history drawer", () => {
   it("does not present a failed initial load as empty history", async () => {
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response("history unavailable", { status: 500 }))
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify(page([event({})], "")), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      );
+      .mockResolvedValueOnce(Response.json(page([event({})], "")));
 
-    render(AuditHistoryDrawer, {
-      session: "short-lived",
-      node,
-      path: "/Taxes/return.pdf",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-    });
+    mountAuditHistoryDrawer();
 
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.queryByText("No events on this page")).toBeNull();
@@ -320,29 +293,11 @@ describe("audited history drawer", () => {
     });
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockImplementationOnce(
-        async () =>
-          new Response(JSON.stringify(page([pathEvent], "older")), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          }),
-      )
-      .mockImplementationOnce(
-        async () =>
-          new Response(JSON.stringify(page([tagEvent], "", "older")), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          }),
-      );
+      .mockImplementationOnce(async () => Response.json(page([pathEvent], "older")))
+      .mockImplementationOnce(async () => Response.json(page([tagEvent], "", "older")));
     const close = vi.fn();
 
-    render(AuditHistoryDrawer, {
-      session: "short-lived",
-      node,
-      path: "/Taxes/return.pdf",
-      onclose: close,
-      onauthfailure: vi.fn(),
-    });
+    mountAuditHistoryDrawer({ onclose: close });
 
     expect(await screen.findByText("/Taxes/draft.pdf → /Taxes/return.pdf")).toBeTruthy();
     expect(screen.getByRole("button", { name: `Copy event ID: ${pathEvent.id}` })).toBeTruthy();

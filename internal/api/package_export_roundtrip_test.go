@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"bytes"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -316,9 +315,7 @@ func importExportFixture(t *testing.T, srv *testServer, catalog *testStore, root
 	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
 		SourceKind: "root", SourceRef: root, Profile: profile, Encoding: "utf-8", Mapping: mapping,
 	}))
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var preview api.PackagePreflight
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	preview := decodeRecorded[api.PackagePreflight](t, http.StatusOK, response)
 	require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
 	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: "synthetic-export", OperationID: uuid.NewString()}
 	response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
@@ -330,9 +327,7 @@ func importExportFixture(t *testing.T, srv *testServer, catalog *testStore, root
 	_, err = worker.ProcessOnce(t.Context())
 	require.NoError(t, err)
 	response = srv.get(t, "/api/v1/packages/imports/"+request.OperationID)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var job api.PackageImportJob
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &job))
+	job := decodeRecorded[api.PackageImportJob](t, http.StatusOK, response)
 	require.Equal(t, "complete", job.State)
 	pkg, err := catalog.Package(t.Context(), job.PackageID)
 	require.NoError(t, err)

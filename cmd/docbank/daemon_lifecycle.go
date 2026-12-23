@@ -348,3 +348,12 @@ func init() {
 	daemonCmd.AddCommand(daemonRunCmd, daemonStartCmd, daemonStatusCmd, daemonStopCmd, daemonRestartCmd)
 	rootCmd.AddCommand(daemonCmd)
 }
+
+// Probe the vault before sending any work: an ingest must never be replayed.
+func ensureReadyVault(ctx context.Context, cmd *cobra.Command) (*daemonconn.Connection, error) {
+	c, err := daemonconn.EnsureStartup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.WaitForVault(ctx, cmd.ErrOrStderr())
+}

@@ -33,9 +33,7 @@ func TestEmbeddedFaceProfilesRequireDedicatedSetup(t *testing.T) {
 				supplied.Profile.Embeddings = profile.Embeddings
 				supplied.RenditionProvider = renderer
 			}
-			vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"custom-faces": supplied}}})
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, vault.Close()) })
+			vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{"custom-faces": supplied}}})
 			receipt, err := vault.Put(t.Context(), "/photo.jpg", strings.NewReader("synthetic photo"), docbank.PutOptions{MediaType: "image/jpeg"})
 			require.NoError(t, err)
 			request := docbank.ProcessingPlanRequest{Selector: docbank.ProcessingSelector{NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID, Profile: "custom-faces"}}

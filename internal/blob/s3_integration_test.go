@@ -169,12 +169,11 @@ func TestS3PlacementLifecycle(t *testing.T) {
 	require.NoError(t, reclaim.ReplaceOwnership(t.Context(), ownership, &taken))
 	require.NoError(t, closeBackend(reclaim))
 	assert.Equal(t, StoreOnline, blobs.RefreshStore(t.Context(), secondary.ID).State)
-	evacuation, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	evacuation := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: metadata.RootID(), SourceStoreID: secondary.ID,
 		DestinationStoreID: metadata.PrimaryBlobStoreID(), RetireSource: true,
 		Evacuate: true,
 	})
-	require.NoError(t, err)
 	require.NoError(t, metadata.BeginBlobStoreEvacuation(t.Context(), secondary.ID))
 	require.NoError(t, runner.Run(
 		t.Context(), createS3PlacementOperation(t, metadata, "evacuate", evacuation),
@@ -217,11 +216,10 @@ func placeS3TestFile(
 	retire bool,
 ) string {
 	t.Helper()
-	plan, err := metadata.PlanPlacement(t.Context(), store.PlacementRequest{
+	plan := mustPlanPlacement(t, metadata, store.PlacementRequest{
 		TargetNodeID: node.ID, SourceStoreID: metadata.PrimaryBlobStoreID(),
 		DestinationStoreID: destination, RetireSource: retire,
 	})
-	require.NoError(t, err)
 	require.Len(t, plan.Hashes, 1)
 	assert.Equal(t, plan.TransferBytes, plan.ReadBackBytes)
 	assert.Equal(t, plan.TransferBytes, plan.RemoteEgressBytes)

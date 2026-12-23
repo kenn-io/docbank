@@ -18,32 +18,52 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
-it("reads the used cursor before enabling confirmation and requires separate retention consent", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(
-    async (url) =>
-      new Response(
-        JSON.stringify(
-          String(url).endsWith(ns.namespace_id)
-            ? { namespace: ns, next_sequence: 3 }
-            : { items: [ns], total: 1 },
-        ),
-      ),
+// The daemon knows one namespace whose next unused number is `next`.
+function serveNamespace(next = () => 3) {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+    Response.json(
+      String(url).endsWith(ns.namespace_id)
+        ? { namespace: ns, next_sequence: next() }
+        : { items: [ns], total: 1 },
+    ),
   );
+}
+
+const openNumbering = (props = {}) =>
   render(RedactionNumbering, {
     session: "tab",
     inputs,
     title: "Synthetic.pdf",
     onauthfailure: vi.fn(),
     onpublished: vi.fn(),
+    ...props,
   });
+
+const consentToKeep = () =>
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "Keep the unredacted original indefinitely" }),
+  );
+
+async function acceptFirstRange() {
+  await fireEvent.click(screen.getByRole("button", { name: "Number and keep PDF" }));
+  await screen.findByDisplayValue("3");
+  await consentToKeep();
+}
+
+async function reserveAndKeep() {
+  await fireEvent.click(screen.getByRole("button", { name: "Review numbering" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Reserve and keep PDF" }));
+}
+
+it("reads the used cursor before enabling confirmation and requires separate retention consent", async () => {
+  serveNamespace();
+  openNumbering();
   await fireEvent.click(screen.getByRole("button", { name: "Number and keep PDF" }));
   await screen.findByDisplayValue("3");
   expect(screen.getByText("CASE000003–CASE000004")).toBeTruthy();
   const confirm = screen.getByRole("button", { name: "Review numbering" });
   expect((confirm as HTMLButtonElement).disabled).toBe(true);
-  await fireEvent.click(
-    screen.getByRole("checkbox", { name: "Keep the unredacted original indefinitely" }),
-  );
+  await consentToKeep();
   expect((confirm as HTMLButtonElement).disabled).toBe(false);
   await fireEvent.input(screen.getByRole("textbox", { name: "First number" }), {
     target: { value: "2" },
@@ -62,16 +82,10 @@ it("reads the used cursor before enabling confirmation and requires separate ret
 it("does not guess a start when the namespace lookup fails", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
     String(url).endsWith(ns.namespace_id)
-      ? new Response(JSON.stringify({ detail: "Try later" }), { status: 503 })
-      : new Response(JSON.stringify({ items: [ns], total: 1 })),
+      ? Response.json({ detail: "Try later" }, { status: 503 })
+      : Response.json({ items: [ns], total: 1 }),
   );
-  render(RedactionNumbering, {
-    session: "tab",
-    inputs,
-    title: "Synthetic.pdf",
-    onauthfailure: vi.fn(),
-    onpublished: vi.fn(),
-  });
+  openNumbering();
   await fireEvent.click(screen.getByRole("button", { name: "Number and keep PDF" }));
   await screen.findByText("Try later");
   expect(
@@ -83,16 +97,7 @@ it("does not guess a start when the namespace lookup fails", async () => {
 });
 
 it("replays the frozen range after a lost reservation response, then retries only publication", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(
-    async (url) =>
-      new Response(
-        JSON.stringify(
-          String(url).endsWith(ns.namespace_id)
-            ? { namespace: ns, next_sequence: 3 }
-            : { items: [ns], total: 1 },
-        ),
-      ),
-  );
+  serveNamespace();
   const reserve = vi
     .spyOn(numbering, "reserveNumberedRedaction")
     .mockRejectedValueOnce(new TypeError("Lost reply"))
@@ -102,20 +107,9 @@ it("replays the frozen range after a lost reservation response, then retries onl
     .mockRejectedValueOnce(new TypeError("Unavailable"))
     .mockResolvedValue({ pages: [{ label: "CASE000003" }, { label: "CASE000004" }] } as never);
   const completed = vi.fn();
-  render(RedactionNumbering, {
-    session: "tab",
-    inputs,
-    title: "Synthetic.pdf",
-    onauthfailure: vi.fn(),
-    onpublished: completed,
-  });
-  await fireEvent.click(screen.getByRole("button", { name: "Number and keep PDF" }));
-  await screen.findByDisplayValue("3");
-  await fireEvent.click(
-    screen.getByRole("checkbox", { name: "Keep the unredacted original indefinitely" }),
-  );
-  await fireEvent.click(screen.getByRole("button", { name: "Review numbering" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Reserve and keep PDF" }));
+  openNumbering({ onpublished: completed });
+  await acceptFirstRange();
+  await reserveAndKeep();
   await screen.findByText("Lost reply");
   await fireEvent.click(screen.getByRole("button", { name: "Retry reservation" }));
   await screen.findByText("Unavailable");
@@ -131,35 +125,17 @@ it("replays the frozen range after a lost reservation response, then retries onl
 
 it("keeps an explicit override until a conflict is deliberately refreshed and confirmed", async () => {
   let next = 3;
-  vi.spyOn(globalThis, "fetch").mockImplementation(
-    async (url) =>
-      new Response(
-        JSON.stringify(
-          String(url).endsWith(ns.namespace_id)
-            ? { namespace: ns, next_sequence: next }
-            : { items: [ns], total: 1 },
-        ),
-      ),
-  );
+  serveNamespace(() => next);
   const reserve = vi
     .spyOn(numbering, "reserveNumberedRedaction")
     .mockRejectedValue(new APIError("Range already reserved", 409, "bates_reservation_conflict"));
-  render(RedactionNumbering, {
-    session: "tab",
-    inputs,
-    title: "Synthetic.pdf",
-    onauthfailure: vi.fn(),
-    onpublished: vi.fn(),
-  });
+  openNumbering();
   await fireEvent.click(screen.getByRole("button", { name: "Number and keep PDF" }));
   const first = await screen.findByDisplayValue("3");
   await fireEvent.input(first, { target: { value: "8" } });
   expect(screen.getByText("CASE000008–CASE000009")).toBeTruthy();
-  await fireEvent.click(
-    screen.getByRole("checkbox", { name: "Keep the unredacted original indefinitely" }),
-  );
-  await fireEvent.click(screen.getByRole("button", { name: "Review numbering" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Reserve and keep PDF" }));
+  await consentToKeep();
+  await reserveAndKeep();
   await screen.findByText("Range already reserved");
   expect(screen.getByDisplayValue("8")).toBeTruthy();
   expect(reserve).toHaveBeenCalledOnce();
@@ -172,9 +148,7 @@ it("keeps an explicit override until a conflict is deliberately refreshed and co
   next = 1000000;
   await fireEvent.click(screen.getByRole("button", { name: "Refresh next number" }));
   await screen.findByText("This namespace cannot fit 2 pages. Choose another namespace.");
-  await fireEvent.click(
-    screen.getByRole("checkbox", { name: "Keep the unredacted original indefinitely" }),
-  );
+  await consentToKeep();
   await fireEvent.input(screen.getByRole("textbox", { name: "First number" }), {
     target: { value: "1" },
   });
@@ -184,16 +158,7 @@ it("keeps an explicit override until a conflict is deliberately refreshed and co
 });
 
 it("cancels a publication request without dropping its allocation or frozen inputs", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(
-    async (url) =>
-      new Response(
-        JSON.stringify(
-          String(url).endsWith(ns.namespace_id)
-            ? { namespace: ns, next_sequence: 3 }
-            : { items: [ns], total: 1 },
-        ),
-      ),
-  );
+  serveNamespace();
   const reservation = { allocation_id: "22222222-2222-4222-8222-222222222222" };
   const reserve = vi
     .spyOn(numbering, "reserveNumberedRedaction")
@@ -209,20 +174,9 @@ it("cancels a publication request without dropping its allocation or frozen inpu
         }),
     )
     .mockResolvedValue({ pages: [{ label: "CASE000003" }, { label: "CASE000004" }] } as never);
-  render(RedactionNumbering, {
-    session: "tab",
-    inputs,
-    title: "Synthetic.pdf",
-    onauthfailure: vi.fn(),
-    onpublished: vi.fn(),
-  });
-  await fireEvent.click(screen.getByRole("button", { name: "Number and keep PDF" }));
-  await screen.findByDisplayValue("3");
-  await fireEvent.click(
-    screen.getByRole("checkbox", { name: "Keep the unredacted original indefinitely" }),
-  );
-  await fireEvent.click(screen.getByRole("button", { name: "Review numbering" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Reserve and keep PDF" }));
+  openNumbering();
+  await acceptFirstRange();
+  await reserveAndKeep();
   await screen.findByText("Rendering and keeping PDF…");
   await fireEvent.click(screen.getByRole("button", { name: "Cancel request" }));
   expect(pendingSignal?.aborted).toBe(true);
@@ -234,16 +188,7 @@ it("cancels a publication request without dropping its allocation or frozen inpu
 });
 
 it("does not leave a hidden PDF notice to reappear after a recipient ZIP finishes", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(
-    async (url) =>
-      new Response(
-        JSON.stringify(
-          String(url).endsWith(ns.namespace_id)
-            ? { namespace: ns, next_sequence: 3 }
-            : { items: [ns], total: 1 },
-        ),
-      ),
-  );
+  serveNamespace();
   const allocation = "22222222-2222-4222-8222-222222222222";
   vi.spyOn(numbering, "reserveNumberedRedaction").mockResolvedValue({
     allocation_id: allocation,
@@ -254,21 +199,9 @@ it("does not leave a hidden PDF notice to reappear after a recipient ZIP finishe
   } as never);
   vi.spyOn(bates, "downloadBatesExport").mockResolvedValue(undefined as never);
   const packageController = new RecipientPackageController(() => "tab", vi.fn());
-  render(RedactionNumbering, {
-    session: "tab",
-    inputs,
-    title: "Synthetic.pdf",
-    onauthfailure: vi.fn(),
-    onpublished: vi.fn(),
-    packageController,
-  });
-  await fireEvent.click(screen.getByRole("button", { name: "Number and keep PDF" }));
-  await screen.findByDisplayValue("3");
-  await fireEvent.click(
-    screen.getByRole("checkbox", { name: "Keep the unredacted original indefinitely" }),
-  );
-  await fireEvent.click(screen.getByRole("button", { name: "Review numbering" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Reserve and keep PDF" }));
+  openNumbering({ packageController });
+  await acceptFirstRange();
+  await reserveAndKeep();
   const pdf = await screen.findByRole("button", { name: "Download numbered PDF" });
   // A recipient ZIP for this delivery is still being prepared.
   packageController.allocation = allocation;

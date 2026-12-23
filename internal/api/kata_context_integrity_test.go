@@ -30,9 +30,7 @@ func TestKataContextRejectsForgedOriginalQuote(t *testing.T) {
 	require.NoError(t, json.Unmarshal(saved.Metadata[kataevidence.MetadataKey], &envelope))
 	require.Len(t, envelope.Entries, 1)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/kata/context", nil, kataevidence.ContextRequest{Issue: saved.QualifiedRef})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var original kataevidence.Context
-	require.NoError(t, json.Unmarshal([]byte(body), &original))
+	original := decodeReply[kataevidence.Context](t, http.StatusOK, response, body)
 	require.Len(t, original.Passages, 1)
 	require.Equal(t, "available", original.Passages[0].State)
 	require.Equal(t, "hello", original.Passages[0].Evidence.Excerpt)
@@ -42,9 +40,7 @@ func TestKataContextRejectsForgedOriginalQuote(t *testing.T) {
 	_, err = client.Patch(t.Context(), saved.QualifiedRef, kataevidence.MetadataKey, saved.Metadata[kataevidence.MetadataKey], forged)
 	require.NoError(t, err)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/kata/context", nil, kataevidence.ContextRequest{Issue: saved.QualifiedRef})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var page kataevidence.Context
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[kataevidence.Context](t, http.StatusOK, response, body)
 	require.Len(t, page.Passages, 1)
 	require.Equal(t, "phony", page.Passages[0].SavedQuote)
 	require.Equal(t, "failed", page.Passages[0].State)

@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/kit/selfupdate"
 	"golang.org/x/mod/semver"
 
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
@@ -331,6 +332,43 @@ func WithLaunchLock(ctx context.Context, root string, fn func() error) error {
 // starting (and if needed, replacing an incompatible) one. CLI commands call
 // this.
 func Ensure(ctx context.Context) (*Connection, error) {
+	c, err := EnsureStartup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.WaitForVault(ctx, os.Stderr)
+}
+
+// WaitForVault probes readiness without replaying work and closes c on failure.
+func (c *Connection) WaitForVault(ctx context.Context, out io.Writer) (*Connection, error) {
+	waiting := false
+	for {
+		_, err := c.API().VaultIdentity(ctx)
+		if err == nil {
+			return c, nil
+		}
+		if code, _ := ProblemCode(err); code != api.ProblemVaultUpgrading {
+			_ = c.Close()
+			if ctx.Err() == nil && waiting {
+				return nil, fmt.Errorf("the vault upgrade did not finish; check the daemon logs for the cause: %w", err)
+			}
+			return nil, err
+		}
+		if !waiting {
+			_, _ = fmt.Fprintln(out, "Waiting for the vault upgrade to finish…")
+			waiting = true
+		}
+		select {
+		case <-ctx.Done():
+			_ = c.Close()
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// EnsureStartup connects even during an upgrade so jobs can report progress.
+func EnsureStartup(ctx context.Context) (*Connection, error) {
 	layout, err := home.Resolve()
 	if err != nil {
 		return nil, err
@@ -380,7 +418,7 @@ func EnsureWeb(ctx context.Context) (*Connection, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTransientDaemonAcquisition, err)
 	}
-	return c, nil
+	return c.WaitForVault(ctx, os.Stderr)
 }
 
 // EnsureDaemon converges the vault on exactly one version- and

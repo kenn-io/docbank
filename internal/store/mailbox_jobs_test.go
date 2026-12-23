@@ -128,8 +128,7 @@ func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
 	p := MailboxTransferPublication{Owner: c.Owner, Request: MailboxTransferRequest{ArchiveID: "mailbox:" + j.CollectionID, Reference: "0:1", SHA256: c.SHA256, Size: c.Size, Settings: settings, DestinationID: s.RootID(), Name: "message.eml"}, Email: f.publication, Location: &location}
 	var before int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&before))
-	_, err = s.db.ExecContext(t.Context(), `CREATE TRIGGER fail_mailbox_checkpoint BEFORE UPDATE ON mailbox_jobs BEGIN SELECT RAISE(ABORT,'synthetic checkpoint rollback'); END`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `CREATE TRIGGER fail_mailbox_checkpoint BEFORE UPDATE ON mailbox_jobs BEGIN SELECT RAISE(ABORT,'synthetic checkpoint rollback'); END`)
 	require.Error(t, s.CommitMailboxOccurrence(ctx, j.ID, j.Claim, o, &p))
 	var after, receipts int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&after))
@@ -140,8 +139,7 @@ func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, unchanged.Checkpoint)
 	require.Equal(t, int64(1), unchanged.Pending)
-	_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER fail_mailbox_checkpoint`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DROP TRIGGER fail_mailbox_checkpoint`)
 	require.NoError(t, s.CommitMailboxOccurrence(ctx, j.ID, j.Claim, o, &p))
 	require.NoError(t, s.ValidateMetadata(ctx))
 	var original []byte
@@ -151,11 +149,9 @@ func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
 	changed.Location.RawSHA256 = fakeHash("ab")
 	raw, err := json.Marshal(changed)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, raw, j.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, raw, j.ID)
 	require.Error(t, s.ValidateMetadata(ctx), "occurrence and transfer location must agree exactly")
-	_, err = s.db.ExecContext(t.Context(), `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, original, j.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, original, j.ID)
 	var originalReceipt []byte
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT receipt_json FROM mailbox_transfer_receipts`).Scan(&originalReceipt))
 	for _, field := range []string{"hash", "size"} {
@@ -180,10 +176,8 @@ func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
 			require.Error(t, s.ValidateMetadata(ctx), "matching locations must still identify the retained EML target")
 		})
 	}
-	_, err = s.db.ExecContext(t.Context(), `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, original, j.ID)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE mailbox_transfer_receipts SET receipt_json=?`, originalReceipt)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, original, j.ID)
+	mustExec(t, s.db, `UPDATE mailbox_transfer_receipts SET receipt_json=?`, originalReceipt)
 	require.NoError(t, s.ValidateMetadata(ctx))
 }
 
@@ -227,8 +221,7 @@ func TestMailboxLabelTagsRemainAvailableWhileJobIsActive(t *testing.T) {
 			_, err = s.MailboxJob(ctx, c.Owner, request.ID)
 			require.ErrorIs(t, err, ErrNotFound)
 
-			tag, err := s.CreateTag(ctx, "Project")
-			require.NoError(t, err)
+			tag := mustTag(t, s, "Project")
 			request.Settings.LabelTags["Project"] = tag.ID
 			_, err = s.BeginMailboxJob(ctx, c.Owner, request)
 			require.NoError(t, err)
@@ -238,8 +231,7 @@ func TestMailboxLabelTagsRemainAvailableWhileJobIsActive(t *testing.T) {
 			require.NoError(t, err)
 			_, err = s.DeleteTag(ctx, tag.ID, tag.Revision)
 			require.ErrorIs(t, err, ErrMailboxConflict)
-			unrelated, err := s.CreateTag(ctx, "Unrelated")
-			require.NoError(t, err)
+			unrelated := mustTag(t, s, "Unrelated")
 			_, err = s.DeleteTag(ctx, unrelated.ID, unrelated.Revision)
 			require.NoError(t, err)
 

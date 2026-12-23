@@ -65,10 +65,8 @@ func buildNativeTextPDF(tb testing.TB, count int) ([]byte, document.PageSource, 
 		SHA256: hashBytes(data), Size: int64(len(data))}
 	frames := make([]document.PageFrameV1, count)
 	for index := range frames {
-		var err error
-		frames[index], err = document.NewPDFPageFrame(source, index+1,
+		frames[index] = mustPageFrame(tb, source, index+1,
 			[4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-		require.NoError(tb, err)
 	}
 	return data, source, frames
 }

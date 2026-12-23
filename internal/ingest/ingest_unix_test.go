@@ -75,8 +75,7 @@ func TestAddExplicitDirectorySymlinkPreservesSourceSpelling(t *testing.T) {
 	require.Len(t, rep.Failed, 1)
 	assert.Equal(t, filepath.Join(alias, "nested", "linked-notes.txt"), rep.Failed[0].Path)
 
-	node, err := ing.Store.NodeByPath(ctx, "/archive/Dropbox/nested/notes.txt")
-	require.NoError(t, err)
+	node := mustNodeAt(t, ing.Store, "/archive/Dropbox/nested/notes.txt")
 	assert.Equal(t, filepath.Join(alias, "nested", "notes.txt"), provenancePath(t, ing, node.ID))
 
 	// Re-running through the same user-facing spelling converges, and neither
@@ -112,8 +111,7 @@ func TestExplicitDirectorySymlinkWithTrailingSeparator(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, rep.Added)
 	assert.Empty(t, rep.Failed)
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/Dropbox/notes.txt")
-	require.NoError(t, err)
+	mustNodeAt(t, ing.Store, "/archive/Dropbox/notes.txt")
 }
 
 func TestExcludedBrokenRootSymlinkDoesNotResolve(t *testing.T) {

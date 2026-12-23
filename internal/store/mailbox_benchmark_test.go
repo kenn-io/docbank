@@ -19,8 +19,7 @@ func BenchmarkMailboxJobs(b *testing.B) {
 				b.Cleanup(func() { require.NoError(b, s.Close()) })
 				ctx := b.Context()
 				hash := fmt.Sprintf("%064x", 1)
-				_, err = s.CreateFile(ctx, s.RootID(), "source.mbox", hash, 128, "application/mbox")
-				require.NoError(b, err)
+				mustFile(b, s, s.RootID(), "source.mbox", hash, 128, "application/mbox")
 				container, err := s.BeginMailboxContainer(ctx, MailboxContainerRequest{
 					ID: "source", Owner: "synthetic-owner", SHA256: hash, Size: 128, Format: "mbox",
 				})

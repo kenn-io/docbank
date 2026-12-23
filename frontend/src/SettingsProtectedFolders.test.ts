@@ -64,16 +64,13 @@ afterEach(() => {
 describe("protected folders settings", () => {
   it("shows independently verified authority and protected content", async () => {
     verifyMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          enabled: true,
-          evidence,
-          protected_blobs: 3,
-          protected_bytes: 4096,
-          verified_blobs: 3,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+      Response.json({
+        enabled: true,
+        evidence,
+        protected_blobs: 3,
+        protected_bytes: 4096,
+        verified_blobs: 3,
+      }),
     );
 
     render(SettingsProtectedFolders, {
@@ -105,15 +102,12 @@ describe("protected folders settings", () => {
       else {
         statusMock.mockRejectedValueOnce(new Error("status unavailable"));
         verifyMock.mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              enabled: false,
-              protected_blobs: 0,
-              protected_bytes: 0,
-              verified_blobs: 0,
-            }),
-            { status: 200 },
-          ),
+          Response.json({
+            enabled: false,
+            protected_blobs: 0,
+            protected_bytes: 0,
+            verified_blobs: 0,
+          }),
         );
       }
 
@@ -137,29 +131,23 @@ describe("protected folders settings", () => {
   it("verifies again on request and reports each problem", async () => {
     verifyMock
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            enabled: true,
-            evidence,
-            protected_blobs: 1,
-            protected_bytes: 12,
-            verified_blobs: 1,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
+        Response.json({
+          enabled: true,
+          evidence,
+          protected_blobs: 1,
+          protected_bytes: 12,
+          verified_blobs: 1,
+        }),
       )
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            enabled: true,
-            evidence,
-            protected_blobs: 1,
-            protected_bytes: 12,
-            verified_blobs: 0,
-            problems: [{ hash: "c".repeat(64), problem: "corrupt" }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
+        Response.json({
+          enabled: true,
+          evidence,
+          protected_blobs: 1,
+          protected_bytes: 12,
+          verified_blobs: 0,
+          problems: [{ hash: "c".repeat(64), problem: "corrupt" }],
+        }),
       );
 
     render(SettingsProtectedFolders, {
@@ -184,16 +172,13 @@ describe("protected folders settings", () => {
     });
     verifyMock
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            enabled: true,
-            evidence,
-            protected_blobs: 3,
-            protected_bytes: 4096,
-            verified_blobs: 3,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
+        Response.json({
+          enabled: true,
+          evidence,
+          protected_blobs: 3,
+          protected_bytes: 4096,
+          verified_blobs: 3,
+        }),
       )
       .mockReturnValueOnce(refreshResponse);
 
@@ -220,21 +205,21 @@ describe("protected folders settings", () => {
 
   it("reports damaged authority after status fails", async () => {
     statusMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "audit authority is incomplete" }), {
-        status: 500,
-      }),
+      Response.json(
+        { detail: "audit authority is incomplete" },
+        {
+          status: 500,
+        },
+      ),
     );
     verifyMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          enabled: false,
-          protected_blobs: 0,
-          protected_bytes: 0,
-          verified_blobs: 0,
-          metadata_problems: ["audit scope chain does not match its head"],
-        }),
-        { status: 200 },
-      ),
+      Response.json({
+        enabled: false,
+        protected_blobs: 0,
+        protected_bytes: 0,
+        verified_blobs: 0,
+        metadata_problems: ["audit scope chain does not match its head"],
+      }),
     );
     render(SettingsProtectedFolders, {
       session: "short-lived",

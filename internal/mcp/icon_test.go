@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
@@ -18,7 +17,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/version"
 )
 
@@ -184,9 +182,7 @@ func TestMCPServerIconPreservesNearLimitDocumentPage(t *testing.T) {
 		{name: "icon identity", implementation: defaultImplementation()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-				return daemonconn.New(daemon.URL, "synthetic-key"), nil
-			}, func(*daemonconn.Connection) error { return nil })
+			lease := leaseTo(daemon.URL, "synthetic-key")
 			server := newServerWithOptionsAndDaemon(test.implementation, ServerOptions{}, lease)
 			raw := exchangeRaw(t, server, requestFor("tools/call", map[string]any{
 				"name": "list_documents", "arguments": map[string]any{"page_size": page.PageSize},

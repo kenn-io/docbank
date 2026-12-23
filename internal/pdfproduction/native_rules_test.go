@@ -91,8 +91,7 @@ func TestAlignThinRulesAllowWordMasks(t *testing.T) {
 				Action:   "redact",
 				Selector: redaction.Selector{Kind: "rectangle", MapSHA256: m.SHA256, Boxes: boxes},
 			}
-			resolved, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{decision}, QualifiedRecipe())
-			require.NoError(t, err)
+			resolved := mustResolve(t, m, []redaction.Decision{decision}, QualifiedRecipe())
 			keep := int64(strings.Index(m.Text, "KEEP"))
 			require.Len(t, resolved.Removed, 1)
 			require.LessOrEqual(t, resolved.Removed[0].Start, int64(secret))
@@ -298,15 +297,13 @@ func TestNativeInvisibleRectsFallBackTogetherAndRestore(t *testing.T) {
 	// black bar. Both must be refused together and restored cleanly.
 	content := "0 0 0 rg 72 660 228 1 re f 1 1 1 rg 72 700 100 30 re f 120 650 40 24 re f"
 	data := redactiontest.FontPDF(content, rulesFont, "")
-	frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+	frame := mustPageFrame(t, document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
 		SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
-	engine, err := NewPDFium(QualifiedRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, QualifiedRecipe())
 	defer func() { require.NoError(t, engine.Close()) }()
 	native, ok := engine.(*pdfiumEngine)
 	require.True(t, ok)
-	err = native.withInstanceContext(t.Context(), func(ctx context.Context, p pdfium.Pdfium) error {
+	err := native.withInstanceContext(t.Context(), func(ctx context.Context, p pdfium.Pdfium) error {
 		doc, err := p.OpenDocument(&requests.OpenDocument{File: &data})
 		require.NoError(t, err)
 		defer func() {
@@ -352,15 +349,13 @@ func TestNativeInvisibleRectsFallBackTogetherAndRestore(t *testing.T) {
 
 func TestNativeRulesFallBackTogetherWhenInkEscapesTheirBoxes(t *testing.T) {
 	data := redactiontest.FontPDF("0.4 w 72 750 m 300 750 l S 72 650 228 0.75 re f", rulesFont, "")
-	frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+	frame := mustPageFrame(t, document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
 		SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
-	engine, err := NewPDFium(QualifiedRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, QualifiedRecipe())
 	defer func() { require.NoError(t, engine.Close()) }()
 	native, ok := engine.(*pdfiumEngine)
 	require.True(t, ok)
-	err = native.withInstanceContext(t.Context(), func(ctx context.Context, p pdfium.Pdfium) error {
+	err := native.withInstanceContext(t.Context(), func(ctx context.Context, p pdfium.Pdfium) error {
 		doc, err := p.OpenDocument(&requests.OpenDocument{File: &data})
 		require.NoError(t, err)
 		defer func() {
@@ -407,15 +402,13 @@ func TestNativeRulesFallBackTogetherWhenInkEscapesTheirBoxes(t *testing.T) {
 
 func TestNativeStrokedFrameChecksOnlyEdgeStripsNotInterior(t *testing.T) {
 	data := redactiontest.FontPDF("0.75 w 72 650 200 30 re S", rulesFont, "")
-	frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+	frame := mustPageFrame(t, document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
 		SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
-	engine, err := NewPDFium(QualifiedRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, QualifiedRecipe())
 	defer func() { require.NoError(t, engine.Close()) }()
 	native, ok := engine.(*pdfiumEngine)
 	require.True(t, ok)
-	err = native.withInstanceContext(t.Context(), func(ctx context.Context, p pdfium.Pdfium) error {
+	err := native.withInstanceContext(t.Context(), func(ctx context.Context, p pdfium.Pdfium) error {
 		doc, err := p.OpenDocument(&requests.OpenDocument{File: &data})
 		require.NoError(t, err)
 		defer func() {
@@ -516,15 +509,13 @@ func roundedRectPath(x, y, w, h, rBL, rBR, rTR, rTL float64) string {
 
 func TestNativeRoundedFrameChecksOnlyPerimeterStripsNotInterior(t *testing.T) {
 	data := redactiontest.FontPDF("0.75 w "+roundedRectPath(72, 650, 200, 30, 8, 8, 8, 8)+" S", rulesFont, "")
-	frame, err := document.NewPDFPageFrame(document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
+	frame := mustPageFrame(t, document.PageSource{VersionID: "00000000-0000-4000-8000-000000000001",
 		SHA256: sum(data), Size: int64(len(data))}, 1, [4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-	require.NoError(t, err)
-	engine, err := NewPDFium(QualifiedRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, QualifiedRecipe())
 	defer func() { require.NoError(t, engine.Close()) }()
 	native, ok := engine.(*pdfiumEngine)
 	require.True(t, ok)
-	err = native.withInstanceContext(t.Context(), func(ctx context.Context, p pdfium.Pdfium) error {
+	err := native.withInstanceContext(t.Context(), func(ctx context.Context, p pdfium.Pdfium) error {
 		doc, err := p.OpenDocument(&requests.OpenDocument{File: &data})
 		require.NoError(t, err)
 		defer func() {
