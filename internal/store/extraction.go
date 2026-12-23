@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -510,16 +511,16 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 			}
 		}
 		// A copy can arrive after queue discovery. Choose the shared text under the writer lock.
-		original, htmlFailed := result, false
-		if exactLegacyResult && result.Status == ExtractionOK {
-			var err error
-			if htmlFailed, err = convertForHTMLCopiesTx(ctx, tx, &result); err != nil {
+		original, converted, htmlFailed := result, result, false
+		if exactLegacyResult {
+			html, err := convertForHTMLCopiesTx(ctx, tx, &converted)
+			if err != nil {
 				return err
 			}
-		}
-		if exactLegacyResult {
-			// A purge may name the text from before or after HTML conversion.
-			suppressed, err := extractionResultSuppressedTx(ctx, tx, original, result)
+			if html {
+				result, htmlFailed = converted, converted.Status == ExtractionFailed
+			}
+			suppressed, err := extractionResultSuppressedTx(ctx, tx, original, converted)
 			if err != nil {
 				return err
 			}
@@ -629,25 +630,21 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 	})
 }
 
-// convertForHTMLCopiesTx replaces the result's text with its visible text when
-// a current copy of the blob is an HTML file. It reports a failed conversion.
+// Check the converted form against purges even after a rename. Only publish it
+// when a current copy is HTML.
 func convertForHTMLCopiesTx(ctx context.Context, tx *sql.Tx, result *ExtractionResult) (bool, error) {
-	html, err := hasHTMLCopyTx(ctx, tx, result.BlobHash)
-	if err != nil {
-		return false, fmt.Errorf("checking HTML copies: %w", err)
-	}
-	if !html {
+	if result.Status != ExtractionOK {
 		return false, nil
 	}
 	if converted, err := htmltext.Convert(result.Text, htmltext.Options{}); err == nil {
 		result.Text = converted
-		return false, nil
+	} else {
+		result.Status, result.Text, result.Error = ExtractionFailed, "", "cannot extract HTML within conversion limits"
 	}
-	result.Status, result.Text, result.Error = ExtractionFailed, "", "cannot extract HTML within conversion limits"
-	return true, nil
+	return hasHTMLCopyTx(ctx, tx, result.BlobHash)
 }
 
-// A purged HTML copy still determines which text to check against the purge.
+// A purged HTML copy still identifies the shared bytes as HTML.
 func hasHTMLCopyTx(ctx context.Context, tx *sql.Tx, blobHash string) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT COALESCE(v.mime_type, '') FROM content_versions v
@@ -673,7 +670,7 @@ func hasHTMLCopyTx(ctx context.Context, tx *sql.Tx, blobHash string) (bool, erro
 // extractionResultSuppressedTx reports whether a purge covers any of one blob's
 // forms of a legacy extraction result.
 func extractionResultSuppressedTx(ctx context.Context, tx *sql.Tx, forms ...ExtractionResult) (bool, error) {
-	for _, form := range forms {
+	for _, form := range slices.Compact(forms) {
 		if form.Status != ExtractionOK {
 			continue
 		}
