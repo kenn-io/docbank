@@ -9,11 +9,13 @@ import (
 	"slices"
 	"time"
 
+	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"github.com/spf13/cobra"
 
 	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
@@ -256,14 +258,19 @@ func scheduledBackups(ctx context.Context, rec kitdaemon.RuntimeRecord) (active,
 	if err != nil {
 		return false, false
 	}
+	defer func() { _ = connection.Close() }()
+	return readBackupStatus(ctx, connection.BackupSchedule, connection.API().GetSettings)
+}
+
+func readBackupStatus(ctx context.Context, getSchedule func(context.Context) (api.BackupSchedule, error), getSettings func(context.Context, ...runtime.RequestEditorFn) (*apiclient.GetSettingsResponse, error)) (active, known bool) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer func() { cancel(); _ = connection.Close() }()
-	schedule, err := connection.BackupSchedule(ctx)
+	defer cancel()
+	schedule, err := getSchedule(ctx)
 	if err != nil || schedule.EffectiveIntervalSeconds <= 0 {
 		return false, err == nil
 	}
 	// A restored vault can have an interval but no backup folder on this machine.
-	settings, err := connection.API().GetSettings(ctx)
+	settings, err := getSettings(ctx)
 	if err != nil || settings == nil {
 		return false, false
 	}

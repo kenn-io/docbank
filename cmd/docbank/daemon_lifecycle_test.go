@@ -15,10 +15,11 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	oapi "github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -27,6 +28,7 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 )
@@ -762,34 +764,30 @@ func TestDaemonStatusUnavailableSchedule(t *testing.T) {
 	assert.NotContains(t, status, "idle_timeout")
 }
 
-func TestStartOutputBoundsStalledBackupReads(t *testing.T) {
-	for _, stalled := range []string{"/api/v1/backup/schedule", "/api/v1/settings"} {
+func TestReadBackupStatusBoundsStalledReads(t *testing.T) {
+	for _, stalled := range []string{"schedule", "settings"} {
 		t.Run(stalled, func(t *testing.T) {
-			var reached atomic.Bool
-			setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case stalled:
-					reached.Store(true)
-					<-r.Context().Done()
-				case "/api/v1/backup/schedule":
-					w.Header().Set("Content-Type", "application/json")
-					w.Header().Set("ETag", `"1"`)
-					assert.NoError(t, json.MarshalWrite(w, api.BackupSchedule{EffectiveIntervalSeconds: 3600, EffectiveKeepLast: 1, Revision: 1}))
-				default:
-					http.NotFound(w, r)
+			synctest.Test(t, func(t *testing.T) {
+				getSchedule := func(ctx context.Context) (api.BackupSchedule, error) {
+					if stalled == "schedule" {
+						<-ctx.Done()
+						return api.BackupSchedule{}, ctx.Err()
+					}
+					time.Sleep(time.Second)
+					return api.BackupSchedule{EffectiveIntervalSeconds: 3600, EffectiveKeepLast: 1}, nil
 				}
+				getSettings := func(ctx context.Context, _ ...oapi.RequestEditorFn) (*apiclient.GetSettingsResponse, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				start := time.Now()
+				active, known := readBackupStatus(ctx, getSchedule, getSettings)
+				assert.Equal(t, 5*time.Second, time.Since(start))
+				assert.False(t, active)
+				assert.False(t, known)
 			})
-			records, err := daemonconn.RuntimeStore(os.Getenv("DOCBANK_HOME")).List()
-			require.NoError(t, err)
-			require.Len(t, records, 1)
-			records[0].Metadata[daemonconn.MetaIdleTimeout] = "30m0s"
-			// Only ends a hang; the command's own limit must end the read first.
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
-			out := startOutput(ctx, records[0])
-			require.NoError(t, ctx.Err(), "the stalled read was not bounded")
-			assert.True(t, reached.Load())
-			assert.Contains(t, out, "Idle exit unknown")
 		})
 	}
 }
