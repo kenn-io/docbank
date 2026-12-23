@@ -257,7 +257,7 @@ func WriteLoadFileExport(ctx context.Context, catalog *store.Store, blobs *blob.
 		if batesMember, ok := batesMembers[member.OccurrenceID]; ok {
 			entry.BatesPages = batesMember.pageMap
 		}
-		record, roles, files, images, entries, err := buildLoadFileRecord(ctx, blobs, exportProfile, profile,
+		record, roles, files, images, entries, err := buildLoadFileRecord(ctx, catalog, blobs, exportProfile, profile,
 			member, entry, recordLabels, loadFileName, batesMembers[member.OccurrenceID])
 		if err != nil {
 			return result, err
@@ -501,7 +501,7 @@ func exportCustodian(value store.CustodianAssignment) LoadFileExportCustodian {
 		RawLabel: value.RawLabel, Rank: value.Rank, Basis: value.Basis, SourceRef: value.SourceRef}
 }
 
-func buildLoadFileRecord(ctx context.Context, blobs *blob.Store, exportProfile loadfile.ExportProfile,
+func buildLoadFileRecord(ctx context.Context, catalog *store.Store, blobs *blob.Store, exportProfile loadfile.ExportProfile,
 	profile loadfile.Profile, member store.CollectionSnapshotMember, crosswalk LoadFileExportMember,
 	labels []LoadFileExportLabel, loadFileName string, bates batesLoadFileMember,
 ) (loadfile.Record, []LoadFileExportRole, []loadfile.FileRef, []loadfile.ImageRef, []loadFileArchiveEntry, error) {
@@ -535,7 +535,11 @@ func buildLoadFileRecord(ctx context.Context, blobs *blob.Store, exportProfile l
 		extension := safeExportExtension(member.DisplayName, ".bin")
 		if rep != nil {
 			hash, size = rep.BlobSHA256, rep.Size
-			extension = exportMediaExtension(rep.MediaType, extension)
+			original, err := catalog.PackageSourcePath(ctx, rep.ContentVersionID)
+			if err != nil {
+				return loadfile.Record{}, nil, nil, nil, nil, err
+			}
+			extension = safeExportExtension(original, exportMediaExtension(rep.MediaType, extension))
 		}
 		relPath := "NATIVE/" + crosswalk.DocumentID + extension
 		values[9] = loadFileExportVolume + "/" + relPath

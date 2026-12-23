@@ -120,6 +120,26 @@ func TestLoadFileExportUsesFrozenPDFAndSelectedPages(t *testing.T) {
 	}
 }
 
+func TestLoadFileExportNativeUsesImportedExtension(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	content := []byte("item,count\napples,3\n")
+	source := buildPackageImportFixture(t, sqlitePackageImportCatalog, 1, false, false, false, "inventory.CSV", content)
+	worker, err := NewPackageImportWorker(source.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(ctx)
+	require.NoError(t, err)
+	pkg := mustPackage(t, source)
+	var archive bytes.Buffer
+	_, err = WriteLoadFileExport(ctx, source.Catalog, source.Blobs, LoadFileExportRequest{
+		SnapshotID: pkg.SnapshotID, ProfileID: "export-csv-natives-v1",
+	}, &archive)
+	require.NoError(t, err)
+	const native = "VOL001/NATIVE/DOC000001.csv"
+	require.Contains(t, string(readLoadFileZIPEntry(t, archive.Bytes(), "VOL001/DATA.CSV")), native)
+	require.Equal(t, content, readLoadFileZIPEntry(t, archive.Bytes(), native))
+}
+
 func TestLoadFileExportNativeRequiresWholeDocument(t *testing.T) {
 	t.Parallel()
 	for _, pages := range [][]int{{3, 6, 8}, {1, 2, 3, 4, 5, 6, 7, 8}} {
