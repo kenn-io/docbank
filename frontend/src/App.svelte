@@ -205,6 +205,7 @@
     visibleSnapshotOverlay,
   } from "./snapshotOverlays.js";
   import { MissingTagError } from "./snapshotState.js";
+  import { queryErrorCodes, querySelection } from "./queryPreview.js";
   import { SnapshotWorkspace, type SnapshotActionChoice } from "./snapshotWorkspace.svelte.js";
   import { type SnapshotOptions, type SnapshotRow } from "./snapshots.js";
   import {
@@ -5781,6 +5782,20 @@
                 {:else if snapshot.state.error instanceof MissingTagError}
                   <div class="banner error" data-kit-tone="danger" role="alert">
                     {snapshot.state.error.message}
+                  </div>
+                {:else if snapshot.state.error instanceof APIError && queryErrorCodes.has(snapshot.state.error.code)}
+                  {@const text = snapshot.state.query?.text ?? ""}
+                  {@const span = querySelection(text, snapshot.state.error.position)}
+                  <div class="banner error rejected-search" data-kit-tone="danger" role="alert">
+                    <span>This search can't run: {snapshot.state.error.message}</span>
+                    {#if span}
+                      <!-- An empty span, such as a missing ")", still shows where it is. -->
+                      <code
+                        >{text.slice(0, span.start)}<mark
+                          >{text.slice(span.start, span.end) || "\u00a0"}</mark
+                        >{text.slice(span.end)}</code
+                      >
+                    {/if}
                   </div>
                 {:else}
                   <LoadError

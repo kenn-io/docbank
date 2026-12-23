@@ -697,6 +697,18 @@ it("drops a Sort by change that a saved search replaced", async () => {
   expect(localStorage.getItem("docbank.fileListSort")).toBeNull();
 });
 
+async function runRejectedSearch(query: object, problem: object, status: number) {
+  const fetch = startWithFolder(canonicalQuery(parseQuery(JSON.stringify(query))));
+  const backend = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input, init) =>
+    String(input) === "/api/v1/workspace/queries"
+      ? Response.json(problem, { status })
+      : backend(input, init),
+  );
+  await fireEvent.click(await screen.findByRole("button", { name: "Searches" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Run Newest" }));
+}
+
 it.each([
   [
     { text: "", filters: { tag_ids: [tagID] } },
@@ -722,23 +734,52 @@ it.each([
 ] as const)(
   "says how to fix a saved search whose tag is missing: %j",
   async (query, position, message) => {
-    const fetch = startWithFolder(canonicalQuery(parseQuery(JSON.stringify(query))));
-    const backend = fetch.getMockImplementation()!;
-    fetch.mockImplementation(async (input, init) => {
-      if (String(input) === "/api/v1/workspace/queries")
-        return Response.json(
-          {
-            code: "invalid_query",
-            detail: `unknown tag reference: ${position ? "legal" : tagID}`,
-            position,
-          },
-          { status: 422 },
-        );
-      return backend(input, init);
-    });
-    await fireEvent.click(await screen.findByRole("button", { name: "Searches" }));
-    await fireEvent.click(await screen.findByRole("button", { name: "Run Newest" }));
+    await runRejectedSearch(
+      query,
+      {
+        code: "invalid_query",
+        detail: `unknown tag reference: ${position ? "legal" : tagID}`,
+        position,
+      },
+      422,
+    );
     expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  },
+);
+
+it.each([
+  [
+    { text: "date:2025-07", syntax: "advanced" },
+    {
+      status: 400,
+      code: "invalid_date",
+      detail: '"2025-07" is not a real calendar day; write an existing date as YYYY-MM-DD',
+      position: { offset: 0, end: 12 },
+    },
+    "date:2025-07",
+  ],
+  [
+    { text: "(é OR receipt", syntax: "advanced" },
+    {
+      status: 422,
+      code: "invalid_query",
+      detail: "group is missing a closing parenthesis",
+      position: { offset: 14, end: 14 },
+    },
+    "\u00a0",
+  ],
+  [
+    { text: "", filters: { collection_ids: [tagID] } },
+    { status: 422, code: "invalid_query", detail: "unknown collection reference" },
+    undefined,
+  ],
+] as const)(
+  "says why the daemon rejected a search: %j",
+  async (query, { status, ...problem }, marked) => {
+    await runRejectedSearch(query, problem, status);
+    const reason = await screen.findByText(`This search can't run: ${problem.detail}`);
+    expect(reason.closest('[role="alert"]')!.querySelector("mark")?.textContent).toBe(marked);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   },
 );
