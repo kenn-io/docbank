@@ -1981,7 +1981,7 @@ seconds, while `--json` preserves full-precision timestamps.
 default. Pass `--run` to permanently delete them, making their blobs `gc`
 candidates unless referenced elsewhere. `--older-than` accepts Go durations
 such as `12h` or `30m` plus a day suffix such as `30d`, and rejects negative
-ages. Without `--older-than`, every trash root is eligible.
+and empty ages. Without `--older-than`, every trash root is eligible.
 
 `list --json` emits `{"items": [...]}`. `empty --json` emits the same typed
 dry-run or execution report as the HTTP API: `candidate_roots`,

@@ -155,6 +155,48 @@ func TestRunProcessDistinguishesUsageAndMissingNodes(t *testing.T) {
 	assert.Contains(t, stderr.String(), "unknown flag: --version")
 }
 
+// A mistaken argument is refused with the documented exit code and changes nothing.
+func TestRunProcessRefusesMistakenArguments(t *testing.T) {
+	_ = setupVaultHome(t)
+	for _, args := range [][]string{
+		{"document", "add", writeSourceFile(t, "keep.txt", "first"), writeSourceFile(t, "old.txt", "old")},
+		{"document", "put", writeSourceFile(t, "second.txt", "second"), "/inbox/keep.txt"},
+		{"document", "remove", "/inbox/old.txt"},
+	} {
+		_, err := runCLI(t, args...)
+		require.NoError(t, err, args)
+	}
+	state := func() (all string) {
+		for _, args := range [][]string{
+			{"document", "tree", "/"},
+			{"document", "versions", "list", "/inbox/keep.txt", "--json"},
+			{"trash", "list", "--json"},
+		} {
+			out, err := runCLI(t, args...)
+			require.NoError(t, err, args)
+			all += out
+		}
+		return all
+	}
+	before := state()
+	require.Contains(t, before, "old.txt")
+
+	for _, tc := range []struct {
+		args []string
+		code int
+	}{
+		{[]string{"trash", "empty", "--older-than", "", "--run"}, exitUsage},
+		{[]string{"document", "versions", "prune", "/inbox/keep.txt", "--older-than", "", "--keep-newest", "1", "--run"}, exitUsage},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			resetFlags(rootCmd)
+			var out, diag bytes.Buffer
+			assert.Equal(t, tc.code, runProcess(tc.args, &out, &diag), diag.String())
+			assert.Equal(t, before, state())
+		})
+	}
+}
+
 func TestRunProcessRequiredFlagErrorsAreUsage(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	resetFlags(rootCmd)
