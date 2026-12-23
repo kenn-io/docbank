@@ -593,9 +593,6 @@ func (s *Store) RenditionJobWaiterByID(ctx context.Context, id string) (Renditio
 // run before any workers start. A local lock can't exclude other PostgreSQL
 // clients. Leave provider state intact for ClaimRenditionJob's replay checks.
 func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Time) error {
-	if s.postgresSchema != "" {
-		return nil
-	}
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			UPDATE rendition_jobs SET lease_expires_at=$1
@@ -658,9 +655,13 @@ func (s *Store) ClaimRenditionJob(
 				return ErrRenditionJobLeaseHeld
 			}
 			if renditionJobProviderBoundaryAmbiguous(phase, providerStarted, resume.Valid) {
-				// Photo descriptions, local text, and durable worker jobs can safely run again.
+				// Photo descriptions, synchronous readers, and durable worker jobs can run again without a resume handle.
 				var repeatable bool
-				if err := tx.QueryRowContext(ctx, `SELECT `+metadataJSONDialect{s.postgresSchema != ""}.text("execution_identity_json", "upload.input_kind")+`='derived_upload' OR `+metadataJSONDialect{s.postgresSchema != ""}.text("execution_identity_json", "authorization.provider_id")+` IN ('`+document.PDFTextProviderID+`','`+document.WorkerProviderID+`') FROM rendition_jobs WHERE job_id=$1`, jobID).Scan(&repeatable); err != nil {
+				dialect := metadataJSONDialect{s.postgresSchema != ""}
+				if err := tx.QueryRowContext(ctx, `SELECT `+dialect.text("execution_identity_json", "upload.input_kind")+`='derived_upload'
+					OR `+dialect.text("execution_identity_json", "authorization.provider_id")+` IN ($1,$2,$3,$4,$5)
+					FROM rendition_jobs WHERE job_id=$6`, document.PDFTextProviderID, document.WorkerProviderID,
+					document.MistralOCRProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID, jobID).Scan(&repeatable); err != nil {
 					return fmt.Errorf("reading rendition job input kind: %w", err)
 				}
 				if repeatable {

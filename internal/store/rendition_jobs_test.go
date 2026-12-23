@@ -551,6 +551,9 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 		provider   string
 	}{
 		{"missing handle", false, ""}, {"durable handle", true, ""}, {"local PDF", false, document.PDFTextProviderID}, {"worker", false, document.WorkerProviderID},
+		{"Mistral OCR", false, document.MistralOCRProviderID},
+		{"PDF pages", false, document.PDFPagesProviderID},
+		{"image understanding", false, document.ImageUnderstandingProviderID},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := open(t)
@@ -558,6 +561,12 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 			profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
 				if test.provider != "" {
 					profile.Rendition.Descriptor.ID = test.provider
+					switch test.provider {
+					case document.PDFPagesProviderID:
+						profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
+					case document.ImageUnderstandingProviderID:
+						profile.Rendition.AdapterContract = document.ImageUnderstandingAdapterContract
+					}
 				}
 			})
 			request := renditionJobTestRequest(versions[0], profile)
@@ -572,22 +581,27 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 					t.Context(), claim, "provider-issued-handle", now.Add(2*time.Second)))
 			}
 
+			retryAt := now.Add(2 * time.Minute)
+			if s.postgresSchema == "" {
+				retryAt = now.Add(2 * time.Second)
+				require.NoError(t, s.ExpireInterruptedRenditionLeases(t.Context(), retryAt))
+			}
 			reclaimed, err := s.ClaimRenditionJob(
-				t.Context(), job.ID, "worker-b", now.Add(2*time.Minute), time.Minute)
+				t.Context(), job.ID, "worker-b", retryAt, time.Minute)
 			if test.checkpoint {
 				require.NoError(t, err)
 				assert.Equal(t, "provider-issued-handle", reclaimed.ResumeHandle)
 				assert.Equal(t, int64(2), reclaimed.Epoch)
 				return
 			}
-			if test.provider == document.PDFTextProviderID || test.provider == document.WorkerProviderID {
+			if test.provider != "" {
 				require.NoError(t, err)
 				require.Equal(t, RenditionPhaseQueued, reclaimed.Phase)
 				require.Empty(t, reclaimed.ResumeHandle)
-				work, err := s.RenditionJobWorkByClaim(t.Context(), reclaimed, now.Add(2*time.Minute))
+				work, err := s.RenditionJobWorkByClaim(t.Context(), reclaimed, retryAt)
 				require.NoError(t, err)
-				require.Nil(t, work.ExecutionSnapshot, "a repeated local call needs fresh authorization")
-				_, err = s.BeginRenditionProvider(t.Context(), reclaimed, waiter.ID, now.Add(2*time.Minute), renditionJobTestSnapshot(request))
+				require.Nil(t, work.ExecutionSnapshot, "a repeated call needs fresh authorization")
+				_, err = s.BeginRenditionProvider(t.Context(), reclaimed, waiter.ID, retryAt, renditionJobTestSnapshot(request))
 				require.NoError(t, err)
 				current, err := s.RenditionJobByID(t.Context(), job.ID)
 				require.NoError(t, err)
@@ -601,27 +615,6 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 			assert.Equal(t, RenditionFailureAmbiguous, current.FailureCode)
 		})
 	}
-}
-
-func TestRenditionJobRestartBeforeLeaseExpiry(t *testing.T) {
-	t.Parallel()
-	s, versions := newRenditionCatalogFixture(t)
-	profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
-		profile.Rendition.Descriptor.ID = document.WorkerProviderID
-	})
-	request := renditionJobTestRequest(versions[0], profile)
-	request.ExecutionIdentity.Authorization.ProviderID = document.WorkerProviderID
-	job, waiter := queueRendition(t, s, request)
-	claim, now := claimRendition(t, s, job.ID, "daemon-rendition-worker-0")
-	beginRendition(t, s, claim, waiter.ID, request, now)
-	restart := now.Add(2 * time.Second)
-	require.NoError(t, s.ExpireInterruptedRenditionLeases(t.Context(), restart))
-	reclaimed, found, err := s.ClaimNextRenditionJob(t.Context(), claim.Owner, restart, time.Minute)
-	require.NoError(t, err)
-	require.True(t, found)
-	require.Equal(t, job.ID, reclaimed.JobID)
-	require.Equal(t, claim.Epoch+1, reclaimed.Epoch)
-	require.Equal(t, RenditionPhaseQueued, reclaimed.Phase)
 }
 
 func TestRenditionJobsQuarantineProviderStartedWorkInQueuedPhase(t *testing.T) {
