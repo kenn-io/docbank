@@ -18,9 +18,10 @@ export class MissingTagError extends APIError {
     const id = cause.message.slice(missingTagPrefix.length);
     const key = query.filters.exclude_tag_ids?.includes(id) ? "exclude_tag_ids" : "tag_ids";
     super(
-      span
-        ? `This search uses a tag that was deleted or renamed. In the search box, remove or replace “${field}${query.text.slice(span.start, span.end)}”, then search again.`
-        : `This search filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${id}" in "${key}" in Filters JSON.`,
+      (span
+        ? `This search can't run because “${field}${query.text.slice(span.start, span.end)}” uses a tag that was deleted or renamed. In the search box, replace it with another tag, or remove it and any AND, OR, or NOT joining it.`
+        : `This search can't run because it filters by a tag that was deleted. Choose Filter, open More, and remove or replace only "${id}" in "${key}" in Filters JSON.`) +
+        " In Searches, also fix any saved search that uses this tag (Rename, then Edit as JSON), or it will fail again.",
       cause.status,
       cause.code,
       cause.position,
