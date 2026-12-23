@@ -187,13 +187,19 @@ func RebuildDocumentEvents(ctx context.Context, catalog *store.Store) error {
 	// retry remaining targets individually so one bad record cannot block its peers.
 	for after := ""; ; {
 		targets, err := backfill.List(ctx, after, backfill.Page)
-		if err != nil || len(targets) == 0 || publishRestorePage(ctx, catalog, targets) != nil {
+		if err != nil {
+			return err
+		}
+		if len(targets) == 0 {
+			break
+		}
+		if publishRestorePage(ctx, catalog, targets) != nil {
+			if err := backfill.Run(ctx); err != nil {
+				return err
+			}
 			break
 		}
 		after = backfill.Key(targets[len(targets)-1])
-	}
-	if err := backfill.Run(ctx); err != nil {
-		return err
 	}
 	coverage, err := catalog.DocumentEventRebuildCoverage(ctx)
 	if err != nil {

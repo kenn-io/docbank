@@ -343,12 +343,11 @@ func TestPublishDocumentEventPageRollsBackStaleTarget(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	fingerprint := fakeHash("f1")
+	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, fingerprint))
 	var page []DocumentEventPublication
 	for _, seed := range []string{"a1", "b2"} {
 		version, target := ingestDocumentEventTarget(t, s, seed+".txt", seed)
-		require.NoError(t, s.EnsureDocumentEventRecipe(ctx, fingerprint))
-		canonical, _, err := document.MarshalDocumentEventsV1(documentEventRecord(t, s.VaultID(), version.ID, seed))
-		require.NoError(t, err)
+		canonical := mustMarshalDocumentEvents(t, documentEventRecord(t, s.VaultID(), version.ID, seed))
 		page = append(page, DocumentEventPublication{
 			Target: target, InputsSHA256: requireDocumentEventInputsSHA256(t, s, target), Canonical: canonical,
 		})
