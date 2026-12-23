@@ -1087,7 +1087,8 @@ func TestPushChecksTrashedCursorBeforeReading(t *testing.T) {
 		read = true
 		return errors.New("unexpected source read")
 	}
-	p := &pusher{connection: f.connection, opts: options(dir), report: &pushReport{}, trashed: map[string]struct{}{}, cursors: cursors}
+	p := &pusher{connection: f.connection, opts: options(dir), report: &pushReport{}, trashed: map[string]struct{}{}}
+	p.setCursors(cursors)
 	_, err = p.push(t.Context(), ingest.FolderFile{Ref: "a.txt", File: file, Info: info, Progress: progress})
 	require.ErrorIs(t, err, store.ErrPushSourceTrashed)
 	require.False(t, read, "the trash refusal must precede hashing")
@@ -1534,4 +1535,31 @@ func TestPushTreatsBothUnicodeFormsAsOneSource(t *testing.T) {
 			assert.Contains(t, tc.kept, readNode(t, f, cursors[0].NodeID))
 		})
 	}
+}
+
+// Stored sources from before this rule can hold two spellings of one name.
+func TestPushSourceRefWithSeveralSpellings(t *testing.T) {
+	t.Parallel()
+	const composed, decomposed, mixed = "\u00e9\u00e9.txt", "e\u0301e\u0301.txt", "\u00e9e\u0301.txt"
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, mixed), []byte("one"), 0o600))
+	info, err := os.Lstat(filepath.Join(dir, mixed))
+	require.NoError(t, err)
+	p := &pusher{opts: options(dir), claims: map[string]string{}}
+
+	p.setCursors(map[string]api.PushSourceCursor{composed: {NodeID: 7}, decomposed: {NodeID: 8}})
+	_, err = p.sourceRef(ingest.FolderFile{Ref: mixed, Info: info})
+	require.ErrorContains(t, err, "separate documents")
+	ref, err := p.sourceRef(ingest.FolderFile{Ref: decomposed, Info: info})
+	require.NoError(t, err)
+	assert.Equal(t, decomposed, ref)
+
+	// Push skips links, so one left at the stored name is not a second file.
+	if err := os.Symlink(mixed, filepath.Join(dir, composed)); err != nil {
+		t.Skipf("cannot create a link beside the file here: %v", err)
+	}
+	p.setCursors(map[string]api.PushSourceCursor{composed: {NodeID: 7}})
+	ref, err = p.sourceRef(ingest.FolderFile{Ref: mixed, Info: info})
+	require.NoError(t, err)
+	assert.Equal(t, composed, ref)
 }

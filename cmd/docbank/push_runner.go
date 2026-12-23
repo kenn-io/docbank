@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 	"uuid"
@@ -97,8 +97,8 @@ type pusher struct {
 	opts       pushOptions
 	report     *pushReport
 	cursors    map[string]api.PushSourceCursor
-	forms      map[string]string // NFC form to a cursor's reference that is not NFC.
-	claims     map[string]string // Cursor reference to the file in another form that uses it.
+	forms      map[string][]string // NFC form to the cursor references that spell it.
+	claims     map[string]string   // Cursor reference to the file in another form that uses it.
 	cursorScan uint64
 	cursorErr  error
 	runScan    uint64
@@ -136,7 +136,7 @@ func (p *pusher) refreshCursors(ctx context.Context, scan uint64) error {
 }
 
 func (p *pusher) setCursors(cursors map[string]api.PushSourceCursor) {
-	p.cursors, p.forms = cursors, map[string]string{}
+	p.cursors, p.forms = cursors, map[string][]string{}
 	for ref := range cursors {
 		p.addForm(ref)
 	}
@@ -144,8 +144,8 @@ func (p *pusher) setCursors(cursors map[string]api.PushSourceCursor) {
 
 func (p *pusher) addForm(ref string) {
 	form := norm.NFC.String(ref)
-	if prior, ok := p.forms[form]; form != ref && (!ok || ref < prior) {
-		p.forms[form] = ref
+	if !slices.Contains(p.forms[form], ref) {
+		p.forms[form] = append(p.forms[form], ref)
 	}
 }
 
@@ -159,13 +159,14 @@ func (p *pusher) sourceRef(file ingest.FolderFile) (string, error) {
 	if _, ok := p.cursors[file.Ref]; ok {
 		return file.Ref, nil
 	}
-	ref := norm.NFC.String(file.Ref)
-	if _, ok := p.cursors[ref]; !ok {
-		ref = cmp.Or(p.forms[ref], file.Ref)
+	stored := p.forms[norm.NFC.String(file.Ref)]
+	if len(stored) == 0 {
+		return file.Ref, nil
 	}
-	if ref == file.Ref {
-		return ref, nil
+	if len(stored) > 1 {
+		return "", errors.New("this name is stored in more than one Unicode form, as separate documents; rename the file to push it as a new one")
 	}
+	ref := stored[0]
 	for _, other := range []string{ref, p.claims[ref]} {
 		if other == "" || other == file.Ref {
 			continue
@@ -174,6 +175,7 @@ func (p *pusher) sourceRef(file ingest.FolderFile) (string, error) {
 		info, err := os.Lstat(filepath.Join(p.opts.Folder.Source, filepath.FromSlash(other)))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
+		case err == nil && !info.Mode().IsRegular(): // Push skips links and folders.
 		case err != nil:
 			return "", &ingest.SourceAccessError{Err: fmt.Errorf("checking for a second copy of this name: %w", err)}
 		case !os.SameFile(info, file.Info):
