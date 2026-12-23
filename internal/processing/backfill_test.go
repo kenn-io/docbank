@@ -586,21 +586,18 @@ func TestBackfillWakesAfterIdleAndBatchesArrivals(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		wake := make(chan struct{}, 1)
-		var scans, revision int
-		lane := Backfill[string]{Name: "pdf", Page: 50, IdleDelay: time.Second, Wake: wake,
-			WriteRevision: func() uint64 { return uint64(revision) },
-			List:          func(context.Context, string, int) ([]string, error) { scans++; return nil, nil },
-			Key:           func(s string) string { return s }, Process: func(context.Context, string) error { return nil }}
+		var batch batchScan
+		lane := batch.lane(wake)
 		go func() { _ = lane.Run(ctx) }()
-		time.Sleep(1500 * time.Millisecond)
-		revision++
+		synctest.Wait()
+		batch.revision.Add(1)
 		wake <- struct{}{}
 		synctest.Wait()
-		require.Equal(t, 2, scans)
+		require.Equal(t, 2, int(batch.scans.Load()))
 
 		for i := range 4 {
 			time.Sleep(200 * time.Millisecond)
-			revision++ // Unrelated writes change the revision without signaling.
+			batch.revision.Add(1) // Unrelated writes change the revision without signaling.
 			if i%2 == 1 {
 				select {
 				case wake <- struct{}{}:
@@ -608,10 +605,32 @@ func TestBackfillWakesAfterIdleAndBatchesArrivals(t *testing.T) {
 				}
 			}
 			synctest.Wait()
-			require.Equal(t, 2, scans)
+			require.Equal(t, 2, int(batch.scans.Load()))
 		}
 		time.Sleep(200 * time.Millisecond)
 		synctest.Wait()
-		require.Equal(t, 3, scans)
+		require.Equal(t, 3, int(batch.scans.Load()))
 	})
+}
+
+type batchScan struct {
+	revision atomic.Uint64
+	scans    atomic.Int32
+}
+
+func (b *batchScan) lane(wake <-chan struct{}) Backfill[string] {
+	return Backfill[string]{
+		Name: "pdf", Page: 50, IdleDelay: time.Second, Wake: wake,
+		WriteRevision: b.revision.Load,
+		List: func(_ context.Context, cursor string, _ int) ([]string, error) {
+			if cursor == "" {
+				if b.scans.Add(1) == 2 {
+					return []string{"pdf"}, nil
+				}
+			}
+			return nil, nil
+		},
+		Key:     func(s string) string { return s },
+		Process: func(context.Context, string) error { return nil },
+	}
 }

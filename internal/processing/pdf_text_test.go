@@ -133,7 +133,6 @@ func TestPDFTextBackfillRetainsPages(t *testing.T) {
 			require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], nil))
 			data := mediatest.PDFTextPages(test.pages, false)
 			node := replacePDFSource(t, fixture, data)
-
 			setup := &PDFTextRunner{Service: service}
 			items, err := setup.targets(t.Context(), "", 50)
 			require.NoError(t, err)
@@ -141,8 +140,9 @@ func TestPDFTextBackfillRetainsPages(t *testing.T) {
 			pending, err := setup.Pending(t.Context())
 			require.NoError(t, err)
 			require.True(t, pending)
+			queued := fixture.catalog.RenditionQueued()
 			require.NoError(t, setup.process(t.Context(), items[0]))
-			require.Len(t, fixture.catalog.RenditionQueued(), 1)
+			require.Len(t, queued, 1)
 			runPDFTextWorker(t, service)
 			active := service.profiles[name]
 			view, err := fixture.catalog.ResolveRenditionText(t.Context(), store.RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, SourceSize: node.Size, ProfileFingerprint: active.record.Fingerprint})

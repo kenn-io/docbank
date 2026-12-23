@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -150,14 +151,14 @@ func TestIngestFileIdempotency(t *testing.T) {
 	ing, err := s.BeginIngest(ctx, "cli", "/src/docs")
 	require.NoError(t, err)
 
-	// First import.
+	wake := s.PDFAdded()
 	n1, added, err := s.IngestFile(ctx, ing, s.RootID(),
 		"report.pdf", fakeHash("a1"), 10, "application/pdf", "/src/docs/report.pdf", "")
 	require.NoError(t, err)
 	require.True(t, added)
 	assert.Equal(t, "report.pdf", n1.Name)
 	require.Len(t, s.PDFAdded(), 1)
-	<-s.PDFAdded()
+	<-wake
 
 	// Same content, same name: skipped.
 	skipped, added, err := s.IngestFile(ctx, ing, s.RootID(),
@@ -827,4 +828,13 @@ func TestIngestFileExactTaggedRollsBackOnMissingTag(t *testing.T) {
 			require.NoError(t, s.ValidateMetadata(t.Context()))
 		})
 	}
+}
+
+func TestPDFWakeIgnoresWritesBeforeSubscription(t *testing.T) {
+	t.Parallel()
+	var signal workSignal
+	signal.notify()
+	synctest.Test(t, func(t *testing.T) {
+		require.Empty(t, signal.channel())
+	})
 }

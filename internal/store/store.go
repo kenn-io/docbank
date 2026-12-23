@@ -28,17 +28,24 @@ var schemaSQL string
 // Keep one pending hint even when a commit races the worker's last poll.
 type workSignal struct {
 	once sync.Once
-	ch   chan struct{}
+	ch   atomic.Pointer[chan struct{}]
 }
 
 func (w *workSignal) channel() chan struct{} {
-	w.once.Do(func() { w.ch = make(chan struct{}, 1) })
-	return w.ch
+	w.once.Do(func() { w.ch.Store(new(make(chan struct{}, 1))) })
+	return *w.ch.Load()
+}
+
+func (w *workSignal) subscriber() chan struct{} {
+	if ch := w.ch.Load(); ch != nil {
+		return *ch
+	}
+	return nil
 }
 
 func (w *workSignal) notify() {
 	select {
-	case w.channel() <- struct{}{}:
+	case w.subscriber() <- struct{}{}:
 	default:
 	}
 }
@@ -46,12 +53,21 @@ func (w *workSignal) notify() {
 // PDFAdded wakes the automatic text scan after a PDF version commits.
 func (s *Store) PDFAdded() <-chan struct{} { return s.pdfAdded.channel() }
 
+// ScannedPDFAdded wakes the OCR scan independently of embedded text extraction.
+func (s *Store) ScannedPDFAdded() <-chan struct{} { return s.scannedPDFAdded.channel() }
+
+func (s *Store) notifyPDFReaders() {
+	s.pdfAdded.notify()
+	s.scannedPDFAdded.notify()
+}
+
 // RenditionQueued wakes one worker to drain ready jobs.
 func (s *Store) RenditionQueued() <-chan struct{} { return s.renditionQueued.channel() }
 
 // Store is the single access path to the docbank database.
 type Store struct {
 	pdfAdded                 workSignal
+	scannedPDFAdded          workSignal
 	renditionQueued          workSignal
 	db                       *sql.DB
 	writeDB                  *sql.DB
@@ -735,7 +751,7 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 		return fmt.Errorf("%w: %w", errCommitTx, commitErr)
 	}
 	if pdf, _ := s.activeWriteTxs.Load(tx); pdf == true {
-		s.pdfAdded.notify()
+		s.notifyPDFReaders()
 	}
 	if dropped {
 		s.photoEvents.installed.Store(false)
