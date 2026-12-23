@@ -204,6 +204,7 @@
     snapshotTargetRevision,
     visibleSnapshotOverlay,
   } from "./snapshotOverlays.js";
+  import { MissingTagError } from "./snapshotState.js";
   import { SnapshotWorkspace, type SnapshotActionChoice } from "./snapshotWorkspace.svelte.js";
   import { type SnapshotOptions, type SnapshotRow } from "./snapshots.js";
   import {
@@ -5778,6 +5779,10 @@
                   </div>
                 {:else if snapshot.state.status === "loading"}
                   <div class="loading"><Spinner size={16} /> Creating frozen snapshot…</div>
+                {:else if snapshot.state.error instanceof MissingTagError}
+                  <div class="banner error" data-kit-tone="danger" role="alert">
+                    {snapshot.state.error.message}
+                  </div>
                 {:else}
                   <LoadError
                     title="Can't load documents"

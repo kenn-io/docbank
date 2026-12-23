@@ -402,7 +402,7 @@ const modifiedDescending = canonicalQuery(
 );
 
 // A vault with one folder, one tag on it, and one saved search sorted by Modified, newest first.
-function startWithFolder() {
+function startWithFolder(saved = modifiedDescending) {
   const fetch = start(false, false, false);
   const backend = fetch.getMockImplementation()!;
   fetch.mockImplementation(async (input, init) => {
@@ -440,9 +440,9 @@ function startWithFolder() {
             name: "Newest",
             kind: "query",
             description: "",
-            payload: JSON.parse(modifiedDescending),
+            payload: JSON.parse(saved),
             revision: 1,
-            fingerprint: `sha256:${createHash("sha256").update(modifiedDescending).digest("hex")}`,
+            fingerprint: `sha256:${createHash("sha256").update(saved).digest("hex")}`,
             created_at: "2026-01-01T00:00:00Z",
             updated_at: "2026-01-01T00:00:00Z",
           },
@@ -696,3 +696,29 @@ it("drops a Sort by change that a saved search replaced", async () => {
   expect(sortOf(/Document/)).toBe("ascending");
   expect(localStorage.getItem("docbank.fileListSort")).toBeNull();
 });
+
+it.each([
+  ["invalid_query", { text: "", filters: { tag_ids: [tagID] } }, undefined, tagID],
+  [
+    "unknown_query_reference",
+    { text: "tag:legal", syntax: "advanced" },
+    { offset: 0, end: 9 },
+    "tag:legal",
+  ],
+] as const)(
+  "explains a missing saved tag instead of retrying %s",
+  async (code, query, position, filter) => {
+    const fetch = startWithFolder(canonicalQuery(parseQuery(JSON.stringify(query))));
+    const backend = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (input, init) => {
+      if (String(input) === "/api/v1/workspace/queries")
+        return Response.json({ code, detail: "unknown tag reference", position }, { status: 422 });
+      return backend(input, init);
+    });
+    await fireEvent.click(await screen.findByRole("button", { name: "Searches" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Run Newest" }));
+    const alert = await screen.findByText(/Remove or replace/);
+    expect(alert.textContent).toContain(filter);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  },
+);

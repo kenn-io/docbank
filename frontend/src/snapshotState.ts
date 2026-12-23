@@ -1,4 +1,5 @@
 import { APIError } from "./api-transport.js";
+import { querySelection } from "./queryPreview.js";
 import { canonicalQuery, parseQuery, type Query } from "./query.js";
 import {
   createSnapshot,
@@ -6,6 +7,26 @@ import {
   type SnapshotOptions,
   type SnapshotPage,
 } from "./snapshots.js";
+
+export class MissingTagError extends APIError {
+  constructor(query: Query, cause: APIError) {
+    const span = querySelection(query.text, cause.position);
+    const term = span && query.text.slice(span.start, span.end);
+    const filters = query.filters;
+    const ids = [...(filters.tag_ids ?? []), ...(filters.exclude_tag_ids ?? [])];
+    const filter = term
+      ? `“${term}”`
+      : ids.length === 1
+        ? `the tag filter for ${ids[0]}`
+        : "the missing tag filter";
+    super(
+      `This search uses a tag that no longer exists. Remove or replace ${filter} before running it again.`,
+      cause.status,
+      cause.code,
+      cause.position,
+    );
+  }
+}
 
 export interface SnapshotState {
   status: "idle" | "loading" | "ready" | "expired" | "error";
@@ -77,7 +98,12 @@ export class SnapshotSession {
       if (!this.accepted?.page?.rows.length) this.accepted = undefined;
       this.fail(
         started.epoch,
-        error,
+        error instanceof APIError &&
+          error.status === 422 &&
+          (error.code === "invalid_query" || error.code === "unknown_query_reference") &&
+          error.message === "unknown tag reference"
+          ? new MissingTagError(started.query, error)
+          : error,
         this.accepted ?? {
           status: "error",
           query: started.query,
