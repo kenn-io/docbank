@@ -79,19 +79,10 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	if err := errors.Join(readErr, stream.Close()); err != nil {
 		return "", err
 	}
-	file := io.NewSectionReader(bytes.NewReader(raw), 0, int64(len(raw)))
-	encoding, err = loadfile.FileEncoding(encoding, file)
+	decoded, encoding, err := decodeSuppliedText(raw, encoding, packageSuppliedTextMaxBytes)
 	if errors.Is(err, loadfile.ErrMalformedInput) {
 		return "", fmt.Errorf("%w: its encoding could not be read", errSuppliedTextUnindexed)
 	}
-	if err != nil {
-		return "", err
-	}
-	decode, err := loadfile.Decoder(encoding)
-	if err != nil {
-		return "", err
-	}
-	decoded, err := io.ReadAll(io.LimitReader(decode(file), packageSuppliedTextMaxBytes+1))
 	if err != nil {
 		return "", err
 	}
@@ -359,4 +350,18 @@ func suppliedTextNativeFormat(mediaType string) string {
 		}
 	}
 	return cmp.Or(topLevelEvidenceFamilies[strings.Split(mediaType, "/")[0]], "text")
+}
+
+func decodeSuppliedText(raw []byte, declared string, limit int64) ([]byte, string, error) {
+	file := io.NewSectionReader(bytes.NewReader(raw), 0, int64(len(raw)))
+	name, err := loadfile.FileEncoding(declared, file)
+	if err != nil {
+		return nil, "", err
+	}
+	decode, err := loadfile.Decoder(name)
+	if err != nil {
+		return nil, "", err
+	}
+	decoded, err := io.ReadAll(io.LimitReader(decode(file), limit+1))
+	return decoded, name, err
 }

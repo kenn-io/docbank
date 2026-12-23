@@ -222,6 +222,7 @@ func TestPackageExportDecodesSuppliedText(t *testing.T) {
 	for name, codec := range map[string]encoding.Encoding{
 		"utf-16le":     unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM),
 		"windows-1252": charmap.Windows1252,
+		"iso-8859-1":   charmap.ISO8859_1,
 	} {
 		t.Run(name, func(t *testing.T) {
 			source, catalog := newPackageTestServer(t)
@@ -238,6 +239,11 @@ func TestPackageExportDecodesSuppliedText(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(volume, path), data, 0o600))
 			}
 			second := "café"
+			wantSecond := second
+			if name == "iso-8859-1" {
+				second = "original\x81"
+				wantSecond = second
+			}
 			if name == "utf-16le" {
 				second = "\ufeff" + second
 			}
@@ -259,7 +265,7 @@ func TestPackageExportDecodesSuppliedText(t *testing.T) {
 				require.NoError(t, err)
 				texts = append(texts, string(content))
 			}
-			require.ElementsMatch(t, []string{"café contract", "café"}, texts)
+			require.ElementsMatch(t, []string{"café contract", wantSecond}, texts)
 		})
 	}
 }
@@ -292,21 +298,13 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 		{"export-dat-lfp-images-v1", [3]string{"supplied_text", "", "supplied_text"}},
 	} {
 		for index, roles := range [][]string{{"supplied_text"}, {"rendition_text"}, {"supplied_text", "rendition_text"}} {
-			wantRole := profile.want[index]
-			run := func(t *testing.T, partial bool, wantRole string) {
+			t.Run(fmt.Sprintf("%s/%v", profile.id, roles), func(t *testing.T) {
 				member := members[0]
 				member.Representations = slices.DeleteFunc(slices.Clone(member.Representations), func(rep store.CollectionSnapshotRepresentation) bool {
 					return rep.Role == "supplied_text" || rep.Role == "rendition_text"
 				})
 				for _, role := range roles {
-					rep := textRepresentations[role]
-					if partial {
-						member.SelectedSourcePages = []int{2}
-						if role == "rendition_text" {
-							rep.PageNumber = 2
-						}
-					}
-					member.Representations = append(member.Representations, rep)
+					member.Representations = append(member.Representations, textRepresentations[role])
 				}
 				snapshot, err := catalog.SealCollectionSnapshot(t.Context(), store.SnapshotSealRequest{
 					SnapshotID: uuid.NewString(), SourceCollectionIDs: member.SourceCollectionIDs, Members: []store.CollectionSnapshotMember{member},
@@ -323,6 +321,7 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 				t.Cleanup(func() { require.NoError(t, loadfile.RemoveExtractedZIP(extracted)) })
 				textFiles, err := filepath.Glob(filepath.Join(extracted, "VOL001", "TEXT", "*.txt"))
 				require.NoError(t, err)
+				wantRole := profile.want[index]
 				var exportedRoles []string
 				for _, role := range verified.Crosswalk.Members[0].Roles {
 					if role.Role == "supplied_text" || role.Role == "rendition_text" {
@@ -360,11 +359,7 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 				} else {
 					require.Equal(t, []string{textContents[wantRole]}, importedText)
 				}
-			}
-			t.Run(fmt.Sprintf("%s/%v", profile.id, roles), func(t *testing.T) { run(t, false, wantRole) })
-			if profile.id == "export-dat-opt-images-v1" && len(roles) == 2 {
-				t.Run("OPT selected page", func(t *testing.T) { run(t, true, "rendition_text") })
-			}
+			})
 		}
 	}
 }

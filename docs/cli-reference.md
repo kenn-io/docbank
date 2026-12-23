@@ -231,7 +231,8 @@ or 250.
 | `export-dat-lfp-images-v1` | DAT and LFP | Page images |
 
 All four formats write the sender’s text files as UTF-8 in `TEXT/` and put their
-paths in the `TEXT` column. For UTF-16 files without a byte order mark, pass
+paths in the `TEXT` column. If Docbank can’t decode a file, it copies the original bytes.
+For UTF-16 files without a byte order mark, pass
 `--source-package` so Docbank can use the package encoding. Docbank may still
 misread a file if its first 4 KiB contain no zero bytes and it looks like UTF-8.
 

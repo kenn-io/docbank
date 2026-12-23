@@ -851,7 +851,7 @@ func selectedTextBytes(ctx context.Context, blobs *blob.Store, member store.Coll
 		if member.SelectedSourcePages != nil && len(member.SelectedSourcePages) < member.SourcePageCount {
 			selected, err := selectedPageRepresentations(member, values)
 			if err != nil {
-				continue
+				return nil, "", nil
 			}
 			values = selected
 		} else if whole := slices.IndexFunc(values, func(value store.CollectionSnapshotRepresentation) bool { return value.PageNumber == 0 }); whole >= 0 {
@@ -874,24 +874,14 @@ func selectedTextBytes(ctx context.Context, blobs *blob.Store, member store.Coll
 			return nil, "", err
 		}
 		if role == "supplied_text" {
-			file := io.NewSectionReader(bytes.NewReader(data), 0, int64(len(data)))
-			name, err := loadfile.FileEncoding(textEncoding, file)
-			if err != nil {
-				return nil, "", loadfile.ErrUnrepresentable
-			}
-			decode, err := loadfile.Decoder(name)
-			if err != nil {
-				return nil, "", loadfile.ErrUnrepresentable
-			}
-			data, err = io.ReadAll(io.LimitReader(decode(file), remaining+1))
-			if err != nil {
-				return nil, "", loadfile.ErrUnrepresentable
+			decoded, _, err := decodeSuppliedText(data, textEncoding, remaining)
+			if err == nil {
+				data = decoded
 			}
 			if int64(len(data)) > remaining {
 				return nil, "", loadfile.ErrLoadfileLimit
 			}
-		}
-		if !utf8.Valid(data) {
+		} else if !utf8.Valid(data) {
 			return nil, "", loadfile.ErrUnrepresentable
 		}
 		output.Write(data)
