@@ -469,6 +469,10 @@ must already define the same mappings exactly.
 
 ### What does the restore report mean?
 
+If you cancel before receiving the report, check the target before retrying.
+The daemon may already have installed the database. Cancellation won't undo
+a completed restore.
+
 Interactive restore shows `metadata`, `attachments`, `extras`, `integrity`,
 and `statistics` progress as separate stages. Passing `--json` suppresses
 progress and returns one report containing physical layout counts and the
