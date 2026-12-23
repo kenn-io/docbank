@@ -276,7 +276,7 @@ func expectedRunStructure(plan Resolved) ([]expectedRun, error) {
 			}
 			if cursor < next {
 				// A retained word cannot cross a mask or page boundary.
-				if recipe.WriterVersion == lineWriter && len(result) < len(plan.Runs) {
+				if recipe.WriterVersion == LineWriterVersion && len(result) < len(plan.Runs) {
 					text := plan.Runs[len(result)].Text
 					if text == "" {
 						return nil, errors.New("empty retained text run")

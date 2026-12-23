@@ -887,9 +887,10 @@ func requireGapsMasked(m TextMap, masks map[int][]pixelRect, recipe Recipe, work
 	return nil
 }
 
-const lineWriter = "docbank-fresh-objects/v4"
+// LineWriterVersion is the writer that places retained text one word at a time.
+const LineWriterVersion = "docbank-fresh-objects/v4"
 
-var qualifiedWriters = [...]string{lineWriter, "docbank-fresh-objects/v3", "docbank-fresh-objects/v2"}
+var qualifiedWriters = [...]string{LineWriterVersion, "docbank-fresh-objects/v3", "docbank-fresh-objects/v2"}
 
 func qualifiedRecipe(recipe Recipe) bool {
 	if recipe.DPI != 300 && recipe.DPI != 600 {
@@ -1032,7 +1033,7 @@ func resolvedRuns(m TextMap, removed []Span, masks map[int][]pixelRect, recipe R
 				if len(runs)-pageRunStart >= maxResolvePageRuns || len(runs) >= maxResolveFragments {
 					return nil, &Problem{Code: problemRenderLimit}
 				}
-				if recipe.WriterVersion == lineWriter {
+				if recipe.WriterVersion == LineWriterVersion {
 					next = cursor + retainedLineEnd(m.Text[cursor:next])
 				}
 				run, err := sourceRun(m, page, Span{cursor, next}, work)

@@ -71,7 +71,7 @@ const maxPDFFileBytes int64 = math.MaxUint32
 const maxPageCount = 100000
 const wasmSHA256 = "f651270c675cac90702b762f4b95d2b34e365cdb374065e40af016f4f0f304ea"
 const fontSHA256 = "c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f"
-const writerVersion = "docbank-fresh-objects/v4"
+const writerVersion = redaction.LineWriterVersion
 const writerV3 = "docbank-fresh-objects/v3"
 const historicalWriterVersion = "docbank-fresh-objects/v2"
 
