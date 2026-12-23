@@ -154,7 +154,7 @@ function matchesASCII(bytes: Uint8Array, offset: number, text: string): boolean 
 
 function hasPDFMarker(head: Uint8Array, ext: string): boolean {
   if (matchesASCII(head, 0, pdfMarker)) return true;
-  if (ext !== ".pdf") return false;
+  if (ext !== "" && ext !== ".pdf") return false;
   return head.some((byte, i) => byte === 0x25 && matchesASCII(head, i, pdfMarker));
 }
 

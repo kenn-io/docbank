@@ -143,7 +143,13 @@ describe("detectMediaType", () => {
 });
 
 describe("detectUploadMediaType", () => {
-  it("recognizes a late PDF header only in a PDF upload", async () => {
+  it("recognizes a late PDF header without a file extension", async () => {
+    const data = " ".repeat(600) + "%PDF-1.7\n";
+    const file = new File([data], "report");
+    await expect(detectUploadMediaType(file)).resolves.toBe("application/pdf");
+  });
+
+  it("recognizes a late PDF header in a PDF upload but ignores it in text files", async () => {
     const data = " ".repeat(1019) + "%PDF-1.7\n";
     await expect(detectUploadMediaType(new File([data], "report.PDF"))).resolves.toBe(
       "application/pdf",
