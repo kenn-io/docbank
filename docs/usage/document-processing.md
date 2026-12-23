@@ -236,8 +236,9 @@ server, or restore the certificate your profile expects, and the job continues
 without a second build. You can interrupt `processing build` while it waits; the daemon
 keeps the job, and `processing status <job-id>` shows its progress.
 
-A scanned PDF job ends as `failed` if a lost reply or an HTTP 503 ends its third
-or a later attempt. Earlier attempts that couldn't connect count toward that
+A scanned PDF job ends as `failed` if, in its third or a later attempt, all three
+tries of a page fail and any of them lost its reply or got an HTTP 503, even if
+the last try couldn't connect. Earlier attempts that couldn't connect count toward that
 limit.
 
 For supplied recordings, `media submit` stores the original bytes and caller
