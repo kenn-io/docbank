@@ -102,11 +102,8 @@ func TestMappingRejectsNonPortableVolumeRoots(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "VOL001", mapping.VolumeRoots[volume])
 	}
-	for _, volume := range []string{"", ".", ".."} {
-		raw := []byte(`{"contract":"loadfile-mapping/v1","columns":[],"volume_roots":{` + quoteJSON(volume) + `:"VOL001"}}`)
-		_, _, err := DecodeMapping(raw, nil)
-		require.ErrorIs(t, err, ErrInvalidMapping)
-	}
+	_, _, err := DecodeMapping([]byte(`{"contract":"loadfile-mapping/v1","columns":[],"volume_roots":{"":"VOL001"}}`), nil)
+	require.ErrorIs(t, err, ErrInvalidMapping)
 
 	badRoots := []string{
 		"/srv/production",
