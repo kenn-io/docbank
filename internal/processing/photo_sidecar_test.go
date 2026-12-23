@@ -22,6 +22,14 @@ func readPhotoSidecarValues(ctx context.Context, data []byte) (store.PhotoAuthor
 	return packet.extracted, err
 }
 
+func TestPhotoSidecarBlankKeyword(t *testing.T) {
+	t.Parallel()
+	data := photoSidecarHeader + `><dc:subject><rdf:Bag><rdf:li>   </rdf:li><rdf:li> TAX </rdf:li></rdf:Bag></dc:subject>` + photoSidecarFooter
+	packet, err := readPhotoSidecar(t.Context(), []byte(data), photoSidecarEditing)
+	require.NoError(t, errors.Join(err, packet.refusal))
+	require.Equal(t, []string{" TAX "}, packet.Keywords)
+}
+
 func TestReadPhotoSidecar(t *testing.T) {
 	t.Parallel()
 	for _, c := range photoSidecarExtractionCases() {

@@ -2235,7 +2235,7 @@ func (c *Connection) TagByName(ctx context.Context, name string) (api.Tag, error
 // CreateTag defines a tag with a server-allocated stable ID.
 func (c *Connection) CreateTag(ctx context.Context, name string) (api.Tag, error) {
 	var tag api.Tag
-	normalized, err := store.NormalizeTagName(name)
+	normalized, err := store.NormalizeNewTagName(name)
 	if err != nil {
 		return tag, err
 	}
@@ -2267,7 +2267,7 @@ func (c *Connection) RenameTag(ctx context.Context, id string, revision int64, n
 	if revision < 1 {
 		return tag, errors.New("tag revision must be positive")
 	}
-	normalized, err := store.NormalizeTagName(name)
+	normalized, err := store.NormalizeNewTagName(name)
 	if err != nil {
 		return tag, err
 	}
