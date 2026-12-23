@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/query"
@@ -140,7 +141,16 @@ func TestExportCLIHistoricalVersionsAndExplicitRelease(t *testing.T) {
 	_, err = start(third)
 	require.ErrorContains(t, err, "export_capacity")
 	hint := commandErrorHint(exportStartCmd, err, commandExitCode(err, true), true)
-	require.Contains(t, hint, "docbank export status <job-id>")
+	require.Contains(t, hint, "docbank export list")
+	listed, err := runCLI(t, "export", "list", "--json")
+	require.NoError(t, err)
+	var jobs api.ExportJobList
+	require.NoError(t, json.Unmarshal([]byte(listed), &jobs))
+	require.Len(t, jobs.Items, 2)
+	require.Equal(t, []string{first, second}, []string{jobs.Items[0].ID, jobs.Items[1].ID})
+	listed, err = runCLI(t, "export", "list")
+	require.NoError(t, err)
+	require.Contains(t, listed, first+"  completed")
 	require.Contains(t, hint, "docbank export release <job-id>")
 	require.NotContains(t, hint, "daemon status")
 	_, err = start(first)

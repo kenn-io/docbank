@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/document/bundle"
@@ -188,6 +189,39 @@ var exportStatusCmd = &cobra.Command{
 	},
 }
 
+var exportListCmd = &cobra.Command{
+	Example: `  docbank export list`,
+	Use:     "list",
+	Short:   "List your retained export jobs and when they expire",
+	Long: `List the export jobs that take up your slots, oldest first.
+CLI calls and other API-key clients share the same jobs, so the list can
+include one that another client started.`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		connection, err := daemonconn.Ensure(cmd.Context())
+		if err != nil {
+			return err
+		}
+		jobs, err := connection.API().ListExportJobs(cmd.Context())
+		if err != nil {
+			return err
+		}
+		if exportJSON {
+			return writeCLIJSON(cmd.OutOrStdout(), jobs)
+		}
+		if len(jobs.Items) == 0 {
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), "no retained export jobs")
+			return err
+		}
+		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(w, "JOB\tSTATE\tCREATED\tEXPIRES\tBYTES")
+		for _, job := range jobs.Items {
+			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\n", job.ID, job.State, job.CreatedAt, job.ExpiresAt, job.CompletedBytes)
+		}
+		return w.Flush()
+	},
+}
+
 var exportCancelCmd = &cobra.Command{
 	Example: `  docbank export cancel <job-id>`,
 	Use:     "cancel <job-id>",
@@ -304,7 +338,7 @@ func init() {
 	exportDownloadCmd.Flags().BoolVar(
 		&exportOverwrite, "overwrite", false, "replace an existing destination after verification",
 	)
-	exportCmd.AddCommand(exportPreviewCmd, exportStartCmd, exportStatusCmd,
+	exportCmd.AddCommand(exportPreviewCmd, exportStartCmd, exportListCmd, exportStatusCmd,
 		exportCancelCmd, exportDownloadCmd, exportReleaseCmd,
 		newExportShowPlanCommand(), newExportProblemsCommand())
 	rootCmd.AddCommand(exportCmd)

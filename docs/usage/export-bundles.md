@@ -52,6 +52,7 @@ Replace those synthetic values with your own receipts, save the file as
 ```sh
 docbank export preview --request selection.json --json
 docbank export start <plan-id> --fingerprint <fingerprint> --operation-id <job-id> --json
+docbank export list
 docbank export status <job-id> --json
 docbank export download <job-id> ./originals.zip
 docbank export release <job-id>
@@ -303,9 +304,11 @@ make that page readable.
 All CLI calls and other API-key clients share two retained job slots. If no
 retained job slot is available, starting a new export returns
 `409 export_capacity` without creating a job. Reducing the export size does
-not free a slot. For a job ID you already know, check
-`docbank export status <job-id>`. Release only an unneeded finished job you
-own, or wait for an expired job to be cleaned up. Without explicit release,
+not free a slot. Run `docbank export list`, or call
+`GET /api/v1/exports/jobs`, to see the ID, state, and expiry of your jobs. All
+API-key clients see the same list, so it can include a job that another client
+started. Jobs from web sessions aren't listed. Release only an unneeded finished
+job you own, or wait for an expired job to be cleaned up. Without explicit release,
 completed CLI and API jobs stay retained for 24 hours.
 
 The vault holds eight jobs across all callers. When all eight slots are taken, a

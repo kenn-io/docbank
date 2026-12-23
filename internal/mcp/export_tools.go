@@ -3,12 +3,14 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 )
@@ -110,6 +112,9 @@ func exportToolHandler(
 		}
 		if err != nil {
 			logOperationError(logger, name, err)
+			if blocked, ok := exportCapacityResult(ctx, lease, err); ok {
+				return blocked, nil
+			}
 			if domain, ok := domainToolError(err); ok {
 				return domain, nil
 			}
@@ -178,6 +183,25 @@ func startExport(ctx context.Context, lease *daemonLease, raw []byte) (exportJob
 		return exportJobOutput{}, err
 	}
 	return exportJobOutput{privateCache: newPrivateCache(), Job: *job}, nil
+}
+
+// exportCapacityResult names the caller's jobs when no slot is free, because an
+// agent may not have kept the IDs of an earlier session.
+func exportCapacityResult(ctx context.Context, lease *daemonLease, err error) (*sdkmcp.CallToolResult, bool) {
+	if code, _ := stableDomainError(err); code != "export_capacity" {
+		return nil, false
+	}
+	jobs, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (*api.ExportJobList, error) {
+		return c.API().ListExportJobs(ctx)
+	})
+	if err != nil || len(jobs.Items) == 0 {
+		return nil, false
+	}
+	message := domainErrorMessage("export_capacity") + " Your jobs:"
+	for _, job := range jobs.Items {
+		message += fmt.Sprintf(" %s (%s, expires %s)", job.ID, job.State, job.ExpiresAt)
+	}
+	return toolErrorResult(toolErrorOutput{Code: "export_capacity", Message: message})
 }
 
 func getExportStatus(ctx context.Context, lease *daemonLease, raw []byte) (exportJobOutput, error) {

@@ -1633,6 +1633,7 @@ through the daemon.
 | `start <plan-id> --fingerprint <sha256> --operation-id <job-id>` | Admit a job without waiting for completion. |
 | `show-plan <plan-id>` | Read the retained header, fingerprint, role policies, and admission deadline. |
 | `problems <plan-id> [--after N]` | Read one page of up to 50 frozen unavailable outputs. |
+| `list` | List your retained jobs with their state and expiry. API-key clients share one list. |
 | `status <job-id>` | Read the current job state once. |
 | `cancel <job-id>` | Request cancellation of active work. |
 | `download <job-id> <local-file> [--overwrite]` | Verify a completed ZIP before saving it locally; `<local-file>` must include a filename (paths ending in a separator, `.`, or `..` are rejected even with `--overwrite`). |

@@ -3391,6 +3391,12 @@ export interface ExportJob {
   state: string;
 }
 
+export interface ExportJobList {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  items: ExportJob[];
+}
+
 export interface PersonFacePreview {
   asset_id: string;
   box?: FaceBox;
@@ -14094,6 +14100,30 @@ return sessionJSON<EvidenceWindow>(getReadEvidenceWindowUrl(),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
     body: JSON.stringify(evidenceWindowRequest)
+  }
+);}
+
+
+
+export const getListExportJobsUrl = () => {
+
+
+
+
+  return `/api/v1/exports/jobs`
+}
+
+/**
+ * @summary List the caller's retained export jobs
+ */
+export const listExportJobs = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<ExportJobList> => {
+
+  return sessionJSON<ExportJobList>(getListExportJobsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
   }
 );}
 
