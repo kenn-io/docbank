@@ -1243,9 +1243,6 @@ func TestStagedRenditionVerificationReadsLooseZstdAuthority(t *testing.T) {
 			Status: store.ExtractionOK, Text: "synthetic extracted text",
 		})
 	}))
-	report, err := metadata.MigrateLegacyPlainText(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, 1, report.MigratedBuilds)
 	require.NoError(t, blobs.Close())
 	require.NoError(t, metadata.Close())
 
@@ -1254,8 +1251,11 @@ func TestStagedRenditionVerificationReadsLooseZstdAuthority(t *testing.T) {
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
-	_, err = raw.ExecContext(t.Context(), `DELETE FROM rendition_heads`)
+	deleted, err := raw.ExecContext(t.Context(), `DELETE FROM rendition_heads`)
 	require.NoError(t, err)
+	count, err := deleted.RowsAffected()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), count)
 	_, err = raw.ExecContext(t.Context(), `DELETE FROM rendition_attachments`)
 	require.NoError(t, err)
 	_, err = raw.ExecContext(t.Context(), `UPDATE blobs SET size=size-1 WHERE hash=?`, sourceHash)

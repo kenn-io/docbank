@@ -202,7 +202,6 @@ func (w *TextExtractWorker) extractOne(ctx context.Context, item store.Extractio
 	return w.catalog.RecordExtraction(ctx, store.ExtractionResult{
 		BlobHash: item.BlobHash, Extractor: TextExtractorName,
 		ExtractorVersion: TextExtractorVersion, Status: store.ExtractionOK, Text: string(data),
-		PublishRendition: true,
 	})
 }
 
