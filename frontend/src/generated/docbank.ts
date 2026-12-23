@@ -9175,7 +9175,7 @@ export interface SearchTextCoverage {
   /** @minimum 0 */
   pending: number;
   /**
-     * Text files over the 16 MiB text index limit
+     * Text files whose text is over the 16 MiB index limit
      * @minimum 0
      */
   text_too_large: number;

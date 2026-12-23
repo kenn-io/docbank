@@ -73,7 +73,7 @@ func emptySearchHints(query string, coverage api.SearchTextCoverage, lexical, sc
 		if coverage.TextUnreadable == 1 {
 			noun, names = "text file", "its name"
 		}
-		hints = append(hints, searchHint{Code: "text_unreadable", Message: fmt.Sprintf("%d %s could not be read as text, so only %s can match; save a copy as UTF-8 and add it", coverage.TextUnreadable, noun, names)})
+		hints = append(hints, searchHint{Code: "text_unreadable", Message: fmt.Sprintf("%d %s could not be read as text, so only %s can match; add a copy saved as plain UTF-8 text", coverage.TextUnreadable, noun, names)})
 	}
 	if coverage.Pending > 0 {
 		noun, verb := "files", "are"

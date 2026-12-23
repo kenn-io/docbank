@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"mime"
 	"slices"
-	"strconv"
 
 	"go.kenn.io/docbank/document"
 )
@@ -66,8 +65,7 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 		 EXISTS(SELECT 1 FROM text_searchable_versions sv WHERE sv.version_id=cv.version_id) native,
 		 EXISTS(SELECT 1 FROM text_extraction_queue tq WHERE tq.blob_hash=cv.blob_hash) pending,
 		 EXISTS(SELECT 1 FROM extracted_text e WHERE e.blob_hash=cv.blob_hash AND e.status='ok' AND `+nonemptyLegacyTextSQL("e.text", d.postgres)+`) extracted,
-		 CASE WHEN NOT EXISTS(SELECT 1 FROM extracted_text e WHERE e.blob_hash=cv.blob_hash AND e.status='failed') THEN ''
-		  WHEN cv.size>`+strconv.FormatInt(MaxExtractTextBytes, 10)+` THEN 'too_large' ELSE 'unreadable' END text_failure,
+		 COALESCE((SELECT e.error FROM extracted_text e WHERE e.blob_hash=cv.blob_hash AND e.status='failed' ORDER BY e.extractor LIMIT 1),'') text_failure,
 		 EXISTS(SELECT 1 FROM rendition_heads h
 		 JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
 		  AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
@@ -103,9 +101,10 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 			}
 			if native && !pending && !serving && !extracted {
 				switch textFailure {
-				case "too_large":
+				case "":
+				case TextLimitFailure:
 					out.TextTooLarge += count
-				case "unreadable":
+				default:
 					out.TextUnreadable += count
 				}
 			}

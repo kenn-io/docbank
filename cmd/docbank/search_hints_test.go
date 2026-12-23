@@ -228,7 +228,7 @@ func TestEmptySearchHintsCoverageGuidance(t *testing.T) {
 		}},
 		{"text files not indexed", api.SearchTextCoverage{TextTooLarge: 1, TextUnreadable: 2}, []searchHint{
 			{"text_too_large", "1 text file is too large to index (over 16 MiB), so only its name can match; split a file to search its text"},
-			{"text_unreadable", "2 text files could not be read as text, so only their names can match; save a copy as UTF-8 and add it"},
+			{"text_unreadable", "2 text files could not be read as text, so only their names can match; add a copy saved as plain UTF-8 text"},
 		}},
 		{"partial pdf", api.SearchTextCoverage{PDFsWithoutText: 2, PagesWithoutText: 3, PDFPageCoveragePartial: true}, []searchHint{
 			{"pdf_page_coverage_partial", "PDF page coverage is incomplete; narrow the search scope to inspect more PDFs."},

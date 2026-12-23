@@ -21332,7 +21332,7 @@ components:
           minimum: 0
           type: integer
         text_too_large:
-          description: Text files over the 16 MiB text index limit
+          description: Text files whose text is over the 16 MiB index limit
           format: int64
           minimum: 0
           type: integer

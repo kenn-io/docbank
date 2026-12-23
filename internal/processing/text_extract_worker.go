@@ -159,8 +159,7 @@ func (w *TextExtractWorker) ScanOnce(ctx context.Context) (int, error) {
 
 func (w *TextExtractWorker) extractOne(ctx context.Context, item store.ExtractionCandidate) error {
 	if item.Size > MaxExtractTextBytes {
-		return w.recordFailure(ctx, item.BlobHash,
-			fmt.Sprintf("text exceeds the %d-byte extraction limit", MaxExtractTextBytes))
+		return w.recordFailure(ctx, item.BlobHash, store.TextLimitFailure)
 	}
 	stream, streamSize, err := w.blobs.OpenStreamContext(ctx, item.BlobHash)
 	if err != nil {
@@ -196,8 +195,7 @@ func (w *TextExtractWorker) extractOne(ctx context.Context, item store.Extractio
 		return w.recordFailure(ctx, item.BlobHash, "content is not readable plain text")
 	}
 	if int64(len(data)) > MaxExtractTextBytes {
-		return w.recordFailure(ctx, item.BlobHash,
-			fmt.Sprintf("text exceeds the %d-byte extraction limit", MaxExtractTextBytes))
+		return w.recordFailure(ctx, item.BlobHash, store.TextLimitFailure)
 	}
 	return w.catalog.RecordExtraction(ctx, store.ExtractionResult{
 		BlobHash: item.BlobHash, Extractor: TextExtractorName,
