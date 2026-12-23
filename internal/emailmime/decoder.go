@@ -57,7 +57,7 @@ func Recipe() document.EmailRecipeV1 {
 }
 
 func recipeWithLimits(limits document.EmailLimitsV1) document.EmailRecipeV1 {
-	return document.EmailRecipeV1{ContractVersion: document.EmailRecipeContractV1, ImplementationRevision: 5, GoVersion: runtime.Version(), CharsetProfile: "docbank-email-charset/v1", HeaderProfile: "docbank-email-header/v1", FilenameProfile: "docbank-email-filename/v1", BodyProfile: "docbank-email-body-selection/v1", Limits: limits}
+	return document.EmailRecipeV1{ContractVersion: document.EmailRecipeContractV1, ImplementationRevision: 6, GoVersion: runtime.Version(), CharsetProfile: "docbank-email-charset/v1", HeaderProfile: "docbank-email-header/v1", FilenameProfile: "docbank-email-filename/v1", BodyProfile: "docbank-email-body-selection/v1", Limits: limits}
 }
 
 func Decode(ctx context.Context, sourceSHA256 string, sourceSize int64, source io.Reader, spoolParent string) (*Result, error) {
@@ -747,11 +747,7 @@ func (d *decoder) finishMessages() error {
 				plain = &path
 			}
 		}
-		if html != nil {
-			message.SelectedBodyPath = html
-		} else {
-			message.SelectedBodyPath = plain
-		}
+		message.SelectedBodyPath = document.SelectEmailBody(d.parts, html, plain)
 		if message.SelectedBodyPath == nil && len(message.Alternatives) > 0 {
 			message.Diagnostics = append(message.Diagnostics, d.diagnostic(document.EmailDiagnosticBodyUnavailable, document.EmailOperationBodySelection, message.Path, nil, "no message body alternative is available")...)
 		}

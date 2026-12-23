@@ -485,7 +485,7 @@ func TestEmbeddingWorkerDiscoversWatchedMP4s(t *testing.T) {
 	receipt, err := f.config.Blobs.WriteDetailedContext(ctx, bytes.NewReader(replacement))
 	require.NoError(t, err)
 	_, current, changed, err := f.config.Catalog.SyncWatchedContent(ctx, "synthetic-watch", "first.mp4",
-		receipt.Hash, receipt.Size, "video/mp4", processingBlobPhysical(t, receipt))
+		receipt.Hash, receipt.Size, "video/mp4", false, processingBlobPhysical(t, receipt))
 	require.NoError(t, err)
 	require.True(t, changed)
 	f.now = f.now.Add(time.Minute)

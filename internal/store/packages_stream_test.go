@@ -26,6 +26,11 @@ func (q *membershipCountingQuerier) QueryContext(ctx context.Context, query stri
 	return q.metadataQuerier.QueryContext(ctx, query, args...)
 }
 
+func (q *membershipCountingQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	q.queries++
+	return q.metadataQuerier.QueryRowContext(ctx, query, args...)
+}
+
 func checkSnapshotSourceBatchChecksOverlappingMembershipInOneQuery(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
@@ -74,12 +79,12 @@ func checkSnapshotSourceBatchChecksOverlappingMembershipInOneQuery(t *testing.T,
 	require.ErrorIs(t, matchSnapshotSourcesBatch(t.Context(), q, ids, matched, members, s.postgresSchema != ""), ErrPackageConflict)
 }
 
-func streamSnapshotMembers(t *testing.T, members ...CollectionSnapshotMember) *bytes.Reader {
-	t.Helper()
+func streamSnapshotMembers(tb testing.TB, members ...CollectionSnapshotMember) *bytes.Reader {
+	tb.Helper()
 	var lines bytes.Buffer
 	for _, member := range members {
 		encoded, err := canonical.Marshal(member)
-		require.NoError(t, err)
+		require.NoError(tb, err)
 		lines.Write(encoded)
 		lines.WriteByte('\n')
 	}

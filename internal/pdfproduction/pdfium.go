@@ -43,8 +43,9 @@ type pdfiumEngine struct {
 }
 
 // newWazeroRuntimeConfig returns the base wazero runtime configuration for
-// PDFium instances. Tests swap it to exercise interpreter mode on non-darwin
-// hosts.
+// PDFium instances. ShareCompiledCodeFromEnv swaps it so test processes use the
+// compiler on macOS too, and individual tests swap it to exercise interpreter
+// mode on any host.
 var newWazeroRuntimeConfig = func() wazero.RuntimeConfig {
 	return wazeroRuntimeConfig(runtime.GOOS)
 }
@@ -574,10 +575,8 @@ func (e *pdfiumEngine) Close() error {
 	return nil
 }
 
-// Each page gets a fresh runtime tied to its deadline. This bounds PDFium's
-// document/font/image caches and ensures cancellation interrupts WASM execution.
-// Only compiled code and a cleared backing allocation are reused; no document
-// state survives a page.
+// Each call gets a fresh runtime tied to its context so cancellation interrupts
+// WASM execution. Text extraction shares one document across pages within a lease.
 func (e *pdfiumEngine) withInstance(ctx context.Context, fn func(pdfium.Pdfium) error) error {
 	return e.withInstanceContext(ctx, func(_ context.Context, instance pdfium.Pdfium) error { return fn(instance) })
 }
@@ -588,6 +587,11 @@ func (e *pdfiumEngine) withInstanceContext(ctx context.Context, fn func(context.
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(e.recipe.PageTimeoutSeconds)*time.Second)
 	defer cancel()
+	return e.runInstance(ctx, fn)
+}
+
+// runInstance uses the caller's execution budget for the lifetime of the WASM instance.
+func (e *pdfiumEngine) runInstance(ctx context.Context, fn func(context.Context, pdfium.Pdfium) error) (resultErr error) {
 	ctx, stop, err := watchRSS(ctx, e.recipe.QualifiedPeakRSSBytes, e.rssRead)
 	if err != nil {
 		return err

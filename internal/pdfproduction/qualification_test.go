@@ -1043,7 +1043,7 @@ func TestPDFTextWaitingForLeaseUsesCallerContext(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
 		result := make(chan error, 1)
-		go func() { _, err := ReadPDFTextPage(ctx, nil, 0, 1, 1024); result <- err }()
+		go func() { result <- ReadPDFTextPages(ctx, nil, 0, 1, 1024, nil) }()
 		// A held renderer may run past the PDF text execution deadline. The text
 		// operation must continue waiting until its own caller's deadline.
 		synctest.Wait()
@@ -1062,35 +1062,55 @@ func TestPDFTextWaitingForLeaseUsesCallerContext(t *testing.T) {
 
 func TestPDFTextNormalizesWrappedWords(t *testing.T) {
 	data := redactiontest.PDF(t, []string{"inter-", "national", "shared PDF text"}, "lease handoff")
-	page, err := ReadPDFTextPage(t.Context(), data, 0, 1, 1024)
-	require.NoError(t, err)
+	page := readTestTextPage(t, data, 0, 1)
 	require.Contains(t, page.Text, "international")
 	require.NotContains(t, page.Text, "\ufffe")
 }
 
-func TestPDFTextReleasesPageLeaseToRenderer(t *testing.T) {
-	data := redactiontest.PDF(t, []string{"shared PDF text"}, "lease handoff")
-	_, err := ReadPDFTextPage(t.Context(), data, 0, 1, 1024)
-	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	// Starting a renderer after the page returns must acquire the same backing.
-	engine, err := NewPDFium(QualifiedRecipe())
-	require.NoError(t, err)
-	defer func() { require.NoError(t, engine.Close()) }()
-	concrete, ok := engine.(*pdfiumEngine)
-	require.True(t, ok)
-	err = concrete.withInstance(ctx, func(instance pdfium.Pdfium) error {
-		doc, err := instance.OpenDocument(&requests.OpenDocument{File: &data})
-		if err != nil {
-			return fmt.Errorf("open renderer PDF: %w", err)
-		}
-		count, err := instance.FPDF_GetPageCount(&requests.FPDF_GetPageCount{Document: doc.Document})
-		require.NoError(t, err)
-		require.Equal(t, 1, count.PageCount)
-		return nil
+func TestPDFTextPageSessions(t *testing.T) {
+	pages := []string{"first", "second"}
+	data := mediatest.PDFTextPages(pages, false)
+	for _, tc := range []struct {
+		name    string
+		hold    time.Duration
+		delays  [2]time.Duration
+		want    []string
+		wantErr error
+	}{
+		{"handoff", 0, [2]time.Duration{time.Second}, pages[:1], nil},
+		{"fresh page budget", 2 * time.Minute, [2]time.Duration{31 * time.Second, 31 * time.Second}, pages, nil},
+		{"later page timeout", 0, [2]time.Duration{0, 61 * time.Second}, pages, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var got []string
+				visit := func(page PDFTextPage) (int, error) {
+					time.Sleep(tc.delays[len(got)])
+					got = append(got, page.Text)
+					return 1024, nil
+				}
+				var err error
+				if tc.hold != 0 {
+					err = readPDFTextPages(t.Context(), data, 0, 2, 1024, tc.hold, visit)
+				} else {
+					err = ReadPDFTextPages(t.Context(), data, 0, 2, 1024, visit)
+				}
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Equal(t, tc.want, got)
+			})
+		})
+	}
+}
+
+func readTestTextPage(t *testing.T, data []byte, index int, maxPages int64) PDFTextPage {
+	t.Helper()
+	var got PDFTextPage
+	err := readPDFTextPages(t.Context(), data, index, maxPages, 1024, 0, func(page PDFTextPage) (int, error) {
+		got = page
+		return 1024, nil
 	})
 	require.NoError(t, err)
+	return got
 }
 
 func TestPDFTextLargeScanPage(t *testing.T) {
@@ -1098,8 +1118,7 @@ func TestPDFTextLargeScanPage(t *testing.T) {
 	pages[99] = "synthetic scanned page"
 	data := mediatest.PDFTextScanPages(pages)
 	require.Greater(t, len(data), 30<<20)
-	page, err := ReadPDFTextPage(t.Context(), data, 99, 100, 1024)
-	require.NoError(t, err)
+	page := readTestTextPage(t, data, 99, 100)
 	require.Equal(t, 100, page.Pages)
 	require.Equal(t, "synthetic scanned page", page.Text)
 }

@@ -242,6 +242,7 @@ type RenditionWorkerConfig struct {
 	Owner         string
 	LeaseDuration time.Duration
 	IdleDelay     time.Duration
+	Wake          <-chan struct{}
 	Clock         func() time.Time
 	// Logger receives one warning for each photo description that fails for good.
 	Logger *slog.Logger
@@ -257,6 +258,7 @@ type RenditionWorker struct {
 	owner         string
 	leaseDuration time.Duration
 	idleDelay     time.Duration
+	wake          <-chan struct{}
 	clock         func() time.Time
 	logger        *slog.Logger
 }
@@ -315,7 +317,7 @@ func NewRenditionWorker(config RenditionWorkerConfig) (*RenditionWorker, error) 
 		catalog: config.Catalog, blobs: config.Blobs, runtime: config.Runtime,
 		gate:  config.Gate,
 		owner: config.Owner, leaseDuration: config.LeaseDuration,
-		idleDelay: config.IdleDelay, clock: config.Clock, logger: config.Logger,
+		wake: config.Wake, idleDelay: config.IdleDelay, clock: config.Clock, logger: config.Logger,
 	}, nil
 }
 
@@ -365,7 +367,7 @@ func (worker *RenditionWorker) Run(ctx context.Context) error {
 			found = true
 			continue
 		}
-		if err := jobs.Idle(ctx, worker.idleDelay, found); err != nil {
+		if err := jobs.IdleUntil(ctx, worker.idleDelay, found, worker.wake).Err; err != nil {
 			return err
 		}
 		found = false

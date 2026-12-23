@@ -32,6 +32,13 @@ reachable permanently, so garbage collection cannot remove that content.
     do not become scope members and their content versions are not protected,
     but their enrollment-time metadata remains in the audit evidence.
 
+!!! warning "The rest of the vault can no longer be changed"
+    After you enable the first scope, documents outside an audited folder can't
+    be added, changed, moved or removed, and this cannot be undone. Adding to a
+    folder outside a scope fails, including the default `/inbox`, and so does
+    creating a new top-level folder. To keep changing another existing folder,
+    enable audit for it too, which protects it permanently.
+
 For the evidence format, see
 [Audited history](../architecture/audited-history.md). For verification limits,
 see [Integrity and trust](../architecture/integrity.md).
@@ -276,6 +283,7 @@ a stale rename or deletion cannot overwrite a newer assignment set.
 ## Current limits
 
 Scopes cannot overlap or nest, and there is no command to disable a scope or
-erase its protected history. The vault-wide execution restrictions on
+erase its protected history. Documents outside every scope can't be added,
+changed, moved or removed. The vault-wide execution restrictions on
 `trash empty` and `versions prune` apply once audit records exist, including
 outside a selected scope.

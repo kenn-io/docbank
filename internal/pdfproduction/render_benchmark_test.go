@@ -14,17 +14,19 @@ import (
 	"go.kenn.io/docbank/internal/redactiontest"
 )
 
-func benchmarkDenseTextPDF(tb testing.TB) []byte {
+func benchmarkDenseTextPDF(tb testing.TB, pages int) []byte {
 	tb.Helper()
 	pdf := fpdf.New("P", "pt", "Letter", "")
 	pdf.SetCompression(true)
-	pdf.AddPage()
-	pdf.SetFont("Helvetica", "", 10)
-	for line := range 55 {
-		pdf.Text(54, float64(54+line*12), fmt.Sprintf(
-			"Line %02d: Synthetic benchmark text with numbers 0123456789 and punctuation (alpha, beta, gamma).",
-			line+1,
-		))
+	for range pages {
+		pdf.AddPage()
+		pdf.SetFont("Helvetica", "", 10)
+		for line := range 55 {
+			pdf.Text(54, float64(54+line*12), fmt.Sprintf(
+				"Line %02d: Synthetic benchmark text with numbers 0123456789 and punctuation (alpha, beta, gamma).",
+				line+1,
+			))
+		}
 	}
 	var out bytes.Buffer
 	require.NoError(tb, pdf.Output(&out))
@@ -62,7 +64,7 @@ func withBenchmarkWazeroMode(b *testing.B, mode benchmarkRuntimeMode) {
 // compiler and interpreter modes.
 func BenchmarkPDFiumRender(b *testing.B) {
 	simplePDF := redactiontest.PDF(b, []string{"synthetic benchmark page"}, "benchmark")
-	densePDF := benchmarkDenseTextPDF(b)
+	densePDF := benchmarkDenseTextPDF(b, 1)
 	page := redaction.Page{Number: 1, FrameSHA256: digest([]byte("benchmark frame")), Width: 85000, Height: 110000}
 
 	cases := []struct {
@@ -110,7 +112,7 @@ func BenchmarkPDFiumRender(b *testing.B) {
 // BenchmarkPDFiumColdRender compares first-page rendering including WASM module
 // compilation in wazero's compiler and interpreter modes.
 func BenchmarkPDFiumColdRender(b *testing.B) {
-	densePDF := benchmarkDenseTextPDF(b)
+	densePDF := benchmarkDenseTextPDF(b, 1)
 	pdfHash := digest(densePDF)
 	page := redaction.Page{Number: 1, FrameSHA256: digest([]byte("benchmark frame")), Width: 85000, Height: 110000}
 	recipe := QualifiedRecipe()
@@ -158,21 +160,31 @@ func BenchmarkPDFiumColdRender(b *testing.B) {
 	}
 }
 
-// BenchmarkPDFiumReadText compares warm per-page PDF text extraction in
-// wazero's compiler and interpreter modes.
+// BenchmarkPDFiumReadText compares warm extraction in both runtime modes.
 func BenchmarkPDFiumReadText(b *testing.B) {
-	densePDF := benchmarkDenseTextPDF(b)
-	for _, mode := range benchmarkRuntimeModes {
-		b.Run("dense_text/"+mode.name, func(b *testing.B) {
-			withBenchmarkWazeroMode(b, mode)
-			_, err := ReadPDFTextPage(b.Context(), densePDF, 0, 1, 64<<10)
-			require.NoError(b, err)
-
-			b.ReportAllocs()
-			for b.Loop() {
-				_, err := ReadPDFTextPage(b.Context(), densePDF, 0, 1, 64<<10)
-				require.NoError(b, err)
-			}
-		})
+	for _, tc := range []struct {
+		name  string
+		pages int
+	}{{"dense_text", 1}, {"dense_text_10_pages", 10}} {
+		data := benchmarkDenseTextPDF(b, tc.pages)
+		for _, mode := range benchmarkRuntimeModes {
+			b.Run(tc.name+"/"+mode.name, func(b *testing.B) {
+				withBenchmarkWazeroMode(b, mode)
+				read := func() {
+					for index := 0; index < tc.pages; {
+						err := ReadPDFTextPages(b.Context(), data, index, int64(tc.pages), 64<<10, func(PDFTextPage) (int, error) {
+							index++
+							return 64 << 10, nil
+						})
+						require.NoError(b, err)
+					}
+				}
+				read()
+				b.ReportAllocs()
+				for b.Loop() {
+					read()
+				}
+			})
+		}
 	}
 }

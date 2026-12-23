@@ -229,8 +229,7 @@ func TestPDFiumInterpreterModeRenderTextAndVerify(t *testing.T) {
 		require.True(t, bytes.Equal(wantPixels, raster.Pixels.Pix), "interpreter pixels must match compiler pixels")
 	}
 
-	extracted, err := ReadPDFTextPage(t.Context(), pdf, 0, 1, 1024)
-	require.NoError(t, err)
+	extracted := readTestTextPage(t, pdf, 0, 1)
 	require.Equal(t, 1, extracted.Pages)
 	require.Contains(t, extracted.Text, "synthetic interpreter page")
 

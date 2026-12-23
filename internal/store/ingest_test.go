@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -112,6 +113,36 @@ func checkFindUploadedFile(t *testing.T, s *Store) {
 	require.False(t, found)
 }
 
+func TestPDFWakeAfterIngestTransaction(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	run, err := s.BeginIngest(ctx, "cli", "/src/docs")
+	require.NoError(t, err)
+	parent := s.RootID()
+	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "report.pdf", fakeHash("a1"), 10, "application/pdf; version=1.7", "/src/docs/report.pdf", "", ingestFileOptions{})
+		assert.Empty(t, s.PDFAdded())
+		return err
+	})
+	require.NoError(t, err)
+	require.Len(t, s.PDFAdded(), 1)
+}
+
+func TestPDFWakeOnReplacement(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	run, err := s.BeginIngest(ctx, "cli", "/src/docs")
+	require.NoError(t, err)
+	node, _, err := s.IngestFile(ctx, run, s.RootID(), "report", fakeHash("a1"), 10, "text/plain", "/src/docs/report", "")
+	require.NoError(t, err)
+	require.Empty(t, s.PDFAdded())
+	_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("b2"), 11, "Application/PDF ; version=1.7")
+	require.NoError(t, err)
+	require.Len(t, s.PDFAdded(), 1)
+}
+
 func TestIngestFileIdempotency(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
@@ -120,17 +151,20 @@ func TestIngestFileIdempotency(t *testing.T) {
 	ing, err := s.BeginIngest(ctx, "cli", "/src/docs")
 	require.NoError(t, err)
 
-	// First import.
+	wake := s.PDFAdded()
 	n1, added, err := s.IngestFile(ctx, ing, s.RootID(),
 		"report.pdf", fakeHash("a1"), 10, "application/pdf", "/src/docs/report.pdf", "")
 	require.NoError(t, err)
 	require.True(t, added)
 	assert.Equal(t, "report.pdf", n1.Name)
+	require.Len(t, s.PDFAdded(), 1)
+	<-wake
 
 	// Same content, same name: skipped.
 	skipped, added, err := s.IngestFile(ctx, ing, s.RootID(),
 		"report.pdf", fakeHash("a1"), 10, "application/pdf", "/src/docs/report.pdf", "")
 	require.NoError(t, err)
+	require.Empty(t, s.PDFAdded())
 	assert.False(t, added)
 	assert.Equal(t, n1.ID, skipped.ID)
 
@@ -381,7 +415,7 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 
 	updated, version, changed, err := s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
-		fakeHash("b2"), 2, "application/json",
+		fakeHash("b2"), 2, "application/json", false,
 	)
 	require.NoError(t, err)
 	require.True(t, changed)
@@ -392,7 +426,7 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 
 	unchanged, noVersion, changed, err := s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
-		fakeHash("b2"), 2, "application/json",
+		fakeHash("b2"), 2, "application/json", false,
 		BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true, Created: true},
 	)
 	require.NoError(t, err)
@@ -409,7 +443,7 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 	require.NoError(t, err)
 	unchanged, noVersion, changed, err = s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
-		fakeHash("b2"), 2, "application/json",
+		fakeHash("b2"), 2, "application/json", false,
 		BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true},
 	)
 	require.NoError(t, err)
@@ -423,7 +457,7 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 	}))
 	missingNode, missingVersion, missingChanged, err := s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
-		fakeHash("b2"), 2, "application/json",
+		fakeHash("b2"), 2, "application/json", false,
 		BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true},
 	)
 	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
@@ -778,14 +812,14 @@ func TestIngestFileExactTaggedRollsBackOnMissingTag(t *testing.T) {
 			run, err := s.BeginIngest(t.Context(), "watch", "receipts")
 			require.NoError(t, err)
 			for name, want := range map[string]error{"missing": ErrNotFound, "": ErrInvalidTag} {
-				_, err = s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", name})
+				_, err = s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", name}, false)
 				require.ErrorIs(t, err, want)
 				require.ErrorAs(t, err, new(*TagResolutionError))
 				var retained int
 				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM nodes WHERE name = 'receipt.txt') + (SELECT COUNT(*) FROM provenance WHERE original_path = 'receipt.txt')`).Scan(&retained))
 				assert.Zero(t, retained)
 			}
-			node, err := s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", "cafe\u0301", "café", "2026"})
+			node, err := s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", "cafe\u0301", "café", "2026"}, false)
 			require.NoError(t, err)
 			tags, total, err := s.NodeTags(t.Context(), node.ID, 10, 0)
 			require.NoError(t, err)
@@ -794,4 +828,13 @@ func TestIngestFileExactTaggedRollsBackOnMissingTag(t *testing.T) {
 			require.NoError(t, s.ValidateMetadata(t.Context()))
 		})
 	}
+}
+
+func TestPDFWakeIgnoresWritesBeforeSubscription(t *testing.T) {
+	t.Parallel()
+	var signal workSignal
+	signal.notify()
+	synctest.Test(t, func(t *testing.T) {
+		require.Empty(t, signal.channel())
+	})
 }

@@ -181,6 +181,11 @@ is harmless because no `blobs` row authorizes it; GC's physical scan can remove
 it. Reversing the order could commit a node whose bytes vanish after power
 loss, which is not recoverable through metadata.
 
+Load-file imports save up to 32 files concurrently, then add each record's
+documents in input order, just before its receipt. Retries reuse them.
+Cancellation and failure remove documents without receipts, except those whose
+content was replaced.
+
 Local filesystem imports prepare up to 32 files concurrently through
 the same durable writer. All preparations in a group finish before metadata
 transactions run in input order. Successful preparations share verified creation
@@ -838,9 +843,10 @@ Package imports select the receipt by its unique package and record key.
 Mailbox transfers select the receipt whose target content version has the
 highest node revision.
 
-Only schemas that actually shipped receive readers and exact fixtures.
-Unreleased development layouts are disposable; there is no speculative
-`ALTER TABLE` ledger, downgrade matrix, or compatibility decoder for them.
+Released schemas and schemas recorded on main from version 51 onward receive
+readers and exact fixtures because nightly builds can write vaults with them.
+Unmerged development layouts are disposable. There is no speculative
+`ALTER TABLE` ledger or downgrade matrix.
 
 ## Extension constraints
 
@@ -1047,6 +1053,7 @@ competing destinations. Cursor updates, scan identity, reports, and callbacks
 are serialized; hashing and HTTP requests overlap. Uploads in the same client
 sharing the first hash byte wait for one another's metadata receipts, so a
 duplicate cannot race the upload that restores missing physical authority.
-This uses at most 256 client-local slots. Watch scans remain serial.
+This uses at most 256 client-local slots. Watch scans run serially, but each
+scan prepares settled files concurrently and records them in order.
 The dedicated digest-checked push route shares ordinary upload envelope checking
 and keeps server-side filesystem ingest out of this workflow.

@@ -22,6 +22,7 @@
   } from "./selectedSource.js";
   import TabStrip from "./TabStrip.svelte";
   import VerifiedText from "./VerifiedText.svelte";
+  import ZipEntries from "./ZipEntries.svelte";
 
   type HighlightChoice = { id: string; name: string; terms: HighlightTerm[] };
   let {
@@ -467,6 +468,13 @@
 {#snippet originalPreview()}
   {#if parseMediaType(displayedSource.mimeType) === "application/pdf" || displayedSource.mimeType === "image/png"}
     <PageViewer
+      {session}
+      source={displayedSource}
+      authorizationRevision={displayedRevision}
+      {onauthfailure}
+    />
+  {:else if parseMediaType(displayedSource.mimeType) === "application/zip"}
+    <ZipEntries
       {session}
       source={displayedSource}
       authorizationRevision={displayedRevision}

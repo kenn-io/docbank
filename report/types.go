@@ -261,8 +261,9 @@ type Counts struct {
 
 // Result combines a frozen frame with calculated term counts and coverage.
 type Result struct {
-	Frame  Frame    `json:"frame"`
-	Counts []Counts `json:"counts"`
+	FallbackLeftOut int64    `json:"fallback_left_out,omitempty"`
+	Frame           Frame    `json:"frame"`
+	Counts          []Counts `json:"counts"`
 }
 
 // Artifact owns the downloadable CSV and bundle for a retained run.

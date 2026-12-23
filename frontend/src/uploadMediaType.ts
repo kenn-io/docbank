@@ -308,9 +308,13 @@ export function detectMediaType(
   const binary = sniffBinaryMediaType(head, ext);
   if (binary) return binary;
 
+  const refined = textExtensions[ext];
+  if (refined) {
+    const utf16 = (head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff);
+    if (utf16 || !head.some(isBinaryControlByte)) return refined;
+  }
+
   if (isUTF8Text(head, truncated)) {
-    const refined = textExtensions[ext];
-    if (refined) return refined;
     if (normalizedBrowser && isTextFamilyMediaType(normalizedBrowser)) {
       return normalizedBrowser;
     }

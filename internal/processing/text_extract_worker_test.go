@@ -413,3 +413,37 @@ func TestWorkerUsesBatchedStartupSeedingOutsideMutationGate(t *testing.T) {
 		assert.Zero(t, noopMutateCalls.Load(), "discovery scan with no missing work must not acquire the mutation gate")
 	})
 }
+
+func TestWorkerIndexesWindowsText(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, blobs := packageImportStorage(t, sqlitePackageImportCatalog)
+	w, err := NewTextExtractWorker(s, blobs, nil)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name, mime, content, query string
+		want                       int
+	}{
+		{"bank.csv", "text/csv", "Betrag;M\xf6belhaus", "Möbelhaus", 1},
+		{"marked.txt", "text/plain", "\ufeffcafé \xff marked", "café marked", 1},
+		{"oversize.txt", "text/plain", "expanded " + strings.Repeat("\x80", int(MaxExtractTextBytes/3)+1), "expanded", 0},
+		{"little.txt", "text/plain", "\xff\xfez\x00e\x00b\x00r\x00a\x00c\x00o\x00r\x00n\x00", "zebracorn", 1},
+		{"big.txt", "text/plain", "\xfe\xff\x00o\x00t\x00t\x00e\x00r", "otter", 1},
+		{"unmarked.txt", "text/plain", "fox\x00", "fox", 0},
+	} {
+		hash, size, err := blobs.WriteContext(ctx, strings.NewReader(tc.content))
+		require.NoError(t, err)
+		_, err = s.CreateFile(ctx, s.RootID(), tc.name, hash, size, tc.mime)
+		require.NoError(t, err)
+		count, err := w.ScanOnce(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
+		hits, _, err := s.SearchPage(ctx, tc.query, 10)
+		require.NoError(t, err)
+		assert.Len(t, hits, tc.want, tc.name)
+	}
+	pending, err := s.PendingTextExtractions(ctx, 10)
+	require.NoError(t, err)
+	assert.Empty(t, pending)
+}

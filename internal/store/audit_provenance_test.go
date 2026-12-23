@@ -310,7 +310,7 @@ func TestAuditedProvenanceImportRequiresCallerSuppliedIngest(t *testing.T) {
 					return err
 				}
 				if test.kind == "watch" {
-					if err := insertWatchSourceTx(t.Context(), tx, "source", fact.OriginalPath, node.ID, node.BlobHash, node.Size, false); err != nil {
+					if err := insertWatchSourceTx(t.Context(), tx, "source", fact.OriginalPath, node.ID, node.BlobHash, node.Size, false, false, ""); err != nil {
 						return err
 					}
 				}
@@ -342,7 +342,7 @@ func TestAuditedProvenanceImportRequiresCallerSuppliedIngest(t *testing.T) {
 			require.NoError(t, exportIngests(ctx, s.db, write))
 			require.NoError(t, exportContentVersions(ctx, s.db, write))
 			require.NoError(t, exportProvenance(ctx, s.db, write))
-			require.NoError(t, exportWatchSources(ctx, s.db, write))
+			require.NoError(t, exportWatchSources(ctx, s.db, write, currentStorageSchemaVersion))
 			require.NoError(t, exportAuditMetadata(ctx, s.db, write))
 
 			restored := newTestStore(t)
