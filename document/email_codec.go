@@ -643,8 +643,7 @@ func validateEmailMessage(message EmailMessageV1, parts map[string]EmailPartV1, 
 		selected = *message.SelectedBodyPath
 	}
 	selectedFound := selected == ""
-	wantSelected := ""
-	var wantKind EmailBodyKind
+	var html, plain *string
 	seenAlternatives := make(map[string]bool, len(message.Alternatives))
 	expectedAlternatives := make([]EmailPartV1, 0)
 	for _, candidate := range orderedParts {
@@ -689,9 +688,11 @@ func validateEmailMessage(message EmailMessageV1, parts map[string]EmailPartV1, 
 			if alternative.Display == nil || candidate.BodyUTF8 == nil || *alternative.Display != *candidate.BodyUTF8 {
 				return errors.New("available email alternative display is invalid")
 			}
-			if wantSelected == "" || (alternative.Kind == EmailBodyHTML && wantKind != EmailBodyHTML) {
-				wantSelected = alternative.PartPath
-				wantKind = alternative.Kind
+			if alternative.Kind == EmailBodyHTML && html == nil {
+				html = &alternative.PartPath
+			}
+			if alternative.Kind == EmailBodyPlain && plain == nil {
+				plain = &alternative.PartPath
 			}
 		case EmailDisplayUnsupported, EmailDisplayFailed, EmailDisplayTooLarge:
 			if alternative.Display != nil || candidate.BodyUTF8 != nil {
@@ -710,8 +711,8 @@ func validateEmailMessage(message EmailMessageV1, parts map[string]EmailPartV1, 
 	if !selectedFound {
 		return errors.New("selected email body does not resolve")
 	}
-	if selected != wantSelected {
-		return errors.New("selected email body does not follow HTML-then-plain policy")
+	if !equalOptionalString(message.SelectedBodyPath, SelectEmailBody(orderedParts, html, plain)) {
+		return errors.New("selected email body does not follow the body selection policy")
 	}
 	if err := validateEmailRelatedGroups(message, parts, orderedParts, diagnosticsComplete); err != nil {
 		return err
@@ -722,6 +723,22 @@ func validateEmailMessage(message EmailMessageV1, parts map[string]EmailPartV1, 
 		}
 	}
 	return nil
+}
+
+// SelectEmailBody prefers HTML, unless its charset was guessed and the plain
+// text was not: a wrong guess garbles the text and hides it from search.
+func SelectEmailBody(parts []EmailPartV1, html, plain *string) *string {
+	guessed := func(path string) bool {
+		return slices.ContainsFunc(parts, func(part EmailPartV1) bool {
+			return part.Path == path && slices.ContainsFunc(part.Diagnostics, func(diagnostic EmailDiagnosticV1) bool {
+				return diagnostic.Code == EmailDiagnosticCharsetInvalid || diagnostic.Code == EmailDiagnosticCharsetUnsupported
+			})
+		})
+	}
+	if html == nil || plain != nil && guessed(*html) && !guessed(*plain) {
+		return plain
+	}
+	return html
 }
 
 func emailHeaderIndexesByName(headers []EmailHeaderV1, name string) []int {

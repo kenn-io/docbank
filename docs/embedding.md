@@ -615,9 +615,10 @@ if err != nil {
 
 Import a caption or transcript only after you bind the original. Captions use
 `application/x-subrip` with the built-in `supplied-captions` profile; they
-preserve cue timing and supplied provenance and support lexical and auto
-search, while semantic and hybrid search are not configured for supplied
-captions. Transcripts use the built-in `supplied-transcript` profile after a
+preserve supplied provenance and cue timing, except that a cue running past the
+end of the recording is cut to end with it, and support lexical and auto search,
+while semantic and hybrid search are not configured for supplied captions.
+Transcripts use the built-in `supplied-transcript` profile after a
 plan and consent grant.
 
 ```go

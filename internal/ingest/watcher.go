@@ -424,6 +424,14 @@ func (w *Watcher) sourceDenied(err error) error {
 	return err
 }
 
+// sourceUnopened adds guidance for a source folder that is missing or denied.
+func (w *Watcher) sourceUnopened(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return jobs.WithSummary(err, "Source folder not found. Check the path or reconnect the drive, then restart Docbank.")
+	}
+	return w.sourceDenied(err)
+}
+
 // ingestDenied adds the watched-folder guidance unless the vault refused the
 // write, which a watched-folder permission change can't fix. A source read
 // that failed while feeding a vault write still gets the guidance.
@@ -671,7 +679,7 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	root, err := filepath.EvalSymlinks(w.config.Source)
 	if err != nil {
 		return nil, fmt.Errorf("opening watch %q source %q: %w",
-			w.config.Name, w.config.Source, w.sourceDenied(err))
+			w.config.Name, w.config.Source, w.sourceUnopened(err))
 	}
 	root, err = filepath.Abs(root)
 	if err != nil {
@@ -679,7 +687,7 @@ func (w *Watcher) openRoot(ctx context.Context) (*watchRoot, error) {
 	}
 	info, err := os.Stat(root)
 	if err != nil {
-		return nil, fmt.Errorf("checking watch %q source: %w", w.config.Name, w.sourceDenied(err))
+		return nil, fmt.Errorf("checking watch %q source: %w", w.config.Name, w.sourceUnopened(err))
 	}
 	if !info.IsDir() {
 		return nil, fmt.Errorf("watch %q source %q is not a directory", w.config.Name, root)

@@ -580,3 +580,88 @@ func retryKeys(retries backfillRetrySet) []string {
 	}
 	return keys
 }
+
+func TestBackfillBatchesEmptyWakeScans(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wake := make(chan struct{}, 1)
+		var batch batchScan
+		lane := batch.lane(wake)
+		lane.List = func(context.Context, string, int) ([]string, error) {
+			batch.scans.Add(1)
+			return nil, nil
+		}
+		go func() { _ = lane.Run(ctx) }()
+		synctest.Wait()
+		batch.revision.Add(1) // An unrelated write triggers the next scheduled scan.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, int32(2), batch.scans.Load())
+		for range 2 {
+			batch.revision.Add(1) // Oversized PDFs signal but yield no targets.
+			wake <- struct{}{}
+			synctest.Wait()
+			require.Equal(t, int32(3), batch.scans.Load())
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, int32(4), batch.scans.Load())
+	})
+}
+
+func TestBackfillWakesAfterIdleAndBatchesArrivals(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wake := make(chan struct{}, 1)
+		var batch batchScan
+		lane := batch.lane(wake)
+		go func() { _ = lane.Run(ctx) }()
+		synctest.Wait()
+		batch.revision.Add(1)
+		wake <- struct{}{}
+		synctest.Wait()
+		require.Equal(t, 2, int(batch.scans.Load()))
+
+		for i := range 4 {
+			time.Sleep(200 * time.Millisecond)
+			batch.revision.Add(1) // Unrelated writes change the revision without signaling.
+			if i%2 == 1 {
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}
+			synctest.Wait()
+			require.Equal(t, 2, int(batch.scans.Load()))
+		}
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		require.Equal(t, 3, int(batch.scans.Load()))
+	})
+}
+
+type batchScan struct {
+	revision atomic.Uint64
+	scans    atomic.Int32
+}
+
+func (b *batchScan) lane(wake <-chan struct{}) Backfill[string] {
+	return Backfill[string]{
+		Name: "pdf", Page: 50, IdleDelay: time.Second, Wake: wake,
+		WriteRevision: b.revision.Load,
+		List: func(_ context.Context, cursor string, _ int) ([]string, error) {
+			if cursor == "" {
+				if b.scans.Add(1) == 2 {
+					return []string{"pdf"}, nil
+				}
+			}
+			return nil, nil
+		},
+		Key:     func(s string) string { return s },
+		Process: func(context.Context, string) error { return nil },
+	}
+}

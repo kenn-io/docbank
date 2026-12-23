@@ -1,6 +1,7 @@
 package pdfproduction
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -912,16 +913,28 @@ func nativeGlyphHasDelta(ctx context.Context, baseline, noText image.Image, glyp
 }
 
 func nativeImagesEqual(ctx context.Context, left, right image.Image) (bool, error) {
-	if left.Bounds() != right.Bounds() {
+	bounds := left.Bounds()
+	if bounds != right.Bounds() {
 		return false, nil
 	}
-	for y := left.Bounds().Min.Y; y < left.Bounds().Max.Y; y++ {
+	l, leftRGBA := left.(*image.RGBA)
+	r, rightRGBA := right.(*image.RGBA)
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		if y&31 == 0 {
 			if err := ctx.Err(); err != nil {
 				return false, err
 			}
 		}
-		for x := left.Bounds().Min.X; x < left.Bounds().Max.X; x++ {
+		if leftRGBA && rightRGBA && bounds.Dx() > 0 {
+			width := 4 * bounds.Dx()
+			i := l.PixOffset(bounds.Min.X, y)
+			j := r.PixOffset(bounds.Min.X, y)
+			if !bytes.Equal(l.Pix[i:i+width], r.Pix[j:j+width]) {
+				return false, nil
+			}
+			continue
+		}
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
 			if left.At(x, y) != right.At(x, y) {
 				return false, nil
 			}

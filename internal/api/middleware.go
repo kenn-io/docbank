@@ -126,7 +126,7 @@ func timeoutExempt(method, path string) bool {
 		return true
 	}
 	return strings.HasPrefix(path, "/api/v1/renditions/") ||
-		(strings.HasPrefix(path, "/api/v1/versions/") && strings.HasSuffix(path, "/content")) ||
+		(strings.HasPrefix(path, "/api/v1/versions/") && (strings.HasSuffix(path, "/content") || strings.HasSuffix(path, "/zip-entries"))) ||
 		isEmailPartPath(path)
 }
 

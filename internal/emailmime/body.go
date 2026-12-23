@@ -10,6 +10,9 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"golang.org/x/net/html/charset"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/ianaindex"
+	"golang.org/x/text/transform"
 )
 
 func (d *decoder) deriveBody(partPath, mediaType, charsetName, payloadName string) (refResult *document.EmailArtifactRefV1, stateResult document.EmailDisplayState, diagnosticsResult []document.EmailDiagnosticV1, resultErr error) {
@@ -22,36 +25,39 @@ func (d *decoder) deriveBody(partPath, mediaType, charsetName, payloadName strin
 			resultErr = errors.Join(resultErr, &spoolIOError{err: closeErr})
 		}
 	}()
-	var reader io.Reader
-	var diagnostics []document.EmailDiagnosticV1
-	validateUTF8 := false
-	validateASCII := false
-	charsetName = strings.TrimSpace(strings.ToLower(charsetName))
-	switch charsetName {
-	case "":
-		diagnostics = append(diagnostics, d.diagnostic(document.EmailDiagnosticCharsetMissing, document.EmailOperationCharset, partPath, nil, "text body has no declared charset")...)
-		reader = infrastructureMarkingReader{reader: file}
-		validateUTF8 = true
-	case "utf-8", "utf8":
-		reader = infrastructureMarkingReader{reader: file}
-		validateUTF8 = true
-	case "us-ascii", "ascii":
-		reader = infrastructureMarkingReader{reader: file}
-		validateASCII = true
-	default:
-		reader, err = charset.NewReaderLabel(charsetName, infrastructureMarkingReader{reader: file})
-		if err != nil {
-			diagnostics = append(diagnostics, d.diagnostic(document.EmailDiagnosticCharsetUnsupported, document.EmailOperationCharset, partPath, nil, "declared charset is unsupported")...)
-			return nil, document.EmailDisplayUnsupported, diagnostics, nil
-		}
-	}
 	limit := d.limits.BodyUTF8Bytes
 	limitCode := document.EmailDiagnosticBodyUTF8Limit
 	if mediaType == "text/html" && d.limits.HTMLDisplayBytes < limit {
 		limit = d.limits.HTMLDisplayBytes
 		limitCode = document.EmailDiagnosticHTMLDisplayLimit
 	}
+	var diagnostics []document.EmailDiagnosticV1
+	var reader io.Reader = infrastructureMarkingReader{reader: file}
+	charsetName = strings.TrimSpace(strings.ToLower(charsetName))
+	enc, canonical := charset.Lookup(charsetName)
+	// HTML charset lookup folds US-ASCII into Windows-1252.
+	declared, _ := ianaindex.MIME.Encoding(charsetName)
+	asciiEncoding, _ := ianaindex.MIME.Encoding("us-ascii")
+	ascii := charsetName == "ascii" || declared == asciiEncoding
+	var recovery bodyRecovery
+	if ascii || enc == nil || canonical == "utf-8" {
+		if charsetName == "" {
+			diagnostics = append(diagnostics, d.diagnostic(document.EmailDiagnosticCharsetMissing, document.EmailOperationCharset, partPath, nil, "text body has no declared charset")...)
+		} else if enc == nil && !ascii {
+			diagnostics = append(diagnostics, d.diagnostic(document.EmailDiagnosticCharsetUnsupported, document.EmailOperationCharset, partPath, nil, "declared charset is unsupported")...)
+		}
+		reader = transform.NewReader(reader, &recovery)
+	} else {
+		reader = enc.NewDecoder().Reader(reader)
+	}
 	ref, err := d.storeStreamLimited(partPath, document.EmailArtifactBodyUTF8, reader, limit, &d.bodyUTF8Bytes, d.limits.AggregateBodyUTF8Bytes, limitCode, document.EmailDiagnosticBodyUTF8TotalLimit, document.EmailOperationCharset)
+	if recovery.invalid || ascii && recovery.nonASCII {
+		detail := "text body contains invalid UTF-8"
+		if ascii {
+			detail = "declared US-ASCII body contains a non-ASCII byte"
+		}
+		diagnostics = append(diagnostics, d.diagnostic(document.EmailDiagnosticCharsetInvalid, document.EmailOperationCharset, partPath, nil, detail)...)
+	}
 	if err != nil {
 		if hasOperationalFailure(err) {
 			return nil, document.EmailDisplayFailed, diagnostics, err
@@ -63,28 +69,7 @@ func (d *decoder) deriveBody(partPath, mediaType, charsetName, payloadName strin
 		diagnostics = append(diagnostics, d.diagnostic(document.EmailDiagnosticCharsetInvalid, document.EmailOperationCharset, partPath, nil, "charset conversion failed")...)
 		return nil, document.EmailDisplayFailed, diagnostics, nil
 	}
-	if validateUTF8 || validateASCII {
-		invalidUTF8, nonASCII, validationErr := d.validateBodyArtifact(d.artifactFilename(partPath, document.EmailArtifactBodyUTF8))
-		if validationErr != nil {
-			return nil, document.EmailDisplayFailed, diagnostics, errors.Join(validationErr, d.discardLastBodyArtifact(ref))
-		}
-		if invalidUTF8 || validateASCII && nonASCII {
-			if discardErr := d.discardLastBodyArtifact(ref); discardErr != nil {
-				return nil, document.EmailDisplayFailed, diagnostics, discardErr
-			}
-			detail := "declared UTF-8 body is invalid"
-			state := document.EmailDisplayFailed
-			if charsetName == "" {
-				detail = "undeclared text bytes are not valid UTF-8"
-				state = document.EmailDisplayUnsupported
-			} else if validateASCII {
-				detail = "declared US-ASCII body contains a non-ASCII byte"
-			}
-			diagnostics = append(diagnostics, d.diagnostic(document.EmailDiagnosticCharsetInvalid, document.EmailOperationCharset, partPath, nil, detail)...)
-			return nil, state, diagnostics, nil
-		}
-	}
-	if charsetName != "" {
+	if charsetName != "" || recovery.invalid {
 		replacement, replacementErr := d.artifactContainsReplacement(d.artifactFilename(partPath, document.EmailArtifactBodyUTF8))
 		if replacementErr != nil {
 			return nil, document.EmailDisplayFailed, diagnostics, replacementErr
@@ -96,45 +81,32 @@ func (d *decoder) deriveBody(partPath, mediaType, charsetName, payloadName strin
 	return ref, document.EmailDisplayAvailable, diagnostics, nil
 }
 
-func (d *decoder) discardLastBodyArtifact(ref *document.EmailArtifactRefV1) error {
-	last := len(d.artifacts) - 1
-	if last < 0 || d.artifacts[last].artifact.Reference != *ref {
-		return errors.New("email body artifact ownership changed")
-	}
-	if err := d.spool.remove(d.artifactFilename(d.artifacts[last].artifact.PartPath, document.EmailArtifactBodyUTF8)); err != nil {
-		return &spoolIOError{err: err}
-	}
-	d.artifacts = d.artifacts[:last]
-	d.bodyUTF8Bytes -= ref.Size
-	return nil
+type bodyRecovery struct {
+	transform.NopResetter
+
+	invalid, nonASCII bool
 }
 
-func (d *decoder) validateBodyArtifact(name string) (invalidUTF8, nonASCII bool, resultErr error) {
-	file, err := d.spool.openRegular(name)
-	if err != nil {
-		return false, false, err
-	}
-	defer func() {
-		if closeErr := file.Close(); closeErr != nil {
-			resultErr = errors.Join(resultErr, &spoolIOError{err: closeErr})
+func (r *bodyRecovery) Transform(dst, src []byte, atEOF bool) (written, read int, err error) {
+	for read < len(src) {
+		if !atEOF && !utf8.FullRune(src[read:]) {
+			return written, read, transform.ErrShortSrc
 		}
-	}()
-	reader := bufio.NewReader(file)
-	for {
-		value, size, readErr := reader.ReadRune()
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				return invalidUTF8, nonASCII, nil
-			}
-			return false, false, fmt.Errorf("validate UTF-8 body artifact: %w", readErr)
+		value, size := utf8.DecodeRune(src[read:])
+		if value >= utf8.RuneSelf {
+			r.nonASCII = true
 		}
 		if value == utf8.RuneError && size == 1 {
-			invalidUTF8 = true
+			r.invalid = true
+			value = charmap.Windows1252.DecodeByte(src[read])
 		}
-		if value >= utf8.RuneSelf {
-			nonASCII = true
+		if len(dst)-written < utf8.RuneLen(value) {
+			return written, read, transform.ErrShortDst
 		}
+		written += utf8.EncodeRune(dst[written:], value)
+		read += size
 	}
+	return written, read, nil
 }
 
 func (d *decoder) artifactContainsReplacement(name string) (result bool, resultErr error) {

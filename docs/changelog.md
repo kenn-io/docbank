@@ -10,22 +10,33 @@ pre-1.0, so public interfaces may still evolve, but vaults created by v0.9.0 and
 later are within the
 [storage compatibility boundary](architecture/storage.md#released-upgrades).
 
-## Unreleased
+## [v0.22.0](https://github.com/kenn-io/docbank/releases/tag/v0.22.0) — 2026-12-23
 
 ### Upgrading
 
 - Opening a v0.20.0–v0.21.0 SQLite vault automatically upgrades the database to
   schema v52 and keeps a `<database>.schema-v50.bak` backup copy until you
   remove it while the daemon is stopped. Older binaries cannot open upgraded
-  vaults.
+  vaults. Existing vector indexes rebuild from retained vectors on first start
+  without calling a provider.
+- Nightly SQLite vaults on schema v51 also upgrade to v52 and retain a
+  `<database>.schema-v51.bak` recovery copy until you remove it while the daemon
+  is stopped.
 - Embedded PostgreSQL vaults require closing the vault and running
   `SetupPostgres` and `GrantPostgresRuntime` as the schema owner before
-  reopening. Semantic search on PostgreSQL now requires `pgvector` 0.8.0 or
-  later (see [Use a PostgreSQL vault](embedding.md#use-a-postgresql-vault));
-  without it, ordinary text search still works.
+  reopening. Explicit semantic search, similar documents, and explicit
+  `answer_question` profiles on PostgreSQL now require `pgvector` 0.8.0 or later
+  (see [Use a PostgreSQL vault](embedding.md#use-a-postgresql-vault)); without
+  it, they report `vector_backend_unavailable`, automatic and hybrid MCP
+  searches fall back to keyword search, and ordinary text search still works.
+- The `supplied-captions` profile moves to v2. After upgrading,
+  `supplied-captions` users must plan and grant consent again, then retry failed
+  or queued caption work.
 - Building from source on Linux now requires SQLite development headers (such
-  as `libsqlite3-dev`).
-- If you run the local `deploy/glmocr` service, rebuild its container image.
+  as `libsqlite3-dev`); Windows builds now open vaults with the pure-Go SQLite
+  adapter.
+- If you run the local `deploy/glmocr` service, rebuild its container image
+  (its deployment fingerprint changes to `ef1d6a22b4e8`).
 
 ### New features
 
@@ -39,39 +50,96 @@ later are within the
   in **Settings → Photo descriptions** when an image reader is available, and
   let a managing app supply an image reader via `[image_reader]` (see
   [OCR](usage/document-processing.md#ocr)).
+- Connect to an embedding server that requires an API key by passing
+  `--embedding-api-key-file <file>` to `docbank processing local`; Docbank saves
+  the secret file's path rather than the key (see
+  [Set up local text search](usage/document-processing.md#set-up-local-text-search)).
 - Jump straight to any month on the **Photos** timeline without waiting for
-  newer pages to load.
-- Save your draft to a local file when `docbank document edit` hits a revision
-  conflict with `--recover-to <file>`.
+  newer pages to load (`jump_month` on the photo query API, with **Show newer
+  photos** to reload from the top).
+- Save your draft privately to a local file when `docbank document edit` hits a
+  revision conflict with `--recover-to <file>`; without the flag, the error now
+  states when changed edits were discarded.
 - Check vault readiness in containers with `docbank daemon status --ready` (now
-  the container image's built-in `HEALTHCHECK`), or run Docbank with a watched
-  inbox and optional HTTPS proxy using `deploy/compose` (see
+  the container image's built-in `HEALTHCHECK`), or run Docbank with a read-only
+  inbox and optional Caddy HTTPS proxy using `deploy/compose` (see
   [Run with Compose](usage/containers.md#run-with-compose)).
 - Look up whether Docbank already has Markdown for a document without
   re-converting it via `POST /api/v1/renditions/resolve`, MCP
   `resolve_rendition`, or Go `Vault.ResolveRenditions`.
 - Reuse existing embeddings across document versions with matching inputs in
-  the same vault instead of re-embedding them.
+  the same vault instead of re-embedding them; `docbank processing status` now
+  reports `embedding inputs reused` and `provider calls` separately.
 - List committed rows from a failed or cancelled package import with
-  `docbank package receipts <package-id>` (see
+  `docbank package receipts <package-id>` or
+  `GET /api/v1/packages/by-id/{package_id}/receipts` (see
   [Check which package rows survived a stopped import](usage/importing.md#check-which-package-rows-survived-a-stopped-import)).
-- Run local image OCR on smaller GPUs, Apple Silicon, or CPUs through
-  `llama.cpp` with `glmocr.LlamaClient` (see
+- Run local image OCR on PNG, JPEG, and WebP images on smaller GPUs, Apple
+  Silicon, or CPUs through `llama.cpp` with `glmocr.LlamaClient` (see
   [Run GLM-OCR with llama.cpp](document-understanding.md#run-glm-ocr-with-llamacpp)),
   and build `deploy/glmocr` on `amd64` Linux hosts.
 - Mask individual words in native PDF redaction on Docbank-rendered email PDFs
   that contain bulleted lists or attachment inventories.
 
+### Improvements
+
+- Emptying trash in SQLite vaults with many records is much faster (existing
+  vaults build the new indexes in the background after opening), and listing
+  later pages in default path order stays fast past the first page in vaults
+  with folders.
+- Reserving Bates numbers checks up to four PDFs concurrently, PDF redaction
+  page verification compares pixels a row at a time, long-document chunking uses
+  less memory, large SQLite export planning is faster with less memory, small
+  collection quality reports in large vaults load faster, recent face-name
+  suggestions load faster for frequently tagged people, and filtered Photos
+  searches load their first page, counts, and timeline sooner.
+- When some documents have no searchable text, **Create report** in **Searches**
+  now directs you to open **Options** and choose **Count available text** (or
+  names the report to reuse as a draft for a revised report), and **Recent
+  reports** shows each report's date range and wraps cleanly on phones.
+- The Jobs drawer and `docbank watch list` now show a watcher as **Checking**
+  (`checking: true` on `GET /api/v1/jobs`) while it opens and first scans its
+  folder instead of **Idle**, and explain how to allow folder access and restart
+  Docbank if reading is refused.
+- Strict `docbank package import` failures caused by a source change or removed
+  file after preflight now report `failure_code: source_changed` with a recovery
+  hint.
+- The MCP `find_conflicts` tool description and agent search guide now document
+  its required profile, single scope, 1–20 limit, and result statuses.
+
 ### Bug fixes
 
-- Searching now finds imported email by words in `From` and `Subject`, not just
-  the message body.
+- Imported email whose body names no charset, an unknown charset, or UTF-8 or
+  US-ASCII by mistake is now readable and searchable (valid UTF-8 is preserved,
+  other bytes fall back to Windows-1252 with a warning and original bytes kept,
+  and existing email reindexes in the background), and searching now finds
+  imported email by words in `From` and `Subject` as well as the body.
+- `docbank email mailbox import --dest` now creates the destination folder and
+  any missing parent folders (`--preview` creates none).
 - Photos taken across time zones or in a same-second burst now sort in true
-  capture order.
+  capture order using EXIF time zone and subsecond tags (existing vaults
+  re-extract originals once).
+- Captions whose last line runs past the end of a recording now produce a
+  searchable transcript instead of failing with `rendition job is terminal`.
 - Fixed degraded semantic search results when using `EmbeddingGemma 300M` or
   `Nemotron 3.5 Embed 1B` on a shared embedding server.
+- Search by meaning in the web app now shows an error when the only match fails
+  to load instead of "No matching documents", and lists remaining matches under
+  a notice when only some fail.
 - A PDF's **Text** tab now keeps showing its extracted page text when built-in
-  search by meaning is enabled.
+  search by meaning is enabled, and search views explain that PDFs are not
+  covered by built-in search by meaning yet.
+- Emails show the PDF render button and paper picker only when an email PDF
+  renderer is configured; retained email PDFs remain downloadable.
+- Exports blocked by occupied retained job slots now return `409 export_capacity`
+  with recovery guidance instead of `413 export_limit`, and `docbank document
+  get` and `docbank export download` reject destinations ending in a path
+  separator, `.`, or `..` even with `--overwrite`.
+- Package imports with an invalid destination or operation ID now return HTTP
+  `422 validation` instead of HTTP 500, interrupted file lookups during package
+  import are retried instead of reporting a source change, and MCP
+  `read_document_content` returns `download_selection_stale` or `not_found` for
+  a stale or missing original selection instead of an internal error.
 
 ## [v0.21.0](https://github.com/kenn-io/docbank/releases/tag/v0.21.0) — 2026-12-14
 
