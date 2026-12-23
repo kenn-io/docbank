@@ -142,27 +142,8 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 			assertContent(t, destination, "old docbank\n")
 		})
 	}
-}
 
-func TestInstallerTargetPath(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
-		t.Skip("no installer for this platform")
-	}
-	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
-		t.Skip("no installer for this architecture")
-	}
-
-	binaryName, extension := "docbank", ".tar.gz"
-	if runtime.GOOS == "windows" {
-		binaryName, extension = "docbank.exe", ".zip"
-	}
-	archive := installerArchive(t, binaryName, []byte("new docbank\n"), true, false)
-	fixture := &installerFixture{}
-	fixture.set(archive, fmt.Sprintf("%x  docbank_9.9.9_%s_%s%s\n",
-		sha256.Sum256(archive), runtime.GOOS, runtime.GOARCH, extension))
-	server := httptest.NewServer(http.HandlerFunc(fixture.serveHTTP))
-	t.Cleanup(server.Close)
-
+	fixture.set(goodArchive, fmt.Sprintf("%s  %s\n", goodHash, archiveName))
 	t.Run("relative directory is reported as absolute", func(t *testing.T) {
 		base, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
