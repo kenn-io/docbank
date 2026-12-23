@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,6 +26,9 @@ import (
 
 const packageSuppliedTextMaxBytes = 4 << 20
 const packageSuppliedTextCredential = "credential:" + "package-local"
+
+// Media types the format catalog omits still name these families.
+var topLevelEvidenceFamilies = map[string]string{"audio": "audio", "image": "image", "video": "video"}
 
 // errSuppliedTextUnindexed marks a sender text file that cannot be indexed.
 // The import keeps the file and lists it as a gap.
@@ -60,19 +64,7 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	if err != nil {
 		return "", fmt.Errorf("invalid native media type: %w", err)
 	}
-	var family, filename string
-	switch mediaType {
-	case "application/pdf":
-		family, filename = "pdf", "source.pdf"
-	case "image/tiff":
-		family, filename = "image", "source.tiff"
-	case "text/plain":
-		family, filename = "text", "source.txt"
-	case "application/json":
-		family, filename = "structured", "source.json"
-	default:
-		return "", fmt.Errorf("unsupported native media type %q for supplied text", mediaType)
-	}
+	family := suppliedTextNativeFormat(mediaType)
 	if sealedText.Size > packageSuppliedTextMaxBytes {
 		return "", fmt.Errorf("%w: file is larger than 4 MiB", errSuppliedTextUnindexed)
 	}
@@ -124,9 +116,11 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	if err != nil {
 		return "", err
 	}
-	provider, err := plaintext.NewSuppliedTextProvider(plaintext.SuppliedTextProfile{Source: packageSuppliedSource{
-		digest: sealedSource.BlobHash, text: string(decoded),
-	}, SourceBinding: binding, MaxDocumentChars: packageSuppliedTextMaxBytes})
+	provider, err := plaintext.NewSuppliedTextProvider(plaintext.SuppliedTextProfile{
+		NativeFormat:  document.RenditionFormatCapability{MediaFamily: family, MediaType: mediaType, InputKind: document.RenditionInputOriginalFile},
+		Source:        packageSuppliedSource{digest: sealedSource.BlobHash, text: string(decoded)},
+		SourceBinding: binding, MaxDocumentChars: packageSuppliedTextMaxBytes,
+	})
 	if err != nil {
 		return "", err
 	}
@@ -146,7 +140,7 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	}
 	for range 3 {
 		generation, publishErr := publishPackageSuppliedText(ctx, catalog, blobs, provider, profileValue, profile,
-			sealedSource, family, mediaType, filename, binding)
+			sealedSource, family, mediaType, binding)
 		if !errors.Is(publishErr, store.ErrLexicalGenerationStale) {
 			return generation, publishErr
 		}
@@ -174,7 +168,7 @@ func (u *packageSuppliedUpload) Metadata() document.AuthorizedUploadMetadata { r
 func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs *blob.Store,
 	provider *plaintext.SuppliedTextProvider, profileValue document.ProcessingProfileV1,
 	profile store.ProcessingProfileRecord, source store.ContentVersion,
-	family, mediaType, filename, binding string,
+	family, mediaType, binding string,
 ) (string, error) {
 	stream, size, err := blobs.OpenStreamContext(ctx, source.BlobHash)
 	if err != nil {
@@ -184,7 +178,7 @@ func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 		return "", errors.Join(errors.New("native bytes differ from sealed version"), stream.Close())
 	}
 	metadata := document.AuthorizedUploadMetadata{
-		Filename: filename, MediaFamily: family, MediaType: mediaType,
+		Filename: "source", MediaFamily: family, MediaType: mediaType,
 		ByteLength: source.Size, SHA256: source.BlobHash,
 		CapabilityRecordChecksum: renditionBytesSHA256([]byte("package-supplied-text-capability/v1\x00" + binding)),
 		ProviderMetadataChecksum: renditionBytesSHA256([]byte("package-supplied-text-metadata/v1\x00" + binding)),
@@ -356,4 +350,13 @@ func packageSuppliedTextProfile(descriptor document.RenditionDescriptor, binding
 			TrustBoundary: string(document.RenditionTrustLocalProcess),
 		},
 	}
+}
+
+func suppliedTextNativeFormat(mediaType string) string {
+	for _, format := range document.FormatMetadataCatalog() {
+		if format.MediaType == mediaType && document.ValidEvidenceFamily(format.Family) {
+			return format.Family
+		}
+	}
+	return cmp.Or(topLevelEvidenceFamilies[strings.Split(mediaType, "/")[0]], "text")
 }
