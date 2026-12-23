@@ -187,7 +187,9 @@ creating document entries, and rejects the job if a file is missing, the source
 inventory changes, or content does not match. With `--accept-partial`, the job
 retains supported records, reports files that become unavailable as gaps, and
 finishes as `partial` when it commits at least one record and reports gaps. Pass
-`--index-supplied-text` to index the sender's text files for search.
+`--index-supplied-text` to index the sender's text files for search. If the original file
+is empty, Docbank keeps both files, reports the unindexed text as a gap, and
+finishes the job as `partial`.
 
 `cancel` stops a queued or running job. It keeps records already committed with
 receipts and removes staged document entries that have no receipt, while shared

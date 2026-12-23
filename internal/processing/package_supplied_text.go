@@ -26,6 +26,8 @@ import (
 const packageSuppliedTextMaxBytes = 4 << 20
 const packageSuppliedTextCredential = "credential:" + "package-local"
 
+var errEmptyNative = errors.New("native file is empty")
+
 // PublishPackageSuppliedText attaches one sender-provided text rendition to
 // the exact primary content version. A text-only record uses its supplied text
 // as both source and text; a native and its supplied text retain separate
@@ -77,6 +79,9 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	}
 	if len(decoded) > packageSuppliedTextMaxBytes || strings.TrimSpace(string(decoded)) == "" {
 		return "", errors.New("supplied text is empty or exceeds publication limit")
+	}
+	if sealedSource.Size == 0 {
+		return "", errEmptyNative
 	}
 	evidencePolicy, err := document.NewEvidencePolicy(packageSuppliedTextMaxBytes)
 	if err != nil {
@@ -328,27 +333,10 @@ func packageSuppliedTextProfile(descriptor document.RenditionDescriptor, binding
 }
 
 func suppliedTextNativeFormat(mediaType string) (family, filename string) {
-	switch mediaType {
-	case "application/pdf":
-		family, filename = "pdf", "source.pdf"
-	case "image/tiff":
-		family, filename = "image", "source.tiff"
-	case "text/plain":
-		family, filename = "text", "source.txt"
-	case "application/json":
-		family, filename = "structured", "source.json"
-	default:
-		family, filename = "text", "source"
-		for _, format := range document.FormatMetadataCatalog() {
-			if format.MediaType != mediaType {
-				continue
-			}
-			switch format.Family {
-			case "word", "presentation", "spreadsheet", "ebook", "mail", "image", "source", "structured":
-				family = format.Family
-			}
-			break
+	for _, format := range document.FormatMetadataCatalog() {
+		if format.MediaType == mediaType && document.ValidEvidenceFamily(format.Family) {
+			return format.Family, "source"
 		}
 	}
-	return family, filename
+	return "text", "source"
 }

@@ -337,6 +337,17 @@ func TestPackageImportWorkerResumesAfterCommittedRecord(t *testing.T) {
 func checkPackageImportWorkerResumesAfterCommittedRecord(t *testing.T, openCatalog openPackageImportCatalog) {
 	t.Helper()
 	env := buildPackageImportFixture(t, openCatalog, 2, false, false, false, "", nil)
+	checkPackageResume(t, env, "complete")
+}
+
+func TestPackageImportWorkerResumesCommittedIndexGap(t *testing.T) {
+	t.Parallel()
+	env := buildPackageImportFixture(t, sqlitePackageImportCatalog, 2, false, false, true, "empty.bin", nil)
+	checkPackageResume(t, env, "partial")
+}
+
+func checkPackageResume(t *testing.T, env *packageImportTestEnv, wantState string) {
+	t.Helper()
 	injected := errors.New("synthetic interruption before second record")
 	firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
 	require.NoError(t, err)
@@ -369,7 +380,7 @@ func checkPackageImportWorkerResumesAfterCommittedRecord(t *testing.T, openCatal
 	require.Equal(t, firstReceipt.ReceiptID, unchanged.ReceiptID)
 	pkg, err := env.Catalog.Package(t.Context(), env.PackageID)
 	require.NoError(t, err)
-	require.Equal(t, "complete", pkg.State)
+	require.Equal(t, wantState, pkg.State)
 	require.Equal(t, 2, pkg.MemberCount)
 }
 

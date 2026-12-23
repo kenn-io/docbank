@@ -270,18 +270,42 @@ func suppliedTextImportStatus(t *testing.T, srv *testServer, job api.PackageImpo
 	return status
 }
 
-func TestPackageImportEmptyNativeSkipsOnlyItsIndex(t *testing.T) {
-	t.Parallel()
-	srv, catalog := newPackageTestServer(t)
+func emptyNativePackage(t *testing.T, text string) string {
+	t.Helper()
 	root := t.TempDir()
 	volume := filepath.Join(root, "VOL001")
 	require.NoError(t, os.Mkdir(volume, 0o700))
 	for name, content := range map[string]string{
 		"records.dat": "þDOCIDþ\x14þNATIVEþ\x14þTEXTþ\r\nþAþ\x14þempty.binþ\x14þA.txtþ\r\nþBþ\x14þlast.binþ\x14þB.txtþ\r\n",
-		"empty.bin":   "", "A.txt": "oakwood", "last.bin": "last", "B.txt": "pinewood",
+		"empty.bin":   "", "A.txt": text, "last.bin": "last", "B.txt": "pinewood",
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(volume, name), []byte(content), 0o600))
 	}
+	return root
+}
+
+func TestPackageImportEmptyNativeRejectsInvalidText(t *testing.T) {
+	t.Parallel()
+	for name, text := range map[string]string{"blank": " \f", "oversized": strings.Repeat("x", 4<<20+1)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, catalog := newPackageTestServer(t)
+			job := admitSuppliedTextImport(t, srv, emptyNativePackage(t, text), true)
+			worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+				Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
+			})
+			require.NoError(t, err)
+			_, err = worker.ProcessOnce(t.Context())
+			require.ErrorContains(t, err, "exceeds publication limit")
+			require.Equal(t, "failed", suppliedTextImportStatus(t, srv, job).State)
+		})
+	}
+}
+
+func TestPackageImportEmptyNativeSkipsOnlyItsIndex(t *testing.T) {
+	t.Parallel()
+	srv, catalog := newPackageTestServer(t)
+	root := emptyNativePackage(t, "oakwood")
 	job := runSuppliedTextImport(t, srv, catalog, root, true)
 	require.Equal(t, "partial", job.State)
 	require.Equal(t, 2, job.Committed)
