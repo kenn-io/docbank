@@ -234,7 +234,7 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 		name string
 		data []byte
 	}{
-		{"source.pdf", mediatest.PDFTextScanPages(pdfTextRuntimePages(2, 2))},
+		{"source.pdf", mediatest.PDFTextPages(pdfTextRuntimePages(2, 2), false)},
 		{"redact.pdf", redactiontest.PDF(t, []string{"SECRET KEEP SECRET"}, "preparation")},
 		{"ordinary.txt", []byte("needle plain text stays responsive")},
 	} {
