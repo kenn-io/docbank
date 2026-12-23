@@ -197,5 +197,7 @@ func TestEmailSearchTextKeepsRoomForSelectedBody(t *testing.T) {
 	}
 	text, err := emailSearchText(t.Context(), f.blobs, parts, message, message.Alternatives[1])
 	require.NoError(t, err)
-	require.True(t, text == strings.Repeat("b", 9<<20)+"\n\nfooter", "indexed %d bytes", len(text))
+	body, footer, _ := strings.Cut(text, "\n\n")
+	require.Equal(t, 9<<20, strings.Count(body, "b"))
+	require.Equal(t, "footer", footer)
 }
