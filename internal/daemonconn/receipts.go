@@ -2929,7 +2929,7 @@ func streamUpload(
 		var err error
 		eof := false
 		if mimeType == "" {
-			var head [512]byte
+			var head [ingest.MIMESniffBytes]byte
 			var n int
 			for n < len(head) {
 				readN, readErr := content.Read(head[n:])

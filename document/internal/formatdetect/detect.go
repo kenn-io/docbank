@@ -1,6 +1,7 @@
 package formatdetect
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -133,7 +134,23 @@ func DetectFormatContext(ctx context.Context, reader io.ReaderAt, size int64, de
 
 // PDFHeaderOffset locates the PDF marker within the first 1024 bytes.
 func PDFHeaderOffset(data []byte) int {
-	return bytes.Index(data[:min(len(data), 1024)], []byte("%PDF-"))
+	return excludeTar(data, bytes.Index(data[:min(len(data), 1024+len("%PDF-")-1)], []byte("%PDF-")))
+}
+
+// A tar archive can put its first member's PDF header at byte 512.
+func excludeTar(data []byte, offset int) int {
+	if offset >= 0 {
+		if _, err := tar.NewReader(bytes.NewReader(data)).Next(); err == nil {
+			return -1
+		}
+	}
+	return offset
+}
+
+// HasPDFHeader checks the structure of prefixed PDFs to exclude text mentioning the marker.
+func HasPDFHeader(data []byte) bool {
+	offset := PDFHeaderOffset(data)
+	return offset == 0 || offset > 0 && validatePDFStructure(bytes.NewReader(data), int64(len(data)), data, offset) == nil
 }
 
 func validatePDFStructure(reader io.ReaderAt, size int64, prefix []byte, offset int) error {

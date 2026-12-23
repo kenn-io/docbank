@@ -1,7 +1,6 @@
 package processing
 
 import (
-	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -793,12 +792,9 @@ func ExtractSourceMetadata(ctx context.Context, spoolParent string, data []byte)
 		if recognized {
 			break
 		}
-		// A tar archive can put its first member's PDF header at byte 512.
 		if documentmedia.HasPDFHeader(data) {
-			if _, err := tar.NewReader(bytes.NewReader(data)).Next(); err != nil {
-				collector.extractPDF(ctx, data)
-				break
-			}
+			collector.extractPDF(ctx, data)
+			break
 		}
 		result.Warnings = append(result.Warnings, sourceWarning("unsupported_format", "container", "signature", "no supported embedded metadata container was recognized"))
 	}

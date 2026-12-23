@@ -180,7 +180,7 @@ func putSourceMIME(path string, prefix []byte, override string) (string, error) 
 }
 
 func hashPutSource(source io.Reader, dst io.Writer) (int64, []byte, error) {
-	prefix := putMIMEPrefixCapture(make([]byte, 0, 512))
+	prefix := putMIMEPrefixCapture(make([]byte, 0, ingest.MIMESniffBytes))
 	read, err := io.Copy(io.MultiWriter(dst, &prefix), source)
 	return read, []byte(prefix), err
 }
@@ -189,7 +189,7 @@ type putMIMEPrefixCapture []byte
 
 func (p *putMIMEPrefixCapture) Write(data []byte) (int, error) {
 	n := len(data)
-	if remaining := 512 - len(*p); remaining > 0 {
+	if remaining := cap(*p) - len(*p); remaining > 0 {
 		if remaining > n {
 			remaining = n
 		}

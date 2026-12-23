@@ -1,6 +1,7 @@
 package formatdetect_test
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/zlib"
 	"fmt"
@@ -202,7 +203,7 @@ func TestDetectPDFLeadingBytes(t *testing.T) {
 		_, err := formatdetect.DetectFormat(bytes.NewReader(data), int64(len(data)), "application/pdf")
 		return err
 	}
-	for _, prefix := range []string{"\n", "\xef\xbb\xbf", strings.Repeat("x", 1019)} {
+	for _, prefix := range []string{"\n", "\xef\xbb\xbf", strings.Repeat("x", 1023)} {
 		require.NoError(t, detect(append([]byte(prefix), pdf...)), "prefix length %d", len(prefix))
 	}
 	require.Error(t, detect(append(make([]byte, 1024), pdf...)))
@@ -226,4 +227,17 @@ func TestDetectTextMentioningPDF(t *testing.T) {
 			assert.Equal(t, mediaType, got.MediaType)
 		})
 	}
+}
+
+func TestDetectTarPDF(t *testing.T) {
+	t.Parallel()
+	var archive bytes.Buffer
+	w := tar.NewWriter(&archive)
+	pdf := mediatest.PDFTextPages([]string{"synthetic text"}, false)
+	require.NoError(t, w.WriteHeader(&tar.Header{Name: "report.pdf", Size: int64(len(pdf))}))
+	_, err := w.Write(pdf)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	_, err = formatdetect.DetectFormat(bytes.NewReader(archive.Bytes()), int64(archive.Len()), "application/pdf")
+	require.Error(t, err)
 }

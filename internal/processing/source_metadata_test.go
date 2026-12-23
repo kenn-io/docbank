@@ -2084,3 +2084,12 @@ func TestExtractSourceMetadataTarContainingPDF(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, metadata.Fields)
 }
+
+func TestExtractSourceMetadataPDFMention(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"Look for %PDF-", "# Header\nLook for %PDF-", "format,marker\npdf,%PDF-"} {
+		metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(text))
+		require.NoError(t, err)
+		assert.Contains(t, sourceMetadataWarningCodes(metadata), "unsupported_format")
+	}
+}

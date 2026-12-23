@@ -143,6 +143,14 @@ describe("detectMediaType", () => {
 });
 
 describe("detectUploadMediaType", () => {
+  it("recognizes a late PDF header only in a PDF upload", async () => {
+    const data = " ".repeat(1023) + "%PDF-1.7\n";
+    await expect(detectUploadMediaType(new File([data], "report.PDF"))).resolves.toBe(
+      "application/pdf",
+    );
+    await expect(detectUploadMediaType(new File([data], "notes.txt"))).resolves.toBe("text/plain");
+  });
+
   it("sniffs a File without a browser type, including files larger than the sniff window", async () => {
     const markdown = new File(["# Quarterly notes\n\nzebra census\n"], "notes.md");
     expect(markdown.type).toBe("");

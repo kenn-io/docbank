@@ -1082,7 +1082,7 @@ func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *
 		return store.ErrPackageConflict
 	}
 	original := ref.Volume + "/" + ref.RelPath
-	head := make([]byte, 512)
+	head := make([]byte, ingest.MIMESniffBytes)
 	n, readErr := io.ReadFull(source, head)
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 		return fmt.Errorf("reading package source %s for MIME detection: %w", original, readErr)
