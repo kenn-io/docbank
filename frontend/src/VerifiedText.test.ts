@@ -277,12 +277,40 @@ it.each([
 });
 
 it.each(["audio/wav", "video/mp4"])(
-  "looks up supplied text for an uncovered %s result",
+  "reads supplied text for a saved %s result that recorded none",
   async (mimeType) => {
     const recording = { ...source, mimeType };
-    const fetchMock = stubPDFDaemon(recording);
-    render(VerifiedText, { ...savedNoText, source: recording });
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    expect(sent(fetchMock).observed).toBeUndefined();
+    vi.spyOn(rendition, "readVerifiedRenditionText").mockResolvedValue(body);
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({
+        state: "ready",
+        source: {
+          node_id: 7,
+          revision: 3,
+          version_id: source.versionID,
+          blob_hash: source.blobHash,
+          size: source.size,
+          media_type: mimeType,
+        },
+        profile: {
+          name: "supplied-captions",
+          configuration: "configured",
+          fingerprint: "b".repeat(64),
+        },
+        generation_id: "",
+        attachment_id: "d".repeat(64),
+        build_id: "e".repeat(64),
+        artifact: {
+          id: "f".repeat(64),
+          sha256: bodyHash,
+          size: body.length,
+          media_type: "text/markdown; charset=utf-8",
+        },
+      }),
+    );
+    const observed = { ...savedNoText.observed, generationID: "a".repeat(64) };
+    render(VerifiedText, { ...savedNoText, observed, source: recording });
+    expect(await screen.findByText(body)).toBeTruthy();
+    expect(sent(fetchMock).observed?.profile_fingerprint).toBe(savedFingerprint);
   },
 );

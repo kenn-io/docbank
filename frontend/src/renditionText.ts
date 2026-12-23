@@ -117,6 +117,29 @@ function string(value: unknown, field: string): string {
   return value;
 }
 
+const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions"]);
+
+// The daemon may answer a saved result that recorded no rendition with supplied recording text.
+function pinnedObservation(
+  observed: RenditionObservation | undefined,
+  profileName: string,
+): RenditionObservation | undefined {
+  const recorded = observed?.attachmentID || observed?.buildID;
+  return !recorded && suppliedProfiles.has(profileName) ? undefined : observed;
+}
+
+function changedProfile(
+  observed: RenditionObservation | undefined,
+  configuration: string,
+  fingerprint: string,
+): boolean {
+  return (
+    !!observed &&
+    (configuration !== observed.configuration ||
+      (observed.profileFingerprint !== undefined && fingerprint !== observed.profileFingerprint))
+  );
+}
+
 export async function resolveRenditionText(
   session: string,
   source: SelectedSource,
@@ -191,13 +214,12 @@ export async function resolveRenditionText(
     "profile.configuration",
   ) as RenditionObservation["configuration"];
   const fingerprint = string(receivedProfile.fingerprint, "profile.fingerprint");
+  const pinned = pinnedObservation(observed, name);
   if (
     !configurations.has(configuration) ||
     (profileName && name !== profileName) ||
     (fingerprint !== "" && !sha.test(fingerprint)) ||
-    (observed &&
-      (configuration !== observed.configuration ||
-        (observed.profileFingerprint !== undefined && fingerprint !== observed.profileFingerprint)))
+    changedProfile(pinned, configuration, fingerprint)
   ) {
     malformed("profile does not match the accepted selection");
   }
@@ -205,9 +227,9 @@ export async function resolveRenditionText(
   const attachmentID = identity(raw.attachment_id, "attachment_id");
   const buildID = identity(raw.build_id, "build_id");
   if (
-    (observed?.generationID && generationID !== observed.generationID) ||
-    (observed?.attachmentID && attachmentID !== observed.attachmentID) ||
-    (observed?.buildID && buildID !== observed.buildID)
+    (pinned?.generationID && generationID !== pinned.generationID) ||
+    (pinned?.attachmentID && attachmentID !== pinned.attachmentID) ||
+    (pinned?.buildID && buildID !== pinned.buildID)
   ) {
     malformed("rendition identities do not match the accepted snapshot");
   }

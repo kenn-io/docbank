@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -129,17 +130,36 @@ func absentRenditionState(coverage string) string {
 	}
 }
 
-// Keep an active default rendition. Otherwise use the most recently published supplied text.
-func recordingTextSelection(ctx context.Context, d Deps, versionID string, selection collectionProfileSelection) (collectionProfileSelection, error) {
-	if fingerprint := selection.Coverage.ProfileFingerprint; fingerprint != "" {
-		_, err := d.Store.ActiveRenditionMetadata(ctx, versionID, fingerprint)
+// A recording request keeps an active default rendition, else reads supplied text.
+// A saved result that recorded no rendition may recover only supplied text.
+func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRequest, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
+	if observed := request.Observed; observed != nil {
+		if observed.AttachmentID != "" || observed.BuildID != "" {
+			return request, selection, nil
+		}
+		// Report a changed default profile before supplied text replaces the saved selection.
+		if _, _, _, err := renditionTextState(request, selection); err != nil {
+			return request, selection, err
+		}
+	} else if fingerprint := selection.Coverage.ProfileFingerprint; fingerprint != "" {
+		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
 		if err == nil {
-			return selection, nil
+			return request, selection, nil
 		}
 		if !errors.Is(err, store.ErrNotFound) {
-			return selection, FromStoreError(err)
+			return request, selection, FromStoreError(err)
 		}
 	}
+	supplied, found, err := suppliedTextSelection(ctx, d, request.VersionID)
+	if err != nil || !found {
+		return request, selection, err
+	}
+	request.Observed = nil
+	return request, supplied, nil
+}
+
+// suppliedTextSelection selects the most recently published supplied text.
+func suppliedTextSelection(ctx context.Context, d Deps, versionID string) (selection collectionProfileSelection, found bool, _ error) {
 	var latest string
 	for _, name := range []string{processing.SuppliedMediaProfileName, processing.SuppliedCaptionProfileName} {
 		fingerprint := processingProfileFingerprint(d, name)
@@ -151,15 +171,19 @@ func recordingTextSelection(ctx context.Context, d Deps, versionID string, selec
 			continue
 		}
 		if err != nil {
-			return selection, FromStoreError(err)
+			return selection, false, FromStoreError(err)
 		}
 		if view.Head.PublishedAt > latest {
-			latest = view.Head.PublishedAt
+			latest, found = view.Head.PublishedAt, true
 			selection.Name = name
 			selection.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: fingerprint}
 		}
 	}
-	return selection, nil
+	return selection, found, nil
+}
+
+func isRecording(mediaType string) bool {
+	return strings.HasPrefix(mediaType, "audio/") || strings.HasPrefix(mediaType, "video/")
 }
 
 func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequest) (renditionTextReceipt, error) {
@@ -179,8 +203,8 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		if err != nil {
 			return renditionTextReceipt{}, err
 		}
-		if request.Profile == "" && request.Observed == nil && d.Processing != nil {
-			selection, err = recordingTextSelection(ctx, d, request.VersionID, selection)
+		if request.Profile == "" && d.Processing != nil && isRecording(sourceView.Version.MimeType) {
+			request, selection, err = recordingTextSelection(ctx, d, request, selection)
 			if err != nil {
 				return renditionTextReceipt{}, err
 			}
