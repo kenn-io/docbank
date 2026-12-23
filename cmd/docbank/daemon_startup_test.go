@@ -162,6 +162,21 @@ func TestDaemonRealReleasedSchemaUpgradeDoesNotBlockReadiness(t *testing.T) {
 	assert.Contains(t, string(infoBody), "vault_upgrading")
 	assert.NotEmpty(t, infoResp.Header.Get("Retry-After"))
 
+	// Cancelling a waiting search leaves the daemon's upgrade running.
+	search, output := processingTestCommand()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	search.SetContext(ctx)
+	search.SetErr(reportTestWriter(func(p []byte) (int, error) {
+		assert.Contains(t, string(p), "vault upgrade")
+		cancel()
+		return len(p), nil
+	}))
+	connection, err := ensureReadyVault(search)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, connection)
+	assert.Empty(t, output.String())
+
 	// Release real cutover and confirm the daemon swaps atomically to the upgraded vault.
 	close(releaseUpgrade)
 	settleDaemon(t)

@@ -94,7 +94,7 @@ Exit 1 if any file failed (each failure is listed).`,
 			}
 		}
 		opts := daemonconn.IngestOptions{Include: addInclude, Exclude: addExclude, Replace: addReplace}
-		c, err := daemonconn.Ensure(cmd.Context())
+		c, err := ensureReadyVault(cmd)
 		if err != nil {
 			return err
 		}

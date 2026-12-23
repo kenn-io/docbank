@@ -284,3 +284,36 @@ func init() {
 	daemonCmd.AddCommand(daemonRunCmd, daemonStartCmd, daemonStatusCmd, daemonStopCmd, daemonRestartCmd)
 	rootCmd.AddCommand(daemonCmd)
 }
+
+// Probe the vault before sending any work: an ingest must never be replayed.
+func ensureReadyVault(cmd *cobra.Command) (*daemonconn.Connection, error) {
+	ctx := cmd.Context()
+	c, err := daemonconn.Ensure(ctx)
+	if err != nil {
+		return nil, err
+	}
+	waiting := false
+	for {
+		_, err = c.API().VaultIdentity(ctx)
+		if err == nil {
+			return c, nil
+		}
+		if code, _ := daemonconn.ProblemCode(err); code != api.ProblemVaultUpgrading {
+			_ = c.Close()
+			if waiting && daemonconn.IsTransportError(err) && ctx.Err() == nil {
+				return nil, fmt.Errorf("lost contact with the daemon during the vault upgrade; check the daemon logs: %w", err)
+			}
+			return nil, err
+		}
+		if !waiting {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Waiting for the vault upgrade to finish…")
+			waiting = true
+		}
+		select {
+		case <-ctx.Done():
+			_ = c.Close()
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
