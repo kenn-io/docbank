@@ -439,14 +439,6 @@ func checkPhotoTrashEmptyCompleteGroups(t *testing.T, postgres bool) {
 		t.Run(mode, func(t *testing.T) {
 			s := newTestStore(t)
 			asset, nodes := photoTrashFixture(t, s)
-			if mode == "live peer" {
-				_, _, err := s.Trash(t.Context(), nodes[0].ID, UnconditionalRev)
-				require.NoError(t, err)
-			} else {
-				_, err := s.TrashPhotoAsset(t.Context(), asset.ID, asset.Revision)
-				require.NoError(t, err)
-			}
-			age := time.Duration(0)
 			if mode == "retained peer" {
 				version, err := s.ContentVersionByID(t.Context(), nodes[1].CurrentVersionID)
 				require.NoError(t, err)
@@ -457,6 +449,14 @@ func checkPhotoTrashEmptyCompleteGroups(t *testing.T, postgres bool) {
 				})
 				require.NoError(t, err)
 			}
+			if mode == "live peer" {
+				_, _, err := s.Trash(t.Context(), nodes[0].ID, UnconditionalRev)
+				require.NoError(t, err)
+			} else {
+				_, err := s.TrashPhotoAsset(t.Context(), asset.ID, asset.Revision)
+				require.NoError(t, err)
+			}
+			age := time.Duration(0)
 			if mode == "new peer" {
 				_, err := s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=$1 WHERE id IN ($2, $3)`, time.Now().UTC().Add(-48*time.Hour).Format(timestampLayout), nodes[0].ID, nodes[1].ID)
 				require.NoError(t, err)
