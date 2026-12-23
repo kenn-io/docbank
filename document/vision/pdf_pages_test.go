@@ -148,6 +148,23 @@ func TestPDFPagesRetryUnsentPage(t *testing.T) {
 	})
 }
 
+func TestPDFPagesLostReplyThenDialFailure(t *testing.T) {
+	server := httptest.NewUnstartedServer(nil)
+	server.Config.Handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		_ = server.Listener.Close()
+		panic(http.ErrAbortHandler)
+	})
+	server.Start()
+	defer server.Close()
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+	require.NoError(t, err)
+	upload := mediatest.NewUpload(mediatest.PDFScanPages(1), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+	_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+	var failure *document.RenditionProviderError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, document.RenditionErrorTransient, failure.Code())
+}
+
 func TestPDFPagesTimeoutIsRetryable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		transport := &pdfTimeoutTransport{}
