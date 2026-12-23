@@ -1198,6 +1198,9 @@
     background: var(--bg-inset);
   }
   @media (max-width: 640px) {
+    .terms {
+      gap: var(--space-6);
+    }
     .term-row {
       grid-template-columns: minmax(0, 1fr) 28px;
     }
@@ -1206,6 +1209,15 @@
     }
     .term-row > span:first-child {
       grid-column: 1 / -1;
+    }
+    .term-row > span:nth-child(3) {
+      grid-column: 1;
+    }
+    .term-row :global(.kit-select-dropdown) {
+      max-width: none;
+    }
+    .term-row :global(.kit-date-range-picker) {
+      display: flex;
     }
   }
 </style>
