@@ -58,7 +58,6 @@ type MailboxTransferPublication struct {
 	Owner     string
 	Run       IngestRun
 	Request   MailboxTransferRequest
-	Physical  []BlobPhysical
 	Email     EmailPublication
 	Location  *MailboxLocation
 	LabelTags map[string]string
@@ -212,14 +211,14 @@ func (s *Store) publishMailboxTransferTx(ctx context.Context, tx *sql.Tx, p Mail
 	}
 	var content ContentWriteReceipt
 	if existing {
-		content.Node, content.Version, err = s.replaceContentTx(ctx, tx, target, *p.Request.ExpectedRevision, p.Request.SHA256, p.Request.Size, "message/rfc822", p.Physical...)
+		content.Node, content.Version, err = s.replaceContentTx(ctx, tx, target, *p.Request.ExpectedRevision, p.Request.SHA256, p.Request.Size, "message/rfc822")
 	} else {
 		name := strings.TrimSuffix(p.Request.Name, ".eml")
 		if len(name) > 180 {
 			name = "message"
 		}
 		name += "-" + id + ".eml"
-		content, _, _, err = s.ingestFileTx(ctx, tx, p.Run, p.Request.DestinationID, name, p.Request.SHA256, p.Request.Size, "message/rfc822", p.Request.Reference, "", ingestFileOptions{exact: true, completeReceipt: true}, p.Physical...)
+		content, _, _, err = s.ingestFileTx(ctx, tx, p.Run, p.Request.DestinationID, name, p.Request.SHA256, p.Request.Size, "message/rfc822", p.Request.Reference, "", ingestFileOptions{exact: true, completeReceipt: true})
 	}
 	if err != nil {
 		return MailboxTransferReceipt{}, err
