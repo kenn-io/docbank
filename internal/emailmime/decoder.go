@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -57,7 +58,7 @@ func Recipe() document.EmailRecipeV1 {
 }
 
 func recipeWithLimits(limits document.EmailLimitsV1) document.EmailRecipeV1 {
-	return document.EmailRecipeV1{ContractVersion: document.EmailRecipeContractV1, ImplementationRevision: 6, GoVersion: runtime.Version(), CharsetProfile: "docbank-email-charset/v1", HeaderProfile: "docbank-email-header/v1", FilenameProfile: "docbank-email-filename/v1", BodyProfile: "docbank-email-body-selection/v1", Limits: limits}
+	return document.EmailRecipeV1{ContractVersion: document.EmailRecipeContractV1, ImplementationRevision: 7, GoVersion: runtime.Version(), CharsetProfile: "docbank-email-charset/v1", HeaderProfile: "docbank-email-header/v1", FilenameProfile: "docbank-email-filename/v1", BodyProfile: "docbank-email-body-selection/v1", Limits: limits}
 }
 
 func Decode(ctx context.Context, sourceSHA256 string, sourceSize int64, source io.Reader, spoolParent string) (*Result, error) {
@@ -301,7 +302,29 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 			d.parts[partIndex].Diagnostics = append(d.parts[partIndex].Diagnostics, d.diagnostic(document.EmailDiagnosticDuplicateHeader, document.EmailOperationHeaders, path, nil, "multiple Content-Transfer-Encoding fields")...)
 		}
 	}
-	decodedReader, transferErr := transferDecodedReader(body, transfer)
+	// Message text is read as far as a mail program would read it. Attachments
+	// must decode exactly, so none is saved damaged or cut short.
+	readAsText := (mediaType == "text/plain" || mediaType == "text/html" || mediaType == "") && d.bodyEligible(partIndex)
+	encoding := transferEncodingName(transfer)
+	decodedReader, transferErr := transferDecodedReader(body, encoding)
+	if transferErr != nil && readAsText {
+		d.parts[partIndex].Diagnostics = append(d.parts[partIndex].Diagnostics, d.diagnostic(document.EmailDiagnosticTransferUnsupported, document.EmailOperationTransfer, path, nil, "Content-Transfer-Encoding is unsupported")...)
+		encoding = ""
+		decodedReader, transferErr = transferDecodedReader(body, encoding)
+	}
+	var skipped *base64Text
+	if readAsText && encoding == "base64" {
+		skipped = newBase64Text(body)
+		decodedReader = base64.NewDecoder(base64.StdEncoding, skipped)
+	}
+	var partial *partialReader
+	if readAsText || strings.HasPrefix(mediaType, "multipart/") {
+		partial = &partialReader{decoded: decodedReader, source: body}
+		if readAsText {
+			partial.encoding = encoding
+		}
+		decodedReader = partial
+	}
 	if transferErr != nil {
 		d.parts[partIndex].DecodeState = document.EmailDecodeUnsupported
 		d.parts[partIndex].Diagnostics = append(d.parts[partIndex].Diagnostics, d.diagnostic(document.EmailDiagnosticTransferUnsupported, document.EmailOperationTransfer, path, nil, "Content-Transfer-Encoding is unsupported")...)
@@ -331,7 +354,7 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 			d.addUnavailableAlternative(partIndex, mediaType, document.EmailDisplayFailed)
 			return d.stopPolicy(policy, path)
 		}
-		if !malformedTransferError(err, transfer) {
+		if !malformedTransferError(err, encoding) {
 			return err
 		}
 		d.parts[partIndex].DecodeState = document.EmailDecodeFailed
@@ -356,6 +379,23 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 		return detectErr
 	}
 	d.parts[partIndex].Media.Detected = &detected
+	if partial != nil && partial.invalid || skipped != nil && skipped.dropped {
+		d.parts[partIndex].Diagnostics = append(d.parts[partIndex].Diagnostics, d.diagnostic(document.EmailDiagnosticTransferInvalid, document.EmailOperationTransfer, path, nil, "transfer encoding is malformed")...)
+	}
+	if partial != nil && partial.unclosed {
+		// Deferred so the parts inside a cut-off container are still read.
+		defer d.stop(document.EmailDiagnosticBoundaryUnclosed, document.EmailOperationStructure, path, 0, 0)
+	}
+	// A part with no usable Content-Type is plain text (RFC 2045), unless its
+	// bytes are not text.
+	if mediaType == "" {
+		mediaType = "application/octet-stream"
+		if readAsText && strings.HasPrefix(detected, "text/") {
+			mediaType = "text/plain"
+			declared := mediaType
+			d.parts[partIndex].Media.Declared = &declared
+		}
+	}
 	if strings.HasPrefix(mediaType, "multipart/") {
 		boundary := params["boundary"]
 		if boundary == "" {
@@ -419,7 +459,7 @@ func (d *decoder) addUnavailableAlternative(partIndex int, mediaType string, sta
 func (d *decoder) bodyEligible(partIndex int) bool {
 	part := d.parts[partIndex]
 	messagePath := part.MessagePath
-	if part.IsAttachmentLike() {
+	if part.ExcludedFromBody() {
 		return false
 	}
 	for part.ParentPath != nil {
@@ -431,7 +471,7 @@ func (d *decoder) bodyEligible(partIndex int) bool {
 		if parent.MessagePath != messagePath {
 			break
 		}
-		if parent.IsAttachmentLike() || parent.Protection == document.EmailProtectionEncrypted {
+		if parent.ExcludedFromBody() || parent.Protection == document.EmailProtectionEncrypted {
 			return false
 		}
 		part = parent
@@ -509,7 +549,11 @@ func (d *decoder) interpretMedia(path string, block parsedHeaderBlock, part *doc
 		// ParseMediaType also accepts bare tokens for Content-Disposition.
 		if err != nil || !strings.Contains(parsed, "/") {
 			part.Media.Diagnostics = append(part.Media.Diagnostics, d.essentialDiagnosticAt(&part.Diagnostics, document.EmailDiagnosticInvalidHeader, document.EmailOperationHeaders, path, fields[0].index, "Content-Type header is invalid")...)
-			mediaType = "application/octet-stream"
+			mediaType, params = readContentType(fields[0].value)
+			if mediaType != "" {
+				declared := mediaType
+				part.Media.Declared = &declared
+			}
 		} else {
 			mediaType = strings.ToLower(parsed)
 			declared := mediaType
@@ -525,9 +569,30 @@ func (d *decoder) interpretMedia(path string, block parsedHeaderBlock, part *doc
 		value, _, err := mime.ParseMediaType(dispositionFields[0].value)
 		if err != nil {
 			part.Diagnostics = append(part.Diagnostics, d.diagnosticAt(document.EmailDiagnosticInvalidHeader, document.EmailOperationHeaders, path, dispositionFields[0].index, "Content-Disposition header is invalid")...)
-		} else {
+			head, _, _ := strings.Cut(dispositionFields[0].value, ";")
+			value, _, err = mime.ParseMediaType(head)
+		}
+		if err == nil {
 			value = strings.ToLower(value)
 			part.Disposition = &value
+		}
+	}
+	return mediaType, params
+}
+
+// readContentType reads what it can from a Content-Type the strict parser
+// refuses: the type before the first semicolon, empty when unusable, and each
+// parameter, quoted or not.
+func readContentType(value string) (string, map[string]string) {
+	head, _, _ := strings.Cut(value, ";")
+	mediaType, _, err := mime.ParseMediaType(head)
+	if err != nil || !strings.Contains(mediaType, "/") {
+		mediaType = ""
+	}
+	params := map[string]string{}
+	for _, param := range parseRawMIMEParameters(value) {
+		if _, seen := params[param.name]; !seen && param.valid {
+			params[param.name] = param.value
 		}
 	}
 	return mediaType, params

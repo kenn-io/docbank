@@ -60,7 +60,10 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 	if err != nil {
 		return store.MailboxTransferReceipt{}, err
 	}
-	if decoded.Evidence.Inventory == nil || decoded.Evidence.Inventory.State != document.EmailInventoryComplete {
+	// A message cut off before its closing boundary keeps the parts that
+	// arrived, so it is imported with a partial inventory.
+	if inventory := decoded.Evidence.Inventory; inventory == nil || inventory.State != document.EmailInventoryComplete &&
+		(inventory.Termination.Code != document.EmailDiagnosticBoundaryUnclosed || len(inventory.Parts) < 2) {
 		return store.MailboxTransferReceipt{}, fmt.Errorf("%w: malformed or over-limit MIME inventory", ErrRejected)
 	}
 	if location != nil {

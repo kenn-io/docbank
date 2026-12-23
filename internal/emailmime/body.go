@@ -34,16 +34,30 @@ func (d *decoder) deriveBody(partPath, mediaType, charsetName, payloadName strin
 	var diagnostics []document.EmailDiagnosticV1
 	var reader io.Reader = infrastructureMarkingReader{reader: file}
 	charsetName = strings.TrimSpace(strings.ToLower(charsetName))
+	undeclared := charsetName == ""
+	if undeclared && mediaType == "text/html" {
+		head := make([]byte, 1024)
+		n, err := file.ReadAt(head, 0)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, document.EmailDisplayFailed, nil, &spoolIOError{err: err}
+		}
+		// Without a meta tag this guesses UTF-8 or Windows-1252, which the
+		// recovery below handles better. A byte order mark is certain.
+		if _, name, certain := charset.DetermineEncoding(head[:n], ""); !certain && name != "utf-8" && name != "windows-1252" {
+			charsetName = name
+		}
+	}
 	enc, canonical := charset.Lookup(charsetName)
 	// HTML charset lookup folds US-ASCII into Windows-1252.
 	declared, _ := ianaindex.MIME.Encoding(charsetName)
 	asciiEncoding, _ := ianaindex.MIME.Encoding("us-ascii")
 	ascii := charsetName == "ascii" || declared == asciiEncoding
 	var recovery bodyRecovery
+	if undeclared {
+		diagnostics = append(diagnostics, d.diagnostic(document.EmailDiagnosticCharsetMissing, document.EmailOperationCharset, partPath, nil, "text body has no declared charset")...)
+	}
 	if ascii || enc == nil || canonical == "utf-8" {
-		if charsetName == "" {
-			diagnostics = append(diagnostics, d.diagnostic(document.EmailDiagnosticCharsetMissing, document.EmailOperationCharset, partPath, nil, "text body has no declared charset")...)
-		} else if enc == nil && !ascii {
+		if charsetName != "" && enc == nil && !ascii {
 			diagnostics = append(diagnostics, d.diagnostic(document.EmailDiagnosticCharsetUnsupported, document.EmailOperationCharset, partPath, nil, "declared charset is unsupported")...)
 		}
 		reader = transform.NewReader(reader, &recovery)

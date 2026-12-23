@@ -662,15 +662,26 @@ complete read passes verification.
 
 A separate `extract:email` job handles files imported as `message/rfc822`. It
 preserves the raw message and canonical MIME inventory, then indexes the outer
-`From` and `Subject` fields next to the selected outer body. Fields with no
+`From` and `Subject` fields next to the outer body text. Fields with no
 stored text, such as invalid UTF-8 or over-limit headers, aren't indexed. A
 short email can match a query combining header and body words. Longer emails
 match words within the same 4096-character segment, which can split a word.
-Other headers, including `Sender`, alternate bodies, nested messages, and
-attachments stay out of ordinary search. Docbank converts HTML to bounded
-visible text before publication. A message whose body can't be indexed can
-still be found by its sender and subject. Meaning-only search doesn't cover
-email. Previously imported email is reindexed in the background.
+
+The body text is each inline text part in order, so text after a picture or in
+a mailing list footer is found. Of two versions of the same text, Docbank
+indexes the selected body, or the plain text when the HTML version has no text.
+The web reader and PDF export show only the selected body. Other headers,
+including `Sender`, nested messages, and attachments stay out of ordinary
+search. Docbank converts HTML to bounded visible text before publication. A
+message whose body can't be indexed can still be found by its sender and
+subject. Meaning-only search doesn't cover email. Previously imported email is
+reindexed in the background.
+
+Docbank reads text and attachment names despite common MIME mistakes, such as a
+malformed `Content-Type`, an unquoted file name, stray characters in base64, or
+a missing closing boundary. It keeps the original bytes and a diagnostic. An
+HTML body with no charset in its header is read with the charset in its `meta`
+tag.
 
 For email bodies labeled UTF-8 or US-ASCII, or with a missing or unknown
 charset, Docbank keeps valid UTF-8 and reads each remaining byte as

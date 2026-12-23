@@ -106,6 +106,7 @@ func TestEmailSearchDecodedHeadersAndEmptyBodies(t *testing.T) {
 		{"html with no text", "Subject: marmot\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:image\">", []string{"marmot"}, "available", ""},
 		{"empty text body", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: text/plain\r\n\r\n", []string{"Zelda", "marmot"}, "available", ""},
 		{"pdf only", "From: Zelda <z@example.test>\r\nSubject: marmot\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: application/pdf\r\n\r\nPDF\r\n--m--\r\n", []string{"Zelda", "marmot"}, "available", ""},
+		{"text around a picture, empty HTML", "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\n\r\nwalrus\r\n--a\r\nContent-Type: text/html\r\n\r\n<img src=\"cid:image\">\r\n--a--\r\n--m\r\nContent-Type: image/png\r\n\r\nPNG\r\n--m\r\nContent-Type: text/plain\r\n\r\nnarwhal\r\n--m--\r\n", []string{"walrus", "narwhal"}, "available", ""},
 		{"no searchable header or body", "Content-Type: application/pdf\r\n\r\nPDF", nil, "unavailable", "no_supported_body"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -192,7 +192,8 @@ func parseRawMIMEParameters(value string) []rawMIMEParameter {
 
 func decodeRawMIMEParameterValue(value string) (string, bool) {
 	if value == "" || value[0] != '"' {
-		return value, validMIMEParameterToken(value)
+		// Unquoted values with spaces or brackets are invalid but readable.
+		return value, value != ""
 	}
 	if len(value) < 2 || value[len(value)-1] != '"' {
 		return "", false
@@ -218,18 +219,6 @@ func decodeRawMIMEParameterValue(value string) (string, bool) {
 		decoded.WriteByte(value[index])
 	}
 	return decoded.String(), true
-}
-
-func validMIMEParameterToken(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, char := range []byte(value) {
-		if char < 33 || char > 126 || strings.ContainsRune("()<>@,;:\\\"/[]?=", rune(char)) {
-			return false
-		}
-	}
-	return true
 }
 
 func decodeFilenameParameter(params []rawMIMEParameter, base string, limit int64) (string, bool, document.EmailInterpretationState) {
