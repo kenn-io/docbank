@@ -117,7 +117,7 @@ func addURL(cmd *cobra.Command, raw string) (rep api.IngestReport, retErr error)
 		return rep, err
 	}
 	defer func() { _ = download.file.Close(); _ = os.Remove(download.file.Name()) }()
-	fresh, err := daemonconn.Ensure(ctx)
+	fresh, err := ensureReadyVault(ctx, cmd)
 	if err != nil {
 		return rep, err
 	}

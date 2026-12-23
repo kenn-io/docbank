@@ -683,6 +683,8 @@ docbank document add <https-url> [--dest <virtual-dir>] [--allow-http] [--max-by
 Import files or directory trees into the vault. Docbank copies sources and
 never modifies or deletes them.
 
+During a vault upgrade, `docbank document add` and `docbank search` wait for the upgrade to finish.
+
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--dest` | `/inbox` | Virtual destination directory; created (with parents) if missing |

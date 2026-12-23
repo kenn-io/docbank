@@ -144,6 +144,17 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 	}
 }
 
+func TestAddURLValidatesBeforeVaultProbe(t *testing.T) {
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.NotEqual(t, "/api/v1/vault", r.URL.Path)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	_, err := runCLI(t, "document", "add", "http://example.com/filing.txt")
+	require.ErrorContains(t, err, "--allow-http")
+	_, err = runCLI(t, "document", "add", "https://example.com/filing.txt", "--max-bytes", "0")
+	require.ErrorContains(t, err, "--max-bytes must be between")
+}
+
 func TestAddURLValidatesUsage(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", t.TempDir())
 	local := writeSourceFile(t, "local.txt", "local")
@@ -182,7 +193,13 @@ func TestAddURLInterruptRemovesSpool(t *testing.T) {
 	defer server.Close()
 	executable, err := os.Executable()
 	require.NoError(t, err)
-	setupFakeDaemon(t, http.NotFound)
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/vault" {
+			assert.NoError(t, json.MarshalWrite(w, api.VaultInfo{VaultID: "test"}))
+			return
+		}
+		http.NotFound(w, r)
+	})
 	tmp, home := t.TempDir(), os.Getenv("DOCBANK_HOME")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
