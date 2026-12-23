@@ -11,6 +11,7 @@ import (
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -164,7 +165,9 @@ func TestFailedMailboxTransferIsCollected(t *testing.T) {
 func checkFailedMailboxTransferIsCollected(t *testing.T, f *Service) {
 	t.Helper()
 	ctx := t.Context()
-	raw := []byte("Subject: Synthetic failure\r\n\r\nSynthetic body.\r\n")
+	// Repeated attachments must remain collectible across staging batches.
+	const attachment = "--m\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=sample.bin\r\n\r\nRepeated bytes.\r\n"
+	raw := []byte("Subject: Synthetic failure\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n" + strings.Repeat(attachment, 10) + "--m--\r\n")
 	_, err := f.Transfer(ctx, "one", store.MailboxTransferRequest{
 		ArchiveID: "unregistered", Reference: "message-1", SHA256: hashBytes(raw), Size: int64(len(raw)),
 		Settings: "synthetic", DestinationID: f.Store.RootID(), Name: "message.eml",
