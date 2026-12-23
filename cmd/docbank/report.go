@@ -18,8 +18,7 @@ const reportFileLimit int64 = 512 << 20
 
 func writeReportCoverage(output io.Writer, summary report.Summary) error {
 	if summary.ImportsOnly {
-		if _, err := fmt.Fprintln(output, "selected imports only: attachments that Docbank saved from imported email aren't included; "+
-			"to count them too, set all_documents to true and remove collection_ids, which also counts every other import"); err != nil {
+		if _, err := fmt.Fprintln(output, "email attachments aren't included"); err != nil {
 			return fmt.Errorf("writing report scope: %w", err)
 		}
 	}

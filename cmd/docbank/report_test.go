@@ -31,8 +31,7 @@ func TestReportCoverageOutputShowsAvailableOnlyLimits(t *testing.T) {
 	require.Contains(t, output.String(), "warning: synthetic coverage warning")
 	output.Reset()
 	require.NoError(t, writeReportCoverage(&output, report.Summary{State: "needs_review", UnresolvedDates: 2, ImportsOnly: true}))
-	require.Contains(t, output.String(), "selected imports only: attachments that Docbank saved from imported email aren't included; "+
-		"to count them too, set all_documents to true and remove collection_ids, which also counts every other import")
+	require.Contains(t, output.String(), "email attachments aren't included")
 	require.Contains(t, output.String(), "Review the document dates before the report can show counts")
 	require.NotContains(t, output.String(), "documents in date ranges: 0")
 }
@@ -79,9 +78,9 @@ func TestReportCLIUsesDaemonThenVerifiesPacketOffline(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, output, "internally verified")
 			if scope == "imports" {
-				require.Contains(t, output, "selected imports only")
+				require.Contains(t, output, "email attachments aren't included")
 			} else {
-				require.NotContains(t, output, "selected imports only")
+				require.NotContains(t, output, "email attachments aren't included")
 			}
 			_, err = runCLI(t, "search-export", "create", "--input", input, "--output", packet)
 			require.ErrorContains(t, err, "--overwrite")
