@@ -398,7 +398,7 @@
     font: inherit;
   }
   textarea:disabled {
-    opacity: 0.5;
+    opacity: var(--opacity-disabled);
   }
   textarea:focus-visible {
     outline: 1px solid var(--accent-blue);
