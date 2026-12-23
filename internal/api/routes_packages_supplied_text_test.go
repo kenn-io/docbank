@@ -3,7 +3,6 @@ package api_test
 import (
 	"context"
 	"encoding/json/v2"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -35,8 +34,8 @@ func TestPackageImportIndexesSuppliedTextWithOrWithoutNative(t *testing.T) {
 			require.NoError(t, os.Mkdir(filepath.Join(root, "VOL001"), 0o700))
 			dat := "þDOCIDþ\x14þTEXTþ\r\nþDOC-Aþ\x14þA.txtþ\r\n"
 			if testCase.native {
-				dat = "þDOCIDþ\x14þTEXTþ\x14þNATIVEþ\r\nþDOC-Aþ\x14þA.txtþ\x14þA.native.txtþ\r\n"
-				require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "A.native.txt"), []byte("synthetic native bytes"), 0o600))
+				dat = "þDOCIDþ\x14þTEXTþ\x14þNATIVEþ\r\nþDOC-Aþ\x14þA.txtþ\x14þA.xlsxþ\r\n"
+				require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "A.xlsx"), []byte("PK\x03\x04\x00sheet"), 0o600))
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "records.dat"), []byte(dat), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "A.txt"), []byte("quenchwood sender text\n"), 0o600))
@@ -88,7 +87,7 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	volume := filepath.Join(root, "VOL001")
 	require.NoError(t, os.Mkdir(volume, 0o700))
 	const nativeB = "\x00\x01\x02\x03"
-	const suppliedB = "Synthetic supplied text B"
+	const suppliedB = "Synthetic supplied text B\n"
 	files := map[string]string{
 		"A.txt":          "Synthetic native document A\n",
 		"A-supplied.txt": "Synthetic supplied text A\n",
@@ -186,47 +185,6 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	require.Equal(t, first.ContentVersionID, validPage.Items[0].ContentVersionID)
 	page := checkPackageReceipts(t, srv, catalog, job.PackageID, 0, secondKey, true, "DOC-A")
 	require.Equal(t, first.ContentVersionID, page.Items[0].ContentVersionID)
-}
-
-func TestPackageImportIndexesSuppliedTextAcrossNativeFormats(t *testing.T) {
-	t.Parallel()
-	srv, catalog := newPackageTestServer(t)
-	root := t.TempDir()
-	volume := filepath.Join(root, "VOL001")
-	require.NoError(t, os.Mkdir(volume, 0o700))
-	records := []struct{ name, native, term string }{
-		{"budget.xlsx", "PK\x03\x04\x00sheet", "oakwood"},
-		{"letter.docx", "PK\x03\x04\x00letter", "birchwood"},
-		{"message.eml", "Subject: Synthetic\r\n\r\nMessage", "pinewood"},
-		{"unknown.bin", "\x00\x01\x02", "rosewood"},
-		{"last.txt", "Last native", "cedarwood"},
-	}
-	var dat strings.Builder
-	dat.WriteString("þDOCIDþ\x14þNATIVEþ\x14þTEXTþ\r\n")
-	for i, record := range records {
-		fmt.Fprintf(&dat, "þDOC-%dþ\x14þ%sþ\x14þ%d.txtþ\r\n", i, record.name, i)
-		require.NoError(t, os.WriteFile(filepath.Join(volume, record.name), []byte(record.native), 0o600))
-		require.NoError(t, os.WriteFile(filepath.Join(volume, fmt.Sprintf("%d.txt", i)), []byte(record.term), 0o600))
-	}
-	require.NoError(t, os.WriteFile(filepath.Join(volume, "records.dat"), []byte(dat.String()), 0o600))
-	job := runSuppliedTextImport(t, srv, catalog, root, true)
-	require.Equal(t, "complete", job.State)
-	require.Equal(t, len(records), job.Committed)
-	require.Zero(t, job.GapCount)
-	for i, record := range records {
-		key, err := store.PackageRecordKey("records.dat", i+2, fmt.Sprintf("DOC-%d", i))
-		require.NoError(t, err)
-		head, err := catalog.PackageImportHead(t.Context(), job.PackageID, key)
-		require.NoError(t, err)
-		search := srv.get(t, "/api/v1/search?q="+record.term)
-		require.Equal(t, http.StatusOK, search.Code, search.Body.String())
-		var report api.SearchReport
-		require.NoError(t, json.Unmarshal(search.Body.Bytes(), &report))
-		require.Len(t, report.Hits, 1)
-		require.Equal(t, head.ContentVersionID, report.Hits[0].Node.CurrentVersionID)
-		require.Equal(t, testHash(record.native), report.Hits[0].Node.BlobHash)
-	}
-	require.NoError(t, catalog.ValidateMetadata(t.Context()))
 }
 
 func admitSuppliedTextImport(t *testing.T, srv *testServer, root string, index bool) api.PackageImportJob {

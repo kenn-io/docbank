@@ -137,7 +137,7 @@ func TestSuppliedTextProviderIdentityAndFormats(t *testing.T) {
 func TestSuppliedTextRendersEveryDeclaredFormat(t *testing.T) {
 	for _, format := range []struct{ family, mediaType string }{
 		{"pdf", "application/pdf"}, {"image", "image/tiff"},
-		{"text", "text/plain"}, {"structured", "application/json"}, {"text", "message/rfc822"},
+		{"text", "text/plain"}, {"structured", "application/json"}, {"mail", "message/rfc822"},
 	} {
 		t.Run(format.mediaType, func(t *testing.T) {
 			provider, err := NewSuppliedTextProvider(SuppliedTextProfile{
