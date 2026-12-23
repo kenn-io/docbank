@@ -12,7 +12,7 @@ runs:
         IMAGE: ${{ inputs.image }}
       run: |
         kit-retry 3 5 docker pull "$IMAGE"
-        docker run -d --name docbank-postgres -p 5432:5432 \
+        docker run -d --user postgres --name docbank-postgres -p 5432:5432 \
           -e POSTGRES_USER=docbank_test -e POSTGRES_PASSWORD=docbank_test \
           -e POSTGRES_DB=docbank_test -e PGDATA=/pgdata/data \
           --tmpfs /pgdata \

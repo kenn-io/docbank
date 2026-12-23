@@ -240,7 +240,7 @@ jobs:
             echo "::error::Could not pull $image. Microsoft may not have published the image for this @playwright/test version yet."
             exit 1
           fi
-          cid=$(docker run -d --name playwright-browser-server --init --ipc=host --network host \
+          cid=$(docker run -d --user pwuser --name playwright-browser-server --init --ipc=host --network host \
             -v "$PWD:$PWD:ro" -w "$PWD" \
             "$image" \
             node node_modules/@playwright/test/cli.js run-server \
