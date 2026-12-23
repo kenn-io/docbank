@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -320,6 +321,21 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 		SourcePage: pages[0].SourcePage}}
 	require.NoError(t, CheckBatesSources(t.Context(), env.blobs, inputs))
 
+	// Queue the annotated PDF behind a full set of valid sources.
+	for i := range 3 {
+		data := fmt.Appendf(batesEightPagePDF(t), "\n%% source %d\n", i)
+		written, err := env.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		_, err = env.catalog.CreateFile(t.Context(), env.catalog.RootID(), fmt.Sprintf("source-%d.pdf", i),
+			written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+		require.NoError(t, err)
+		inputs = append(inputs, store.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
+	}
+	require.NoError(t, CheckBatesSources(t.Context(), env.blobs, inputs))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, CheckBatesSources(ctx, env.blobs, inputs), context.Canceled)
+
 	annotated := fpdf.NewCustom(&fpdf.InitType{UnitStr: "pt", Size: fpdf.SizeType{Wd: 612, Ht: 792}})
 	annotated.AddPage()
 	annotated.LinkString(72, 72, 200, 20, "https://example.com/synthetic")
@@ -330,10 +346,11 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	_, err = env.catalog.CreateFile(t.Context(), env.catalog.RootID(), "annotated.pdf", written.Hash, written.Size,
 		"application/pdf", processingBlobPhysical(t, written))
 	require.NoError(t, err)
-	inputs[0].UnstampedSHA256 = written.Hash
+	inputs = append(inputs, store.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
 
 	err = CheckBatesSources(t.Context(), env.blobs, inputs)
 
 	require.ErrorIs(t, err, store.ErrBatesSourceUnstampable)
+	require.ErrorContains(t, err, written.Hash)
 	require.ErrorContains(t, err, "flatten annotations")
 }

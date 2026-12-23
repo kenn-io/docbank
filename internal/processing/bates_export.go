@@ -8,6 +8,9 @@ import (
 	"io"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
+
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/pdfstamp"
@@ -132,7 +135,7 @@ func stampBatesGroup(ctx context.Context, blobs *blob.Store, sourceSHA256 string
 ) ([]byte, error) {
 	workerContext, cancel := context.WithTimeout(ctx, batesWorkerTimeout)
 	defer cancel()
-	source, err := readVerifiedBatesSource(workerContext, blobs, sourceSHA256)
+	source, err := readVerifiedBatesSource(workerContext, blobs, sourceSHA256, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -152,26 +155,40 @@ func stampBatesGroup(ctx context.Context, blobs *blob.Store, sourceSHA256 string
 // watermarked PDF is refused here instead of after its numbers are consumed.
 // Sealed sources are content-addressed, so the result stays valid.
 func CheckBatesSources(ctx context.Context, blobs *blob.Store, pages []store.BatesPageInput) error {
+	// Keep at most one maximum-size PDF worth of source bytes in flight.
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(4)
+	budget := semaphore.NewWeighted(pdfstamp.MaxOutputBytes)
 	checked := make(map[string]bool, len(pages))
 	for _, page := range pages {
 		if checked[page.UnstampedSHA256] {
 			continue
 		}
 		checked[page.UnstampedSHA256] = true
-		if err := checkBatesSource(ctx, blobs, page.UnstampedSHA256); err != nil {
-			return err
+		if groupCtx.Err() != nil {
+			break
 		}
+		group.Go(func() error {
+			if err := groupCtx.Err(); err != nil {
+				return err
+			}
+			return checkBatesSource(groupCtx, blobs, page.UnstampedSHA256, budget)
+		})
 	}
-	return nil
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
-func checkBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 string) error {
+func checkBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 string, budget *semaphore.Weighted) error {
 	workerContext, cancel := context.WithTimeout(ctx, batesWorkerTimeout)
 	defer cancel()
-	source, err := readVerifiedBatesSource(workerContext, blobs, sourceSHA256)
+	source, err := readVerifiedBatesSource(workerContext, blobs, sourceSHA256, budget)
 	if err != nil {
 		return err
 	}
+	defer budget.Release(int64(len(source)))
 	if _, err := pdfstamp.InspectSupervised(workerContext, bytes.NewReader(source)); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -184,7 +201,8 @@ func checkBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 strin
 // readVerifiedBatesSource reads a sealed source PDF through the hash-checking
 // stream, so damaged stored bytes can never be stamped under the sealed hash.
 // The worker buffers the whole source anyway, so this costs no extra copy.
-func readVerifiedBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 string) ([]byte, error) {
+// With a budget, the caller releases len(data) bytes after inspection.
+func readVerifiedBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 string, budget *semaphore.Weighted) (data []byte, err error) {
 	reader, size, err := blobs.OpenStreamContext(ctx, sourceSHA256)
 	if err != nil {
 		return nil, err
@@ -192,6 +210,16 @@ func readVerifiedBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA25
 	if size < 1 || size > pdfstamp.MaxOutputBytes {
 		return nil, errors.Join(fmt.Errorf("Bates source %s is %d bytes; the limit is %d", //nolint:staticcheck // Bates is a proper name.
 			sourceSHA256, size, pdfstamp.MaxOutputBytes), reader.Close())
+	}
+	if budget != nil {
+		if err := budget.Acquire(ctx, size); err != nil {
+			return nil, errors.Join(err, reader.Close())
+		}
+		defer func() {
+			if err != nil {
+				budget.Release(size)
+			}
+		}()
 	}
 	data, readErr := io.ReadAll(io.LimitReader(reader, size+1))
 	closeErr := reader.Close()
