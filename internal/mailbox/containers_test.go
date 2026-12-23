@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/emailmime"
@@ -157,6 +158,36 @@ func TestAbortedMailboxUploadPreservesSharedBlob(t *testing.T) {
 			require.NoError(t, reader.Close())
 			require.Equal(t, raw, got)
 		})
+	}
+}
+
+func TestStageMessageStoresAllBatches(t *testing.T) {
+	f := mailboxFixture(t)
+	ctx := t.Context()
+	var msg bytes.Buffer
+	msg.WriteString("Subject: Many attachments\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n")
+	for i := range 10 {
+		fmt.Fprintf(&msg, "--m\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=sample.bin\r\n\r\nAttachment %d\r\n", i)
+	}
+	msg.WriteString("--m--\r\n")
+	raw := msg.Bytes()
+	request := store.MailboxTransferRequest{SHA256: hashBytes(raw), Size: int64(len(raw))}
+	decoded, err := emailmime.Decode(ctx, request.SHA256, request.Size, bytes.NewReader(raw), f.Spool)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, decoded.Close()) }()
+	hashes := map[string]bool{request.SHA256: true}
+	var parts []store.EmailPartArtifactRecord
+	for _, a := range decoded.Artifacts() {
+		hashes[a.Reference.SHA256] = true
+		parts = append(parts, store.EmailPartArtifactRecord{PartPath: a.PartPath, Role: string(a.Reference.Role), BlobSHA256: a.Reference.SHA256, Size: a.Reference.Size})
+	}
+	require.Greater(t, len(hashes), 8)
+	require.NoError(t, f.Blobs.WithMutation(ctx, func() error {
+		return f.stageMessage(ctx, bytes.NewReader(raw), decoded, request, parts)
+	}))
+	for hash := range hashes {
+		_, err := f.Store.HeldPhysical(ctx, hash)
+		require.NoError(t, err, hash)
 	}
 }
 

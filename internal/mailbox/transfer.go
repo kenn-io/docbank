@@ -104,7 +104,6 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 }
 
 // Overlap durable file writes, but record receipts and report errors in MIME order.
-// Record successful siblings even on failure so garbage collection can find them.
 func (s *Service) stageMessage(ctx context.Context, source io.Reader, decoded *emailmime.Result, request store.MailboxTransferRequest, artifacts []store.EmailPartArtifactRecord) error {
 	parts := []store.EmailPartArtifactRecord{{BlobSHA256: request.SHA256, Size: request.Size}}
 	seen := map[string]bool{request.SHA256: true}
@@ -140,7 +139,7 @@ func (s *Service) stageMessage(ctx context.Context, source io.Reader, decoded *e
 		for i, part := range batch {
 			err := writeErr[i]
 			if err == nil {
-				err = s.recordBlob(context.WithoutCancel(ctx), receipts[i], part.BlobSHA256, part.Size)
+				err = s.recordBlob(ctx, receipts[i], part.BlobSHA256, part.Size)
 			}
 			if first == nil {
 				first = errors.Join(err, closeErr[i])
