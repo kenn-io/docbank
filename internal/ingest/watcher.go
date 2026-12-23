@@ -320,11 +320,10 @@ type Watcher struct {
 }
 
 type pendingAdmission struct {
-	marked bool
-	node   store.Node
-	err    error
-	next   time.Time
-	delay  time.Duration
+	node  store.Node
+	err   error
+	next  time.Time
+	delay time.Duration
 }
 
 const admissionSummary = "Processing couldn't be queued; retrying automatically."
@@ -459,7 +458,7 @@ func (w *Watcher) Run(ctx context.Context) error {
 			if w.admissions == nil {
 				w.admissions = make(map[int64]pendingAdmission)
 			}
-			w.admissions[node.ID] = pendingAdmission{node: node, marked: true}
+			w.admissions[node.ID] = pendingAdmission{node: node}
 		}
 		if err := w.retryAdmissions(ctx, false); err != nil {
 			return err
@@ -1194,9 +1193,7 @@ func (w *Watcher) retryAdmissions(ctx context.Context, scan bool) error {
 			w.admissions[id] = pending
 		} else {
 			delete(w.admissions, id)
-			if pending.marked {
-				settled = append(settled, pending.node)
-			}
+			settled = append(settled, pending.node)
 			w.worked = true
 		}
 	}
@@ -1877,7 +1874,7 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 			if w.admissions == nil {
 				w.admissions = make(map[int64]pendingAdmission)
 			}
-			w.admissions[node.ID] = pendingAdmission{node: node, err: err, next: w.now().Add(5 * time.Second), marked: f.queue}
+			w.admissions[node.ID] = pendingAdmission{node: node, err: err, next: w.now().Add(5 * time.Second)}
 			w.logger.Warn("watched inbox processing admission failed", "watch", w.config.Name, "node_id", node.ID, "error", err)
 		} else {
 			delete(w.admissions, node.ID)

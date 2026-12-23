@@ -342,7 +342,7 @@ func TestAuditedProvenanceImportRequiresCallerSuppliedIngest(t *testing.T) {
 			require.NoError(t, exportIngests(ctx, s.db, write))
 			require.NoError(t, exportContentVersions(ctx, s.db, write))
 			require.NoError(t, exportProvenance(ctx, s.db, write))
-			require.NoError(t, exportWatchSources(ctx, s.db, write, currentStorageSchemaVersion))
+			require.NoError(t, exportWatchSources(ctx, s.db, write))
 			require.NoError(t, exportAuditMetadata(ctx, s.db, write))
 
 			restored := newTestStore(t)
