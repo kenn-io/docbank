@@ -1554,6 +1554,20 @@ func TestPushSourceRefWithSeveralSpellings(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, decomposed, ref)
 
+	// The stored name can come back while another file uses its document.
+	p.setCursors(map[string]api.PushSourceCursor{composed: {NodeID: 7}})
+	_, err = p.sourceRef(ingest.FolderFile{Ref: mixed, Info: info})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, composed), []byte("two"), 0o600))
+	second, err := os.Lstat(filepath.Join(dir, composed))
+	require.NoError(t, err)
+	if os.SameFile(info, second) {
+		t.Skip("this filesystem treats both forms as one name")
+	}
+	_, err = p.sourceRef(ingest.FolderFile{Ref: composed, Info: second})
+	require.ErrorContains(t, err, "two files")
+	require.NoError(t, os.Remove(filepath.Join(dir, composed)))
+
 	// Push skips links, so one left at the stored name is not a second file.
 	if err := os.Symlink(mixed, filepath.Join(dir, composed)); err != nil {
 		t.Skipf("cannot create a link beside the file here: %v", err)

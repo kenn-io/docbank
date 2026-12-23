@@ -156,17 +156,17 @@ func (p *pusher) addForm(ref string) {
 func (p *pusher) sourceRef(file ingest.FolderFile) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if _, ok := p.cursors[file.Ref]; ok {
-		return file.Ref, nil
+	ref := file.Ref
+	if _, ok := p.cursors[ref]; !ok {
+		stored := p.forms[norm.NFC.String(ref)]
+		if len(stored) > 1 {
+			return "", errors.New("this name is stored in more than one Unicode form, as separate documents; rename the file to push it as a new one")
+		}
+		if len(stored) == 0 {
+			return ref, nil
+		}
+		ref = stored[0]
 	}
-	stored := p.forms[norm.NFC.String(file.Ref)]
-	if len(stored) == 0 {
-		return file.Ref, nil
-	}
-	if len(stored) > 1 {
-		return "", errors.New("this name is stored in more than one Unicode form, as separate documents; rename the file to push it as a new one")
-	}
-	ref := stored[0]
 	for _, other := range []string{ref, p.claims[ref]} {
 		if other == "" || other == file.Ref {
 			continue
@@ -182,7 +182,11 @@ func (p *pusher) sourceRef(file ingest.FolderFile) (string, error) {
 			return "", errors.New("this folder has two files whose names differ only in Unicode form; rename one of them")
 		}
 	}
-	p.claims[ref] = file.Ref
+	if ref == file.Ref {
+		delete(p.claims, ref)
+	} else {
+		p.claims[ref] = file.Ref
+	}
 	return ref, nil
 }
 
