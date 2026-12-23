@@ -822,7 +822,7 @@ func TestPackageInputVerificationRejectsChangedOrRemovedLoadFile(t *testing.T) {
 	require.ErrorIs(t, err, errPackageSourceChanged)
 }
 
-func TestPackageImportOverlapsWritesBeforeCatalog(t *testing.T) {
+func TestPackageImportOverlapsWritesBeforeCatalog(t *testing.T) { //nolint:paralleltest // Replaces the process-wide pack.SyncDir.
 	synctest.Test(t, func(t *testing.T) {
 		env := newPackageImportTestEnv(t, 3, false)
 		worker, err := NewPackageImportWorker(env.config())
@@ -847,13 +847,15 @@ func TestPackageImportOverlapsWritesBeforeCatalog(t *testing.T) {
 		release <- struct{}{}
 		synctest.Wait()
 		assert.EqualValues(t, 1, active.Load())
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
 		for i := range 3 {
 			key, err := store.PackageRecordKey("VOL001/DATA.DAT", i+1, fmt.Sprintf("DOC-%c", 'A'+i))
-			assert.NoError(t, err)
+			require.NoError(t, err)
 			_, err = env.Catalog.NodeByPath(t.Context(), "/"+env.PackageID+"/"+store.PackageOccurrenceID(env.PackageID, key)+"-00-native.txt")
-			assert.ErrorIs(t, err, store.ErrNotFound)
+			require.ErrorIs(t, err, store.ErrNotFound)
 		}
-		close(release)
+		unblock()
 		require.NoError(t, <-done)
 		pkg := mustPackage(t, env)
 		members, err := env.Catalog.SnapshotMembers(t.Context(), pkg.SnapshotID, 0, 10)
@@ -898,7 +900,7 @@ func TestPackageImportPagesAcrossGroups(t *testing.T) {
 	}
 }
 
-func TestPackageImportRetriesDescriptorExhaustion(t *testing.T) {
+func TestPackageImportRetriesDescriptorExhaustion(t *testing.T) { //nolint:paralleltest // Replaces the process-wide pack.SyncDir.
 	env := newPackageImportTestEnv(t, 2, false)
 	worker, err := NewPackageImportWorker(env.config())
 	require.NoError(t, err)
@@ -931,7 +933,7 @@ func TestPackageImportRetriesDescriptorExhaustion(t *testing.T) {
 	require.EqualValues(t, 2, b.Load())
 }
 
-func TestPackageImportLaterPublisherRestoresMissingAuthority(t *testing.T) {
+func TestPackageImportLaterPublisherRestoresMissingAuthority(t *testing.T) { //nolint:paralleltest // Replaces the process-wide pack.SyncDir.
 	for _, changed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("changed=%t", changed), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

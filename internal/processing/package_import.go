@@ -948,6 +948,7 @@ type packageFileInput struct {
 
 type stagedPackageFile struct {
 	*packageFileInput
+
 	written   blob.WriteReceipt
 	mediaType string
 	receipt   store.ContentWriteReceipt
