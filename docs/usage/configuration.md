@@ -78,8 +78,15 @@ To add the profile and find its `descriptor_fingerprint`:
     ```
 
 2. Run `docbank daemon restart`. The daemon refuses to start and reports the
-   expected value.
-3. Copy that value into `descriptor_fingerprint` and restart again.
+   expected value. Docbank stays unavailable until you finish step 3.
+3. Copy that value into `descriptor_fingerprint` and restart again. The daemon
+   reports one mismatch per start, so repeat this step for each new profile.
+4. To extract documents, copy the `[retrieval_profiles.ocr]` and
+   `[processing_profiles.ocr]` blocks from the
+   [Mistral example](../configuration.md#document-ocr-with-mistral), set
+   `rendition` to your profile name and `retain_provider_markdown` to `false`,
+   restart, then run `docbank processing plan` and `docbank processing build` as
+   shown there.
 
 The fingerprint depends on `max_document_bytes` and `max_units`. If you change
 either one, restart and copy the newly reported value.
