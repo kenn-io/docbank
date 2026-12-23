@@ -100,7 +100,7 @@ node ID identifies that entry even after a move or rename, and its revision is
 a change counter that Docbank uses to reject updates based on an outdated view.
 
 After loading a folder, the browser selects the first row. A selected directory
-shows its path and modification time, and a selected file also shows its exact
+shows its path and modification time, and a selected file also shows its
 logical size. Open **Details** to see the node ID, media type, current-version
 UUID, and SHA-256 content identity. The copy buttons copy the full UUID or
 digest even when the card wraps it across lines. Every selected node also lists
@@ -612,7 +612,7 @@ discards the kept query draft.
 
 To trash a live file or folder, choose **Move to trash**: use the trash button
 for a file, or the folder's actions menu. The item leaves the list right away,
-and a notice names it along with the item count for a folder. A folder and its
+and a notice names it. A folder and its
 live descendants move to trash together. Choose **Undo** in the notice to
 restore it.
 
@@ -628,17 +628,17 @@ reclaim packed space, or erase permanent audited history.
 
 Open the **Trash** page at `/trash` in the Documents sidebar to see independently
 restorable roots, 100 per page. Use **Previous** and **Next** to browse them.
-Each entry shows its name, kind, node ID,
-revision, trash time, and logical size for files. A folder entry represents the
+Each entry shows its name, an icon for its kind, trash time, and
+logical size for files. A photo also shows its number of trashed files. A folder entry represents the
 complete subtree that left the live tree in that trash operation.
 
 Choose **Restore** to return the item right away. Docbank restores the same
 node and its content to its original live parent when that directory still
 exists, or falls back to the vault root if the parent is unavailable. If the
 chosen name is already occupied, Docbank adds its normal collision suffix. A
-notice shows the actual canonical folder, names a missing original folder when
-this browser trashed the item, and counts the files of a photo group. Choose
-**Show** to open the folder.
+notice shows the folder the item landed in, or, for a photo with several files,
+how many files were restored. It does not say when the original folder was
+missing.
 
 If the revision changed, the notice shows the error and the item stays on the
 page. After a successful restore, the browser removes the item from the trash
@@ -948,10 +948,11 @@ drawer. For drawers opened from these links, selecting a version updates the
 address, and browser Back and Forward restore the selected version. Missing,
 purged, or mismatched links show an unavailable message.
 
-Selecting an entry shows its complete record: full version UUID, SHA-256
-content identity, exact byte count, media type, canonical timestamp,
-introducing operation UUID, and the source version for a revert. The current
-head is marked. A revert creates a new immutable version and does not erase or
+Each entry shows how the version arrived, its time to the minute, and a rounded
+size. Open **Details** for the full version UUID, SHA-256 content identity,
+media type, introducing operation UUID, and the source version for a revert.
+For the exact byte count and timestamp, run
+`docbank document versions list <path>`. The current head is marked. A revert creates a new immutable version and does not erase or
 relabel the earlier one.
 
 Trashed files carry a **Trash** label. Restore the file before downloading a
@@ -979,7 +980,7 @@ path or filename, and the import date. Corrected entries show **Superseded**.
 
 Open **Import details** for the import ID, record hash, document ID, source
 reference, original modification time when supplied, and any replaced record.
-Click any value to copy it. Because the drawer uses the document state returned
+Click an ID, hash, or source path to copy it. Because the drawer uses the document state returned
 with the history, a concurrent move displays its current path and a trashed
 document is labeled as trashed.
 
@@ -1141,9 +1142,9 @@ restarts. Browser errors omit backend paths; use the CLI to inspect details.
 ## Inspect physical storage
 
 Choose **System → Disk use** to see how your current vault uses managed blob
-storage. Tiles show the total on disk and the number of stored files. When
-packs hold dead payload, **Reclaimable** shows how much and what share of the
-pack payload it is. **Locations** has one row per storage location with its
+storage. Tiles show the total on disk and, when packs hold dead payload,
+**Reclaimable**: how much and what share of the pack payload it is. **Storage**
+counts loose files, packed files, and pack files. **Locations** has one row per storage location with its
 kind (filesystem or S3), stored size, object count, how many objects have no
 other copy, and its observed online, unavailable, fenced, or unbound state.
 When an unhealthy location is the only authority for an object, the drawer says
@@ -1252,8 +1253,8 @@ path.
 ## Browse import history
 
 Choose **Imports** in the sidebar to open the page at `/imports`. Each row
-shows its label or source folder name, import time, document count, and size.
-Select an import to see its source paths (each with a copy button), browse its
+shows its label, or **Unlabeled import** and a short ID, with its import time,
+document count, and size. Select an import to see its source as text, browse its
 current live members, and open a document by its node identity. Counts show
 current membership rather than a historical import total.
 
