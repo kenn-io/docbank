@@ -280,7 +280,7 @@
         : draft.all_documents
           ? "All documents"
           : `${draft.collection_ids?.length ?? 0} import${draft.collection_ids?.length === 1 ? "" : "s"}`,
-      draft.profile || "All searchable text",
+      draft.profile || "All text",
       draft.timezone || "UTC",
       coverageOptions.find((option) => option.value === draft.coverage_mode)?.label ?? "",
     ].join(" · "),
