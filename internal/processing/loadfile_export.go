@@ -172,10 +172,19 @@ func WriteLoadFileExport(ctx context.Context, catalog *store.Store, blobs *blob.
 	if snapshot.MemberCount < 1 || snapshot.MemberCount > store.MaxSnapshotMembers {
 		return result, store.ErrPackageConflict
 	}
+	textEncoding := "utf-8"
 	if request.SourcePackageID != "" {
 		pkg, err := catalog.Package(ctx, request.SourcePackageID)
 		if err != nil || pkg.SnapshotID != request.SnapshotID || pkg.State != "complete" && pkg.State != "partial" {
 			return result, store.ErrPackageConflict
+		}
+		var source loadfile.Profile
+		if err := json.Unmarshal([]byte(pkg.ProfileJSON), &source); err != nil {
+			return result, store.ErrPackageConflict
+		}
+		// Prefer valid UTF-8 companion files over a legacy single-byte package encoding.
+		if strings.HasPrefix(source.Encoding, "utf-16") {
+			textEncoding = source.Encoding
 		}
 	}
 	members, err := loadAllSnapshotMembers(ctx, catalog, request.SnapshotID, snapshot.MemberCount)
@@ -258,7 +267,7 @@ func WriteLoadFileExport(ctx context.Context, catalog *store.Store, blobs *blob.
 			entry.BatesPages = batesMember.pageMap
 		}
 		record, roles, files, images, entries, err := buildLoadFileRecord(ctx, catalog, blobs, exportProfile, profile,
-			member, entry, recordLabels, loadFileName, batesMembers[member.OccurrenceID])
+			member, entry, recordLabels, loadFileName, textEncoding, batesMembers[member.OccurrenceID])
 		if err != nil {
 			return result, err
 		}
@@ -503,7 +512,7 @@ func exportCustodian(value store.CustodianAssignment) LoadFileExportCustodian {
 
 func buildLoadFileRecord(ctx context.Context, catalog *store.Store, blobs *blob.Store, exportProfile loadfile.ExportProfile,
 	profile loadfile.Profile, member store.CollectionSnapshotMember, crosswalk LoadFileExportMember,
-	labels []LoadFileExportLabel, loadFileName string, bates batesLoadFileMember,
+	labels []LoadFileExportLabel, loadFileName, textEncoding string, bates batesLoadFileMember,
 ) (loadfile.Record, []LoadFileExportRole, []loadfile.FileRef, []loadfile.ImageRef, []loadFileArchiveEntry, error) {
 	values := make([]string, len(profile.Columns))
 	values[0], values[1], values[2] = crosswalk.DocumentID, crosswalk.ParentDocumentID, crosswalk.FamilyID
@@ -545,7 +554,7 @@ func buildLoadFileRecord(ctx context.Context, catalog *store.Store, blobs *blob.
 		values[9] = loadFileExportVolume + "/" + relPath
 		addBlob("native", relPath, hash, size, 0, 0)
 	}
-	textBytes, textSourceRole, err := selectedTextBytes(ctx, blobs, member, available, exportProfile.OptionalRoles)
+	textBytes, textSourceRole, err := selectedTextBytes(ctx, blobs, member, available, exportProfile.OptionalRoles, textEncoding)
 	if err != nil {
 		return loadfile.Record{}, nil, nil, nil, nil, err
 	}
@@ -830,43 +839,60 @@ func selectedPageRepresentations(member store.CollectionSnapshotMember, values [
 }
 
 func selectedTextBytes(ctx context.Context, blobs *blob.Store, member store.CollectionSnapshotMember,
-	available map[string][]store.CollectionSnapshotRepresentation, allowedRoles []string,
+	available map[string][]store.CollectionSnapshotRepresentation, allowedRoles []string, textEncoding string,
 ) ([]byte, string, error) {
 	var role string
 	var values []store.CollectionSnapshotRepresentation
 	for _, candidate := range []string{"supplied_text", "rendition_text"} {
-		if slices.Contains(allowedRoles, candidate) && len(available[candidate]) > 0 {
-			role, values = candidate, available[candidate]
-			break
+		if !slices.Contains(allowedRoles, candidate) || len(available[candidate]) == 0 {
+			continue
 		}
-	}
-	if len(values) == 0 {
-		return nil, "", nil
-	}
-	if member.SelectedSourcePages != nil && len(member.SelectedSourcePages) < member.SourcePageCount {
-		selected := make([]store.CollectionSnapshotRepresentation, 0, len(member.SelectedSourcePages))
-		for _, page := range member.SelectedSourcePages {
-			index := slices.IndexFunc(values, func(value store.CollectionSnapshotRepresentation) bool { return value.PageNumber == page })
-			if index < 0 {
-				return nil, "", nil
+		values = available[candidate]
+		if member.SelectedSourcePages != nil && len(member.SelectedSourcePages) < member.SourcePageCount {
+			selected, err := selectedPageRepresentations(member, values)
+			if err != nil {
+				continue
 			}
-			selected = append(selected, values[index])
+			values = selected
+		} else if whole := slices.IndexFunc(values, func(value store.CollectionSnapshotRepresentation) bool { return value.PageNumber == 0 }); whole >= 0 {
+			values = values[whole : whole+1]
 		}
-		values = selected
-	} else if whole := slices.IndexFunc(values, func(value store.CollectionSnapshotRepresentation) bool { return value.PageNumber == 0 }); whole >= 0 {
-		values = values[whole : whole+1]
+		role = candidate
+		break
+	}
+	if role == "" {
+		return nil, "", nil
 	}
 	var output bytes.Buffer
 	for index, rep := range values {
-		data, err := readExportBlob(ctx, blobs, rep.BlobSHA256, rep.Size, maxLoadFileTextBytes-int64(output.Len()))
+		if index > 0 {
+			output.WriteString("\n\f\n")
+		}
+		remaining := maxLoadFileTextBytes - int64(output.Len())
+		data, err := readExportBlob(ctx, blobs, rep.BlobSHA256, rep.Size, remaining)
 		if err != nil {
 			return nil, "", err
 		}
+		if role == "supplied_text" {
+			file := io.NewSectionReader(bytes.NewReader(data), 0, int64(len(data)))
+			name, err := loadfile.FileEncoding(textEncoding, file)
+			if err != nil {
+				return nil, "", loadfile.ErrUnrepresentable
+			}
+			decode, err := loadfile.Decoder(name)
+			if err != nil {
+				return nil, "", loadfile.ErrUnrepresentable
+			}
+			data, err = io.ReadAll(io.LimitReader(decode(file), remaining+1))
+			if err != nil {
+				return nil, "", loadfile.ErrUnrepresentable
+			}
+			if int64(len(data)) > remaining {
+				return nil, "", loadfile.ErrLoadfileLimit
+			}
+		}
 		if !utf8.Valid(data) {
 			return nil, "", loadfile.ErrUnrepresentable
-		}
-		if index > 0 {
-			output.WriteString("\n\f\n")
 		}
 		output.Write(data)
 	}

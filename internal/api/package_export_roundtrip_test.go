@@ -21,6 +21,9 @@ import (
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/unicode"
 )
 
 func TestPackageExportProfilesThroughPublicPreflightAndImport(t *testing.T) {
@@ -214,6 +217,53 @@ func TestPackageExportSelectedPDFThroughPublicImport(t *testing.T) {
 	}
 }
 
+func TestPackageExportDecodesSuppliedText(t *testing.T) {
+	t.Parallel()
+	for name, codec := range map[string]encoding.Encoding{
+		"utf-16le":     unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM),
+		"windows-1252": charmap.Windows1252,
+	} {
+		t.Run(name, func(t *testing.T) {
+			source, catalog := newPackageTestServer(t)
+			root := syntheticPackageRoot(t)
+			dat := "þDOCIDþ\x14þNATIVEþ\x14þTEXTþ\r\n" +
+				"þDOC-Aþ\x14þNATIVES/DOC-A.pdfþ\x14þA.txtþ\r\n" +
+				"þDOC-Bþ\x14þNATIVES/DOC-B.pdfþ\x14þB.txtþ\r\n"
+			volume := filepath.Join(root, "VOL001")
+			opt, err := os.ReadFile(filepath.Join(volume, "DATA", "ab-package.opt"))
+			require.NoError(t, err)
+			for path, content := range map[string]string{"DATA/ab-package.dat": dat, "DATA/ab-package.opt": string(opt), "A.txt": "café contract"} {
+				data, err := codec.NewEncoder().Bytes([]byte(content))
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(volume, path), data, 0o600))
+			}
+			second := "café"
+			if name == "utf-16le" {
+				second = "\ufeff" + second
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(volume, "B.txt"), []byte(second), 0o600))
+			pkg, _ := importEncodedExportFixture(t, source, catalog, root, "dat-concordance-v1", nil, name, true)
+			var archive bytes.Buffer
+			_, err = processing.WriteLoadFileExport(t.Context(), catalog.Store, catalog.Blobs,
+				processing.LoadFileExportRequest{SnapshotID: pkg.SnapshotID, SourcePackageID: pkg.PackageID, ProfileID: "export-csv-natives-v1"}, &archive)
+			require.NoError(t, err)
+			extracted, err := loadfile.ExtractZIP(t.Context(), bytes.NewReader(archive.Bytes()), int64(archive.Len()))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, loadfile.RemoveExtractedZIP(extracted)) })
+			files, err := filepath.Glob(filepath.Join(extracted, "VOL001", "TEXT", "*.txt"))
+			require.NoError(t, err)
+			require.Len(t, files, 2)
+			var texts []string
+			for _, file := range files {
+				content, err := os.ReadFile(file)
+				require.NoError(t, err)
+				texts = append(texts, string(content))
+			}
+			require.ElementsMatch(t, []string{"café contract", "café"}, texts)
+		})
+	}
+}
+
 func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 	t.Parallel()
 	source, catalog := newPackageTestServer(t)
@@ -237,18 +287,26 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 		want [3]string // supplied only, rendition only, both
 	}{
 		{"export-dat-pdf-v1", [3]string{"supplied_text", "rendition_text", "supplied_text"}},
-		{"export-dat-opt-images-v1", [3]string{"", "rendition_text", "rendition_text"}},
-		{"export-csv-natives-v1", [3]string{"", "rendition_text", "rendition_text"}},
+		{"export-dat-opt-images-v1", [3]string{"supplied_text", "rendition_text", "supplied_text"}},
+		{"export-csv-natives-v1", [3]string{"supplied_text", "rendition_text", "supplied_text"}},
 		{"export-dat-lfp-images-v1", [3]string{"supplied_text", "", "supplied_text"}},
 	} {
 		for index, roles := range [][]string{{"supplied_text"}, {"rendition_text"}, {"supplied_text", "rendition_text"}} {
-			t.Run(fmt.Sprintf("%s/%v", profile.id, roles), func(t *testing.T) {
+			wantRole := profile.want[index]
+			run := func(t *testing.T, partial bool, wantRole string) {
 				member := members[0]
 				member.Representations = slices.DeleteFunc(slices.Clone(member.Representations), func(rep store.CollectionSnapshotRepresentation) bool {
 					return rep.Role == "supplied_text" || rep.Role == "rendition_text"
 				})
 				for _, role := range roles {
-					member.Representations = append(member.Representations, textRepresentations[role])
+					rep := textRepresentations[role]
+					if partial {
+						member.SelectedSourcePages = []int{2}
+						if role == "rendition_text" {
+							rep.PageNumber = 2
+						}
+					}
+					member.Representations = append(member.Representations, rep)
 				}
 				snapshot, err := catalog.SealCollectionSnapshot(t.Context(), store.SnapshotSealRequest{
 					SnapshotID: uuid.NewString(), SourceCollectionIDs: member.SourceCollectionIDs, Members: []store.CollectionSnapshotMember{member},
@@ -265,7 +323,6 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 				t.Cleanup(func() { require.NoError(t, loadfile.RemoveExtractedZIP(extracted)) })
 				textFiles, err := filepath.Glob(filepath.Join(extracted, "VOL001", "TEXT", "*.txt"))
 				require.NoError(t, err)
-				wantRole := profile.want[index]
 				var exportedRoles []string
 				for _, role := range verified.Crosswalk.Members[0].Roles {
 					if role.Role == "supplied_text" || role.Role == "rendition_text" {
@@ -303,7 +360,11 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 				} else {
 					require.Equal(t, []string{textContents[wantRole]}, importedText)
 				}
-			})
+			}
+			t.Run(fmt.Sprintf("%s/%v", profile.id, roles), func(t *testing.T) { run(t, false, wantRole) })
+			if profile.id == "export-dat-opt-images-v1" && len(roles) == 2 {
+				t.Run("OPT selected page", func(t *testing.T) { run(t, true, "rendition_text") })
+			}
 		}
 	}
 }
@@ -312,12 +373,17 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 // or preflight row in the destination vault.
 func importExportFixture(t *testing.T, srv *testServer, catalog *testStore, root, profile string, mapping []byte) (store.Package, []store.CollectionSnapshotMember) {
 	t.Helper()
+	return importEncodedExportFixture(t, srv, catalog, root, profile, mapping, "utf-8", false)
+}
+
+func importEncodedExportFixture(t *testing.T, srv *testServer, catalog *testStore, root, profile string, mapping []byte, encoding string, indexText bool) (store.Package, []store.CollectionSnapshotMember) {
+	t.Helper()
 	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
-		SourceKind: "root", SourceRef: root, Profile: profile, Encoding: "utf-8", Mapping: mapping,
+		SourceKind: "root", SourceRef: root, Profile: profile, Encoding: encoding, Mapping: mapping,
 	}))
 	preview := decodeRecorded[api.PackagePreflight](t, http.StatusOK, response)
 	require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
-	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: "synthetic-export", OperationID: uuid.NewString()}
+	request := api.PackageImportRequest{PreflightID: preview.PreflightID, IndexSuppliedText: indexText, Into: "/", Name: "synthetic-export", OperationID: uuid.NewString()}
 	response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
 	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
 	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
