@@ -31,6 +31,13 @@ func TestScore(t *testing.T) {
 		{"renewal 01/02/2026", "renewal 02/01/2026", 0},
 		{"the and ?", "the and ?", 0},
 		{"policy renewal date", "policy renewal", .8},
+		{"Can I not expense alcohol on business trips?", "Can I expense alcohol on business trips?", 0},
+		{"Why can’t staff expense alcohol?", "Why can staff expense alcohol?", 0},
+		{"Why can't staff expense alcohol?", "Why can’t staff expense alcohol?", 1},
+		{"When does the Oslo office lease agreement end?", "When does the Bergen office lease agreement end?", 0},
+		{"when does the oslo office lease agreement end", "When does the Bergen office lease agreement end?", 0},
+		{"when does the bergen office lease agreement end", "When does the Bergen office lease agreement end?", 1},
+		{"May I renew the policy?", "When does the policy renew?", 2.0 / 3},
 	} {
 		if got := Score(tc.q, tc.p); got != tc.want {
 			t.Errorf("Score(%q,%q)=%v want %v", tc.q, tc.p, got, tc.want)

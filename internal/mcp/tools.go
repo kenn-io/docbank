@@ -345,6 +345,10 @@ func rejectToolArguments(validator *jsonschema.Resolved, name string, arguments 
 	if missingSearchScope(validator, name, arguments) {
 		return missingSearchScopeError()
 	}
+	if validator.Validate(&arguments) == nil && (name == "get_document_dates" || name == "get_document_people") {
+		return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams,
+			Message: "invalid tool arguments: " + name + " needs either node_id or content_version_id, not both"}
+	}
 	return invalidToolArgumentsError()
 }
 
