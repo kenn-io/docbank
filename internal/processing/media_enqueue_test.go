@@ -531,12 +531,16 @@ func (f mediaStateFixture) run(tb testing.TB, jobID string) error {
 	tb.Helper()
 	waiter, err := f.catalog.RenditionJobWaiterByID(tb.Context(), jobID)
 	require.NoError(tb, err)
-	worker := mustRenditionWorker(tb, RenditionWorkerConfig{
+	_, err = f.worker(tb).RunJob(tb.Context(), waiter.JobID)
+	return err
+}
+
+func (f mediaStateFixture) worker(tb testing.TB) *RenditionWorker {
+	tb.Helper()
+	return mustRenditionWorker(tb, RenditionWorkerConfig{
 		Catalog: f.catalog, Blobs: f.blobs, Runtime: f.service.renditions, Gate: newWorkerTestGate(),
 		Owner: "media-state-worker", LeaseDuration: time.Minute, IdleDelay: time.Millisecond,
 	})
-	_, err = worker.RunJob(tb.Context(), waiter.JobID)
-	return err
 }
 
 func TestMediaBackfillPreservesCompletedRevokedInput(t *testing.T) {
@@ -807,54 +811,50 @@ func TestWatchImportAdmission(t *testing.T) {
 	}
 }
 
-func TestWatchImportAudioAliases(t *testing.T) {
+func TestWatchImportMediaAdmission(t *testing.T) {
 	t.Parallel()
+	video := []string{docling.ASRVideoAdapterContract}
 	for _, tc := range []struct {
 		name, mime string
 		raw        []byte
+		contracts  []string
+		consent    string
 	}{
-		{"memo.m4a", "audio/x-m4a", mediatest.M4A("mp4a")},
-		{"memo.wav", "audio/x-wav", mediatest.WAV()},
+		{"memo.m4a", "audio/x-m4a", mediatest.M4A("mp4a"), nil, "active"},
+		{"memo.wav", "audio/x-wav", mediatest.WAV(), nil, "active"},
+		{"phone.mp4", "video/mp4", mediatest.H264AACMP4(), video, "missing"},
+		{"phone.mp4", "video/mp4", mediatest.H264AACMP4(), video, "active"},
+		{"phone.mp4", "video/mp4", mediatest.H264AACMP4(), video, "revoked"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.name+"/"+tc.consent, func(t *testing.T) {
 			t.Parallel()
-			f := newMediaStateFixtureWithoutConsent(t)
-			written, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(tc.raw))
-			require.NoError(t, err)
-			node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), tc.name, written.Hash, written.Size, tc.mime, processingBlobPhysical(t, written))
-			require.NoError(t, err)
-			selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "speech"}
-			plan, err := f.service.Plan(t.Context(), selector)
-			require.NoError(t, err)
-			_, err = f.service.GrantConsent(t.Context(), ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
-			require.NoError(t, err)
-			require.NoError(t, f.service.AdmitImportedRendition(t.Context(), node, "speech"))
-			_, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute)
-			require.NoError(t, err)
-			require.True(t, queued)
-		})
-	}
-}
-
-func TestWatchMP4ImportAdmission(t *testing.T) {
-	t.Parallel()
-	for _, state := range []string{"missing", "active", "revoked"} {
-		t.Run(state, func(t *testing.T) {
-			f := newMediaStateFixtureWithoutConsent(t, docling.ASRVideoAdapterContract)
-			raw := mediatest.H264AACMP4()
-			node := storeFile(t, f.catalog, f.blobs, "phone.mp4", raw, "video/mp4")
+			f := newMediaStateFixtureWithoutConsent(t, tc.contracts...)
+			node := storeFile(t, f.catalog, f.blobs, tc.name, tc.raw, tc.mime)
 			selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "speech"}
 			plan := mustPlan(t, f.service, selector)
-			if state != "missing" {
+			if tc.consent != "missing" {
 				mustServiceConsent(t, f.service, ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
 			}
-			if state == "revoked" {
+			if tc.consent == "revoked" {
 				mustServiceRevoke(t, f.service)
 			}
 			require.NoError(t, f.service.AdmitImportedRendition(t.Context(), node, "speech"))
-			_, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute)
+			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "media-state-worker", time.Now(), time.Minute)
 			require.NoError(t, err)
-			require.Equal(t, state == "active", queued)
+			require.Equal(t, tc.consent == "active", queued)
+			if !queued {
+				return
+			}
+			work, err := f.catalog.RenditionJobWorkByClaim(t.Context(), claim, time.Now())
+			require.NoError(t, err)
+			require.Equal(t, node.CurrentVersionID, work.Waiter.ContentVersionID)
+			if tc.contracts == nil {
+				_, err = f.worker(t).runClaim(t.Context(), claim)
+				require.NoError(t, err)
+				result, err := f.service.Status(t.Context(), work.Waiter.ID)
+				require.NoError(t, err)
+				require.Equal(t, "completed", result.State)
+			}
 		})
 	}
 }
