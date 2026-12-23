@@ -2042,6 +2042,7 @@
         );
       } catch (cause) {
         if (request !== generation) return;
+        inspectorHighlightSets = [];
         if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
         throw cause;
       }

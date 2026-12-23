@@ -117,11 +117,13 @@ it("inspects and downloads a frozen snapshot version under separately labeled li
     created_at: page.created_at,
     updated_at: page.created_at,
   };
-  let items: (typeof highlights)[] = [];
+  let items: (typeof highlights)[] | null = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
-    if (url === "/api/v1/saved-queries?limit=1000&offset=0&kind=highlight_set")
+    if (url === "/api/v1/saved-queries?limit=1000&offset=0&kind=highlight_set") {
+      if (!items) return new Response(null, { status: 503 });
       return Response.json({ items, total: items.length, limit: 1000, offset: 0 });
+    }
     if (url === "/api/v1/path?path=%2F") return Response.json(root);
     if (url === "/api/v1/nodes/1/children?limit=1000&offset=0")
       return Response.json({
@@ -231,6 +233,12 @@ it("inspects and downloads a frozen snapshot version under separately labeled li
   await fireEvent.click(await screen.findByTitle("Saved highlight set"));
   await fireEvent.click(screen.getByRole("option", { name: "Review terms" }));
   expect(screen.getByText("evidence").closest("mark")).toBeTruthy();
+  items = null;
+  await expect(refreshDefinitionViews("synthetic")).rejects.toThrow();
+  expect(screen.queryByTitle("Saved highlight set")).toBeNull();
+  items = [highlights];
+  await refreshDefinitionViews("synthetic");
+  expect(await screen.findByTitle("Saved highlight set")).toBeTruthy();
   items = [];
   await refreshDefinitionViews("synthetic");
   expect(screen.queryByTitle("Saved highlight set")).toBeNull();
