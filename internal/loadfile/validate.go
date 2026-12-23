@@ -218,7 +218,7 @@ func warnFileColumns(ctx context.Context, in ValidateInput, volumes map[string]V
 				if err != nil || imported[name] || !in.Resolver.inventory[name].Mode().IsRegular() {
 					continue
 				}
-				d = packageDiagnostic("unmapped_file", record, fmt.Sprintf("Column %q refers to a file Docbank won't import. Check the column mapping or page map.", field.Column))
+				d = packageDiagnostic("unmapped_file", record, fmt.Sprintf("Column %q refers to a file Docbank won't import. If you used a --map file, map the column there. Otherwise, rename it in the load file to NATIVELINK for original documents or TEXTLINK for extracted text.", field.Column))
 			default:
 				continue
 			}

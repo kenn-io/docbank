@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -382,7 +383,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 			gaps++
 		}
 	}
-	if committed == 0 || gaps > 0 && !work.AcceptPartial {
+	if committed == 0 || committed != len(manifest.Records) && !work.AcceptPartial {
 		return store.ErrPackageConflict
 	}
 	familyIDs, err = packageFamilyIDs(pkg.PackageID, manifest.Records, keys, committedDocuments)
@@ -714,46 +715,55 @@ func packageImportSnapshotID(packageID string) string {
 }
 
 func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, packageID,
-	occurrenceID, encoding string, member *store.CollectionSnapshotMember,
-) error {
+	occurrenceID, encoding string, record loadfile.Record, member *store.CollectionSnapshotMember,
+) ([]string, error) {
+	var gaps []string
 	for index := range member.Representations {
 		rep := &member.Representations[index]
 		if rep.Role != "supplied_text" || rep.Status != packageStateAvailable {
 			continue
 		}
 		if rep.ContentVersionID == "" {
-			return store.ErrPackageConflict
+			return nil, store.ErrPackageConflict
 		}
 		sourceVersion, err := w.cfg.Catalog.ContentVersionByID(ctx, member.ContentVersionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		textVersion, err := w.cfg.Catalog.ContentVersionByID(ctx, rep.ContentVersionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		var generation string
-		if err := w.cfg.Mutate(ctx, func() error {
-			var publishErr error
-			generation, publishErr = prepareAndPublishSuppliedText(ctx, w.cfg.Catalog, w.cfg.Blobs,
-				packageID, occurrenceID, sourceVersion, textVersion, encoding, true)
-			return publishErr
-		}); err != nil {
+		generation, err := w.publishSuppliedText(ctx, packageID, occurrenceID, encoding, sourceVersion, textVersion)
+		if err != nil {
 			if errors.Is(err, errUnindexableSuppliedText) {
+				ref := record.Files[rep.Ordinal]
+				gaps = append(gaps, fmt.Sprintf("%s/%s: %v", ref.Volume, ref.RelPath, err))
 				continue
 			}
 			if errors.Is(err, store.ErrLexicalGenerationStale) {
-				return err
+				return nil, err
 			}
-			return fmt.Errorf("%w: %w", errPackageSuppliedText, err)
+			return nil, fmt.Errorf("%w: %w", errPackageSuppliedText, err)
 		}
 		if generation == "" {
-			return store.ErrPackageConflict
+			return nil, store.ErrPackageConflict
 		}
 		rep.TextAuthority = "supplied"
 		rep.LexicalGenerationID = generation
 	}
-	return nil
+	return gaps, nil
+}
+
+func (w *PackageImportWorker) publishSuppliedText(ctx context.Context, packageID, occurrenceID, encoding string, sourceVersion, textVersion store.ContentVersion) (string, error) {
+	var generation string
+	err := w.cfg.Mutate(ctx, func() error {
+		var publishErr error
+		generation, publishErr = prepareAndPublishSuppliedText(ctx, w.cfg.Catalog, w.cfg.Blobs,
+			packageID, occurrenceID, sourceVersion, textVersion, encoding, true)
+		return publishErr
+	})
+	return generation, err
 }
 
 func (w *PackageImportWorker) importRecord(ctx context.Context, job store.PackageImportJob, pkg store.Package,
@@ -838,13 +848,9 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		member.Representations = append(member.Representations, representation)
 	}
 	for _, role := range []string{"native", "produced_pdf", "supplied_text", "page_image"} {
-		found := false
-		for _, rep := range member.Representations {
-			if rep.Role == role {
-				found = true
-				break
-			}
-		}
+		found := slices.ContainsFunc(member.Representations, func(rep store.CollectionSnapshotRepresentation) bool {
+			return rep.Role == role
+		})
 		if !found {
 			member.Representations = append(member.Representations,
 				store.CollectionSnapshotRepresentation{OccurrenceID: occurrence, Role: role,
@@ -860,9 +866,11 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	if member.ContentVersionID != "" {
 		contentVersionID = member.ContentVersionID
 		if indexSuppliedText {
-			if err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, &member); err != nil {
+			unindexed, err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, record, &member)
+			if err != nil {
 				return store.PackageImportReceipt{}, err
 			}
+			gaps = append(gaps, unindexed...)
 		}
 		frozen = &member
 	} else {

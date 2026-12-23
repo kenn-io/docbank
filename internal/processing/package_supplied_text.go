@@ -46,7 +46,7 @@ func suppliedTextSourceFormat(value string) (family, mediaType, filename string,
 	return family, mediaType, filename, nil
 }
 
-var errUnindexableSuppliedText = errors.New("supplied text is empty or exceeds publication limit")
+var errUnindexableSuppliedText = errors.New("supplied text was not indexed")
 
 // PublishPackageSuppliedText attaches one sender-provided text rendition to
 // the exact primary content version. A text-only record uses its supplied text
@@ -345,7 +345,7 @@ func readSuppliedText(ctx context.Context, blobs *blob.Store, sealedText store.C
 		return nil, err
 	}
 	if sealedText.Size > packageSuppliedTextMaxBytes {
-		return nil, errUnindexableSuppliedText
+		return nil, fmt.Errorf("%w: file exceeds 4 MiB", errUnindexableSuppliedText)
 	}
 	stream, size, err := blobs.OpenStreamContext(ctx, sealedText.BlobHash)
 	if err != nil {
@@ -358,8 +358,18 @@ func readSuppliedText(ctx context.Context, blobs *blob.Store, sealedText store.C
 	if err := errors.Join(readErr, stream.Close()); err != nil {
 		return nil, err
 	}
-	if len(decoded) > packageSuppliedTextMaxBytes || strings.TrimSpace(string(decoded)) == "" {
-		return nil, errUnindexableSuppliedText
+	if err := suppliedTextIndexError(decoded); err != nil {
+		return nil, err
 	}
 	return decoded, nil
+}
+
+func suppliedTextIndexError(decoded []byte) error {
+	if len(decoded) > packageSuppliedTextMaxBytes {
+		return fmt.Errorf("%w: decoded text exceeds 4 MiB", errUnindexableSuppliedText)
+	}
+	if strings.TrimSpace(string(decoded)) == "" {
+		return fmt.Errorf("%w: text is empty", errUnindexableSuppliedText)
+	}
+	return nil
 }

@@ -80,10 +80,10 @@ func buildPackageImportFixture(t *testing.T, openCatalog openPackageImportCatalo
 	if withPages {
 		pages = 2
 	}
-	return buildPackageImportPages(t, openCatalog, count, acceptPartial, pages, indexText, nativeName, nativeContent, families...)
+	return buildPackageImportPages(t, openCatalog, count, acceptPartial, pages, indexText, nil, nativeName, nativeContent, families...)
 }
 
-func buildPackageImportPages(t *testing.T, openCatalog openPackageImportCatalog, count int, acceptPartial bool, firstPages int, indexText bool,
+func buildPackageImportPages(t *testing.T, openCatalog openPackageImportCatalog, count int, acceptPartial bool, firstPages int, indexText bool, supplied []byte,
 	nativeName string, nativeContent []byte, families ...loadfile.Family) *packageImportTestEnv {
 	t.Helper()
 	ctx := t.Context()
@@ -112,7 +112,10 @@ func buildPackageImportPages(t *testing.T, openCatalog openPackageImportCatalog,
 		recordFiles := []loadfile.FileRef{ref}
 		if indexText {
 			textName := letter + "-supplied.txt"
-			textBytes := []byte("Synthetic supplied text " + letter + "\n")
+			textBytes := supplied
+			if textBytes == nil {
+				textBytes = []byte("Synthetic supplied text " + letter + "\n")
+			}
 			require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", textName), textBytes, 0o600))
 			textRef := loadfile.FileRef{Role: "supplied_text", Volume: "VOL001", RelPath: textName,
 				Declared: textName, SHA256: packageImportTestHash(textBytes), Size: int64(len(textBytes)), Status: "available"}
@@ -430,6 +433,36 @@ func TestPackageImportSavesAgainBytesRemovedBeforePublication(t *testing.T) {
 	stored, err := env.Blobs.Exists(t.Context(), second)
 	require.NoError(t, err)
 	require.True(t, stored)
+}
+
+func TestPackageImportWorkerKeepsUnindexedSuppliedText(t *testing.T) {
+	for reason, content := range map[string][]byte{"empty": {}, "4 MiB": bytes.Repeat([]byte("x"), packageSuppliedTextMaxBytes+1)} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			env := buildPackageImportPages(t, sqlitePackageImportCatalog, 1, false, 0, true, content, "", nil)
+			worker, err := NewPackageImportWorker(env.config())
+			require.NoError(t, err)
+			_, err = worker.ProcessOnce(t.Context())
+			require.NoError(t, err)
+			key, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
+			require.NoError(t, err)
+			receipt, err := env.Catalog.PackageImportHead(t.Context(), env.PackageID, key)
+			require.NoError(t, err)
+			require.Equal(t, "committed", receipt.State)
+			var data packageImportReceiptData
+			require.NoError(t, json.Unmarshal(receipt.ReceiptJSON, &data))
+			require.Len(t, data.Gaps, 1)
+			require.Contains(t, data.Gaps[0], "VOL001/A-supplied.txt")
+			require.Contains(t, data.Gaps[0], reason)
+			require.Equal(t, "partial", mustPackage(t, env).State)
+			require.NotNil(t, data.Member)
+			require.GreaterOrEqual(t, len(data.Member.Representations), 2)
+			rep := data.Member.Representations[1]
+			require.Equal(t, "supplied_text", rep.Role)
+			require.NotEmpty(t, rep.ContentVersionID)
+			require.Empty(t, rep.LexicalGenerationID)
+		})
+	}
 }
 
 func TestPackageImportWorkerPersistsSuppliedTextGenerationInReceipt(t *testing.T) {
@@ -964,7 +997,7 @@ func TestPackageImportOverlapsWritesBeforeCatalog(t *testing.T) { //nolint:paral
 
 func TestPackageImportPagesAcrossGroups(t *testing.T) {
 	t.Parallel()
-	env := buildPackageImportPages(t, sqlitePackageImportCatalog, 2, false, 33, false, "", nil)
+	env := buildPackageImportPages(t, sqlitePackageImportCatalog, 2, false, 33, false, nil, "", nil)
 	worker, err := NewPackageImportWorker(env.config())
 	require.NoError(t, err)
 	_, err = worker.ProcessOnce(t.Context())

@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -72,7 +73,15 @@ func TestPackageImportIndexesTextSeparatelyForSpreadsheet(t *testing.T) {
 		rep.ContentVersionID = add(uuid.NewString()+".txt", "text/plain", body)
 		member.Representations = append([]store.CollectionSnapshotRepresentation{rep}, member.Representations...)
 	}
-	require.NoError(t, worker.indexPackageSuppliedText(t.Context(), uuid.NewString(), "row-1", "utf-8", &member))
+	record := loadfile.Record{Files: []loadfile.FileRef{{RelPath: "large.txt"}, {RelPath: "empty.txt"}, {RelPath: "data.txt"}}}
+	for i := range member.Representations {
+		member.Representations[i].Ordinal = i
+	}
+	gaps, err := worker.indexPackageSuppliedText(t.Context(), uuid.NewString(), "row-1", "utf-8", record, &member)
+	require.NoError(t, err)
+	require.Len(t, gaps, 2)
+	require.Contains(t, gaps[0], "large.txt")
+	require.Contains(t, gaps[1], "empty.txt")
 	for _, rep := range member.Representations[:2] {
 		require.Empty(t, rep.LexicalGenerationID)
 		require.Empty(t, rep.TextAuthority)

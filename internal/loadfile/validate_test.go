@@ -321,6 +321,8 @@ func TestValidateExplicitMappingWarning(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, diagnostics)
 	assert.Contains(t, diagnostics[0].Detail, "--map")
+	assert.Contains(t, diagnostics[0].Detail, "NATIVELINK")
+	assert.Contains(t, diagnostics[0].Detail, "TEXTLINK")
 	assert.NotContains(t, diagnostics[0].Detail, "rename the column")
 }
 
