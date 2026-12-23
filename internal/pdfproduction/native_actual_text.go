@@ -173,7 +173,11 @@ func substitutedText(instance pdfium.Pdfium, textPage references.FPDF_TEXTPAGE, 
 		if value.Unicode == 0 || value.Unicode > utf8.MaxRune || value.Unicode >= 0xd800 && value.Unicode <= 0xdfff {
 			return "", nil
 		}
-		text.WriteRune(rune(value.Unicode))
+		char, err := nativeTextRune(instance, textPage, index, rune(value.Unicode))
+		if err != nil {
+			return "", err
+		}
+		text.WriteRune(char)
 	}
 	return text.String(), nil
 }
