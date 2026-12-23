@@ -49,13 +49,11 @@ func TestAlignQualifiedFontInheritedCrop(t *testing.T) {
 				len(objects)+1, xref)
 			data := []byte(pdf.String())
 			mapping := alignFontFixture(t, data, "L R", runtime)
-			engine, err := NewPDFium(QualifiedRecipe())
-			require.NoError(t, err)
+			engine := mustPDFium(t, QualifiedRecipe())
 			defer func() { require.NoError(t, engine.Close()) }()
-			raster, err := engine.Render(t.Context(), Source{Reader: bytes.NewReader(data),
+			raster := mustRender(t, engine, Source{Reader: bytes.NewReader(data),
 				Size: int64(len(data)), SHA256: sum(data), StagingDirectory: t.TempDir(),
 			}, mapping.Pages[0], QualifiedRecipe())
-			require.NoError(t, err)
 			// The source override keeps A visible here; an inherited crop must not hide its probe.
 			ink := 0
 			for y := 228; y < 300; y++ {
@@ -65,7 +63,7 @@ func TestAlignQualifiedFontInheritedCrop(t *testing.T) {
 					}
 				}
 			}
-			_, err = redaction.Resolve(mapping, "redact_selected", nil, QualifiedRecipe())
+			_, err := redaction.Resolve(mapping, "redact_selected", nil, QualifiedRecipe())
 			if tc.refuse {
 				require.Positive(t, ink, "the misleading glyph must paint visible source pixels")
 				require.ErrorContains(t, err, "mapping_incomplete")

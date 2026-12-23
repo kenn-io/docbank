@@ -37,9 +37,7 @@ func TestTrashEmptyReportsEmailRetentionWithoutBlockingOtherRoots(t *testing.T) 
 		require.NoError(t, err)
 	}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/trash/empty", nil, map[string]bool{"run": true})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var report api.TrashEmptyReport
-	require.NoError(t, json.Unmarshal([]byte(body), &report))
+	report := decodeReply[api.TrashEmptyReport](t, http.StatusOK, response, body)
 	require.EqualValues(t, 1, report.CandidateRoots)
 	require.EqualValues(t, 1, report.Deleted)
 	require.EqualValues(t, 1, report.RetainedRoots)
@@ -113,10 +111,7 @@ func TestEmailDocumentConsentErrorStatuses(t *testing.T) {
 					return document.EmailDocumentPublicationReceipt{}, test.cause
 				}
 			})
-			response, body := do(t, ts, http.MethodPost, "/api/v1/email-document-publications", nil, struct{}{})
-			require.Equal(t, test.status, response.StatusCode, body)
-			var problem api.Error
-			require.NoError(t, json.Unmarshal([]byte(body), &problem))
+			problem := doJSON[api.Error](t, ts, http.MethodPost, "/api/v1/email-document-publications", nil, struct{}{}, test.status)
 			require.Equal(t, test.code, problem.Code)
 		})
 	}
@@ -147,9 +142,7 @@ func TestEmailDocumentProcessingRejectsInvalidJob(t *testing.T) {
 	request.ExecutionIdentity.Upload.SHA256 = receipt.Relations[0].Child.SHA256
 	request.ExecutionIdentity.Upload.ByteLength = receipt.Relations[0].Child.Size
 	response, body := do(t, ts, http.MethodPost, "/api/v1/email-document-processing", nil, request)
-	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
-	var problem api.Error
-	require.NoError(t, json.Unmarshal([]byte(body), &problem))
+	problem := decodeReply[api.Error](t, http.StatusUnprocessableEntity, response, body)
 	require.Equal(t, "validation", problem.Code)
 
 	request.Profile.Rendition.MaxUnits++
@@ -172,9 +165,6 @@ func TestEmailDocumentProcessingRejectsInvalidJob(t *testing.T) {
 func TestEmailDocumentProcessingRequiresConfiguredService(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)
-	response, body := do(t, ts, http.MethodPost, "/api/v1/email-document-processing", nil, struct{}{})
-	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
-	var problem api.Error
-	require.NoError(t, json.Unmarshal([]byte(body), &problem))
+	problem := doJSON[api.Error](t, ts, http.MethodPost, "/api/v1/email-document-processing", nil, struct{}{}, http.StatusServiceUnavailable)
 	require.Equal(t, "processing_unavailable", problem.Code)
 }

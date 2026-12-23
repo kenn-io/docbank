@@ -148,10 +148,7 @@ func startMistralOCRDaemon(t *testing.T, watches []config.WatchConfig, terminalF
 func TestDaemonMistralOCRProcessing(t *testing.T) {
 	daemon, attempts, _ := startMistralOCRDaemon(t, nil, true)
 	source := mistraltest.MinimalPDF("synthetic daemon OCR")
-	output, err := runCLI(t, "processing", "profiles", "--json")
-	require.NoError(t, err)
-	var profiles []api.ProcessingProfileSummary
-	require.NoError(t, json.Unmarshal([]byte(output), &profiles))
+	profiles := cliJSON[[]api.ProcessingProfileSummary](t, "processing", "profiles", "--json")
 	var names []string
 	for _, profile := range profiles {
 		names = append(names, profile.Name)
@@ -159,10 +156,8 @@ func TestDaemonMistralOCRProcessing(t *testing.T) {
 	require.Contains(t, names, "documents")
 	path := filepath.Join(t.TempDir(), "report.pdf")
 	require.NoError(t, os.WriteFile(path, source, 0600))
-	_, err = runCLI(t, "add", path, "--dest", "/documents")
-	require.NoError(t, err)
-	node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/documents/report.pdf"}})
-	require.NoError(t, err)
+	mustCLI(t, "add", path, "--dest", "/documents")
+	node := resolveNode(t, daemon, "/documents/report.pdf")
 	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "documents"}
 	plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 	require.NoError(t, err)
@@ -184,10 +179,8 @@ func TestDaemonWatchProfileAdmitsImports(t *testing.T) {
 	daemon, attempts, stop := startMistralOCRDaemon(t, []config.WatchConfig{{Name: "inbox", Source: inbox, Destination: "/inbox", Profile: "documents", CaptureOnChange: true, ScanInterval: config.Duration(time.Hour)}}, false)
 	path := filepath.Join(t.TempDir(), "consent.pdf")
 	require.NoError(t, os.WriteFile(path, mistraltest.MinimalPDF("consent source"), 0600))
-	_, err := runCLI(t, "add", path, "--dest", "/documents")
-	require.NoError(t, err)
-	node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/documents/consent.pdf"}})
-	require.NoError(t, err)
+	mustCLI(t, "add", path, "--dest", "/documents")
+	node := resolveNode(t, daemon, "/documents/consent.pdf")
 	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "documents"}
 	plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 	require.NoError(t, err)
@@ -196,8 +189,7 @@ func TestDaemonWatchProfileAdmitsImports(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(inbox, "watched.pdf"), mistraltest.MinimalPDF("watched after consent"), 0600))
 	// Settle asks the watcher for a scan; the interval never elapses.
 	settleDaemon(t)
-	watched, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/inbox/watched.pdf"}})
-	require.NoError(t, err)
+	watched := resolveNode(t, daemon, "/inbox/watched.pdf")
 	stop()
 	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(os.Getenv("DOCBANK_HOME"), "docbank.db"),
 		sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})

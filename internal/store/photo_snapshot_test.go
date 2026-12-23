@@ -27,32 +27,25 @@ func TestPhotoSnapshotOrderAndFlagsMatchBrowse(t *testing.T) {
 		{"harbor plain.gif", "image/gif", 30, 1, 4},
 		{"harbor plain-two.webp", "image/webp", 20, 3, 1},
 	} {
-		node, err := s.CreateFile(t.Context(), s.RootID(), file.name, browseHash(file.name), int64(file.size), file.mime)
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), file.name, browseHash(file.name), int64(file.size), file.mime)
 		stamp := fmt.Sprintf("2024-01-%02dT00:00:00Z", file.captureDay)
 		browsePhotoMetadata(t, s, node, file.name, photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(stamp, stamp, document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, "")))
-		asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
-		require.NoError(t, err)
+		asset := mustAssetOf(t, s, node.ID)
 		assetIDs = append(assetIDs, asset.ID)
 		display := asset.Files[0]
-		_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: display.ID, Revision: display.Revision, Patch: PhotoAuthoredPatch{Flag: new("pick")}}})
-		require.NoError(t, err)
-		_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=? WHERE id=?`, fmt.Sprintf("2024-01-%02dT00:00:00.000000000Z", file.modifiedDay), node.ID)
-		require.NoError(t, err)
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: display.ID, Revision: display.Revision, Patch: PhotoAuthoredPatch{Flag: new("pick")}}})
+		mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id=?`, fmt.Sprintf("2024-01-%02dT00:00:00.000000000Z", file.modifiedDay), node.ID)
 	}
 	service := NewQuerySnapshotService(s)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 	for _, field := range []string{"name", "relevance", "capture_time", "import_time", "modified_at", "size", "media_type", "added_time"} {
 		value := snapshotTestQuery(t, fmt.Sprintf(`{"text":"harbor","sort":{"field":%q,"direction":"desc"}}`, field))
 		if field == "added_time" {
-			album, err := s.CreatePhotoSet(t.Context(), "Ordered")
-			require.NoError(t, err)
-			_, err = s.ChangePhotoSetMembers(t.Context(), album.ID, album.Revision, true, PhotoSetSelection{AssetIDs: assetIDs})
-			require.NoError(t, err)
+			album := mustCreatePhotoSet(t, s, "Ordered")
+			mustChangeMembers(t, s, album.ID, album.Revision, true, PhotoSetSelection{AssetIDs: assetIDs})
 			value.Filters.SetIDs = []string{album.ID}
 		}
-		browse, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: value}, nil)
-		require.NoError(t, err)
+		browse := mustBrowse(t, s, PhotoBrowseRequest{Query: value}, nil)
 		page, err := service.Create(t.Context(), "owner", SnapshotRequest{Photos: true, Query: value})
 		require.NoError(t, err)
 		require.Len(t, page.Rows, 4)
@@ -74,8 +67,7 @@ func checkPhotoSnapshotPageChecksRequestedMembershipAndPreservesFrozenRows(t *te
 			for i := 1; i < len(assetIDs); i++ {
 				name := fmt.Sprintf("target-%02d.jpg", i)
 				node := browsePhotoNode(t, s, name, browseHash(name), "image/jpeg")
-				asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
-				require.NoError(t, err)
+				asset := mustAssetOf(t, s, node.ID)
 				assetIDs[i] = asset.ID
 			}
 			service := NewQuerySnapshotService(s)
@@ -95,18 +87,12 @@ func checkPhotoSnapshotPageChecksRequestedMembershipAndPreservesFrozenRows(t *te
 					}
 				}
 				require.NotEmpty(t, frozenFile.ID)
-				_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: frozenFile.ID, Revision: frozenFile.Revision, Patch: PhotoAuthoredPatch{Caption: new("Updated caption"), Flag: new("reject")}}})
-				require.NoError(t, err)
-				tag, err := s.CreateTag(t.Context(), "Later tag")
-				require.NoError(t, err)
-				display, err := s.NodeByID(t.Context(), frozenFile.NodeID)
-				require.NoError(t, err)
-				_, err = s.AssignTag(t.Context(), tag.ID, display.ID, display.Revision)
-				require.NoError(t, err)
-				display, err = s.NodeByID(t.Context(), display.ID)
-				require.NoError(t, err)
-				_, _, err = s.ReplaceContent(t.Context(), display.ID, display.Revision, browseHash("replacement-display"), 20, display.MimeType)
-				require.NoError(t, err)
+				mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: frozenFile.ID, Revision: frozenFile.Revision, Patch: PhotoAuthoredPatch{Caption: new("Updated caption"), Flag: new("reject")}}})
+				tag := mustTag(t, s, "Later tag")
+				display := mustNode(t, s, frozenFile.NodeID)
+				mustAssignTag(t, s, tag.ID, display.ID, display.Revision)
+				display = mustNode(t, s, display.ID)
+				mustReplace(t, s, display.ID, display.Revision, browseHash("replacement-display"), 20, display.MimeType)
 				page, err := service.Page(t.Context(), "owner", first.SnapshotID, next.PrevCursor)
 				require.NoError(t, err)
 				require.Equal(t, first.Rows, page.Rows)
@@ -122,30 +108,24 @@ func checkPhotoSnapshotPageChecksRequestedMembershipAndPreservesFrozenRows(t *te
 					}
 				}
 				require.NotEmpty(t, frozenFile.ID)
-				original, err = s.DetachPhotoFile(t.Context(), original.ID, original.Revision, frozenFile.ID, PhotoDetachOptions{ClearDependentSidecars: true})
-				require.NoError(t, err)
+				original = mustDetach(t, s, original.ID, original.Revision, frozenFile.ID, PhotoDetachOptions{ClearDependentSidecars: true})
 				require.NotNil(t, original.DisplayFileID)
 				node := browsePhotoNode(t, s, "destination.jpg", browseHash("destination"), "image/jpeg")
-				destination, err := s.PhotoAssetForNode(t.Context(), node.ID)
-				require.NoError(t, err)
-				destination, err = s.AttachPhotoFile(t.Context(), destination.ID, destination.Revision, frozenFile.NodeID, frozenFile.Role, nil)
-				require.NoError(t, err)
+				destination := mustAssetOf(t, s, node.ID)
+				destination = mustAttach(t, s, destination.ID, destination.Revision, frozenFile.NodeID, frozenFile.Role, nil)
 				moved, err := service.Page(t.Context(), "owner", first.SnapshotID, next.PrevCursor)
 				require.NoError(t, err)
 				require.Equal(t, first.Rows, moved.Rows)
 				require.NoError(t, s.SetupPhotoHidden(t.Context(), "synthetic-passcode"))
-				_, err = s.SetPhotoAssetHidden(t.Context(), destination.ID, destination.Revision, true)
-				require.NoError(t, err)
+				mustHideAsset(t, s, destination.ID, destination.Revision, true)
 				page, err := service.Page(t.Context(), "owner", first.SnapshotID, next.PrevCursor)
 				require.ErrorIs(t, err, ErrPhotoSnapshotMemberNotInLibrary)
 				require.Empty(t, page.Rows)
 				return
 			}
 			for _, id := range []string{assetIDs[0], assetIDs[50]} {
-				asset, err := s.PhotoAssetByID(t.Context(), id)
-				require.NoError(t, err)
-				_, err = s.SetPhotoAssetExcluded(t.Context(), asset.ID, asset.Revision, true)
-				require.NoError(t, err)
+				asset := mustAsset(t, s, id)
+				mustExclude(t, s, asset.ID, asset.Revision)
 				page, err := service.Page(t.Context(), "owner", first.SnapshotID, first.NextCursor)
 				if id == assetIDs[0] {
 					require.NoError(t, err)
@@ -169,8 +149,7 @@ func checkPhotoSnapshotRunRejectsMemberLeavingLibrary(t *testing.T, open func(*t
 			for i := range assets {
 				assets[i] = albumAsset(t, s, fmt.Sprintf("photo-%02d.jpg", i))
 			}
-			saved, err := s.CreateSavedQuery(t.Context(), "Photos", "", SavedQueryKindQuery, []byte(`{}`))
-			require.NoError(t, err)
+			saved := mustSavedQuery(t, s, "Photos", []byte(`{}`))
 			service := newQuerySnapshotService(s, querySnapshotServiceOptions{
 				SavedRunBeforeCommitHook: func(ctx context.Context) error {
 					asset := assets[leaving]
@@ -179,7 +158,7 @@ func checkPhotoSnapshotRunRejectsMemberLeavingLibrary(t *testing.T, open func(*t
 				},
 			})
 			t.Cleanup(func() { require.NoError(t, service.Close()) })
-			_, _, err = service.RunSaved(t.Context(), "owner", saved.ID, saved.Revision, SnapshotRequest{Photos: true, PageSize: 50}, nil)
+			_, _, err := service.RunSaved(t.Context(), "owner", saved.ID, saved.Revision, SnapshotRequest{Photos: true, PageSize: 50}, nil)
 			require.ErrorIs(t, err, ErrPhotoSnapshotMemberNotInLibrary)
 			require.Zero(t, savedQueryRunCount(t, s, saved.ID, true))
 		})
@@ -203,8 +182,7 @@ func TestPhotoSnapshotCreatePhotoAlbum(t *testing.T) {
 					for _, file := range member.Files {
 						if member.ID != asset.ID || file.Role == PhotoRoleRAW {
 							// Descending names deliberately reverse UUID order.
-							_, err := s.db.ExecContext(t.Context(), `UPDATE nodes SET name=? WHERE id=?`, fmt.Sprintf("harbor-%d.cr2", i), file.NodeID)
-							require.NoError(t, err)
+							mustExec(t, s.db, `UPDATE nodes SET name=? WHERE id=?`, fmt.Sprintf("harbor-%d.cr2", i), file.NodeID)
 						}
 					}
 				}
@@ -231,8 +209,7 @@ func TestPhotoSnapshotCreatePhotoAlbum(t *testing.T) {
 					}
 				}
 				require.NotEmpty(t, raw.ID)
-				asset, err = s.DetachPhotoFile(t.Context(), asset.ID, asset.Revision, raw.ID, PhotoDetachOptions{ClearDependentSidecars: true})
-				require.NoError(t, err)
+				asset = mustDetach(t, s, asset.ID, asset.Revision, raw.ID, PhotoDetachOptions{ClearDependentSidecars: true})
 				require.NotNil(t, asset.DisplayFileID)
 				require.EqualValues(t, 3, browsePhotoPage(t, s, `{"syntax":"advanced","text":"name:cr2"}`).Total)
 			}
@@ -251,8 +228,7 @@ func TestPhotoSnapshotCreatePhotoAlbum(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			stored, err := s.PhotoSet(t.Context(), album.ID, "")
-			require.NoError(t, err)
+			stored := mustPhotoSet(t, s, album.ID, "")
 			require.Equal(t, "Frozen", stored.Name)
 			var receipts int
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_change_receipts WHERE set_id=? AND operation='set_create'`, album.ID).Scan(&receipts))
@@ -280,8 +256,7 @@ func TestPhotoRankedSnapshotPreservesModeAndOrderAndEnforcesHiddenVisibility(t *
 	t.Run("reversed order across the page boundary", func(t *testing.T) {
 		t.Parallel()
 		f := newImageEmbeddingCatalogFixture(t)
-		run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic ranked photo stack")
-		require.NoError(t, err)
+		run := mustIngestRun(t, f.s, "cli", "synthetic ranked photo stack")
 		ids := make([]string, 51)
 		members := make([]SnapshotMember, len(ids))
 		index := newCursorIndexFixture(f)
@@ -291,10 +266,8 @@ func TestPhotoRankedSnapshotPreservesModeAndOrderAndEnforcesHiddenVisibility(t *
 				stamp = stamp.Add(-90 * time.Second)
 			}
 			ids[i] = stackPhoto(t, f.s, run, fmt.Sprintf("/ranked/frame-%02d.jpg", i), stamp.Format(time.RFC3339), document.SourceMetadataPrecisionSecond)
-			asset, err := f.s.PhotoAssetByID(t.Context(), ids[i])
-			require.NoError(t, err)
-			node, err := f.s.NodeByID(t.Context(), asset.Files[0].NodeID)
-			require.NoError(t, err)
+			asset := mustAsset(t, f.s, ids[i])
+			node := mustNode(t, f.s, asset.Files[0].NodeID)
 			members[i] = SnapshotMember{AssetID: ids[i], NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
 			if i <= 1 {
 				index.publish(t, ids[i], []float64{1, 0, 0, 0, 0, 0, 0, 0})
@@ -302,8 +275,7 @@ func TestPhotoRankedSnapshotPreservesModeAndOrderAndEnforcesHiddenVisibility(t *
 		}
 		slices.Reverse(members)
 		index.generation(t, "ranked-photo-stack")
-		_, err = f.s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids[:2], Targets: preparedPhotoTargets(t.Context(), t, f.s, PhotoSetSelection{AssetIDs: ids[:2], Limit: MaxPhotoStackTargets}), Decision: "representative", CurrentID: ids[0]})
-		require.NoError(t, err)
+		mustDecideStack(t, f.s, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids[:2], Targets: preparedPhotoTargets(t.Context(), t, f.s, PhotoSetSelection{AssetIDs: ids[:2], Limit: MaxPhotoStackTargets}), Decision: "representative", CurrentID: ids[0]})
 
 		service := NewQuerySnapshotService(f.s)
 		t.Cleanup(func() { require.NoError(t, service.Close()) })
@@ -351,10 +323,8 @@ func TestPhotoRankedSnapshotPreservesModeAndOrderAndEnforcesHiddenVisibility(t *
 		t.Cleanup(func() { require.NoError(t, service.Close()) })
 		all := createAllPhotosSnapshot(t, service)
 		require.NoError(t, s.SetupPhotoHidden(t.Context(), "synthetic-passcode"))
-		asset, err := s.PhotoAssetByID(t.Context(), ids[0])
-		require.NoError(t, err)
-		_, err = s.SetPhotoAssetHidden(t.Context(), asset.ID, asset.Revision, true)
-		require.NoError(t, err)
+		asset := mustAsset(t, s, ids[0])
+		mustHideAsset(t, s, asset.ID, asset.Revision, true)
 		page := createRankedPhotosSnapshot(t, service, all)
 		require.EqualValues(t, 2, page.Total)
 		for _, row := range page.Rows {
@@ -385,10 +355,8 @@ func TestPhotoSnapshotSuggestionBadgesKeepRankOrderAndCountTowardSizeLimit(t *te
 	s := newTestStore(t)
 	machine := browsePhotoNode(t, s, "machine.jpg", browseHash("machine"), "image/jpeg")
 	plain := browsePhotoNode(t, s, "harbor.jpg", browseHash("harbor"), "image/jpeg")
-	machineAsset, err := s.PhotoAssetForNode(t.Context(), machine.ID)
-	require.NoError(t, err)
-	plainAsset, err := s.PhotoAssetForNode(t.Context(), plain.ID)
-	require.NoError(t, err)
+	machineAsset := mustAssetOf(t, s, machine.ID)
+	plainAsset := mustAssetOf(t, s, plain.ID)
 	putPhotoSuggestion(t, s, machineAsset, document.PhotoDescription{Caption: "harbor"})
 	for _, mode := range []string{"lexical", "hybrid", "semantic"} {
 		t.Run(mode, func(t *testing.T) {
@@ -425,10 +393,8 @@ func checkStructuredPhotoWorkspace(t *testing.T, open func(*testing.T) *Store) {
 	ctx := t.Context()
 	first := browsePhotoNode(t, s, "alpha.jpg", browseHash("workspace-alpha"), "image/jpeg")
 	second := browsePhotoNode(t, s, "beta.jpg", browseHash("workspace-beta"), "image/jpeg")
-	firstAsset, err := s.PhotoAssetForNode(ctx, first.ID)
-	require.NoError(t, err)
-	secondAsset, err := s.PhotoAssetForNode(ctx, second.ID)
-	require.NoError(t, err)
+	firstAsset := mustAssetOf(t, s, first.ID)
+	secondAsset := mustAssetOf(t, s, second.ID)
 	// Freeze the photos in reverse asset-ID order, regardless of the generated IDs.
 	direction := "asc"
 	if firstAsset.ID < secondAsset.ID {
@@ -442,12 +408,9 @@ func checkStructuredPhotoWorkspace(t *testing.T, open func(*testing.T) *Store) {
 	calendar, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, "{}"), Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	require.Equal(t, map[string]int64{"2024-02-29": 1}, facetCounts(facetByDimension(t, calendar, "capture_day")))
-	tag, err := s.CreateTag(ctx, "On Review")
-	require.NoError(t, err)
-	_, err = s.AssignTag(ctx, tag.ID, first.ID, first.Revision)
-	require.NoError(t, err)
-	definition, err := s.CreateSavedQuery(ctx, "Review photos", "", SavedQueryKindQuery, fmt.Appendf(nil, `{"sort":{"field":"name","direction":%q}}`, direction))
-	require.NoError(t, err)
+	tag := mustTag(t, s, "On Review")
+	mustAssignTag(t, s, tag.ID, first.ID, first.Revision)
+	definition := mustSavedQuery(t, s, "Review photos", fmt.Appendf(nil, `{"sort":{"field":"name","direction":%q}}`, direction))
 	service := NewQuerySnapshotService(s)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 	run, frozen, err := service.RunSaved(ctx, "owner", definition.ID, definition.Revision, SnapshotRequest{Photos: true}, nil)
@@ -459,11 +422,9 @@ func checkStructuredPhotoWorkspace(t *testing.T, open func(*testing.T) *Store) {
 	require.Len(t, frozen.Rows[0].Tags, 1)
 	require.Equal(t, tag.ID, frozen.Rows[0].Tags[0].ID)
 
-	asset, err := s.PhotoAssetForNode(ctx, first.ID)
-	require.NoError(t, err)
+	asset := mustAssetOf(t, s, first.ID)
 	display := asset.Files[0]
-	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: display.ID, Revision: display.Revision, Patch: PhotoAuthoredPatch{Flag: new("pick")}}})
-	require.NoError(t, err)
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: display.ID, Revision: display.Revision, Patch: PhotoAuthoredPatch{Flag: new("pick")}}})
 	page, err := service.CurrentPhotoPage(ctx, frozen, PhotoBrowseRequest{})
 	require.NoError(t, err)
 	require.Equal(t, []string{firstAsset.ID, secondAsset.ID}, rowIDs(page.Items))
@@ -474,10 +435,8 @@ func checkStructuredPhotoWorkspace(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	added := browsePhotoPage(t, s, fmt.Sprintf(`{"filters":{"set_ids":[%q]},"sort":{"field":"added_time","direction":"desc"}}`, album.ID))
 	require.Equal(t, rowIDs(page.Items), rowIDs(added.Items))
-	asset, err = s.PhotoAssetForNode(ctx, first.ID)
-	require.NoError(t, err)
-	_, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
-	require.NoError(t, err)
+	asset = mustAssetOf(t, s, first.ID)
+	mustExclude(t, s, asset.ID, asset.Revision)
 	_, err = service.CurrentPhotoPage(ctx, frozen, PhotoBrowseRequest{})
 	require.ErrorIs(t, err, ErrPhotoSnapshotMemberNotInLibrary)
 	next, _, err := service.RunSaved(ctx, "owner", definition.ID, definition.Revision, SnapshotRequest{Photos: true}, nil)

@@ -17,11 +17,9 @@ func checkSupersessionMetadataGraphValidationPostgres(t *testing.T) {
 	s := newPostgresSchemaStore(t, setup, cfg)
 	ctx := t.Context()
 	seedNULValidityDeclarations(t, s)
-	predecessor, err := s.CreateFile(ctx, s.RootID(), "previous.txt", fakeHash("abc1"), 1, "text/plain")
-	require.NoError(t, err)
-	successor, err := s.CreateFile(ctx, s.RootID(), "next.txt", fakeHash("abc2"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = s.PutSupersession(ctx, successor.ID, predecessor.ID, predecessor.Revision, nil)
+	predecessor := mustFile(t, s, s.RootID(), "previous.txt", fakeHash("abc1"), 1, "text/plain")
+	successor := mustFile(t, s, s.RootID(), "next.txt", fakeHash("abc2"), 1, "text/plain")
+	_, err := s.PutSupersession(ctx, successor.ID, predecessor.ID, predecessor.Revision, nil)
 	require.NoError(t, err)
 
 	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
@@ -50,11 +48,9 @@ func checkSupersessionMetadataGraphValidationPostgres(t *testing.T) {
 func seedNULValidityDeclarations(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
-	predecessor, err := s.CreateFile(ctx, s.RootID(), "before.txt", fakeHash("beef"), 1, "text/plain")
-	require.NoError(t, err)
-	successor, err := s.CreateFile(ctx, s.RootID(), "after.txt", fakeHash("cafe"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = s.PutSupersession(ctx, successor.ID, predecessor.ID, predecessor.Revision, new("replacement\x00note"))
+	predecessor := mustFile(t, s, s.RootID(), "before.txt", fakeHash("beef"), 1, "text/plain")
+	successor := mustFile(t, s, s.RootID(), "after.txt", fakeHash("cafe"), 1, "text/plain")
+	_, err := s.PutSupersession(ctx, successor.ID, predecessor.ID, predecessor.Revision, new("replacement\x00note"))
 	require.NoError(t, err)
 	_, err = s.PutEffectiveWindow(ctx, successor.ID, successor.Revision, "2025-01-01", "")
 	require.NoError(t, err)
@@ -66,8 +62,7 @@ func checkSupersessionRequeuesPhotoExportSQLite(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			s, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
 			importXMP(t, s, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
-			successor, err := s.CreateFile(t.Context(), s.RootID(), "replacement.txt", fakeHash("50cc"), 1, "text/plain")
-			require.NoError(t, err)
+			successor := mustFile(t, s, s.RootID(), "replacement.txt", fakeHash("50cc"), 1, "text/plain")
 			require.Empty(t, xmpTargets(t, s))
 			verifySupersessionPhotoExportRequeue(t, s, asset.ID, raw.NodeID, successor.ID, operation)
 		})
@@ -81,8 +76,7 @@ func checkSupersessionRequeuesPhotoExportPostgres(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			source, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
 			importXMP(t, source, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
-			successor, err := source.CreateFile(t.Context(), source.RootID(), "replacement.txt", fakeHash("50cc"), 1, "text/plain")
-			require.NoError(t, err)
+			successor := mustFile(t, source, source.RootID(), "replacement.txt", fakeHash("50cc"), 1, "text/plain")
 			require.Empty(t, xmpTargets(t, source))
 			setup, owner, login := newTemplateDatabase(t)
 			target := openPostgresStore(t, owner, login)
@@ -99,10 +93,10 @@ func checkSupersessionRequeuesPhotoExportPostgres(t *testing.T) {
 func verifySupersessionPhotoExportRequeue(t *testing.T, s *Store, assetID string, photoNodeID, successorID int64, operation string) {
 	t.Helper()
 	ctx := t.Context()
-	node, err := s.NodeByID(ctx, photoNodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, photoNodeID)
 
 	var unchanged SupersessionChange
+	var err error
 	if operation == "supersession" {
 		unchanged, err = s.DeleteSupersession(ctx, successorID, node.ID, node.Revision)
 	} else {

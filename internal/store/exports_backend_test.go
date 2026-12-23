@@ -17,8 +17,7 @@ import (
 
 func exportPlanFixture(t *testing.T, s *Store, owner string) bundle.Plan {
 	t.Helper()
-	node, err := s.CreateFile(t.Context(), s.RootID(), owner+".txt", fakeHash("e1"), 12, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), owner+".txt", fakeHash("e1"), 12, "text/plain")
 	source, err := s.CreateExportSource(t.Context(), owner, bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}, nil)
 	require.NoError(t, err)
 	plan, err := s.CreateExportPlan(t.Context(), owner, bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash,
@@ -101,16 +100,13 @@ func checkExportRestartRevocationAndCleanup(t *testing.T, open func(*testing.T) 
 			}
 			require.ErrorIs(t, s.CheckExportClaim(ctx, current), bundle.ErrFenced)
 			require.NoError(t, s.CancelExportJob(ctx, owner, job.ID))
-			_, err = s.db.ExecContext(ctx, `UPDATE export_jobs SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, job.ID)
-			require.NoError(t, err)
+			mustExec(t, s.db, `UPDATE export_jobs SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, job.ID)
 			expired, err := s.ExpiredExportJobs(ctx)
 			require.NoError(t, err)
 			require.Equal(t, []string{job.ID}, expired)
 			require.NoError(t, s.DeleteExpiredExportJob(ctx, job.ID))
-			_, err = s.db.ExecContext(ctx, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.ID)
-			require.NoError(t, err)
-			_, err = s.db.ExecContext(ctx, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.Source.ID)
-			require.NoError(t, err)
+			mustExec(t, s.db, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.ID)
+			mustExec(t, s.db, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, plan.Source.ID)
 			require.NoError(t, s.CleanupExportAuthority(ctx))
 			var roots int
 			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM export_members)+(SELECT count(*) FROM export_documents)+(SELECT count(*) FROM export_role_roots)`).Scan(&roots))
@@ -124,14 +120,13 @@ func checkExportFailedResolutionKeepsReservation(t *testing.T, open func(*testin
 	t.Helper()
 	t.Parallel()
 	s := open(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "resolution.txt", fakeHash("e3"), 1, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "resolution.txt", fakeHash("e3"), 1, "text/plain")
 	request := bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	calls := 0
 	resolve := func(ctx context.Context) ([]bundle.Member, error) { calls++; cancel(); return nil, ctx.Err() }
-	_, err = s.CreateExportSource(ctx, "owner", request, resolve)
+	_, err := s.CreateExportSource(ctx, "owner", request, resolve)
 	require.ErrorIs(t, err, context.Canceled)
 	failed, err := s.ExportSource(t.Context(), "owner", request.OperationID)
 	require.NoError(t, err)
@@ -147,8 +142,7 @@ func checkExportPlanRollbackPostgres(t *testing.T) {
 	setup, owner, login := newTemplateDatabase(t)
 	s := openPostgresStore(t, owner, login)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "rollback.txt", fakeHash("e4"), 12, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "rollback.txt", fakeHash("e4"), 12, "text/plain")
 	source, err := s.CreateExportSource(ctx, "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}, nil)
 	require.NoError(t, err)
 	request := bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}}
@@ -218,8 +212,7 @@ func checkExportEmailInspection(t *testing.T, open func(*testing.T) *Store) {
 	seedRenditionCatalogVersions(t, s)
 	attachment := stageEmailPDFFixture(t, s)
 	require.NoError(t, publishAttachmentForTest(t, s, attachment))
-	version, err := s.ContentVersionByID(ctx, attachment.ContentVersionID)
-	require.NoError(t, err)
+	version := mustVersion(t, s, attachment.ContentVersionID)
 	view, err := s.EmailMetadata(ctx, version.ID)
 	require.NoError(t, err)
 	for _, id := range []string{"inspection-a", "inspection-b"} {
@@ -304,10 +297,8 @@ func checkExplicitPhotoExportPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, inputs, 1)
 	artifact := PreparedPhotoExport{Input: inputs[0], Receipt: bundle.PhotoRenderReceipt{Version: bundle.PhotoRenderReceiptVersion, Profile: request.PhotoRender.Canonical(), Source: member, Width: 10, Height: 20}, SHA256: fakeHash("e7"), Size: 99, Physical: BlobPhysical{Encoding: "raw", StoredBytes: 99, Created: true}}
-	tag, err := s.CreateTag(ctx, "new-keyword")
-	require.NoError(t, err)
-	_, err = s.AssignTag(ctx, tag.ID, node.ID, node.Revision)
-	require.NoError(t, err)
+	tag := mustTag(t, s, "new-keyword")
+	mustAssignTag(t, s, tag.ID, node.ID, node.Revision)
 	_, err = s.SealPhotoExportPlan(ctx, "owner", request, []PreparedPhotoExport{artifact})
 	require.ErrorIs(t, err, bundle.ErrConflict)
 	_, err = s.BlobInfo(ctx, artifact.SHA256)
@@ -381,8 +372,7 @@ func checkExportDiscoverySnapshotsPostgres(t *testing.T) {
 			seedRenditionCatalogVersions(t, s)
 			attachment := stageEmailPDFFixture(t, s)
 			require.NoError(t, publishAttachmentForTest(t, s, attachment))
-			version, err := s.ContentVersionByID(ctx, attachment.ContentVersionID)
-			require.NoError(t, err)
+			version := mustVersion(t, s, attachment.ContentVersionID)
 			mutate := func() error {
 				_, err := s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{version.ID}})
 				return err

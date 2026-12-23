@@ -39,8 +39,7 @@ func TestEmbeddingWorkerPublishesBindingsAndInputKindsIndependently(t *testing.T
 	fixture.catalog.enqueue(chunk, second, direct)
 
 	worker := fixture.worker(t)
-	processed, err := worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, worker)
 	assert.Equal(t, 3, processed)
 	assert.Equal(t, []string{"chunk-a", "chunk-b", "original"}, fixture.catalog.publishedBindings())
 	assert.Len(t, fixture.catalog.heads, 3)
@@ -58,8 +57,7 @@ func TestEmbeddingWorkerFailureDoesNotDisturbSiblingPublication(t *testing.T) {
 	fixture.runtime.failures[terminal.Binding.Name] = []error{embeddingPermanentError{}}
 	fixture.catalog.enqueue(good, retrying, terminal)
 
-	processed, err := fixture.worker(t).ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, fixture.worker(t))
 	assert.Equal(t, 3, processed)
 	assert.Contains(t, fixture.catalog.heads, headKey(good))
 	assert.Contains(t, fixture.catalog.heads, headKey(retrying))
@@ -101,8 +99,7 @@ func TestEmbeddingWorkerRejectsMalformedProviderResultsWithoutPublishing(t *test
 			work := fixture.work(test.name, document.EmbeddingInputRenditionChunk, "semantic")
 			fixture.runtime.mutate[work.Binding.Name] = test.mutate
 			fixture.catalog.enqueue(work)
-			processed, err := fixture.worker(t).ScanOnce(t.Context())
-			require.NoError(t, err)
+			processed := mustScanOnce(t, fixture.worker(t))
 			assert.Equal(t, 1, processed)
 			assert.Empty(t, fixture.catalog.heads)
 			assert.Equal(t, store.EmbeddingFailureInvalidResponse, fixture.catalog.failures[headKey(work)])
@@ -118,8 +115,7 @@ func TestEmbeddingWorkerRejectsMissingExactE2ArtifactBeforeProviderCall(t *testi
 	work.InputGeneration.GenerationEncodedSize = 128
 	fixture.catalog.enqueue(work)
 
-	processed, err := fixture.worker(t).ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, fixture.worker(t))
 	assert.Equal(t, 1, processed)
 	assert.Zero(t, fixture.runtime.callCount(work.Binding.Name))
 	assert.Empty(t, fixture.catalog.staged)
@@ -139,8 +135,7 @@ func TestEmbeddingWorkerNormalizesValidIndexedResultsIntoInputOrder(t *testing.T
 	}
 	fixture.catalog.enqueue(work)
 
-	processed, err := fixture.worker(t).ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, fixture.worker(t))
 	require.Equal(t, 1, processed)
 	set := fixture.catalog.onlyStaged(t)
 	decoded, _, err := document.DecodeVectorSetV1(set.VectorSet.Payload, document.VectorBounds{
@@ -159,8 +154,7 @@ func TestEmbeddingWorkerAttemptDeadlineCoversProviderAndPersistence(t *testing.T
 	work := fixture.work("deadline", document.EmbeddingInputRenditionChunk, "semantic")
 	fixture.catalog.enqueue(work)
 
-	processed, err := fixture.worker(t).ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, fixture.worker(t))
 	require.Equal(t, 1, processed)
 	assert.True(t, fixture.runtime.sawDeadline())
 	assert.True(t, fixture.blobs.sawDeadline())
@@ -175,8 +169,7 @@ func TestEmbeddingWorkerReopensAuthorizedOriginalForEveryRetry(t *testing.T) {
 	fixture.runtime.consumeOriginal = true
 	fixture.catalog.enqueue(work)
 
-	processed, err := fixture.worker(t).ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, fixture.worker(t))
 	require.Equal(t, 1, processed)
 	assert.Equal(t, 2, fixture.runtime.callCount(work.Binding.Name))
 	assert.Equal(t, 2, fixture.runtime.prepareCount(work.Binding.Name))
@@ -250,8 +243,7 @@ func TestEmbeddingWorkerFencesLeaseConsentAndAuthorityDrift(t *testing.T) {
 			}
 			test.hook(fixture.catalog)
 			fixture.catalog.enqueue(work)
-			processed, err := fixture.worker(t).ScanOnce(t.Context())
-			require.NoError(t, err)
+			processed := mustScanOnce(t, fixture.worker(t))
 			assert.Equal(t, 1, processed)
 			assert.Empty(t, fixture.catalog.heads)
 			assert.NotContains(t, fixture.catalog.receiptsText(), "synthetic input")
@@ -268,8 +260,7 @@ func TestEmbeddingWorkerContinuesAfterClaimLosesPublicationFence(t *testing.T) {
 	fixture.catalog.failFailure = store.ErrEmbeddingJobFenced
 	fixture.catalog.enqueue(first, second)
 
-	processed, err := fixture.worker(t).ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, fixture.worker(t))
 	assert.Equal(t, 2, processed)
 	assert.NotContains(t, fixture.catalog.heads, headKey(first))
 	assert.Contains(t, fixture.catalog.heads, headKey(second))
@@ -289,8 +280,7 @@ func TestEmbeddingWorkerContinuesAfterClaimLosesStageOrFinishFence(t *testing.T)
 			}
 			fixture.catalog.enqueue(first, second)
 
-			processed, err := fixture.worker(t).ScanOnce(t.Context())
-			require.NoError(t, err)
+			processed := mustScanOnce(t, fixture.worker(t))
 			assert.Equal(t, 2, processed)
 			assert.Contains(t, fixture.catalog.heads, headKey(second))
 			assert.NotContains(t, fixture.catalog.heads, headKey(first))
@@ -306,11 +296,9 @@ func TestEmbeddingWorkerResumesAfterLeaseExpiryAndDeduplicatesScan(t *testing.T)
 	first := fixture.worker(t)
 	second := fixture.worker(t)
 
-	processed, err := first.ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, first)
 	assert.Equal(t, 1, processed)
-	processed, err = second.ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed = mustScanOnce(t, second)
 	assert.Zero(t, processed)
 	assert.Len(t, fixture.catalog.heads, 1)
 	assert.Equal(t, 1, fixture.runtime.callCount(work.Binding.Name))
@@ -330,11 +318,9 @@ func TestEmbeddingWorkerBoundsRetriesAndRejectsCapacity(t *testing.T) {
 	fixture.catalog.enqueue(retry, capacity)
 
 	worker := fixture.worker(t)
-	_, err := worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, worker)
 	fixture.now = fixture.now.Add(time.Minute)
-	_, err = worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, worker)
 	assert.Equal(t, 3, fixture.runtime.callCount(retry.Binding.Name))
 	assert.Equal(t, store.EmbeddingFailureProviderUnavailable, fixture.catalog.failures[headKey(retry)])
 	assert.Equal(t, store.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(capacity)])
@@ -352,8 +338,7 @@ func TestEmbeddingWorkerSplitsBatchesByBytesAndMultiItemCapacity(t *testing.T) {
 	fixture.runtime.failures[capacityWork.Binding.Name] = []error{embeddingCapacityError{}}
 	fixture.catalog.enqueue(bytesWork, capacityWork)
 
-	processed, err := fixture.worker(t).ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, fixture.worker(t))
 	assert.Equal(t, 2, processed)
 	assert.Equal(t, []int{1, 1}, fixture.runtime.batchSizes(bytesWork.Binding.Name))
 	assert.Equal(t, []int{2, 1, 1}, fixture.runtime.batchSizes(capacityWork.Binding.Name))
@@ -383,8 +368,7 @@ func TestEmbeddingWorkerCapacityBisectionReachesSingleItemBatch(t *testing.T) {
 	fixture.runtime.capacityAbove[work.Binding.Name] = 1
 	fixture.catalog.enqueue(work)
 
-	processed, err := fixture.worker(t).ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, fixture.worker(t))
 	assert.Equal(t, 1, processed)
 	assert.Contains(t, fixture.catalog.heads, headKey(work))
 	assert.Equal(t, []int{8, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1}, fixture.runtime.batchSizes(work.Binding.Name))
@@ -507,8 +491,7 @@ func TestEmbeddingWorkerReconcilesDurableAuthorityBeforeClaim(t *testing.T) {
 	t.Parallel()
 	fixture := newEmbeddingWorkerFixture(t)
 	fixture.catalog.enqueue(fixture.work("reconcile-before-claim", document.EmbeddingInputRenditionChunk, "semantic"))
-	processed, err := fixture.worker(t).ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, fixture.worker(t))
 	require.Equal(t, 1, processed)
 	assert.Equal(t, []string{"reconcile", "claim", "claim"}, fixture.catalog.catalogEvents())
 }
@@ -524,8 +507,7 @@ func TestEmbeddingRuntimeRegistryClassifiesWithExactExecutingRuntime(t *testing.
 	fixture.runtimeRegistry = registry
 	fixture.catalog.enqueue(work)
 
-	processed, err := fixture.worker(t).ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, fixture.worker(t))
 	assert.Equal(t, 1, processed)
 	assert.Equal(t, 1, fixture.runtime.callCount(work.Binding.Name))
 	assert.Equal(t, store.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(work)])
@@ -577,7 +559,7 @@ func newEmbeddingWorkerFixture(tb testing.TB) *embeddingWorkerFixture {
 
 func (fixture *embeddingWorkerFixture) worker(t *testing.T) *EmbeddingWorker {
 	t.Helper()
-	worker, err := NewEmbeddingWorker(EmbeddingWorkerConfig{
+	worker := mustEmbeddingWorker(t, EmbeddingWorkerConfig{
 		Catalog: fixture.catalog, Authority: fixture.catalog, Blobs: fixture.blobs,
 		GenerationBlobs: &embeddingRuntimeTestBlobs{data: []byte("unused")}, Runtime: fixture.runtimeRegistry,
 		Gate: fixture.gate, Owner: "embedding-worker-test", LeaseDuration: 3 * time.Second,
@@ -596,7 +578,6 @@ func (fixture *embeddingWorkerFixture) worker(t *testing.T) *EmbeddingWorker {
 			}
 		},
 	})
-	require.NoError(t, err)
 	return worker
 }
 
@@ -665,8 +646,7 @@ func mutateEmbeddingWorkerBinding(t *testing.T, work EmbeddingWork,
 	require.NoError(t, json.Unmarshal(work.ProcessingProfile.CanonicalProfile, &profile))
 	require.Len(t, profile.Embeddings, 1)
 	mutate(&profile.Embeddings[0])
-	canonical, fingerprints, err := document.CanonicalProfile(profile)
-	require.NoError(t, err)
+	canonical, fingerprints := mustCanonicalProfile(t, profile)
 	work.Binding = profile.Embeddings[0]
 	work.ProcessingProfile = store.ProcessingProfileRecord{Fingerprint: fingerprints.Profile,
 		CanonicalProfile: canonical, RenditionRequestFingerprint: fingerprints.RenditionRequest,
@@ -1137,8 +1117,7 @@ func embeddingWorkerDescriptor(tb testing.TB) document.EmbeddingDescriptor {
 	tb.Helper()
 	contract, err := document.NewModelInputContract(document.ModelInputContractConfig{Profile: document.ModelInputProfileCustom, CompatibilityID: "synthetic-space", Document: document.ModelInputEncoder{Mode: document.ModelInputModeText, Template: "document: {{content}}"}, Query: document.ModelInputEncoder{Mode: document.ModelInputModeText, Template: "query: {{content}}"}})
 	require.NoError(tb, err)
-	descriptor, err := document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{ID: "synthetic", ContractVersion: document.EmbeddingProviderContractVersion, PolicyFingerprint: workerHash("policy"), TrustBoundary: document.EmbeddingTrustLocalProcess, Model: "synthetic", ModelRevision: "v1", Dimension: 2, Metric: document.VectorMetricCosine, Normalization: document.VectorNormalizationNone, ScalarEncoding: "float32", DocumentFormatter: "document/v1", QueryFormatter: "query/v1", InputKinds: []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile, document.EmbeddingInputRenditionChunk}, CompatibilityID: "synthetic-space", SupportsTextQuery: true, ModelInput: contract, SupportedRequestModes: []document.ModelInputMode{document.ModelInputModeText}})
-	require.NoError(tb, err)
+	descriptor := mustEmbeddingDescriptor(tb, document.EmbeddingDescriptor{ID: "synthetic", ContractVersion: document.EmbeddingProviderContractVersion, PolicyFingerprint: workerHash("policy"), TrustBoundary: document.EmbeddingTrustLocalProcess, Model: "synthetic", ModelRevision: "v1", Dimension: 2, Metric: document.VectorMetricCosine, Normalization: document.VectorNormalizationNone, ScalarEncoding: "float32", DocumentFormatter: "document/v1", QueryFormatter: "query/v1", InputKinds: []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile, document.EmbeddingInputRenditionChunk}, CompatibilityID: "synthetic-space", SupportsTextQuery: true, ModelInput: contract, SupportedRequestModes: []document.ModelInputMode{document.ModelInputModeText}})
 	return descriptor
 }
 
@@ -1160,8 +1139,7 @@ func embeddingWorkerProfile(tb testing.TB, descriptor document.EmbeddingDescript
 			MaxUnits: 100, Name: "synthetic", RequestedArtifacts: []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
 			TrustBoundary: "local_process", UploadOptionsFingerprint: workerHash("upload-options")},
 		EvidenceLexical: document.EvidenceLexicalPolicyV1{MaxDocumentChars: 10000, CompletenessFingerprint: workerHash("complete"), LexicalSegmenterFingerprint: workerHash("lexical"), MaxSegmentRunes: 1000, MaxUnitRunes: 1000, NormalizedEvidenceContract: document.NormalizedEvidenceContractV1, NormalizerFingerprint: workerHash("normalizer"), RenditionContract: document.RenditionContractV1, SanitizerFingerprint: workerHash("sanitizer"), SourceEvidenceContract: document.SourceEvidenceContractV1}, RetentionDisclosure: document.RetentionDisclosurePolicyV1{AttachmentPolicyFingerprint: workerHash("attachment"), ConsentFingerprint: workerHash("consent"), TrustBoundary: string(document.EmbeddingTrustLocalProcess)}, Retrieval: document.RetrievalPolicyV1{LexicalLimit: 10, VectorLimit: 10}, Embeddings: []document.EmbeddingBindingV1{makeBinding("chunk", document.EmbeddingInputRenditionChunk), makeBinding("direct", document.EmbeddingInputOriginalFile)}}
-	canonical, fingerprints, err := document.CanonicalProfile(profile)
-	require.NoError(tb, err)
+	canonical, fingerprints := mustCanonicalProfile(tb, profile)
 	return store.ProcessingProfileRecord{Fingerprint: fingerprints.Profile, CanonicalProfile: canonical, EvidenceLexicalFingerprint: fingerprints.EvidenceLexical, RetentionDisclosureFingerprint: fingerprints.RetentionDisclosure, AttachmentPolicyFingerprint: profile.RetentionDisclosure.AttachmentPolicyFingerprint, ConsentFingerprint: profile.RetentionDisclosure.ConsentFingerprint, TrustBoundary: profile.RetentionDisclosure.TrustBoundary}
 }
 
@@ -1190,8 +1168,7 @@ func checkEmbeddingWorkerPublishesThroughRealCatalogAndBlobStore(t *testing.T, m
 		t.Run(string(kind), func(t *testing.T) {
 			fixture, fake, worker, request := embeddingWorkerWithFixture(t, makeFixture, kind)
 			generation := request.InputGeneration
-			processed, err := worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			processed := mustScanOnce(t, worker)
 			require.Equal(t, 1, processed)
 			require.Positive(t, fake.runtime.calls())
 			if kind == document.EmbeddingInputRenditionChunk {
@@ -1219,8 +1196,7 @@ func checkEmbeddingWorkerPublishesThroughRealCatalogAndBlobStore(t *testing.T, m
 			require.Equal(t, 1, heads)
 			require.NoError(t, fixture.catalog.VerifyRenditionBlobBytes(t.Context(), fixture.blobs))
 			providerCalls := fake.runtime.calls()
-			processed, err = worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			processed = mustScanOnce(t, worker)
 			require.Zero(t, processed, "published work must not be sent to the provider again")
 			assert.Equal(t, providerCalls, fake.runtime.calls())
 			var reused bytes.Buffer
@@ -1289,8 +1265,7 @@ func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publication
 		additional.CredentialBinding = "credential:" + name
 		portable.Embeddings = append(portable.Embeddings, additional)
 	}
-	canonical, fingerprints, err := document.CanonicalProfile(portable)
-	require.NoError(tb, err)
+	canonical, fingerprints := mustCanonicalProfile(tb, portable)
 	fixture.profile.CanonicalProfile, fixture.profile.Fingerprint = canonical, fingerprints.Profile
 	fixture.profile.RenditionRequestFingerprint = fingerprints.RenditionRequest
 	fixture.profile.RetentionDisclosureFingerprint = fingerprints.RetentionDisclosure
@@ -1302,20 +1277,16 @@ func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publication
 	}
 	if kind == document.EmbeddingInputOriginalFile {
 		data := mediatest.PNG(2, 2, color.White)
-		receipt, err := fixture.blobs.WriteDetailedContext(tb.Context(), bytes.NewReader(data))
-		require.NoError(tb, err)
-		node, err := fixture.catalog.CreateFile(tb.Context(), fixture.catalog.RootID(), "synthetic.png", receipt.Hash, receipt.Size,
+		receipt := mustWriteBlob(tb, fixture.blobs, bytes.NewReader(data))
+		node := mustFile(tb, fixture.catalog, fixture.catalog.RootID(), "synthetic.png", receipt.Hash, receipt.Size,
 			"image/png", processingBlobPhysical(tb, receipt))
-		require.NoError(tb, err)
 		generation.SourceVersionID = node.CurrentVersionID
 		generation.GenerationChecksum = receipt.Hash
 		generation.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
 	} else {
 		staged := fixture.stage(tb, publicationIDs{"b8", "58"}, strings.Repeat("synthetic chunk evidence ", 12), "Example")
-		publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-		require.NoError(tb, err)
-		_, err = publisher.PublishRendition(tb.Context(), staged)
-		require.NoError(tb, err)
+		publisher := mustPublisher(tb, fixture.catalog, fixture.blobs)
+		mustPublishRendition(tb, publisher, staged)
 		artifact := staged.Build.Artifacts[0]
 		evidenceJSON, err := readExactEmbeddingBlob(tb.Context(), fixture.blobs, artifact.BlobHash, artifact.Size)
 		require.NoError(tb, err)
@@ -1331,8 +1302,7 @@ func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publication
 		require.NoError(tb, err)
 		generation.GenerationJSON, err = document.MarshalEmbeddingInputGeneration(generated)
 		require.NoError(tb, err)
-		receipt, err := fixture.blobs.WriteDetailedContext(tb.Context(), bytes.NewReader(generation.GenerationJSON))
-		require.NoError(tb, err)
+		receipt := mustWriteBlob(tb, fixture.blobs, bytes.NewReader(generation.GenerationJSON))
 		require.NoError(tb, fixture.catalog.RecordRenditionBlob(tb.Context(), receipt.Hash, receipt.Size, processingBlobPhysical(tb, receipt)))
 		generation.SourceVersionID, generation.AttachmentID = fixture.versionID, staged.Attachment.ID
 		generation.ID = workerHash("embedding-generation-attachment/v1\x00" + generated.Checksum + "\x00" + generation.AttachmentID)
@@ -1353,23 +1323,19 @@ func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publication
 	// the existing source-authority path for direct input, which has no rendition.
 	if kind == document.EmbeddingInputOriginalFile {
 		staged := fixture.stage(tb, publicationIDs{"b9", "59"}, "synthetic evidence", "Example")
-		publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-		require.NoError(tb, err)
-		_, err = publisher.PublishRendition(tb.Context(), staged)
-		require.NoError(tb, err)
+		publisher := mustPublisher(tb, fixture.catalog, fixture.blobs)
+		mustPublishRendition(tb, publisher, staged)
 	}
-	_, err = fixture.catalog.GrantConsent(tb.Context(), store.ProcessingConsentGrantRequest{
+	mustConsent(tb, fixture.catalog, store.ProcessingConsentGrantRequest{
 		Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
 		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses, RetainedArtifactClasses: consent.RetainedArtifactClasses,
 	})
-	require.NoError(tb, err)
 	request := store.EmbeddingJobRequest{
 		ContentVersionID: generation.SourceVersionID, Profile: fixture.profile, BindingID: binding.Name,
 		Descriptor: fake.descriptor, InputGeneration: generation, Authorization: consent,
 	}
 	if descriptor == nil {
-		_, err = fixture.catalog.EnqueueEmbeddingJob(tb.Context(), request)
-		require.NoError(tb, err)
+		mustEnqueueEmbedding(tb, fixture.catalog, request)
 	}
 	runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: binding.Name, descriptor: fake.descriptor}, fixture.blobs, tb.TempDir(), fake.runtime.Classify)
 	require.NoError(tb, err)
@@ -1379,8 +1345,7 @@ func embeddingWorkerWithDescriptorFixture(tb testing.TB, makeFixture publication
 		AttemptLifetime: time.Minute, MaxRows: 100, MaxDimensions: 8, MaxVectorBlobBytes: 1 << 20,
 		DescriptorFingerprints: []string{fake.descriptor.Fingerprint},
 	}
-	worker, err := NewEmbeddingWorker(config)
-	require.NoError(tb, err)
+	worker := mustEmbeddingWorker(tb, config)
 	return fixture, fake, worker, request, config
 }
 
@@ -1474,8 +1439,7 @@ func checkEmbeddingWorkerRejectsConsentRevokedBeforeProviderCall(t *testing.T, m
 	fixture, fake, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
 	_, err := fixture.catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
 	require.NoError(t, err)
-	_, err = worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, worker)
 	require.Zero(t, fake.runtime.calls())
 }
 
@@ -1501,21 +1465,17 @@ func TestEmbeddingWorkerTargetReportsSourceFence(t *testing.T) {
 func checkEmbeddingWorkerTargetReportsSourceFence(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture, fake, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), request.ContentVersionID)
-	require.NoError(t, err)
-	node, err := fixture.catalog.NodeByID(t.Context(), version.NodeID)
-	require.NoError(t, err)
+	version := mustVersion(t, fixture.catalog, request.ContentVersionID)
+	node := mustNode(t, fixture.catalog, version.NodeID)
 	worker.runtime = afterEmbeddingPrepare{EmbeddingRuntime: worker.runtime, after: func() error {
 		_, _, err := fixture.catalog.Trash(t.Context(), node.ID, node.Revision)
 		return err
 	}}
-	job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, fixture.catalog, request)
 	processed, err := worker.RunJob(t.Context(), job.ID)
 	require.True(t, processed)
 	require.ErrorIs(t, err, ErrEmbeddingWorkFenced)
-	status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
-	require.NoError(t, err)
+	status := mustEmbeddingJob(t, fixture.catalog, job.ID)
 	require.Equal(t, "abandoned", status.State)
 	require.Zero(t, fake.runtime.calls())
 }
@@ -1535,8 +1495,7 @@ func checkEmbeddingWorkerAbandonsReplacedRendition(t *testing.T, makeFixture pub
 			// the same source and processing profile.
 			staged.Build.CapturedArtifactPolicy = []byte(`{"roles":[{"max_count":2,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"}],"version":1}`)
 			staged.Build.CapturedArtifactPolicyFingerprint = workerHashBytes(staged.Build.CapturedArtifactPolicy)
-			publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-			require.NoError(t, err)
+			publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
 			publications := 0
 			publish := func() error {
 				_, err := publisher.PublishRendition(t.Context(), staged)
@@ -1553,8 +1512,7 @@ func checkEmbeddingWorkerAbandonsReplacedRendition(t *testing.T, makeFixture pub
 				worker.runtime = afterEmbeddingPrepare{EmbeddingRuntime: worker.runtime, after: publish}
 			}
 
-			processed, err := worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			processed := mustScanOnce(t, worker)
 			require.Equal(t, 1, processed)
 			require.Equal(t, 1, publications)
 			if duringProvider {
@@ -1616,8 +1574,7 @@ func checkEmbeddingWorkerOutageDoesNotDelayAnotherProvider(t *testing.T, failure
 	healthy := fixture.work("healthy", document.EmbeddingInputRenditionChunk, "healthy")
 	descriptor := fixture.descriptor
 	descriptor.ID = "synthetic.other-embedding"
-	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
-	require.NoError(t, err)
+	descriptor = mustEmbeddingDescriptor(t, descriptor)
 	healthy.Descriptor = descriptor
 	healthy = mutateEmbeddingWorkerBinding(t, healthy, func(binding *document.EmbeddingBindingV1) {
 		binding.Descriptor.ID = descriptor.ID
@@ -1637,16 +1594,14 @@ func checkEmbeddingWorkerOutageDoesNotDelayAnotherProvider(t *testing.T, failure
 	worker := fixture.worker(t)
 	worker.descriptorFingerprints = append(worker.descriptorFingerprints, descriptor.Fingerprint)
 	started := fixture.now
-	_, err = worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, worker)
 	require.Contains(t, fixture.catalog.heads, headKey(healthy))
 	require.Less(t, fixture.now.Sub(started), 10*time.Minute)
 	require.Equal(t, calls, fixture.runtime.callCount("down"), "one probe must hold the failed provider")
 	require.Len(t, fixture.catalog.queue, 29)
 	fixture.now = fixture.now.Add(time.Minute)
 	fixture.runtime.failures["down"] = nil
-	_, err = worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, worker)
 	require.Empty(t, fixture.catalog.queue, "the hold ends after the provider recovers")
 }
 
@@ -1663,8 +1618,7 @@ func TestEmbeddingWorkerReleasesMaintenanceGateDuringRetryDelay(t *testing.T) {
 			defer cancel()
 			return fixture.gate.MaintainContext(maintenanceCtx, func() error { return nil })
 		}
-		processed, err := worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		processed := mustScanOnce(t, worker)
 		require.Equal(t, 1, processed)
 		require.Equal(t, 2, fixture.runtime.calls())
 		require.Contains(t, fixture.catalog.heads, headKey(work))
@@ -1687,24 +1641,19 @@ func TestEmbeddingWorkerRetriesTimedOutAttemptAndPublishesSibling(t *testing.T) 
 			worker.attemptLifetime = time.Minute
 		}
 		data := mediatest.PNG(3, 3, color.Black)
-		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
-		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "sibling.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
-		require.NoError(t, err)
+		node := storeFile(t, fixture.catalog, fixture.blobs, "sibling.png", data, "image/png")
 		sibling := request
 		sibling.ContentVersionID = node.CurrentVersionID
 		sibling.InputGeneration.ID = workerHash("sibling-generation")
 		sibling.InputGeneration.SourceVersionID = node.CurrentVersionID
-		sibling.InputGeneration.GenerationChecksum = receipt.Hash
-		sibling.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
+		sibling.InputGeneration.GenerationChecksum = node.BlobHash
+		sibling.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: node.BlobHash}}
 		// Give the sibling a later queue timestamp so the original attempt times out.
 		time.Sleep(time.Second)
-		_, err = fixture.catalog.EnqueueEmbeddingJob(t.Context(), sibling)
-		require.NoError(t, err)
+		mustEnqueueEmbedding(t, fixture.catalog, sibling)
 		// A healthy sibling may take longer than the injected timeout.
 		fake.runtime.inspectInputs = func([]document.EmbeddingInput) { time.Sleep(4 * time.Second) }
-		processed, err := worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		processed := mustScanOnce(t, worker)
 		require.Equal(t, 2, processed)
 		require.NoError(t, t.Context().Err())
 		require.Equal(t, 2, fake.runtime.calls())
@@ -1725,8 +1674,7 @@ func TestEmbeddingWorkerRetriesTimedOutAttemptAndPublishesSibling(t *testing.T) 
 			}
 		}
 		require.Equal(t, []string{node.CurrentVersionID}, published)
-		processed, err = worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		processed = mustScanOnce(t, worker)
 		require.Zero(t, processed, "timed-out work must wait for its retry delay")
 		claim, retry, found, err := fixture.catalog.ClaimNextEmbeddingWork(t.Context(), "retry-worker", time.Now().Add(2*time.Minute), time.Minute, worker.descriptorFingerprints)
 		require.NoError(t, err)
@@ -1762,8 +1710,7 @@ func TestEmbeddingWorkerRetriesProviderOutageUntilItRecovers(t *testing.T) {
 		// It indexes once the provider answers, with no user action.
 		time.Sleep(10 * time.Minute)
 		synctest.Wait()
-		status, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), request.ContentVersionID, request.Profile.Fingerprint)
-		require.NoError(t, err)
+		status := mustEmbeddingJobs(t, fixture.catalog, request.ContentVersionID, request.Profile.Fingerprint)
 		require.Equal(t, "completed", status[0].State)
 		snapshot = supervisor.Snapshot()[0]
 		require.Empty(t, snapshot.ErrorSummary)
@@ -1800,8 +1747,7 @@ func checkEmbeddingWorkerRecoversConsentRevokedBeforePublication(t *testing.T, m
 					require.NoError(t, err)
 				}
 			}}
-			n, err := worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			n := mustScanOnce(t, worker)
 			require.Equal(t, 1, n)
 			var metadata bytes.Buffer
 			require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
@@ -1825,13 +1771,10 @@ func checkEmbeddingWorkerRecoversConsentRevokedBeforePublication(t *testing.T, m
 			}
 			require.Equal(t, "authorization", code)
 			auth := request.Authorization
-			_, err = fixture.catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: auth.Principal, Scope: auth.Scope, ProfileFingerprint: auth.ProfileFingerprint, DisclosureFingerprint: auth.DisclosureFingerprint, InputClasses: auth.InputClasses, RetainedArtifactClasses: auth.RetainedArtifactClasses})
-			require.NoError(t, err)
-			_, err = fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
-			require.NoError(t, err)
+			mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{Principal: auth.Principal, Scope: auth.Scope, ProfileFingerprint: auth.ProfileFingerprint, DisclosureFingerprint: auth.DisclosureFingerprint, InputClasses: auth.InputClasses, RetainedArtifactClasses: auth.RetainedArtifactClasses})
+			mustEnqueueEmbedding(t, fixture.catalog, request)
 			worker.authority = fixture.catalog
-			n, err = worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			n = mustScanOnce(t, worker)
 			require.Equal(t, 1, n)
 			metadata.Reset()
 			require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
@@ -1867,8 +1810,7 @@ func TestEmbeddingWorkerHeldFailureDoesNotFenceRun(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		fixture, fake, worker, request := embeddingWorkerWithFixture(t, newPublicationFixture, document.EmbeddingInputOriginalFile)
-		job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
-		require.NoError(t, err)
+		job := mustEnqueueEmbedding(t, fixture.catalog, request)
 		worker.leaseDuration = 3 * time.Second
 		worker.catalog = &delayedFailedEmbeddingStore{Store: fixture.catalog, afterFail: func() {
 			// Allow a lease renewal to run after the terminal write and before it returns.
@@ -1879,8 +1821,7 @@ func TestEmbeddingWorkerHeldFailureDoesNotFenceRun(t *testing.T) {
 		processed, err := worker.RunJob(t.Context(), job.ID)
 		require.True(t, processed)
 		require.NoError(t, err)
-		status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
-		require.NoError(t, err)
+		status := mustEmbeddingJob(t, fixture.catalog, job.ID)
 		require.Equal(t, "failed", status.State)
 		require.Equal(t, store.EmbeddingFailureAuthorization, status.FailureCode)
 	})
@@ -1935,8 +1876,7 @@ func TestEmbeddingWorkerCancellationDuringClaimPreservesQueuedWork(t *testing.T)
 func checkEmbeddingWorkerCancellationDuringClaimPreservesQueuedWork(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture, _, worker, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
-	job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, fixture.catalog, request)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	worker.catalog = &unavailableEmbeddingStore{Store: fixture.catalog, beforeClaim: cancel}
@@ -1966,14 +1906,14 @@ func checkEmbeddingWorkerReportsCancellationAndCleanupFailure(t *testing.T, make
 				catalog.releaseErr = errors.New("synthetic storage outage")
 			}
 			worker.catalog = catalog
-			job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
-			require.NoError(t, err)
+			job := mustEnqueueEmbedding(t, fixture.catalog, request)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			fake.runtime.mutate[request.BindingID] = func(result document.EmbeddingResult) document.EmbeddingResult {
 				cancel()
 				return result
 			}
+			var err error
 			if test.targeted {
 				_, err = worker.RunJob(ctx, job.ID)
 			} else {
@@ -2019,8 +1959,7 @@ func checkEmbeddingWorkerStorageErrorsLeaveClaimsRecoverable(t *testing.T, makeF
 			fake.runtime.block = false
 			now := time.Now().Add(time.Minute)
 			worker.clock = func() time.Time { return now }
-			processed, err := worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			processed := mustScanOnce(t, worker)
 			require.Equal(t, 1, processed, "storage errors must not abandon the job")
 			metadata.Reset()
 			require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
@@ -2084,18 +2023,13 @@ func TestEmbeddingWorkerRecoversStorageRetries(t *testing.T) {
 // while the other is held back.
 func enqueueTwoImageJobs(t *testing.T, fixture publicationFixture, request store.EmbeddingJobRequest) (store.EmbeddingJob, store.EmbeddingJob) {
 	t.Helper()
-	first, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
-	receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(2, 2, color.White)))
-	require.NoError(t, err)
-	node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "second.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
-	require.NoError(t, err)
+	first := mustEnqueueEmbedding(t, fixture.catalog, request)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "second.png", mediatest.PNG(2, 2, color.White), "image/png")
 	request.ContentVersionID = node.CurrentVersionID
 	request.InputGeneration.ID = workerHash("second-generation")
 	request.InputGeneration.SourceVersionID = node.CurrentVersionID
-	request.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
-	second, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	request.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: node.BlobHash}}
+	second := mustEnqueueEmbedding(t, fixture.catalog, request)
 	return first, second
 }
 
@@ -2146,8 +2080,7 @@ func TestEmbeddingWorkerExcludesPendingRelease(t *testing.T) {
 		require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context())))
 		require.NoError(t, lookupErr)
 		for _, id := range []string{first.ID, second.ID} {
-			status, err := fixture.catalog.EmbeddingJobByID(t.Context(), id)
-			require.NoError(t, err)
+			status := mustEmbeddingJob(t, fixture.catalog, id)
 			assert.Equal(t, "completed", status.State)
 			assert.Empty(t, status.FailureCode)
 		}
@@ -2163,18 +2096,15 @@ func enqueueEmbeddingSiblings(t *testing.T, fixture publicationFixture, request 
 	t.Helper()
 	for i := range 2 {
 		data := mediatest.PNG(3+i, 3+i, color.Black)
-		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
-		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), fmt.Sprintf("sibling-%d.png", i), receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
-		require.NoError(t, err)
+		receipt := mustWriteBlob(t, fixture.blobs, bytes.NewReader(data))
+		node := mustFile(t, fixture.catalog, fixture.catalog.RootID(), fmt.Sprintf("sibling-%d.png", i), receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
 		sibling := request
 		sibling.ContentVersionID = node.CurrentVersionID
 		sibling.InputGeneration.ID = workerHash(fmt.Sprintf("sibling-generation-%d", i))
 		sibling.InputGeneration.SourceVersionID = node.CurrentVersionID
 		sibling.InputGeneration.GenerationChecksum = receipt.Hash
 		sibling.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
-		_, err = fixture.catalog.EnqueueEmbeddingJob(t.Context(), sibling)
-		require.NoError(t, err)
+		mustEnqueueEmbedding(t, fixture.catalog, sibling)
 	}
 }
 
@@ -2187,14 +2117,12 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	registry := NewEmbeddingRuntimeRegistry()
 	require.NoError(t, registry.Register(fake.descriptor.Fingerprint, runtime))
 	config.Runtime = registry
-	worker, err := NewEmbeddingWorker(config)
-	require.NoError(t, err)
+	worker := mustEmbeddingWorker(t, config)
 	// EnqueueEmbeddingJob timestamps rediscovered jobs with the wall clock.
 	// Keep the worker's fake clock ahead while the fixture performs database work.
 	now := worker.clock().Add(24 * time.Hour)
 	worker.clock = func() time.Time { return now }
-	processed, err := worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, worker)
 	require.Equal(t, 3, processed)
 	var metadata bytes.Buffer
 	require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
@@ -2204,19 +2132,15 @@ func checkEmbeddingWorkerRecoversProviderAuthorization(t *testing.T, makeFixture
 	require.NoError(t, restartedRegistry.Register(fake.descriptor.Fingerprint, runtime))
 	config.Runtime = restartedRegistry
 	config.Clock = func() time.Time { return now }
-	restarted, err := NewEmbeddingWorker(config)
-	require.NoError(t, err)
-	processed, err = restarted.ScanOnce(t.Context())
-	require.NoError(t, err)
+	restarted := mustEmbeddingWorker(t, config)
+	processed = mustScanOnce(t, restarted)
 	require.Equal(t, 3, processed)
 	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
 	now = now.Add(embeddingRejectedKeyRetry - time.Second)
-	_, err = restarted.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, restarted)
 	require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
 	now = now.Add(time.Second)
-	processed, err = restarted.ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed = mustScanOnce(t, restarted)
 	require.Equal(t, 3, processed)
 	require.Equal(t, 5, fake.runtime.callCount(request.BindingID))
 	metadata.Reset()
@@ -2249,8 +2173,7 @@ func TestEmbeddingWorkerConcurrentExpiredAuthorizationRetry(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { _, err := worker1.ScanOnce(t.Context()); done <- err }()
 		<-entered
-		_, err := worker2.ScanOnce(t.Context())
-		require.NoError(t, err)
+		mustScanOnce(t, worker2)
 		require.Equal(t, 1, first.runtime.callCount("semantic"))
 		close(release)
 		require.NoError(t, <-done)
@@ -2286,15 +2209,13 @@ func TestEmbeddingWorkerWaitsAfterTransientAuthorizationProbe(t *testing.T) {
 	key := worker.holds.credentialForBinding(work.Binding)
 	worker.holds.hold(key, fixture.now)
 
-	_, err := worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, worker)
 	require.Equal(t, fixture.now, worker.holds.deadline(key))
 	service := &Service{embeddings: &EmbeddingRuntimeRegistry{holds: worker.holds}}
 	require.True(t, service.PendingEmbeddingRetries())
 	require.NoError(t, worker.idle(t.Context(), false))
 	require.Equal(t, time.Minute, fixture.totalWait)
-	_, err = worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, worker)
 	reconciliations := 0
 	for _, event := range fixture.catalog.catalogEvents() {
 		if event == "reconcile" {
@@ -2332,8 +2253,7 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 				now = now.Add(embeddingRejectedKeyRetry / 2)
 			}
 		}
-		_, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), secondRequest)
-		require.NoError(t, err)
+		mustEnqueueEmbedding(t, fixture.catalog, secondRequest)
 		wake := make(chan struct{})
 		worker.injectedWait = true
 		worker.wait = func(ctx context.Context, _ time.Duration) error {
@@ -2376,8 +2296,7 @@ func TestEmbeddingWorkerReportsRejectedKey(t *testing.T) {
 			direct := newEmbeddingWorkerFixture(t)
 			direct.catalog.enqueue(direct.work("bad", document.EmbeddingInputRenditionChunk, "rejected"))
 			direct.runtimeRegistry = registry
-			_, err := direct.worker(t).ScanOnce(t.Context())
-			require.NoError(t, err)
+			mustScanOnce(t, direct.worker(t))
 			snapshot := supervisor.Snapshot()[0]
 			require.Contains(t, snapshot.ErrorSummary, "storage")
 			require.Contains(t, snapshot.ErrorSummary, "embedding provider")
@@ -2394,8 +2313,7 @@ func TestEmbeddingWorkerRetainsAuthorizedInputsWhenProviderMutatesBatch(t *testi
 	fixture.runtime.inspectInputs = func(inputs []document.EmbeddingInput) {
 		inputs[0].Key = "provider-replacement"
 	}
-	_, err := fixture.worker(t).ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, fixture.worker(t))
 	assert.Empty(t, fixture.catalog.heads)
 	assert.Equal(t, store.EmbeddingFailureInvalidResponse, fixture.catalog.failures[headKey(work)])
 }
@@ -2417,8 +2335,7 @@ func TestEmbeddingWorkerSealsUploadsAndClosesOriginalAfterProviderReplacesInput(
 					original.data[0] ^= 1
 				}
 			}
-			_, err := fixture.worker(t).ScanOnce(t.Context())
-			require.NoError(t, err)
+			mustScanOnce(t, fixture.worker(t))
 			assert.Empty(t, filename)
 			assert.True(t, original.closed)
 			if corruptSource {
@@ -2446,8 +2363,7 @@ func TestEmbeddingWorkerRejectsOversizedInputBeforeProvider(t *testing.T) {
 	require.NoError(t, err)
 	fixture.runtimeRegistry = runtime
 	fixture.catalog.enqueue(work)
-	_, err = fixture.worker(t).ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, fixture.worker(t))
 	require.Zero(t, fixture.runtime.calls())
 	require.Equal(t, store.EmbeddingFailureInputRejected, fixture.catalog.failures[headKey(work)])
 }
@@ -2537,8 +2453,7 @@ func checkEmbeddingWorkerRecordsClassifiedInvalidProviderResponse(t *testing.T, 
 	runtime, err := NewProviderEmbeddingRuntime(&embeddingWorkerProvider{runtime: fake.runtime, binding: request.BindingID, descriptor: fake.descriptor}, fixture.blobs, t.TempDir(), func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderInvalidResponse, 0 })
 	require.NoError(t, err)
 	worker.runtime = runtime
-	_, err = worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, worker)
 	var metadata bytes.Buffer
 	require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
 	require.Contains(t, metadata.String(), `"failure_code":"invalid_response"`)
@@ -2561,24 +2476,19 @@ func TestEmbeddingWorkerSpacesReconciliationWithoutDelayingQueuedWork(t *testing
 			defer cancel()
 			return fixture.gate.MaintainContext(ctx, func() error { return nil })
 		}
-		_, err := worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		mustScanOnce(t, worker)
 		fixture.catalog.enqueue(fixture.work("late-queued", document.EmbeddingInputOriginalFile, "direct"))
 		now = now.Add(time.Second)
-		processed, err := worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		processed := mustScanOnce(t, worker)
 		require.Equal(t, 1, processed)
 		require.Equal(t, 1, passes)
 		now = now.Add(time.Minute)
-		_, err = worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		mustScanOnce(t, worker)
 		require.Equal(t, 2, passes)
 		worker.RequestReconciliation()
-		_, err = worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		mustScanOnce(t, worker)
 		require.Equal(t, 3, passes)
-		_, err = worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		mustScanOnce(t, worker)
 		require.Equal(t, 3, passes)
 	})
 }
@@ -2624,8 +2534,7 @@ func TestImageEmbeddingProfilesSharingDescriptorRegisterOneRuntime(t *testing.T)
 	sibling := x.portable
 	sibling.Embeddings = slices.Clone(x.portable.Embeddings)
 	sibling.Embeddings[0].DisclosureFingerprint = workerHash("sibling-disclosure")
-	shared, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Principal: "synthetic-operator", Scope: "document-processing", Profiles: map[string]ProfileConfig{"images": {Profile: x.portable, EmbeddingProviders: map[string]document.EmbeddingProvider{x.binding.Name: x.provider}}, "sibling": {Profile: sibling, EmbeddingProviders: map[string]document.EmbeddingProvider{x.binding.Name: x.provider}}}})
-	require.NoError(t, err)
+	shared := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Principal: "synthetic-operator", Scope: "document-processing", Profiles: map[string]ProfileConfig{"images": {Profile: x.portable, EmbeddingProviders: map[string]document.EmbeddingProvider{x.binding.Name: x.provider}}, "sibling": {Profile: sibling, EmbeddingProviders: map[string]document.EmbeddingProvider{x.binding.Name: x.provider}}}})
 	assert.True(t, shared.EmbeddingRuntimes().Ready())
 	assert.Equal(t, []string{x.descriptor.Fingerprint}, shared.EmbeddingRuntimes().Fingerprints())
 }
@@ -2635,8 +2544,7 @@ func newImageEmbeddingService(t *testing.T, f *photoDescriptionFixture, wrapProv
 	fake := newEmbeddingWorkerFixture(t)
 	descriptor := fake.descriptor
 	descriptor.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputImage}
-	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
-	require.NoError(t, err)
+	descriptor = mustEmbeddingDescriptor(t, descriptor)
 	var portable document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(fake.profile.CanonicalProfile, &portable))
 	binding := portable.Embeddings[1]
@@ -2650,8 +2558,7 @@ func newImageEmbeddingService(t *testing.T, f *photoDescriptionFixture, wrapProv
 		selected = wrapProvider[0](provider)
 	}
 	fake.runtime.consumeOriginal = true
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Principal: "synthetic-operator", Scope: "document-processing", Profiles: map[string]ProfileConfig{"images": {Profile: portable, EmbeddingSimilarityFloors: map[string]float64{binding.Name: 0.2}, EmbeddingProviders: map[string]document.EmbeddingProvider{binding.Name: selected}, EmbeddingClassifiers: map[string]func(error) (EmbeddingProviderFailure, time.Duration){binding.Name: fake.runtime.Classify}}}})
-	require.NoError(t, err)
+	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Principal: "synthetic-operator", Scope: "document-processing", Profiles: map[string]ProfileConfig{"images": {Profile: portable, EmbeddingSimilarityFloors: map[string]float64{binding.Name: 0.2}, EmbeddingProviders: map[string]document.EmbeddingProvider{binding.Name: selected}, EmbeddingClassifiers: map[string]func(error) (EmbeddingProviderFailure, time.Duration){binding.Name: fake.runtime.Classify}}}})
 	return photoSearchFixture{f: f, fake: fake, descriptor: descriptor, portable: portable, binding: binding, provider: provider, service: service}
 }
 
@@ -2671,28 +2578,22 @@ func newPhotoSearchFixture(t *testing.T, wrapProvider ...func(*embeddingWorkerPr
 	f := newPhotoDescriptionFixture(t)
 	_, err := f.catalog.SetPhotoAssetExcluded(t.Context(), f.asset.ID, f.asset.Revision, true)
 	require.NoError(t, err)
-	f.node, err = f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "last-photo.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
-	require.NoError(t, err)
-	f.asset, err = f.catalog.PhotoAssetForNode(t.Context(), f.node.ID)
-	require.NoError(t, err)
+	f.node = mustFile(t, f.catalog, f.catalog.RootID(), "last-photo.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
+	f.asset = mustAssetOf(t, f.catalog, f.node.ID)
 	_, err = EnsureVisualPreview(t.Context(), f.catalog, f.blobs, f.node.CurrentVersionID, f.recipe)
 	require.NoError(t, err)
 	x := newImageEmbeddingService(t, f, wrapProvider...)
 	fake, descriptor, portable, binding, provider, service := x.fake, x.descriptor, x.portable, x.binding, x.provider, x.service
 	f.grant(t, service, "images")
-	worker, err := NewEmbeddingWorker(EmbeddingWorkerConfig{Catalog: f.catalog, Authority: f.catalog, Blobs: f.blobs, GenerationBlobs: f.blobs, Runtime: service.EmbeddingRuntimes(), Gate: newTestOperationGate(), Owner: "synthetic-images", RetryLimit: 3, RetryBaseDelay: time.Millisecond, MaxRetryDelay: time.Second, AttemptLifetime: 10 * time.Minute, MaxRows: 100, MaxDimensions: 100, MaxVectorBlobBytes: 1 << 20, LeaseDuration: time.Minute, IdleDelay: time.Millisecond, DescriptorFingerprints: []string{descriptor.Fingerprint}})
-	require.NoError(t, err)
-	processed, err := worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	worker := mustEmbeddingWorker(t, EmbeddingWorkerConfig{Catalog: f.catalog, Authority: f.catalog, Blobs: f.blobs, GenerationBlobs: f.blobs, Runtime: service.EmbeddingRuntimes(), Gate: newTestOperationGate(), Owner: "synthetic-images", RetryLimit: 3, RetryBaseDelay: time.Millisecond, MaxRetryDelay: time.Second, AttemptLifetime: 10 * time.Minute, MaxRows: 100, MaxDimensions: 100, MaxVectorBlobBytes: 1 << 20, LeaseDuration: time.Minute, IdleDelay: time.Millisecond, DescriptorFingerprints: []string{descriptor.Fingerprint}})
+	processed := mustScanOnce(t, worker)
 	require.Equal(t, 1, processed)
 	spaces, err := f.catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
-	indexer, err := NewIndexWorker(IndexWorkerConfig{Catalog: f.catalog, Owner: "synthetic-image-index", Mutate: newTestOperationGate().MutateContext, BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond, ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
+	indexer := mustIndexWorker(t, IndexWorkerConfig{Catalog: f.catalog, Owner: "synthetic-image-index", Mutate: newTestOperationGate().MutateContext, BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond, ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 		return readExactEmbeddingBlob(ctx, f.blobs, member.PayloadBlobHash, member.PayloadSize)
 	}})
-	require.NoError(t, err)
-	_, err = indexer.Rebuild(t.Context(), spaces[0])
-	require.NoError(t, err)
+	mustRebuild(t, indexer, spaces[0])
 	return photoSearchFixture{f, fake, descriptor, portable, binding, provider, service, indexer}
 }
 
@@ -2702,14 +2603,12 @@ func (x photoSearchFixture) alternate(t *testing.T, consent, indexed bool) (*Ser
 	// Search selection follows active image index authority across profiles.
 	alternateDescriptor := descriptor
 	alternateDescriptor.ModelRevision += "-alternate"
-	alternateDescriptor, err := document.NewEmbeddingDescriptor(alternateDescriptor)
-	require.NoError(t, err)
+	alternateDescriptor = mustEmbeddingDescriptor(t, alternateDescriptor)
 	alternate := portable
 	alternate.Embeddings = slices.Clone(portable.Embeddings)
 	alternate.Embeddings[0].Descriptor.Fingerprint = alternateDescriptor.Fingerprint
 	alternateProvider := &embeddingWorkerProvider{runtime: x.fake.runtime, binding: binding.Name, descriptor: alternateDescriptor}
-	two, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Principal: service.principal, Scope: service.scope, Profiles: map[string]ProfileConfig{"z-images": {Profile: portable, EmbeddingSimilarityFloors: map[string]float64{binding.Name: 0.2}, EmbeddingProviders: map[string]document.EmbeddingProvider{binding.Name: provider}}, "a-images": {Profile: alternate, EmbeddingSimilarityFloors: map[string]float64{binding.Name: 0.2}, EmbeddingProviders: map[string]document.EmbeddingProvider{binding.Name: alternateProvider}}}})
-	require.NoError(t, err)
+	two := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Principal: service.principal, Scope: service.scope, Profiles: map[string]ProfileConfig{"z-images": {Profile: portable, EmbeddingSimilarityFloors: map[string]float64{binding.Name: 0.2}, EmbeddingProviders: map[string]document.EmbeddingProvider{binding.Name: provider}}, "a-images": {Profile: alternate, EmbeddingSimilarityFloors: map[string]float64{binding.Name: 0.2}, EmbeddingProviders: map[string]document.EmbeddingProvider{binding.Name: alternateProvider}}}})
 	if consent || indexed {
 		f.grant(t, two, "a-images")
 	}
@@ -2717,18 +2616,14 @@ func (x photoSearchFixture) alternate(t *testing.T, consent, indexed bool) (*Ser
 		alternateProfile := two.profiles["a-images"]
 		rows, err := f.catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Mode: "lexical", Syntax: "advanced", Filters: query.Filters{AssetIDs: []string{f.asset.ID}}, Sort: query.Sort{Field: "name", Direction: "asc"}}, PageSize: 1}, nil)
 		require.NoError(t, err)
-		version, err := f.catalog.ContentVersionByID(t.Context(), rows.Items[0].ContentVersionID)
-		require.NoError(t, err)
+		version := mustVersion(t, f.catalog, rows.Items[0].ContentVersionID)
 		_, err = two.runEmbeddings(t.Context(), version, alternateProfile, two.principal, two.scope, "", nil, processingRunOptions{})
 		require.NoError(t, err)
 
-		_, alternateIDs, err := document.CanonicalProfile(alternate)
-		require.NoError(t, err)
-		_, err = indexer.Rebuild(t.Context(), alternateIDs.VectorSpace[binding.Name])
-		require.NoError(t, err)
+		_, alternateIDs := mustCanonicalProfile(t, alternate)
+		mustRebuild(t, indexer, alternateIDs.VectorSpace[binding.Name])
 		if !consent {
-			_, err = two.RevokeConsent(t.Context())
-			require.NoError(t, err)
+			mustServiceRevoke(t, two)
 			f.grant(t, two, "z-images")
 		}
 	}
@@ -2744,15 +2639,13 @@ func TestSearchPhotosMeaningOmitsPhotosBelowSimilarityFloor(t *testing.T) {
 		return result
 	}
 	request := store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "a dog", Sort: query.Sort{Field: "relevance", Direction: "desc"}}}
-	ranked, err := x.service.SearchPhotos(t.Context(), request)
-	require.NoError(t, err)
+	ranked := mustSearchPhotos(t, x.service, request)
 	require.Equal(t, "semantic", ranked.ActualMode)
 	require.Empty(t, ranked.FallbackReason)
 	require.Empty(t, ranked.Members)
 
 	request.Query.Mode, request.Query.Text = "hybrid", "last-photo"
-	ranked, err = x.service.SearchPhotos(t.Context(), request)
-	require.NoError(t, err)
+	ranked = mustSearchPhotos(t, x.service, request)
 	require.Equal(t, "hybrid", ranked.ActualMode)
 	require.Empty(t, ranked.FallbackReason)
 	require.Len(t, ranked.Members, 1)
@@ -2763,29 +2656,25 @@ func TestSearchPhotosRanksAndFiltersSupportedQueries(t *testing.T) {
 	t.Parallel()
 	x := newPhotoSearchFixture(t)
 	f, service := x.f, x.service
-	filtered, err := service.SearchPhotos(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "sunset", Filters: query.Filters{AssetIDs: []string{"00000000-0000-4000-8000-000000000001"}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
-	require.NoError(t, err)
+	filtered := mustSearchPhotos(t, service, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "sunset", Filters: query.Filters{AssetIDs: []string{"00000000-0000-4000-8000-000000000001"}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 	require.Equal(t, "semantic", filtered.ActualMode)
 	require.Empty(t, filtered.Members)
 	// Use one indexed fixture for syntax and lexical-before-semantic ordering.
 	names := []string{"sunset (dune.jpg", "sunset OR zzz.jpg", "sunset beach.jpg", "sunset distant beach.jpg"}
-	_, _, err = f.catalog.Move(t.Context(), f.node.ID, f.catalog.RootID(), names[0], f.node.Revision)
+	_, _, err := f.catalog.Move(t.Context(), f.node.ID, f.catalog.RootID(), names[0], f.node.Revision)
 	require.NoError(t, err)
 	for _, name := range names[1:] {
-		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), name, f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
-		require.NoError(t, err)
+		node := mustFile(t, f.catalog, f.catalog.RootID(), name, f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
 		_, err = EnsureVisualPreview(t.Context(), f.catalog, f.blobs, node.CurrentVersionID, f.recipe)
 		require.NoError(t, err)
-		version, err := f.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
-		require.NoError(t, err)
+		version := mustVersion(t, f.catalog, node.CurrentVersionID)
 		_, err = service.runEmbeddings(t.Context(), version, service.profiles["images"], service.principal, service.scope, "", nil, processingRunOptions{})
 		require.NoError(t, err)
 	}
 	spaces, err := f.catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
 	for _, space := range spaces {
-		_, err = x.indexer.Rebuild(t.Context(), space)
-		require.NoError(t, err)
+		mustRebuild(t, x.indexer, space)
 	}
 	for _, tc := range []struct {
 		syntax, text string
@@ -2795,37 +2684,30 @@ func TestSearchPhotosRanksAndFiltersSupportedQueries(t *testing.T) {
 		{"advanced", `"sunset beach"`, names[2:3]},
 	} {
 		t.Run(tc.syntax+" "+tc.text, func(t *testing.T) {
-			ranked, err := service.SearchPhotos(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: tc.syntax, Mode: "hybrid", Text: tc.text, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
-			require.NoError(t, err)
+			ranked := mustSearchPhotos(t, service, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: tc.syntax, Mode: "hybrid", Text: tc.text, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 			require.Equal(t, "hybrid", ranked.ActualMode)
 			require.Empty(t, ranked.FallbackReason)
 			require.Len(t, ranked.Members, 4)
 			var lexical []string
 			for _, member := range ranked.Members[:len(tc.lexical)] {
-				node, err := f.catalog.NodeByID(t.Context(), member.NodeID)
-				require.NoError(t, err)
+				node := mustNode(t, f.catalog, member.NodeID)
 				lexical = append(lexical, node.Name)
 			}
 			require.ElementsMatch(t, tc.lexical, lexical)
 		})
 	}
 	t.Run("partial semantic index", func(t *testing.T) {
-		_, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "unindexed.jpg", workerHash("unindexed"), 20, "image/jpeg")
-		require.NoError(t, err)
-		ranked, err := service.SearchPhotos(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
-		require.NoError(t, err)
+		mustFile(t, f.catalog, f.catalog.RootID(), "unindexed.jpg", workerHash("unindexed"), 20, "image/jpeg")
+		ranked := mustSearchPhotos(t, service, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 		require.Equal(t, "semantic", ranked.ActualMode)
 		require.Empty(t, ranked.FallbackReason)
 		require.True(t, ranked.CoverageIncomplete)
 		require.Len(t, ranked.Members, 4)
 	})
 	t.Run("unindexed scope", func(t *testing.T) {
-		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), "unindexed-scope.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
-		require.NoError(t, err)
-		asset, err := f.catalog.PhotoAssetForNode(t.Context(), node.ID)
-		require.NoError(t, err)
-		result, err := service.SearchPhotos(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Filters: query.Filters{AssetIDs: []string{asset.ID}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
-		require.NoError(t, err)
+		node := mustFile(t, f.catalog, f.catalog.RootID(), "unindexed-scope.jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
+		asset := mustAssetOf(t, f.catalog, node.ID)
+		result := mustSearchPhotos(t, service, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Filters: query.Filters{AssetIDs: []string{asset.ID}}, Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 		require.Equal(t, "semantic", result.ActualMode)
 		require.Empty(t, result.FallbackReason)
 		require.True(t, result.CoverageIncomplete)
@@ -2863,10 +2745,8 @@ func TestSearchPhotosFallsBackToLexical(t *testing.T) {
 	t.Run("consent_required", func(t *testing.T) {
 		t.Parallel()
 		x := newPhotoSearchFixture(t)
-		_, err := x.service.RevokeConsent(t.Context())
-		require.NoError(t, err)
-		ranked, err := x.service.SearchPhotos(t.Context(), semantic())
-		require.NoError(t, err)
+		mustServiceRevoke(t, x.service)
+		ranked := mustSearchPhotos(t, x.service, semantic())
 		require.Equal(t, "lexical", ranked.ActualMode)
 		require.Equal(t, "consent_required", ranked.FallbackReason)
 		require.Empty(t, ranked.Members)
@@ -2877,8 +2757,7 @@ func TestSearchPhotosFallsBackToLexical(t *testing.T) {
 		calls := x.fake.runtime.callCount(x.binding.Name)
 		request := semantic()
 		request.Query.Syntax, request.Query.Text = "advanced", "sunset OR harbor"
-		ranked, err := x.service.SearchPhotos(t.Context(), request)
-		require.NoError(t, err)
+		ranked := mustSearchPhotos(t, x.service, request)
 		require.Equal(t, "unsupported_query", ranked.FallbackReason)
 		require.Equal(t, calls, x.fake.runtime.callCount(x.binding.Name))
 	})
@@ -2889,8 +2768,7 @@ func TestSearchPhotosFallsBackToLexical(t *testing.T) {
 		calls := x.fake.runtime.callCount(x.binding.Name)
 		request := semantic()
 		request.Query.Text = "a dog"
-		ranked, err := x.service.SearchPhotos(t.Context(), request)
-		require.NoError(t, err)
+		ranked := mustSearchPhotos(t, x.service, request)
 		require.Equal(t, "lexical", ranked.ActualMode)
 		require.Equal(t, "similarity_floor_unset", ranked.FallbackReason)
 		require.Empty(t, ranked.Members)
@@ -2904,8 +2782,7 @@ func TestSearchPhotosFallsBackToLexical(t *testing.T) {
 		unavailable.failures[binding.Name] = []error{errors.New("synthetic query provider failure")}
 		provider.runtime = unavailable
 		defer func() { provider.runtime = prior }()
-		ranked, err := service.SearchPhotos(t.Context(), semantic())
-		require.NoError(t, err)
+		ranked := mustSearchPhotos(t, service, semantic())
 		require.Equal(t, "lexical", ranked.ActualMode)
 		require.Equal(t, "provider_unavailable", ranked.FallbackReason)
 	})
@@ -2931,8 +2808,7 @@ func TestSearchPhotosUsesLaterAvailableProfile(t *testing.T) {
 				unavailable.failures[x.binding.Name] = []error{tc.failure}
 				provider.runtime = unavailable
 			}
-			ranked, err := two.SearchPhotos(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: tc.mode, Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
-			require.NoError(t, err)
+			ranked := mustSearchPhotos(t, two, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: tc.mode, Text: "sunset", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 			require.Equal(t, tc.mode, ranked.ActualMode)
 			require.Len(t, ranked.Members, 1)
 			require.Equal(t, x.f.asset.ID, ranked.Members[0].AssetID)
@@ -2988,16 +2864,13 @@ func TestEmbeddingWorkerCompletesUnalignedDiscoveryStreams(t *testing.T) {
 				}
 			}
 			for range 3 {
-				_, err := worker.ScanOnce(t.Context())
-				require.NoError(t, err)
+				mustScanOnce(t, worker)
 			}
-			_, err := worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			mustScanOnce(t, worker)
 			require.Equal(t, 3, calls, "completed cycle waits without rescanning")
 			f.catalog.revision++
 			now = now.Add(time.Minute)
-			_, err = worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			mustScanOnce(t, worker)
 			require.Equal(t, 4, calls, "catalog write starts a fresh cycle")
 		})
 	}
@@ -3016,13 +2889,11 @@ type rejectedPreviewFixture struct {
 // preview names a hash-valid blob that is not a JPEG.
 func publishRejectedPreview(t *testing.T, f *photoDescriptionFixture) func(name string) store.Node {
 	t.Helper()
-	rejected, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader([]byte("hash-valid bytes that are not JPEG")))
-	require.NoError(t, err)
+	rejected := mustWriteBlob(t, f.blobs, bytes.NewReader([]byte("hash-valid bytes that are not JPEG")))
 	canonical, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{ContractVersion: document.VisualPreviewContractV1, SourceSHA256: f.written.Hash, Recipe: f.recipe, State: document.VisualPreviewReady, Output: &document.VisualPreviewOutputV1{BlobSHA256: rejected.Hash, Size: rejected.Size, MediaType: "image/jpeg", Width: 24, Height: 24}})
 	require.NoError(t, err)
 	return func(name string) store.Node {
-		node, err := f.catalog.CreateFile(t.Context(), f.catalog.RootID(), name, f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
-		require.NoError(t, err)
+		node := mustFile(t, f.catalog, f.catalog.RootID(), name, f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
 		_, err = f.catalog.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, canonical, new(processingBlobPhysical(t, rejected)))
 		require.NoError(t, err)
 		return node
@@ -3038,8 +2909,7 @@ func newRejectedPreviewFixture(t *testing.T) *rejectedPreviewFixture {
 	x := newImageEmbeddingService(t, f)
 	fake, descriptor, binding, service := x.fake, x.descriptor, x.binding, x.service
 	configured := service.profiles["images"]
-	_, err = f.catalog.GrantConsent(t.Context(), store.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: configured.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"image"}, RetainedArtifactClasses: []string{"embedding_vector_set"}})
-	require.NoError(t, err)
+	mustConsent(t, f.catalog, store.ProcessingConsentGrantRequest{Principal: service.principal, Scope: service.scope, ProfileFingerprint: configured.record.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{"image"}, RetainedArtifactClasses: []string{"embedding_vector_set"}})
 
 	fake.runtimeRegistry = service.embeddings
 	fake.descriptor = descriptor
@@ -3054,8 +2924,7 @@ func newRejectedPreviewFixture(t *testing.T) *rejectedPreviewFixture {
 		return f.catalog.ReconcileEmbeddingJobs(t.Context(), request)
 	}
 	fixture.publish = func(name string) store.PhotoAsset {
-		asset, err := f.catalog.PhotoAssetForNode(t.Context(), publishRejected(name).ID)
-		require.NoError(t, err)
+		asset := mustAssetOf(t, f.catalog, publishRejected(name).ID)
 		return asset
 	}
 	fixture.worker = fake.worker(t)
@@ -3065,8 +2934,7 @@ func newRejectedPreviewFixture(t *testing.T) *rejectedPreviewFixture {
 
 func (x *rejectedPreviewFixture) scan(t *testing.T) {
 	t.Helper()
-	_, err := x.worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, x.worker)
 	x.now = x.now.Add(time.Minute)
 }
 
@@ -3088,8 +2956,7 @@ func TestEmbeddingWorkerBoundsProcessLocalRejectedPreviewCache(t *testing.T) {
 
 			restarted := x.fake.worker(t)
 			restarted.clock = x.worker.clock
-			_, err = restarted.ScanOnce(t.Context())
-			require.NoError(t, err)
+			mustScanOnce(t, restarted)
 			require.Equal(t, 2, x.calls)
 			var metadata bytes.Buffer
 			require.NoError(t, x.f.catalog.ExportMetadata(t.Context(), &metadata))

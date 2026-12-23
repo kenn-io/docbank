@@ -56,8 +56,7 @@ func TestSearcherOptionalProviderStagesAreDisabledByDefault(t *testing.T) {
 			FailurePolicy: ProviderFailureDegrade}
 	})
 
-	report, err := searcher.Search(t.Context(), Query{Text: "original", Mode: ModeLexical, Limit: 1})
-	require.NoError(t, err)
+	report := mustSearch(t, searcher, Query{Text: "original", Mode: ModeLexical, Limit: 1})
 	assert.Zero(t, expander.calls)
 	assert.Zero(t, reranker.calls)
 	assert.Equal(t, []string{"original"}, backend.queries)
@@ -77,8 +76,7 @@ func TestSearcherExpansionAuthorizesBeforeProviderAndDegradesSafely(t *testing.T
 			FailurePolicy: ProviderFailureDegrade}
 	})
 
-	report, err := searcher.Search(t.Context(), Query{Text: "private query", Mode: ModeLexical, Limit: 1})
-	require.NoError(t, err)
+	report := mustSearch(t, searcher, Query{Text: "private query", Mode: ModeLexical, Limit: 1})
 	assert.Zero(t, expander.calls)
 	assert.Equal(t, []Degradation{DegradationExpansionDegraded}, report.Degradations)
 	require.Equal(t, []ProviderReceipt{{Stage: ProviderStageExpansion,
@@ -104,8 +102,7 @@ func TestSearcherExpansionUsesVariantsWithoutBroadeningScope(t *testing.T) {
 	scope := store.SearchOptions{TagID: "tag", MIMEType: "text/plain", UnderNodeID: 7,
 		ModifiedSince: "2026-01-01T00:00:00Z", ModifiedBefore: "2026-12-31T00:00:00Z"}
 
-	report, err := searcher.Search(t.Context(), Query{Text: "original", Mode: ModeLexical, Limit: 2, Scope: scope})
-	require.NoError(t, err)
+	report := mustSearch(t, searcher, Query{Text: "original", Mode: ModeLexical, Limit: 2, Scope: scope})
 	assert.Equal(t, []string{"original", "alpha", "zeta"}, backend.queries)
 	assert.Equal(t, []store.SearchOptions{scope, scope, scope}, backend.scopes)
 	assert.LessOrEqual(t, len(report.Results), 2)
@@ -127,8 +124,7 @@ func TestSearcherRerankingTimesOutAndReportsNamedDegradation(t *testing.T) {
 				Authorizer: &stageAuthorizer{}, Deadline: time.Millisecond, FailurePolicy: ProviderFailureDegrade}
 		})
 
-		report, err := searcher.Search(t.Context(), Query{Text: "private query", Mode: ModeLexical, Limit: 1})
-		require.NoError(t, err)
+		report := mustSearch(t, searcher, Query{Text: "private query", Mode: ModeLexical, Limit: 1})
 		assert.Equal(t, []Degradation{DegradationRerankingDegraded}, report.Degradations)
 		assert.Equal(t, []ProviderReceipt{{Stage: ProviderStageReranking,
 			Outcome: ProviderOutcomeTimedOut, CandidateCount: 1}}, report.Receipts)
@@ -147,8 +143,7 @@ func TestSearcherRejectsExpansionResponseReturnedAfterDeadline(t *testing.T) {
 				Authorizer: &stageAuthorizer{}, Deadline: time.Millisecond, FailurePolicy: ProviderFailureDegrade}
 		})
 
-		report, err := searcher.Search(t.Context(), Query{Text: "private query", Mode: ModeLexical, Limit: 1})
-		require.NoError(t, err)
+		report := mustSearch(t, searcher, Query{Text: "private query", Mode: ModeLexical, Limit: 1})
 		assert.Equal(t, []Degradation{DegradationExpansionDegraded}, report.Degradations)
 		assert.Equal(t, []ProviderReceipt{{Stage: ProviderStageExpansion,
 			Outcome: ProviderOutcomeTimedOut}}, report.Receipts)
@@ -182,8 +177,7 @@ func TestSearcherProviderReceiptDoesNotRetainProfileText(t *testing.T) {
 			Authorizer: &stageAuthorizer{}, Deadline: time.Second, FailurePolicy: ProviderFailureDegrade}
 	})
 
-	report, err := searcher.Search(t.Context(), Query{Text: "private query", Mode: ModeLexical, Limit: 1})
-	require.NoError(t, err)
+	report := mustSearch(t, searcher, Query{Text: "private query", Mode: ModeLexical, Limit: 1})
 	receipt := fmt.Sprintf("%#v", report.Receipts)
 	for _, sensitive := range []string{"credential: private-profile", "expanded text", "document text", "excerpt", "provider body", "credential"} {
 		assert.NotContains(t, receipt, sensitive)
@@ -205,8 +199,7 @@ func TestSearcherRerankingReordersOnlyAuthorizedCandidates(t *testing.T) {
 					Authorizer: &stageAuthorizer{}, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}
 			})
 
-			report, err := searcher.Search(t.Context(), Query{Text: "original", Mode: ModeLexical, Limit: 2})
-			require.NoError(t, err)
+			report := mustSearch(t, searcher, Query{Text: "original", Mode: ModeLexical, Limit: 2})
 			require.Len(t, report.Results, 2)
 			wantNodes, wantScores := []int64{2, 1}, []float64{2, 0}
 			if maxCandidates == 1 {
@@ -243,8 +236,7 @@ func TestSearcherRerankingReceivesOnlyBoundedAuthorizedCandidatePayload(t *testi
 	}
 	scope := store.SearchOptions{TagID: "tag", UnderNodeID: 7}
 
-	_, err := searcher.Search(t.Context(), Query{Text: "private query", Mode: ModeLexical, Limit: 1, Scope: scope})
-	require.NoError(t, err)
+	mustSearch(t, searcher, Query{Text: "private query", Mode: ModeLexical, Limit: 1, Scope: scope})
 	require.Len(t, reranker.candidates, 1)
 	assert.Equal(t, DocumentIdentity{VaultID: "vault", NodeID: 1, ContentVersionID: "version-1"}, reranker.candidates[0].Document)
 	assert.Len(t, reranker.candidates[0].Excerpt, maxRerankingExcerptBytes)
@@ -305,8 +297,7 @@ func TestSearcherRerankingAuthorizationBindsPerCandidateAndTotalPayloadLimits(t 
 			Excerpt: strings.Repeat("b", maxRerankingExcerptBytes+1)},
 	}
 
-	_, err := searcher.Search(t.Context(), Query{Text: "private query", Mode: ModeLexical, Limit: 2})
-	require.NoError(t, err)
+	mustSearch(t, searcher, Query{Text: "private query", Mode: ModeLexical, Limit: 2})
 	require.Len(t, authorizer.operations, 1)
 	operation := authorizer.operations[0]
 	assert.Equal(t, 2*maxRerankingExcerptBytes, operation.ExcerptBytes)
@@ -331,9 +322,8 @@ func TestSearcherRerankingAuthorizationPrecedesProviderEgress(t *testing.T) {
 			Authorizer: authorizer, Deadline: time.Second, FailurePolicy: ProviderFailureDegrade}
 	})
 
-	report, err := searcher.Search(t.Context(), Query{Text: "private query", Mode: ModeLexical, Limit: 1,
+	report := mustSearch(t, searcher, Query{Text: "private query", Mode: ModeLexical, Limit: 1,
 		Scope: store.SearchOptions{MIMEType: "text/plain"}})
-	require.NoError(t, err)
 	assert.Zero(t, reranker.calls)
 	require.Len(t, authorizer.operations, 1)
 	assert.Equal(t, ProviderInputQueryAndExcerpt, authorizer.operations[0].InputClass)
@@ -355,8 +345,7 @@ func TestSearcherRerankingUsesConfiguredExcerptBoundAndSkipsEmptyResults(t *test
 			EvidenceKind: "node_name", Excerpt: "abcdefghi",
 		}}
 
-		report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeLexical, Limit: 1})
-		require.NoError(t, err)
+		report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeLexical, Limit: 1})
 		require.Len(t, report.Receipts, 1)
 		assert.Equal(t, 1, report.Receipts[0].CandidateCount)
 		assert.Equal(t, "reranking", report.Receipts[0].ProfileID)
@@ -374,8 +363,7 @@ func TestSearcherRerankingUsesConfiguredExcerptBoundAndSkipsEmptyResults(t *test
 		})
 		backend.hits = []store.ExplainedLexicalCandidate{}
 
-		report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeLexical, Limit: 1})
-		require.NoError(t, err)
+		report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeLexical, Limit: 1})
 		assert.Zero(t, reranker.calls)
 		require.Len(t, report.Receipts, 1)
 		assert.Equal(t, ProviderOutcomeSkipped, report.Receipts[0].Outcome)
@@ -403,9 +391,8 @@ func TestSearcherRerankingNeverSendsEmptyExcerpt(t *testing.T) {
 		Profile: RerankingProfile{ID: "reranking", MaxCandidates: 1}, Provider: reranker,
 		Authorizer: &stageAuthorizer{}, Deadline: time.Second, FailurePolicy: ProviderFailureDegrade}
 
-	report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1,
+	report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeSemantic, Limit: 1,
 		ProcessingProfileFingerprint: "profile", BindingID: "required", Authorization: retrievalAuthorization(descriptor)})
-	require.NoError(t, err)
 	assert.Zero(t, reranker.calls)
 	assert.Equal(t, []Degradation{DegradationRerankingDegraded}, report.Degradations)
 	assert.Equal(t, []ProviderReceipt{{Stage: ProviderStageReranking,
@@ -423,8 +410,7 @@ func TestSearcherRerankingRejectsEmptyExcerptAfterUTF8Bound(t *testing.T) {
 		Node: store.Node{ID: 1, CurrentVersionID: "version-1"}, Path: "/one",
 		EvidenceKind: "node_name", Excerpt: "报告"}}
 
-	report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeLexical, Limit: 1})
-	require.NoError(t, err)
+	report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeLexical, Limit: 1})
 	assert.Zero(t, reranker.calls)
 	assert.Equal(t, []Degradation{DegradationRerankingDegraded}, report.Degradations)
 	assert.Equal(t, []ProviderReceipt{{Stage: ProviderStageReranking,
@@ -455,9 +441,8 @@ func TestSearcherRerankingPayloadKeepsPublicExcerpt(t *testing.T) {
 			searcher.reranking = RerankingConfig{Enabled: true,
 				Profile: RerankingProfile{ID: "reranking", MaxCandidates: 1}, Provider: reranker,
 				Authorizer: &stageAuthorizer{}, Deadline: time.Second, FailurePolicy: ProviderFailureDegrade}
-			ranked, err := searcher.Search(t.Context(), Query{Text: "query", Mode: test.mode, Limit: 1,
+			ranked := mustSearch(t, searcher, Query{Text: "query", Mode: test.mode, Limit: 1,
 				ProcessingProfileFingerprint: "profile", BindingID: "required", Authorization: retrievalAuthorization(descriptor)})
-			require.NoError(t, err)
 			require.Len(t, reranker.candidates, 1)
 			assert.Equal(t, test.want, reranker.candidates[0].Excerpt)
 			require.Len(t, ranked.Results, 1)
@@ -471,9 +456,8 @@ func TestSearcherRemovesControlsFromPublicExcerpt(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			searcher, backend, _, descriptor := retrievalSearcherFixture(t, true, 1)
 			backend.semantic[0].Excerpt = "plain text \x1b[2J\tstill here\n"
-			report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: mode, Limit: 1,
+			report := mustSearch(t, searcher, Query{Text: "query", Mode: mode, Limit: 1,
 				ProcessingProfileFingerprint: "profile", BindingID: "required", Authorization: retrievalAuthorization(descriptor)})
-			require.NoError(t, err)
 			require.Len(t, report.Results, 1)
 			assert.Equal(t, "plain text [2J\tstill here\n", report.Results[0].Excerpt)
 		})
@@ -510,8 +494,7 @@ func TestSearcherRerankOnlyRevalidatesRevokedEvidenceBeforeProviderEgress(t *tes
 	}
 	backend.revalidated = []store.RevalidatedSearchCandidate{{NodeID: 1, ContentVersionID: "version-1"}}
 
-	report, err := searcher.Search(t.Context(), Query{Text: "original", Mode: ModeLexical, Limit: 2})
-	require.NoError(t, err)
+	report := mustSearch(t, searcher, Query{Text: "original", Mode: ModeLexical, Limit: 2})
 	require.Len(t, report.Results, 1)
 	require.Len(t, reranker.candidates, 1)
 	assert.Equal(t, int64(1), reranker.candidates[0].Document.NodeID)
@@ -524,13 +507,12 @@ func TestSearcherRerankOnlyFailsClosedWithoutCandidateRevalidation(t *testing.T)
 
 	backend := &nonRevalidatingStageBackend{inner: &stageBackend{}}
 	reranker := &stageReranker{}
-	searcher, err := NewSearcher(SearcherConfig{Backend: backend, Owner: "retrieval-test",
+	searcher := mustSearcher(t, SearcherConfig{Backend: backend, Owner: "retrieval-test",
 		LeaseDuration: time.Minute, Clock: time.Now, Reranking: RerankingConfig{Enabled: true,
 			Profile: RerankingProfile{ID: "reranking", MaxCandidates: 2}, Provider: reranker,
 			Authorizer: &stageAuthorizer{}, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}})
-	require.NoError(t, err)
 
-	_, err = searcher.Search(t.Context(), Query{Text: "original", Mode: ModeLexical, Limit: 2})
+	_, err := searcher.Search(t.Context(), Query{Text: "original", Mode: ModeLexical, Limit: 2})
 	require.ErrorIs(t, err, ErrRerankingFailed)
 	assert.Zero(t, reranker.calls)
 }
@@ -574,9 +556,8 @@ func TestSearcherExpandedVariantsRevalidateCurrentScopeBeforeReranking(t *testin
 	})
 	backend.revalidated = []store.RevalidatedSearchCandidate{{NodeID: 1, ContentVersionID: "version-1"}}
 
-	report, err := searcher.Search(t.Context(), Query{Text: "original", Mode: ModeLexical, Limit: 2,
+	report := mustSearch(t, searcher, Query{Text: "original", Mode: ModeLexical, Limit: 2,
 		Scope: store.SearchOptions{TagID: "tag"}})
-	require.NoError(t, err)
 	assert.Len(t, report.Results, 1)
 	assert.Len(t, reranker.candidates, 1)
 	assert.Equal(t, int64(1), reranker.candidates[0].Document.NodeID)
@@ -647,8 +628,7 @@ func TestSearcherBoundsRerankingToTheRequestedCandidateLimit(t *testing.T) {
 			Authorizer: &stageAuthorizer{}, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}
 	})
 
-	report, err := searcher.Search(t.Context(), Query{Text: "original", Mode: ModeLexical, Limit: 1})
-	require.NoError(t, err)
+	report := mustSearch(t, searcher, Query{Text: "original", Mode: ModeLexical, Limit: 1})
 	require.Len(t, report.Results, 1)
 	assert.Equal(t, []RerankingCandidate{{Document: DocumentIdentity{VaultID: "vault", NodeID: 1, ContentVersionID: "version-1"},
 		Excerpt: "one", Evidence: []EvidenceReference{{Kind: "node_name", VaultID: "vault", NodeID: 1, ContentVersionID: "version-1"}}}}, reranker.candidates)
@@ -663,9 +643,8 @@ func TestSearcherBoundsSemanticCandidatesToTheRequestedLimit(t *testing.T) {
 		EmbeddingSetID: "set-extra", InputGenerationID: "generation-extra", InputID: "input-extra",
 		InputKind: document.EmbeddingInputOriginalFile, Score: 0.5})
 
-	report, err := searcher.Search(t.Context(), Query{Text: "original", Mode: ModeSemantic, Limit: 1,
+	report := mustSearch(t, searcher, Query{Text: "original", Mode: ModeSemantic, Limit: 1,
 		ProcessingProfileFingerprint: "profile", BindingID: "required", Authorization: retrievalAuthorization(descriptor)})
-	require.NoError(t, err)
 	assert.Len(t, report.Results, 1)
 	assert.True(t, report.Truncated)
 }
@@ -738,8 +717,7 @@ func stageSearcher(t *testing.T, configure func(*SearcherConfig)) (*Searcher, *s
 	backend := &stageBackend{}
 	config := SearcherConfig{Backend: backend, Owner: "retrieval-test", LeaseDuration: time.Minute, Clock: time.Now}
 	configure(&config)
-	searcher, err := NewSearcher(config)
-	require.NoError(t, err)
+	searcher := mustSearcher(t, config)
 	return searcher, backend
 }
 

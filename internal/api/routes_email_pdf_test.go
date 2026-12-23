@@ -3,7 +3,6 @@ package api_test
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -54,10 +53,7 @@ func TestEmailPDFRuntimeReportsConfiguration(t *testing.T) {
 			})
 			for _, available := range []bool{false, true, false} {
 				ready.Store(available)
-				response, body := do(t, ts, http.MethodGet, "/api/v1/email-pdf/runtime", nil, nil)
-				require.Equal(t, http.StatusOK, response.StatusCode, body)
-				var got api.EmailPDFRuntimeResponse
-				require.NoError(t, json.Unmarshal([]byte(body), &got))
+				got := doJSON[api.EmailPDFRuntimeResponse](t, ts, http.MethodGet, "/api/v1/email-pdf/runtime", nil, nil, http.StatusOK)
 				require.Equal(t, configured, got.Configured)
 			}
 		})
@@ -95,15 +91,10 @@ func TestEmailPDFMetadataDoesNotReadPDFBytes(t *testing.T) {
 		d.Gate = gate
 		d.RequestEmailPDF = runtime.Submit
 	})
-	hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("Subject: Synthetic\r\nContent-Type: text/plain\r\n\r\nbody"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.eml", hash, size, "message/rfc822")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "synthetic.eml", "Subject: Synthetic\r\nContent-Type: text/plain\r\n\r\nbody", "message/rfc822")
 	request := document.EmailPDFRequest{VersionID: node.CurrentVersionID, Paper: "A4"}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/email-pdfs", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var job document.EmailPDFJob
-	require.NoError(t, json.Unmarshal([]byte(body), &job))
+	job := decodeReply[document.EmailPDFJob](t, http.StatusOK, response, body)
 	// RunJob runs the one job directly; the idle delay only paces the claim
 	// loop, which this test never starts.
 	worker, err := processing.NewRenditionWorker(processing.RenditionWorkerConfig{
@@ -143,24 +134,15 @@ func TestEmailPDFMetadataDoesNotReadPDFBytes(t *testing.T) {
 			require.Equal(t, status, response.StatusCode, body)
 
 			t.Run("list", func(t *testing.T) {
-				response, body := get(t, ts, listPath, nil)
-				require.Equal(t, http.StatusOK, response.StatusCode, body)
-				var receipts []document.EmailPDFReceiptV1
-				require.NoError(t, json.Unmarshal([]byte(body), &receipts))
+				receipts := getJSON[[]document.EmailPDFReceiptV1](t, ts, listPath)
 				require.Equal(t, []document.EmailPDFReceiptV1{receipt}, receipts)
 			})
 			t.Run("receipt", func(t *testing.T) {
-				response, body := get(t, ts, receiptPath, nil)
-				require.Equal(t, http.StatusOK, response.StatusCode, body)
-				var got document.EmailPDFReceiptV1
-				require.NoError(t, json.Unmarshal([]byte(body), &got))
+				got := getJSON[document.EmailPDFReceiptV1](t, ts, receiptPath)
 				require.Equal(t, receipt, got)
 			})
 			t.Run("reused_job", func(t *testing.T) {
-				response, body := do(t, ts, http.MethodPost, "/api/v1/email-pdfs", nil, request)
-				require.Equal(t, http.StatusOK, response.StatusCode, body)
-				var reused document.EmailPDFJob
-				require.NoError(t, json.Unmarshal([]byte(body), &reused))
+				reused := doJSON[document.EmailPDFJob](t, ts, http.MethodPost, "/api/v1/email-pdfs", nil, request, http.StatusOK)
 				require.Equal(t, job.JobID, reused.JobID)
 				require.Equal(t, string(store.RenditionJobCompleted), reused.State)
 				require.Equal(t, &receipt, reused.Receipt)

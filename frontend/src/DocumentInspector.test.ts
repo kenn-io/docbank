@@ -46,14 +46,6 @@ it.each([
 
 it("opens folder protection from its actions and copies the command", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   const onopen = vi.fn();
   const ontrash = vi.fn();
@@ -157,14 +149,6 @@ it.each([
   { kind: "file", state: "the view needs a refresh", trashing: false, actionsDisabled: true },
 ] as const)("disables $kind trash while $state", async ({ kind, trashing, actionsDisabled }) => {
   const ontrash = vi.fn();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const props = {
     ...fileProps,
     node: { ...fileProps.node, kind },

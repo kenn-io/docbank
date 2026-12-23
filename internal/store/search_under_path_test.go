@@ -16,10 +16,8 @@ func checkSearchUnderPathNormalization(t *testing.T, open func(*testing.T) *Stor
 	require.NoError(t, ValidateSearchDirectoryScope(0, "/"+strings.Repeat("a", MaxSearchUnderPathBytes-1)))
 	require.ErrorIs(t, ValidateSearchDirectoryScope(0, "/"+strings.Repeat("a", MaxSearchUnderPathBytes)), ErrInvalidSearchScope)
 	require.ErrorIs(t, ValidateSearchDirectoryScope(0, "/"+strings.Repeat("é", 8192)), ErrInvalidSearchScope)
-	dir, err := s.Mkdir(ctx, s.RootID(), "Café")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, dir.ID, "mercury.txt", fakeHash("ab"), 4, "text/plain")
-	require.NoError(t, err)
+	dir := mustDir(t, s, s.RootID(), "Café")
+	mustFile(t, s, dir.ID, "mercury.txt", fakeHash("ab"), 4, "text/plain")
 	for _, path := range []string{"/Café", "/Cafe\u0301", "/Café/"} {
 		normalized, err := s.NormalizeSearchOptions(ctx, SearchOptions{UnderPath: path})
 		require.NoError(t, err, path)
@@ -49,10 +47,8 @@ func checkSearchUnderPathNormalization(t *testing.T, open func(*testing.T) *Stor
 		_, err := s.NormalizeSearchOptions(ctx, SearchOptions{UnderPath: tc.path, UnderNodeID: tc.id})
 		require.ErrorIs(t, err, tc.want)
 	}
-	dir, err = s.NodeByID(ctx, dir.ID)
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, dir.ID, dir.Revision)
-	require.NoError(t, err)
+	dir = mustNode(t, s, dir.ID)
+	mustTrash(t, s, dir.ID, dir.Revision)
 	_, err = s.NormalizeSearchOptions(ctx, SearchOptions{UnderPath: "/Café"})
 	require.ErrorIs(t, err, ErrNotFound)
 }
@@ -61,13 +57,10 @@ func TestSearchUnderPathMatchesDirectoryID(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	dir, err := s.Mkdir(ctx, s.RootID(), "notes")
-	require.NoError(t, err)
-	nested, err := s.Mkdir(ctx, dir.ID, "nested")
-	require.NoError(t, err)
+	dir := mustDir(t, s, s.RootID(), "notes")
+	nested := mustDir(t, s, dir.ID, "nested")
 	for index, parent := range []int64{dir.ID, nested.ID, s.RootID()} {
-		_, err := s.CreateFile(ctx, parent, "mercury.txt", fakeHash(string(rune('a'+index))), 4, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, parent, "mercury.txt", fakeHash(string(rune('a'+index))), 4, "text/plain")
 	}
 	byID, moreID, err := s.SearchPageWithOptions(ctx, "mercury", 10, SearchOptions{UnderNodeID: dir.ID})
 	require.NoError(t, err)

@@ -30,8 +30,7 @@ func TestPushPreviousCursor(t *testing.T) {
 			var original Node
 			var err error
 			if tc.name == "watch token" {
-				run, err := s.BeginIngest(t.Context(), "watch", source.Name)
-				require.NoError(t, err)
+				run := mustIngestRun(t, s, "watch", source.Name)
 				original, err = s.IngestFileExact(t.Context(), run, s.RootID(), content.Name, content.Hash, content.Size, content.MIMEType, source.Ref, "")
 				require.NoError(t, err)
 			} else {
@@ -44,8 +43,7 @@ func TestPushPreviousCursor(t *testing.T) {
 			}
 			switch tc.name {
 			case "purged":
-				_, _, err = s.Trash(t.Context(), original.ID, original.Revision)
-				require.NoError(t, err)
+				mustTrash(t, s, original.ID, original.Revision)
 				_, err = s.TrashEmpty(t.Context(), 0, true)
 				require.NoError(t, err)
 			case "bytes returned", "watch token":
@@ -86,17 +84,14 @@ func TestPushPreservesIndependentEditAndPortableCursor(t *testing.T) {
 	first, outcome, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "notes.txt", Hash: fakeHash("a1"), Size: 3, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	require.Equal(t, "added", outcome)
-	edited, _, err := s.ReplaceContent(ctx, first.ID, first.Revision, fakeHash("b2"), 4, "text/plain")
-	require.NoError(t, err)
+	edited, _ := mustReplace(t, s, first.ID, first.Revision, fakeHash("b2"), 4, "text/plain")
 	same, outcome, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "notes.txt", Hash: fakeHash("a1"), Size: 3, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	assert.Equal(t, "skipped", outcome)
 	assert.Equal(t, edited.CurrentVersionID, same.CurrentVersionID)
 	assert.Equal(t, edited.Revision, same.Revision)
-	var snapshot bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &snapshot))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(snapshot.Bytes())))
+	snapshot := exportMetadata(t, s)
+	restored := restoreMetadata(t, snapshot)
 	require.NoError(t, restored.ValidateMetadata(ctx))
 	state := requirePushCursor(t, restored, source)
 	assert.Equal(t, fakeHash("a1"), state.Hash)
@@ -122,8 +117,7 @@ func TestPushPreservesAcceptedCursorAfterPruningBoundVersion(t *testing.T) {
 	node, _, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "notes.txt", Hash: acceptedHash, Size: 6, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	acceptedVersion := node.CurrentVersionID
-	node, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, manualHash, 7, "text/plain")
-	require.NoError(t, err)
+	node, _ = mustReplace(t, s, node.ID, node.Revision, manualHash, 7, "text/plain")
 
 	_, err = s.PruneContentVersions(ctx, node.ID, node.Revision,
 		VersionPruneSelector{VersionIDs: []string{acceptedVersion}}, true)
@@ -157,8 +151,7 @@ func TestPushRollsBackCollisionAndKeepsMonotonicObservation(t *testing.T) {
 	assert.False(t, found, "a refused source has no cursor")
 	future := time.Now().Add(time.Hour).UTC().Format(timestampLayout)
 	source.Ref = "future.txt"
-	run, err := s.BeginIngest(ctx, "push", source.Name)
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "push", source.Name)
 	run.record.StartedAt = future
 	first, err := s.IngestFileExact(ctx, run, s.RootID(), "future.txt", fakeHash("a1"), 3, "text/plain", source.Ref, "")
 	require.NoError(t, err)
@@ -178,18 +171,15 @@ func TestPushTakesOverRestoredWatchCursorAndPreservesIndependentEdit(t *testing.
 	s := newTestStore(t)
 	seedInitialAuditAuthority(t, s, s.RootID())
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "watch", "laptop")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "watch", "laptop")
 	node, err := s.IngestFileExact(ctx, run, s.RootID(), "notes.txt", fakeHash("a1"), 3, "text/plain", "nested/notes.txt", "")
 	require.NoError(t, err)
 	watched, _, _, err := s.SyncWatchedContent(ctx, "laptop", "nested/notes.txt", fakeHash("b2"), 4, "text/plain", false)
 	require.NoError(t, err)
-	edited, _, err := s.ReplaceContent(ctx, watched.ID, watched.Revision, fakeHash("c3"), 5, "text/plain")
-	require.NoError(t, err)
+	edited, _ := mustReplace(t, s, watched.ID, watched.Revision, fakeHash("c3"), 5, "text/plain")
 	var snapshot bytes.Buffer
 	require.NoError(t, s.ExportMetadata(ctx, &snapshot))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(snapshot.Bytes())))
+	restored := restoreMetadata(t, snapshot.Bytes())
 	source := PushSource{Name: "laptop", Ref: "nested/notes.txt"}
 	state := requirePushCursor(t, restored, source)
 	assert.Equal(t, fakeHash("b2"), state.Hash, "take over the watch's last accepted bytes, not the current head")
@@ -204,8 +194,7 @@ func TestPushTakesOverRestoredWatchCursorAndPreservesIndependentEdit(t *testing.
 	assert.Equal(t, node.ID, changed.ID)
 	snapshot.Reset()
 	require.NoError(t, restored.ExportMetadata(ctx, &snapshot))
-	after := newTestStore(t)
-	require.NoError(t, after.ImportMetadata(ctx, bytes.NewReader(snapshot.Bytes())))
+	after := restoreMetadata(t, snapshot.Bytes())
 	require.NoError(t, after.ValidateMetadata(ctx))
 	state = requirePushCursor(t, after, source)
 	assert.Equal(t, fakeHash("d4"), state.Hash, "push observations take precedence over the old watch cursor")
@@ -215,12 +204,10 @@ func TestPushTakesOverRestoredWatchCursorAndPreservesIndependentEdit(t *testing.
 func TestPushWatchTakeoverRefusesTrash(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "watch", "laptop")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "watch", "laptop")
 	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), "file.txt", fakeHash("a1"), 3, "text/plain", "file.txt", "")
 	require.NoError(t, err)
-	_, _, err = s.Trash(t.Context(), node.ID, node.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, node.ID, node.Revision)
 	source := PushSource{Name: "laptop", Ref: "file.txt"}
 	assert.True(t, requirePushCursor(t, s, source).Trashed)
 	_, _, err = s.AcceptPush(t.Context(), source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
@@ -233,8 +220,7 @@ func TestPushMappedTrashIsAnErrorAndNotAnUnknownSource(t *testing.T) {
 	source := PushSource{Name: "laptop", Ref: "file.txt"}
 	node, _, err := s.AcceptPush(t.Context(), source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("a1"), Size: 3, MIMEType: "text/plain"})
 	require.NoError(t, err)
-	_, _, err = s.Trash(t.Context(), node.ID, node.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, node.ID, node.Revision)
 	assert.True(t, requirePushCursor(t, s, source).Trashed)
 	_, _, err = s.AcceptPush(t.Context(), source, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "file.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
 	require.ErrorIs(t, err, ErrPushSourceTrashed)
@@ -277,18 +263,13 @@ func TestPushCreatesDestinationWithNewNodeOnly(t *testing.T) {
 	node, outcome, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/archive/a/b", Name: "notes.txt", Hash: fakeHash("a1"), Size: 3, MIMEType: "text/plain"})
 	require.NoError(t, err)
 	assert.Equal(t, "added", outcome)
-	resolved, err := s.NodeByPath(ctx, "/archive/a/b/notes.txt")
-	require.NoError(t, err)
+	resolved := mustNodeAt(t, s, "/archive/a/b/notes.txt")
 	assert.Equal(t, node.ID, resolved.ID)
 
-	moved, err := s.Mkdir(ctx, s.RootID(), "moved")
-	require.NoError(t, err)
-	node, _, err = s.Move(ctx, node.ID, moved.ID, "renamed.txt", node.Revision)
-	require.NoError(t, err)
-	oldParent, err := s.NodeByPath(ctx, "/archive/a/b")
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, oldParent.ID, oldParent.Revision)
-	require.NoError(t, err)
+	moved := mustDir(t, s, s.RootID(), "moved")
+	node = mustMove(t, s, node.ID, moved.ID, "renamed.txt", node.Revision)
+	oldParent := mustNodeAt(t, s, "/archive/a/b")
+	mustTrash(t, s, oldParent.ID, oldParent.Revision)
 	changed, outcome, err := s.AcceptPush(ctx, source, PushContent{RunID: testRunID(t), ParentPath: "/archive/a/b", Name: "notes.txt", Hash: fakeHash("b2"), Size: 4, MIMEType: "text/plain"})
 	require.NoError(t, err, "an existing source ignores its stale destination")
 	assert.Equal(t, "updated", outcome)
@@ -328,8 +309,7 @@ func requirePushCursor(t *testing.T, s *Store, source PushSource) PushCursor {
 
 func requireNodeByID(t *testing.T, s *Store, id int64) Node {
 	t.Helper()
-	node, err := s.NodeByID(t.Context(), id)
-	require.NoError(t, err)
+	node := mustNode(t, s, id)
 	return node
 }
 
@@ -337,8 +317,7 @@ func TestPushIdenticalSourcesGetSeparateDocuments(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "cli", "unrelated import")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "unrelated import")
 	template, err := s.IngestFileExact(ctx, run, s.RootID(), "template.txt", fakeHash("a1"), 3, "text/plain", "template.txt", "")
 	require.NoError(t, err)
 	runID := testRunID(t)
@@ -379,10 +358,8 @@ func TestPushRunGroupsOneScanIntoOneCollection(t *testing.T) {
 	require.NoError(t, err, "a second observation in one run gets its own ordered run")
 	assert.Equal(t, "updated", outcome)
 	require.NoError(t, s.ValidateMetadata(ctx))
-	var snapshot bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &snapshot))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(snapshot.Bytes())))
+	snapshot := exportMetadata(t, s)
+	restored := restoreMetadata(t, snapshot)
 	require.NoError(t, restored.ValidateMetadata(ctx))
 
 	other := PushSource{Name: "desktop", Ref: "d.txt"}
@@ -396,8 +373,7 @@ func TestPushCursorsPageInReferenceOrderAndIncludeAdoptedWatchCursors(t *testing
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "watch", "laptop")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "watch", "laptop")
 	watched, err := s.IngestFileExact(ctx, run, s.RootID(), "b.txt", fakeHash("b1"), 3, "text/plain", "b.txt", "")
 	require.NoError(t, err)
 	_, err = s.IngestFileExact(ctx, run, s.RootID(), "c.txt", fakeHash("c1"), 3, "text/plain", "c.txt", "")
@@ -409,8 +385,7 @@ func TestPushCursorsPageInReferenceOrderAndIncludeAdoptedWatchCursors(t *testing
 	}
 	_, _, err = s.AcceptPush(ctx, PushSource{Name: "laptop", Ref: "c.txt"}, PushContent{RunID: testRunID(t), ParentPath: "/", Name: "c.txt", Hash: fakeHash("c2"), Size: 4, MIMEType: "text/plain"})
 	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, watched.ID, watched.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, watched.ID, watched.Revision)
 
 	var refs, hashes []string
 	var trashed []bool
@@ -452,10 +427,8 @@ func TestPushAuditReplaysASharedRunAndAnUpdate(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "updated", outcome)
 	require.NoError(t, s.ValidateMetadata(ctx))
-	var snapshot bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &snapshot))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(snapshot.Bytes())))
+	snapshot := exportMetadata(t, s)
+	restored := restoreMetadata(t, snapshot)
 	require.NoError(t, restored.ValidateMetadata(ctx))
 	assert.Equal(t, fakeHash("b2"), requirePushCursor(t, restored, source).Hash)
 }

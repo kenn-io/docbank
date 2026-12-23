@@ -26,24 +26,20 @@ func checkRegisteredCapOriginSubmission(t *testing.T, open publicationFixtureFac
 	generic := newRemoteRecordingTestService(t, fixture, "operator:generic", 0, nil)
 	legacyRequest := capRecordingRequest(uuid.New().String(), "https://cap.example.test/s/vid-1?token=synthetic", "before")
 	legacyRequest.CanonicalURL = "https://cap.example.test/s/vid-1?token=synthetic"
-	legacy, err := generic.SubmitRemoteRecording(t.Context(), legacyRequest)
-	require.NoError(t, err)
+	legacy := mustSubmitRecording(t, generic, legacyRequest)
 	require.Equal(t, "unsupported", legacy.Outcome)
 	raw := mediatest.WAV()
-	imported, err := generic.ImportRecordingArtifact(t.Context(), remoteRecordingTestArtifact(
+	imported := mustImportRecordingArtifact(t, generic, remoteRecordingTestArtifact(
 		uuid.New().String(), legacy.SourceID, legacy.OccurrenceID, "call.wav", "audio/wav",
 		processingSHA256(raw), int64(len(raw)), raw))
-	require.NoError(t, err)
 	require.NotEmpty(t, imported.SourceVersionID)
 
 	service := newRemoteRecordingTestService(t, fixture, "operator:generic", 0,
 		map[string]MediaOriginPolicy{"team-cap": capOriginPolicy("team-cap", "credential:cap-a")})
-	replayed, err := service.SubmitRemoteRecording(t.Context(), legacyRequest)
-	require.NoError(t, err)
+	replayed := mustSubmitRecording(t, service, legacyRequest)
 	require.Equal(t, legacy.SourceID, replayed.SourceID)
 	newCapRequest := capRecordingRequest(uuid.New().String(), "https://cap.example.test/s/vid-1", "registered-after-import")
-	newCap, err := service.SubmitRemoteRecording(t.Context(), newCapRequest)
-	require.NoError(t, err)
+	newCap := mustSubmitRecording(t, service, newCapRequest)
 	require.NotEqual(t, legacy.SourceID, newCap.SourceID)
 	legacyRows, err := service.ListMediaSources(t.Context(), MediaListOptions{Limit: 20})
 	require.NoError(t, err)
@@ -126,12 +122,11 @@ func TestRegisteredCapOriginRejectsLookalikes(t *testing.T) {
 		t.Run(reference, func(t *testing.T) {
 			withCanonical := capRecordingRequest(uuid.New().String(), reference, "with-canonical-"+strconv.Itoa(index))
 			withCanonical.CanonicalURL = "https://other.example/reference-" + string(rune('a'+index))
-			receipt, err := service.SubmitRemoteRecording(t.Context(), withCanonical)
-			require.NoError(t, err)
+			receipt := mustSubmitRecording(t, service, withCanonical)
 			require.Equal(t, "unsupported", receipt.Outcome)
 
 			withoutCanonical := capRecordingRequest(uuid.New().String(), reference, "without-canonical-"+strconv.Itoa(index))
-			_, err = service.SubmitRemoteRecording(t.Context(), withoutCanonical)
+			_, err := service.SubmitRemoteRecording(t.Context(), withoutCanonical)
 			require.ErrorIs(t, err, ErrMediaCapabilityUnavailable)
 		})
 	}
@@ -162,14 +157,12 @@ func TestRegisteredCapOriginCredentialScope(t *testing.T) {
 	for index, binding := range []string{"", "credential:cap-a"} {
 		request := capRecordingRequest(uuid.New().String(), "https://cap.example.test/s/vid-1", "accepted-"+string(rune('a'+index)))
 		request.CredentialBinding = binding
-		_, err := service.SubmitRemoteRecording(t.Context(), request)
-		require.NoError(t, err)
+		mustSubmitRecording(t, service, request)
 	}
 	generic := capRecordingRequest(uuid.New().String(), "https://other.example/reference", "generic")
 	generic.CanonicalURL = "https://other.example/reference"
 	generic.CredentialBinding = "credential:cap-b"
-	receipt, err := service.SubmitRemoteRecording(t.Context(), generic)
-	require.NoError(t, err)
+	receipt := mustSubmitRecording(t, service, generic)
 	require.Equal(t, "unsupported", receipt.Outcome)
 }
 
@@ -217,11 +210,10 @@ func TestProbeMediaOriginsRecordsEvidence(t *testing.T) {
 				DeploymentRevision: "v-synthetic", ProbeState: string(capselfhosted.ProbeProviderUnavailable)}, nil
 		},
 	}
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Principal: "operator:probes",
 		MediaOrigins: origins, MediaOriginProbes: probes, MediaTokenKey: [32]byte{1},
 		Clock: func() time.Time { return now }})
-	require.NoError(t, err)
 	before, err := service.MediaOrigins()
 	require.NoError(t, err)
 	require.Equal(t, "pending", before[0].ProbeState)

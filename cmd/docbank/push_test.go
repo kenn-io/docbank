@@ -58,9 +58,7 @@ func writePushKey(t *testing.T, dir, contents string) string {
 }
 
 func TestReadPushKeyFile(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	home := isolateUserHome(t)
 	writePushKey(t, home, "synthetic-file-key\n")
 	key, err := readPushKey("~/archive.key")
 	require.NoError(t, err)

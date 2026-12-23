@@ -62,10 +62,9 @@ func TestSearchSkipsUnavailableMediaEvidence(t *testing.T) {
 				{Candidates: []store.SemanticSearchCandidate{broken}, Truncated: true, NextNeighbor: test.next},
 				{Candidates: backend.semantic, NextNeighbor: 1},
 			}
-			report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1,
+			report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeSemantic, Limit: 1,
 				ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 				Authorization: retrievalAuthorization(descriptor)})
-			require.NoError(t, err)
 			require.Len(t, report.Results, 1)
 			require.Equal(t, "version-semantic", report.Results[0].Document.ContentVersionID)
 			require.Equal(t, 1, report.Results[0].Rank)
@@ -100,15 +99,13 @@ func TestSearchSkipsUnavailableMediaEvidence(t *testing.T) {
 			{Candidates: []store.SemanticSearchCandidate{healthy}},
 		}
 
-		report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+		report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
 			ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 			Scope: store.SearchOptions{SelectedBuilds: []store.SearchSelectedBuild{
 				{ContentVersionID: broken.ContentVersionID, BuildID: broken.MediaEvidence.BuildID},
 				{ContentVersionID: healthy.ContentVersionID, BuildID: healthy.MediaEvidence.BuildID},
 			}},
 			Authorization: retrievalAuthorization(descriptor)})
-
-		require.NoError(t, err)
 		require.Len(t, report.Results, 1)
 		assert.Equal(t, "version-semantic", report.Results[0].Document.ContentVersionID)
 		assert.Equal(t, "healthy evidence", report.Results[0].Excerpt)
@@ -130,8 +127,7 @@ func TestLexicalTimingDoesNotNeedArtifactReadsOrRevalidation(t *testing.T) {
 		Locator: document.EvidenceLocatorV1{Kind: document.EvidenceLocatorSegment,
 			IndexOrigin: document.EvidenceIndexOriginZero, Start: 0, End: 1000},
 	}}
-	report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeLexical, Limit: 10})
-	require.NoError(t, err)
+	report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeLexical, Limit: 10})
 	require.Equal(t, &MediaTimeSpan{StartMS: 0, EndMS: 1000}, report.Results[0].Evidence[0].TimeSpan)
 	require.Zero(t, backend.revalidationCalls)
 }
@@ -270,10 +266,9 @@ func TestSearcherReranksFullRenditionAndCapsPublicExcerpt(t *testing.T) {
 				Profile: RerankingProfile{ID: "reranking", MaxCandidates: 1}, Provider: reranker,
 				Authorizer: &stageAuthorizer{}, Deadline: time.Second, FailurePolicy: ProviderFailureDegrade}
 
-			report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: mode, Limit: 1,
+			report := mustSearch(t, searcher, Query{Text: "query", Mode: mode, Limit: 1,
 				ProcessingProfileFingerprint: "profile", BindingID: "required",
 				Authorization: retrievalAuthorization(descriptor)})
-			require.NoError(t, err)
 			require.Len(t, reranker.candidates, 1)
 			require.Equal(t, full, reranker.candidates[0].Excerpt)
 			require.Len(t, report.Results, 1)

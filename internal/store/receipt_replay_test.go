@@ -62,15 +62,13 @@ func TestPackageImportLookupReportsUnknownOperation(t *testing.T) {
 func TestExportSourceReplayStillExpires(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	n, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.txt", fakeHash("f1"), 12, "text/plain")
-	require.NoError(t, err)
+	n := mustFile(t, s, s.RootID(), "synthetic.txt", fakeHash("f1"), 12, "text/plain")
 	request := bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}
 	source, err := s.CreateExportSource(t.Context(), "owner", request, nil)
 	require.NoError(t, err)
 	require.Equal(t, "sealed", source.State)
 	past := "2000-01-01T00:00:00.000000000Z"
-	_, err = s.db.ExecContext(t.Context(), `UPDATE export_sources SET expires_at=?,canonical_json=json_set(canonical_json,'$.expires_at',?) WHERE id=?`, past, past, source.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE export_sources SET expires_at=?,canonical_json=json_set(canonical_json,'$.expires_at',?) WHERE id=?`, past, past, source.ID)
 	_, err = s.CreateExportSource(t.Context(), "owner", request, nil)
 	require.ErrorIs(t, err, bundle.ErrExpired)
 }
@@ -78,8 +76,7 @@ func TestExportSourceReplayStillExpires(t *testing.T) {
 func TestQueueExportJobReplaysAndRejectsChangedRequest(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	n, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.txt", fakeHash("f2"), 12, "text/plain")
-	require.NoError(t, err)
+	n := mustFile(t, s, s.RootID(), "synthetic.txt", fakeHash("f2"), 12, "text/plain")
 	source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}, nil)
 	require.NoError(t, err)
 	plan, err := s.CreateExportPlan(t.Context(), "owner", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})

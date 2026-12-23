@@ -183,15 +183,13 @@ func TestPDFiumInterpreterModeRenderTextAndVerify(t *testing.T) {
 	// to interpreter mode so non-darwin hosts verify pixel-exact parity.
 	var wantPixels []byte
 	if runtime.GOOS != "darwin" {
-		refEngine, err := NewPDFium(recipe)
-		require.NoError(t, err)
-		refRaster, err := refEngine.Render(t.Context(), Source{
+		refEngine := mustPDFium(t, recipe)
+		refRaster := mustRender(t, refEngine, Source{
 			StagingDirectory: t.TempDir(),
 			Reader:           bytes.NewReader(pdf),
 			Size:             int64(len(pdf)),
 			SHA256:           digest(pdf),
 		}, page, recipe)
-		require.NoError(t, err)
 		require.NoError(t, refEngine.Close())
 		wantPixels = bytes.Clone(refRaster.Pixels.Pix)
 	}
@@ -212,15 +210,13 @@ func TestPDFiumInterpreterModeRenderTextAndVerify(t *testing.T) {
 	wasmCodeWarm.Store(false)
 	ShareCompiledCode(cache, lock)
 
-	engine, err := NewPDFium(recipe)
-	require.NoError(t, err)
-	raster, err := engine.Render(t.Context(), Source{
+	engine := mustPDFium(t, recipe)
+	raster := mustRender(t, engine, Source{
 		StagingDirectory: t.TempDir(),
 		Reader:           bytes.NewReader(pdf),
 		Size:             int64(len(pdf)),
 		SHA256:           digest(pdf),
 	}, page, recipe)
-	require.NoError(t, err)
 	require.NoError(t, engine.Close())
 	require.Equal(t, image.Rect(0, 0, 2550, 3300), raster.Pixels.Bounds())
 	require.Equal(t, 300, raster.DPI)

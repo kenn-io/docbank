@@ -59,8 +59,7 @@ func checkProvenancePhotoEffectsPostgres(t *testing.T) {
 	require.Equal(t, "2024-02-03", reference.Day)
 	require.Equal(t, before.Dirty+1, reference.Dirty)
 	require.Equal(t, reference, read(target))
-	observation, err := source.BeginIngest(ctx, "cli", "New observation")
-	require.NoError(t, err)
+	observation := mustIngestRun(t, source, "cli", "New observation")
 	for i, s := range []*Store{source, target} {
 		receipt, changed, err := s.ReplaceContentForIngest(ctx, observation, node.ID, corrected[i].Node.Revision, node.BlobHash, node.Size, node.MimeType, "/observed/photo.jpg", "2024-03-04T10:00:00Z")
 		require.NoError(t, err)
@@ -114,8 +113,7 @@ func checkProvenanceInvalidationPostgres(t *testing.T) {
 	require.Equal(t, 1, before.PeopleHeads)
 	require.Positive(t, before.People)
 	require.Equal(t, before, read(target))
-	observation, err := source.BeginIngest(ctx, "test", "Repeated observation")
-	require.NoError(t, err)
+	observation := mustIngestRun(t, source, "test", "Repeated observation")
 	observe := func(s *Store) error {
 		_, added, err := s.IngestFileWithMembership(ctx, observation, s.RootID(), "note.txt", version.BlobHash, version.Size, version.MimeType, "/other/note.txt", "")
 		if err == nil {
@@ -157,8 +155,7 @@ func checkImportReadSnapshotsPostgres(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			s := newPostgresQueryStore(t)
 			ctx := t.Context()
-			run, err := s.BeginIngest(ctx, "cli", "Snapshot")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "cli", "Snapshot")
 			node, err := s.IngestFileExact(ctx, run, s.RootID(), "note.txt", fakeHash("f1"), 4, "text/plain", "/source/note.txt", "")
 			require.NoError(t, err)
 			read := func(s *Store) (any, error) {
@@ -181,8 +178,7 @@ func checkImportReadSnapshotsPostgres(t *testing.T) {
 			require.NoError(t, conn.Close())
 			require.NoError(t, err)
 			config.Tracer = &afterFirstSelect{run: func() {
-				_, _, err := s.Move(ctx, node.ID, s.RootID(), "renamed.txt", node.Revision)
-				require.NoError(t, err)
+				mustMove(t, s, node.ID, s.RootID(), "renamed.txt", node.Revision)
 				_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: UnconditionalRev, SourceKind: "agent", SourceDescription: "New fact", OriginalPath: "new-source"})
 				require.NoError(t, err)
 				_, err = s.IngestFileExact(ctx, run, s.RootID(), "second.txt", fakeHash("f2"), 8, "text/plain", "/source/second.txt", "")
@@ -216,14 +212,12 @@ func checkProvenanceRequeuesPhotoExportPostgres(t *testing.T) {
 			target.primaryStoreID = source.primaryStoreID
 			ctx := t.Context()
 			for _, s := range []*Store{source, target} {
-				node, err := s.NodeByID(ctx, raw.NodeID)
-				require.NoError(t, err)
+				node := mustNode(t, s, raw.NodeID)
+				var err error
 				if operation == "append" {
 					_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent", SourceDescription: "Photo evidence", OriginalPath: "opaque-reference"})
 				} else {
-					var run IngestRun
-					run, err = s.BeginIngest(ctx, "cli", "Photo observation")
-					require.NoError(t, err)
+					run := mustIngestRun(t, s, "cli", "Photo observation")
 					_, _, err = s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType, "/source/photo.cr2", "")
 				}
 				require.NoError(t, err)

@@ -44,17 +44,13 @@ describe("browser authentication", () => {
       const path = String(input);
       requests.push(path);
       if (path === "/api/v1/nodes/42") {
-        return new Response(JSON.stringify(live), {
-          headers: { "Content-Type": "application/json" },
-        });
+        return Response.json(live);
       }
       const offset = path.endsWith("offset=1000") ? 1000 : 0;
       const items = Array.from({ length: offset ? 1 : 1000 }, (_, index) =>
         makeTag(offset + index),
       );
-      return new Response(JSON.stringify({ items, total: 1001, limit: 1000, offset }), {
-        headers: { "Content-Type": "application/json" },
-      });
+      return Response.json({ items, total: 1001, limit: 1000, offset });
     });
 
     const result = await liveNodeTags("session", 42);
@@ -74,23 +70,20 @@ describe("browser authentication", () => {
     "rejects a live tag listing with inconsistent %s evidence",
     async (problem) => {
       const nodeResponse = (revision: number) =>
-        new Response(
-          JSON.stringify({
-            id: 42,
-            parent_id: 1,
-            name: "report.txt",
-            kind: "file",
-            current_version_id: "11111111-1111-4111-8111-111111111111",
-            blob_hash: "a".repeat(64),
-            size: 5,
-            mime_type: "text/plain",
-            revision,
-            path: "/report.txt",
-            created_at: "2026-09-11T12:00:00Z",
-            modified_at: "2026-09-11T12:00:00Z",
-          }),
-          { headers: { "Content-Type": "application/json" } },
-        );
+        Response.json({
+          id: 42,
+          parent_id: 1,
+          name: "report.txt",
+          kind: "file",
+          current_version_id: "11111111-1111-4111-8111-111111111111",
+          blob_hash: "a".repeat(64),
+          size: 5,
+          mime_type: "text/plain",
+          revision,
+          path: "/report.txt",
+          created_at: "2026-09-11T12:00:00Z",
+          modified_at: "2026-09-11T12:00:00Z",
+        });
       let call = 0;
       vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
         call += 1;
@@ -108,20 +101,17 @@ describe("browser authentication", () => {
             offset: call === 2 ? 0 : 1000,
           });
         if (call === 2)
-          return new Response(
-            JSON.stringify({
-              items: Array.from({ length: problem === "duplicate" ? 2 : 1 }, () => ({
-                id: "00000000-0000-4000-8000-000000000001",
-                name: "one",
-                revision: 1,
-                assignment_count: 1,
-              })),
-              total: problem === "count" ? 2 : problem === "duplicate" ? 2 : 1,
-              limit: 1000,
-              offset: 0,
-            }),
-            { headers: { "Content-Type": "application/json" } },
-          );
+          return Response.json({
+            items: Array.from({ length: problem === "duplicate" ? 2 : 1 }, () => ({
+              id: "00000000-0000-4000-8000-000000000001",
+              name: "one",
+              revision: 1,
+              assignment_count: 1,
+            })),
+            total: problem === "count" ? 2 : problem === "duplicate" ? 2 : 1,
+            limit: 1000,
+            offset: 0,
+          });
         return nodeResponse(problem === "revision" ? 9 : 8);
       });
 
@@ -136,39 +126,33 @@ describe("browser authentication", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_path, request) => {
       const method = request?.method;
       if (method === "POST") {
-        return new Response(
-          JSON.stringify({
+        return Response.json(
+          {
             id: tagID,
             name: "tax",
             revision: 1,
             assignment_count: 0,
-          }),
-          { status: 201, headers: { "Content-Type": "application/json" } },
+          },
+          { status: 201 },
         );
       }
       if (method === "PATCH") {
-        return new Response(
-          JSON.stringify({
-            id: tagID,
-            name: "tax filing",
-            revision: 2,
-            assignment_count: 3,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return Response.json({
+          id: tagID,
+          name: "tax filing",
+          revision: 2,
+          assignment_count: 3,
+        });
       }
-      return new Response(
-        JSON.stringify({
-          tag: {
-            id: tagID,
-            name: "tax filing",
-            revision: 2,
-            assignment_count: 3,
-          },
-          removed_assignments: 3,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      return Response.json({
+        tag: {
+          id: tagID,
+          name: "tax filing",
+          revision: 2,
+          assignment_count: 3,
+        },
+        removed_assignments: 3,
+      });
     });
 
     await createTag("session", "tax");

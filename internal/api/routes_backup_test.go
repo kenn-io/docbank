@@ -75,17 +75,13 @@ func TestBackupSnapshots(t *testing.T) {
 	createFileWithContent(t, ts, s, "/contract.txt", "backup through the daemon")
 
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/backup/init", nil, map[string]any{})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var repository api.BackupRepository
-	require.NoError(t, json.Unmarshal([]byte(body), &repository))
+	repository := decodeReply[api.BackupRepository](t, http.StatusOK, resp, body)
 	assert.NotEmpty(t, repository.ID)
 	assert.Equal(t, repoPath, repository.Path)
 
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil,
 		map[string]any{"tag": "first", "jobs": 1})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var snapshot api.BackupSnapshot
-	require.NoError(t, json.Unmarshal([]byte(body), &snapshot))
+	snapshot := decodeReply[api.BackupSnapshot](t, http.StatusOK, resp, body)
 	assert.NotEmpty(t, snapshot.ID)
 	assert.Empty(t, snapshot.ParentID)
 	assert.Equal(t, "first", snapshot.Tag)
@@ -95,17 +91,13 @@ func TestBackupSnapshots(t *testing.T) {
 	require.NotNil(t, snapshot.Coverage)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil,
 		map[string]any{"tag": "second", "jobs": 1})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var second api.BackupSnapshot
-	require.NoError(t, json.Unmarshal([]byte(body), &second))
+	second := decodeReply[api.BackupSnapshot](t, http.StatusOK, resp, body)
 	assert.Equal(t, snapshot.ID, second.ParentID)
 
 	repo, err := backup.Open(repoPath)
 	require.NoError(t, err)
 	resp, body = get(t, ts, "/api/v1/backup/snapshots", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var listed api.BackupSnapshotList
-	require.NoError(t, json.Unmarshal([]byte(body), &listed))
+	listed := decodeReply[api.BackupSnapshotList](t, http.StatusOK, resp, body)
 	require.NotNil(t, listed.Repository)
 	assert.Equal(t, repository, *listed.Repository)
 	require.Len(t, listed.Items, 2)
@@ -136,9 +128,7 @@ func TestBackupRoutesValidateRepositoryAndReportLock(t *testing.T) {
 		map[string]any{"repo": repoPath})
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	resp, body = get(t, ts, "/api/v1/backup/snapshots?repo="+url.QueryEscape(repoPath), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var listed api.BackupSnapshotList
-	require.NoError(t, json.Unmarshal([]byte(body), &listed))
+	listed := decodeReply[api.BackupSnapshotList](t, http.StatusOK, resp, body)
 	assert.Empty(t, listed.Items,
 		"the explicit repo query must work without a configured backup repository")
 	repo, err := backup.Open(repoPath)
@@ -217,18 +207,14 @@ func TestBackupVerifySelectionAndProgressStream(t *testing.T) { //nolint:paralle
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil,
 		map[string]any{"tag": "first", "jobs": 1})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var first api.BackupSnapshot
-	require.NoError(t, json.Unmarshal([]byte(body), &first))
+	first := decodeReply[api.BackupSnapshot](t, http.StatusOK, resp, body)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil,
 		map[string]any{"tag": "second", "jobs": 1})
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/verify", nil,
 		map[string]any{"snapshot_id": first.ID, "jobs": 1})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var report api.BackupVerifyReport
-	require.NoError(t, json.Unmarshal([]byte(body), &report))
+	report := decodeReply[api.BackupVerifyReport](t, http.StatusOK, resp, body)
 	assert.Equal(t, []string{first.ID}, report.Snapshots)
 	assert.Positive(t, report.BlobsChecked)
 	assert.Positive(t, report.BytesRead)
@@ -311,9 +297,7 @@ func TestBackupRestoreProgressProofAndConfinement(t *testing.T) { //nolint:paral
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil,
 		map[string]any{"tag": "recover", "jobs": 1})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var snapshot api.BackupSnapshot
-	require.NoError(t, json.Unmarshal([]byte(body), &snapshot))
+	snapshot := decodeReply[api.BackupSnapshot](t, http.StatusOK, resp, body)
 
 	target := filepath.Join(t.TempDir(), "restored")
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/restore/stream", nil,
@@ -421,10 +405,7 @@ func TestBackupRestoreProgressProofAndConfinement(t *testing.T) { //nolint:paral
 		futureID, err := repo.WriteManifest(manifest)
 		require.NoError(t, err)
 		target := filepath.Join(t.TempDir(), "unsupported-restore")
-		resp, body := do(t, ts, http.MethodPost, "/api/v1/backup/restore", nil, map[string]any{"snapshot_id": futureID, "target": target})
-		require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
-		var problem api.Error
-		require.NoError(t, json.Unmarshal([]byte(body), &problem))
+		problem := doJSON[api.Error](t, ts, http.MethodPost, "/api/v1/backup/restore", nil, map[string]any{"snapshot_id": futureID, "target": target}, http.StatusUnprocessableEntity)
 		assert.Equal(t, "backup_coverage_unsupported", problem.Code)
 	})
 }
@@ -452,9 +433,7 @@ func TestBackupCleanupReportsAndConflicts(t *testing.T) {
 	assert.Contains(t, body, `"code":"backup_failed"`)
 	require.NoError(t, os.Mkdir(filepath.Join(repoPath, "snapshots"), 0o700))
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil, map[string]any{})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var snapshot api.BackupSnapshot
-	require.NoError(t, json.Unmarshal([]byte(body), &snapshot))
+	snapshot := decodeReply[api.BackupSnapshot](t, http.StatusOK, resp, body)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/forget", nil, map[string]any{"snapshot_ids": []string{snapshot.ID}})
 	require.Equal(t, http.StatusConflict, resp.StatusCode, body)
 	problem = api.Error{}
@@ -463,9 +442,7 @@ func TestBackupCleanupReportsAndConflicts(t *testing.T) {
 	assert.Nil(t, problem.BackupForget)
 
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/forget", nil, map[string]any{"snapshot_ids": []string{snapshot.ID}, "allow_empty": true, "dry_run": true})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var forget api.BackupForgetReport
-	require.NoError(t, json.Unmarshal([]byte(body), &forget))
+	forget := decodeReply[api.BackupForgetReport](t, http.StatusOK, resp, body)
 	assert.Equal(t, []string{snapshot.ID}, forget.Selected)
 	assert.Empty(t, forget.Forgotten)
 

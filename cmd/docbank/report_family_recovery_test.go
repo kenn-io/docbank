@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"cmp"
-	"encoding/json/v2"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,22 +58,16 @@ func TestReportFamilyRecovery(t *testing.T) {
 	maintained := capture(false)
 	require.ElementsMatch(t, relations, recoveryRelations(t, maintained.packet))
 	export()
-	_, err := runCLI(t, "backup", "init")
-	require.NoError(t, err)
+	mustCLI(t, "backup", "init")
 	liveHistory := reportHistory(t)
 	liveSnapshot := backupReportSnapshot(t, "family-live")
 
-	_, err = runCLI(t, "rm", formatNodeSelector(f.identity("X").NodeID))
-	require.NoError(t, err)
+	mustCLI(t, "rm", formatNodeSelector(f.identity("X").NodeID))
 	f.assertRecoveryNodes(t, true)
-	out, err := runCLI(t, "trash", "empty", "--run", "--json")
-	require.NoError(t, err)
-	var emptied api.TrashEmptyReport
-	require.NoError(t, json.Unmarshal([]byte(out), &emptied))
+	emptied := cliJSON[api.TrashEmptyReport](t, "trash", "empty", "--run", "--json")
 	require.EqualValues(t, 1, emptied.RetainedRoots)
 	require.Zero(t, emptied.Deleted)
-	_, err = runCLI(t, "gc", "--run")
-	require.NoError(t, err)
+	mustCLI(t, "gc", "--run")
 	f.assertRecoveryNodes(t, true)
 	capture(true)
 	assertFamilyCLIRefused(t, f.request)
@@ -102,8 +95,7 @@ func TestReportFamilyRecovery(t *testing.T) {
 	f.assertRecoveryNodes(t, true)
 	incomplete := capture(true)
 	assertFamilyCLIRefused(t, f.request)
-	_, err = runCLI(t, "restore", formatNodeSelector(f.identity("X").NodeID), "--json")
-	require.NoError(t, err)
+	mustCLI(t, "restore", formatNodeSelector(f.identity("X").NodeID), "--json")
 	f.assertRecoveryNodes(t, false)
 	reconnected := capture(false)
 	require.ElementsMatch(t, relations, recoveryRelations(t, reconnected.packet))
@@ -170,10 +162,7 @@ func (f *familyReportFixture) assertRecoveryNodes(t *testing.T, trashed bool) {
 	t.Helper()
 	for _, key := range []string{"Q", "R", "X"} {
 		want := f.originals[key].member
-		out, err := runCLI(t, "stat", formatNodeSelector(want.NodeID), "--json")
-		require.NoError(t, err)
-		var node api.Node
-		require.NoError(t, json.Unmarshal([]byte(out), &node))
+		node := cliJSON[api.Node](t, "stat", formatNodeSelector(want.NodeID), "--json")
 		require.Equal(t, want.NodeID, node.ID)
 		require.Equal(t, want.VersionID, node.CurrentVersionID)
 		require.Equal(t, want.SHA256, node.BlobHash)
@@ -190,8 +179,7 @@ func assertRecoveryPacketUnchanged(t *testing.T, observed familyReportObservatio
 	t.Helper()
 	require.Equal(t, observed.summary, showReport(t, observed.summary.ID))
 	path := filepath.Join(t.TempDir(), "frozen.zip")
-	_, err := runCLI(t, "search-export", "download", observed.summary.ID, "--output", path)
-	require.NoError(t, err)
+	mustCLI(t, "search-export", "download", observed.summary.ID, "--output", path)
 	want, err := os.ReadFile(observed.packet)
 	require.NoError(t, err)
 	actual, err := os.ReadFile(path)
@@ -217,21 +205,13 @@ func maintainFamilyStorage(t *testing.T) {
 	for i := range 32 {
 		data := append(bytes.Repeat([]byte{0, 255, 85, 170}, 128), byte(i))
 		source := writeSourceFile(t, fmt.Sprintf("discard-%02d.bin", i), string(data))
-		_, err := runCLI(t, "add", source, "--dest", "/reclaim")
-		require.NoError(t, err)
+		mustCLI(t, "add", source, "--dest", "/reclaim")
 	}
-	_, err := runCLI(t, "storage", "pack", "--json")
-	require.NoError(t, err)
-	_, err = runCLI(t, "rm", "/reclaim")
-	require.NoError(t, err)
-	_, err = runCLI(t, "trash", "empty", "--run", "--json")
-	require.NoError(t, err)
-	_, err = runCLI(t, "gc", "--run")
-	require.NoError(t, err)
-	out, err := runCLI(t, "storage", "repack", "--min-age", "1ns",
+	mustCLI(t, "storage", "pack", "--json")
+	mustCLI(t, "rm", "/reclaim")
+	mustCLI(t, "trash", "empty", "--run", "--json")
+	mustCLI(t, "gc", "--run")
+	repacked := cliJSON[api.StorageRepackReport](t, "storage", "repack", "--min-age", "1ns",
 		"--min-dead-bytes", "1", "--json")
-	require.NoError(t, err)
-	var repacked api.StorageRepackReport
-	require.NoError(t, json.Unmarshal([]byte(out), &repacked))
 	require.Equal(t, 1, repacked.PacksRewritten)
 }

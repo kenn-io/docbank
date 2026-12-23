@@ -12,21 +12,17 @@ func checkDocumentPeopleAuthorityInputs(t *testing.T, newStore func(*testing.T) 
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	ctx := t.Context()
+
 	version := seedDocumentPeopleEvent(t, s, "authority.txt", "a1", nil)
-	person, err := s.CreatePerson(ctx, "Records Team", "operator")
-	require.NoError(t, err)
-	assignment, err := s.SetCustodian(ctx, CustodianRequest{
+	person := mustPerson(t, s, "Records Team", "operator")
+	assignment := mustSetCustodian(t, s, CustodianRequest{
 		Scope:    CustodianScope{Kind: "document", NodeID: version.NodeID, ContentVersionID: version.ID},
 		PersonID: person.PersonID, RawLabel: "Records Team", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1,
 	})
-	require.NoError(t, err)
-	assertion, err := s.AssertDocumentPerson(ctx, PersonDocumentAssertion{
+	assertion := mustAssertPerson(t, s, PersonDocumentAssertion{
 		ContentVersionID: version.ID, PersonID: person.PersonID, Role: "author", Action: "suppress", Revision: 1,
 	})
-	require.NoError(t, err)
-	input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
-	require.NoError(t, err)
+	input := mustPeopleInputs(t, s, version.ID)
 	require.Equal(t, []CustodianAssignment{assignment}, input.Custodians)
 	require.Equal(t, []PersonDocumentAssertion{assertion}, input.Assertions)
 	require.Equal(t, person, input.Persons[person.PersonID])
@@ -37,31 +33,26 @@ func checkDocumentPeopleEvidenceIDs(t *testing.T, newStore func(*testing.T) *Sto
 	t.Parallel()
 	s := newStore(t)
 	ctx := t.Context()
-	person, err := s.CreatePerson(ctx, "Ada", "operator")
-	require.NoError(t, err)
-	_, err = s.AddPersonIdentity(ctx, person.PersonID, person.Revision, PersonIdentity{
+	person := mustPerson(t, s, "Ada", "operator")
+	mustAddIdentity(t, s, person.PersonID, person.Revision, PersonIdentity{
 		Kind: "email", ValueDisplay: "ada@example.test", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "known-address", Confidence: "operator_asserted",
 	})
-	require.NoError(t, err)
 	version, target := ingestDocumentEventTarget(t, s, "evidence.txt", "a1")
-	_, err = s.db.ExecContext(ctx, `INSERT INTO document_event_state(singleton,contract_version,deriver_fingerprint,input_epoch,publication_epoch,updated_at) VALUES(1,$1,$2,1,1,$3)`,
+	mustExec(t, s.db, `INSERT INTO document_event_state(singleton,contract_version,deriver_fingerprint,input_epoch,publication_epoch,updated_at) VALUES(1,$1,$2,1,1,$3)`,
 		document.DocumentEventsContractV1, fakeHash("e0"), nowRFC3339())
-	require.NoError(t, err)
 	record := documentEventRecord(t, s.VaultID(), version.ID, "a1")
 	record.Events[0].EvidenceID = "metadata/\x00\\claim"
 	record.Sources[0].EvidenceID = "metadata/\x00\\claim"
 	raw := mustMarshalDocumentEvents(t, record)
-	_, err = s.PublishDocumentEvents(ctx, target, fakeHash("e0"), requireDocumentEventInputsSHA256(t, s, target), raw)
+	_, err := s.PublishDocumentEvents(ctx, target, fakeHash("e0"), requireDocumentEventInputsSHA256(t, s, target), raw)
 	require.NoError(t, err)
-	input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
-	require.NoError(t, err)
+	input := mustPeopleInputs(t, s, version.ID)
 	require.Len(t, input.Actors, 1)
 	require.Equal(t, "metadata/\x00\\claim", input.Actors[0].EvidenceID)
 	require.Len(t, input.Bindings["email:ada@example.test"], 1)
 	require.Equal(t, person.PersonID, input.Bindings["email:ada@example.test"][0].PersonID)
-	_, err = s.PublishDocumentPeople(ctx, documentPeoplePublicationForInput(t, input))
-	require.NoError(t, err)
+	mustPublishPeople(t, s, documentPeoplePublicationForInput(t, input))
 	edges, head, err := s.DocumentPeopleForVersion(ctx, version.ID)
 	require.NoError(t, err)
 	require.Equal(t, documentPeopleStatePublished, head.State)
@@ -81,11 +72,9 @@ func checkDocumentPeopleSnapshotsPostgres(t *testing.T) {
 		s := newPostgresQueryStore(t)
 		ctx := t.Context()
 		version := seedDocumentPeopleEvent(t, s, "snapshot.txt", "a1", nil)
-		input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
-		require.NoError(t, err)
+		input := mustPeopleInputs(t, s, version.ID)
 		publication := documentPeoplePublicationForInput(t, input)
-		before, err := s.PublishDocumentPeople(ctx, publication)
-		require.NoError(t, err)
+		before := mustPublishPeople(t, s, publication)
 		var writeErr error
 		reader := postgresSnapshotReader(t, s, func() {
 			_, writeErr = s.RebuildDocumentPeople(ctx, "00000000-0000-4000-8000-000000000001")
@@ -103,11 +92,9 @@ func checkDocumentPeopleSnapshotsPostgres(t *testing.T) {
 		s := newPostgresQueryStore(t)
 		ctx := t.Context()
 		version := seedDocumentPeopleEvent(t, s, "coverage.txt", "a1", nil)
-		input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
-		require.NoError(t, err)
+		input := mustPeopleInputs(t, s, version.ID)
 		publication := documentPeoplePublicationForInput(t, input)
-		_, err = s.PublishDocumentPeople(ctx, publication)
-		require.NoError(t, err)
+		mustPublishPeople(t, s, publication)
 		before, err := s.DocumentPeopleCoverage(ctx)
 		require.NoError(t, err)
 		publication.Resolution.OverLimit = true
@@ -141,11 +128,9 @@ func checkDocumentPeopleRollbackPostgres(t *testing.T) {
 			var publication DocumentPeoplePublication
 			var original DocumentPeopleHead
 			if operation == "publish" {
-				input, err := s.PrepareDocumentPeopleInputs(ctx, version.ID)
-				require.NoError(t, err)
+				input := mustPeopleInputs(t, s, version.ID)
 				publication = documentPeoplePublicationForInput(t, input)
-				original, err = s.PublishDocumentPeople(ctx, publication)
-				require.NoError(t, err)
+				original = mustPublishPeople(t, s, publication)
 			}
 			before, err := s.DocumentPeopleCoverage(ctx)
 			require.NoError(t, err)

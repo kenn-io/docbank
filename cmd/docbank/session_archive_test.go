@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,9 +14,7 @@ import (
 )
 
 func TestAgentSessionArchiveSurvivesPackedBackupRestore(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	home := isolateUserHome(t)
 	source := t.TempDir()
 	repo := filepath.Join(t.TempDir(), "backup")
 	relativeSource := filepath.Join("codex", "project-alpha", "2026-07", "session-01.jsonl")
@@ -49,42 +46,28 @@ func TestAgentSessionArchiveSurvivesPackedBackupRestore(t *testing.T) {
 	settleDaemon(t)
 
 	virtualPath := "/archives/agents/codex/project-alpha/2026-07/session-01.jsonl"
-	out, err := runCLI(t, "cat", virtualPath)
-	require.NoError(t, err)
+	out := mustCLI(t, "cat", virtualPath)
 	require.Equal(t, string(first), out)
 
-	out, err = runCLI(t, "versions", "list", virtualPath, "--json")
-	require.NoError(t, err)
-	var firstVersions api.ContentVersionPage
-	require.NoError(t, json.Unmarshal([]byte(out), &firstVersions))
+	firstVersions := cliJSON[api.ContentVersionPage](t, "versions", "list", virtualPath, "--json")
 	require.Len(t, firstVersions.Items, 1)
 	firstVersionID := firstVersions.Items[0].ID
 
 	writeClosedSession(final)
 	settleDaemon(t)
-	out, err = runCLI(t, "cat", virtualPath)
-	require.NoError(t, err)
+	out = mustCLI(t, "cat", virtualPath)
 	require.Equal(t, string(final), out)
 
-	out, err = runCLI(t, "versions", "list", virtualPath, "--json")
-	require.NoError(t, err)
-	var versions api.ContentVersionPage
-	require.NoError(t, json.Unmarshal([]byte(out), &versions))
+	versions := cliJSON[api.ContentVersionPage](t, "versions", "list", virtualPath, "--json")
 	require.Len(t, versions.Items, 2)
 	assert.Equal(t, firstVersionID, versions.Items[1].ID)
 
-	out, err = runCLI(t, "search", "quasar", "--json")
-	require.NoError(t, err)
-	var report api.SearchReport
-	require.NoError(t, json.Unmarshal([]byte(out), &report))
+	report := cliJSON[api.SearchReport](t, "search", "quasar", "--json")
 	require.Len(t, report.Hits, 1)
 	assert.Equal(t, virtualPath, report.Hits[0].Path)
 	assert.Equal(t, "content", report.Hits[0].Match)
 
-	out, err = runCLI(t, "provenance", virtualPath, "--json")
-	require.NoError(t, err)
-	var provenance api.ProvenancePage
-	require.NoError(t, json.Unmarshal([]byte(out), &provenance))
+	provenance := cliJSON[api.ProvenancePage](t, "provenance", virtualPath, "--json")
 	require.Len(t, provenance.Items, 1)
 	assert.Equal(t, "watch", provenance.Items[0].SourceKind)
 	assert.Equal(t, "agent-sessions", provenance.Items[0].SourceDescription)
@@ -92,62 +75,40 @@ func TestAgentSessionArchiveSurvivesPackedBackupRestore(t *testing.T) {
 	require.NotNil(t, provenance.Items[0].OriginalMTime)
 	assert.Equal(t, oldMTime.Format(time.RFC3339Nano), *provenance.Items[0].OriginalMTime)
 
-	out, err = runCLI(t, "storage", "status", "--json")
-	require.NoError(t, err)
-	var status api.StorageStatus
-	require.NoError(t, json.Unmarshal([]byte(out), &status))
+	status := cliJSON[api.StorageStatus](t, "storage", "status", "--json")
 	assert.Zero(t, status.LooseBlobs)
 	assert.Equal(t, int64(2), status.PackedBlobs)
 
-	_, err = runCLI(t, "backup", "init")
-	require.NoError(t, err)
+	mustCLI(t, "backup", "init")
 	// Settled workers hold no maintenance work, so the backup does not meet
 	// a busy vault.
 	settleDaemon(t)
-	out, err = runCLI(t, "backup", "create", "--tag", "agent-sessions", "--json")
-	require.NoError(t, err)
-	var snapshot api.BackupSnapshot
-	require.NoError(t, json.Unmarshal([]byte(out), &snapshot))
+	snapshot := cliJSON[api.BackupSnapshot](t, "backup", "create", "--tag", "agent-sessions", "--json")
 	require.NotEmpty(t, snapshot.ID)
 
-	out, err = runCLI(t, "backup", "verify", snapshot.ID, "--json")
-	require.NoError(t, err)
-	var backupProof api.BackupVerifyReport
-	require.NoError(t, json.Unmarshal([]byte(out), &backupProof))
+	backupProof := cliJSON[api.BackupVerifyReport](t, "backup", "verify", snapshot.ID, "--json")
 	assert.Empty(t, backupProof.Problems)
 
 	restoreTarget := filepath.Join(t.TempDir(), "restored")
-	out, err = runCLI(t, "backup", "restore", snapshot.ID, "--target", restoreTarget, "--json")
-	require.NoError(t, err)
-	var restoreProof api.BackupRestoreReport
-	require.NoError(t, json.Unmarshal([]byte(out), &restoreProof))
+	restoreProof := cliJSON[api.BackupRestoreReport](t, "backup", "restore", snapshot.ID, "--target", restoreTarget, "--json")
 	assert.True(t, restoreProof.Proof.ContentVerified)
 	assert.True(t, restoreProof.Proof.SQLiteIntegrity)
 	assert.True(t, restoreProof.Proof.ManifestStats)
 
 	t.Setenv("DOCBANK_HOME", restoreTarget)
 	startTestDaemon(t, restoreTarget)
-	out, err = runCLI(t, "cat", virtualPath)
-	require.NoError(t, err)
+	out = mustCLI(t, "cat", virtualPath)
 	assert.Equal(t, string(final), out)
-	out, err = runCLI(t, "versions", "cat", firstVersionID)
-	require.NoError(t, err)
+	out = mustCLI(t, "versions", "cat", firstVersionID)
 	assert.Equal(t, string(first), out)
 
-	out, err = runCLI(t, "versions", "list", virtualPath, "--json")
-	require.NoError(t, err)
-	var restoredVersions api.ContentVersionPage
-	require.NoError(t, json.Unmarshal([]byte(out), &restoredVersions))
+	restoredVersions := cliJSON[api.ContentVersionPage](t, "versions", "list", virtualPath, "--json")
 	assert.Equal(t, versions, restoredVersions)
 
-	out, err = runCLI(t, "provenance", virtualPath, "--json")
-	require.NoError(t, err)
-	var restoredProvenance api.ProvenancePage
-	require.NoError(t, json.Unmarshal([]byte(out), &restoredProvenance))
+	restoredProvenance := cliJSON[api.ProvenancePage](t, "provenance", virtualPath, "--json")
 	assert.Equal(t, provenance, restoredProvenance)
 
-	out, err = runCLI(t, "verify")
-	require.NoError(t, err)
+	out = mustCLI(t, "verify")
 	assert.Contains(t, out, "2 blob(s) ok")
 
 	sourceBytes, err := os.ReadFile(sourcePath)

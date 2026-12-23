@@ -133,13 +133,12 @@ func TestWorkerRetainedFailureRequiresRetryableCheckpoint(t *testing.T) {
 			state, origin, transport := workerHTTP(t, workerDocumentResult())
 			state.pollFailure.Store(true)
 			state.retryable.Store(test.retryable)
-			client, err := NewWorker(workerProfile(origin, f.descriptor), testSecrets{"worker": "synthetic-worker-key"}, transport)
-			require.NoError(t, err)
+			client := mustWorker(t, workerProfile(origin, f.descriptor), mediatest.Secrets{"worker": "synthetic-worker-key"}, transport)
 			var checkpoint document.RenditionResumeCheckpoint
 			if test.checkpoint {
 				checkpoint = func(document.RenditionResumeHandle) error { return nil }
 			}
-			_, err = client.RenderResumable(t.Context(), f.upload(), f.authorization, nil, checkpoint)
+			_, err := client.RenderResumable(t.Context(), f.upload(), f.authorization, nil, checkpoint)
 			require.Error(t, err)
 			require.Equal(t, test.wantSentinel, errors.Is(err, document.ErrWorkerRetainedTaskFailed))
 		})
@@ -150,15 +149,13 @@ func TestWorkerRepostsFailedLookupWithSameKey(t *testing.T) {
 	f := workerFixture(t)
 	state, origin, httpClient := workerHTTP(t, workerDocumentResult())
 	state.lostResponse.Store(true)
-	client, err := NewWorker(workerProfile(origin, f.descriptor), testSecrets{"worker": "synthetic-worker-key"}, httpClient)
-	require.NoError(t, err)
-	_, err = document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
+	client := mustWorker(t, workerProfile(origin, f.descriptor), mediatest.Secrets{"worker": "synthetic-worker-key"}, httpClient)
+	_, err := document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
 	require.Error(t, err)
 	key := state.key
 	state.failed.Store(true)
 	state.retryable.Store(true)
-	_, err = document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
-	require.NoError(t, err)
+	mustRender(t, client, f.upload(), f.authorization)
 	require.Equal(t, int32(2), state.posts.Load())
 	require.Equal(t, key, state.key)
 }
@@ -168,7 +165,7 @@ func TestWorkerLookupUnreadableNotFound(t *testing.T) {
 			f := workerFixture(t)
 			state, origin, transport := workerHTTP(t, workerDocumentResult())
 			base := transport.Transport
-			transport.Transport = roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+			transport.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				if strings.HasPrefix(request.URL.Path, document.WorkerLookupPath) {
 					header := http.Header{}
 					if valid {
@@ -178,9 +175,8 @@ func TestWorkerLookupUnreadableNotFound(t *testing.T) {
 				}
 				return base.RoundTrip(request)
 			})
-			client, err := NewWorker(workerProfile(origin, f.descriptor), testSecrets{"worker": "synthetic-worker-key"}, transport)
-			require.NoError(t, err)
-			_, err = document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
+			client := mustWorker(t, workerProfile(origin, f.descriptor), mediatest.Secrets{"worker": "synthetic-worker-key"}, transport)
+			_, err := document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
 			if valid {
 				require.NoError(t, err)
 				require.Equal(t, int32(1), state.posts.Load())
@@ -198,15 +194,14 @@ func TestWorkerLookupUnreadableNotFoundHonorsCancellation(t *testing.T) {
 	base := transport.Transport
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	transport.Transport = roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+	transport.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		if strings.HasPrefix(request.URL.Path, document.WorkerLookupPath) {
 			return &http.Response{Request: request, StatusCode: http.StatusNotFound, Header: http.Header{document.WorkerProtocolHeader: []string{document.WorkerContract}}, Body: io.NopCloser(readerFunc(func([]byte) (int, error) { cancel(); return 0, context.Canceled }))}, nil
 		}
 		return base.RoundTrip(request)
 	})
-	client, err := NewWorker(workerProfile(origin, f.descriptor), testSecrets{"worker": "synthetic-worker-key"}, transport)
-	require.NoError(t, err)
-	_, err = document.RenderRendition(ctx, client, f.upload(), f.authorization)
+	client := mustWorker(t, workerProfile(origin, f.descriptor), mediatest.Secrets{"worker": "synthetic-worker-key"}, transport)
+	_, err := document.RenderRendition(ctx, client, f.upload(), f.authorization)
 	require.Error(t, err)
 	require.Zero(t, state.posts.Load())
 }
@@ -214,12 +209,10 @@ func TestWorkerLookupUnreadableNotFoundHonorsCancellation(t *testing.T) {
 func TestWorkerDoesNotRepostTerminalLookup(t *testing.T) {
 	f := workerFixture(t)
 	state, origin, transport := workerHTTP(t, workerDocumentResult())
-	client, err := NewWorker(workerProfile(origin, f.descriptor), testSecrets{"worker": "synthetic-worker-key"}, transport)
-	require.NoError(t, err)
-	_, err = document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
-	require.NoError(t, err)
+	client := mustWorker(t, workerProfile(origin, f.descriptor), mediatest.Secrets{"worker": "synthetic-worker-key"}, transport)
+	mustRender(t, client, f.upload(), f.authorization)
 	state.failed.Store(true)
-	_, err = document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
+	_, err := document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
 	require.Error(t, err)
 	require.Equal(t, int32(1), state.posts.Load())
 }
@@ -246,7 +239,7 @@ func TestWorkerRetriesCorrectedGatewaySettingsWithSameKey(t *testing.T) {
 			var keys, lookupCredentials []string
 			corrected := false
 			readErr := errors.New("synthetic response read failure")
-			transport.Transport = roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+			transport.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				if after, ok := strings.CutPrefix(request.URL.Path, document.WorkerLookupPath); ok {
 					keys = append(keys, after)
 					lookupCredentials = append(lookupCredentials, request.Header.Get("X-Api-Key"))
@@ -262,18 +255,16 @@ func TestWorkerRetriesCorrectedGatewaySettingsWithSameKey(t *testing.T) {
 				}
 				return base.RoundTrip(request)
 			})
-			secrets := testSecrets{"worker": "synthetic-old-key"}
-			client, err := NewWorker(workerProfile(origin, f.descriptor), secrets, transport)
-			require.NoError(t, err)
-			_, err = document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
+			secrets := mediatest.Secrets{"worker": "synthetic-old-key"}
+			client := mustWorker(t, workerProfile(origin, f.descriptor), secrets, transport)
+			_, err := document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
 			require.True(t, document.IsRenditionProviderErrorRetryable(err), "%v", err)
 			if test.unreadable {
 				require.ErrorIs(t, err, readErr)
 			}
 			corrected = true
 			secrets["worker"] = "synthetic-corrected-key"
-			result, err := document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
-			require.NoError(t, err)
+			result := mustRender(t, client, f.upload(), f.authorization)
 			require.Equal(t, "first page", result.Evidence.Units[0].Text)
 			require.Equal(t, int32(1), state.posts.Load())
 			require.Equal(t, []string{"synthetic-old-key", "synthetic-corrected-key"}, lookupCredentials)
@@ -302,7 +293,7 @@ func TestWorkerResumesAfterGatewayKeyCorrection(t *testing.T) {
 				state, origin, transport := workerHTTP(t, workerDocumentResult())
 				base := transport.Transport
 				readErr := errors.New("synthetic response read failure")
-				transport.Transport = roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+				transport.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 					if strings.HasPrefix(request.URL.Path, test.path) && request.Header.Get("X-Api-Key") == "synthetic-old-key" {
 						var body io.Reader = strings.NewReader("rejected")
 						if test.unreadable {
@@ -312,11 +303,10 @@ func TestWorkerResumesAfterGatewayKeyCorrection(t *testing.T) {
 					}
 					return base.RoundTrip(request)
 				})
-				secrets := testSecrets{"worker": "synthetic-old-key"}
-				client, err := NewWorker(workerProfile(origin, f.descriptor), secrets, transport)
-				require.NoError(t, err)
+				secrets := mediatest.Secrets{"worker": "synthetic-old-key"}
+				client := mustWorker(t, workerProfile(origin, f.descriptor), secrets, transport)
 				var handle document.RenditionResumeHandle
-				_, err = document.RenderRenditionWithResume(t.Context(), client, f.upload(), f.authorization, nil, func(h document.RenditionResumeHandle) error {
+				_, err := document.RenderRenditionWithResume(t.Context(), client, f.upload(), f.authorization, nil, func(h document.RenditionResumeHandle) error {
 					handle = h
 					return nil
 				})
@@ -349,7 +339,7 @@ func TestNativeDoclingUnreadableUnauthorizedResponse(t *testing.T) {
 					writeJSON(t, out, doclingTask("native-job", "success"))
 				}))
 				base := transport.Transport
-				transport.Transport = roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+				transport.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 					if strings.HasPrefix(request.URL.Path, path) {
 						return &http.Response{Request: request, StatusCode: http.StatusUnauthorized, Header: make(http.Header), Body: io.NopCloser(readerFunc(func([]byte) (int, error) { return 0, readErr }))}, nil
 					}
@@ -402,17 +392,15 @@ func TestWorkerReconcilesLostResponseBeforeReadiness(t *testing.T) {
 		f := workerFixture(t)
 		state, origin, httpClient := workerHTTP(t, workerDocumentResult())
 		state.lostResponse.Store(true)
-		client, err := NewWorker(workerProfile(origin, f.descriptor), testSecrets{"worker": "synthetic-worker-key"}, httpClient)
-		require.NoError(t, err)
-		_, err = document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
+		client := mustWorker(t, workerProfile(origin, f.descriptor), mediatest.Secrets{"worker": "synthetic-worker-key"}, httpClient)
+		_, err := document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
 		require.Error(t, err)
 		require.True(t, document.IsRenditionProviderErrorRetryable(err))
 		state.offline.Store(true)
 		time.Sleep(time.Minute)
 		f.authorization.AuthorizedAt = time.Now().UTC().Format(providerutil.TimestampForm)
 		f.authorization.ExpiresAt = time.Now().UTC().Add(10 * time.Minute).Format(providerutil.TimestampForm)
-		result, err := document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
-		require.NoError(t, err)
+		result := mustRender(t, client, f.upload(), f.authorization)
 		require.Equal(t, int32(1), state.posts.Load())
 		require.Equal(t, int32(1), state.readiness.Load())
 		require.Equal(t, "first page", result.Evidence.Units[0].Text)
@@ -436,7 +424,7 @@ func TestWorkerAcceptedResponseAfterExpiryIsNotCheckpointed(t *testing.T) {
 			}
 		}()
 		base := httpClient.Transport
-		httpClient.Transport = roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		httpClient.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			response, err := base.RoundTrip(request)
 			if err == nil && request.Method == http.MethodPost && request.URL.Path == document.WorkerSubmitPath {
 				response.Body = &workerSubmitResponseBody{ReadCloser: response.Body, closeStarted: closeStarted, release: releaseClose}
@@ -445,7 +433,7 @@ func TestWorkerAcceptedResponseAfterExpiryIsNotCheckpointed(t *testing.T) {
 		})
 		profile := workerProfile(origin, f.descriptor)
 		profile.RequestTimeout = time.Minute
-		client, err := NewWorker(profile, testSecrets{"worker": "synthetic-worker-key"}, httpClient)
+		client, err := NewWorker(profile, mediatest.Secrets{"worker": "synthetic-worker-key"}, httpClient)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -482,11 +470,10 @@ func TestWorkerOfflineDoesNotReadOrTransferSource(t *testing.T) {
 		f := workerFixture(t)
 		state, origin, httpClient := workerHTTP(t, workerDocumentResult())
 		state.offline.Store(true)
-		client, err := NewWorker(workerProfile(origin, f.descriptor), testSecrets{"worker": "synthetic-worker-key"}, httpClient)
-		require.NoError(t, err)
+		client := mustWorker(t, workerProfile(origin, f.descriptor), mediatest.Secrets{"worker": "synthetic-worker-key"}, httpClient)
 		var reads int
 		upload := &testUpload{metadata: f.metadata, Reader: readerFunc(func([]byte) (int, error) { reads++; return 0, io.EOF })}
-		_, err = document.RenderRendition(t.Context(), client, upload, f.authorization)
+		_, err := document.RenderRendition(t.Context(), client, upload, f.authorization)
 		require.Error(t, err)
 		require.True(t, document.IsRenditionProviderErrorRetryable(err))
 		require.Zero(t, reads)
@@ -505,8 +492,7 @@ func TestWorkerRejectsEncryptedPDFBeforeNetwork(t *testing.T) {
 	upload := mediatest.AuthorizePDF(t, source, native.metadata, &native.authorization)
 	var requests atomic.Int32
 	origin, httpClient := inMemoryServer(t, http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) { requests.Add(1); http.NotFound(out, r) }))
-	client, err := NewWorker(workerProfile(origin, f.descriptor), testSecrets{"worker": "synthetic-worker-key"}, httpClient)
-	require.NoError(t, err)
+	client := mustWorker(t, workerProfile(origin, f.descriptor), mediatest.Secrets{"worker": "synthetic-worker-key"}, httpClient)
 	_, err = document.RenderRendition(t.Context(), client, upload, native.authorization)
 	var providerErr *document.RenditionProviderError
 	require.ErrorAs(t, err, &providerErr)
@@ -524,7 +510,7 @@ func TestWorkerASRResumesProvenDurationWithoutSource(t *testing.T) {
 				require.NoError(t, err)
 				f := newASRFixture(t, kind.mediaType, kind.filename, kind.source, descriptor)
 				state, origin, httpClient := workerHTTP(t, asrResultResponse(t, kind.filename, f.metadata.SHA256, "1.10.0", 3.06))
-				client, err := NewWorkerASR(ASRProfile{Profile: workerProfile(origin, descriptor), MaxTranscriptChars: 100_000}, testSecrets{"worker": "synthetic-worker-key"}, httpClient)
+				client, err := NewWorkerASR(ASRProfile{Profile: workerProfile(origin, descriptor), MaxTranscriptChars: 100_000}, mediatest.Secrets{"worker": "synthetic-worker-key"}, httpClient)
 				require.NoError(t, err)
 				var handle document.RenditionResumeHandle
 				stop := errors.New("synthetic checkpoint failure")
@@ -555,7 +541,7 @@ func TestWorkerASRRejectsAudioOverOneHour(t *testing.T) {
 	state, origin, httpClient := workerHTTP(t, nil)
 	profile := workerProfile(origin, descriptor)
 	profile.MaxDocumentBytes = 100 << 20
-	client, err := NewWorkerASR(ASRProfile{Profile: profile, MaxTranscriptChars: 100_000}, testSecrets{"worker": "synthetic-worker-key"}, httpClient)
+	client, err := NewWorkerASR(ASRProfile{Profile: profile, MaxTranscriptChars: 100_000}, mediatest.Secrets{"worker": "synthetic-worker-key"}, httpClient)
 	require.NoError(t, err)
 	_, err = document.RenderRendition(t.Context(), client, f.upload(), f.authorization)
 	var providerErr *document.RenditionProviderError
@@ -595,7 +581,7 @@ func TestWorkerConstructorBoundsCoverIntegerDomain(t *testing.T) {
 		profile := workerProfile("http://127.0.0.1:5002", descriptor)
 		profile.MaxDocumentBytes = source
 		profile.MaxResponseBytes = response
-		_, err := NewWorker(profile, testSecrets{"worker": "synthetic-worker-key"}, &http.Client{})
+		_, err := NewWorker(profile, mediatest.Secrets{"worker": "synthetic-worker-key"}, &http.Client{})
 		valid := (source == 0 || source > 0 && source <= 100<<20) && (response == 0 || response > 0 && response <= 128<<20)
 		if valid {
 			require.NoError(ht, err)
@@ -634,10 +620,9 @@ func TestWorkerPendingExpiryKeepsHistoricalResume(t *testing.T) {
 		state.pending.Store(true)
 		profile := workerProfile(origin, f.descriptor)
 		profile.PollInterval = 2 * time.Second
-		client, err := NewWorker(profile, testSecrets{"worker": "synthetic-worker-key"}, transport)
-		require.NoError(t, err)
+		client := mustWorker(t, profile, mediatest.Secrets{"worker": "synthetic-worker-key"}, transport)
 		var handle document.RenditionResumeHandle
-		_, err = document.RenderRenditionWithResume(t.Context(), client, f.upload(), f.authorization, nil, func(h document.RenditionResumeHandle) error {
+		_, err := document.RenderRenditionWithResume(t.Context(), client, f.upload(), f.authorization, nil, func(h document.RenditionResumeHandle) error {
 			handle = h
 			return nil
 		})

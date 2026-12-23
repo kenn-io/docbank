@@ -38,9 +38,7 @@ func TestEmbeddedPackageExportRoundTripsThroughFreshVault(t *testing.T) {
 			}
 			return status
 		}
-		source, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, source.Close()) })
+		source := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 
 		production := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(production, "VOL001", "DATA"), 0o700))
@@ -89,9 +87,7 @@ func TestEmbeddedPackageExportRoundTripsThroughFreshVault(t *testing.T) {
 
 		extracted := t.TempDir()
 		require.NoError(t, independent.Extract(extracted))
-		fresh, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, fresh.Close()) })
+		fresh := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 		freshPreflight, err := fresh.PreflightPackage(t.Context(), docbank.PackagePreflightRequest{
 			SourceKind: "root", SourceRef: extracted, Profile: "csv-rfc4180-v1", Encoding: "utf-8",
 			Mapping: independent.MappingJSON,

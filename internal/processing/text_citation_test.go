@@ -28,8 +28,7 @@ func writeCitationBlob(
 	t *testing.T, f publicationFixture, text string,
 ) (document.TextCitation, int64) {
 	t.Helper()
-	receipt, err := f.blobs.WriteDetailedContext(t.Context(), strings.NewReader(text))
-	require.NoError(t, err)
+	receipt := mustWriteBlob(t, f.blobs, strings.NewReader(text))
 	require.NoError(t, f.catalog.RecordRenditionBlob(t.Context(), receipt.Hash, receipt.Size,
 		processingBlobPhysical(t, receipt)))
 	return document.TextCitation{RenditionSHA256: receipt.Hash, End: 1}, receipt.Size
@@ -212,13 +211,11 @@ type TextCitationTestFixture struct {
 func NewTextCitationTestFixture(t *testing.T) TextCitationTestFixture {
 	t.Helper()
 	f := newPublicationFixture(t)
-	publisher, err := NewArtifactPublisher(f.catalog, f.blobs)
-	require.NoError(t, err)
+	publisher := mustPublisher(t, f.catalog, f.blobs)
 	ids := publicationIDs{"citation-build", "citation-attachment"}
 	staged := f.stage(t, ids,
 		"aé界🙂z", "Synthetic quote")
-	_, err = publisher.PublishRendition(t.Context(), staged)
-	require.NoError(t, err)
+	mustPublishRendition(t, publisher, staged)
 	r, _, err := f.blobs.OpenStreamContext(t.Context(), staged.Build.MarkdownChecksum)
 	require.NoError(t, err)
 	text, err := io.ReadAll(r)
@@ -228,13 +225,11 @@ func NewTextCitationTestFixture(t *testing.T) TextCitationTestFixture {
 	require.True(t, found)
 	vaultID, err := uuid.Parse(f.catalog.VaultID())
 	require.NoError(t, err)
-	version, err := f.catalog.ContentVersionByID(t.Context(), f.versionID)
-	require.NoError(t, err)
+	version := mustVersion(t, f.catalog, f.versionID)
 	versionID, err := uuid.Parse(f.versionID)
 	require.NoError(t, err)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs,
+	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs,
 		Gate: newTestOperationGate(), SpoolDirectory: filepath.Join(t.TempDir(), "spool")})
-	require.NoError(t, err)
 	start := utf8.RuneCountInString(prefix)
 	return TextCitationTestFixture{Catalog: f.catalog, Blobs: f.blobs, Service: service, fixture: f,
 		Citation: document.TextCitation{Version: 1, VaultUID: vaultID, NodeID: version.NodeID,
@@ -245,11 +240,9 @@ func NewTextCitationTestFixture(t *testing.T) TextCitationTestFixture {
 
 func (f TextCitationTestFixture) ReplaceSource(t *testing.T) {
 	t.Helper()
-	receipt, err := f.Blobs.WriteDetailedContext(t.Context(), strings.NewReader("new original bytes"))
-	require.NoError(t, err)
-	_, _, err = f.Catalog.ReplaceContent(t.Context(), f.Citation.NodeID, store.UnconditionalRev,
+	receipt := mustWriteBlob(t, f.Blobs, strings.NewReader("new original bytes"))
+	mustReplace(t, f.Catalog, f.Citation.NodeID, store.UnconditionalRev,
 		receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
-	require.NoError(t, err)
 }
 
 func TestResolveTextCitationLifecycle(t *testing.T) {
@@ -260,12 +253,10 @@ func TestResolveTextCitationLifecycle(t *testing.T) {
 			old, err := f.Service.ResolveTextCitation(t.Context(), f.Citation)
 			require.NoError(t, err)
 			require.Equal(t, "é界🙂", old.Text)
-			publisher, err := NewArtifactPublisher(f.Catalog, f.Blobs)
-			require.NoError(t, err)
-			_, err = publisher.PublishRendition(t.Context(), f.fixture.stage(t,
+			publisher := mustPublisher(t, f.Catalog, f.Blobs)
+			mustPublishRendition(t, publisher, f.fixture.stage(t,
 				publicationIDs{"next-citation-build", "next-citation-attachment"},
 				"replacement rendition", "Other quote"))
-			require.NoError(t, err)
 			f.ReplaceSource(t)
 			got, err := f.Service.ResolveTextCitation(t.Context(), f.Citation)
 			require.NoError(t, err)
@@ -303,10 +294,9 @@ func TestResolveTextCitationMutationAfterSnapshot(t *testing.T) {
 	release := sync.OnceFunc(func() { close(resume) })
 	defer release()
 	// Pause the real blob store's physical read after the service's authority lookup.
-	blobs, err := blob.New(&citationPausedCatalog{
+	blobs := mustBlobs(t, &citationPausedCatalog{
 		PackCatalog: store.NewPackCatalog(f.Catalog), entered: entered, resume: resume,
 	}, filepath.Join(filepath.Dir(f.fixture.databasePath), "blobs"))
-	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	f.Service.blobs = blobs
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -323,7 +313,7 @@ func TestResolveTextCitationMutationAfterSnapshot(t *testing.T) {
 	case err := <-done:
 		t.Fatalf("citation read stopped before blob I/O: %v", err)
 	}
-	err = f.Service.gate.MutateContext(ctx, func() error {
+	err := f.Service.gate.MutateContext(ctx, func() error {
 		_, _, err := f.Catalog.Trash(ctx, f.Citation.NodeID, store.UnconditionalRev)
 		return err
 	})

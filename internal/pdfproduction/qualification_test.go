@@ -379,11 +379,10 @@ func (r *untouchedReader) ReadAt([]byte, int64) (int, error) { r.reads++; return
 
 func TestPDFiumRejectsTruncatedWASMFileSize(t *testing.T) {
 	reader := &untouchedReader{}
-	engine, err := NewPDFium(qualificationRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, qualificationRecipe())
 	defer func() { require.NoError(t, engine.Close()) }()
 	a := unicodeArtifact(t)
-	_, err = engine.Render(t.Context(), Source{Reader: reader, Size: 1 << 32, SHA256: digest([]byte("synthetic")), StagingDirectory: t.TempDir()}, a.Page, qualificationRecipe())
+	_, err := engine.Render(t.Context(), Source{Reader: reader, Size: 1 << 32, SHA256: digest([]byte("synthetic")), StagingDirectory: t.TempDir()}, a.Page, qualificationRecipe())
 	require.Error(t, err)
 	require.Zero(t, reader.reads, "WASM i32 file lengths must be rejected before any reader access")
 	require.Error(t, VerifyFresh(t.Context(), reader, 1<<32, verificationFor(t, []PageArtifact{a})))
@@ -416,16 +415,13 @@ func TestPDFiumRendersOnlyVerifiedSourceBytes(t *testing.T) {
 	length := max(len(first), len(second)) + 16
 	first = append(first, bytes.Repeat([]byte{'\n'}, length-len(first))...)
 	second = append(second, bytes.Repeat([]byte{'\n'}, length-len(second))...)
-	engine, err := NewPDFium(qualificationRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, qualificationRecipe())
 	defer func() { require.NoError(t, engine.Close()) }()
 	page := redaction.Page{Number: 1, FrameSHA256: digest([]byte("source frame")), Width: 85000, Height: 110000}
-	want, err := engine.Render(t.Context(), Source{t.TempDir(),
+	want := mustRender(t, engine, Source{t.TempDir(),
 		bytes.NewReader(first), int64(len(first)), digest(first)}, page, qualificationRecipe())
-	require.NoError(t, err)
-	got, err := engine.Render(t.Context(), Source{t.TempDir(),
+	got := mustRender(t, engine, Source{t.TempDir(),
 		&changingSource{first: first, second: second}, int64(len(first)), digest(first)}, page, qualificationRecipe())
-	require.NoError(t, err)
 	require.True(t, bytes.Equal(want.Pixels.Pix, got.Pixels.Pix), "rendering must use the same immutable bytes that passed the source hash check")
 }
 
@@ -499,8 +495,7 @@ func freshFooterArtifact(t *testing.T) (PageArtifact, []byte) {
 	a.Page.Height = 15000
 	a.Page.FrameSHA256 = digest([]byte("output with footer"))
 	a.Layout = redaction.PageLayout{Source: source, Output: a.Page, StripHeight: 5000}
-	layout, err := canonical.Marshal(a.Layout)
-	require.NoError(t, err)
+	layout := mustCanonical(t, a.Layout)
 	a.LayoutSHA256 = digest(layout)
 	img := image.NewNRGBA(image.Rect(0, 0, 300, 450))
 	for y := range 450 {
@@ -515,8 +510,7 @@ func freshFooterArtifact(t *testing.T) (PageArtifact, []byte) {
 	a.PNGSize = int64(len(data))
 	a.OpenPNG = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }
 	a.Endorsements = []redaction.Endorsement{{Kind: "number", Text: "BATES-000001", FontSHA256: fontSHA256, Color: "#000000", Box: redaction.Box{Page: 1, FrameSHA256: a.Page.FrameSHA256, X0: 1000, Y0: 10500, X1: 9000, Y1: 14500}, FontSizeMilliPoints: 8000}}
-	endorsements, err := canonical.Marshal(a.Endorsements)
-	require.NoError(t, err)
+	endorsements := mustCanonical(t, a.Endorsements)
 	a.EndorsementsSHA256 = digest(endorsements)
 	var output bytes.Buffer
 	require.NoError(t, writeFresh(t.Context(), &output, &artifactSequence{pages: []PageArtifact{a}}, PDFWriteOptions{Recipe: qualificationRecipe(), StagingDirectory: t.TempDir(), MaxBytes: qualificationRecipe().MaxStagingBytes}))
@@ -528,8 +522,7 @@ func TestFreshFooterPreservesSourceOrigin(t *testing.T) {
 	require.NoError(t, VerifyFresh(t.Context(), bytes.NewReader(output), int64(len(output)), verificationFor(t, []PageArtifact{a})))
 	// Its source origin remains unchanged while the endorsement sits only in
 	// the new 0.5-inch footer.
-	engine, err := NewPDFium(qualificationRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, qualificationRecipe())
 	defer func() { require.NoError(t, engine.Close()) }()
 	e, ok := engine.(*pdfiumEngine)
 	require.True(t, ok)
@@ -553,20 +546,18 @@ func TestVerifyFreshRejectsUnqualifiedFooterAndEndorsementKind(t *testing.T) {
 		candidate := a
 		candidate.Layout.Source.Height += 4000
 		candidate.Layout.StripHeight = 1000
-		layout, err := canonical.Marshal(candidate.Layout)
-		require.NoError(t, err)
+		layout := mustCanonical(t, candidate.Layout)
 		candidate.LayoutSHA256 = digest(layout)
-		err = VerifyFresh(t.Context(), bytes.NewReader(output), int64(len(output)), verificationFor(t, []PageArtifact{candidate}))
+		err := VerifyFresh(t.Context(), bytes.NewReader(output), int64(len(output)), verificationFor(t, []PageArtifact{candidate}))
 		require.ErrorContains(t, err, "endorsement_layout_conflict")
 	})
 	t.Run("endorsement kind", func(t *testing.T) {
 		candidate := a
 		candidate.Endorsements = append([]redaction.Endorsement(nil), a.Endorsements...)
 		candidate.Endorsements[0].Kind = "bates"
-		endorsements, err := canonical.Marshal(candidate.Endorsements)
-		require.NoError(t, err)
+		endorsements := mustCanonical(t, candidate.Endorsements)
 		candidate.EndorsementsSHA256 = digest(endorsements)
-		err = VerifyFresh(t.Context(), bytes.NewReader(output), int64(len(output)), verificationFor(t, []PageArtifact{candidate}))
+		err := VerifyFresh(t.Context(), bytes.NewReader(output), int64(len(output)), verificationFor(t, []PageArtifact{candidate}))
 		require.ErrorContains(t, err, "endorsement_layout_conflict")
 	})
 }
@@ -634,13 +625,11 @@ func tinyPNGArtifact(t *testing.T, data []byte) PageArtifact {
 func TestFreshTextUsesDeclaredGeometry(t *testing.T) {
 	a := unicodeArtifact(t)
 	a.Endorsements = []redaction.Endorsement{{Kind: "label", Text: "PUBLIC", FontSHA256: fontSHA256, Color: "#ffffff", Box: redaction.Box{Page: 1, FrameSHA256: a.Page.FrameSHA256, X0: 1000, Y0: 4000, X1: 9000, Y1: 6000}, FontSizeMilliPoints: 8000}}
-	encoded, err := canonical.Marshal(a.Endorsements)
-	require.NoError(t, err)
+	encoded := mustCanonical(t, a.Endorsements)
 	a.EndorsementsSHA256 = digest(encoded)
 	var output bytes.Buffer
 	require.NoError(t, writeFresh(t.Context(), &output, &artifactSequence{pages: []PageArtifact{a}}, PDFWriteOptions{Recipe: qualificationRecipe(), StagingDirectory: t.TempDir(), MaxBytes: qualificationRecipe().MaxStagingBytes}))
-	engine, err := NewPDFium(qualificationRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, qualificationRecipe())
 	defer func() { require.NoError(t, engine.Close()) }()
 	e, ok := engine.(*pdfiumEngine)
 	require.True(t, ok)
@@ -833,15 +822,13 @@ func TestPDFiumSequentialEnginesReuseBacking(t *testing.T) {
 		token := wasmBacking.token
 		wasmBacking.token = make(chan struct{}, 1)
 		t.Cleanup(func() { wasmBacking.token = token })
-		first, err := NewPDFium(qualificationRecipe())
-		require.NoError(t, err)
+		first := mustPDFium(t, qualificationRecipe())
 		defer func() { require.NoError(t, first.Close()) }()
 		e1, ok := first.(*pdfiumEngine)
 		require.True(t, ok)
 		require.NoError(t, e1.withInstance(t.Context(), func(pdfium.Pdfium) error { return nil }))
 		address := &e1.session.memory.buffer[0]
-		second, err := NewPDFium(qualificationRecipe())
-		require.NoError(t, err)
+		second := mustPDFium(t, qualificationRecipe())
 		defer func() { require.NoError(t, second.Close()) }()
 		e2, ok := second.(*pdfiumEngine)
 		require.True(t, ok)
@@ -860,8 +847,7 @@ func TestPDFiumDeniedFilesystemAndCancellation(t *testing.T) {
 	pdf := redactiontest.PDF(t, []string{"synthetic denied filesystem"}, "synthetic")
 	filename := filepath.Join(t.TempDir(), "synthetic.pdf")
 	require.NoError(t, os.WriteFile(filename, pdf, 0600))
-	engine, err := NewPDFium(qualificationRecipe())
-	require.NoError(t, err)
+	engine := mustPDFium(t, qualificationRecipe())
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	e, ok := engine.(*pdfiumEngine)
 	require.True(t, ok)
@@ -872,7 +858,7 @@ func TestPDFiumDeniedFilesystemAndCancellation(t *testing.T) {
 	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = engine.Render(ctx, Source{t.TempDir(),
+	_, err := engine.Render(ctx, Source{t.TempDir(),
 		bytes.NewReader(pdf), int64(len(pdf)), digest(pdf)}, redaction.Page{Number: 1, FrameSHA256: digest([]byte("frame")), Width: 85000, Height: 110000}, qualificationRecipe())
 	require.ErrorIs(t, err, context.Canceled)
 	ctx, cancel = context.WithTimeout(t.Context(), 0)
@@ -975,8 +961,7 @@ func TestFreshEndorsementOccurrencesAndTampering(t *testing.T) {
 	firstBox := redaction.Box{Page: 1, FrameSHA256: a.Page.FrameSHA256, X0: 1000, Y0: 7500, X1: 9000, Y1: 9500}
 	secondBox := redaction.Box{Page: 1, FrameSHA256: a.Page.FrameSHA256, X0: 1000, Y0: 5000, X1: 9000, Y1: 7000}
 	a.Endorsements = []redaction.Endorsement{{Kind: "label", Text: "café", FontSHA256: digest(fontBytes), Color: "#ffffff", Box: firstBox, FontSizeMilliPoints: 8000}, {Kind: "label", Text: "café", FontSHA256: digest(fontBytes), Color: "#ffffff", Box: secondBox, FontSizeMilliPoints: 8000}}
-	encoded, err := canonical.Marshal(a.Endorsements)
-	require.NoError(t, err)
+	encoded := mustCanonical(t, a.Endorsements)
 	a.EndorsementsSHA256 = digest(encoded)
 	var output bytes.Buffer
 	require.NoError(t, writeFresh(t.Context(), &output, &artifactSequence{pages: []PageArtifact{a}}, PDFWriteOptions{Recipe: qualificationRecipe(), StagingDirectory: t.TempDir(), MaxBytes: qualificationRecipe().MaxStagingBytes}))

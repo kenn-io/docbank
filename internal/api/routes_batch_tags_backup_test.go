@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"encoding/json/v2"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -34,9 +33,7 @@ func TestBatchTagReceiptSurvivesPhysicalBackupRestore(t *testing.T) { //nolint:p
 			resp, body := do(t, ts, http.MethodPost, "/api/v1/backup/init", nil, map[string]any{})
 			require.Equal(t, http.StatusOK, resp.StatusCode, body)
 			resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil, map[string]any{"tag": "batch-tag-receipt", "jobs": 1})
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var snapshot api.BackupSnapshot
-			require.NoError(t, json.Unmarshal([]byte(body), &snapshot))
+			snapshot := decodeReply[api.BackupSnapshot](t, http.StatusOK, resp, body)
 			target := filepath.Join(t.TempDir(), "restored")
 			resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/restore/stream", nil,
 				map[string]any{"target": target, "snapshot_id": snapshot.ID, "jobs": 1})

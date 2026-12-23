@@ -84,8 +84,7 @@ func BenchmarkPDFiumRender(b *testing.B) {
 		for _, mode := range benchmarkRuntimeModes {
 			b.Run(tc.name+"/"+mode.name, func(b *testing.B) {
 				withBenchmarkWazeroMode(b, mode)
-				engine, err := NewPDFium(recipe)
-				require.NoError(b, err)
+				engine := mustPDFium(b, recipe)
 				b.Cleanup(func() { require.NoError(b, engine.Close()) })
 
 				staging := b.TempDir()
@@ -96,13 +95,11 @@ func BenchmarkPDFiumRender(b *testing.B) {
 					SHA256:           pdfHash,
 				}
 				// Warm the compilation cache so the loop measures per-page render time.
-				_, err = engine.Render(b.Context(), source, page, recipe)
-				require.NoError(b, err)
+				mustRender(b, engine, source, page, recipe)
 
 				b.ReportAllocs()
 				for b.Loop() {
-					_, err := engine.Render(b.Context(), source, page, recipe)
-					require.NoError(b, err)
+					mustRender(b, engine, source, page, recipe)
 				}
 			})
 		}
@@ -143,12 +140,10 @@ func BenchmarkPDFiumColdRender(b *testing.B) {
 				cache := wazero.NewCompilationCache()
 				wasmCodeWarm.Store(false)
 				ShareCompiledCode(cache, nil)
-				engine, err := NewPDFium(recipe)
-				require.NoError(b, err)
+				engine := mustPDFium(b, recipe)
 				b.StartTimer()
 
-				_, err = engine.Render(b.Context(), source, page, recipe)
-				require.NoError(b, err)
+				mustRender(b, engine, source, page, recipe)
 
 				b.StopTimer()
 				require.NoError(b, engine.Close())

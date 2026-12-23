@@ -19,11 +19,9 @@ func TestExportProfilesAreClosedAndUseDeclaredDialects(t *testing.T) {
 		got, err := ReadExportProfile(want.ID)
 		require.NoError(t, err)
 		assert.Equal(t, want, got)
-		_, err = ReadProfile(got.DAT)
-		require.NoError(t, err)
+		mustReadProfile(t, got.DAT)
 		if got.PageMap != "" {
-			_, err = ReadProfile(got.PageMap)
-			require.NoError(t, err)
+			mustReadProfile(t, got.PageMap)
 		}
 	}
 	for _, id := range []string{"", "export-dat-opt-tiff-v1", "export-dat-pdf-v2", "dat-concordance-v1"} {

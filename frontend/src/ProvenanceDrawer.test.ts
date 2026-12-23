@@ -49,6 +49,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const mountProvenanceDrawer = (props = {}) =>
+  render(ProvenanceDrawer, {
+    session: "session",
+    node,
+    path: "/report.txt",
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+    ...props,
+  });
+
 describe("provenance drawer", () => {
   it("uses authoritative node state and exposes supersession history", async () => {
     const authoritativeNode = {
@@ -58,25 +68,20 @@ describe("provenance drawer", () => {
       revision: 4,
     };
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          node: authoritativeNode,
-          items: [active, older],
-          total: 2,
-          limit: 1000,
-          offset: 0,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+      Response.json({
+        node: authoritativeNode,
+        items: [active, older],
+        total: 2,
+        limit: 1000,
+        offset: 0,
+      }),
     );
     const close = vi.fn();
 
-    render(ProvenanceDrawer, {
+    mountProvenanceDrawer({
       session: "short-lived",
-      node,
       path: "/Reports/quarterly-report.txt",
       onclose: close,
-      onauthfailure: vi.fn(),
     });
 
     expect(await screen.findByText("/Filed/quarterly-report.txt")).toBeTruthy();
@@ -97,30 +102,22 @@ describe("provenance drawer", () => {
 
 it("offers the import ID for command-line imports", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(
-      JSON.stringify({
-        node,
-        items: [
-          {
-            ...active,
-            source_kind: "cli",
-            source_description: '["/imports/report.txt"]',
-            original_path: "/imports/report.txt",
-          },
-        ],
-        total: 1,
-        limit: 1000,
-        offset: 0,
-      }),
-    ),
+    Response.json({
+      node,
+      items: [
+        {
+          ...active,
+          source_kind: "cli",
+          source_description: '["/imports/report.txt"]',
+          original_path: "/imports/report.txt",
+        },
+      ],
+      total: 1,
+      limit: 1000,
+      offset: 0,
+    }),
   );
-  render(ProvenanceDrawer, {
-    session: "session",
-    node,
-    path: "/report.txt",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountProvenanceDrawer();
   expect((await screen.findByRole("button", { name: /^Copy import ID:/ })).textContent).toContain(
     active.ingest_id,
   );
@@ -144,31 +141,23 @@ it.each([
       : {}),
   };
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(
-      JSON.stringify({
-        node,
-        items: [
-          {
-            ...active,
-            source_kind: "url",
-            original_path: "https://example.com/download?id=7",
-            source_description: JSON.stringify(urlFetch),
-            url_fetch: urlFetch,
-          },
-        ],
-        total: 1,
-        limit: 1000,
-        offset: 0,
-      }),
-    ),
+    Response.json({
+      node,
+      items: [
+        {
+          ...active,
+          source_kind: "url",
+          original_path: "https://example.com/download?id=7",
+          source_description: JSON.stringify(urlFetch),
+          url_fetch: urlFetch,
+        },
+      ],
+      total: 1,
+      limit: 1000,
+      offset: 0,
+    }),
   );
-  render(ProvenanceDrawer, {
-    session: "session",
-    node,
-    path: "/filing.pdf",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountProvenanceDrawer({ path: "/filing.pdf" });
   expect(await screen.findByText("Added from URL")).toBeTruthy();
   await fireEvent.click(screen.getByText("Import details"));
   expect(screen.queryByText("Source")).toBeNull();
@@ -199,13 +188,7 @@ it("retries a transient failure and allows one manual attempt", async () => {
     .mockResolvedValueOnce(Response.json({ detail: "Unavailable" }, { status: 500 }))
     .mockResolvedValueOnce(Response.json({ detail: "Unavailable" }, { status: 503 }))
     .mockResolvedValueOnce(Response.json({ node, items: [], total: 0, limit: 1000, offset: 0 }));
-  render(ProvenanceDrawer, {
-    session: "session",
-    node,
-    path: "/report.txt",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountProvenanceDrawer();
   const retry = await screen.findByRole("button", { name: "Try again" });
   expect(fetchMock).toHaveBeenCalledTimes(2);
   await fireEvent.click(retry);
@@ -219,13 +202,7 @@ it("offers recovery after a network error with no message", async () => {
     .mockRejectedValueOnce(new TypeError())
     .mockRejectedValueOnce(new TypeError())
     .mockResolvedValueOnce(Response.json({ node, items: [], total: 0, limit: 1000, offset: 0 }));
-  render(ProvenanceDrawer, {
-    session: "session",
-    node,
-    path: "/report.txt",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountProvenanceDrawer();
   await fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
   expect(await screen.findByText("No source history recorded")).toBeTruthy();
   expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -235,13 +212,7 @@ it("does not retry a permission failure", async () => {
   const fetchMock = vi
     .spyOn(globalThis, "fetch")
     .mockResolvedValue(Response.json({ detail: "Denied" }, { status: 403 }));
-  render(ProvenanceDrawer, {
-    session: "session",
-    node,
-    path: "/report.txt",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountProvenanceDrawer();
   expect((await screen.findByRole("alert")).textContent).toContain("Denied");
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -263,13 +234,7 @@ it("retries interrupted history bodies and recovers on a manual attempt", async 
     .mockResolvedValueOnce(
       Response.json({ node, items: [active], total: 1, limit: 1000, offset: 0 }),
     );
-  render(ProvenanceDrawer, {
-    session: "session",
-    node,
-    path: "/report.txt",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountProvenanceDrawer();
   const retry = await screen.findByRole("button", { name: "Try again" });
   expect(fetchMock).toHaveBeenCalledTimes(2);
   await fireEvent.click(retry);
@@ -279,13 +244,7 @@ it("retries interrupted history bodies and recovers on a manual attempt", async 
 
 it("does not retry malformed source history JSON", async () => {
   const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{"));
-  render(ProvenanceDrawer, {
-    session: "session",
-    node,
-    path: "/report.txt",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountProvenanceDrawer();
   await screen.findByRole("alert");
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   expect(fetchMock).toHaveBeenCalledTimes(1);

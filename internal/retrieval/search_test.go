@@ -28,10 +28,9 @@ func TestSearcherEmbedsQueryOnlyForExplicitSemanticModes(t *testing.T) {
 				Node: store.Node{ID: 5, CurrentVersionID: "version-lexical", Name: "notes.pdf"},
 				Path: "/notes.pdf", EvidenceKind: "node_name", Excerpt: "notes.pdf",
 			}}
-			report, err := searcher.Search(t.Context(), Query{Text: "synthetic query", Mode: mode,
+			report := mustSearch(t, searcher, Query{Text: "synthetic query", Mode: mode,
 				ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 				Authorization: retrievalAuthorization(descriptor)})
-			require.NoError(t, err)
 			if mode == ModeSemantic || mode == ModeHybrid {
 				assert.Equal(t, 1, provider.calls)
 				assert.Equal(t, descriptor.ModelInput.EncodeQuery("synthetic query"), provider.rendered)
@@ -57,11 +56,9 @@ func TestSearcherLexicalModePreservesStoreOrderAndStableEvidence(t *testing.T) {
 			Path: "/notes.pdf", Match: store.SearchMatchContent, EvidenceKind: "rendition_segment",
 			BuildID: "build", SegmentID: "segment", Excerpt: "alpha excerpt"},
 	}}
-	searcher, err := NewSearcher(SearcherConfig{Backend: backend, Owner: "retrieval-test",
+	searcher := mustSearcher(t, SearcherConfig{Backend: backend, Owner: "retrieval-test",
 		LeaseDuration: time.Minute, Clock: time.Now})
-	require.NoError(t, err)
-	report, err := searcher.Search(t.Context(), Query{Text: "alpha", Mode: ModeLexical, Limit: 10})
-	require.NoError(t, err)
+	report := mustSearch(t, searcher, Query{Text: "alpha", Mode: ModeLexical, Limit: 10})
 	assert.Equal(t, ModeLexical, report.ActualMode)
 	require.Len(t, report.Results, 2)
 	assert.Equal(t, int64(4), report.Results[0].Document.NodeID)
@@ -89,16 +86,14 @@ func TestSearcherSemanticUsesExactDescriptorAndExhaustsLeasedGeneration(t *testi
 	resolver := &retrievalResolver{provider: provider}
 	clockCalls := 0
 	start := time.Date(2026, 8, 26, 13, 0, 0, 0, time.UTC)
-	searcher, err := NewSearcher(SearcherConfig{Backend: backend, Encoders: resolver,
+	searcher := mustSearcher(t, SearcherConfig{Backend: backend, Encoders: resolver,
 		Owner: "retrieval-test", LeaseDuration: time.Minute, Clock: func() time.Time {
 			clockCalls++
 			return start.Add(time.Duration(clockCalls) * time.Second)
 		}})
-	require.NoError(t, err)
-	report, err := searcher.Search(t.Context(), Query{Text: "semantic query", Mode: ModeSemantic,
+	report := mustSearch(t, searcher, Query{Text: "semantic query", Mode: ModeSemantic,
 		Limit: 1, ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 		Authorization: retrievalAuthorization(descriptor)})
-	require.NoError(t, err)
 	assert.Equal(t, descriptor, resolver.requested)
 	assert.Equal(t, descriptor.ModelInput.EncodeQuery("semantic query"), provider.rendered)
 	assert.Equal(t, backend.authority.Lease.Generation.SourceManifestChecksum, backend.sourceManifest)
@@ -110,10 +105,9 @@ func TestSearcherSemanticUsesExactDescriptorAndExhaustsLeasedGeneration(t *testi
 	assert.Equal(t, document.EmbeddingInputOriginalFile, report.Results[0].Evidence[0].InputKind)
 	backend.authority.WholeSpace, backend.authority.ANNRows = true, nil
 	backend.neighborCount = 0
-	_, err = searcher.Search(t.Context(), Query{Text: "semantic query", Mode: ModeSemantic,
+	mustSearch(t, searcher, Query{Text: "semantic query", Mode: ModeSemantic,
 		Limit: 1, ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 		Authorization: retrievalAuthorization(descriptor)})
-	require.NoError(t, err)
 	assert.Equal(t, generation.RowCount(), backend.neighborCount)
 }
 
@@ -135,10 +129,9 @@ func TestSearcherRejectsChangedQueryModelInputBeforeProviderOrIndex(t *testing.T
 		Lease:       retrievalLease(generation, 1),
 		ANNRows:     retrievalANNRows(t, generation)}}
 	provider := &retrievalProvider{descriptor: changed, vector: []float32{1, 0}}
-	searcher, err := NewSearcher(SearcherConfig{Backend: backend,
+	searcher := mustSearcher(t, SearcherConfig{Backend: backend,
 		Encoders: &retrievalResolver{provider: provider}, Owner: "retrieval-test",
 		LeaseDuration: time.Minute, Clock: time.Now})
-	require.NoError(t, err)
 	_, err = searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1,
 		ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 		Authorization: retrievalAuthorization(persisted)})
@@ -153,10 +146,9 @@ func TestSearcherHybridUsesRRFWithoutComparingRawScores(t *testing.T) {
 	backend.lexical = []store.ExplainedLexicalCandidate{{Node: store.Node{ID: 8,
 		CurrentVersionID: "version-semantic", Name: "semantic.pdf"}, Path: "/semantic.pdf",
 		Match: store.SearchMatchName, EvidenceKind: "node_name", Excerpt: "semantic.pdf"}}
-	report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeHybrid, Limit: 3,
+	report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeHybrid, Limit: 3,
 		ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 		Authorization: retrievalAuthorization(descriptor)})
-	require.NoError(t, err)
 	assert.Equal(t, ModeHybrid, report.ActualMode)
 	require.Len(t, report.Results, 1)
 	assert.Equal(t, 1, report.Results[0].LexicalRank)
@@ -172,10 +164,9 @@ func TestSearcherRevalidatesTheNameItMatched(t *testing.T) {
 	backend.lexical = []store.ExplainedLexicalCandidate{{Node: store.Node{ID: 8,
 		CurrentVersionID: "version-semantic", Name: "semantic.pdf"}, Path: "/renamed.pdf",
 		Match: store.SearchMatchName, EvidenceKind: "node_name", Excerpt: "semantic.pdf"}}
-	_, err := searcher.Search(t.Context(), Query{Text: "semantic", Mode: ModeHybrid, Limit: 3,
+	mustSearch(t, searcher, Query{Text: "semantic", Mode: ModeHybrid, Limit: 3,
 		ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 		Authorization: retrievalAuthorization(descriptor)})
-	require.NoError(t, err)
 	require.Len(t, backend.revalidated, 1)
 	require.NotEmpty(t, backend.revalidated[0].Evidence)
 	assert.Equal(t, store.SearchEvidenceIdentity{NodeID: 8, ContentVersionID: "version-semantic", Kind: "node_name", NodeName: "semantic.pdf"},
@@ -197,9 +188,8 @@ func TestSearcherAppliesIndependentLaneAndResponseLimits(t *testing.T) {
 					candidate.ContentVersionID = fmt.Sprintf("semantic-%d", index)
 					backend.semantic = append(backend.semantic, candidate)
 				}
-				report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: mode, Limit: limit,
+				report := mustSearch(t, searcher, Query{Text: "query", Mode: mode, Limit: limit,
 					LexicalLimit: 1, VectorLimit: 2, Authorization: retrievalAuthorization(descriptor)})
-				require.NoError(t, err)
 				want := 1
 				if mode == ModeSemantic {
 					want = 2
@@ -235,10 +225,9 @@ func TestSearcherExplicitSemanticModesReportProviderFailureAndCoverage(t *testin
 	})
 	t.Run("optional incomplete", func(t *testing.T) {
 		searcher, _, provider, descriptor := retrievalSearcherFixture(t, false, 2)
-		report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeHybrid, Limit: 3,
+		report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeHybrid, Limit: 3,
 			ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "optional",
 			Authorization: retrievalAuthorization(descriptor)})
-		require.NoError(t, err)
 		assert.Equal(t, ModeHybrid, report.ActualMode)
 		assert.Equal(t, CoverageIncomplete, report.Coverage.State)
 		assert.Equal(t, 1, provider.calls)
@@ -330,10 +319,9 @@ func retrievalSearcherFixture(t *testing.T, required bool, scoped int) (
 			InputGenerationID: "generation", InputID: "input",
 			InputKind: document.EmbeddingInputOriginalFile, Score: 999}}}
 	provider := &retrievalProvider{descriptor: descriptor, vector: []float32{1, 0}}
-	searcher, err := NewSearcher(SearcherConfig{Backend: backend,
+	searcher := mustSearcher(t, SearcherConfig{Backend: backend,
 		Encoders: &retrievalResolver{provider: provider}, Owner: "retrieval-test",
 		LeaseDuration: time.Minute, Clock: time.Now})
-	require.NoError(t, err)
 	return searcher, backend, provider, descriptor
 }
 
@@ -572,9 +560,8 @@ func TestSearcherHybridReportsLaneAndFusionTruncation(t *testing.T) {
 			backend.lexical = []store.ExplainedLexicalCandidate{{
 				Node: store.Node{ID: 5, CurrentVersionID: "version-lexical"}, Path: "/notes.pdf",
 			}}
-			report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeHybrid,
+			report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeHybrid,
 				Limit: test.limit, VectorLimit: 1, Authorization: retrievalAuthorization(descriptor)})
-			require.NoError(t, err)
 			assert.True(t, report.Truncated)
 			assert.Len(t, report.Results, min(test.limit, 2))
 		})
@@ -723,11 +710,9 @@ func TestSearcherWholeSpaceWidensPastFilteredNeighbors(t *testing.T) {
 		return resolution
 	}
 
-	report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+	report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
 		ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 		Authorization: retrievalAuthorization(descriptor)})
-
-	require.NoError(t, err)
 	assert.Equal(t, []int{64, 100}, backend.index.searchLimits, "the first window holds max(4×limit, 64) rows and then doubles, capped at the row count")
 	require.Len(t, backend.resolvedNeighbors, 2)
 	require.Len(t, backend.resolvedNeighbors[1], 36, "the widened page skips the rows already resolved")
@@ -744,11 +729,9 @@ func TestSearcherWholeSpaceStopsWideningBelowMinimumScore(t *testing.T) {
 	}
 	minimum := math.Cos(0.505)
 
-	report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+	report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
 		MinVectorScore: &minimum, ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 		Authorization: retrievalAuthorization(descriptor)})
-
-	require.NoError(t, err)
 	assert.Equal(t, []int{64}, backend.index.searchLimits, "rows below the minimum end the search without widening")
 	require.Len(t, backend.resolvedNeighbors, 1)
 	assert.Len(t, backend.resolvedNeighbors[0], 51, "only rows 0 through 50 reach the minimum score")
@@ -765,11 +748,9 @@ func TestSearcherWholeSpaceReportsTruncationAtSearchLimit(t *testing.T) {
 		return store.SemanticSearchResolution{NextNeighbor: len(neighbors)}
 	}
 
-	report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+	report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
 		ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 		Authorization: retrievalAuthorization(descriptor)})
-
-	require.NoError(t, err)
 	assert.Equal(t, []int{64, 70}, backend.index.searchLimits, "widening stops at the index's search limit")
 	require.Len(t, backend.resolvedNeighbors, 2)
 	assert.Len(t, backend.resolvedNeighbors[1], 6, "the capped window still skips resolved rows")
@@ -812,11 +793,9 @@ func TestSearcherWholeSpaceReportsTruncationWhenOneDocumentFillsFirstWindow(t *t
 			return resolution
 		}
 
-		report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+		report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
 			ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 			Authorization: retrievalAuthorization(descriptor)})
-
-		require.NoError(t, err)
 		require.Len(t, report.Results, 1)
 		assert.Equal(t, doc1.NodeID, report.Results[0].Document.NodeID)
 		assert.True(t, report.Truncated, "doc2 at row 64 must mark the 1-document page truncated")
@@ -838,11 +817,9 @@ func TestSearcherWholeSpaceReportsTruncationWhenOneDocumentFillsFirstWindow(t *t
 			return resolution
 		}
 
-		report, err := searcher.Search(t.Context(), Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
+		report := mustSearch(t, searcher, Query{Text: "query", Mode: ModeSemantic, Limit: 1, VectorLimit: 1,
 			ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required",
 			Authorization: retrievalAuthorization(descriptor)})
-
-		require.NoError(t, err)
 		require.Len(t, report.Results, 1)
 		assert.Equal(t, doc1.NodeID, report.Results[0].Document.NodeID)
 		assert.False(t, report.Truncated, "exhausting all rows for the only document must report complete")

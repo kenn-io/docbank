@@ -19,18 +19,13 @@ func TestDuplicatesFindsOnlyLiveCurrentContent(t *testing.T) {
 	replacementHash := fakeHash("22")
 	singleHash := fakeHash("23")
 
-	firstRun, err := s.BeginIngest(ctx, "cli", "First synthetic import")
-	require.NoError(t, err)
-	first, err := s.IngestFileExact(ctx, firstRun, s.RootID(), "first.txt",
+	firstRun := mustIngestRun(t, s, "cli", "First synthetic import")
+	first := mustIngestExact(t, s, firstRun, s.RootID(), "first.txt",
 		duplicateHash, 12, "text/plain", "/synthetic/first.txt", "")
-	require.NoError(t, err)
-	secondRun, err := s.BeginIngest(ctx, "cli", "Second synthetic import")
-	require.NoError(t, err)
-	second, err := s.IngestFileExact(ctx, secondRun, s.RootID(), "second.txt",
+	secondRun := mustIngestRun(t, s, "cli", "Second synthetic import")
+	second := mustIngestExact(t, s, secondRun, s.RootID(), "second.txt",
 		duplicateHash, 12, "text/plain", "/synthetic/second.txt", "")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "single.txt", singleHash, 7, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "single.txt", singleHash, 7, "text/plain")
 
 	page, err := s.Duplicates(ctx, 10, 0)
 	require.NoError(t, err)
@@ -48,9 +43,8 @@ func TestDuplicatesFindsOnlyLiveCurrentContent(t *testing.T) {
 	}
 
 	historicalVersion := second.CurrentVersionID
-	second, _, err = s.ReplaceContent(ctx, second.ID, second.Revision,
+	second, _ = mustReplace(t, s, second.ID, second.Revision,
 		replacementHash, 7, "text/plain")
-	require.NoError(t, err)
 	page, err = s.Duplicates(ctx, 10, 0)
 	require.NoError(t, err)
 	assert.Empty(t, page.Items)
@@ -62,15 +56,13 @@ func TestDuplicatesFindsOnlyLiveCurrentContent(t *testing.T) {
 	assert.Equal(t, 2, total, "the historical content lookup remains unchanged")
 	assert.Contains(t, duplicateReferenceVersionIDs(refs), historicalVersion)
 
-	_, _, err = s.ReplaceContent(ctx, second.ID, second.Revision,
+	mustReplace(t, s, second.ID, second.Revision,
 		duplicateHash, 12, "text/plain")
-	require.NoError(t, err)
 	page, err = s.Duplicates(ctx, 10, 0)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 
-	_, _, err = s.Trash(ctx, first.ID, first.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, first.ID, first.Revision)
 	page, err = s.Duplicates(ctx, 10, 0)
 	require.NoError(t, err)
 	assert.Empty(t, page.Items)
@@ -86,10 +78,8 @@ func TestDuplicateGroupByHashUsesExactLiveCurrentRelation(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	hash := fakeHash("1234")
-	first, err := s.CreateFile(ctx, s.RootID(), "exact-a.txt", hash, 12, "text/plain")
-	require.NoError(t, err)
-	second, err := s.CreateFile(ctx, s.RootID(), "exact-b.txt", hash, 12, "text/plain")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "exact-a.txt", hash, 12, "text/plain")
+	second := mustFile(t, s, s.RootID(), "exact-b.txt", hash, 12, "text/plain")
 
 	group, err := s.DuplicateGroupByHash(ctx, hash, 12)
 	require.NoError(t, err)
@@ -109,23 +99,19 @@ func TestDuplicateReferencesKeepCurrentVersionMetadata(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	hash := fakeHash("74")
-	first, err := s.CreateFile(ctx, s.RootID(), "original.txt", hash, 12, "text/plain")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "original.txt", hash, 12, "text/plain")
 	original := first.CurrentVersionID
 	require.NoError(t, s.RecordVerifiedBlobChecksum(ctx, BlobChecksumRecord{
 		BlobSHA256: hash, MD5: "0123456789abcdef0123456789abcdef",
 	}))
-	first, _, err = s.ReplaceContent(ctx, first.ID, first.Revision,
+	first, _ = mustReplace(t, s, first.ID, first.Revision,
 		fakeHash("75"), 20, "application/pdf")
-	require.NoError(t, err)
 	first, version, _, err := s.RevertContent(ctx, first.ID, first.Revision, original)
 	require.NoError(t, err)
 	parent, err := s.MkdirAll(ctx, "/nested/review")
 	require.NoError(t, err)
-	first, _, err = s.Move(ctx, first.ID, parent.ID, "renamed.txt", first.Revision)
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "second.txt", hash, 12, "text/plain")
-	require.NoError(t, err)
+	first = mustMove(t, s, first.ID, parent.ID, "renamed.txt", first.Revision)
+	mustFile(t, s, s.RootID(), "second.txt", hash, 12, "text/plain")
 
 	group, err := s.DuplicateGroupByHash(ctx, hash, 12)
 	require.NoError(t, err)
@@ -142,10 +128,8 @@ func TestDuplicateCollectionPreviewCountsAtLimit(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	hash := fakeHash("34")
-	first, err := s.CreateFile(ctx, s.RootID(), "first.txt", hash, 12, "text/plain")
-	require.NoError(t, err)
-	second, err := s.CreateFile(ctx, s.RootID(), "second.txt", hash, 12, "text/plain")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "first.txt", hash, 12, "text/plain")
+	second := mustFile(t, s, s.RootID(), "second.txt", hash, 12, "text/plain")
 	all := make([]DuplicateCollection, 0)
 	for _, count := range []int{0, 1, 16, 17, 33} {
 		t.Run(fmt.Sprintf("memberships=%d", count), func(t *testing.T) {
@@ -194,11 +178,9 @@ func TestDuplicateReferencesExposeActiveOperationalCollections(t *testing.T) {
 
 	primary, err := s.BeginIngestWithLabel(ctx, "cli", "Primary import", new("Primary"))
 	require.NoError(t, err)
-	first, err := s.IngestFileExact(ctx, primary, s.RootID(), "first.txt",
+	first := mustIngestExact(t, s, primary, s.RootID(), "first.txt",
 		hash, 8, "text/plain", "/synthetic/first.txt", "")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "second.txt", hash, 8, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "second.txt", hash, 8, "text/plain")
 
 	// Repeated facts in one run and membership in another run each remain one
 	// displayed collection.
@@ -209,8 +191,7 @@ func TestDuplicateReferencesExposeActiveOperationalCollections(t *testing.T) {
 
 	// A superseded operational membership disappears and its active correction
 	// replaces it. Caller-supplied embedded provenance never becomes a collection.
-	superseded, err := s.BeginIngest(ctx, "cli", "Superseded import")
-	require.NoError(t, err)
+	superseded := mustIngestRun(t, s, "cli", "Superseded import")
 	addCollectionMembership(t, s, superseded, first.ID, "/synthetic/old.txt", nil)
 	var prior string
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT identity FROM provenance
@@ -254,13 +235,10 @@ func TestDuplicateReferencesAndCollectionsAreBounded(t *testing.T) {
 	nodes := make([]Node, 17)
 	otherNodes := make([]Node, 17)
 	for index := range nodes {
-		var err error
-		nodes[index], err = s.CreateFile(ctx, s.RootID(), fmt.Sprintf("copy-%02d.txt", index),
+		nodes[index] = mustFile(t, s, s.RootID(), fmt.Sprintf("copy-%02d.txt", index),
 			hash, 5, "text/plain")
-		require.NoError(t, err)
-		otherNodes[index], err = s.CreateFile(ctx, s.RootID(), fmt.Sprintf("other-%02d.bin", index),
+		otherNodes[index] = mustFile(t, s, s.RootID(), fmt.Sprintf("other-%02d.bin", index),
 			fakeHash("55"), 9, "application/octet-stream")
-		require.NoError(t, err)
 	}
 
 	base := time.Date(2026, time.September, 11, 12, 0, 0, 0, time.UTC)
@@ -268,19 +246,15 @@ func TestDuplicateReferencesAndCollectionsAreBounded(t *testing.T) {
 	tied := base.Add(2 * time.Nanosecond).Format(timestampLayout)
 	later := base.Add(3 * time.Nanosecond).Format(timestampLayout)
 	for _, node := range nodes {
-		_, err := s.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=? WHERE id=?`, later, node.ID)
-		require.NoError(t, err)
+		mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id=?`, later, node.ID)
 	}
-	_, err := s.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=? WHERE id=?`, early, nodes[2].ID)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=? WHERE id IN (?,?)`,
+	mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id=?`, early, nodes[2].ID)
+	mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id IN (?,?)`,
 		tied, nodes[1].ID, nodes[3].ID)
-	require.NoError(t, err)
 
 	collectionIDs := make([]string, 17)
 	for index := range collectionIDs {
-		run, err := s.BeginIngest(ctx, "cli", fmt.Sprintf("Synthetic collection %02d", index))
-		require.NoError(t, err)
+		run := mustIngestRun(t, s, "cli", fmt.Sprintf("Synthetic collection %02d", index))
 		addCollectionMembership(t, s, run, nodes[2].ID,
 			fmt.Sprintf("/synthetic/source-%02d.txt", index), nil)
 		collectionIDs[index] = run.ID()
@@ -331,9 +305,8 @@ func TestDuplicatesPagesGroupsByHashWithExactTotals(t *testing.T) {
 		run, err := s.BeginIngestWithLabel(ctx, "cli", "Synthetic group", label)
 		require.NoError(t, err)
 		for replica := range index + 2 {
-			node, err := s.CreateFile(ctx, s.RootID(),
+			node := mustFile(t, s, s.RootID(),
 				fmt.Sprintf("group-%d-copy-%d.txt", index, replica), hash, int64(index+1), "text/plain")
-			require.NoError(t, err)
 			if replica == 0 {
 				addCollectionMembership(t, s, run, node.ID, "/synthetic/source.txt", nil)
 				memberships[node.ID] = DuplicateCollection{ID: run.ID(), Label: label}

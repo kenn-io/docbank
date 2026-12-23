@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,55 +9,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/jobs"
-	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/store"
 )
-
-func TestStartProcessingJobsRegistersEmailWithoutRenditionRuntime(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	layout := home.Layout{Root: root}
-	require.NoError(t, layout.Ensure())
-	catalog, err := store.Open(t.Context(), layout.DBPath())
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-	ctx, cancel := context.WithCancel(context.Background())
-	supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
-	t.Cleanup(func() {
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer shutdownCancel()
-		require.NoError(t, supervisor.Shutdown(shutdownCtx))
-		cancel()
-	})
-	err = startProcessingJobs(
-		supervisor, catalog, blobs, layout.BlobTmpDir(),
-		processing.NewRenditionRuntimeRegistry(), api.NewOperationGate(), slog.Default(),
-	)
-	require.NoError(t, err)
-	var names []string
-	for _, job := range supervisor.Snapshot() {
-		names = append(names, job.Name)
-	}
-	require.Contains(t, names, "extract:email")
-	require.NotContains(t, names, "process:renditions")
-}
 
 func TestDaemonProcessesEmailWithoutExternalRenditionProvider(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "message.eml", "Content-Type: text/plain; charset=utf-8\r\n\r\ndaemonemailmarker")
-	_, err := runCLI(t, "add", source, "--dest", "/mail")
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/mail")
 	settleDaemon(t)
-	out, err := runCLI(t, "search", "daemonemailmarker")
-	require.NoError(t, err)
+	out := mustCLI(t, "search", "daemonemailmarker")
 	require.Contains(t, out, "/mail/message.eml")
 }
 

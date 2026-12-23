@@ -45,8 +45,7 @@ func TestSavedQueryBackupRoundTripPreservesEveryFieldAndKind(t *testing.T) {
 		"saved definitions must export in deterministic ID order",
 	)
 
-	target := newTestStore(t)
-	require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	target := restoreMetadata(t, exported.Bytes())
 	gotQuery, err := target.SavedQueryByID(ctx, queryRecord.ID)
 	require.NoError(t, err)
 	assert.Equal(t, queryRecord, gotQuery)
@@ -54,9 +53,8 @@ func TestSavedQueryBackupRoundTripPreservesEveryFieldAndKind(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, highlightRecord, gotHighlight)
 
-	var restored bytes.Buffer
-	require.NoError(t, target.ExportMetadata(ctx, &restored))
-	assert.Equal(t, exported.Bytes(), restored.Bytes())
+	restored := exportMetadata(t, target)
+	assert.Equal(t, exported.Bytes(), restored)
 }
 
 func TestSavedQueryMetadataImportRejectsMalformedOrCollidingAuthorityTransactionally(t *testing.T) {
@@ -66,8 +64,7 @@ func TestSavedQueryMetadataImportRejectsMalformedOrCollidingAuthorityTransaction
 	require.NoError(t, err)
 	second, err := source.CreateSavedQuery(t.Context(), "second", "", SavedQueryKindHighlightSet, []byte(savedHighlightPayload))
 	require.NoError(t, err)
-	var valid bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &valid))
+	valid := exportMetadata(t, source)
 
 	firstPayload := base64.StdEncoding.EncodeToString(first.Payload)
 	oversizedPayload := base64.StdEncoding.EncodeToString(oversizedSavedQueryPayload())
@@ -140,7 +137,7 @@ func TestSavedQueryMetadataImportRejectsMalformedOrCollidingAuthorityTransaction
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			target := newTestStore(t)
-			err := target.ImportMetadata(t.Context(), strings.NewReader(test.mutate(valid.String())))
+			err := target.ImportMetadata(t.Context(), strings.NewReader(test.mutate(string(valid))))
 			require.Error(t, err)
 			rows, total, listErr := target.SavedQueries(t.Context(), "", 10, 0)
 			require.NoError(t, listErr)
@@ -202,10 +199,9 @@ func TestSavedQueryFutureTimestampRemainsPortableAfterEdit(t *testing.T) {
 			created, err := source.CreateSavedQuery(t.Context(), "future", "before",
 				SavedQueryKindQuery, []byte(`{"text":"future"}`))
 			require.NoError(t, err)
-			var exported bytes.Buffer
-			require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+			exported := exportMetadata(t, source)
 			futureMetadata := mutateSavedQueryMetadataRecord(
-				t, exported.String(), created.ID, func(line []byte) []byte {
+				t, string(exported), created.ID, func(line []byte) []byte {
 					mutated := bytes.ReplaceAll(line, []byte(created.CreatedAt), []byte(future))
 					require.NotEqual(t, string(line), string(mutated))
 					return mutated
@@ -225,14 +221,13 @@ func TestSavedQueryFutureTimestampRemainsPortableAfterEdit(t *testing.T) {
 			updated, err := target.UpdateSavedQuery(t.Context(), imported.ID, imported.Revision,
 				SavedQueryPatch{Description: new("after")})
 			require.NoError(t, err)
-			var afterEdit bytes.Buffer
-			require.NoError(t, target.ExportMetadata(t.Context(), &afterEdit))
+			afterEdit := exportMetadata(t, target)
 			assert.Equal(t, future, updated.CreatedAt)
 			assert.Equal(t, future, updated.UpdatedAt)
 			assert.Equal(t, int64(2), updated.Revision)
 
 			restored := newTestStoreWithDriver(t, test.driver)
-			require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(afterEdit.Bytes())))
+			require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(afterEdit)))
 			roundTripped, err := restored.SavedQueryByID(t.Context(), updated.ID)
 			require.NoError(t, err)
 			assert.Equal(t, updated, roundTripped)
@@ -263,12 +258,10 @@ func mutateSavedQueryMetadataRecord(
 func TestSavedQueryMetadataImportAcceptsOldBackupWithNoDefinitions(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
-	var oldBackup bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &oldBackup))
-	assert.NotContains(t, oldBackup.String(), `"type":"saved_query"`)
+	oldBackup := exportMetadata(t, source)
+	assert.NotContains(t, string(oldBackup), `"type":"saved_query"`)
 
-	target := newTestStore(t)
-	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(oldBackup.Bytes())))
+	target := restoreMetadata(t, oldBackup)
 	rows, total, err := target.SavedQueries(t.Context(), "", 10, 0)
 	require.NoError(t, err)
 	assert.Zero(t, total)
@@ -278,13 +271,12 @@ func TestSavedQueryMetadataImportAcceptsOldBackupWithNoDefinitions(t *testing.T)
 func TestSavedQueryImportRequiresPristineSavedAuthority(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
-	var metadata bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &metadata))
+	metadata := exportMetadata(t, source)
 
 	target := newTestStore(t)
 	_, err := target.CreateSavedQuery(t.Context(), "existing", "", SavedQueryKindQuery, []byte(`{"text":"existing"}`))
 	require.NoError(t, err)
-	err = target.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes()))
+	err = target.ImportMetadata(t.Context(), bytes.NewReader(metadata))
 	require.ErrorContains(t, err, "not pristine")
 }
 
@@ -317,8 +309,7 @@ func TestSavedQueryCurrentSchemaRejectsMissingAuthorityTable(t *testing.T) {
 				dbPath := filepath.Join(t.TempDir(), "docbank.db")
 				s, err := Open(t.Context(), dbPath, test.driver)
 				require.NoError(t, err)
-				_, err = s.db.ExecContext(t.Context(), `DROP TABLE `+table)
-				require.NoError(t, err)
+				mustExec(t, s.db, `DROP TABLE `+table)
 				require.NoError(t, s.Close())
 
 				reopened, err := Open(t.Context(), dbPath, test.driver)

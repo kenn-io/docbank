@@ -39,10 +39,8 @@ func checkSealCollectionSnapshotFreezesExactVersion(t *testing.T, newStore func(
 	body := []byte("Synthetic document A")
 	hash := sha256.Sum256(body)
 	encodedHash := hex.EncodeToString(hash[:])
-	node, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", encodedHash, int64(len(body)), "text/plain")
-	require.NoError(t, err)
-	version, err := s.ContentVersionByID(t.Context(), node.CurrentVersionID)
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "a.txt", encodedHash, int64(len(body)), "text/plain")
+	version := mustVersion(t, s, node.CurrentVersionID)
 	id, err := newUUIDv4()
 	require.NoError(t, err)
 	occurrence := strings.Repeat("a", 32)
@@ -102,21 +100,18 @@ func checkSnapshotSourceCollectionsFreezeMembership(t *testing.T, newStore func(
 	s := newStore(t)
 	body := []byte("Synthetic collection document")
 	hash := sha256.Sum256(body)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "source.txt", hex.EncodeToString(hash[:]), int64(len(body)), "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "source.txt", hex.EncodeToString(hash[:]), int64(len(body)), "text/plain")
 	first, err := newUUIDv4()
 	require.NoError(t, err)
 	second, err := newUUIDv4()
 	require.NoError(t, err)
 	for _, collectionID := range []string{first, second} {
-		_, err = s.db.ExecContext(t.Context(), `INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES($1,$2,$3,$4)`,
+		mustExec(t, s.db, `INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES($1,$2,$3,$4)`,
 			collectionID, nowRFC3339(), "file", "Synthetic collection")
-		require.NoError(t, err)
 		provenanceID, idErr := newUUIDv4()
 		require.NoError(t, idErr)
-		_, err = s.db.ExecContext(t.Context(), `INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES($1,$2,$3,$4)`,
+		mustExec(t, s.db, `INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES($1,$2,$3,$4)`,
 			provenanceID, node.ID, collectionID, "source.txt")
-		require.NoError(t, err)
 	}
 	snapshotID, err := newUUIDv4()
 	require.NoError(t, err)
@@ -158,8 +153,7 @@ func checkSnapshotSourceCollectionsFreezeMembership(t *testing.T, newStore func(
 
 	replacement := []byte("Replaced")
 	replacementHash := sha256.Sum256(replacement)
-	_, _, err = s.ReplaceContent(t.Context(), node.ID, node.Revision, hex.EncodeToString(replacementHash[:]), int64(len(replacement)), "text/plain")
-	require.NoError(t, err)
+	mustReplace(t, s, node.ID, node.Revision, hex.EncodeToString(replacementHash[:]), int64(len(replacement)), "text/plain")
 	request.SourceCollectionIDs = []string{first}
 	_, err = s.SealCollectionSnapshot(t.Context(), request)
 	require.ErrorIs(t, err, ErrPackageConflict)
@@ -174,8 +168,7 @@ func checkSnapshotValidationReportsFirstFailureInMemberOrder(t *testing.T, newSt
 	s := newStore(t)
 	members := make([]CollectionSnapshotMember, 4)
 	for i := range members {
-		node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("member-%d.pdf", i), fakeHash(fmt.Sprintf("a%d", i)), int64(100+i), "application/pdf")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), fmt.Sprintf("member-%d.pdf", i), fakeHash(fmt.Sprintf("a%d", i)), int64(100+i), "application/pdf")
 		occurrence := fmt.Sprintf("%032x", i+1)
 		native := CollectionSnapshotRepresentation{OccurrenceID: occurrence, Role: "native", Status: roleAvailable, TextAuthority: "none",
 			ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: node.Size,
@@ -189,8 +182,7 @@ func checkSnapshotValidationReportsFirstFailureInMemberOrder(t *testing.T, newSt
 			SourcePageCount: 2, SelectedPDFSHA256: node.BlobHash,
 			Representations: []CollectionSnapshotRepresentation{image, missing, native}}
 	}
-	other, err := s.CreateFile(t.Context(), s.RootID(), "other.pdf", fakeHash("b1"), 100, "application/pdf")
-	require.NoError(t, err)
+	other := mustFile(t, s, s.RootID(), "other.pdf", fakeHash("b1"), 100, "application/pdf")
 	validate := func(members []CollectionSnapshotMember) (int, error) {
 		q := &membershipCountingQuerier{metadataQuerier: s.db}
 		err := validateSnapshotMembersTx(t.Context(), q, SnapshotSealRequest{Members: members}, s.postgresSchema != "")
@@ -252,8 +244,7 @@ func checkSnapshotSelectedPagesUseVerifiedFullPDF(t *testing.T, newStore func(*t
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "eight.pdf", fakeHash("a1"), 123, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "eight.pdf", fakeHash("a1"), 123, "application/pdf")
 	source := document.PageSource{VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: 123}
 	pages := []int{1, 2, 3, 4, 5, 6, 7, 8}
 	operationID, err := newUUIDv4()
