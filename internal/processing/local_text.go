@@ -286,7 +286,7 @@ func candidateRefusal(candidates []targetCandidate) error {
 	if len(reasons) > 0 {
 		return &LocalTextRetainedError{Reasons: reasons}
 	}
-	return ErrProfileNotConfigured
+	return ErrNothingToMove
 }
 
 // reviewTarget prepares each affected recipe before approving or saving the choice.

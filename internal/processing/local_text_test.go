@@ -1065,6 +1065,13 @@ func TestLocalTextReportLanes(t *testing.T) {
 		require.Len(t, report.Lanes, 1)
 		require.False(t, report.Lanes[0].Moves)
 		require.Equal(t, "text stays with its provider", report.Lanes[0].Reason)
+
+		// With nothing to move and nothing to keep, name the first step.
+		setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
+			return nil, nil, ErrProfileNotConfigured
+		}
+		_, err = setup.PlanTarget(t.Context(), target)
+		require.ErrorIs(t, err, ErrNothingToMove)
 	})
 	t.Run("new profile", func(t *testing.T) {
 		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))

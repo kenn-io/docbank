@@ -22,6 +22,8 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/blobtest"
+	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -332,6 +334,69 @@ func TestContentVersionByteRanges(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// A store that cannot be reached is not damaged content, so no read route may
+// answer with an internal error.
+func TestContentReadsReportDisconnectedStore(t *testing.T) {
+	t.Parallel()
+	dir, namespaces := t.TempDir(), t.TempDir()
+	var secondary store.BlobStore
+	var bindings map[string]config.StoreBindingConfig
+	var blobs *blob.Store
+	withSecondary := func(d *api.Deps) {
+		if bindings == nil {
+			var secondaries []store.BlobStore
+			secondaries, bindings = blobtest.Secondaries(t, d.Store, namespaces,
+				blob.EnsureFilesystemNamespace, blob.NewFilesystemBackend, "archive")
+			secondary = secondaries[0]
+		}
+		registry := blob.NewRegistry(t.Context(), d.Store.VaultID(), bindings, []blob.StoreSpec{{
+			ID: secondary.ID, Kind: secondary.Kind, Role: secondary.Role, Lifecycle: secondary.Lifecycle,
+			Binding: secondary.Binding, OwnershipEpoch: secondary.OwnershipEpoch,
+		}})
+		opened, err := blob.NewWithOptions(store.NewPackCatalog(d.Store),
+			filepath.Join(d.VaultRoot, "blobs"), blob.Options{Registry: registry})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, opened.Close()) })
+		blobs, d.Blobs = opened, opened
+	}
+	ts, s := newTestServerAt(t, dir, withSecondary)
+	node := createFileWithContent(t, ts, s, "/remote.txt", "remote content")
+	plan, err := s.PlanPlacement(t.Context(), store.PlacementRequest{
+		TargetNodeID: node.ID, SourceStoreID: s.PrimaryBlobStoreID(),
+		DestinationStoreID: secondary.ID, RetireSource: true,
+	})
+	require.NoError(t, err)
+	planJSON, err := json.Marshal(plan)
+	require.NoError(t, err)
+	requestJSON, err := json.Marshal(plan.Request)
+	require.NoError(t, err)
+	operation, err := s.CreateStorageOperation(t.Context(), store.StorageOperationCreate{
+		Kind: "place", RequestDigest: plan.Digest, RequestJSON: string(requestJSON),
+		PlanJSON: string(planJSON), TotalObjects: int64(len(plan.Hashes)),
+	})
+	require.NoError(t, err)
+	require.NoError(t, (blob.PlacementRunner{Metadata: s.Store, Blobs: blobs}).Run(t.Context(), operation.ID))
+	require.NoError(t, os.Rename(filepath.Join(namespaces, "archive"), filepath.Join(namespaces, "away")))
+	// A daemon that starts without the drive cannot open the store at all.
+	ts, _ = newTestServerAt(t, dir, withSecondary)
+
+	content := fmt.Sprintf("/api/v1/nodes/%d/content", node.ID)
+	for name, read := range map[string]func() (*http.Response, string){
+		"content": func() (*http.Response, string) { return get(t, ts, content, nil) },
+		"byte range": func() (*http.Response, string) {
+			return get(t, ts, content, map[string]string{"Range": "bytes=0-1"})
+		},
+		"verify": func() (*http.Response, string) {
+			return do(t, ts, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/verify", node.ID),
+				map[string]string{"If-Match": fmt.Sprintf("%q", strconv.FormatInt(node.Revision, 10))}, nil)
+		},
+	} {
+		resp, body := read()
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, "%s: %s", name, body)
+		assert.Contains(t, body, `"code":"store_unavailable"`, name)
 	}
 }
 

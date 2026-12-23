@@ -1082,7 +1082,8 @@ Age previews report their evaluated cutoff. Because wall-clock aging does not
 advance a node revision, a later `--older-than ... --run` can also select
 versions that crossed the same age boundary after the preview. To execute the
 exact previewed set, pass its candidate IDs back through repeated `--version`
-flags. Explicit-ID requests accept at most 1,000 IDs; when applying a larger
+flags. The text preview lists the first 100 candidate IDs; `--json` lists all of
+them. Explicit-ID requests accept at most 1,000 IDs; when applying a larger
 exact set, re-read the node revision between batches.
 
 Pruning removes version records without reclaiming disk space. Human and JSON
