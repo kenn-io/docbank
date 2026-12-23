@@ -11,6 +11,8 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,7 +22,6 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/store"
-	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -316,6 +317,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		return err
 	}
 	var stager *packageStager
+	var inputs [][]packageFileInput
 	committed, gaps := 0, 0
 	committedDocuments := make(map[string]bool, len(manifest.Records))
 	for index, record := range manifest.Records {
@@ -335,20 +337,14 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 			// Receipts form a prefix. Queue the remaining files in the order importRecord consumes them.
 			if stager == nil {
 				stager = &packageStager{worker: w, job: job, run: run, resolver: resolver, volumes: volumes, destination: packageDir}
-				for _, r := range manifest.Records[index:] {
+				inputs = make([][]packageFileInput, len(manifest.Records))
+				for i := index; i < len(manifest.Records); i++ {
+					r := manifest.Records[i]
 					id := store.PackageOccurrenceID(pkg.PackageID, keys[r.DocID])
-					for i := range r.Files {
-						stager.enqueue(id, i, &r.Files[i])
-					}
-					pages := pagesByDocument[r.DocID]
-					for i := range pages {
-						if pages[i].File.Role != "produced_pdf" {
-							stager.enqueue(id, len(r.Files)+i, &pages[i].File)
-						}
-					}
+					inputs[i] = stager.enqueue(id, r, pagesByDocument[r.DocID])
 				}
 			}
-			receipt, err = w.importRecord(ctx, job, pkg, stager,
+			receipt, err = w.importRecord(ctx, job, pkg, stager, inputs[index],
 				record, manifest.Mapping, pagesByDocument[record.DocID], index, key, occurrence,
 				keys, familyIDs[record.DocID], work.AcceptPartial, work.IndexSuppliedText, profile.Encoding)
 		}
@@ -760,7 +756,7 @@ func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, pack
 }
 
 func (w *PackageImportWorker) importRecord(ctx context.Context, job store.PackageImportJob, pkg store.Package,
-	stager *packageStager, record loadfile.Record, mapping loadfile.Mapping, pages []packageImageFile, ordinal int, key, occurrence string,
+	stager *packageStager, files []packageFileInput, record loadfile.Record, mapping loadfile.Mapping, pages []packageImageFile, ordinal int, key, occurrence string,
 	keys map[string]string, familyID string, acceptPartial, indexSuppliedText bool, encoding string,
 ) (store.PackageImportReceipt, error) {
 	raw, err := canonical.Marshal(record)
@@ -789,18 +785,24 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		member.ParentOccurrenceID = store.PackageOccurrenceID(pkg.PackageID, parentKey)
 	}
 	var gaps []string
-	for index, ref := range record.Files {
-		if ref.Role == "" {
+	for i := range files {
+		input := &files[i]
+		ref := *input.ref
+		representation := store.CollectionSnapshotRepresentation{OccurrenceID: occurrence,
+			Role: ref.Role, Ordinal: input.ordinal, Status: "omitted", TextAuthority: "none",
+			VerifiedPageCount: ref.VerifiedPageCount}
+		if input.page != nil {
+			representation.Role = "page_image"
+			representation.PageNumber = input.page.Image.PageOrdinal
+			representation.VerifiedPageCount = 0
+		} else if ref.Role == "" {
 			return store.PackageImportReceipt{}, store.ErrPackageConflict
 		}
-		representation := store.CollectionSnapshotRepresentation{OccurrenceID: occurrence,
-			Role: ref.Role, Ordinal: index, Status: "omitted", TextAuthority: "none",
-			VerifiedPageCount: ref.VerifiedPageCount}
 		if ref.Status == "missing" {
 			representation.Status = "missing"
 			gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 		} else if ref.Status == packageStateAvailable {
-			staged, absent, stageErr := stager.next(ctx, occurrence, representation.Ordinal)
+			staged, absent, stageErr := stager.next(ctx, input)
 			if stageErr != nil {
 				return store.PackageImportReceipt{}, stageErr
 			}
@@ -813,56 +815,19 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				representation.BlobSHA256 = staged.Version.BlobHash
 				representation.Size = staged.Version.Size
 				representation.MediaType = staged.Version.MimeType
-				if member.ContentVersionID == "" || ref.Role == "produced_pdf" && ref.VerifiedPageCount > 0 ||
-					ref.Role == "native" && member.SourcePageCount == 0 {
+				if member.ContentVersionID == "" || representation.Role == "produced_pdf" && ref.VerifiedPageCount > 0 ||
+					representation.Role == "native" && member.SourcePageCount == 0 {
 					member.NodeID = staged.Node.ID
 					member.ContentVersionID = staged.Version.ID
 					member.BlobSHA256 = staged.Version.BlobHash
 					member.Size = staged.Version.Size
 					member.DocumentKind = packageImportDocumentKind(ref)
-					if ref.VerifiedPageCount > 0 && member.DocumentKind == "pdf" {
+					if input.page != nil {
+						member.DocumentKind = "image"
+					} else if ref.VerifiedPageCount > 0 && member.DocumentKind == "pdf" {
 						member.SourcePageCount = ref.VerifiedPageCount
 						member.SelectedPDFSHA256 = staged.Version.BlobHash
 					}
-				}
-			}
-		} else if ref.Status != "" {
-			representation.Status = "unavailable"
-			gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
-		}
-		member.Representations = append(member.Representations, representation)
-	}
-	for index, page := range pages {
-		ref := page.File
-		if ref.Role == "produced_pdf" {
-			continue
-		}
-		representation := store.CollectionSnapshotRepresentation{OccurrenceID: occurrence,
-			Role: "page_image", Ordinal: len(record.Files) + index, PageNumber: page.Image.PageOrdinal,
-			Status: "omitted", TextAuthority: "none"}
-		if ref.Status == "missing" {
-			representation.Status = "missing"
-			gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
-		} else if ref.Status == packageStateAvailable {
-			staged, absent, stageErr := stager.next(ctx, occurrence, representation.Ordinal)
-			if stageErr != nil {
-				return store.PackageImportReceipt{}, stageErr
-			}
-			if absent {
-				representation.Status = "missing"
-				gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
-			} else {
-				representation.Status = packageStateAvailable
-				representation.ContentVersionID = staged.Version.ID
-				representation.BlobSHA256 = staged.Version.BlobHash
-				representation.Size = staged.Version.Size
-				representation.MediaType = staged.Version.MimeType
-				if member.ContentVersionID == "" {
-					member.NodeID = staged.Node.ID
-					member.ContentVersionID = staged.Version.ID
-					member.BlobSHA256 = staged.Version.BlobHash
-					member.Size = staged.Version.Size
-					member.DocumentKind = "image"
 				}
 			}
 		} else if ref.Status != "" {
@@ -978,10 +943,11 @@ type packageFileInput struct {
 	occurrence string
 	ordinal    int
 	ref        *loadfile.FileRef
+	page       *packageImageFile
 }
 
 type stagedPackageFile struct {
-	packageFileInput
+	*packageFileInput
 	written   blob.WriteReceipt
 	mediaType string
 	receipt   store.ContentWriteReceipt
@@ -996,17 +962,29 @@ type packageStager struct {
 	resolver    *loadfile.Resolver
 	volumes     map[string]loadfile.Volume
 	destination store.Node
-	pending     []packageFileInput
+	pending     []*packageFileInput
 	ready       []stagedPackageFile
 }
 
-func (s *packageStager) enqueue(occurrence string, ordinal int, ref *loadfile.FileRef) {
-	if ref.Status == packageStateAvailable {
-		s.pending = append(s.pending, packageFileInput{occurrence, ordinal, ref})
+func (s *packageStager) enqueue(occurrence string, record loadfile.Record, pages []packageImageFile) []packageFileInput {
+	files := make([]packageFileInput, 0, len(record.Files)+len(pages))
+	for i := range record.Files {
+		files = append(files, packageFileInput{occurrence: occurrence, ordinal: i, ref: &record.Files[i]})
 	}
+	for i := range pages {
+		if pages[i].File.Role != "produced_pdf" {
+			files = append(files, packageFileInput{occurrence: occurrence, ordinal: len(record.Files) + i, ref: &pages[i].File, page: &pages[i]})
+		}
+	}
+	for i := range files {
+		if files[i].ref.Status == packageStateAvailable {
+			s.pending = append(s.pending, &files[i])
+		}
+	}
+	return files
 }
 
-func (s *packageStager) next(ctx context.Context, occurrence string, ordinal int) (store.ContentWriteReceipt, bool, error) {
+func (s *packageStager) next(ctx context.Context, input *packageFileInput) (store.ContentWriteReceipt, bool, error) {
 	if len(s.ready) == 0 {
 		n := min(packageFileBatchSize, len(s.pending))
 		if n == 0 {
@@ -1028,7 +1006,7 @@ func (s *packageStager) next(ctx context.Context, occurrence string, ordinal int
 		}
 	}
 	file := &s.ready[0]
-	if file.occurrence != occurrence || file.ordinal != ordinal {
+	if file.packageFileInput != input {
 		return store.ContentWriteReceipt{}, false, store.ErrPackageConflict
 	}
 	s.ready = s.ready[1:]
@@ -1036,16 +1014,21 @@ func (s *packageStager) next(ctx context.Context, occurrence string, ordinal int
 }
 
 func (s *packageStager) stage(ctx context.Context) {
-	var group errgroup.Group
-	group.SetLimit(packageFileBatchSize)
+	var group sync.WaitGroup
 	for i := range s.ready {
 		f := &s.ready[i]
-		group.Go(func() error {
-			f.err = s.save(ctx, f)
-			return nil // Surface errors in input order, after earlier records commit.
-		})
+		group.Go(func() { f.err = s.save(ctx, f) })
 	}
-	_ = group.Wait()
+	group.Wait()
+	// The resolver reports open failures, including descriptor exhaustion, as unsafe references.
+	// Retry those and explicit descriptor errors after all concurrent writers have closed their files.
+	for i := range s.ready {
+		f := &s.ready[i]
+		if f.absent || errors.Is(f.err, syscall.EMFILE) {
+			f.absent = false
+			f.err = s.save(ctx, f)
+		}
+	}
 	// A durable write can match an earlier file even if its own manifest or close check failed.
 	created := make(map[string]blob.WriteReceipt)
 	for i := range s.ready {

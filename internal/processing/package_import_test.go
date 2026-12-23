@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -889,6 +890,31 @@ func TestPackageImportPagesAcrossGroups(t *testing.T) {
 		}
 		require.Equal(t, []int{33, 1}[i], pages)
 	}
+}
+
+func TestPackageImportRetriesDescriptorExhaustion(t *testing.T) {
+	env := newPackageImportTestEnv(t, 2, false)
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	var a, b atomic.Int32
+	worker.openSource = func(r *loadfile.Resolver, v loadfile.Volume, name string) (*loadfile.PackageFile, error) {
+		switch name {
+		case "A.txt":
+			if a.Add(1) == 1 {
+				return nil, loadfile.ErrUnsafeReference
+			}
+		case "B.txt":
+			if b.Add(1) == 1 {
+				return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EMFILE}
+			}
+		}
+		return r.Open(v, name)
+	}
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, 2, mustPackage(t, env).MemberCount)
+	require.EqualValues(t, 2, a.Load())
+	require.EqualValues(t, 2, b.Load())
 }
 
 func TestPackageImportLaterPublisherRestoresMissingAuthority(t *testing.T) {
