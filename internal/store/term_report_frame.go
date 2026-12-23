@@ -157,8 +157,8 @@ func (s *Store) MaterializeTermReportFrame(
 					return fmt.Errorf("document %d date evidence: %w", info.identity.NodeID, err)
 				}
 			}
-			switch {
-			case generation.ID == "":
+			switch generation.ID {
+			case "":
 				if err := readTermReportNativeText(ctx, q, info, i, budget, textBudget, &frame, postgres); err != nil {
 					return fmt.Errorf("document %d native text: %w", info.identity.NodeID, err)
 				}
@@ -507,10 +507,7 @@ func readTermReportRendition(ctx context.Context, q metadataQuerier, info termRe
 		return nil
 	}
 	// Keep SQLite on this version's heads instead of scanning the generation for each document.
-	join := "JOIN"
-	if !postgres {
-		join = "CROSS JOIN"
-	}
+	join := orderedSQLiteJoin(postgres)
 	query := `SELECT h.profile_fingerprint,h.attachment_id,a.build_id,b.source_sha256,b.markdown_checksum,
  x.artifact_id,x.blob_hash,x.size,x.checksum
  FROM rendition_heads h
