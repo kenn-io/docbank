@@ -284,7 +284,12 @@ func TestPackageRecordLabelsKeepReceivedAndAssignedProvenanceSeparate(t *testing
 
 func TestPackageImportWorkerReclaimsInterruptedImportOnStartup(t *testing.T) {
 	t.Parallel()
-	env := buildPackageImportFixture(t, sqlitePackageImportCatalog, 1, false, false, false, "", nil)
+	checkPackageImportWorkerReclaimsInterruptedImportOnStartup(t, sqlitePackageImportCatalog)
+}
+
+func checkPackageImportWorkerReclaimsInterruptedImportOnStartup(t *testing.T, openCatalog openPackageImportCatalog) {
+	t.Helper()
+	env := buildPackageImportFixture(t, openCatalog, 1, false, false, false, "", nil)
 	cfg := env.config()
 	_, err := env.Catalog.ClaimPackageImportJob(t.Context(), cfg.Owner, 5*time.Minute)
 	require.NoError(t, err)

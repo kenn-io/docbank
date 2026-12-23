@@ -294,18 +294,7 @@ func (s *Store) PackageImportProgress(ctx context.Context, packageID string) (_ 
 	return progress, tx.Commit()
 }
 
-// RequeuePackageImportJobs fences claims left by a previous instance of the
-// exclusive worker. Keep committed receipts so the next claim resumes in place.
-func (s *Store) RequeuePackageImportJobs(ctx context.Context, worker string) error {
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE package_import_jobs SET state='queued',epoch=epoch+1,
-			claim_owner=NULL,lease_expires_at=NULL,token='',updated_at=$1
-			WHERE state='running' AND claim_owner=$2`, nowRFC3339(), storedString(s.postgresSchema != "", worker))
-		return err
-	})
-}
-
-// ClaimPackageImportJob atomically replaces an expired lease with a new epoch.
+// ClaimPackageImportJob claims queued jobs, jobs with expired leases, and the worker's own running jobs.
 func (s *Store) ClaimPackageImportJob(ctx context.Context, worker string, lease time.Duration) (PackageImportJob, error) {
 	if worker == "" || len(worker) > 256 || lease < time.Second || lease > time.Hour {
 		return PackageImportJob{}, ErrPackageConflict
@@ -315,8 +304,8 @@ func (s *Store) ClaimPackageImportJob(ctx context.Context, worker string, lease 
 		now := nowRFC3339()
 		var id string
 		err := tx.QueryRowContext(ctx, `SELECT id FROM package_import_jobs
-			WHERE state='queued' OR state='running' AND lease_expires_at<=$1
-			ORDER BY id LIMIT 1`, now).Scan(&id)
+			WHERE state='queued' OR state='running' AND (lease_expires_at<=$1 OR claim_owner=$2)
+			ORDER BY id LIMIT 1`, now, storedString(s.postgresSchema != "", worker)).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
