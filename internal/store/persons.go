@@ -873,7 +873,11 @@ var personWordStartPostgres = func() string {
 }()
 
 func (s *Store) peopleJoin() string {
-	if s.postgresSchema != "" {
+	return orderedSQLiteJoin(s.postgresSchema != "")
+}
+
+func orderedSQLiteJoin(postgres bool) string {
+	if postgres {
 		return "JOIN"
 	}
 	return "CROSS JOIN"

@@ -11,12 +11,14 @@ import (
 	"mime"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/html/charset"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/emailmime"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -92,19 +94,11 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 			if _, err := source.Seek(0, io.SeekStart); err != nil {
 				return err
 			}
-			if err := s.stageBlob(ctx, source, request.SHA256, request.Size); err != nil {
-				return err
-			}
 			for _, a := range decoded.Artifacts() {
-				reader, err := decoded.OpenArtifact(ctx, a.PartPath, string(a.Reference.Role))
-				if err != nil {
-					return err
-				}
-				stageErr := s.stageBlob(ctx, reader, a.Reference.SHA256, a.Reference.Size)
-				if err = errors.Join(stageErr, reader.Close()); err != nil {
-					return err
-				}
 				p.Email.Artifacts = append(p.Email.Artifacts, store.EmailPartArtifactRecord{PartPath: a.PartPath, Role: string(a.Reference.Role), BlobSHA256: a.Reference.SHA256, Size: a.Reference.Size})
+			}
+			if err := s.stageMessage(ctx, source, decoded, request, p.Email.Artifacts); err != nil {
+				return err
 			}
 			if commit != nil {
 				return s.Store.CommitMailboxOccurrence(ctx, commit.job.ID, commit.job.Claim, commit.occurrence, &p)
@@ -116,11 +110,58 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 	})
 	return receipt, err
 }
-func (s *Service) stageBlob(ctx context.Context, r io.Reader, hash string, size int64) error {
-	wr, err := s.Blobs.WriteDetailedContext(ctx, io.LimitReader(r, size+1))
-	if err != nil {
-		return err
+
+// Overlap durable file writes, but record receipts and report errors in MIME order.
+func (s *Service) stageMessage(ctx context.Context, source io.Reader, decoded *emailmime.Result, request store.MailboxTransferRequest, artifacts []store.EmailPartArtifactRecord) error {
+	parts := []store.EmailPartArtifactRecord{{BlobSHA256: request.SHA256, Size: request.Size}}
+	seen := map[string]bool{request.SHA256: true}
+	for _, part := range artifacts {
+		if !seen[part.BlobSHA256] {
+			seen[part.BlobSHA256] = true
+			parts = append(parts, part)
+		}
 	}
+	const batchSize = 8
+	for len(parts) > 0 {
+		var wg sync.WaitGroup
+		var receipts [batchSize]blob.WriteReceipt
+		var writeErr, closeErr [batchSize]error
+		batch := parts[:min(batchSize, len(parts))]
+		for i, part := range batch {
+			wg.Go(func() {
+				r := source
+				if part.PartPath != "" {
+					reader, err := decoded.OpenArtifact(ctx, part.PartPath, part.Role)
+					if err != nil {
+						writeErr[i] = err
+						return
+					}
+					defer func() { closeErr[i] = reader.Close() }()
+					r = reader
+				}
+				receipts[i], writeErr[i] = s.Blobs.WriteDetailedContext(ctx, io.LimitReader(r, part.Size+1))
+			})
+		}
+		wg.Wait()
+		var first error
+		for i, part := range batch {
+			err := writeErr[i]
+			if err == nil {
+				err = s.recordBlob(ctx, receipts[i], part.BlobSHA256, part.Size)
+			}
+			if first == nil {
+				first = errors.Join(err, closeErr[i])
+			}
+		}
+		if first != nil {
+			return first
+		}
+		parts = parts[len(batch):]
+	}
+	return nil
+}
+
+func (s *Service) recordBlob(ctx context.Context, wr blob.WriteReceipt, hash string, size int64) error {
 	enc, err := wr.EncodingName()
 	if err != nil {
 		return err

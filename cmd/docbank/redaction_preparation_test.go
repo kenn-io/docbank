@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json/v2"
 	"image"
 	"os"
 	"os/exec"
@@ -149,17 +148,10 @@ func downloadRedactionSource(t *testing.T, original []byte) ([]byte, document.Pa
 	waitForDaemon(t, vault)
 	input := filepath.Join(t.TempDir(), "source.pdf")
 	require.NoError(t, os.WriteFile(input, original, 0o600))
-	_, err := runCLI(t, "add", input, "--dest", "/inbox", "--json")
-	require.NoError(t, err)
-	statJSON, err := runCLI(t, "stat", "/inbox/source.pdf", "--json")
-	require.NoError(t, err)
-	var node api.Node
-	require.NoError(t, json.Unmarshal([]byte(statJSON), &node))
+	mustCLI(t, "add", input, "--dest", "/inbox", "--json")
+	node := cliJSON[api.Node](t, "stat", "/inbox/source.pdf", "--json")
 	output := filepath.Join(t.TempDir(), "downloaded.pdf")
-	getJSON, err := runCLI(t, "get", "/inbox/source.pdf", output, "--json")
-	require.NoError(t, err)
-	var receipt getReceipt
-	require.NoError(t, json.Unmarshal([]byte(getJSON), &receipt))
+	receipt := cliJSON[getReceipt](t, "get", "/inbox/source.pdf", output, "--json")
 	require.Equal(t, node.ID, receipt.NodeID)
 	require.Equal(t, node.CurrentVersionID, receipt.VersionID)
 	require.Equal(t, node.BlobHash, receipt.BlobHash)

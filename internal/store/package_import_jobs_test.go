@@ -63,8 +63,7 @@ func checkAdmitPackageImportPublishesIngestPackageAndJobAtomically(t *testing.T,
 	t.Parallel()
 	s := newStore(t)
 	request := validPackageRequest(t, s)
-	run, err := s.BeginIngest(t.Context(), "package:loadfile", "synthetic-package")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "package:loadfile", "synthetic-package")
 	request.SnapshotID = ""
 	request.Direction = packageDirectionReceived
 	request.State = "importing"
@@ -118,8 +117,7 @@ func checkAdmitPackageImportPublishesIngestPackageAndJobAtomically(t *testing.T,
 	_, err = s.AdmitPackageImport(t.Context(), run, request, competing)
 	require.ErrorIs(t, err, ErrPackageConflict)
 
-	retryRun, err := s.BeginIngest(t.Context(), "package:loadfile", "synthetic-package")
-	require.NoError(t, err)
+	retryRun := mustIngestRun(t, s, "package:loadfile", "synthetic-package")
 	retryPackage := request
 	retryPackage.PackageID, err = newUUIDv4()
 	require.NoError(t, err)
@@ -181,9 +179,8 @@ func checkPackageImportLeaseReclaimInvalidatesEarlierToken(t *testing.T, newStor
 	require.NoError(t, err)
 	first, err := s.ClaimPackageImportJob(t.Context(), "worker-one", time.Minute)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE package_import_jobs SET lease_expires_at=$1 WHERE id=$2`,
+	mustExec(t, s.db, `UPDATE package_import_jobs SET lease_expires_at=$1 WHERE id=$2`,
 		"2000-01-01T00:00:00Z", first.ID)
-	require.NoError(t, err)
 	second, err := s.ClaimPackageImportJob(t.Context(), "worker-two", time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, first.ID, second.ID)
@@ -497,8 +494,7 @@ func TestPackageImportRejectsInvalidStoredFailureCode(t *testing.T) {
 	_, err := s.AdmitPackageImport(t.Context(), run, pkg, request)
 	require.NoError(t, err)
 	for _, tc := range []struct{ state, code string }{{"queued", PackageImportSourceChanged}, {"failed", "unknown"}} {
-		_, err = s.db.ExecContext(t.Context(), `UPDATE package_import_jobs SET state=$1,failure_code=$2`, tc.state, tc.code)
-		require.NoError(t, err)
+		mustExec(t, s.db, `UPDATE package_import_jobs SET state=$1,failure_code=$2`, tc.state, tc.code)
 		_, err = s.PackageImportJob(t.Context(), request.Owner, request.OperationID)
 		require.ErrorIs(t, err, ErrPackageConflict)
 	}
@@ -533,10 +529,8 @@ func TestPackageImportJobSurvivesMetadataRestoreWithoutLease(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, packageJobRunning, claimed.State)
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, s)
+	restored := restoreMetadata(t, exported)
 
 	job, err := restored.PackageImportJob(t.Context(), request.Owner, request.OperationID)
 	require.NoError(t, err)
@@ -576,16 +570,13 @@ func checkPackageImportDiscardRepairsOrRetainsPhotoAssets(t *testing.T, newStore
 			image, err := s.IngestFileExact(t.Context(), run, s.RootID(), "synthetic.jpg",
 				fakeHash("pkg-photo"), 1, "image/jpeg", "synthetic.jpg", "")
 			require.NoError(t, err)
-			tag, err := s.CreateTag(t.Context(), "imported")
-			require.NoError(t, err)
+			tag := mustTag(t, s, "imported")
 			for _, id := range []int64{original.ID, image.ID, s.RootID()} {
-				_, err = s.AssignTag(t.Context(), tag.ID, id, UnconditionalRev)
-				require.NoError(t, err)
+				mustAssignTag(t, s, tag.ID, id, UnconditionalRev)
 			}
 			_, before, err := s.VaultChanges(t.Context(), "", 500)
 			require.NoError(t, err)
-			asset, err := s.PhotoAssetForNode(t.Context(), image.ID)
-			require.NoError(t, err)
+			asset := mustAssetOf(t, s, image.ID)
 			if outcome == "checkout-pinned" {
 				_, _, _, err = s.CreatePhotoCheckout(t.Context(), PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 				require.NoError(t, err)
@@ -616,12 +607,10 @@ func checkPackageImportDiscardRepairsOrRetainsPhotoAssets(t *testing.T, newStore
 			var purges int
 			require.NoError(t, s.db.QueryRowContext(t.Context(),
 				`SELECT COUNT(*) FROM photo_change_receipts WHERE asset_id=$1 AND operation='purge'`, asset.ID).Scan(&purges))
-			repaired, err := s.PhotoAssetByID(t.Context(), asset.ID)
-			require.NoError(t, err)
+			repaired := mustAsset(t, s, asset.ID)
 			if outcome == "checkout-pinned" {
 				require.Equal(t, asset, repaired)
-				_, err := s.NodeByID(t.Context(), image.ID)
-				require.NoError(t, err)
+				mustNode(t, s, image.ID)
 				require.Zero(t, purges)
 				return
 			}

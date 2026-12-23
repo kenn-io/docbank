@@ -12,8 +12,7 @@ import (
 
 func seedWatchRebind(t *testing.T, s *Store, ref, name string) Node {
 	t.Helper()
-	run, err := s.BeginIngest(t.Context(), "watch", "notes")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "watch", "notes")
 	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), name,
 		fakeHash("a1"), 5, "text/plain", ref, "")
 	require.NoError(t, err)
@@ -25,8 +24,7 @@ func TestRebindWatchedSourcePreservesHistoryAndAdoptsAtCurrentRef(t *testing.T) 
 	s := newTestStore(t)
 	ctx := t.Context()
 	node := seedWatchRebind(t, s, "draft.md", "draft.md")
-	edited, _, err := s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("b2"), 6, "text/plain")
-	require.NoError(t, err)
+	edited, _ := mustReplace(t, s, node.ID, node.Revision, fakeHash("b2"), 6, "text/plain")
 	rebound, err := s.RebindWatchedSource(ctx, "notes", "draft.md", "notes/final.md", node.ID)
 	require.NoError(t, err)
 	assert.Equal(t, edited, rebound)
@@ -42,10 +40,8 @@ func TestRebindWatchedSourcePreservesHistoryAndAdoptsAtCurrentRef(t *testing.T) 
 	var original string
 	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT original_path FROM provenance WHERE node_id=?`, node.ID).Scan(&original))
 	assert.Equal(t, "draft.md", original)
-	var snapshot bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &snapshot))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(snapshot.Bytes())))
+	snapshot := exportMetadata(t, s)
+	restored := restoreMetadata(t, snapshot)
 	require.NoError(t, restored.ValidateMetadata(ctx))
 	restoredCursors, err := restored.PushCursors(ctx, "notes", "", 10)
 	require.NoError(t, err)
@@ -93,8 +89,7 @@ func TestRebindWatchedSourceRejectsOwnersAndDestinationConflicts(t *testing.T) {
 			_, _, err = s.AcceptPush(t.Context(), PushSource{Name: "notes", Ref: "other.md"},
 				PushContent{RunID: testRunID(t), ParentPath: "/", Name: "pushed.md", Hash: fakeHash("c3"), Size: 7, MIMEType: "text/plain"})
 			require.NoError(t, err)
-			_, err = s.db.ExecContext(t.Context(), `UPDATE push_sources SET source_ref='notes/final.md' WHERE push_name='notes' AND source_ref='other.md'`)
-			require.NoError(t, err)
+			mustExec(t, s.db, `UPDATE push_sources SET source_ref='notes/final.md' WHERE push_name='notes' AND source_ref='other.md'`)
 		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,28 +130,30 @@ func TestReboundWatchPathReuseAndBackupRemainValid(t *testing.T) {
 	ctx := t.Context()
 	seedInitialAuditAuthority(t, s, s.RootID())
 	original := seedWatchRebind(t, s, "draft.md", "draft.md")
-	manual, _, err := s.ReplaceContent(ctx, original.ID, original.Revision, fakeHash("b2"), 6, "text/plain")
-	require.NoError(t, err)
-	_, err = s.RebindWatchedSource(ctx, "notes", "draft.md", "notes/final.md", original.ID)
+	manual, _ := mustReplace(t, s, original.ID, original.Revision, fakeHash("b2"), 6, "text/plain")
+	_, err := s.RebindWatchedSource(ctx, "notes", "draft.md", "notes/final.md", original.ID)
 	require.NoError(t, err)
 	parent, err := s.MkdirAll(ctx, "/organized")
 	require.NoError(t, err)
-	_, _, err = s.Move(ctx, original.ID, parent.ID, "moved.md", UnconditionalRev)
-	require.NoError(t, err)
+	mustMove(t, s, original.ID, parent.ID, "moved.md", UnconditionalRev)
 	reused := seedWatchRebind(t, s, "draft.md", "draft.md")
 	assert.NotEqual(t, original.ID, reused.ID)
+	updated, _, _, err := s.SyncWatchedContent(ctx, "notes", "draft.md", fakeHash("c3"), 7, "text/plain", true)
+	require.NoError(t, err)
 	require.NoError(t, s.ValidateMetadata(ctx))
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
+	exported := exportMetadata(t, s)
 	snapshot, err := s.BeginMetadataSnapshot(ctx)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, snapshot.Close()) }()
 	var backup bytes.Buffer
 	require.NoError(t, snapshot.ExportBackup(ctx, &backup))
-	for _, data := range [][]byte{exported.Bytes(), backup.Bytes()} {
-		restored := newTestStore(t)
-		require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(data)))
+	for _, data := range [][]byte{exported, backup.Bytes()} {
+		restored := restoreMetadata(t, data)
 		require.NoError(t, restored.ValidateMetadata(ctx))
+		pending, err := restored.PendingWatchImports(ctx, "notes")
+		require.NoError(t, err)
+		require.Len(t, pending, 1)
+		assert.Equal(t, updated.CurrentVersionID, pending[0].CurrentVersionID)
 		cursors, err := restored.PushCursors(ctx, "notes", "", 10)
 		require.NoError(t, err)
 		require.Len(t, cursors, 2)
@@ -177,14 +174,14 @@ func TestWatchProvenanceOneOwnerCannotHaveConflictingOriginalPaths(t *testing.T)
 	s := newTestStore(t)
 	ctx := t.Context()
 	node := seedWatchRebind(t, s, "draft.md", "draft.md")
-	run, err := s.BeginIngest(ctx, "watch", "notes")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "watch", "notes")
 	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		if _, err := s.ensureIngestRunTx(ctx, tx, run); err != nil {
 			return err
 		}
 		fact := metadataProvenance{Type: metadataProvenanceType, NodeID: node.ID,
 			IngestID: run.ID(), OriginalPath: "different.md"}
+		var err error
 		fact.Identity, err = provenanceIdentity(fact)
 		if err != nil {
 			return err
@@ -193,7 +190,7 @@ func TestWatchProvenanceOneOwnerCannotHaveConflictingOriginalPaths(t *testing.T)
 			fact.Identity, fact.NodeID, fact.IngestID, fact.OriginalPath)
 		return err
 	}))
-	err = validateWatchSourceRelations(ctx, s.db)
+	err := validateWatchSourceRelations(ctx, s.db)
 	require.ErrorContains(t, err, "conflicting original paths")
 }
 
@@ -204,10 +201,9 @@ func TestRenamedWatchMetadataRejectsForgedOwner(t *testing.T) {
 	node := seedWatchRebind(t, s, "draft.md", "draft.md")
 	_, err := s.RebindWatchedSource(ctx, "notes", "draft.md", "final.md", node.ID)
 	require.NoError(t, err)
-	var data bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &data))
+	data := exportMetadata(t, s)
 	var forged bytes.Buffer
-	for line := range bytes.SplitSeq(bytes.TrimSpace(data.Bytes()), []byte{'\n'}) {
+	for line := range bytes.SplitSeq(bytes.TrimSpace(data), []byte{'\n'}) {
 		var record metadataWatchSource
 		if json.Unmarshal(line, &record) == nil && record.Type == metadataWatchSourceType {
 			record.WatchName = "forged"
@@ -246,8 +242,7 @@ func TestRebindWatchedSourceDoesNotRequireRevisionAdvance(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	node := seedWatchRebind(t, s, "draft.md", "draft.md")
-	_, err := s.db.ExecContext(t.Context(), `UPDATE nodes SET revision=9223372036854775807 WHERE id=?`, node.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE nodes SET revision=9223372036854775807 WHERE id=?`, node.ID)
 	rebound, err := s.RebindWatchedSource(t.Context(), "notes", "draft.md", "final.md", node.ID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(9223372036854775807), rebound.Revision)

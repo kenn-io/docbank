@@ -18,8 +18,7 @@ import (
 func TestStatCLIInspectsLiveAndTrashedNodes(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "record.txt", "inspectable content")
-	_, err := runCLI(t, "add", source, "--dest", "/archive")
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/archive")
 
 	c, err := daemonconn.Ensure(context.Background())
 	require.NoError(t, err)
@@ -28,8 +27,7 @@ func TestStatCLIInspectsLiveAndTrashedNodes(t *testing.T) {
 	require.NoError(t, err)
 	selector := formatNodeSelector(node.ID)
 
-	out, err := runCLI(t, "stat", "/archive/record.txt")
-	require.NoError(t, err, out)
+	out := mustCLI(t, "stat", "/archive/record.txt")
 	assert.Contains(t, out, "selector:  "+selector)
 	assert.Contains(t, out, "state:     live")
 	assert.Contains(t, out, `path:      "/archive/record.txt"`)
@@ -39,24 +37,18 @@ func TestStatCLIInspectsLiveAndTrashedNodes(t *testing.T) {
 	assert.Contains(t, out, "md5:       "+node.MD5)
 	assert.Contains(t, out, "mime:      \"text/plain; charset=utf-8\"")
 
-	out, err = runCLI(t, "stat", selector, "--json")
-	require.NoError(t, err, out)
-	var got api.Node
-	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	got := cliJSON[api.Node](t, "stat", selector, "--json")
 	// The metadata worker may publish between the first stat and this read.
 	node.SourceMetadata = got.SourceMetadata
 	assert.Equal(t, *node, got)
 
-	_, err = runCLI(t, "rm", selector)
-	require.NoError(t, err)
-	out, err = runCLI(t, "stat", selector)
-	require.NoError(t, err, out)
+	mustCLI(t, "rm", selector)
+	out = mustCLI(t, "stat", selector)
 	assert.Contains(t, out, "state:     trashed")
 	assert.NotContains(t, out, "path:")
 	assert.Contains(t, out, "trashed:")
 
-	out, err = runCLI(t, "stat", selector, "--json")
-	require.NoError(t, err, out)
+	out = mustCLI(t, "stat", selector, "--json")
 	got = api.Node{}
 	require.NoError(t, json.Unmarshal([]byte(out), &got))
 	assert.NotEmpty(t, got.TrashedAt)
@@ -66,11 +58,9 @@ func TestStatCLIInspectsLiveAndTrashedNodes(t *testing.T) {
 func TestStatCLIShowsEmbeddedSourceMetadata(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "report.pdf", statMetadataPDF())
-	_, err := runCLI(t, "add", source, "--dest", "/archive")
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/archive")
 	settleDaemon(t)
-	out, err := runCLI(t, "stat", "/archive/report.pdf")
-	require.NoError(t, err)
+	out := mustCLI(t, "stat", "/archive/report.pdf")
 	assert.Contains(t, out, `"Synthetic report"`)
 	assert.Regexp(t, `metadata:\s+source-metadata/v1`, out)
 	assert.Regexp(t, `page_count:\s+2`, out)

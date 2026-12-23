@@ -44,8 +44,7 @@ func TestJobsPauseResumeAndConcurrency(t *testing.T) {
 		{[]string{"resume", "derive:visual-previews"}, "paused=false concurrency=3"},
 		{[]string{"concurrency", "photo_import", "1"}, "paused=false concurrency=1"},
 	} {
-		out, err := runCLI(t, append([]string{"jobs"}, step.args...)...)
-		require.NoError(t, err)
+		out := mustCLI(t, append([]string{"jobs"}, step.args...)...)
 		assert.Contains(t, out, step.want)
 	}
 	_, err := runCLI(t, "jobs", "concurrency", "derive:visual-previews", "0")

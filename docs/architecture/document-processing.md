@@ -46,7 +46,8 @@ rejects any descriptor or trust-boundary drift. The same checks apply to
 `document/pdftext` and `docbank-pdftext-rendition/v1`, with byte and page limits
 bound into the descriptor. Its sealed `PDFTextOnly` inspection policy admits
 opaque image streams and external references while keeping parser bounds, and
-the PDF text provider releases PDFium's shared lease after each page.
+the PDF text provider releases PDFium's shared lease after about a second of reading,
+or after the page in progress if that takes longer.
 Omission-only partial PDFs retain normalized evidence and a canonical
 frontmatter envelope with an empty body; verified-empty reads require that
 exact envelope's size and checksum. Unknown adapters remain unavailable.
@@ -155,8 +156,10 @@ heads.
 
 After that first migration, a terminal failure from the current plain-text
 extractor remains completed work; restarting or publishing another document's
-text does not queue it again. Missing results still need extraction, queued
-retries keep their schedule, and derivative purge suppressions still apply.
+text does not queue it again. The exception is a failure recorded by an earlier
+release because the file wasn't UTF-8, which a restart queues again. Missing
+results still need extraction, queued retries keep their schedule, and
+derivative purge suppressions still apply.
 When nothing needs publication or repair, opening the vault avoids reading and
 rebuilding all cached text.
 

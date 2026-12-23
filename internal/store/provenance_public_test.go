@@ -12,8 +12,7 @@ func TestNodeProvenanceReturnsStableBoundedHistory(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	ingest, err := s.BeginIngest(ctx, "cli", "/synthetic/import")
-	require.NoError(t, err)
+	ingest := mustIngestRun(t, s, "cli", "/synthetic/import")
 	node, added, err := s.IngestFile(ctx, ingest, s.RootID(), "report.txt",
 		fakeHash("origin"), 6, "text/plain", "/synthetic/report.txt", "2026-01-02T03:04:05Z")
 	require.NoError(t, err)
@@ -65,8 +64,7 @@ func TestNodeProvenanceReturnsStableBoundedHistory(t *testing.T) {
 	assert.Equal(t, originalIdentity, older.Items[0].Identity)
 	assert.False(t, older.Items[0].Active)
 
-	trashed, _, err := s.Trash(ctx, node.ID, node.Revision)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, node.ID, node.Revision)
 	page, err = s.NodeProvenance(ctx, trashed.ID, 10, 0)
 	require.NoError(t, err)
 	assert.Empty(t, page.Path)

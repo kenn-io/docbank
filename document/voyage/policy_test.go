@@ -16,8 +16,7 @@ import (
 
 func testPolicy(t *testing.T) voyage.Policy {
 	t.Helper()
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy()})
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy()})
 	return policy
 }
 
@@ -143,8 +142,7 @@ func TestAuthorizeFailsClosed(t *testing.T) {
 
 func TestManifestValidationAndStrictDecoding(t *testing.T) {
 	policy := testPolicy(t)
-	manifest, err := voyagetest.SyntheticManifest(policy)
-	require.NoError(t, err)
+	manifest := mustManifest(t, policy)
 
 	var encoded bytes.Buffer
 	require.NoError(t, voyage.EncodeCapabilityManifest(&encoded, manifest))

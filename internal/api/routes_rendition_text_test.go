@@ -153,10 +153,7 @@ func TestRenditionTextHTTPResolvesAndStreamsOneVerifiedExactArtifact(t *testing.
 	t.Parallel()
 	var cfg config.Config
 	ts, s := newTestServer(t, func(d *api.Deps) { renditionTextConfig(d); cfg = d.Cfg })
-	sourceHash, sourceSize, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("%PDF-1.4 synthetic source"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.pdf", sourceHash, sourceSize, "application/pdf")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "synthetic.pdf", "%PDF-1.4 synthetic source", "application/pdf")
 	fixture := publishRenditionTextFixture(t, s, cfg, node)
 	observed := map[string]any{
 		"configuration": "configured", "profile_fingerprint": fixture.profile.Fingerprint,
@@ -216,10 +213,7 @@ func TestRenditionTextHTTPExactRendition(t *testing.T) {
 		cfg = d.Cfg
 		configureLoomManualTestService(t, nil)(d)
 	})
-	sourceHash, sourceSize, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("%PDF-1.4 synthetic source"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.pdf", sourceHash, sourceSize, "application/pdf")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "synthetic.pdf", "%PDF-1.4 synthetic source", "application/pdf")
 	fixture := publishRenditionTextFixture(t, s, cfg, node)
 	observed := map[string]any{
 		"configuration": "configured", "profile_fingerprint": fixture.profile.Fingerprint,
@@ -243,9 +237,7 @@ func TestRenditionTextHTTPExactRendition(t *testing.T) {
 	resp, encoded = do(t, ts, http.MethodPost, "/api/v1/renditions/windows", nil,
 		map[string]any{"vault_id": s.VaultID(), "node_id": node.ID, "content_version_id": node.CurrentVersionID,
 			"attachment_id": fixture.attachment, "offset": 5, "max_chars": 5})
-	require.Equal(t, http.StatusOK, resp.StatusCode, encoded)
-	var window api.RenditionTextWindow
-	require.NoError(t, json.Unmarshal([]byte(encoded), &window))
+	window := decodeReply[api.RenditionTextWindow](t, http.StatusOK, resp, encoded)
 	require.Equal(t, string([]rune(string(fixture.markdown))[5:10]), window.Text)
 	require.Equal(t, 5, window.ActualStart)
 	require.Equal(t, fixture.attachment, window.AttachmentID)
@@ -321,10 +313,7 @@ func TestRenditionTextHTTPKeepsUnavailableStatesDistinct(t *testing.T) {
 		renditionTextConfig(d)
 		configured = d.Cfg
 	})
-	pdfHash, pdfSize, err := configuredStore.Blobs.WriteContext(t.Context(), strings.NewReader("%PDF unprocessed"))
-	require.NoError(t, err)
-	pdf, err := configuredStore.CreateFile(t.Context(), configuredStore.RootID(), "unprocessed.pdf", pdfHash, pdfSize, "application/pdf")
-	require.NoError(t, err)
+	pdf := createStoredFile(t, configuredStore, configuredStore.RootID(), "unprocessed.pdf", "%PDF unprocessed", "application/pdf")
 	request := map[string]any{"node_id": pdf.ID, "revision": pdf.Revision,
 		"version_id": pdf.CurrentVersionID, "blob_hash": pdf.BlobHash, "size": pdf.Size,
 		"profile": "archive"}
@@ -364,9 +353,7 @@ func TestRenditionTextHTTPKeepsSnapshotWithoutRenditionFrozenAfterPublication(t 
 			}
 			resp, body := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", nil,
 				map[string]any{"query": map[string]any{}, "profile": "archive"})
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var snapshot api.WorkspaceQueryResponse
-			require.NoError(t, json.Unmarshal([]byte(body), &snapshot))
+			snapshot := decodeReply[api.WorkspaceQueryResponse](t, http.StatusOK, resp, body)
 			require.NotEmpty(t, snapshot.Rows)
 			row := snapshot.Rows[0]
 			for _, candidate := range snapshot.Rows {
@@ -405,9 +392,7 @@ func TestRenditionTextHTTPKeepsSnapshotWithoutRenditionFrozenAfterPublication(t 
 				fixture = publishRenditionTextFixture(t, s, cfg, node)
 			}
 			resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var frozen map[string]any
-			require.NoError(t, json.Unmarshal([]byte(body), &frozen))
+			frozen := decodeReply[map[string]any](t, http.StatusOK, resp, body)
 			require.Equal(t, "unprocessed", frozen["state"])
 			require.Empty(t, frozen["attachment_id"])
 			require.Empty(t, frozen["build_id"])
@@ -415,9 +400,7 @@ func TestRenditionTextHTTPKeepsSnapshotWithoutRenditionFrozenAfterPublication(t 
 
 			delete(request, "observed")
 			resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var live map[string]any
-			require.NoError(t, json.Unmarshal([]byte(body), &live))
+			live := decodeReply[map[string]any](t, http.StatusOK, resp, body)
 			require.Equal(t, "ready", live["state"])
 			require.Equal(t, fixture.attachment, live["attachment_id"])
 			require.Equal(t, fixture.build, live["build_id"])
@@ -478,9 +461,7 @@ func TestRenditionTextHTTPReportsFailedLiveProcessing(t *testing.T) {
 	node := createFileWithContent(t, ts, s, "/blank.txt", "   \n")
 	selector := map[string]any{"node_id": node.ID, "content_version_id": node.CurrentVersionID, "profile": "archive"}
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/processing/plans", nil, map[string]any{"selector": selector})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var plan api.ProcessingPlan
-	require.NoError(t, json.Unmarshal([]byte(body), &plan))
+	plan := decodeReply[api.ProcessingPlan](t, http.StatusOK, resp, body)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, map[string]any{
 		"selector": selector, "plan_fingerprint": plan.Fingerprint, "consent": true,
 	})
@@ -504,14 +485,8 @@ func TestRenditionTextHTTPPreservesActiveSnapshotGenerationAcrossNewPublications
 	var cfg config.Config
 	ts, s := newTestServer(t, func(d *api.Deps) { renditionTextConfig(d); cfg = d.Cfg })
 
-	firstHash, firstSize, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("%PDF-1.7 first synthetic source"))
-	require.NoError(t, err)
-	firstNode, err := s.CreateFile(t.Context(), s.RootID(), "Sample.pdf", firstHash, firstSize, "application/pdf")
-	require.NoError(t, err)
-	secondHash, secondSize, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("%PDF-1.7 second synthetic source"))
-	require.NoError(t, err)
-	secondNode, err := s.CreateFile(t.Context(), s.RootID(), "Links.pdf", secondHash, secondSize, "application/pdf")
-	require.NoError(t, err)
+	firstNode := createStoredFile(t, s, s.RootID(), "Sample.pdf", "%PDF-1.7 first synthetic source", "application/pdf")
+	secondNode := createStoredFile(t, s, s.RootID(), "Links.pdf", "%PDF-1.7 second synthetic source", "application/pdf")
 
 	first := publishRenditionTextSourceFixture(t, s, cfg, firstNode, "Synthetic PDF preview")
 
@@ -520,9 +495,7 @@ func TestRenditionTextHTTPPreservesActiveSnapshotGenerationAcrossNewPublications
 		"query":     map[string]any{"v": 1, "mode": "lexical", "syntax": "advanced", "text": "Sample"},
 		"page_size": 100,
 	})
-	require.Equal(t, http.StatusOK, resp.StatusCode, encoded)
-	var page api.WorkspaceQueryResponse
-	require.NoError(t, json.Unmarshal([]byte(encoded), &page))
+	page := decodeReply[api.WorkspaceQueryResponse](t, http.StatusOK, resp, encoded)
 	require.Equal(t, "rendition", page.Generation.Kind)
 	require.Equal(t, first.generation, page.Generation.GenerationID)
 	require.Len(t, page.Rows, 1)

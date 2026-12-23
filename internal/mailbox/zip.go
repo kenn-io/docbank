@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -35,94 +36,167 @@ type Entry struct {
 	File   *zip.File `json:"-"`
 }
 
+const maxDirectoryBytes = 8 << 20
+
+// archiveCommentReader hides end-record signatures inside the ZIP comment.
+type archiveCommentReader struct {
+	io.ReaderAt
+
+	masked []int64
+}
+
+func (r archiveCommentReader) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.ReaderAt.ReadAt(p, off)
+	for i := sort.Search(len(r.masked), func(i int) bool { return r.masked[i] >= off }); i < len(r.masked) && r.masked[i]-off < int64(n); i++ {
+		p[r.masked[i]-off] = 0
+	}
+	return n, err
+}
+
 // preflightDirectory bounds central-directory work before archive/zip allocates
 // its File slice. ZIP64 is supported within the same explicit resource bounds.
-func preflightDirectory(r io.ReaderAt, size int64, maxEntries int) error {
-	if size < 22 || size > store.MailboxContainerBytes || maxEntries < 1 || maxEntries > 1000 {
-		return store.ErrMailboxInvalid
+func preflightDirectory(r io.ReaderAt, size int64, maxEntries int, allowEmpty bool) (io.ReaderAt, error) {
+	if size < 22 || size > store.MailboxContainerBytes || maxEntries < 1 {
+		return nil, store.ErrMailboxInvalid
 	}
 	tail := make([]byte, min(size, int64(65557)))
 	if _, err := r.ReadAt(tail, size-int64(len(tail))); err != nil {
-		return err
+		return nil, err
 	}
 	at := -1
-	for i := len(tail) - 22; i >= 0; i-- {
-		if binary.LittleEndian.Uint32(tail[i:]) == 0x06054b50 && i+22+int(binary.LittleEndian.Uint16(tail[i+20:])) == len(tail) {
+	for i := 0; i+22 <= len(tail); i++ {
+		if binary.LittleEndian.Uint32(tail[i:]) == 0x06054b50 {
+			if i+22+int(binary.LittleEndian.Uint16(tail[i+20:])) != len(tail) {
+				continue
+			}
 			at = i
 			break
 		}
 	}
 	if at < 0 {
-		return store.ErrMailboxInvalid
+		return nil, store.ErrMailboxInvalid
 	}
 	end := tail[at:]
 	if binary.LittleEndian.Uint16(end[4:]) != 0 || binary.LittleEndian.Uint16(end[6:]) != 0 {
-		return store.ErrMailboxInvalid
+		return nil, store.ErrMailboxInvalid
 	}
 	count := uint64(binary.LittleEndian.Uint16(end[10:]))
 	length := uint64(binary.LittleEndian.Uint32(end[12:]))
 	offset := uint64(binary.LittleEndian.Uint32(end[16:]))
 	endOffset := size - int64(len(tail)) + int64(at)
+	directoryEnd := uint64(endOffset) //nolint:gosec // The end record lies within the nonnegative file size.
 	if count == 65535 || length == 0xffffffff || offset == 0xffffffff {
 		var locator [20]byte
 		if endOffset < 20 {
-			return store.ErrMailboxInvalid
+			return nil, store.ErrMailboxInvalid
 		}
 		if _, err := r.ReadAt(locator[:], endOffset-20); err != nil {
-			return err
+			return nil, err
 		}
 		if binary.LittleEndian.Uint32(locator[:]) != 0x07064b50 || binary.LittleEndian.Uint32(locator[4:]) != 0 || binary.LittleEndian.Uint32(locator[16:]) != 1 {
-			return store.ErrMailboxInvalid
+			return nil, store.ErrMailboxInvalid
 		}
 		pos := binary.LittleEndian.Uint64(locator[8:])
-		if size < 56 || pos > uint64(size-56) {
-			return store.ErrMailboxInvalid
+		directoryEnd = pos
+		if endOffset < 76 || pos > uint64(endOffset-76) {
+			return nil, store.ErrMailboxInvalid
 		}
 		var record [56]byte
 		if _, err := r.ReadAt(record[:], int64(pos)); err != nil { //nolint:gosec // pos <= size-56 <= 256 GiB above.
-			return err
+			return nil, err
 		}
 		if binary.LittleEndian.Uint32(record[:]) != 0x06064b50 || binary.LittleEndian.Uint32(record[16:]) != 0 || binary.LittleEndian.Uint32(record[20:]) != 0 {
-			return store.ErrMailboxInvalid
+			return nil, store.ErrMailboxInvalid
 		}
 		count = binary.LittleEndian.Uint64(record[32:])
 		length = binary.LittleEndian.Uint64(record[40:])
 		offset = binary.LittleEndian.Uint64(record[48:])
 	}
-	if count == 0 || count > uint64(maxEntries) || length > 8<<20 || offset > uint64(size) || length > uint64(size)-offset {
-		return store.ErrMailboxLimit
+	if (!allowEmpty && count == 0) || count > uint64(maxEntries) || length > maxDirectoryBytes || offset > uint64(size) || length > uint64(size)-offset {
+		return nil, store.ErrMailboxLimit
+	}
+	// archive/zip first tries the declared offset when it contains a valid
+	// header; otherwise it infers the directory start from the end record.
+	// Our full record validation below proves the former header is valid.
+	if length > directoryEnd {
+		return nil, store.ErrMailboxInvalid
+	}
+	inferred := directoryEnd - length
+	if offset > inferred {
+		offset = inferred
+	} else if offset < inferred {
+		var sig [4]byte
+		if offset+4 > uint64(size) {
+			return nil, store.ErrMailboxInvalid
+		}
+		if _, err := r.ReadAt(sig[:], int64(offset)); err != nil { //nolint:gosec // offset is bounded by the 256 GiB file size.
+			return nil, err
+		}
+		if binary.LittleEndian.Uint32(sig[:]) != 0x02014b50 {
+			offset = inferred
+		}
+	}
+	if offset > uint64(size) || length > uint64(size)-offset {
+		return nil, store.ErrMailboxInvalid
 	}
 	// Validate the declared count against actual bounded records as well.
 	var consumed uint64
 	var found uint64
 	for consumed < length {
 		if length-consumed < 46 || found >= uint64(maxEntries) {
-			return store.ErrMailboxLimit
+			return nil, store.ErrMailboxLimit
 		}
 		var head [46]byte
 		if _, err := r.ReadAt(head[:], int64(offset+consumed)); err != nil { //nolint:gosec // consumed < length <= size-offset; size <= 256 GiB.
-			return err
+			return nil, err
 		}
 		if binary.LittleEndian.Uint32(head[:]) != 0x02014b50 {
-			return store.ErrMailboxInvalid
+			return nil, store.ErrMailboxInvalid
 		}
 		record := uint64(46) + uint64(binary.LittleEndian.Uint16(head[28:])) + uint64(binary.LittleEndian.Uint16(head[30:])) + uint64(binary.LittleEndian.Uint16(head[32:]))
 		if record > length-consumed {
-			return store.ErrMailboxInvalid
+			return nil, store.ErrMailboxInvalid
 		}
 		consumed += record
 		found++
 	}
 	if found != count {
-		return store.ErrMailboxInvalid
+		return nil, store.ErrMailboxInvalid
 	}
-	return nil
+	// archive/zip reads headers until the first non-directory signature,
+	// regardless of the count or declared length.
+	if offset+length+4 <= uint64(size) {
+		var next [4]byte
+		if _, err := r.ReadAt(next[:], int64(offset+length)); err != nil { //nolint:gosec // The sum is bounded by the 256 GiB file size.
+			return nil, err
+		}
+		if binary.LittleEndian.Uint32(next[:]) == 0x02014b50 {
+			return nil, store.ErrMailboxInvalid
+		}
+	}
+	// A signature overlapping the end record cannot be hidden without
+	// changing its fields, so reject that ambiguous case.
+	for i := at + 1; i < at+22 && i+22 <= len(tail); i++ {
+		if binary.LittleEndian.Uint32(tail[i:]) == 0x06054b50 {
+			return nil, store.ErrMailboxInvalid
+		}
+	}
+	// A signature inside the comment may look like another end record to
+	// archive/zip. Hide it so it parses the end record validated above.
+	masked := []int64{}
+	for i := at + 22; i+4 <= len(tail); i++ {
+		if binary.LittleEndian.Uint32(tail[i:]) == 0x06054b50 {
+			masked = append(masked, size-int64(len(tail))+int64(i))
+		}
+	}
+	return archiveCommentReader{ReaderAt: r, masked: masked}, nil
 }
 func zipDirectory(r io.ReaderAt, size int64, limits ArchiveLimits) (*zip.Reader, []Entry, error) {
-	if limits.EntryBytes <= 0 || limits.EntryBytes > 50<<30 || limits.ExpandedBytes <= 0 || limits.ExpandedBytes > 200<<30 {
+	if limits.Entries > 1000 || limits.EntryBytes <= 0 || limits.EntryBytes > 50<<30 || limits.ExpandedBytes <= 0 || limits.ExpandedBytes > 200<<30 {
 		return nil, nil, store.ErrMailboxInvalid
 	}
-	if err := preflightDirectory(r, size, limits.Entries); err != nil {
+	r, err := preflightDirectory(r, size, limits.Entries, false)
+	if err != nil {
 		return nil, nil, err
 	}
 	archive, err := zip.NewReader(r, size)

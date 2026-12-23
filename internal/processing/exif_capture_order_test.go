@@ -57,8 +57,7 @@ func TestExifCapturePhotoOrdering(t *testing.T) {
 
 func TestExifCapturePhotoProjectionSQLite(t *testing.T) {
 	t.Parallel()
-	catalog, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "docbank.db"))
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, filepath.Join(t.TempDir(), "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
 	checkExifCapturePhotoProjection(t, catalog)
 }
@@ -85,12 +84,10 @@ func checkExifCapturePhotoProjection(t *testing.T, catalog *store.Store) {
 		canonical, _, err := document.MarshalSourceMetadataV1(metadata)
 		require.NoError(t, err)
 		hash := fmt.Sprintf("%x", sha256.Sum256(data))
-		node, err := catalog.CreateFile(t.Context(), catalog.RootID(), fmt.Sprintf("photo-%d.jpg", i), hash, int64(len(data)), "image/jpeg")
-		require.NoError(t, err)
+		node := mustFile(t, catalog, catalog.RootID(), fmt.Sprintf("photo-%d.jpg", i), hash, int64(len(data)), "image/jpeg")
 		_, err = catalog.PublishSourceMetadata(t.Context(), hash, SourceMetadataExtractorFingerprint, canonical)
 		require.NoError(t, err)
-		asset, err := catalog.PhotoAssetForNode(t.Context(), node.ID)
-		require.NoError(t, err)
+		asset := mustAssetOf(t, catalog, node.ID)
 		ids = append(ids, asset.ID)
 	}
 	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Mode: "lexical", Syntax: "advanced", Filters: query.Filters{AssetIDs: ids}, Sort: query.Sort{Field: "capture_time", Direction: "asc"}}}, nil)

@@ -27,27 +27,23 @@ func TestMissLogLabelSurvivesRestart(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), fmt.Appendf(nil, "[miss_log]\nenabled = %t\n", enabled), 0o600))
 	}
 	list := func() []api.MissLogReceipt {
-		out, err := runCLI(t, "miss-log", "list")
-		require.NoError(t, err, out)
-		var page api.MissLogPage
-		require.NoError(t, json.Unmarshal([]byte(out), &page))
+		out := mustCLI(t, "miss-log", "list")
+		page := decodeJSON[api.MissLogPage](t, out)
 		return page.Items
 	}
 
 	configure(true)
 	stop := startServe(t)
-	out, err := runCLI(t, "search", "synthetic absent question", "--mode", "lexical", "--json")
-	require.NoError(t, err, out)
+	mustCLI(t, "search", "synthetic absent question", "--mode", "lexical", "--json")
 	record := waitForDaemon(t, home)
 	connection := daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
 	defer func() { _ = connection.Close() }()
-	_, err = connection.Search(t.Context(), "synthetic bare api question", 20)
+	_, err := connection.Search(t.Context(), "synthetic bare api question", 20)
 	require.NoError(t, err)
 	rows := list()
 	require.Len(t, rows, 1, "only the CLI's submitted empty search records a receipt")
 	require.Nil(t, rows[0].Label)
-	out, err = runCLI(t, "miss-log", "label", rows[0].ID, "--verdict", "none_in_vault")
-	require.NoError(t, err, out)
+	out := mustCLI(t, "miss-log", "label", rows[0].ID, "--verdict", "none_in_vault")
 	require.JSONEq(t, `{"verdict":"none_in_vault"}`, out)
 	stop()
 
@@ -55,8 +51,7 @@ func TestMissLogLabelSurvivesRestart(t *testing.T) {
 	configure(false)
 	stop = startServe(t)
 	defer stop()
-	_, err = runCLI(t, "search", "second synthetic absent question", "--mode", "lexical", "--json")
-	require.NoError(t, err)
+	mustCLI(t, "search", "second synthetic absent question", "--mode", "lexical", "--json")
 	reread := list()
 	require.Len(t, reread, 1)
 	require.Equal(t, rows[0].ID, reread[0].ID)
@@ -124,8 +119,7 @@ func TestMissLogExportJSONL(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "reviewed.jsonl")
 	serve(-1, true)
-	out, err := runCLI(t, "miss-log", "export", target)
-	require.NoError(t, err, out)
+	out := mustCLI(t, "miss-log", "export", target)
 	require.Equal(t, "exported: 2\nskipped: 2\n", out)
 
 	data, err := os.ReadFile(target)

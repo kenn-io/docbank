@@ -20,13 +20,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 )
 
 func TestEmbedSeparatesInputTypesAndPreservesInputOrder(t *testing.T) {
 	profile := testProfile(t, 40, EncodingFloat, LatencyFast)
 	var calls atomic.Int32
-	client := testClient(t, profile, testSecrets{"secret:zeroentropy": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, profile, mediatest.Secrets{"secret:zeroentropy": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		assert.Equal(t, "https://api.zeroentropy.dev/v1/models/embed", request.URL.String())
 		assert.Equal(t, "Bearer synthetic-key", request.Header.Get("Authorization"))
 		body, err := io.ReadAll(request.Body)
@@ -85,7 +86,7 @@ func TestEmbedDecodesExactLittleEndianBase64(t *testing.T) {
 		binary.LittleEndian.PutUint32(raw[index*4:], math.Float32bits(float32(index)+0.25))
 	}
 	encoded := base64.StdEncoding.EncodeToString(raw)
-	client := testClient(t, profile, testSecrets{"secret:zeroentropy": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, profile, mediatest.Secrets{"secret:zeroentropy": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(request.Body)
 		require.NoError(t, err)
 		assert.NotContains(t, string(body), `"latency"`)
@@ -114,7 +115,7 @@ func TestEmbedRejectsResponseDriftAndInvalidVectors(t *testing.T) {
 	for name, body := range tests {
 		t.Run(name, func(t *testing.T) {
 			profile := testProfile(t, 40, EncodingFloat, LatencySlow)
-			client := testClient(t, profile, testSecrets{"secret:zeroentropy": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := testClient(t, profile, mediatest.Secrets{"secret:zeroentropy": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				return jsonResponse(request, http.StatusOK, []byte(body)), nil
 			}))
 			_, err := client.Embed(context.Background(), oneInput(), authorization(client.descriptor, 1))
@@ -131,7 +132,7 @@ func TestEmbedRejectsProviderPayloadLimitBeforeSecretsOrEgress(t *testing.T) {
 	profile.Descriptor = descriptorFor(t, profile)
 	secrets := &countingSecrets{value: "synthetic-key"}
 	var requests atomic.Int32
-	client := testClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := testClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return nil, assert.AnError
 	}))
@@ -164,15 +165,9 @@ func authorization(descriptor document.EmbeddingDescriptor, batch int) document.
 		MaxResponseBytes: int64(batch*descriptor.Dimension*4 + 1024)}
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
-}
-
 func testClient(t *testing.T, profile Profile, secrets SecretResolver, transport http.RoundTripper) *Client {
 	t.Helper()
-	client, err := New(profile, secrets, testResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+	client, err := New(profile, secrets, mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 	require.NoError(t, err)
 	client.http.Transport = transport
 	return client
@@ -194,8 +189,8 @@ func (resolver *countingSecrets) ResolveSecret(context.Context, string) (string,
 }
 
 func TestEmbedClassifiesDeniedDNSAsPermanent(t *testing.T) {
-	client, err := New(testProfile(t, 40, EncodingFloat, LatencyAuto), testSecrets{"secret:zeroentropy": "synthetic-key"},
-		testResolver{netip.MustParseAddr("198.51.100.10")}, &http.Client{})
+	client, err := New(testProfile(t, 40, EncodingFloat, LatencyAuto), mediatest.Secrets{"secret:zeroentropy": "synthetic-key"},
+		mediatest.Resolver{netip.MustParseAddr("198.51.100.10")}, &http.Client{})
 	require.NoError(t, err)
 
 	_, err = client.Embed(context.Background(), oneInput(), authorization(client.descriptor, 1))
@@ -214,8 +209,8 @@ func TestEmbedClassifiesTransportFailures(t *testing.T) {
 		{"connection failure", assert.AnError, ErrTransientResponse},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			client := testClient(t, testProfile(t, 40, EncodingFloat, LatencyAuto), testSecrets{"secret:zeroentropy": "synthetic-key"},
-				roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := testClient(t, testProfile(t, 40, EncodingFloat, LatencyAuto), mediatest.Secrets{"secret:zeroentropy": "synthetic-key"},
+				mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 					return nil, fmt.Errorf("provider transport: %w", test.failure)
 				}))
 
@@ -251,7 +246,7 @@ func TestEmbedDistinguishesAdapterTimeoutFromCallerCancellation(t *testing.T) {
 						return "synthetic-key", nil
 					})
 					var bodyDone chan struct{}
-					client := testClient(t, testProfile(t, 40, EncodingFloat, LatencyAuto), secrets, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					client := testClient(t, testProfile(t, 40, EncodingFloat, LatencyAuto), secrets, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 						if phase == "request" {
 							return nil, waitForContext(request.Context())
 						}

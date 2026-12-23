@@ -13,8 +13,7 @@ func citationForAttachment(t *testing.T, s *Store, attachmentID string) document
 	t.Helper()
 	attachment, err := loadRenditionAttachment(t.Context(), s.db, attachmentID)
 	require.NoError(t, err)
-	version, err := s.ContentVersionByID(t.Context(), attachment.ContentVersionID)
-	require.NoError(t, err)
+	version := mustVersion(t, s, attachment.ContentVersionID)
 	build, err := s.RenditionBuild(t.Context(), attachment.BuildID)
 	require.NoError(t, err)
 	vaultID, err := uuid.Parse(s.VaultID())
@@ -139,18 +138,16 @@ func TestRetainedTextCitationSuppression(t *testing.T) {
 		TargetKind: RenditionRootEmbeddingSet, TargetID: chunk.ID,
 		FencingToken: 1, RecordedAt: embeddingCatalogTime,
 	}))
-	version, err := s.ContentVersionByID(t.Context(), versionID)
-	require.NoError(t, err)
-	other, err := s.CreateFile(t.Context(), s.RootID(), "shared.pdf",
+	version := mustVersion(t, s, versionID)
+	other := mustFile(t, s, s.RootID(), "shared.pdf",
 		version.BlobHash, version.Size, version.MimeType)
-	require.NoError(t, err)
 	otherAttachment := RenditionAttachmentRecord{
 		ID: fakeHash("94"), VaultID: s.VaultID(), ContentVersionID: other.CurrentVersionID,
 		BuildID: citation.BuildID, Profile: profile, AttachedAt: embeddingCatalogTime,
 	}
 	require.NoError(t, publishRenditionForTest(t, s, otherAttachment, embeddingCatalogTime, fakeHash("93")))
 	otherCitation := citationForAttachment(t, s, otherAttachment.ID)
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{AttachmentIDs: []string{attachmentID}})
+	_, err := s.PurgeDerivatives(t.Context(), PurgeRequest{AttachmentIDs: []string{attachmentID}})
 	require.NoError(t, err)
 	_, err = loadRenditionAttachment(t.Context(), s.db, attachmentID)
 	require.NoError(t, err, "the embedding root must leave the purged attachment retained")

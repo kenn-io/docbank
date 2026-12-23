@@ -79,8 +79,7 @@ func emailProcessingRequest(t *testing.T, receipt document.EmailDocumentPublicat
 	var p document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &p))
 	p.Rendition.RequestedArtifacts = descriptor.ArtifactRoles
-	_, fp, err := document.CanonicalProfile(p)
-	require.NoError(t, err)
+	_, fp := mustCanonicalProfile(t, p)
 	job.ExecutionIdentity.Authorization.RenditionRequestFingerprint = fp.RenditionRequest
 	job.ExecutionIdentity.Authorization.AllowedArtifactRoles = descriptor.ArtifactRoles
 	if len(descriptor.ArtifactRoles) == 0 {
@@ -91,8 +90,7 @@ func emailProcessingRequest(t *testing.T, receipt document.EmailDocumentPublicat
 }
 func grantEmailProcessingConsent(t *testing.T, s *store.Store, r document.EmailDocumentProcessingRequest) document.ProcessingConsentReceipt {
 	t.Helper()
-	_, fp, err := document.CanonicalProfile(r.Profile)
-	require.NoError(t, err)
+	_, fp := mustCanonicalProfile(t, r.Profile)
 	grant, err := s.GrantProcessingConsent(t.Context(), document.ProcessingConsentRequest{Principal: r.Principal, Scope: r.Scope, ProfileFingerprint: fp.Profile, DisclosureFingerprint: r.Profile.Rendition.DisclosureFingerprint, InputClasses: r.InputClasses, RetainedArtifactClasses: r.RetainedArtifactClasses})
 	require.NoError(t, err)
 	return grant
@@ -102,20 +100,16 @@ func TestEmailDocumentsRemoteConsentBindingAndRevocation(t *testing.T) {
 	t.Parallel()
 	f := newEmailPipelineFixture(t)
 	target := f.add(t, "remote.eml", attachmentCSVSource, "message/rfc822")
-	view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-	require.NoError(t, err)
-	receipt, err := PublishEmailDocuments(t.Context(), f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "remote-consent"))
-	require.NoError(t, err)
+	view := mustEmailTarget(t, f.catalog, f.blobs, f.spool, target)
+	receipt := mustPublishEmail(t, f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "remote-consent"))
 	provider := newWorkerProvider(t)
 	descriptor := provider.Descriptor()
 	descriptor.Fingerprint = ""
 	descriptor.TrustBoundary = document.RenditionTrustHostedProvider
 	descriptor.SupportedFormats = []document.RenditionFormatCapability{{MediaFamily: "spreadsheet", MediaType: "text/csv", InputKind: document.RenditionInputOriginalFile}}
-	provider.descriptor, err = document.NewRenditionDescriptor(descriptor)
-	require.NoError(t, err)
+	provider.descriptor = mustRenditionDescriptor(t, descriptor)
 	request := emailProcessingRequest(t, receipt, provider.Descriptor())
-	_, fp, err := document.CanonicalProfile(request.Profile)
-	require.NoError(t, err)
+	_, fp := mustCanonicalProfile(t, request.Profile)
 	for _, change := range []string{"scope", "profile", "input"} {
 		grant := document.ProcessingConsentRequest{Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: fp.Profile, DisclosureFingerprint: request.Profile.Rendition.DisclosureFingerprint, InputClasses: request.InputClasses, RetainedArtifactClasses: request.RetainedArtifactClasses}
 		switch change {
@@ -126,7 +120,7 @@ func TestEmailDocumentsRemoteConsentBindingAndRevocation(t *testing.T) {
 		case "input":
 			grant.InputClasses = []string{"other_input"}
 		}
-		_, err = f.catalog.GrantProcessingConsent(t.Context(), grant)
+		_, err := f.catalog.GrantProcessingConsent(t.Context(), grant)
 		require.NoError(t, err)
 		_, err = f.catalog.RequestEmailDocumentProcessing(t.Context(), request)
 		require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
@@ -138,14 +132,11 @@ func TestEmailDocumentsRemoteConsentBindingAndRevocation(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.catalog.RequestEmailDocumentProcessing(t.Context(), request)
 	require.ErrorIs(t, err, store.ErrProcessingConsentRevoked)
-	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: emailRealRuntime{provider, f.blobs}, Gate: newWorkerTestGate(), Owner: "email-consent-worker", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
-	require.NoError(t, err)
-	worked, err := worker.RunOne(t.Context())
-	require.NoError(t, err)
+	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: emailRealRuntime{provider, f.blobs}, Gate: newWorkerTestGate(), Owner: "email-consent-worker", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
+	worked := mustRunRendition(t, worker)
 	require.True(t, worked)
 	require.Zero(t, provider.calls, "revoked work must not enter the remote provider")
-	current, err := f.catalog.RenditionJobByID(t.Context(), job.JobID)
-	require.NoError(t, err)
+	current := mustRenditionJob(t, f.catalog, job.JobID)
 	require.Equal(t, store.RenditionJobFailed, current.State)
 	require.Equal(t, store.RenditionFailureConsent, current.FailureCode)
 	page, err := f.catalog.EmailDocumentRelations(t.Context(), document.EmailDocumentRelationQuery{ChildVersionID: job.Child.VersionID})
@@ -160,10 +151,8 @@ func TestEmailDocumentsRealCSVProviderSearchAndConsent(t *testing.T) {
 	t.Parallel()
 	f := newEmailPipelineFixture(t)
 	target := f.add(t, "source.eml", attachmentCSVSource, "message/rfc822")
-	view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-	require.NoError(t, err)
-	receipt, err := PublishEmailDocuments(t.Context(), f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "csv-publication"))
-	require.NoError(t, err)
+	view := mustEmailTarget(t, f.catalog, f.blobs, f.spool, target)
+	receipt := mustPublishEmail(t, f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, "csv-publication"))
 	require.Len(t, receipt.Relations, 1)
 	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
@@ -171,11 +160,10 @@ func TestEmailDocumentsRealCSVProviderSearchAndConsent(t *testing.T) {
 	request := emailProcessingRequest(t, receipt, provider.Descriptor())
 	request.Profile.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
 	request.Profile.RetentionDisclosure.TrustBoundary = string(provider.Descriptor().TrustBoundary)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs,
+	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs,
 		Gate: newWorkerTestGate(), SpoolDirectory: f.spool,
 		Profiles: map[string]ProfileConfig{"email": {Profile: request.Profile, RenditionProvider: provider}},
 	})
-	require.NoError(t, err)
 	node, version, profile, err := service.resolve(t.Context(), Selector{
 		NodeID: receipt.Relations[0].Child.NodeID, ContentVersionID: receipt.Relations[0].Child.VersionID, Profile: "email",
 	})
@@ -185,8 +173,7 @@ func TestEmailDocumentsRealCSVProviderSearchAndConsent(t *testing.T) {
 	request.ExecutionIdentity, request.CapturedArtifactPolicy = prepared.identity, prepared.capturedPolicy
 	_, err = service.EnqueueEmailDocumentProcessing(t.Context(), request)
 	require.ErrorIs(t, err, store.ErrProcessingConsentRequired)
-	hits, _, err := f.catalog.SearchPage(t.Context(), "attachmentquasar", 10)
-	require.NoError(t, err)
+	hits := mustSearchPage(t, f.catalog, "attachmentquasar")
 	require.Empty(t, hits)
 	grantEmailProcessingConsent(t, f.catalog, request)
 	for _, field := range []string{"media_family", "media_type", "capability_checksum"} {
@@ -215,21 +202,15 @@ func TestEmailDocumentsRealCSVProviderSearchAndConsent(t *testing.T) {
 	page, err := f.catalog.EmailDocumentRelations(t.Context(), document.EmailDocumentRelationQuery{ChildVersionID: job.Child.VersionID})
 	require.NoError(t, err)
 	require.Equal(t, "pending", page.Items[0].State)
-	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: service.renditions, Gate: newWorkerTestGate(), Owner: "email-csv-worker", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
-	require.NoError(t, err)
-	worked, err := worker.RunOne(t.Context())
-	require.NoError(t, err)
+	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: service.renditions, Gate: newWorkerTestGate(), Owner: "email-csv-worker", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
+	worked := mustRunRendition(t, worker)
 	require.True(t, worked)
-	current, err := f.catalog.RenditionJobByID(t.Context(), job.JobID)
-	require.NoError(t, err)
+	current := mustRenditionJob(t, f.catalog, job.JobID)
 	require.Equal(t, store.RenditionJobCompleted, current.State, "phase=%s failure=%s attempts=%d", current.Phase, current.FailureCode, current.ProviderAttempts)
-	_, fp, err := document.CanonicalProfile(request.Profile)
-	require.NoError(t, err)
-	active, err := f.catalog.ActiveRendition(t.Context(), job.Child.VersionID, fp.Profile)
-	require.NoError(t, err)
+	_, fp := mustCanonicalProfile(t, request.Profile)
+	active := mustActiveRendition(t, f.catalog, job.Child.VersionID, fp.Profile)
 	require.Equal(t, job.JobID, active.Build.ID)
-	hits, _, err = f.catalog.SearchPage(t.Context(), "attachmentquasar", 10)
-	require.NoError(t, err)
+	hits = mustSearchPage(t, f.catalog, "attachmentquasar")
 	require.Len(t, hits, 1)
 	require.Equal(t, job.Child.VersionID, hits[0].Node.CurrentVersionID)
 	explained, _, err := f.catalog.SearchExplainedLexicalCandidates(t.Context(), "attachmentquasar", 10, store.SearchOptions{}, false)
@@ -240,8 +221,7 @@ func TestEmailDocumentsRealCSVProviderSearchAndConsent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "indexed", page.Items[0].State)
 	require.Equal(t, target.Version.ID, page.Items[0].Relation.Parent.VersionID)
-	body, _, err := f.catalog.SearchPage(t.Context(), "bodynebula", 10)
-	require.NoError(t, err)
+	body := mustSearchPage(t, f.catalog, "bodynebula")
 	require.Len(t, body, 1)
 	require.Equal(t, target.Version.ID, body[0].Node.CurrentVersionID)
 	t.Logf("MAIL04 provider=%s descriptor=%s child_build=%s exact child/parent and body separation verified", provider.Descriptor().ID, provider.Descriptor().Fingerprint, job.JobID)

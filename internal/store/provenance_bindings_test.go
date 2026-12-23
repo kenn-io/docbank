@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json/v2"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -14,8 +13,7 @@ import (
 func TestProvenanceBindingsPinAnExactVersion(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "filesystem", "synthetic")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "filesystem", "synthetic")
 	const originalMtime = "2026-09-11T10:20:30.123456789Z"
 	node, _, err := s.IngestFile(
 		t.Context(), run, s.RootID(), "a.txt", fakeHash("a1"), 1,
@@ -35,10 +33,7 @@ func TestProvenanceBindingsPinAnExactVersion(t *testing.T) {
 	}}, bindings)
 	require.NotEqual(t, originalMtime, bindings[0].ObservedAt)
 
-	replaced, _, err := s.ReplaceContent(
-		t.Context(), node.ID, node.Revision, fakeHash("a2"), 2, "text/plain",
-	)
-	require.NoError(t, err)
+	replaced, _ := mustReplace(t, s, node.ID, node.Revision, fakeHash("a2"), 2, "text/plain")
 	require.NotEqual(t, firstVersionID, replaced.CurrentVersionID)
 	bindings, err = s.ProvenanceVersionBindings(t.Context(), replaced.CurrentVersionID)
 	require.NoError(t, err)
@@ -59,8 +54,7 @@ func TestProvenanceBindingsPinAnExactVersion(t *testing.T) {
 func TestProvenanceBindingExistsWithoutMtime(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "filesystem", "synthetic")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "filesystem", "synthetic")
 	node, _, err := s.IngestFile(
 		t.Context(), run, s.RootID(), "a.txt", fakeHash("a1"), 1,
 		"text/plain", "a.txt", "",
@@ -76,8 +70,7 @@ func TestProvenanceBindingExistsWithoutMtime(t *testing.T) {
 func TestProvenanceBindingsFollowRevertAndPruneLifecycle(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	firstRun, err := s.BeginIngest(t.Context(), "filesystem", "Synthetic first import")
-	require.NoError(t, err)
+	firstRun := mustIngestRun(t, s, "filesystem", "Synthetic first import")
 	created, _, err := s.IngestFile(
 		t.Context(), firstRun, s.RootID(), "history.txt", fakeHash("a31"), 3,
 		"text/plain", "/synthetic/history.txt", "",
@@ -86,12 +79,8 @@ func TestProvenanceBindingsFollowRevertAndPruneLifecycle(t *testing.T) {
 	originalVersionID := created.CurrentVersionID
 	originalBinding := bindingForIngest(t, s, originalVersionID, firstRun.ID())
 
-	_, replacement, err := s.ReplaceContent(
-		t.Context(), created.ID, created.Revision, fakeHash("b31"), 4, "text/plain",
-	)
-	require.NoError(t, err)
-	secondRun, err := s.BeginIngest(t.Context(), "filesystem", "Synthetic second import")
-	require.NoError(t, err)
+	_, replacement := mustReplace(t, s, created.ID, created.Revision, fakeHash("b31"), 4, "text/plain")
+	secondRun := mustIngestRun(t, s, "filesystem", "Synthetic second import")
 	observed, added, err := s.IngestFileWithMembership(
 		t.Context(), secondRun, s.RootID(), "history.txt", replacement.BlobHash,
 		replacement.Size, replacement.MimeType, "/synthetic/history.txt", "",
@@ -133,8 +122,7 @@ func TestProvenanceBindingsFollowRevertAndPruneLifecycle(t *testing.T) {
 func TestProvenanceBindingWriterIsImmutableAndIdempotent(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "filesystem", "synthetic")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "filesystem", "synthetic")
 	node, _, err := s.IngestFile(
 		t.Context(), run, s.RootID(), "a.txt", fakeHash("a1"), 1,
 		"text/plain", "a.txt", "",
@@ -174,10 +162,7 @@ func TestProvenanceBindingWriterIsImmutableAndIdempotent(t *testing.T) {
 	})
 	require.ErrorContains(t, err, "invalid provenance binding basis")
 
-	other, err := s.CreateFile(
-		t.Context(), s.RootID(), "other.txt", fakeHash("b2"), 2, "text/plain",
-	)
-	require.NoError(t, err)
+	other := mustFile(t, s, s.RootID(), "other.txt", fakeHash("b2"), 2, "text/plain")
 	invalid = binding
 	invalid.ContentVersionID = other.CurrentVersionID
 	err = s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
@@ -194,12 +179,9 @@ func TestProvenanceBindingWriterIsImmutableAndIdempotent(t *testing.T) {
 func TestProvenanceBindingsInGenesisRespectEnrollmentScope(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	inScope, err := s.Mkdir(t.Context(), s.RootID(), "in-scope")
-	require.NoError(t, err)
-	outOfScope, err := s.Mkdir(t.Context(), s.RootID(), "out-of-scope")
-	require.NoError(t, err)
-	run, err := s.BeginIngest(t.Context(), "filesystem", "synthetic")
-	require.NoError(t, err)
+	inScope := mustDir(t, s, s.RootID(), "in-scope")
+	outOfScope := mustDir(t, s, s.RootID(), "out-of-scope")
+	run := mustIngestRun(t, s, "filesystem", "synthetic")
 	inNode, _, err := s.IngestFile(
 		t.Context(), run, inScope.ID, "in.txt", fakeHash("11"), 1,
 		"text/plain", "/synthetic/in.txt", "",
@@ -211,10 +193,7 @@ func TestProvenanceBindingsInGenesisRespectEnrollmentScope(t *testing.T) {
 	)
 	require.NoError(t, err)
 	firstInVersion := inNode.CurrentVersionID
-	inNode, _, err = s.ReplaceContent(
-		t.Context(), inNode.ID, inNode.Revision, fakeHash("33"), 3, "text/plain",
-	)
-	require.NoError(t, err)
+	inNode, _ = mustReplace(t, s, inNode.ID, inNode.Revision, fakeHash("33"), 3, "text/plain")
 	seedInitialAuditAuthority(t, s, inScope.ID)
 
 	records, err := loadInitialAuditRecords(t.Context(), s.db)
@@ -232,63 +211,49 @@ func TestProvenanceBindingsInGenesisRespectEnrollmentScope(t *testing.T) {
 		bindingForIngest(t, s, outNode.CurrentVersionID, run.ID()).ProvenanceIdentity))
 	require.NotEqual(t, firstInVersion, inNode.CurrentVersionID)
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
-	var roundTrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &roundTrip))
-	require.Equal(t, exported.Bytes(), roundTrip.Bytes())
+	exported := exportMetadata(t, s)
+	restored := newTestStore(t)
+	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported)))
+	roundTrip := exportMetadata(t, restored)
+	require.Equal(t, exported, roundTrip)
 }
 
 func TestMetadataImportRejectsProvenanceBindingTamperingAndRollsBack(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, scope.ID)
-	run, err := s.BeginIngest(t.Context(), "filesystem", "synthetic")
-	require.NoError(t, err)
+	s := newTestStore(t)
+	scope := auditProjects(t, s)
+	run := mustIngestRun(t, s, "filesystem", "synthetic")
 	node, _, err := s.IngestFile(
 		t.Context(), run, scope.ID, "bound.txt", fakeHash("44"), 4,
 		"text/plain", "/synthetic/bound.txt", "",
 	)
 	require.NoError(t, err)
 	boundVersion := node.CurrentVersionID
-	node, _, err = s.ReplaceContent(
-		t.Context(), node.ID, node.Revision, fakeHash("55"), 5, "text/plain",
-	)
-	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	binding := firstMetadataBinding(t, exported.Bytes(), boundVersion)
+	node, _ = mustReplace(t, s, node.ID, node.Revision, fakeHash("55"), 5, "text/plain")
+	exported := exportMetadata(t, s)
+	binding := firstMetadataBinding(t, exported, boundVersion)
 
 	tests := []struct {
 		name  string
 		input []byte
 		want  string
 	}{
-		{name: "removed", input: omitMetadataBinding(t, exported.Bytes(), boundVersion),
+		{name: "removed", input: omitMetadataBinding(t, exported, boundVersion),
 			want: "replayed audit attachments do not match current metadata"},
-		{name: "unaudited addition", input: appendMetadataRecords(t, exported.Bytes(),
+		{name: "unaudited addition", input: appendMetadataRecords(t, exported,
 			func() metadataProvenanceVersionBinding {
 				added := binding
 				added.ContentVersionID = node.CurrentVersionID
 				return added
 			}()), want: "replayed audit attachments do not match current metadata"},
-		{name: "changed time", input: mutateMetadataBinding(t, exported.Bytes(), boundVersion,
+		{name: "changed time", input: mutateMetadataBinding(t, exported, boundVersion,
 			func(record *metadataProvenanceVersionBinding) {
 				record.ObservedAt = "2026-09-10T00:00:00.000000000Z"
 			}), want: "replayed audit attachments do not match current metadata"},
-		{name: "changed basis", input: mutateMetadataBinding(t, exported.Bytes(), boundVersion,
+		{name: "changed basis", input: mutateMetadataBinding(t, exported, boundVersion,
 			func(record *metadataProvenanceVersionBinding) { record.BasisRef = "inferred" }),
 			want: "invalid provenance binding basis"},
-		{name: "other retained version", input: mutateMetadataBinding(t, exported.Bytes(), boundVersion,
+		{name: "other retained version", input: mutateMetadataBinding(t, exported, boundVersion,
 			func(record *metadataProvenanceVersionBinding) {
 				record.ContentVersionID = node.CurrentVersionID
 			}), want: "replayed audit attachments do not match current metadata"},
@@ -313,11 +278,10 @@ func TestCurrentMetadataActiveAuditRequiresProvenanceBindingTable(t *testing.T) 
 	s := newTestStore(t)
 	seedInitialAuditAuthority(t, s, s.RootID())
 
-	_, err := s.db.ExecContext(t.Context(), `DROP TABLE provenance_version_bindings`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DROP TABLE provenance_version_bindings`)
 
 	var exported bytes.Buffer
-	err = exportMetadataSnapshotWithVaultIdentity(
+	err := exportMetadataSnapshotWithVaultIdentity(
 		t.Context(), s.db, &exported, currentMetadataLayout(),
 	)
 	require.ErrorContains(t, err, "no such table")
@@ -369,23 +333,8 @@ func mutateMetadataBinding(
 	mutate func(*metadataProvenanceVersionBinding),
 ) []byte {
 	t.Helper()
-	lines := bytes.Split(bytes.TrimSpace(input), []byte{'\n'})
-	found := false
-	for index, line := range lines {
-		var record metadataProvenanceVersionBinding
-		if err := json.Unmarshal(line, &record); err != nil ||
-			record.Type != metadataProvenanceVersionBindingType || record.ContentVersionID != versionID {
-			continue
-		}
-		mutate(&record)
-		encoded, err := json.Marshal(record)
-		require.NoError(t, err)
-		lines[index] = encoded
-		found = true
-		break
-	}
-	require.True(t, found)
-	return append(bytes.Join(lines, []byte{'\n'}), '\n')
+	return editMetadataRecord(t, input, metadataProvenanceVersionBindingType, mutate,
+		func(record metadataProvenanceVersionBinding) bool { return record.ContentVersionID == versionID })
 }
 
 func omitMetadataBinding(t *testing.T, input []byte, versionID string) []byte {

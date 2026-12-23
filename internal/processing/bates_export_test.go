@@ -30,22 +30,17 @@ func TestBatesExportPublishesSelectedPagesBeforeCommittingAllocation(t *testing.
 	ctx := t.Context()
 	vault := t.TempDir()
 	dbPath := filepath.Join(vault, "docbank.db")
-	catalog, err := store.Open(t.Context(), dbPath)
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, dbPath)
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(vault, "blobs"))
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(vault, "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 
 	source := batesEightPagePDF(t)
-	written, err := blobs.WriteDetailedContext(ctx, bytes.NewReader(source))
-	require.NoError(t, err)
+	written := mustWriteBlob(t, blobs, bytes.NewReader(source))
 	physical := processingBlobPhysical(t, written)
-	node, err := catalog.CreateFile(ctx, catalog.RootID(), "eight-pages.pdf", written.Hash, written.Size, "application/pdf", physical)
-	require.NoError(t, err)
+	node := mustFile(t, catalog, catalog.RootID(), "eight-pages.pdf", written.Hash, written.Size, "application/pdf", physical)
 	batesPutPageDocument(t, dbPath, node.CurrentVersionID, written.Hash, written.Size, 8)
-	childNode, err := catalog.CreateFile(ctx, catalog.RootID(), "child-eight-pages.pdf", written.Hash, written.Size, "application/pdf", physical)
-	require.NoError(t, err)
+	childNode := mustFile(t, catalog, catalog.RootID(), "child-eight-pages.pdf", written.Hash, written.Size, "application/pdf", physical)
 	batesPutPageDocument(t, dbPath, childNode.CurrentVersionID, written.Hash, written.Size, 8)
 	occurrence := strings.Repeat("a", 32)
 	childOccurrence := strings.Repeat("b", 32)
@@ -160,8 +155,7 @@ func TestBatesExportPublishesSelectedPagesBeforeCommittingAllocation(t *testing.
 
 	var metadata bytes.Buffer
 	require.NoError(t, catalog.ExportMetadata(ctx, &metadata))
-	restored, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(t.TempDir(), "restored.db"))
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(metadata.Bytes())))
 	restoredArtifact, err := restored.BatesArtifact(ctx, allocation.AllocationID)
@@ -220,18 +214,14 @@ func newBatesExportFixture(t *testing.T) batesExportFixtureValue {
 	ctx := t.Context()
 	vault := t.TempDir()
 	dbPath := filepath.Join(vault, "docbank.db")
-	catalog, err := store.Open(t.Context(), dbPath)
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, dbPath)
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(vault, "blobs"))
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(vault, "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	source := batesEightPagePDF(t)
-	written, err := blobs.WriteDetailedContext(ctx, bytes.NewReader(source))
-	require.NoError(t, err)
-	node, err := catalog.CreateFile(ctx, catalog.RootID(), "eight-pages.pdf", written.Hash, written.Size,
+	written := mustWriteBlob(t, blobs, bytes.NewReader(source))
+	node := mustFile(t, catalog, catalog.RootID(), "eight-pages.pdf", written.Hash, written.Size,
 		"application/pdf", processingBlobPhysical(t, written))
-	require.NoError(t, err)
 	batesPutPageDocument(t, dbPath, node.CurrentVersionID, written.Hash, written.Size, 8)
 	occurrence := strings.Repeat("e", 32)
 	snapshot, err := catalog.SealCollectionSnapshot(ctx, store.SnapshotSealRequest{SnapshotID: uuid.NewString(), Members: []store.CollectionSnapshotMember{{
@@ -327,11 +317,9 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	// Queue the annotated PDF behind a full set of valid sources.
 	for i := range 3 {
 		data := fmt.Appendf(batesEightPagePDF(t), "\n%% source %d\n", i)
-		written, err := env.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(data))
-		require.NoError(t, err)
-		_, err = env.catalog.CreateFile(t.Context(), env.catalog.RootID(), fmt.Sprintf("source-%d.pdf", i),
+		written := mustWriteBlob(t, env.blobs, bytes.NewReader(data))
+		mustFile(t, env.catalog, env.catalog.RootID(), fmt.Sprintf("source-%d.pdf", i),
 			written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-		require.NoError(t, err)
 		inputs = append(inputs, store.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
 	}
 	require.NoError(t, CheckBatesSources(t.Context(), env.blobs, inputs))
@@ -341,11 +329,9 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 	annotated.LinkString(72, 72, 200, 20, "https://example.com/synthetic")
 	var source bytes.Buffer
 	require.NoError(t, annotated.Output(&source))
-	written, err := env.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(source.Bytes()))
-	require.NoError(t, err)
-	_, err = env.catalog.CreateFile(t.Context(), env.catalog.RootID(), "annotated.pdf", written.Hash, written.Size,
+	written := mustWriteBlob(t, env.blobs, bytes.NewReader(source.Bytes()))
+	mustFile(t, env.catalog, env.catalog.RootID(), "annotated.pdf", written.Hash, written.Size,
 		"application/pdf", processingBlobPhysical(t, written))
-	require.NoError(t, err)
 	inputs = append(inputs, store.BatesPageInput{UnstampedSHA256: written.Hash, SourcePage: 1})
 
 	err = CheckBatesSources(t.Context(), env.blobs, inputs)
@@ -373,15 +359,13 @@ func TestCheckBatesSourcesGivesUpOnStalledStorage(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		vault := t.TempDir()
-		catalog, err := store.Open(t.Context(), filepath.Join(vault, "docbank.db"))
-		require.NoError(t, err)
+		catalog := mustOpenStore(t, filepath.Join(vault, "docbank.db"))
 		defer func() { require.NoError(t, catalog.Close()) }()
-		blobs, err := blob.New(stalledBatesCatalog{store.NewPackCatalog(catalog)}, filepath.Join(vault, "blobs"))
-		require.NoError(t, err)
+		blobs := mustBlobs(t, stalledBatesCatalog{store.NewPackCatalog(catalog)}, filepath.Join(vault, "blobs"))
 		defer func() { require.NoError(t, blobs.Close()) }()
 		start := time.Now()
 
-		err = CheckBatesSources(t.Context(), blobs, []store.BatesPageInput{{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1}})
+		err := CheckBatesSources(t.Context(), blobs, []store.BatesPageInput{{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1}})
 
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.Equal(t, batesWorkerTimeout, time.Since(start))

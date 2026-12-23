@@ -41,20 +41,6 @@ func (upload *testUpload) Close() error {
 }
 func (upload *testUpload) Metadata() document.AuthorizedUploadMetadata { return upload.metadata }
 
-type testSecrets map[string]string
-
-func (secrets testSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
-	value, ok := secrets[name]
-	if !ok {
-		return "", errors.New("missing secret")
-	}
-	return value, nil
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return fn(request) }
-
 type callbackReadCloser struct {
 	reader io.Reader
 	once   sync.Once
@@ -84,7 +70,7 @@ func (*errorReadCloser) Close() error { return nil }
 func TestClientUploadsExactBytesToFixedRouteAndMapsProvenPages(t *testing.T) {
 	fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", testPDF(2))
 	var calls atomic.Int64
-	client := newClient(t, fixture.profile, testSecrets{"marker-front": "synthetic-secret"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "synthetic-secret"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		assert.Equal(t, http.MethodPost, request.Method)
 		assert.Equal(t, "https://marker.internal/marker/upload", request.URL.String())
@@ -109,7 +95,7 @@ func TestClientUsesSyntheticFilenameWhenDisclosureIsWithheld(t *testing.T) {
 	fixture.authorization.DiscloseFilename = false
 	expectedMetadata := fixture.metadata
 	expectedMetadata.Filename = "document.pdf"
-	client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		assertMultipart(t, request, expectedMetadata, fixture.source)
 		return jsonResponse(request, http.StatusOK, `{"format":"markdown","output":"{0}------------------------------------------------\n\nComplete","images":{},"metadata":{"table_of_contents":[],"page_stats":[{"page_id":0,"text_extraction_method":"pdftext","block_counts":[],"block_metadata":{}}]},"success":true}`), nil
 	}))
@@ -122,7 +108,7 @@ func TestClientUsesSyntheticFilenameWhenDisclosureIsWithheld(t *testing.T) {
 func TestClientUsesMarkdownForEvidenceWhenRetentionIsNotAuthorized(t *testing.T) {
 	fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", testPDF(1))
 	fixture.authorization.MaxProviderMarkdownBytes = 0
-	client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, staticTransport(http.StatusOK,
+	client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, staticTransport(http.StatusOK,
 		`{"format":"markdown","output":"{0}------------------------------------------------\n\nComplete","images":{},"metadata":{"table_of_contents":[],"page_stats":[{"page_id":0,"text_extraction_method":"pdftext","block_counts":[],"block_metadata":{}}]},"success":true}`))
 
 	result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
@@ -165,7 +151,7 @@ func TestClientRequiresPinnedProfileAndOptionalCredentialPair(t *testing.T) {
 	fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", testPDF(1))
 	changed := fixture.profile
 	changed.RuntimeFingerprint = strings.Repeat("9", 64)
-	_, err := New(changed, testSecrets{"marker-front": "secret"}, staticTransport(http.StatusOK, `{}`))
+	_, err := New(changed, mediatest.Secrets{"marker-front": "secret"}, staticTransport(http.StatusOK, `{}`))
 	require.ErrorContains(t, err, "policy fingerprint")
 
 	withoutCredential := fixture.profile
@@ -173,7 +159,7 @@ func TestClientRequiresPinnedProfileAndOptionalCredentialPair(t *testing.T) {
 	withoutCredential.Descriptor = descriptorFor(t, withoutCredential)
 	_, err = New(withoutCredential, nil, staticTransport(http.StatusOK, `{}`))
 	require.NoError(t, err)
-	_, err = New(withoutCredential, testSecrets{}, staticTransport(http.StatusOK, `{}`))
+	_, err = New(withoutCredential, mediatest.Secrets{}, staticTransport(http.StatusOK, `{}`))
 	require.ErrorContains(t, err, "named binding")
 }
 
@@ -188,7 +174,7 @@ func TestClientDegradesTransformedFamiliesWithoutInventingUnits(t *testing.T) {
 	} {
 		t.Run(input.family, func(t *testing.T) {
 			fixture := newFixture(t, input.family, input.mediaType, input.filename, []byte("synthetic source"))
-			client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, staticTransport(http.StatusOK,
+			client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, staticTransport(http.StatusOK,
 				`{"format":"markdown","output":"{0}------------------------------------------------\n\nReadable","images":{},"metadata":{"table_of_contents":[],"page_stats":[{"page_id":0,"text_extraction_method":"pdftext","block_counts":[],"block_metadata":{}}]},"success":true}`))
 			result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
 			require.NoError(t, err)
@@ -203,8 +189,8 @@ func TestClientDegradesTransformedFamiliesWithoutInventingUnits(t *testing.T) {
 func TestClientRejectsUnsupportedFilenameIdentityAndBoundsBeforeEgress(t *testing.T) {
 	fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", testPDF(1))
 	var calls atomic.Int64
-	transport := roundTripFunc(func(*http.Request) (*http.Response, error) { calls.Add(1); return nil, errors.New("unexpected") })
-	client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, transport)
+	transport := mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) { calls.Add(1); return nil, errors.New("unexpected") })
+	client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, transport)
 
 	wrong := fixture
 	wrong.metadata.Filename = "report.txt"
@@ -227,7 +213,7 @@ func TestClientRejectsUnsupportedFilenameIdentityAndBoundsBeforeEgress(t *testin
 	tooLarge.MaxDocumentBytes = 2
 	tooLarge.MaxRequestBytes = 1024
 	tooLarge.Descriptor = descriptorFor(t, tooLarge)
-	client = newClient(t, tooLarge, testSecrets{"marker-front": "secret"}, transport)
+	client = newClient(t, tooLarge, mediatest.Secrets{"marker-front": "secret"}, transport)
 	tooLargeFixture := fixture.withDescriptor(tooLarge.Descriptor)
 	_, err = client.Render(t.Context(), tooLargeFixture.upload(), tooLargeFixture.authorization)
 	assertProviderCode(t, err, document.RenditionErrorPolicyRejected)
@@ -241,7 +227,7 @@ func TestClientRejectsUnsupportedFilenameIdentityAndBoundsBeforeEgress(t *testin
 	oversizedImage.authorization.SourceBytes = oversizedImage.metadata.ByteLength
 	var reads atomic.Int64
 	upload := &testUpload{Reader: &callbackReadCloser{reader: bytes.NewReader(oversizedImage.source), before: func() { reads.Add(1) }}, metadata: oversizedImage.metadata}
-	client = newClient(t, oversizedImage.profile, testSecrets{"marker-front": "secret"}, transport)
+	client = newClient(t, oversizedImage.profile, mediatest.Secrets{"marker-front": "secret"}, transport)
 	_, err = client.Render(t.Context(), upload, oversizedImage.authorization)
 	assertProviderCode(t, err, document.RenditionErrorPolicyRejected)
 	assert.Zero(t, reads.Load())
@@ -263,7 +249,7 @@ func TestClientRejectsRedirectMalformedPartialAndOversizedResults(t *testing.T) 
 		{"wrong format", http.StatusOK, `{"format":"html","output":"some","images":{},"metadata":{"table_of_contents":[],"page_stats":[]},"success":true}`, document.RenditionErrorMalformedEvidence},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, staticTransport(testCase.status, testCase.body))
+			client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, staticTransport(testCase.status, testCase.body))
 			_, err := client.Render(t.Context(), fixture.upload(), fixture.authorization)
 			assertProviderCode(t, err, testCase.want)
 			assert.NotContains(t, err.Error(), "private")
@@ -274,7 +260,7 @@ func TestClientRejectsRedirectMalformedPartialAndOversizedResults(t *testing.T) 
 	bounded.MaxResponseBytes = 64
 	bounded.MaxMetadataBytes = 32
 	bounded.Descriptor = descriptorFor(t, bounded)
-	client := newClient(t, bounded, testSecrets{"marker-front": "secret"}, staticTransport(http.StatusOK, strings.Repeat("x", 65)))
+	client := newClient(t, bounded, mediatest.Secrets{"marker-front": "secret"}, staticTransport(http.StatusOK, strings.Repeat("x", 65)))
 	boundedFixture := fixture.withDescriptor(bounded.Descriptor)
 	_, err := client.Render(t.Context(), boundedFixture.upload(), boundedFixture.authorization)
 	assertProviderCode(t, err, document.RenditionErrorMalformedEvidence)
@@ -283,13 +269,13 @@ func TestClientRejectsRedirectMalformedPartialAndOversizedResults(t *testing.T) 
 func TestClientNeverFollowsRedirects(t *testing.T) {
 	fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", testPDF(1))
 	var calls atomic.Int64
-	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	transport := mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		response := jsonResponse(request, http.StatusFound, "")
 		response.Header.Set("Location", "https://attacker.invalid/result")
 		return response, nil
 	})
-	client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, transport)
+	client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, transport)
 	_, err := client.Render(t.Context(), fixture.upload(), fixture.authorization)
 	assertProviderCode(t, err, document.RenditionErrorMalformedEvidence)
 	assert.Equal(t, int64(1), calls.Load())
@@ -298,14 +284,14 @@ func TestClientNeverFollowsRedirects(t *testing.T) {
 func TestClientRequiresLocalProofOfCompletePDFUnitsAndTotalResultBound(t *testing.T) {
 	fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", testPDF(2))
 	partial := `{"format":"markdown","output":"{0}------------------------------------------------\n\nOnly first","images":{},"metadata":{"table_of_contents":[],"page_stats":[{"page_id":0,"text_extraction_method":"pdftext","block_counts":[],"block_metadata":{}}]},"success":true}`
-	client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, staticTransport(http.StatusOK, partial))
+	client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, staticTransport(http.StatusOK, partial))
 	_, err := client.Render(t.Context(), fixture.upload(), fixture.authorization)
 	assertProviderCode(t, err, document.RenditionErrorMalformedEvidence)
 
 	fixture = newFixture(t, "pdf", "application/pdf", "report.pdf", testPDF(1))
 	fixture.authorization.MaxTotalResultBytes = 128
 	complete := `{"format":"markdown","output":"{0}------------------------------------------------\n\nComplete","images":{},"metadata":{"table_of_contents":[],"page_stats":[{"page_id":0,"text_extraction_method":"pdftext","block_counts":[],"block_metadata":{}}]},"success":true}`
-	client = newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, staticTransport(http.StatusOK, complete))
+	client = newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, staticTransport(http.StatusOK, complete))
 	_, err = client.Render(t.Context(), fixture.upload(), fixture.authorization)
 	assertProviderCode(t, err, document.RenditionErrorMalformedEvidence)
 }
@@ -315,7 +301,7 @@ func TestClientBoundsResponseBufferByAuthorization(t *testing.T) {
 	fixture.authorization.MaxTotalResultBytes = 64
 	responseSource := strings.NewReader(strings.Repeat("x", 1024))
 	responseBody := &callbackReadCloser{reader: responseSource, before: func() {}}
-	client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		_, _ = io.Copy(io.Discard, request.Body)
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: responseBody, Request: request}, nil
 	}))
@@ -328,7 +314,7 @@ func TestClientBoundsResponseBufferByAuthorization(t *testing.T) {
 
 func TestClientRejectsReservedDocbankFrontmatter(t *testing.T) {
 	fixture := newFixture(t, "word", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "notes.docx", []byte("synthetic source"))
-	client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, staticTransport(http.StatusOK,
+	client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, staticTransport(http.StatusOK,
 		`{"format":"markdown","output":"---\ndocbank-sanitized-markdown/v1\n---\nprovider content","images":{},"metadata":{"table_of_contents":[],"page_stats":[{"page_id":0,"text_extraction_method":"surya","block_counts":[],"block_metadata":{}}]},"success":true}`))
 
 	_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
@@ -339,7 +325,7 @@ func TestClientRejectsReservedDocbankFrontmatter(t *testing.T) {
 func TestClientProvesStillImageIdentityBeforeEgress(t *testing.T) {
 	const complete = `{"format":"markdown","output":"{0}------------------------------------------------\n\nImage text","images":{},"metadata":{"table_of_contents":[],"page_stats":[{"page_id":0,"text_extraction_method":"surya","block_counts":[],"block_metadata":{}}]},"success":true}`
 	still := newFixture(t, "image", "image/png", "scan.png", mediatest.PNG(4, 3, nil))
-	client := newClient(t, still.profile, testSecrets{"marker-front": "secret"}, staticTransport(http.StatusOK, complete))
+	client := newClient(t, still.profile, mediatest.Secrets{"marker-front": "secret"}, staticTransport(http.StatusOK, complete))
 	result, err := document.RenderRendition(t.Context(), client, still.upload(), still.authorization)
 	require.NoError(t, err)
 	assert.Equal(t, document.EvidenceComplete, result.Evidence.Completeness)
@@ -358,11 +344,11 @@ func TestClientProvesStillImageIdentityBeforeEgress(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			fixture := newFixture(t, "image", testCase.mediaType, testCase.filename, testCase.source)
 			var calls atomic.Int64
-			transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+			transport := mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				calls.Add(1)
 				return nil, errors.New("unexpected egress")
 			})
-			client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, transport)
+			client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, transport)
 
 			_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
 
@@ -383,11 +369,11 @@ func TestClientRechecksExpiryAndCancellationWhileReadingResponse(t *testing.T) {
 			body := &callbackReadCloser{reader: strings.NewReader(complete), before: func() {
 				time.Sleep(time.Until(expiresAt) + 10*time.Millisecond)
 			}}
-			transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			transport := mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				_, _ = io.Copy(io.Discard, request.Body)
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: body, Request: request}, nil
 			})
-			client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, transport)
+			client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, transport)
 
 			_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
 
@@ -399,11 +385,11 @@ func TestClientRechecksExpiryAndCancellationWhileReadingResponse(t *testing.T) {
 		fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", testPDF(1))
 		ctx, cancel := context.WithCancel(t.Context())
 		body := &callbackReadCloser{reader: strings.NewReader(complete), before: cancel}
-		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		transport := mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			_, _ = io.Copy(io.Discard, request.Body)
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: body, Request: request}, nil
 		})
-		client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, transport)
+		client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, transport)
 
 		_, err := document.RenderRendition(ctx, client, fixture.upload(), fixture.authorization)
 
@@ -414,11 +400,11 @@ func TestClientRechecksExpiryAndCancellationWhileReadingResponse(t *testing.T) {
 		fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", testPDF(1))
 		ctx, cancel := context.WithCancel(t.Context())
 		body := &errorReadCloser{before: cancel, err: errors.New("private body failure")}
-		transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		transport := mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			_, _ = io.Copy(io.Discard, request.Body)
 			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: body, Request: request}, nil
 		})
-		client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, transport)
+		client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, transport)
 
 		_, err := document.RenderRendition(ctx, client, fixture.upload(), fixture.authorization)
 
@@ -440,7 +426,7 @@ func TestClientRequestTimeoutInterruptsBlockedUpload(t *testing.T) {
 			metadata: fixture.metadata,
 			close:    reader.Close,
 		}
-		client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, staticTransport(http.StatusOK, `{}`))
+		client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, staticTransport(http.StatusOK, `{}`))
 		done := make(chan error, 1)
 		go func() {
 			_, err := client.Render(t.Context(), upload, fixture.authorization)
@@ -460,7 +446,7 @@ func TestClientDistinguishesRequestTimeoutFromCallerCancellationAfterSubmission(
 			fixture.profile.RequestTimeout = 20 * time.Millisecond
 			fixture.profile.Descriptor = descriptorFor(t, fixture.profile)
 			fixture = fixture.withDescriptor(fixture.profile.Descriptor)
-			client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				<-request.Context().Done()
 				return nil, request.Context().Err()
 			}))
@@ -476,7 +462,7 @@ func TestClientDistinguishesRequestTimeoutFromCallerCancellationAfterSubmission(
 			fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", testPDF(1))
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				cancel()
 				<-request.Context().Done()
 				return nil, request.Context().Err()
@@ -502,12 +488,12 @@ func TestClientClassifiesAuthCapacityTransportExpiryAndCancellation(t *testing.T
 		{http.StatusServiceUnavailable, document.RenditionErrorAmbiguousSubmission},
 		{http.StatusUnsupportedMediaType, document.RenditionErrorUnsupportedInput},
 	} {
-		client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, staticTransport(testCase.status, "private"))
+		client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, staticTransport(testCase.status, "private"))
 		_, err := client.Render(t.Context(), fixture.upload(), fixture.authorization)
 		assertProviderCode(t, err, testCase.want)
 		assert.NotContains(t, err.Error(), "private")
 	}
-	client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("private transport")
 	}))
 	_, err := client.Render(t.Context(), fixture.upload(), fixture.authorization)
@@ -518,7 +504,7 @@ func TestClientClassifiesAuthCapacityTransportExpiryAndCancellation(t *testing.T
 	bounded.MaxMetadataBytes = 32
 	bounded.Descriptor = descriptorFor(t, bounded)
 	boundedFixture := fixture.withDescriptor(bounded.Descriptor)
-	client = newClient(t, bounded, testSecrets{"marker-front": "secret"}, staticTransport(
+	client = newClient(t, bounded, mediatest.Secrets{"marker-front": "secret"}, staticTransport(
 		http.StatusServiceUnavailable, strings.Repeat("x", 65)))
 	_, err = client.Render(t.Context(), boundedFixture.upload(), boundedFixture.authorization)
 	assertProviderCode(t, err, document.RenditionErrorAmbiguousSubmission)
@@ -540,7 +526,7 @@ func TestClientBoundsImageAndMetadataPayloads(t *testing.T) {
 		`{"format":"markdown","output":"safe","images":{"a":"c3ludGhldGljIGltYWdl"},"metadata":{"table_of_contents":[],"page_stats":[]},"success":true}`,
 		`{"format":"markdown","output":"safe","images":{},"metadata":{"table_of_contents":"` + strings.Repeat("x", 257) + `","page_stats":[]},"success":true}`,
 	} {
-		client := newClient(t, fixture.profile, testSecrets{"marker-front": "secret"}, staticTransport(http.StatusOK, body))
+		client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, staticTransport(http.StatusOK, body))
 		_, err := client.Render(t.Context(), fixture.upload(), fixture.authorization)
 		assertProviderCode(t, err, document.RenditionErrorMalformedEvidence)
 	}
@@ -610,7 +596,7 @@ func newClient(t *testing.T, profile Profile, secrets SecretResolver, transport 
 }
 
 func staticTransport(status int, body string) http.RoundTripper {
-	return roundTripFunc(func(request *http.Request) (*http.Response, error) { return jsonResponse(request, status, body), nil })
+	return mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) { return jsonResponse(request, status, body), nil })
 }
 
 func jsonResponse(request *http.Request, status int, body string) *http.Response {

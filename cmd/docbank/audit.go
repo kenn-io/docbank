@@ -191,6 +191,7 @@ func writeAuditPreview(w io.Writer, preview api.AuditEnrollmentPreview) error {
 	lines = append(lines,
 		"This commitment permanently retains protected history plus names, topology, tags, assignments, ingests, provenance, photo decisions, captions, creators, and copyrights across the entire vault, including outside the selected scope.",
 		"Ordinary commands cannot disable audit or purge that retained authority.",
+		"After this step, documents outside an audited folder can't be added, changed, moved or removed.",
 		"Preview expires: "+preview.ExpiresAt,
 		"To enable exactly this reviewed scope:",
 		fmt.Sprintf("  docbank audit enable --run --token %s --acknowledge-permanent-retention",

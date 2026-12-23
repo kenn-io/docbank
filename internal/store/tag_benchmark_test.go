@@ -80,8 +80,7 @@ func BenchmarkTags(b *testing.B) {
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			tags := make([]Tag, definitions)
 			for i := range tags {
-				tags[i], err = s.CreateTag(b.Context(), fmt.Sprintf("tag-%04d", i))
-				require.NoError(b, err)
+				tags[i] = mustTag(b, s, fmt.Sprintf("tag-%04d", i))
 			}
 			require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
 				nodes := make([]int64, 100)
@@ -132,8 +131,7 @@ func BenchmarkTaggedNodes(b *testing.B) {
 			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
-			tag, err := s.CreateTag(b.Context(), "records")
-			require.NoError(b, err)
+			tag := mustTag(b, s, "records")
 			var selected Node
 			require.NoError(b, s.withStorageTx(b.Context(), func(tx *sql.Tx) error {
 				for i := range files {
@@ -203,14 +201,10 @@ func BenchmarkTaggedNodes(b *testing.B) {
 					}
 				}
 			})
-			sparseTag, err := s.CreateTag(b.Context(), "one-record")
-			require.NoError(b, err)
+			sparseTag := mustTag(b, s, "one-record")
 			if files != 0 {
-				_, err = s.db.ExecContext(b.Context(),
-					`INSERT INTO node_tags(node_id,tag_id) VALUES(?,?)`, selected.ID, sparseTag.ID)
-				require.NoError(b, err)
-				_, err = s.db.ExecContext(b.Context(), `UPDATE tags SET assignment_count=1 WHERE id=?`, sparseTag.ID)
-				require.NoError(b, err)
+				mustExec(b, s.db, `INSERT INTO node_tags(node_id,tag_id) VALUES(?,?)`, selected.ID, sparseTag.ID)
+				mustExec(b, s.db, `UPDATE tags SET assignment_count=1 WHERE id=?`, sparseTag.ID)
 			}
 			for _, scope := range []struct {
 				name, tagID string
@@ -271,8 +265,7 @@ func BenchmarkTaggedNodesDenseMemo(b *testing.B) {
 			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
-			tag, err := s.CreateTag(b.Context(), "dense")
-			require.NoError(b, err)
+			tag := mustTag(b, s, "dense")
 			live, omitted := 500000, 0
 			if largeTrash {
 				live, omitted = 200000, 300000
@@ -329,8 +322,7 @@ func BenchmarkTaggedNodesDenseMemo(b *testing.B) {
 							require.NoError(b, err)
 						case "after_write":
 							writes++
-							_, err = s.Mkdir(b.Context(), s.RootID(), fmt.Sprintf("write-%d", writes))
-							require.NoError(b, err)
+							mustDir(b, s, s.RootID(), fmt.Sprintf("write-%d", writes))
 						case "concurrent_write":
 							writes++
 							writerDone = make(chan error, 1)

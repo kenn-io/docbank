@@ -24,9 +24,7 @@ func TestMediaFailedPublicationLeavesNoCoreContent(t *testing.T) {
 		conflict bool
 	}{{"invalid timestamp", false}, {"conflicting occurrence", true}} {
 		t.Run(test.name, func(t *testing.T) {
-			vault, err := New(t.Context(), Config{Root: t.TempDir()})
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, vault.Close()) })
+			vault := OpenTestVault(t, Config{Root: t.TempDir()})
 			occurrence := MediaOccurrenceInput{Ref: "call", Revision: "1"}
 			if test.conflict {
 				raw := mediatest.MP3()
@@ -47,7 +45,7 @@ func TestMediaFailedPublicationLeavesNoCoreContent(t *testing.T) {
 			require.NoError(t, vault.metadata.ExportMetadata(t.Context(), &before))
 			raw := mediatest.WAV()
 			identity := contentIdentity(raw)
-			_, err = vault.SubmitSuppliedMedia(t.Context(), SuppliedMediaRequest{
+			_, err := vault.SubmitSuppliedMedia(t.Context(), SuppliedMediaRequest{
 				OperationID: uuid.New().String(), Content: bytes.NewReader(raw),
 				Filename: "call.wav", MediaType: "audio/wav", SHA256: identity.SHA256,
 				ByteLength: identity.Size, Occurrence: occurrence,
@@ -73,9 +71,7 @@ func TestMediaFailedPublicationLeavesNoCoreContent(t *testing.T) {
 // nodes or source revisions being created for independent occurrence claims.
 func TestMediaSuppliedOccurrencesReuseOneSealedVersion(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	raw := mediatest.WAV()
 	identity := contentIdentity(raw)
@@ -288,9 +284,7 @@ func TestRemoteRecordingManualEmbedded(t *testing.T) {
 
 func TestRemoteRecordingEqualBytesKeepOrdinaryProcessingSource(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 
 	first, err := vault.SubmitRemoteRecording(t.Context(), RemoteRecordingRequest{
 		OperationID:  "00000000-0000-4000-8000-000000000451",
@@ -358,9 +352,7 @@ func TestRemoteRecordingEqualBytesKeepOrdinaryProcessingSource(t *testing.T) {
 // cloning a package-owned version into the managed /media namespace.
 func TestMediaExistingVersionBindingKeepsOriginalPath(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	raw := mediatest.MP3()
 	identity := contentIdentity(raw)
 	existing, err := vault.Create(t.Context(), "/received/native.mp3", bytes.NewReader(raw), CreateOptions{
@@ -394,9 +386,7 @@ func TestMediaExistingVersionBindingKeepsOriginalPath(t *testing.T) {
 func TestMediaProcessingFreezesSelectedInputAndRevocation(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		vault, err := New(t.Context(), Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := OpenTestVault(t, Config{Root: t.TempDir()})
 		raw := mediatest.WAV()
 		identity := contentIdentity(raw)
 		mediaReceipt, err := vault.SubmitSuppliedMedia(t.Context(), SuppliedMediaRequest{
@@ -519,9 +509,7 @@ func TestMediaProcessingFreezesSelectedInputAndRevocation(t *testing.T) {
 
 func TestStartProcessingFreezesSuppliedInputBeforeRevocation(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	raw := mediatest.WAV()
 	identity := contentIdentity(raw)
 	mediaReceipt, err := vault.SubmitSuppliedMedia(t.Context(), SuppliedMediaRequest{
@@ -575,12 +563,10 @@ func TestEmbeddedMediaSourceCeilingOptions(t *testing.T) {
 		_, err := New(t.Context(), Config{Root: t.TempDir(), Processing: ProcessingOptions{MediaMaxBytes: maximum}})
 		require.ErrorContains(t, err, "media byte limit")
 	}
-	vault, err := New(t.Context(), Config{Root: t.TempDir(), Processing: ProcessingOptions{MediaMaxBytes: 64}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir(), Processing: ProcessingOptions{MediaMaxBytes: 64}})
 	raw := mediatest.WAV()
 	identity := contentIdentity(raw)
-	_, err = vault.SubmitSuppliedMedia(t.Context(), SuppliedMediaRequest{
+	_, err := vault.SubmitSuppliedMedia(t.Context(), SuppliedMediaRequest{
 		OperationID: "00000000-0000-4000-8000-000000000906", Content: bytes.NewReader(raw), Filename: "call.wav", MediaType: "audio/wav", SHA256: identity.SHA256, ByteLength: identity.Size, Occurrence: MediaOccurrenceInput{Ref: "small-ceiling", Revision: "1"},
 	})
 	require.ErrorContains(t, err, "byte_limit")

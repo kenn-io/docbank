@@ -185,9 +185,7 @@ func TestKataHTTPContextIdenticalRewriteAvailable(t *testing.T) {
 	require.Equal(t, node.BlobHash, receipt.Node.BlobHash)
 	require.NotEqual(t, node.CurrentVersionID, receipt.Version.ID)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/kata/context", nil, kataevidence.ContextRequest{Issue: "docbank#" + issue().Issue.ShortID})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var page kataevidence.Context
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[kataevidence.Context](t, http.StatusOK, response, body)
 	require.Len(t, page.Passages, 1)
 	require.Equal(t, "available", page.Passages[0].State)
 	require.Equal(t, "hello", page.Passages[0].Evidence.Excerpt)

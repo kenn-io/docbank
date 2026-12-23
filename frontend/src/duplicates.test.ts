@@ -40,17 +40,14 @@ const reference = (id: number) => ({
 
 it("loads only the exact selected current duplicate group", async () => {
   const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(
-      JSON.stringify({
-        $schema: "https://example.test/schemas/DuplicateByHashReceipt.json",
-        sha256: source.blobHash,
-        size: source.size,
-        reference_count: 2,
-        references: [reference(7), reference(9)],
-        references_truncated: false,
-      }),
-      { headers: { "Content-Type": "application/json" } },
-    ),
+    Response.json({
+      $schema: "https://example.test/schemas/DuplicateByHashReceipt.json",
+      sha256: source.blobHash,
+      size: source.size,
+      reference_count: 2,
+      references: [reference(7), reference(9)],
+      references_truncated: false,
+    }),
   );
   const group = await readDuplicateContext("session", source, new AbortController().signal);
   expect(group.references.map((item) => item.nodeID)).toEqual([7, 9]);
@@ -68,17 +65,14 @@ it.each([
   ],
 ])("rejects %s", async (_name, patch) => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(
-      JSON.stringify({
-        sha256: source.blobHash,
-        size: source.size,
-        reference_count: 2,
-        references: [reference(7), reference(9)],
-        references_truncated: false,
-        ...patch,
-      }),
-      { headers: { "Content-Type": "application/json" } },
-    ),
+    Response.json({
+      sha256: source.blobHash,
+      size: source.size,
+      reference_count: 2,
+      references: [reference(7), reference(9)],
+      references_truncated: false,
+      ...patch,
+    }),
   );
   await expect(
     readDuplicateContext("session", source, new AbortController().signal),
@@ -95,15 +89,13 @@ it("renders loading until the validated duplicate group arrives", async () => {
   render(DuplicatesTab, { session: "session", source, onopen: vi.fn(), onauthfailure: vi.fn() });
   expect(screen.getByRole("status", { name: "Loading" })).toBeDefined();
   resolve(
-    new Response(
-      JSON.stringify({
-        sha256: source.blobHash,
-        size: source.size,
-        reference_count: 2,
-        references: [reference(7), reference(9)],
-        references_truncated: false,
-      }),
-    ),
+    Response.json({
+      sha256: source.blobHash,
+      size: source.size,
+      reference_count: 2,
+      references: [reference(7), reference(9)],
+      references_truncated: false,
+    }),
   );
   await screen.findByText("2 copies");
   expect(screen.getAllByRole("listitem")).toHaveLength(2);

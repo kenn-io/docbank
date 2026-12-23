@@ -198,8 +198,6 @@ retry returns the original job. Use `list`, `show`, `members`, and `record` to
 browse retained packages and their immutable rows, with page limits of 50, 100,
 or 250.
 
-Not in the latest release yet
-
 ```text
 docbank package receipts <package-id> [--after-row-id ID] [--limit 50|100|250] [--json]
 ```
@@ -685,6 +683,8 @@ docbank document add <https-url> [--dest <virtual-dir>] [--allow-http] [--max-by
 Import files or directory trees into the vault. Docbank copies sources and
 never modifies or deletes them.
 
+Commands that need the local vault, including `docbank web`, `docbank document list`, `docbank document add`, and `docbank search`, wait for an upgrade to finish. Run `docbank jobs` to check progress.
+
 | Flag | Default | Meaning |
 |------|---------|---------|
 | `--dest` | `/inbox` | Virtual destination directory; created (with parents) if missing |
@@ -968,8 +968,6 @@ versioned operation while sharing the existing blob.
 
 ## docbank document edit
 
-Not in the latest release yet
-
 ```text
 docbank document edit <path-or-id> [--editor <command>] [--mime-type <type>] [--progress auto|bar|plain] [--recover-to <local-file>]
 ```
@@ -985,8 +983,9 @@ wait, such as `VISUAL='code --wait'`.
 Use `--recover-to <local-file>` to save changed edits privately if a revision
 conflict occurs. The destination must not exist, and its parent must be writable.
 The command never overwrites the destination and still exits 4. If saving fails,
-the error identifies the staged draft; remove it after copying it. Other failures
-do not recover the draft.
+the error identifies the staged draft; remove it after copying it. Without
+`--recover-to`, a revision conflict with changed edits states that local edits
+were discarded. Other failures do not recover the draft.
 
 After the editor exits cleanly, Docbank hashes the staged file. If its bytes
 and media type did not change, Docbank reports the existing version without
@@ -1442,7 +1441,9 @@ For ordinary lexical search, the typed report contains `hits`, the applied
 when selected by path, and canonical `modified_since` and `modified_before`
 bounds when supplied. An empty result uses `"hits": []`.
 
-The daemon indexes current UTF-8 `text/*`, JSON, and JSONL blobs up to 16 MiB
+The daemon indexes current `text/*`, JSON, JSONL, Ruby, shell script, and
+SubRip subtitle blobs up to 16 MiB in
+[UTF-8, marked UTF-16, or Windows-1252](usage/searching.md#text-extraction)
 after a complete verified read, and also indexes PDF text locally in the
 background. Office extraction and OCR require configured profiles. Ordinary
 search uses words in names and indexed text, while explicit processing search
@@ -1593,7 +1594,7 @@ the version 1 request format, date choices, counts, and retention limits.
 ```
 docbank processing vision-fingerprints [--task <descriptor-id>] --model <model> --trust-boundary <boundary> --endpoint <origin> --deployment-fingerprint <sha256>
 docbank processing local [--server auto|local] [--dry-run --json]
-docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> [--dry-run --json]
+docbank processing local --embedding-server <url> --embedding-model <model> --embedding-dimensions <width> [--embedding-api-key-file <file>] [--dry-run --json]
 docbank processing faces
 docbank processing profiles [--json]
 docbank processing probe --profile <name> --seeds <dir> [--overwrite]
@@ -2227,14 +2228,9 @@ mode. See [Backup and restore](usage/backup.md) for the procedure.
 docbank daemon run
 docbank daemon start
 docbank daemon status [--json]
+docbank daemon status --ready
 docbank daemon restart
 docbank daemon stop
-```
-
-Not in the latest release yet
-
-```sh
-docbank daemon status --ready
 ```
 
 | Command | Behavior |

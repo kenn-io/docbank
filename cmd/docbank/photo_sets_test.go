@@ -10,14 +10,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/daemonconn"
 )
 
 func runAlbumCLI[T any](t *testing.T, args ...string) T {
 	t.Helper()
-	out, err := runCLI(t, append([]string{"photos", "albums"}, args...)...)
-	require.NoError(t, err, out)
+	out := mustCLI(t, append([]string{"photos", "albums"}, args...)...)
 	var value T
 	require.NoError(t, json.Unmarshal([]byte(out), &value), out)
 	return value
@@ -26,12 +23,9 @@ func runAlbumCLI[T any](t *testing.T, args ...string) T {
 func TestPhotoAlbumCLIWorkflow(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "album-image.jpeg", string(mediatest.JPEG(2, 2, color.White)))
-	_, err := runCLI(t, "add", source, "--dest", "/inbox")
-	require.NoError(t, err)
-	c, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
-	node, err := c.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/inbox/album-image.jpeg"}})
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/inbox")
+	c := daemonClient(t)
+	node := resolveNode(t, c, "/inbox/album-image.jpeg")
 	asset, err := c.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 

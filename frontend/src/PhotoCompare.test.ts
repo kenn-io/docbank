@@ -61,14 +61,6 @@ function compare(
   ids = rows.slice(0, 2).map((row) => row.asset_id),
   cache = { get: vi.fn() } as unknown as PhotoPreviewCache,
 ) {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const photos = new Photos("session", vi.fn());
   photos.items = rows;
   photos.started = true;

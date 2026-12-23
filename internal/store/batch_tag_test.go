@@ -20,10 +20,8 @@ func TestBatchTagsReplayAfterInterveningChange(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	node, err := s.Mkdir(ctx, s.RootID(), "selected")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(ctx, "Review")
-	require.NoError(t, err)
+	node := mustDir(t, s, s.RootID(), "selected")
+	tag := mustTag(t, s, "Review")
 	request := BatchTagRequest{
 		OperationID: "11111111-1111-4111-8111-111111111111",
 		TagID:       tag.ID, Assign: true,
@@ -42,19 +40,15 @@ func TestBatchTagsReplayAfterInterveningChange(t *testing.T) {
 	_, err = s.BatchTags(ctx, request)
 	require.ErrorIs(t, err, ErrBatchTagOperationConflict)
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, s)
+	restored := newTestStore(t)
+	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported)))
 	request.Assign = true
 	restoredReplay, err := restored.BatchTags(ctx, request)
 	require.NoError(t, err)
 	require.Equal(t, first, restoredReplay)
-	var reexported bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(ctx, &reexported))
-	require.Equal(t, exported.Bytes(), reexported.Bytes())
+	reexported := exportMetadata(t, restored)
+	require.Equal(t, exported, reexported)
 }
 
 func TestBatchTagDigestGoldenVector(t *testing.T) {
@@ -74,10 +68,8 @@ func TestBatchTagsRejectsInvalidStructureWithoutWrites(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	node, err := s.Mkdir(ctx, s.RootID(), "selected")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(ctx, "Bounds")
-	require.NoError(t, err)
+	node := mustDir(t, s, s.RootID(), "selected")
+	tag := mustTag(t, s, "Bounds")
 	valid := BatchTagRequest{
 		OperationID: "11111111-1111-4111-8111-111111111111",
 		TagID:       tag.ID, Assign: true,
@@ -115,8 +107,7 @@ func TestBatchTagsRejectsInvalidStructureWithoutWrites(t *testing.T) {
 		(SELECT COUNT(*) FROM node_tags)`).Scan(&receipts, &assignments))
 	assert.Zero(t, receipts)
 	assert.Zero(t, assignments)
-	unchanged, err := s.NodeByID(ctx, node.ID)
-	require.NoError(t, err)
+	unchanged := mustNode(t, s, node.ID)
 	assert.Equal(t, node.Revision, unchanged.Revision)
 }
 
@@ -124,14 +115,10 @@ func checkBatchTagsMixedChangesNoOpsAndCallerOrder(t *testing.T, open func(*test
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	first, err := s.Mkdir(ctx, s.RootID(), "first")
-	require.NoError(t, err)
-	second, err := s.Mkdir(ctx, s.RootID(), "second")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(ctx, "Mixed")
-	require.NoError(t, err)
-	assigned, err := s.AssignTag(ctx, tag.ID, first.ID, first.Revision)
-	require.NoError(t, err)
+	first := mustDir(t, s, s.RootID(), "first")
+	second := mustDir(t, s, s.RootID(), "second")
+	tag := mustTag(t, s, "Mixed")
+	assigned := mustAssignTag(t, s, tag.ID, first.ID, first.Revision)
 	first, tag = assigned.Node, assigned.Tag
 	targets := []BatchTagTarget{
 		{NodeID: second.ID, Revision: second.Revision},
@@ -174,8 +161,7 @@ func checkBatchTagsAcceptsOneAndOneThousandTargets(t *testing.T, open func(*test
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			s := open(t)
 			nodes := createBatchTagDirectories(t, s, count)
-			tag, err := s.CreateTag(t.Context(), "Bounded")
-			require.NoError(t, err)
+			tag := mustTag(t, s, "Bounded")
 			targets := make([]BatchTagTarget, len(nodes))
 			for i := range nodes {
 				targets[len(nodes)-1-i] = BatchTagTarget{NodeID: nodes[i].ID, Revision: nodes[i].Revision}
@@ -220,21 +206,17 @@ func TestBatchTagsRejectsLateInvalidTargetAtomically(t *testing.T) {
 		}},
 		{name: "trashed", prepare: func(t *testing.T, s *Store, node Node) BatchTagTarget {
 			t.Helper()
-			trashed, _, err := s.Trash(t.Context(), node.ID, node.Revision)
-			require.NoError(t, err)
+			trashed := mustTrash(t, s, node.ID, node.Revision)
 			return BatchTagTarget{NodeID: trashed.ID, Revision: trashed.Revision}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := newTestStore(t)
-			first, err := s.Mkdir(t.Context(), s.RootID(), "first")
-			require.NoError(t, err)
-			last, err := s.Mkdir(t.Context(), s.RootID(), "last")
-			require.NoError(t, err)
-			tag, err := s.CreateTag(t.Context(), "Atomic")
-			require.NoError(t, err)
+			first := mustDir(t, s, s.RootID(), "first")
+			last := mustDir(t, s, s.RootID(), "last")
+			tag := mustTag(t, s, "Atomic")
 			lastTarget := test.prepare(t, s, last)
-			_, err = s.BatchTags(t.Context(), BatchTagRequest{
+			_, err := s.BatchTags(t.Context(), BatchTagRequest{
 				OperationID: "44444444-4444-4444-8444-444444444444",
 				TagID:       tag.ID, Assign: true,
 				Nodes: []BatchTagTarget{
@@ -274,20 +256,17 @@ func TestBatchTagsRejectsRevisionOverflowBeforeWrites(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := newTestStore(t)
-			node, err := s.Mkdir(t.Context(), s.RootID(), "overflow")
-			require.NoError(t, err)
-			tag, err := s.CreateTag(t.Context(), "Overflow")
-			require.NoError(t, err)
+			node := mustDir(t, s, s.RootID(), "overflow")
+			tag := mustTag(t, s, "Overflow")
 			id := any(node.ID)
 			if test.name == "tag" {
 				id = tag.ID
 			}
-			_, err = s.db.ExecContext(t.Context(), test.update, int64(math.MaxInt64), id)
-			require.NoError(t, err)
+			mustExec(t, s.db, test.update, int64(math.MaxInt64), id)
 			if test.name == "node" {
 				node.Revision = math.MaxInt64
 			}
-			_, err = s.BatchTags(t.Context(), BatchTagRequest{
+			_, err := s.BatchTags(t.Context(), BatchTagRequest{
 				OperationID: "55555555-5555-4555-8555-555555555555",
 				TagID:       tag.ID, Assign: true,
 				Nodes: []BatchTagTarget{{NodeID: node.ID, Revision: node.Revision}},
@@ -312,10 +291,8 @@ func TestBatchTagsConcurrentSameOperationReturnsOneReceipt(t *testing.T) {
 	secondStore, err := Open(t.Context(), dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, secondStore.Close()) })
-	node, err := firstStore.Mkdir(t.Context(), firstStore.RootID(), "concurrent")
-	require.NoError(t, err)
-	tag, err := firstStore.CreateTag(t.Context(), "Concurrent")
-	require.NoError(t, err)
+	node := mustDir(t, firstStore, firstStore.RootID(), "concurrent")
+	tag := mustTag(t, firstStore, "Concurrent")
 	request := BatchTagRequest{
 		OperationID: "66666666-6666-4666-8666-666666666666",
 		TagID:       tag.ID, Assign: true,
@@ -350,10 +327,8 @@ func TestBatchTagsReplaysAfterRestartDeletionAndNodePurge(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "vault.db")
 	s, err := Open(t.Context(), dbPath)
 	require.NoError(t, err)
-	node, err := s.Mkdir(t.Context(), s.RootID(), "historical")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(t.Context(), "Historical")
-	require.NoError(t, err)
+	node := mustDir(t, s, s.RootID(), "historical")
+	tag := mustTag(t, s, "Historical")
 	request := BatchTagRequest{
 		OperationID: "77777777-7777-4777-8777-777777777777",
 		TagID:       tag.ID, Assign: true,
@@ -373,8 +348,7 @@ func TestBatchTagsReplaysAfterRestartDeletionAndNodePurge(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.DeleteTag(t.Context(), tag.ID, unassigned.Tag.Revision)
 	require.NoError(t, err)
-	trashed, _, err := s.Trash(t.Context(), node.ID, unassigned.Node.Revision)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, node.ID, unassigned.Node.Revision)
 	assert.Equal(t, node.ID, trashed.ID)
 	empty, err := s.TrashEmpty(t.Context(), 0, true)
 	require.NoError(t, err)
@@ -391,10 +365,8 @@ func TestBatchTagsReplaysAfterRestartDeletionAndNodePurge(t *testing.T) {
 	_, err = s.BatchTags(t.Context(), request)
 	require.ErrorIs(t, err, ErrBatchTagOperationConflict)
 	require.NoError(t, s.ValidateMetadata(t.Context()))
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, s)
+	restored := restoreMetadata(t, exported)
 	request.Assign = true
 	restoredHistorical, err := restored.BatchTags(t.Context(), request)
 	require.NoError(t, err)
@@ -404,10 +376,8 @@ func TestBatchTagsReplaysAfterRestartDeletionAndNodePurge(t *testing.T) {
 func TestBatchTagsPropagatesCanceledContextAndBackendErrors(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node, err := s.Mkdir(t.Context(), s.RootID(), "cancel")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(t.Context(), "Cancel")
-	require.NoError(t, err)
+	node := mustDir(t, s, s.RootID(), "cancel")
+	tag := mustTag(t, s, "Cancel")
 	request := BatchTagRequest{
 		OperationID: "88888888-8888-4888-8888-888888888888",
 		TagID:       tag.ID, Assign: true,
@@ -415,17 +385,15 @@ func TestBatchTagsPropagatesCanceledContextAndBackendErrors(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = s.BatchTags(ctx, request)
+	_, err := s.BatchTags(ctx, request)
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = s.PreviewBatchTags(ctx, tag.ID, request.Nodes)
 	require.ErrorIs(t, err, context.Canceled)
 
 	closed, err := Open(t.Context(), filepath.Join(t.TempDir(), "closed.db"))
 	require.NoError(t, err)
-	closedNode, err := closed.Mkdir(t.Context(), closed.RootID(), "closed")
-	require.NoError(t, err)
-	closedTag, err := closed.CreateTag(t.Context(), "Closed")
-	require.NoError(t, err)
+	closedNode := mustDir(t, closed, closed.RootID(), "closed")
+	closedTag := mustTag(t, closed, "Closed")
 	require.NoError(t, closed.Close())
 	closedRequest := BatchTagRequest{
 		OperationID: "99999999-9999-4999-8999-999999999999",
@@ -441,8 +409,7 @@ func TestBatchTagsPropagatesCanceledContextAndBackendErrors(t *testing.T) {
 func TestAuditedBatchTagsCommitAndReplayCanonicalHistory(t *testing.T) {
 	t.Parallel()
 	s, tag, report := newAuditedTagStore(t)
-	projects, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
+	projects := mustNodeAt(t, s, "/Projects")
 	request := BatchTagRequest{
 		OperationID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 		TagID:       tag.ID, Assign: true,
@@ -476,9 +443,8 @@ func TestAuditedBatchTagsCommitAndReplayCanonicalHistory(t *testing.T) {
 func TestAuditedBatchTagsRollsBackEarlierTargetWhenLaterTargetIsUnsupported(t *testing.T) {
 	t.Parallel()
 	s, tag, report := newAuditedTagStore(t)
-	empty, err := s.NodeByPath(t.Context(), "/Empty")
-	require.NoError(t, err)
-	_, err = s.BatchTags(t.Context(), BatchTagRequest{
+	empty := mustNodeAt(t, s, "/Empty")
+	_, err := s.BatchTags(t.Context(), BatchTagRequest{
 		OperationID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
 		TagID:       tag.ID, Assign: true,
 		Nodes: []BatchTagTarget{
@@ -487,8 +453,7 @@ func TestAuditedBatchTagsRollsBackEarlierTargetWhenLaterTargetIsUnsupported(t *t
 		},
 	})
 	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
-	currentReport, err := s.NodeByID(t.Context(), report.ID)
-	require.NoError(t, err)
+	currentReport := mustNode(t, s, report.ID)
 	assert.Equal(t, report.Revision, currentReport.Revision)
 	currentTag, err := s.TagByID(t.Context(), tag.ID)
 	require.NoError(t, err)
@@ -530,16 +495,11 @@ func checkPreviewBatchTagsExactMembershipAndStaleFences(t *testing.T, open func(
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	first, err := s.Mkdir(ctx, s.RootID(), "first")
-	require.NoError(t, err)
-	second, err := s.Mkdir(ctx, s.RootID(), "second")
-	require.NoError(t, err)
-	third, err := s.Mkdir(ctx, s.RootID(), "third")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(ctx, "Preview")
-	require.NoError(t, err)
-	assigned, err := s.AssignTag(ctx, tag.ID, second.ID, second.Revision)
-	require.NoError(t, err)
+	first := mustDir(t, s, s.RootID(), "first")
+	second := mustDir(t, s, s.RootID(), "second")
+	third := mustDir(t, s, s.RootID(), "third")
+	tag := mustTag(t, s, "Preview")
+	assigned := mustAssignTag(t, s, tag.ID, second.ID, second.Revision)
 	second = assigned.Node
 	tag = assigned.Tag
 	targets := []BatchTagTarget{
@@ -576,12 +536,9 @@ func TestPreviewBatchTagsAllNoneAndInvalidTargets(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	first, err := s.Mkdir(ctx, s.RootID(), "first")
-	require.NoError(t, err)
-	second, err := s.Mkdir(ctx, s.RootID(), "second")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(ctx, "Tri-state")
-	require.NoError(t, err)
+	first := mustDir(t, s, s.RootID(), "first")
+	second := mustDir(t, s, s.RootID(), "second")
+	tag := mustTag(t, s, "Tri-state")
 	targets := []BatchTagTarget{
 		{NodeID: second.ID, Revision: second.Revision},
 		{NodeID: first.ID, Revision: first.Revision},
@@ -591,10 +548,8 @@ func TestPreviewBatchTagsAllNoneAndInvalidTargets(t *testing.T) {
 	for _, node := range none.Nodes {
 		assert.False(t, node.Assigned)
 	}
-	firstAssigned, err := s.AssignTag(ctx, tag.ID, first.ID, first.Revision)
-	require.NoError(t, err)
-	secondAssigned, err := s.AssignTag(ctx, tag.ID, second.ID, second.Revision)
-	require.NoError(t, err)
+	firstAssigned := mustAssignTag(t, s, tag.ID, first.ID, first.Revision)
+	secondAssigned := mustAssignTag(t, s, tag.ID, second.ID, second.Revision)
 	targets = []BatchTagTarget{
 		{NodeID: first.ID, Revision: firstAssigned.Node.Revision},
 		{NodeID: second.ID, Revision: secondAssigned.Node.Revision},
@@ -626,8 +581,7 @@ func TestPreviewBatchTagsAllNoneAndInvalidTargets(t *testing.T) {
 	}
 	_, err = s.PreviewBatchTags(ctx, "not-a-uuid", targets)
 	require.ErrorIs(t, err, ErrInvalidBatchTag)
-	trashed, _, err := s.Trash(ctx, second.ID, secondAssigned.Node.Revision)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, second.ID, secondAssigned.Node.Revision)
 	_, err = s.PreviewBatchTags(ctx, tag.ID,
 		[]BatchTagTarget{{NodeID: trashed.ID, Revision: trashed.Revision}})
 	require.ErrorIs(t, err, ErrNotFound)

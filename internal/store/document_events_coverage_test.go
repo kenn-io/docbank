@@ -18,8 +18,7 @@ func checkDocumentEventCoverageReportUsesOnlyFreshCurrentFileHeads(t *testing.T,
 	assert.Zero(t, empty.Selected)
 	assert.Zero(t, documentEventStateCount(t, s), "an empty report must remain read-only")
 
-	node, err := s.CreateFile(t.Context(), s.RootID(), "current.txt", fakeHash("a11"), 1, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "current.txt", fakeHash("a11"), 1, "text/plain")
 	oldVersionID := node.CurrentVersionID
 	oldTarget := requireDocumentEventTarget(t, s, oldVersionID)
 	oldRecord := coverageDocumentEventRecord(t, s.VaultID(), oldVersionID, "a12", "created", false)
@@ -27,9 +26,8 @@ func checkDocumentEventCoverageReportUsesOnlyFreshCurrentFileHeads(t *testing.T,
 		requireDocumentEventInputsSHA256(t, s, oldTarget), mustMarshalDocumentEvents(t, oldRecord))
 	require.NoError(t, err)
 
-	node, current, err := s.ReplaceContent(t.Context(), node.ID, node.Revision,
+	node, current := mustReplace(t, s, node.ID, node.Revision,
 		fakeHash("b21"), 1, "text/plain")
-	require.NoError(t, err)
 	require.Equal(t, current.ID, node.CurrentVersionID)
 
 	coverage, err := s.DocumentEventCoverageReport(t.Context())
@@ -55,9 +53,8 @@ func checkDocumentEventCoverageReportUsesOnlyFreshCurrentFileHeads(t *testing.T,
 	assert.Equal(t, int64(1), coverage.InvalidDates)
 	assert.Equal(t, int64(1), coverage.OperationalFallbacks)
 
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO document_event_dirty(content_version_id,revision,reason)
+	mustExec(t, s.db, `INSERT INTO document_event_dirty(content_version_id,revision,reason)
 		VALUES($1,1,'test')`, current.ID)
-	require.NoError(t, err)
 	coverage, err = s.DocumentEventCoverageReport(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), coverage.Pending, "a mismatched dirty revision is pending")
@@ -66,18 +63,15 @@ func checkDocumentEventCoverageReportUsesOnlyFreshCurrentFileHeads(t *testing.T,
 		currentDigest, mustMarshalDocumentEvents(t, currentRecord))
 	require.NoError(t, err)
 
-	_, err = s.db.ExecContext(t.Context(), `UPDATE document_event_attempts SET inputs_sha256=$1
+	mustExec(t, s.db, `UPDATE document_event_attempts SET inputs_sha256=$1
 		WHERE content_version_id=$2`, fakeHash("b23"), current.ID)
-	require.NoError(t, err)
 	coverage, err = s.DocumentEventCoverageReport(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), coverage.Pending, "a head and attempt digest mismatch is pending")
-	_, err = s.db.ExecContext(t.Context(), `UPDATE document_event_attempts SET inputs_sha256=$1
+	mustExec(t, s.db, `UPDATE document_event_attempts SET inputs_sha256=$1
 		WHERE content_version_id=$2`, currentDigest, current.ID)
-	require.NoError(t, err)
 
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM document_event_heads WHERE content_version_id=$1`, current.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM document_event_heads WHERE content_version_id=$1`, current.ID)
 	coverage, err = s.DocumentEventCoverageReport(t.Context())
 	require.NoError(t, err)
 	assert.Zero(t, coverage.Indexed, "an attempt without its matching head is pending")
@@ -89,11 +83,9 @@ func checkDocumentEventCoverageReportUsesOnlyFreshCurrentFileHeads(t *testing.T,
 func checkDocumentEventCoverageReportsFreshTerminalStates(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	failed, err := s.CreateFile(t.Context(), s.RootID(), "failed.txt", fakeHash("e51"), 1, "text/plain")
-	require.NoError(t, err)
-	unavailable, err := s.CreateFile(t.Context(), s.RootID(), "unavailable.txt", fakeHash("e52"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = s.StartDocumentEventRebuild(t.Context(),
+	failed := mustFile(t, s, s.RootID(), "failed.txt", fakeHash("e51"), 1, "text/plain")
+	unavailable := mustFile(t, s, s.RootID(), "unavailable.txt", fakeHash("e52"), 1, "text/plain")
+	_, err := s.StartDocumentEventRebuild(t.Context(),
 		"90000000-0000-4000-8000-000000000009", fakeHash("e53"))
 	require.NoError(t, err)
 	failedTarget := requireDocumentEventTarget(t, s, failed.CurrentVersionID)
@@ -122,8 +114,7 @@ func checkDocumentEventCoverageReportsFreshTerminalStates(t *testing.T, open fun
 func checkOlderCompleteReceiptCanCoexistWithNewerPendingCurrentCoverage(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "epoch-relative.txt", fakeHash("c31"), 1, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "epoch-relative.txt", fakeHash("c31"), 1, "text/plain")
 	older, err := s.StartDocumentEventRebuild(t.Context(),
 		"60000000-0000-4000-8000-000000000006", fakeHash("c32"))
 	require.NoError(t, err)
@@ -159,17 +150,14 @@ func checkOlderCompleteReceiptCanCoexistWithNewerPendingCurrentCoverage(t *testi
 func TestDocumentEventCoverageRequiresF10MetadataContract(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "metadata-contract.txt", fakeHash("d41"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO source_metadata_generations(
+	node := mustFile(t, s, s.RootID(), "metadata-contract.txt", fakeHash("d41"), 1, "text/plain")
+	mustExec(t, s.db, `INSERT INTO source_metadata_generations(
 		generation_id,source_sha256,contract_version,extractor_fingerprint,
 		canonical_json,checksum,created_at) VALUES(?,?,?,?,?,?,?)`,
 		"80000000-0000-4000-8000-000000000008", node.BlobHash, "not-f10",
 		fakeHash("d42"), []byte(`{}`), fakeHash("d43"), nowRFC3339())
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO source_metadata_heads(source_sha256,generation_id,published_at)
+	mustExec(t, s.db, `INSERT INTO source_metadata_heads(source_sha256,generation_id,published_at)
 		VALUES(?,?,?)`, node.BlobHash, "80000000-0000-4000-8000-000000000008", nowRFC3339())
-	require.NoError(t, err)
 
 	coverage, err := s.DocumentEventCoverageReport(t.Context())
 	require.NoError(t, err)

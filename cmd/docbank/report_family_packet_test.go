@@ -99,8 +99,7 @@ func familyPacketRows[T any](t *testing.T, packet fs.FS, name string) []T {
 		if line == "" {
 			continue
 		}
-		var row T
-		require.NoError(t, json.Unmarshal([]byte(line), &row))
+		row := decodeJSON[T](t, line)
 		rows = append(rows, row)
 	}
 	return rows
@@ -161,8 +160,7 @@ func assertFamilyCSV(t *testing.T, packet fs.FS, path string, counts [][]string)
 	require.NoError(t, err)
 	require.Equal(t, want, rows)
 	output := filepath.Join(t.TempDir(), "counts.csv")
-	_, err = runCLI(t, "search-export", "csv", path, "--output", output)
-	require.NoError(t, err)
+	mustCLI(t, "search-export", "csv", path, "--output", output)
 	raw, err = os.ReadFile(output)
 	require.NoError(t, err)
 	rows, err = csv.NewReader(bytes.NewReader(raw)).ReadAll()

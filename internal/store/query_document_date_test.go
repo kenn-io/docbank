@@ -12,13 +12,13 @@ func checkDocumentDateSearchPublishedEvent(t *testing.T, open func(*testing.T) *
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "date-fixture.txt", fakeHash("a1"), 10, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "date-fixture.txt", fakeHash("a1"), 10, "text/plain")
 	target := requireDocumentEventTarget(t, s, node.CurrentVersionID)
 	record := documentEventRecord(t, s.VaultID(), node.CurrentVersionID, "d1")
 	event := &record.Events[0]
 	event.DateValue, event.Precision, event.TimezoneKind = "2020-03-05T01:30:00", "second", "offset"
 	event.RawValue, event.ZoneText, event.OffsetSeconds = "2020-03-05T01:30:00+02:00", "+02:00", new(7200)
+	var err error
 	event.AxisKey, err = document.EventAxisKey(event.DateValue, event.Precision, event.TimezoneKind, event.OffsetSeconds)
 	require.NoError(t, err)
 	event.UTCKey, _, err = document.EventUTCKey(event.DateValue, event.Precision, event.TimezoneKind, event.OffsetSeconds)
@@ -51,8 +51,7 @@ func checkDocumentDateAllDayEventMatchesSecondDay(t *testing.T, open func(*testi
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "calendar.ics", fakeHash("c1"), 10, "text/calendar")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "calendar.ics", fakeHash("c1"), 10, "text/calendar")
 	target := requireDocumentEventTarget(t, s, node.CurrentVersionID)
 	record := documentEventRecord(t, s.VaultID(), node.CurrentVersionID, "c2")
 	record.DocumentKind = "calendar"
@@ -73,7 +72,7 @@ func checkDocumentDateAllDayEventMatchesSecondDay(t *testing.T, open func(*testi
 		require.True(t, ok)
 		record.Primaries = append(record.Primaries, primary)
 	}
-	_, err = s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+	_, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	// Both days overlap the event, but their intersection is empty.
 	for _, text := range []string{
@@ -100,11 +99,9 @@ func checkDocumentDateSortKeepsPendingFileLast(t *testing.T, open func(*testing.
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	indexed, err := s.CreateFile(ctx, s.RootID(), "indexed.txt", fakeHash("f1"), 1, "text/plain")
-	require.NoError(t, err)
+	indexed := mustFile(t, s, s.RootID(), "indexed.txt", fakeHash("f1"), 1, "text/plain")
 	driveDocumentEventWorker(t, s)
-	pending, err := s.CreateFile(ctx, s.RootID(), "pending.txt", fakeHash("f2"), 1, "text/plain")
-	require.NoError(t, err)
+	pending := mustFile(t, s, s.RootID(), "pending.txt", fakeHash("f2"), 1, "text/plain")
 	service := NewQuerySnapshotService(s)
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 	for _, direction := range []string{"asc", "desc"} {
@@ -120,8 +117,7 @@ func TestDocumentDateScopeMatchesOneVisibleClaim(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "fixture.txt", fakeHash("a1"), 10, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "fixture.txt", fakeHash("a1"), 10, "text/plain")
 	target := requireDocumentEventTarget(t, s, node.CurrentVersionID)
 	record := documentEventRecord(t, s.VaultID(), node.CurrentVersionID, "d1")
 	authored := record.Events[0]
@@ -143,7 +139,7 @@ func TestDocumentDateScopeMatchesOneVisibleClaim(t *testing.T) {
 		require.True(t, ok)
 		record.Primaries = append(record.Primaries, primary)
 	}
-	_, err = s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
+	_, err := s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	compiled := compileFixtureQuery(t, s, "date_kind:authored date:2019-03-04", query.Filters{})
 	require.Empty(t, compiledFixtureIDs(t, s.db, compiled, ""))

@@ -8,10 +8,8 @@ import (
 
 func suppliedMediaPublicationFixture(t *testing.T, s *Store) MediaPublicationRequest {
 	t.Helper()
-	file, err := s.CreateFile(t.Context(), s.RootID(), "recording.mp3", testSHA256([]byte("recording")), 10, "audio/mpeg")
-	require.NoError(t, err)
-	version, err := s.ContentVersionByID(t.Context(), file.CurrentVersionID)
-	require.NoError(t, err)
+	file := mustFile(t, s, s.RootID(), "recording.mp3", testSHA256([]byte("recording")), 10, "audio/mpeg")
+	version := mustVersion(t, s, file.CurrentVersionID)
 	sourceID := testSHA256([]byte("supplied-source"))
 	return MediaPublicationRequest{
 		Operation: MediaOperation{ID: "00000000-0000-4000-8000-000000000061", Principal: "operator",

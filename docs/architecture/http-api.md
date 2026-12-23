@@ -168,6 +168,8 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `POST /people/by-id/{person_id}/merge` · `POST /people/by-id/{person_id}/split` | merge or split person authority under revision and operation fences | Implemented |
 | `POST /versions/{version_id}/download-ticket` | issue a two-minute single-use original download capability for an exact vault, live file node, retained version, hash and size | Implemented |
 | `GET /versions/{version_id}` · `GET /versions/{version_id}/content` | inspect or stream one immutable version by stable UUID | Implemented |
+| `GET /versions/{version_id}/zip-entries` | page through the ZIP directory for a retained version | Implemented |
+| `GET /versions/{version_id}/zip-entries/content?path=…` | stream and verify one ZIP entry | Implemented |
 | `GET /versions/{version_id}/dates` · `GET /versions/{version_id}/people` | read version dates or people with safe or full disclosure | Implemented |
 | `GET\|POST /versions/{version_id}/email` | read or synchronously ensure canonical email metadata for one immutable version | Implemented |
 | `GET /versions/{version_id}/email/generations/{generation_id}` | read one immutable email generation attached to that version | Implemented |
@@ -2587,6 +2589,36 @@ whole version, while the `Content-Digest` trailer covers only the returned
 window. MCP clients verify the assembled bytes against the selected version's
 size and SHA-256. Because every window streams from the start of the blob up to
 the requested bytes, a window's cost grows in proportion to its offset.
+
+`GET /versions/{version_id}/zip-entries` returns `items`, `total`, `limit`
+(default 100, maximum 1000), and `offset` (default 0) in directory order.
+Each item has a sanitized `path`, uncompressed `size` in bytes, `modified` date,
+and `directory`, `encrypted`, `unsupported`, and `ambiguous` flags. Use the
+returned path exactly. Docbank normalizes separators and traversal segments,
+escapes invalid UTF-8 bytes and percent signs, and replaces controls and
+bidirectional formatting characters.
+Paths that become identical are ambiguous across the entire archive.
+
+The daemon verifies the archive before caching its directory. It keeps up to
+four directories by blob SHA-256 and resolves the version on every request.
+Trashed versions remain readable by ID until removed. Invalid ZIPs return
+`422 zip_invalid`. Archives over 256 GiB or directories over 8 MiB return
+`413 zip_limit`.
+
+With an API key, request `GET /versions/{version_id}/zip-entries/content`
+with the URL-encoded `path` query parameter. Missing paths return
+`404 zip_entry_not_found`, collisions return `409 zip_entry_ambiguous`, and
+entries other than unencrypted stored or deflated regular files return
+`422 zip_entry_unsupported`. The three identity headers describe the archive.
+The API imposes no separate entry size cap; the declared size bounds the stream.
+Browser previews cap entries at 64 MiB. For a browser's ZIP entry ticket,
+`X-Docbank-Blob-Hash` and `X-Docbank-Blob-Size` identify the entry bytes, while
+`X-Docbank-Content-Version` identifies the archive version.
+The daemon checks the entry length and CRC, and reads through the end of the archive to verify the blob on every
+open. Discard the result if the transfer fails or the `Content-Digest` trailer
+is missing. Compare its SHA-256 with your own hash of the entry bytes.
+Cite the version ID, returned path and entry SHA-256 together. To verify a
+citation later, fetch that path again and compare both hashes with the citation.
 
 `POST /api/v1/versions/{version_id}/download-ticket` issues an original
 download ticket and requires API authentication and a live file node. The

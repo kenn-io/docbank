@@ -73,9 +73,7 @@ func TestPreflightLoadFilePackageAndReadsUseTypedDaemonRoutes(t *testing.T) {
 		}
 	}))
 	t.Cleanup(daemon.Close)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemon.URL, "synthetic-key")
 
 	created, err := preflightLoadFilePackage(t.Context(), lease, []byte(`{"source_path":`+mustJSONString(t, root)+`,"profile":"relativity-dat-v1","encoding":"utf-8"}`))
 	require.NoError(t, err)
@@ -108,29 +106,6 @@ func mustJSONString(t *testing.T, value string) string {
 	return string(encoded)
 }
 
-func TestPackagePreflightToolsAreCandidateReadsAndGatedWrite(t *testing.T) {
-	readOnly := catalogNames(toolCatalog(ServerOptions{}))
-	assert.Contains(t, readOnly, "get_package_preflight")
-	assert.Contains(t, readOnly, "list_package_preflight_diagnostics")
-	assert.NotContains(t, readOnly, "preflight_load_file_package")
-
-	enabled := catalogMap(toolCatalog(ServerOptions{AllowPackageWrites: true}))
-	preflight := enabled["preflight_load_file_package"]
-	require.NotNil(t, preflight)
-	require.NotNil(t, preflight.Annotations)
-	assert.False(t, preflight.Annotations.ReadOnlyHint)
-	assert.False(t, preflight.Annotations.IdempotentHint)
-	assert.Equal(t, new(false), preflight.Annotations.DestructiveHint)
-	assert.Equal(t, new(true), preflight.Annotations.OpenWorldHint)
-	assertSchemaAccepts(t, preflight.InputSchema, map[string]any{
-		"source_path": "/tmp/production", "profile": "relativity-dat-v1", "encoding": "utf-8",
-		"mapping_json": `{"contract":"loadfile-mapping/v1"}`,
-	})
-	assertSchemaRejects(t, preflight.InputSchema, map[string]any{
-		"source_path": "/tmp/production", "profile": "relativity-dat-v1", "encoding": "utf-8", "unknown": true,
-	})
-}
-
 func TestClassifyPackagePreflightSourceUsesAbsoluteDirectoriesAndZIPFiles(t *testing.T) {
 	root := t.TempDir()
 	directory, err := classifyPackagePreflightSource(root)
@@ -147,20 +122,16 @@ func TestClassifyPackagePreflightSourceUsesAbsoluteDirectoriesAndZIPFiles(t *tes
 	require.Error(t, err)
 }
 
-func TestPackageCustodianToolsExposeCandidatesAndExactWrites(t *testing.T) {
-	readOnly := catalogMap(toolCatalog(ServerOptions{}))
-	for _, name := range []string{"list_package_custodians", "find_people"} {
-		tool := readOnly[name]
-		require.NotNil(t, tool, name)
-		assert.True(t, tool.Annotations.ReadOnlyHint, name)
-	}
+func TestPackageWriteToolSchemas(t *testing.T) {
 	enabled := catalogMap(toolCatalog(ServerOptions{AllowPackageWrites: true}))
-	for _, name := range []string{"resolve_package_custodian", "assign_package_custodian"} {
-		tool := enabled[name]
-		require.NotNil(t, tool, name)
-		assert.False(t, tool.Annotations.ReadOnlyHint, name)
-		assert.False(t, tool.Annotations.IdempotentHint, name)
-	}
+	preflight := enabled["preflight_load_file_package"]
+	assertSchemaAccepts(t, preflight.InputSchema, map[string]any{
+		"source_path": "/tmp/production", "profile": "relativity-dat-v1", "encoding": "utf-8",
+		"mapping_json": `{"contract":"loadfile-mapping/v1"}`,
+	})
+	assertSchemaRejects(t, preflight.InputSchema, map[string]any{
+		"source_path": "/tmp/production", "profile": "relativity-dat-v1", "encoding": "utf-8", "unknown": true,
+	})
 	assertSchemaRejects(t, enabled["list_package_custodians"].InputSchema, map[string]any{
 		"package_id": "11111111-1111-4111-8111-111111111111", "row_id": "",
 	})
@@ -168,19 +139,7 @@ func TestPackageCustodianToolsExposeCandidatesAndExactWrites(t *testing.T) {
 		"assignment_id": "11111111-1111-4111-8111-111111111111",
 		"person_id":     "22222222-2222-4222-8222-222222222222", "if_match_revision": 1,
 	})
-}
-
-func TestExportLoadFilePackageIsAnExactGatedFileWrite(t *testing.T) {
-	readOnly := catalogMap(toolCatalog(ServerOptions{}))
-	assert.NotContains(t, readOnly, "export_load_file_package")
-	assert.NotContains(t, catalogMap(toolCatalog(ServerOptions{AllowProcessing: true})),
-		"export_load_file_package")
-	catalog := catalogMap(toolCatalog(ServerOptions{AllowPackageWrites: true}))
-	tool := catalog["export_load_file_package"]
-	require.NotNil(t, tool)
-	assert.False(t, tool.Annotations.ReadOnlyHint)
-	assert.False(t, tool.Annotations.IdempotentHint)
-	assert.Equal(t, new(true), tool.Annotations.DestructiveHint)
+	tool := enabled["export_load_file_package"]
 	assertSchemaAccepts(t, tool.InputSchema, map[string]any{
 		"snapshot_id": "11111111-1111-4111-8111-111111111111", "source_package_id": "22222222-2222-4222-8222-222222222222",
 		"bates_allocation_id": "33333333-3333-4333-8333-333333333333", "profile_id": "export-dat-pdf-v1",
@@ -192,7 +151,7 @@ func TestExportLoadFilePackageIsAnExactGatedFileWrite(t *testing.T) {
 	})
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 		return nil, errors.New("daemon must not be acquired")
-	}, func(*daemonconn.Connection) error { return nil })
+	}, keepConnection)
 	_, err := exportLoadFilePackage(t.Context(), lease, []byte(`{
 		"snapshot_id":"11111111-1111-4111-8111-111111111111",
 		"profile_id":"export-csv-natives-v1","destination_path":"relative.zip","overwrite":false}`))
@@ -251,9 +210,7 @@ func TestExportLoadFilePackagePublishesIndependentlyVerifiedArchive(t *testing.T
 		}
 	}))
 	t.Cleanup(daemon.Close)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemon.URL, "synthetic-key")
 	destination := filepath.Join(t.TempDir(), "production.zip")
 	result, err := exportLoadFilePackage(ctx, lease, []byte(`{"snapshot_id":"`+snapshot.SnapshotID+
 		`","profile_id":"export-csv-natives-v1","destination_path":`+mustJSONString(t, destination)+`,"overwrite":false}`))

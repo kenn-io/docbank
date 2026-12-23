@@ -30,15 +30,11 @@ func TestRedactionPreparationDeterministic(t *testing.T) {
 	}
 	var buffer bytes.Buffer
 	require.NoError(t, pdf.Output(&buffer))
-	receipt, err := f.blobs.WriteDetailedContext(t.Context(), &buffer)
-	require.NoError(t, err)
-	node, version, err := f.catalog.ReplaceContent(t.Context(), f.request.Selection.NodeID, store.UnconditionalRev, receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
-	require.NoError(t, err)
+	receipt := mustWriteBlob(t, f.blobs, &buffer)
+	node, version := mustReplace(t, f.catalog, f.request.Selection.NodeID, store.UnconditionalRev, receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
 	f.request.Selection = store.PageBinding{NodeID: node.ID, Revision: node.Revision, Source: document.PageSource{VersionID: version.ID, SHA256: receipt.Hash, Size: receipt.Size}}
-	first, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
-	second, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	first := mustPrepareNativePDF(t, f.service, f.request, runtime)
+	second := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	require.Len(t, first.Frames, 2)
 	require.NotEmpty(t, first.Map.Gaps)
 	unordered := 0
@@ -52,13 +48,11 @@ func TestRedactionPreparationDeterministic(t *testing.T) {
 	require.Equal(t, first.EvidenceSHA256, second.EvidenceSHA256)
 	require.Equal(t, first.Map.SHA256, second.Map.SHA256)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "page", MapSHA256: first.Map.SHA256, Pages: []int{1, 2}}}}
-	a, err := BuildRedactionReview(first, masks, node.Revision, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
-	b, err := BuildRedactionReview(second, masks, node.Revision, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
+	a := mustRedactionReview(t, first, masks, node.Revision, pdfproduction.QualifiedRecipe())
+	b := mustRedactionReview(t, second, masks, node.Revision, pdfproduction.QualifiedRecipe())
 	require.Equal(t, a.SHA256, b.SHA256)
 	masks[0].Selector.Pages = []int{1}
-	_, err = BuildRedactionReview(first, masks, node.Revision, pdfproduction.QualifiedRecipe())
+	_, err := BuildRedactionReview(first, masks, node.Revision, pdfproduction.QualifiedRecipe())
 	var problem *redaction.Problem
 	require.ErrorAs(t, err, &problem)
 	require.Equal(t, "mapping_incomplete", problem.Code)

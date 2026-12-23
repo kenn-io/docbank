@@ -24,12 +24,10 @@ func checkMixedCaseEmbeddedSource(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
 	// Mixed-case kinds are accepted retained provenance, not operational imports.
-	embedded, err := s.BeginIngest(ctx, "Embedded:agent", "Application evidence")
-	require.NoError(t, err)
+	embedded := mustIngestRun(t, s, "Embedded:agent", "Application evidence")
 	evidence, err := s.IngestFileExact(ctx, embedded, s.RootID(), "evidence.jpg", fakeHash("a1"), 4, "image/jpeg", "/opaque/evidence.jpg", "")
 	require.NoError(t, err)
-	operational, err := s.BeginIngest(ctx, "cli", "Filesystem import")
-	require.NoError(t, err)
+	operational := mustIngestRun(t, s, "cli", "Filesystem import")
 	photo, err := s.IngestFileExact(ctx, operational, s.RootID(), "photo.jpg", fakeHash("b2"), 8, "image/jpeg", "/source/photo.jpg", "")
 	require.NoError(t, err)
 

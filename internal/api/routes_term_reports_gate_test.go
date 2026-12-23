@@ -36,9 +36,7 @@ func TestTermReportRevisionHistoryWaitsForMaintenance(t *testing.T) {
 				create.Header.Set("Content-Type", "application/json")
 				created := httptest.NewRecorder()
 				catalog.Server.Handler().ServeHTTP(created, create)
-				require.Equal(t, http.StatusOK, created.Code, created.Body.String())
-				var parent report.Summary
-				require.NoError(t, json.Unmarshal(created.Body.Bytes(), &parent))
+				parent := decodeRecorded[report.Summary](t, http.StatusOK, created)
 
 				entered, release := make(chan struct{}), make(chan struct{})
 				releaseMaintenance := sync.OnceFunc(func() { close(release) })

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -795,4 +796,15 @@ func TestRenditionReferenceSchemas(t *testing.T) {
 	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "sha256": hash, "size": 0, "node_id": 1})
 	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "node_id": 1, "content_version_id": version, "after_node_id": 1})
 	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "node_id": 1, "content_version_id": version, "limit": 1})
+}
+
+func TestEveryRegisteredToolIsNamedInTheGuide(t *testing.T) {
+	page, err := os.ReadFile("../../docs/usage/mcp.md")
+	require.NoError(t, err)
+	for _, tool := range toolCatalog(ServerOptions{
+		AllowProcessing: true, AllowPackageWrites: true, AllowPhotoEdits: true,
+		AllowExportWrites: true, AllowReportWrites: true, AllowKataWrites: true,
+	}) {
+		assert.Contains(t, string(page), "`"+tool.Name+"`")
+	}
 }
