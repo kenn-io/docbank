@@ -747,11 +747,7 @@ func (d *decoder) finishMessages() error {
 				plain = &path
 			}
 		}
-		if html != nil {
-			message.SelectedBodyPath = html
-		} else {
-			message.SelectedBodyPath = plain
-		}
+		message.SelectedBodyPath = document.SelectEmailBody(d.parts, html, plain)
 		if message.SelectedBodyPath == nil && len(message.Alternatives) > 0 {
 			message.Diagnostics = append(message.Diagnostics, d.diagnostic(document.EmailDiagnosticBodyUnavailable, document.EmailOperationBodySelection, message.Path, nil, "no message body alternative is available")...)
 		}

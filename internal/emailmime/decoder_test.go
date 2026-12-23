@@ -50,6 +50,22 @@ func TestDecodeBodyLimitInsideRune(t *testing.T) {
 	require.Zero(t, countDiagnostic(part, document.EmailDiagnosticCharsetInvalid))
 }
 
+func TestDecodePrefersReadablePlainOverGuessedHTML(t *testing.T) {
+	const cleanPlain = "text/plain; charset=utf-8\r\n\r\nplain words"
+	for name, tc := range map[string]struct{ plain, html, want string }{
+		"charset in meta tag": {cleanPlain, "text/html\r\n\r\n<meta charset=windows-1251><p>\xef\xf0\xe8</p>", "1.1"},
+		"UTF-16":              {cleanPlain, "text/html\r\n\r\n\xff\xfe<\x00p\x00>\x00x\x00", "1.1"},
+		"unknown charset":     {cleanPlain, "text/html; charset=x-unknown\r\n\r\n<p>x</p>", "1.1"},
+		"both guessed":        {"text/plain\r\n\r\ncaf\xe9", "text/html\r\n\r\n<p>caf\xe9</p>", "1.2"},
+		"readable HTML":       {cleanPlain, "text/html\r\n\r\n<p>café</p>", "1.2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := decodeFixture(t, "Content-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: "+tc.plain+"\r\n--a\r\nContent-Type: "+tc.html+"\r\n--a--\r\n")
+			require.Equal(t, tc.want, *result.Evidence.Inventory.Messages[0].SelectedBodyPath)
+		})
+	}
+}
+
 func TestDecodeRecoversMislabelledBody(t *testing.T) {
 	for _, tc := range []struct{ label, body, want string }{
 		{"", "caf\xe9", "café"},
