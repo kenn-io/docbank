@@ -145,12 +145,17 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 }
 
 func TestAddURLValidatesUsage(t *testing.T) {
-	t.Setenv("DOCBANK_HOME", t.TempDir())
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected daemon request: %s", r.URL.Path)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
 	local := writeSourceFile(t, "local.txt", "local")
 	for _, tc := range []struct {
 		args    []string
 		message string
 	}{
+		{[]string{"http://example.com/filing.txt"}, "--allow-http"},
+		{[]string{"https://example.com/filing.txt", "--max-bytes", "0"}, "--max-bytes must be between"},
 		{[]string{"https://example.com/filing.txt", "local.txt", "--allow-http"}, "URL import requires one URL"},
 		{[]string{local, "https://example.com/filing.txt", "--allow-http"}, "URL import requires one URL"},
 		{[]string{"https://example.com/filing.txt", "--allow-http", "--preflight"}, "URL import requires one URL"},

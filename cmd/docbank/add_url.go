@@ -35,28 +35,34 @@ type urlDownload struct {
 	fetch                  ingest.URLFetch
 }
 
-func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP bool, maxBytes int64) (_ *urlDownload, retErr error) {
+func validateURL(u *url.URL, allowHTTP bool) error {
+	if u.Host == "" || (u.Scheme != "https" && (!allowHTTP || u.Scheme != "http")) {
+		return errors.New("URL requires HTTPS; use --allow-http to allow HTTP")
+	}
+	return nil
+}
+
+func parseAddURL(raw string, allowHTTP bool, maxBytes int64) (*url.URL, error) {
 	if maxBytes < 1 || maxBytes > blob.MaxIngestBytes {
 		return nil, fmt.Errorf("--max-bytes must be between 1 and %d", blob.MaxIngestBytes)
-	}
-	validate := func(u *url.URL) error {
-		if u.Host == "" || (u.Scheme != "https" && (!allowHTTP || u.Scheme != "http")) {
-			return errors.New("URL requires HTTPS; use --allow-http to allow HTTP")
-		}
-		return nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("parsing URL: %w", err)
 	}
-	if err := validate(u); err != nil {
+	return u, validateURL(u, allowHTTP)
+}
+
+func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP bool, maxBytes int64) (_ *urlDownload, retErr error) {
+	u, err := parseAddURL(raw, allowHTTP, maxBytes)
+	if err != nil {
 		return nil, err
 	}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
 		}
-		return validate(req.URL)
+		return validateURL(req.URL, allowHTTP)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
@@ -105,6 +111,9 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 }
 
 func addURL(cmd *cobra.Command, raw string) (rep api.IngestReport, retErr error) {
+	if _, err := parseAddURL(raw, addAllowHTTP, addMaxBytes); err != nil {
+		return rep, err
+	}
 	c, err := ensureReadyVault(cmd)
 	if err != nil {
 		return rep, err

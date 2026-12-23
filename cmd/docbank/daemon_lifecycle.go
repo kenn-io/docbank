@@ -158,8 +158,8 @@ func reportDaemonReady(cmd *cobra.Command) error {
 		return errors.New("daemon not running")
 	}
 	defer func() { _ = connection.Close() }()
-	if upgrading, err := probeVault(ctx, connection); err != nil {
-		if upgrading {
+	if code, err := probeVault(ctx, connection); err != nil {
+		if code == api.ProblemVaultUpgrading {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "vault upgrading")
 			return &exitError{code: exitBusy, err: errors.New("vault upgrading")}
 		}
@@ -286,10 +286,10 @@ func init() {
 }
 
 // Probe the vault before sending any work: an ingest must never be replayed.
-func probeVault(ctx context.Context, c *daemonconn.Connection) (upgrading bool, err error) {
-	_, err = c.API().VaultIdentity(ctx)
+func probeVault(ctx context.Context, c *daemonconn.Connection) (string, error) {
+	_, err := c.API().VaultIdentity(ctx)
 	code, _ := daemonconn.ProblemCode(err)
-	return code == api.ProblemVaultUpgrading, err
+	return code, err
 }
 
 func ensureReadyVault(cmd *cobra.Command) (*daemonconn.Connection, error) {
@@ -300,13 +300,13 @@ func ensureReadyVault(cmd *cobra.Command) (*daemonconn.Connection, error) {
 	}
 	waiting := false
 	for {
-		upgrading, err := probeVault(ctx, c)
+		code, err := probeVault(ctx, c)
 		if err == nil {
 			return c, nil
 		}
-		if !upgrading {
+		if code != api.ProblemVaultUpgrading {
 			_ = c.Close()
-			if waiting && ctx.Err() == nil {
+			if ctx.Err() == nil && (waiting || code == "vault_upgrade_failed" || code == "vault_startup_failed") {
 				return nil, fmt.Errorf("the vault upgrade did not finish; check the daemon logs for the cause: %w", err)
 			}
 			return nil, err
