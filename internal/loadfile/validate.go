@@ -137,11 +137,10 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			}
 		}
 		volume, exists := volumes[image.Volume]
-		declared := image.RelPath
-		if prefix, rest := splitVolumePrefix(declared, volumes); exists && prefix == image.Volume {
+		if rest, ok := strings.CutPrefix(image.RelPath, image.Volume+"/"); exists && ok {
 			image.RelPath = rest
 		}
-		ref := FileRef{Role: "page_image", Volume: image.Volume, RelPath: image.RelPath, Declared: declared}
+		ref := FileRef{Role: "page_image", Volume: image.Volume, RelPath: image.RelPath, Declared: image.RelPath}
 		var err error
 		if exists {
 			ref, err = validatePackageFile(ctx, in.Resolver, volume, ref, nil)

@@ -208,16 +208,17 @@ func appendMappedFile(record *Record, role, declared string) {
 // NormalizeFileReferences binds declared paths to the actual volume catalog.
 // Volume names are data, so callers must not infer them from a VOL prefix.
 func NormalizeFileReferences(records []Record, volumes []Volume) {
-	byName := make(map[string]Volume, len(volumes))
+	byName := make(map[string]bool, len(volumes))
 	for _, volume := range volumes {
-		byName[volume.Name] = volume
+		byName[volume.Name] = true
 	}
 	for recordIndex := range records {
 		record := &records[recordIndex]
 		for fileIndex := range record.Files {
 			ref := &record.Files[fileIndex]
 			clean := strings.ReplaceAll(ref.RelPath, `\`, "/")
-			if first, rest := splitVolumePrefix(clean, byName); first != "" {
+			first, rest, found := strings.Cut(clean, "/")
+			if found && byName[first] {
 				ref.Volume, ref.RelPath = first, rest
 				continue
 			}
