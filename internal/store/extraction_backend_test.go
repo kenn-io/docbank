@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -196,6 +197,25 @@ func TestSupportsTextExtractionMIME(t *testing.T) {
 	} {
 		require.False(t, SupportsTextExtractionMIME(mediaType), "expected %q not to support text extraction", mediaType)
 	}
+}
+
+func TestHTMLCopiesWithTabBeforeMIMEParameters(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	const page = "<script>function hidden() {}</script>ban<b>ana</b>"
+	hash := testSHA256([]byte(page))
+	for _, name := range []string{"first.html", "second.html"} {
+		_, err := s.CreateFile(ctx, s.RootID(), name, hash, int64(len(page)), "text/html\t; charset=utf-8")
+		require.NoError(t, err)
+	}
+	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: hash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: page}))
+	hits, _, err := s.SearchPage(ctx, "function", 10)
+	require.NoError(t, err)
+	assert.Empty(t, hits, "function hits")
+	hits, _, err = s.SearchPage(ctx, "banana", 10)
+	require.NoError(t, err)
+	assert.Len(t, hits, 2, "banana hits")
 }
 
 func checkHTMLDiscovery(t *testing.T, s *Store) {

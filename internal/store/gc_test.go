@@ -707,6 +707,31 @@ func TestExactNonLegacyPurgePreservesLegacySearchAuthority(t *testing.T) {
 	}
 }
 
+func TestPurgedExtractionStaysHiddenAfterHTMLCopy(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	const page = "<p>sensitivephrase</p>"
+	node, err := s.CreateFile(ctx, s.RootID(), "page.txt", testSHA256([]byte(page)), int64(len(page)), "text/plain")
+	require.NoError(t, err)
+	result := ExtractionResult{BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: page}
+	require.NoError(t, s.RecordExtraction(ctx, result))
+	_, err = s.MigrateLegacyPlainText(ctx)
+	require.NoError(t, err)
+	_, err = s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
+	require.NoError(t, err)
+	hits, _, err := s.SearchPage(ctx, "sensitivephrase", 10)
+	require.NoError(t, err)
+	require.Empty(t, hits)
+
+	_, err = s.CreateFile(ctx, s.RootID(), "page.html", node.BlobHash, node.Size, "text/html")
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(ctx, result))
+	hits, _, err = s.SearchPage(ctx, "sensitivephrase", 10)
+	require.NoError(t, err)
+	require.Empty(t, hits, "replaying the purged extraction must not restore search hits")
+}
+
 func TestLateLegacyExtractionCannotRecreatePurgedDerivativeAfterRestore(t *testing.T) {
 	t.Parallel()
 	// A worker may finish after purge revoked its authority. The late result and
