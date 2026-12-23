@@ -276,7 +276,7 @@ func TestCacheRevisionKeepsEarlierDateChoices(t *testing.T) {
 
 func TestFallbackLeftOutWarningNamesTermWhenDatesDiffer(t *testing.T) {
 	t.Parallel()
-	const want = "2 matching documents weren't counted for at least one term. They have no dates of their own, and they were added to Docbank outside that term's date range."
+	const want = "2 matching documents weren't counted for at least one term. They have no creation dates, and they were added to Docbank outside that term's date range."
 	if got := fallbackLeftOutWarning(2, false); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
@@ -294,7 +294,7 @@ func TestCacheWarnsAboutFallbackLeftOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const warning = "1 matching document wasn't counted. It has no date of its own, and it was added to Docbank outside the date range."
+	const warning = "1 matching document wasn't counted. It has no creation date, and it was added to Docbank outside the date range."
 	if summary.Counts[0].Hits != 0 || !slices.Contains(summary.Coverage.Warnings, warning) {
 		t.Fatalf("counts=%+v warnings=%v", summary.Counts, summary.Coverage.Warnings)
 	}

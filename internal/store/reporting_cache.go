@@ -312,9 +312,9 @@ func fallbackLeftOutWarning(count int64, sameDates bool) string {
 		counted, dates = "counted for at least one term", "that term's date range"
 	}
 	if count == 1 {
-		return fmt.Sprintf("1 matching document wasn't %s. It has no date of its own, and it was added to Docbank outside %s.", counted, dates)
+		return fmt.Sprintf("1 matching document wasn't %s. It has no creation date, and it was added to Docbank outside %s.", counted, dates)
 	}
-	return fmt.Sprintf("%d matching documents weren't %s. They have no dates of their own, and they were added to Docbank outside %s.", count, counted, dates)
+	return fmt.Sprintf("%d matching documents weren't %s. They have no creation dates, and they were added to Docbank outside %s.", count, counted, dates)
 }
 
 func checkSummaryLimit(summary report.Summary) error {
