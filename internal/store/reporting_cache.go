@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"sync"
@@ -286,6 +287,10 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 	}
 	entry.summary.Counts = slices.Clone(result.Counts)
 	entry.summary.Coverage = result.Frame.Coverage
+	if result.FallbackLeftOut > 0 {
+		warning := fmt.Sprintf("Matching documents left out of a term's date range because Docbank used the import or recorded date: %d. Reports ignore file modification dates.", result.FallbackLeftOut)
+		entry.summary.Coverage.Warnings = append(slices.Clone(result.Frame.Coverage.Warnings), warning)
+	}
 	entry.summary.RowCoverage = slices.Clone(result.Frame.RowCoverage)
 	entry.summary.CSVBytes = int64(csv.Len())
 	entry.summary.BundleBytes = int64(len(bundle))

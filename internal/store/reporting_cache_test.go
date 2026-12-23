@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -267,4 +268,22 @@ func TestCacheRevisionKeepsEarlierDateChoices(t *testing.T) {
 		}
 	}
 	cache.InvalidateAll()
+}
+
+func TestCacheWarnsAboutFallbackLeftOut(t *testing.T) {
+	t.Parallel()
+	budget := report.NewBudget(16 << 20)
+	defer func() { _ = budget.Close() }()
+	cache := NewReportCache(time.Now, budget)
+	defer cache.InvalidateAll()
+	request := testRequest()
+	request.Terms[0].Dates = report.DateRange{Start: "2023-01-01", End: "2023-12-31"}
+	summary, err := cache.Create(t.Context(), "owner", cacheFixture(time.Now(), new(int)), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const warning = "Matching documents left out of a term's date range because Docbank used the import or recorded date: 1. Reports ignore file modification dates."
+	if summary.Counts[0].Hits != 0 || !slices.Contains(summary.Coverage.Warnings, warning) {
+		t.Fatalf("counts=%+v warnings=%v", summary.Counts, summary.Coverage.Warnings)
+	}
 }
