@@ -716,6 +716,13 @@ receipts.
 5. Resolve any blocking diagnostics, name the package and sending party, then
    choose **Import package**.
 
+Docbank uses `DOCID` or `BEGDOC` to identify documents, or `BEGBATES` if
+neither column is present. It imports originals from `NATIVE`, `NATIVEFILE`,
+`NATIVEPATH`, `NATIVELINK`, or `NATIVE LINK`, and supplied text from `TEXT`,
+`TEXTPATH`, `TEXTLINK`, `TEXT LINK`, or `TEXTPRECEDENCE`. If the preview warns
+that an unmapped column lists files, rename the column to match its contents
+and upload the ZIP again to include those files.
+
 The ZIP travels over the authenticated upload channel and is stored as a sealed
 container before preflight reads it. As the job runs, the drawer shows
 imported, gap, and total counts along with the operation ID.

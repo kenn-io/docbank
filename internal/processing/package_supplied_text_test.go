@@ -1,6 +1,8 @@
 package processing
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -53,4 +55,21 @@ func TestPackageSuppliedTextRejectsUnsupportedNativeBeforePublication(t *testing
 	require.ErrorContains(t, err, "unsupported native media type")
 	hits := mustSearchPage(t, f.catalog, "unicorn")
 	require.Empty(t, hits)
+}
+
+func TestPackageImportIndexesTextSeparatelyForSpreadsheet(t *testing.T) {
+	t.Parallel()
+	f := newPublicationFixture(t)
+	add := func(name, mediaType, body string) string {
+		return storeFile(t, f.catalog, f.blobs, name, []byte(body), mediaType).CurrentVersionID
+	}
+	original := add("data.xls", "application/vnd.ms-excel", "synthetic sheet")
+	supplied := add("data.txt", "text/plain", "quenchwood")
+	member := store.CollectionSnapshotMember{ContentVersionID: original, Representations: []store.CollectionSnapshotRepresentation{{Role: "supplied_text", Status: packageStateAvailable, ContentVersionID: supplied}}}
+	worker := PackageImportWorker{cfg: PackageImportConfig{Catalog: f.catalog, Blobs: f.blobs, Mutate: func(_ context.Context, fn func() error) error { return fn() }}}
+	require.NoError(t, worker.indexPackageSuppliedText(t.Context(), uuid.NewString(), "row-1", "utf-8", &member))
+	require.Equal(t, original, member.ContentVersionID)
+	hits := mustSearchPage(t, f.catalog, "quenchwood")
+	require.Len(t, hits, 1)
+	require.Equal(t, supplied, hits[0].Node.CurrentVersionID)
 }

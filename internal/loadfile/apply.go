@@ -42,12 +42,6 @@ func ApplyMapping(records []Record, mapping Mapping, profile Profile, reserve fu
 				if !hasID && strings.EqualFold(field.Column, "BEGBATES") {
 					canonical = "loadfile.document.id"
 				}
-				if canonical == "loadfile.file.native" || canonical == "loadfile.file.supplied_text" {
-					if singleValueTargets[canonical] {
-						return diagnostics, fmt.Errorf("%w: column %q lists the same kind of file (originals or text) as an earlier column; keep only one of them in the load file, or choose one with docbank package preflight --map", ErrMappingAmbiguous, field.Column)
-					}
-					singleValueTargets[canonical] = true
-				}
 				column, ok = MappingColumn{Canonical: &canonical}, canonical != ""
 			}
 			if !ok || column.Canonical == nil {

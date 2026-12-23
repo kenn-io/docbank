@@ -107,7 +107,7 @@ func TestApplyMappingKeepsDocumentIDAlongsideBatesLabel(t *testing.T) {
 }
 
 func TestApplyMappingRejectsConflictingConventionalColumns(t *testing.T) {
-	for _, columns := range [][]string{{"DOCID", "BEGDOC"}, {"PARENT", "PARENTID"}, {"NATIVE", "NATIVELINK"}, {"TEXTLINK", "TEXTPRECEDENCE"}} {
+	for _, columns := range [][]string{{"DOCID", "BEGDOC"}, {"PARENT", "PARENTID"}} {
 		t.Run(columns[0], func(t *testing.T) {
 			records := []Record{{Fields: []Field{
 				{Column: columns[0], Ordinal: 0, Raw: "DOC-A"},
@@ -116,5 +116,20 @@ func TestApplyMappingRejectsConflictingConventionalColumns(t *testing.T) {
 			_, err := ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
 			require.ErrorIs(t, err, ErrMappingAmbiguous)
 		})
+	}
+}
+
+func TestApplyMappingKeepsAllFileColumns(t *testing.T) {
+	records := []Record{{Fields: []Field{
+		{Column: "NATIVE", Raw: "a.xls"},
+		{Column: "NATIVELINK", Ordinal: 1, Raw: "b.xls"},
+		{Column: "TEXTLINK", Ordinal: 2, Raw: "a.txt"},
+		{Column: "TEXTPRECEDENCE", Ordinal: 3, Raw: "b.txt"},
+	}}}
+	_, err := ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
+	require.NoError(t, err)
+	require.Len(t, records[0].Files, 4)
+	for i, field := range records[0].Fields {
+		assert.Equal(t, field.Raw, records[0].Files[i].Declared)
 	}
 }

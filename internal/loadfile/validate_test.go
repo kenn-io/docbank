@@ -156,6 +156,7 @@ func TestValidateVendorFileColumns(t *testing.T) {
 		{Column: "TEXTLINK", Ordinal: 2, Raw: "VOL001/TEXT/DOC-A.txt"},
 		{Column: "OTHER", Ordinal: 3, Raw: `VOL001\TEXT\DOC-B.txt`},
 		{Column: "NOTES", Ordinal: 4, Raw: "absent.txt"},
+		{Column: "FOLDER", Ordinal: 5, Raw: "VOL001/NATIVES"},
 	}}}
 	_, err = ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
 	require.NoError(t, err)
@@ -304,4 +305,18 @@ func TestFamilyCycleDiagnosticsAreDeterministicAndNameOnlyCycleMembers(t *testin
 	require.Equal(t, first, second)
 	require.Len(t, first, 2)
 	assert.Equal(t, []string{"row-a", "row-b"}, []string{first[0].RowID, first[1].RowID})
+}
+
+func TestValidateExplicitMappingWarning(t *testing.T) {
+	resolver, err := NewResolver(t.Context(), syntheticRoot(t), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	records := []Record{{Fields: []Field{{Column: "ID", Raw: "A"}, {Column: "OTHER", Ordinal: 1, Raw: "TEXT/DOC-B.txt"}}}}
+	_, err = ApplyMapping(records, Mapping{Columns: []MappingColumn{{SourceOrdinal: new(0), Canonical: new("loadfile.document.id")}}}, Profile{}, func(int64) error { return nil })
+	require.NoError(t, err)
+	_, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}}, Records: records})
+	require.NoError(t, err)
+	require.NotEmpty(t, diagnostics)
+	assert.Contains(t, diagnostics[0].Detail, "--map")
+	assert.NotContains(t, diagnostics[0].Detail, "rename the column")
 }

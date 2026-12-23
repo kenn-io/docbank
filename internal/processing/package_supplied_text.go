@@ -26,6 +26,26 @@ import (
 const packageSuppliedTextMaxBytes = 4 << 20
 const packageSuppliedTextCredential = "credential:" + "package-local"
 
+func suppliedTextSourceFormat(value string) (family, mediaType, filename string, err error) {
+	mediaType, _, err = mime.ParseMediaType(value)
+	if err != nil {
+		return "", "", "", fmt.Errorf("invalid native media type: %w", err)
+	}
+	switch mediaType {
+	case "application/pdf":
+		family, filename = "pdf", "source.pdf"
+	case "image/tiff":
+		family, filename = "image", "source.tiff"
+	case "text/plain":
+		family, filename = "text", "source.txt"
+	case "application/json":
+		family, filename = "structured", "source.json"
+	default:
+		return "", "", "", fmt.Errorf("unsupported native media type %q for supplied text", mediaType)
+	}
+	return family, mediaType, filename, nil
+}
+
 // PublishPackageSuppliedText attaches one sender-provided text rendition to
 // the exact primary content version. A text-only record uses its supplied text
 // as both source and text; a native and its supplied text retain separate
@@ -52,22 +72,9 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 		sealedText.BlobHash != textVersion.BlobHash || sealedText.Size != textVersion.Size {
 		return "", errors.New("package supplied-text versions changed")
 	}
-	mediaType, _, err := mime.ParseMediaType(sealedSource.MimeType)
+	family, mediaType, filename, err := suppliedTextSourceFormat(sealedSource.MimeType)
 	if err != nil {
-		return "", fmt.Errorf("invalid native media type: %w", err)
-	}
-	var family, filename string
-	switch mediaType {
-	case "application/pdf":
-		family, filename = "pdf", "source.pdf"
-	case "image/tiff":
-		family, filename = "image", "source.tiff"
-	case "text/plain":
-		family, filename = "text", "source.txt"
-	case "application/json":
-		family, filename = "structured", "source.json"
-	default:
-		return "", fmt.Errorf("unsupported native media type %q for supplied text", mediaType)
+		return "", err
 	}
 	decode, err := loadfile.Decoder(encoding)
 	if err != nil {

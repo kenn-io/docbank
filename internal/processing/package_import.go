@@ -732,6 +732,9 @@ func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, pack
 		if err != nil {
 			return err
 		}
+		if _, _, _, err := suppliedTextSourceFormat(sourceVersion.MimeType); err != nil {
+			sourceVersion = textVersion
+		}
 		var generation string
 		if err := w.cfg.Mutate(ctx, func() error {
 			var publishErr error

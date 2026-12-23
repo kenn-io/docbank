@@ -45,6 +45,12 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 		ordinal int
 	}
 	warned := make(map[sourceColumn]bool)
+	// A bare value can only name a file at the root of a single volume.
+	rootPrefix := ""
+	if len(in.Volumes) == 1 {
+		root := in.Resolver.volumeRoot(in.Volumes[0])
+		rootPrefix = strings.ReplaceAll(root, `\`, "/") + "/"
+	}
 	for _, record := range in.Records {
 		if err := ctx.Err(); err != nil {
 			return files, diagnostics, err
@@ -57,10 +63,13 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			if warned[key] {
 				continue
 			}
+			if !strings.ContainsAny(field.Raw, `/\`) && (rootPrefix == "" || in.Resolver.inventory[rootPrefix+field.Raw] == nil) {
+				continue
+			}
 			ref := FileRef{RelPath: field.Raw}
 			normalizeReference(&ref, in.Volumes, volumes)
-			if _, err := in.Resolver.nameFor(volumes[ref.Volume], ref.RelPath); err == nil {
-				d := packageDiagnostic("unmapped_file", record, fmt.Sprintf("Files listed in column %q won't be imported from it. To import them, rename the column to NATIVELINK for original files or TEXTLINK for text files, or assign it with docbank package preflight --map.", field.Column))
+			if name, err := in.Resolver.nameFor(volumes[ref.Volume], ref.RelPath); err == nil && in.Resolver.inventory[name].Mode().IsRegular() {
+				d := packageDiagnostic("unmapped_file", record, fmt.Sprintf("Column %q lists files but isn't mapped. If you use --map, add this column to your mapping. Otherwise, use NATIVELINK for originals or TEXTLINK for text files.", field.Column))
 				d.Column, d.Severity = field.Column, "warning"
 				if err := addDiagnostic(d); err != nil {
 					return files, diagnostics, err
