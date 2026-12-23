@@ -57,14 +57,16 @@ jobs:
               - scripts/install.sh
               - scripts/install.ps1
               - scripts/docs/**
-              - docs/**
+              # The job never reads docs/internal.
+              - docs/*
+              - docs/!(internal)/**
               - website/**
 
   # This compares docs with the latest release, so a new release can change the
   # result. Run it only on pull requests that touch those docs.
   release-commands:
     needs: changes
-    if: ${{ github.event_name != 'merge_group' && github.event_name != 'push' && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'release-commands')) }}
+    if: ${{ github.event_name == 'pull_request' && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'release-commands')) }}
     name: Released commands
     runs-on: ubuntu-26.04
     timeout-minutes: 10
