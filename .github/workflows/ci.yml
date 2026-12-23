@@ -329,18 +329,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@v7.0.0
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Restore Go caches
-        uses: $/.github/actions/go-cache-restore
-        with:
-          group: linux-cgo
-
-      - name: Check every release tag's storage schema
+      - name: Compare release schema fixtures with their tags
         run: bash scripts/check-released-schemas.sh
 
   report-export-browser:

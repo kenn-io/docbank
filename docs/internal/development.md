@@ -267,26 +267,34 @@ old record, bump `currentStorageSchemaVersion`, rerun the test against the
 combined layout, and add the new record.
 
 Keep the record after release; the unreleased-version test then skips it.
-Before bumping past a version recorded on main from 51 onward, register it in
-`releasedStorageSchemaVersions` and add its exact fixture and cutover adapter.
-The schema contract and fixture tests enforce this for nightly builds.
+Before bumping past a version recorded on main from 51 onward, register it and
+add its exact fixture and cutover adapter, as described below. Releases and
+nightly builds follow the same rule.
 
-Every release's storage schema version belongs in
-`releasedStorageSchemaVersions` in `internal/store/upgrade.go`. The first
-release to ship a version saves its exact `schema.sql` as
-`internal/store/testdata/schema-<tag>.sql` and registers it in
-`releasedSchemaFixtures` for versions 28 and up. Versions 1 to 3 are registered
-in `released_tags_test.go`; their upgrade tests use dedicated fixtures. A later
-release at the same version may only add non-unique indexes and needs no new
-fixture. Three checks enforce this:
+A release needs no schema work, before or after its tag. The release tool tags
+only a `main` commit whose merge queue checks passed, and those checks already
+prove that its schema is safe to ship: the layout matches a record that later
+changes cannot edit, and the next bump fails without an exact fixture and a
+cutover adapter. Never make a required check depend on which release tags exist.
+A new tag would then fail pull requests that did not cause the problem.
 
-- Run `bash scripts/check-released-schemas.sh` to check every release tag, as CI
-  does. It runs `TestReleaseTagSchemas` on each tag from v0.9.0, the first
-  supported release. It uses the catalog comparison shared with
-  `TestReleasedSchemaFixturesMatchVersions`. The first tag at each version
-  must match its fixture byte for byte. Later tags may only add non-unique
-  indexes. The script requires Go and full tag history. To run the same check
-  directly, use `DOCBANK_RELEASE_SCHEMAS=1 go test -tags fts5 ./internal/store -run '^TestReleaseTagSchemas$' -count=1`.
+The change that bumps past a version saves its exact `schema.sql` from `main`
+before the bump. If a release shipped the version, copy the file from the first
+such tag to `internal/store/testdata/schema-<tag>.sql`. Otherwise name the copy
+`schema-nightly-v<version>.sql`; do not name a tag that does not exist yet.
+Register the version in `releasedStorageSchemaVersions` in
+`internal/store/upgrade.go` and its fixture in `releasedSchemaFixtures`.
+Versions 1 to 3 have dedicated fixtures and upgrade tests instead. These checks
+enforce the rules:
+
+- `TestStorageSchemaVersionContract` requires the current layout to match its
+  record and requires every recorded version from 51 onward to be registered
+  before a bump.
+- `TestReleasedSchemaFixturesMatchContracts` requires each fixture's layout to
+  match the record for its version.
+- `bash scripts/check-released-schemas.sh` requires each fixture named for a
+  release to match that tag's `schema.sql` byte for byte. It reads only the tags
+  that fixtures name and needs them in the local clone.
 - `TestReleasedSchemaFixturesMatchVersions` requires a bump when a released table,
   trigger, view, or index changes, or when a unique index is added.
   New non-unique indexes need no bump because startup creates them in place.
@@ -2839,8 +2847,8 @@ that catch integration breakage between separately green PRs:
   end-to-end checks against the built frontend and real daemon.
 - `docs` (`Public documentation`): strict docs build, bridge contract tests,
   and docs-site browser checks.
-- `released-schemas` (`Released storage schemas`): release-tag schema fixture
-  verification.
+- `released-schemas` (`Released storage schemas`): comparison of release-named
+  schema fixtures with their tags.
 - `CI gate` (in `ci-pr.yml`): verifies CI success and preserves base schema
   records from the pull-request or merge-group base.
 

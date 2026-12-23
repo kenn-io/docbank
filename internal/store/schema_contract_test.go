@@ -255,6 +255,29 @@ func checkNightlySchemaCoverage(records []schemaContract, current int, supported
 	return nil
 }
 
+// A fixture stands in for the vaults users already have, so its layout must be
+// the one main recorded for that version. This catches a fixture saved after
+// the change that bumps the version.
+func TestReleasedSchemaFixturesMatchContracts(t *testing.T) {
+	t.Parallel()
+	records, err := loadSchemaContracts("testdata/schema-contracts")
+	require.NoError(t, err)
+	for version, fixture := range releasedSchemaFixtures {
+		if !slices.ContainsFunc(records, func(record schemaContract) bool { return record.Version == version }) {
+			continue // Records begin at version 48; older fixtures match release tags.
+		}
+		for _, driver := range v090UpgradeDrivers() {
+			t.Run(fmt.Sprintf("v%d/%s", version, driver.name), func(t *testing.T) {
+				t.Parallel()
+				digest := schemaCatalogDigest(t, schemaContractDB(t, driver.driver, fixture))
+				require.True(t, slices.ContainsFunc(records, func(record schemaContract) bool {
+					return record.Version == version && record.Digest == digest
+				}), "fixture layout %s is not the recorded layout for schema %d; copy schema.sql from main before the bump", digest, version)
+			})
+		}
+	}
+}
+
 func TestNightlySchemaCoverage(t *testing.T) {
 	t.Parallel()
 	records := []schemaContract{{Version: 50}, {Version: 51}, {Version: 52}, {Version: 52}, {Version: 53}}
