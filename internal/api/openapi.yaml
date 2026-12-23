@@ -21331,6 +21331,16 @@ components:
           format: int64
           minimum: 0
           type: integer
+        text_too_large:
+          description: Text files over the 16 MiB text index limit
+          format: int64
+          minimum: 0
+          type: integer
+        text_unreadable:
+          description: Text files whose content could not be read as text
+          format: int64
+          minimum: 0
+          type: integer
       required:
         - no_text
         - families
@@ -21339,6 +21349,8 @@ components:
         - pages_without_text
         - pdf_page_coverage_unavailable
         - pdf_page_coverage_partial
+        - text_too_large
+        - text_unreadable
       type: object
       x-go-type: api.SearchTextCoverage
       x-go-type-import:
