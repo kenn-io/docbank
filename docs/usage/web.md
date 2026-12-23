@@ -1000,7 +1000,10 @@ at its next launch instead and shows its address here. If setup fails, choose
 precedence over shared choices.
 
 To search, enter a word or phrase in the search box and press **Enter**.
-Results can match a live document name or verified extracted text. The results
+Results can match a live document name or verified extracted text. When search
+by meaning fails to load matching documents, the app shows the error (or lists
+the remaining matches under a notice that some could not be loaded) instead of
+reporting no matches. The results
 heading shows the count, each row shows the name with its folder beneath, and
 the **Match** column identifies which one matched. Use **Previous** and
 **Next** in the inspector to step through the results. Name matches keep their
@@ -1102,7 +1105,8 @@ workers. Queued operations stay in that list until they start.
 A worker waiting for work shows **Idle**, a watcher waiting to open or first
 scan its folder shows **Checking** (and if folder access is refused, the error
 explains how to allow access and restart Docbank), and the header counts only
-work in progress. Watched inboxes show their
+work in progress. If the folder is missing at startup, the error says to check
+the path or reconnect the drive, then restart Docbank. Watched inboxes show their
 [configured tags](../configuration.md#watched-inboxes), and a missing tag
 appears beside the configured tags separately from any worker error.
 

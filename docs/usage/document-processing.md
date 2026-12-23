@@ -74,8 +74,6 @@ If the server requires an API key, save the key in a
 [secret file](../configuration.md#secret-files) and pass its path, absolute or
 starting with `~/`:
 
-Not in the latest release yet
-
 ```bash
 docbank processing local --embedding-server https://embedding.example.com/v1 --embedding-model gemini-embedding-2 --embedding-dimensions 3072 --embedding-api-key-file ~/.config/embedding/api.key
 ```

@@ -737,7 +737,7 @@ func (s *Store) installContentVersionWithOperationTx(
 	if err := s.promoteContentBlobTx(ctx, tx, blobHash); err != nil {
 		return Node{}, ContentVersion{}, err
 	}
-	if err := queueTextExtractionTx(ctx, tx, operation.versionID, blobHash, mimeType); err != nil {
+	if err := s.queueVersionTextTx(ctx, tx, operation.versionID, blobHash, mimeType, size); err != nil {
 		return Node{}, ContentVersion{}, err
 	}
 	if _, err := tx.ExecContext(ctx,
