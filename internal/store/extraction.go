@@ -15,9 +15,8 @@ import (
 )
 
 const (
-	MaxExtractTextBytes = int64(16 << 20)
-	ExtractionOK        = "ok"
-	ExtractionFailed    = "failed"
+	ExtractionOK     = "ok"
+	ExtractionFailed = "failed"
 )
 
 // ExtractionCandidate is one catalog-authorized text blob that has not been
@@ -641,13 +640,12 @@ func convertForHTMLCopiesTx(ctx context.Context, tx *sql.Tx, result *ExtractionR
 		return false, nil
 	}
 	converted, err := htmltext.Convert(result.Text, htmltext.Options{})
-	failed := err != nil || int64(len(converted)) > MaxExtractTextBytes
-	if failed {
+	if err != nil {
 		result.Status, result.Text, result.Error = ExtractionFailed, "", "cannot extract HTML within conversion limits"
-	} else {
-		result.Text = converted
+		return true, nil
 	}
-	return failed, nil
+	result.Text = converted
+	return false, nil
 }
 
 func hasHTMLCopyTx(ctx context.Context, tx *sql.Tx, blobHash string) (bool, error) {
