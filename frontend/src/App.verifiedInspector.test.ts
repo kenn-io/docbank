@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { reviewHighlights, unconfiguredRendition } from "./test/inspector.js";
 import App from "./App.svelte";
 import { refreshDefinitionViews } from "./savedQueries.js";
-import { canonicalQuery, highlightSetFingerprint, parseQuery, type HighlightSet } from "./query.js";
+import { canonicalQuery, parseQuery } from "./query.js";
 import type { SnapshotPage, SnapshotRow } from "./snapshots.js";
 
 afterEach(() => {
@@ -105,18 +106,7 @@ it("inspects and downloads a frozen snapshot version under separately labeled li
     "",
     `/#web_session=synthetic&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
   );
-  const payload: HighlightSet = { v: 1, terms: [{ text: "evidence", color: "#ffcc00" }] };
-  const highlights = {
-    id: "44444444-4444-4444-8444-444444444444",
-    name: "Review terms",
-    description: "",
-    kind: "highlight_set",
-    payload,
-    fingerprint: await highlightSetFingerprint(payload),
-    revision: 1,
-    created_at: page.created_at,
-    updated_at: page.created_at,
-  };
+  const highlights = await reviewHighlights(page.created_at);
   let items: (typeof highlights)[] | null = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
@@ -136,20 +126,13 @@ it("inspects and downloads a frozen snapshot version under separately labeled li
     if (url === "/api/v1/tags?limit=1000&offset=0")
       return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
     if (url === "/api/v1/renditions/text")
-      return Response.json({
-        state: "unconfigured",
-        source: {
-          node_id: row.node_id,
-          revision: liveNode.revision,
-          version_id: selectedVersion,
-          blob_hash: selectedHash,
-          size: bytes.length,
-          media_type: row.mime_type,
-        },
-        profile: { name: "", configuration: "unconfigured", fingerprint: "" },
-        generation_id: "",
-        attachment_id: "",
-        build_id: "",
+      return unconfiguredRendition({
+        node_id: row.node_id,
+        revision: liveNode.revision,
+        version_id: selectedVersion,
+        blob_hash: selectedHash,
+        size: bytes.length,
+        media_type: row.mime_type,
       });
     if (url === "/api/v1/queries/parse")
       return Response.json({
@@ -234,11 +217,9 @@ it("inspects and downloads a frozen snapshot version under separately labeled li
   await fireEvent.click(screen.getByRole("option", { name: "Review terms" }));
   expect(screen.getByText("evidence").closest("mark")).toBeTruthy();
   items = null;
-  await expect(refreshDefinitionViews("synthetic")).rejects.toThrow();
-  expect(screen.queryByTitle("Saved highlight set")).toBeNull();
-  items = [highlights];
   await refreshDefinitionViews("synthetic");
-  expect(await screen.findByTitle("Saved highlight set")).toBeTruthy();
+  expect(screen.getByTitle("Saved highlight set")).toBeTruthy();
+  expect(screen.getByText("evidence").closest("mark")).toBeTruthy();
   items = [];
   await refreshDefinitionViews("synthetic");
   expect(screen.queryByTitle("Saved highlight set")).toBeNull();

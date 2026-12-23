@@ -2,8 +2,9 @@ import * as actions from "./action-events.js";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import { reviewHighlights, unconfiguredRendition } from "./test/inspector.js";
 import App from "./App.svelte";
-import { canonicalQuery, highlightSetFingerprint, type HighlightSet, type Query } from "./query.js";
+import { canonicalQuery, type Query } from "./query.js";
 import { receiptFor } from "./test/receiptFor.js";
 import type { SnapshotPage, SnapshotRow } from "./snapshots.js";
 
@@ -151,18 +152,7 @@ it("navigates frozen documents across pages and stops at the boundary or expiry"
   const cursors: string[] = [];
   let highlightRequests = 0;
   let highlightSetReads = 0;
-  const payload: HighlightSet = { v: 1, terms: [{ text: "evidence", color: "#ffcc00" }] };
-  const highlightSet = {
-    id: "44444444-4444-4444-8444-444444444444",
-    name: "Review terms",
-    description: "Synthetic highlights",
-    kind: "highlight_set",
-    payload,
-    fingerprint: await highlightSetFingerprint(payload),
-    revision: 1,
-    created_at: first.created_at,
-    updated_at: first.created_at,
-  };
+  const highlightSet = await reviewHighlights(first.created_at);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     if (url === "/api/v1/path?path=%2F") return json(root);
@@ -198,20 +188,13 @@ it("navigates frozen documents across pages and stops at the boundary or expiry"
     }
     if (url === "/api/v1/renditions/text") {
       const request = JSON.parse(String(init?.body));
-      return json({
-        state: "unconfigured",
-        source: {
-          node_id: request.node_id,
-          revision: request.revision,
-          version_id: request.version_id,
-          blob_hash: request.blob_hash,
-          size: request.size,
-          media_type: "application/pdf",
-        },
-        profile: { name: "", configuration: "unconfigured", fingerprint: "" },
-        generation_id: "",
-        attachment_id: "",
-        build_id: "",
+      return unconfiguredRendition({
+        node_id: request.node_id,
+        revision: request.revision,
+        version_id: request.version_id,
+        blob_hash: request.blob_hash,
+        size: request.size,
+        media_type: "application/pdf",
       });
     }
     if (url === `/api/v1/workspace/queries/${first.snapshot_id}/pages`) {

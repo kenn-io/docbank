@@ -2042,12 +2042,10 @@
         );
       } catch (cause) {
         if (request !== generation) return;
-        inspectorHighlightSets = [];
         if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
-        throw cause;
       }
     }
-    void refresh(session).catch(() => {});
+    void refresh(session);
     const unsubscribe = subscribeSavedQueries(refresh);
     return () => {
       generation++;

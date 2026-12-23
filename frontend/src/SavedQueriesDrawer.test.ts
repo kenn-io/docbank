@@ -203,6 +203,26 @@ it("opens the exact saved payload through the explicit query-editor action", asy
   expect(onopenquery).toHaveBeenCalledWith(JSON.parse(canonical));
 });
 
+it("refreshes other views when the save receipt is invalid", async () => {
+  const renamed = { ...record, name: "Renamed", revision: 3 };
+  vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(json({ items: [record], total: 1, limit: 100, offset: 0 }))
+    .mockResolvedValueOnce(json(renamed, 2))
+    .mockResolvedValueOnce(json({ items: [renamed], total: 1, limit: 100, offset: 0 }));
+  open();
+  await fireEvent.click(await screen.findByRole("button", { name: "Rename Review PDFs" }));
+  await fireEvent.input(screen.getByLabelText("Definition name"), { target: { value: "Renamed" } });
+  const refresh = vi.fn();
+  const unsubscribe = subscribeSavedQueries(refresh);
+  try {
+    await fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await screen.findByText(/receipt does not match/);
+    expect(refresh).toHaveBeenCalledWith("session");
+  } finally {
+    unsubscribe();
+  }
+});
+
 it("reports a change that finishes after the Searches page is left", async () => {
   const onauthfailure = vi.fn();
   const settle: Array<(response: Response) => void> = [];
