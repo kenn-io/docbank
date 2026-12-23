@@ -12,9 +12,11 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -32,6 +34,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/providerhttp"
 )
 
 //go:embed testdata/docling-pages.json
@@ -744,6 +747,52 @@ func TestClientClassifiesHTTPStatusByOperationBeforeContentType(t *testing.T) {
 			})
 		})
 	}
+}
+
+type offlineResolver struct{}
+
+func (offlineResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return nil, &net.DNSError{Err: "lookup failed", IsTemporary: true}
+}
+
+func TestClientRetriesUnsentUpload(t *testing.T) {
+	transport, err := providerhttp.NewTransport(providerhttp.EgressPolicy{
+		Scheme: "https", Host: "offline.invalid", Port: 443, ProxyMode: providerhttp.ProxyDisabled,
+		AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+	}, offlineResolver{})
+	require.NoError(t, err)
+	fixture := newFixture(t, "pdf", "application/pdf", "offline.pdf", []byte("synthetic PDF bytes"))
+	client := newClient(t, "https://offline.invalid", fixture.descriptor, nil, &http.Client{Transport: transport})
+	_, err = document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
+	var failure *document.RenditionProviderError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, document.RenditionErrorCapacity, failure.Code())
+}
+
+func TestClientRetriesUnsentUploadWithDefaultTransport(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	fixture := newFixture(t, "pdf", "application/pdf", "offline.pdf", []byte("synthetic PDF bytes"))
+	client := newClient(t, server.URL, fixture.descriptor, nil, &http.Client{})
+	_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
+	var failure *document.RenditionProviderError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, document.RenditionErrorCapacity, failure.Code())
+}
+
+func TestClientTreatsLostUploadReplyAsAmbiguousSubmission(t *testing.T) {
+	fixture := newFixture(t, "pdf", "application/pdf", "ambiguous.pdf", []byte("synthetic PDF bytes"))
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		_, err := io.Copy(io.Discard, request.Body)
+		assert.NoError(t, err)
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+	client := newClient(t, server.URL, fixture.descriptor, nil, server.Client())
+	_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
+	var failure *document.RenditionProviderError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, document.RenditionErrorAmbiguousSubmission, failure.Code())
 }
 
 func TestClientTreatsFailedUploadTransportAsAmbiguousSubmission(t *testing.T) {

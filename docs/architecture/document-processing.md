@@ -241,6 +241,19 @@ automatically uploading the source again. A late or stale worker cannot publish
 over newer authority, and rendition attachment changes publish together with
 lexical serving generation changes.
 
+An upload, or a request that returns its result in the same reply, is not
+ambiguous when Docbank tried to connect and never obtained a connection. Name
+lookup errors, refused connections, and failed TLS handshakes, including a
+certificate pin mismatch, all qualify because the provider received nothing.
+The worker schedules a retry.
+
+A 503 reply or a failure after connecting still leaves these submissions
+ambiguous, and so does any failed Reducto parse request, even when its
+connection was refused. Scanned PDF pages are the exception: Docbank retries a
+lost reply or a 503. If such an error ends the job's third or a later attempt,
+the job ends as `failed` with no operator step. Earlier attempts that never
+connected count toward that limit.
+
 Within a vault, identical ordered rendered inputs reuse retained vectors when the binding, input fingerprint, and vector space match, and also the input keys, headings, and spans for providers that receive them. Concurrent builds for the same inputs in one process wait for the first.
 
 Embedding inputs, vector sets, and version-specific embedding sets are also
