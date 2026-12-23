@@ -545,6 +545,7 @@ func TestWatcherQueuesCommittedBatchOnCancel(t *testing.T) {
 }
 
 func queueOnCancel(t *testing.T, cancel context.CancelFunc, queued *[]string) func(context.Context, store.Node) error {
+	t.Helper()
 	var first time.Time
 	return func(ctx context.Context, node store.Node) error {
 		require.NoError(t, ctx.Err())
