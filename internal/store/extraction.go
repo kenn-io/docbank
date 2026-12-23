@@ -670,7 +670,7 @@ func hasHTMLCopyTx(ctx context.Context, tx *sql.Tx, blobHash string) (bool, erro
 
 // extractionResultSuppressedTx reports whether a purge covers any of one blob's
 // forms of a legacy extraction result.
-func extractionResultSuppressedTx(ctx context.Context, tx *sql.Tx, forms ...ExtractionResult) (bool, error) {
+func extractionResultSuppressedTx(ctx context.Context, tx metadataQuerier, forms ...ExtractionResult) (bool, error) {
 	for _, form := range slices.Compact(forms) {
 		if form.Status != ExtractionOK {
 			continue
