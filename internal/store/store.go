@@ -268,6 +268,8 @@ func openCurrentStoreOnce(
 	if err != nil {
 		return nil, fmt.Errorf("opening database %s with %s: %w", path, driver.Name(), err)
 	}
+	// Reuse SQLite connections across parallel backup and import reads.
+	db.SetMaxIdleConns(32)
 	writeDB, err := driver.Open(path, docsqlite.OpenOptions{
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
 	})
