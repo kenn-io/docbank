@@ -418,18 +418,22 @@ func TestWorkerHTMLSearch(t *testing.T) {
 	t.Parallel()
 	const page = "<style>p {color:red}</style><script>function run(){}</script><p>ban<b>ana</b> caf&eacute;</p>"
 	const html = "Text/HTML; charset=utf-8"
+	type file struct{ name, mime string }
+	htmlPage := file{"page.html", html}
+	plain := file{"example.txt", "text/plain"}
 	for _, tc := range []struct {
 		name, content string
-		types         []string
+		files         []file
 		raw           bool
 	}{
-		{"page", page, []string{html}, false},
-		{"plain", page, []string{"text/plain"}, true},
-		{"plain first", page, []string{"text/plain", html}, false},
-		{"HTML first", page, []string{html, "text/plain"}, false},
-		{"code", page, []string{html}, true},
-		{"deep", strings.Repeat("<div>", 600) + page + " pear", []string{html}, false},
-		{"deep copy", strings.Repeat("<div>", 600) + page + " pear", []string{"text/plain", html}, false},
+		{"page", page, []file{htmlPage}, false},
+		{"plain", page, []file{plain}, true},
+		{"plain first", page, []file{plain, htmlPage}, false},
+		{"HTML first", page, []file{htmlPage, plain}, false},
+		{"extensionless", page, []file{{"article", html}}, false},
+		{"code", page, []file{{"example.js", html}}, true},
+		{"deep", strings.Repeat("<div>", 600) + page + " pear", []file{htmlPage}, false},
+		{"deep copy", strings.Repeat("<div>", 600) + page + " pear", []file{plain, htmlPage}, false},
 		{"stored", page, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -438,19 +442,7 @@ func TestWorkerHTMLSearch(t *testing.T) {
 			s, blobs := packageImportStorage(t, sqlitePackageImportCatalog)
 			hash, size, err := blobs.WriteContext(ctx, strings.NewReader(tc.content))
 			require.NoError(t, err)
-			add := func(mime string) {
-				t.Helper()
-				name := "example.txt"
-				if mime == html {
-					name = "page.html"
-					if tc.name == "code" {
-						name = "example.js"
-					}
-				}
-				_, err := s.CreateFile(ctx, s.RootID(), name, hash, size, mime)
-				require.NoError(t, err)
-			}
-			if tc.types == nil {
+			if tc.files == nil {
 				node, err := s.CreateFile(ctx, s.RootID(), "page.txt", hash, size, html)
 				require.NoError(t, err)
 				require.NoError(t, s.RecordExtraction(ctx, store.ExtractionResult{BlobHash: hash, Extractor: TextExtractorName, ExtractorVersion: TextExtractorVersion, Status: store.ExtractionOK, Text: page}))
@@ -460,12 +452,13 @@ func TestWorkerHTMLSearch(t *testing.T) {
 			}
 			w, err := NewTextExtractWorker(s, blobs, nil)
 			require.NoError(t, err)
-			for _, mime := range tc.types {
-				if tc.name == "deep copy" && mime == html {
+			for _, f := range tc.files {
+				if tc.name == "deep copy" && f.mime == html {
 					_, err := s.MigrateLegacyPlainText(ctx)
 					require.NoError(t, err)
 				}
-				add(mime)
+				_, err := s.CreateFile(ctx, s.RootID(), f.name, hash, size, f.mime)
+				require.NoError(t, err)
 				n, err := w.ScanOnce(ctx)
 				require.NoError(t, err)
 				require.Equal(t, 1, n)
@@ -479,7 +472,7 @@ func TestWorkerHTMLSearch(t *testing.T) {
 				require.NoError(t, err)
 				assert.Len(t, hits, count, word)
 			}
-			visible, raw := max(1, len(tc.types)), 0
+			visible, raw := max(1, len(tc.files)), 0
 			if tc.raw {
 				visible, raw = raw, visible
 			}

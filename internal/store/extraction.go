@@ -521,7 +521,7 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 					JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id
 					JOIN text_searchable_versions sv ON sv.version_id=v.version_id
 					WHERE v.blob_hash=$1 AND `+mimeType+`='text/html'
-					  AND (lower(n.name) LIKE '%.html' OR lower(n.name) LIKE '%.htm')
+					  AND (lower(n.name) LIKE '%.html' OR lower(n.name) LIKE '%.htm' OR n.name NOT LIKE '%.%')
 				)`, result.BlobHash).Scan(&html); err != nil {
 				return fmt.Errorf("checking HTML copies: %w", err)
 			}
