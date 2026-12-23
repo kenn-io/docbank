@@ -1,5 +1,4 @@
 import { APIError } from "./api-transport.js";
-import { querySelection } from "./queryPreview.js";
 import { canonicalQuery, parseQuery, type Query } from "./query.js";
 import {
   createSnapshot,
@@ -10,25 +9,14 @@ import {
 
 const missingTagPrefix = "unknown tag reference: ";
 
-// The error's span covers only the value, so find the field it belongs to. Fields can't nest, so
-// that's the last one before the value, ignoring escapes and quoted text.
-function fieldBefore(text: string): string {
-  const syntax = text.replace(/\\[^]|"(?:\\[^]|[^"\\])*"/g, " ");
-  return /[^]*\b((?:tag|saved)\s*:)/.exec(syntax)?.[1] ?? "";
-}
-
 function missingTagMessage(query: Query, cause: APIError): string {
-  const span = querySelection(query.text, cause.position);
-  const id = cause.message.slice(missingTagPrefix.length);
-  if (!span) {
-    const key = query.filters.exclude_tag_ids?.includes(id) ? "exclude_tag_ids" : "tag_ids";
-    return `This search can't run because it filters by a tag that doesn't exist. Choose Filter, open More, and remove or replace only "${id}" in "${key}" in Filters JSON. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).`;
+  const tag = cause.message.slice(missingTagPrefix.length);
+  // Only a tag picked in Filter has no place in the search text.
+  if (!cause.position) {
+    const key = query.filters.exclude_tag_ids?.includes(tag) ? "exclude_tag_ids" : "tag_ids";
+    return `This search can't run because it filters by a tag that doesn't exist. Choose Filter, open More, and remove or replace only "${tag}" in "${key}" in Filters JSON. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).`;
   }
-  const field = fieldBefore(query.text.slice(0, span.start));
-  const term = field + query.text.slice(span.start, span.end);
-  return field.startsWith("saved")
-    ? `This search can't run because “${term}” uses a tag that doesn't exist${id && `: "${id}"`}. In Searches, choose Rename, then Edit as JSON, on that saved search or one it uses. Replace the tag, or remove it and any AND, OR, or NOT joining it.`
-    : `This search can't run because “${term}” doesn't match any tag. In the search box, replace it, or remove it and any AND, OR, or NOT joining it. Fix any saved search that uses it too (Searches, Rename, then Edit as JSON).`;
+  return `This search can't run because the tag “${tag}” doesn't exist. Replace it, or remove it and any AND, OR, or NOT joining it, in the search box and in any saved search that uses it (Searches, Rename, then Edit as JSON).`;
 }
 
 export class MissingTagError extends APIError {
@@ -110,8 +98,7 @@ export class SnapshotSession {
         error instanceof APIError &&
           error.status === 422 &&
           error.code === "invalid_query" &&
-          ((error.message === "unknown tag reference" && error.position) ||
-            error.message.startsWith(missingTagPrefix))
+          error.message.startsWith(missingTagPrefix)
           ? new MissingTagError(started.query, error)
           : error,
         this.accepted ?? {

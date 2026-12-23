@@ -181,7 +181,7 @@ func TestResolveQueryUnknownReferencesPositionOnlyExpressionOperands(t *testing.
 		end     int
 		message string
 	}{
-		{name: "negative tag", query: lexicalQuery(`tag:(NOT missing)`), start: 9, end: 16, message: "unknown tag reference"},
+		{name: "negative tag", query: lexicalQuery(`tag:(NOT missing)`), start: 9, end: 16, message: "unknown tag reference: missing"},
 		{name: "deleted saved", query: lexicalQuery(`saved:gone`), start: 6, end: 10, message: "unknown saved reference"},
 		{name: "negative collection facet", query: queryWithExcludedCollection("root", collectionID), message: "unknown collection reference"},
 		{name: "negative tag facet", query: excludedTag, message: "unknown tag reference: " + tagID},
@@ -194,6 +194,25 @@ func TestResolveQueryUnknownReferencesPositionOnlyExpressionOperands(t *testing.
 			assert.Equal(t, testCase.message, expressionErr.Message)
 		})
 	}
+}
+
+func TestResolveQueryNamesMissingTagInsideSavedQuery(t *testing.T) {
+	nested := lexicalQuery(`tag:kept OR tag:legal`)
+	resolver := resolverFunc(func(_ context.Context, kind ReferenceKind, key string, _ bool) (Reference, error) {
+		switch key {
+		case "review":
+			return Reference{Dependency: Dependency{Kind: kind, ID: savedID, Revision: 1}, Query: &nested}, nil
+		case "kept":
+			return Reference{Dependency: Dependency{Kind: kind, ID: tagID, Revision: 1}}, nil
+		default:
+			return Reference{}, ErrUnknownReference
+		}
+	})
+	text := `saved:review`
+	_, err := ResolveQuery(context.Background(), lexicalQuery(text), resolver)
+	expressionErr := requireExpressionError(t, text, err)
+	assert.Equal(t, 6, expressionErr.Offset)
+	assert.Equal(t, "unknown tag reference: legal", expressionErr.Message)
 }
 
 func TestResolveQueryPropagatesBackendErrorIdentity(t *testing.T) {

@@ -295,7 +295,7 @@ func (state *resolutionState) lookup(
 	if err != nil {
 		if errors.Is(err, ErrUnknownReference) {
 			message := fmt.Sprintf("unknown %s reference", kind)
-			if byID && kind == ReferenceTag {
+			if kind == ReferenceTag {
 				message += ": " + key
 			}
 			return Reference{}, expressionError(start, end, message)
