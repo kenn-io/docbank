@@ -293,8 +293,10 @@ enforce the rules:
   before a bump.
 - `TestReleasedSchemaFixturesMatchContracts` requires each fixture's layout to
   match every record for its version, so a second record cannot approve a
-  changed layout. Non-unique indexes may differ: an upgrade rebuilds the
-  database and does not need the old ones.
+  changed layout. After the bump, a `schema-nightly-v<version>.sql` file must
+  also have exactly the non-unique indexes recorded for its version, so it
+  cannot be a copy from before `main` added one. A file named for a release is
+  exempt, because its tag can predate an index recorded later for that version.
 - `bash scripts/check-released-schemas.sh` requires each fixture named for a
   release to match that tag's `schema.sql` byte for byte. It reads only the tags
   that fixtures name and needs them in the local clone.
