@@ -17,7 +17,7 @@ import (
 
 const (
 	captionProviderID     = "supplied-captions.in-process-v1"
-	captionProfileVersion = "docbank-supplied-captions-profile/v1"
+	captionProfileVersion = "docbank-supplied-captions-profile/v2"
 	captionProvider       = providerutil.Provider("supplied-captions")
 )
 
@@ -159,11 +159,6 @@ func (provider *CaptionProvider) Render(
 	}
 	for i := range artifact.Segments {
 		segment := &artifact.Segments[i]
-		if segment.StartMS >= durationMS {
-			return document.RenditionResult{}, captionProvider.Classified(
-				document.RenditionErrorMalformedEvidence,
-				"supplied caption extends beyond the recording", nil)
-		}
 		segment.EndMS = min(segment.EndMS, durationMS)
 	}
 	evidence, retained, err := mediatranscript.Build(artifact, authorization.MediaFamily, provider.evidencePolicy)
