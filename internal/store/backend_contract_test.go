@@ -1886,6 +1886,13 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkPhotoImportEditedSourceBecomesNewVersion(t, newPostgresQueryStore)
 		}},
+		{"PhotoImportReusedMemoryCardPreservesDistinctPhotos", func(t *testing.T) {
+			t.Helper()
+			checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t, newPostgresQueryStore)
+		}},
 		{"PhotoImportCreateOnlyPreservesGroupContent", func(t *testing.T) { t.Helper(); checkPhotoImportCreateOnlyPreservesGroupContent(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkPhotoImportCreateOnlyPreservesGroupContent(t, newPostgresQueryStore)

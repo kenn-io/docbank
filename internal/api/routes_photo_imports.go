@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -23,7 +24,16 @@ type photoImportStartOutput struct {
 func NewPhotoImportRunner(d Deps) ingest.PhotoImportRunner {
 	runner := ingest.PhotoImportRunner{
 		Ingester: &ingest.Ingester{Store: d.Store, Blobs: d.Blobs},
-		Options:  ingest.PhotoImportOptions{SettleInterval: ingest.DefaultPhotoImportSettleInterval},
+		Options: ingest.PhotoImportOptions{
+			SettleInterval: ingest.DefaultPhotoImportSettleInterval,
+			CaptureIdentity: ingest.PhotoCaptureIdentityExtractor{
+				Fingerprint: processing.SourceMetadataExtractorFingerprint,
+				FromReader:  processing.PhotoCaptureIdentityFromReader,
+				FromBlob: func(ctx context.Context, target store.SourceMetadataTarget) (store.PhotoCaptureIdentity, error) {
+					return processing.PhotoCaptureIdentityFromBlob(ctx, d.Blobs, target)
+				},
+			},
+		},
 	}
 	if d.Gate != nil {
 		runner.Options.Mutate = d.Gate.MutateContext

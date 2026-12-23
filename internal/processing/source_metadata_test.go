@@ -2056,3 +2056,59 @@ func TestExifCR3CaptureCompanions(t *testing.T) {
 	require.Equal(t, "2024-01-02T03:04:05.7-05:00", stamp.Normalized)
 	require.Empty(t, metadata.Warnings)
 }
+
+func TestPhotoCaptureIdentityMatchesExtractSourceMetadata(t *testing.T) {
+	t.Parallel()
+	jpegTIFF := syntheticTIFF(42,
+		[]syntheticTIFFEntry{tiffASCII(0x010f, "Canon"), tiffASCII(0x0110, "Canon EOS R5")},
+		[]syntheticTIFFEntry{tiffASCII(0x9003, "2025:01:10 09:00:00"), tiffASCII(0xa431, "SER-123")},
+	)
+	for _, tc := range []struct {
+		name     string
+		payload  []byte
+		complete bool
+	}{
+		{name: "jpeg", payload: jpegWithExif(jpegTIFF), complete: true},
+		{name: "tiff", payload: syntheticRichExifTIFF(), complete: true},
+		{name: "raf", payload: syntheticRAF(), complete: true},
+		{name: "cr3", payload: syntheticCR3(), complete: true},
+		{name: "plain_non_exif", payload: []byte("not a camera image"), complete: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			expectedMetadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), tc.payload)
+			require.NoError(t, err)
+			expected := store.PhotoCaptureIdentityFromMetadata(expectedMetadata)
+			require.Equal(t, tc.complete, expected.Complete())
+
+			fromReader, err := PhotoCaptureIdentityFromReader(t.Context(), bytes.NewReader(tc.payload), int64(len(tc.payload)))
+			require.NoError(t, err)
+			require.Equal(t, expected, fromReader)
+
+			sum := sha256.Sum256(tc.payload)
+			fromBlob, err := PhotoCaptureIdentityFromBlob(t.Context(), &sourceMetadataReaderStub{payload: tc.payload},
+				store.SourceMetadataTarget{SourceSHA256: hex.EncodeToString(sum[:]), Size: int64(len(tc.payload))})
+			require.NoError(t, err)
+			require.Equal(t, expected, fromBlob)
+		})
+	}
+	t.Run("large_raf_over_64mib", func(t *testing.T) {
+		t.Parallel()
+		large := syntheticSparseLargeRAF()
+		hasher := sha256.New()
+		_, err := io.Copy(hasher, large.clone())
+		require.NoError(t, err)
+		target := store.SourceMetadataTarget{SourceSHA256: hex.EncodeToString(hasher.Sum(nil)), Size: large.size}
+		stub := &largeSourceMetadataReaderStub{reader: large}
+		expectedMetadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), syntheticRAF())
+		require.NoError(t, err)
+		expected := store.PhotoCaptureIdentityFromMetadata(expectedMetadata)
+		require.True(t, expected.Complete())
+
+		got, err := PhotoCaptureIdentityFromBlob(t.Context(), stub, target)
+		require.NoError(t, err)
+		require.Equal(t, expected, got)
+		require.Zero(t, stub.streamCalls)
+		require.Equal(t, 1, stub.seekCalls)
+	})
+}
