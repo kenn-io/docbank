@@ -828,6 +828,7 @@ func TestBackupCreateStreamRoundTripAndTypedError(t *testing.T) {
 		cancelLate()
 	})
 	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "check the target before retrying")
 	require.FileExists(t, filepath.Join(completedTarget, "docbank.db"), "client cancellation cannot undo a completed restore")
 
 	var restoreEvents []api.BackupProgress

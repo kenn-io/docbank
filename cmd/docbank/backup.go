@@ -376,7 +376,7 @@ The target must be empty unless --overwrite.`,
 		var report api.BackupRestoreReport
 		if backupRestoreJSON {
 			response, requestErr := c.API().RestoreBackupSnapshot(cmd.Context(), &apiclient.RestoreBackupSnapshotRequestOptions{Body: &apiclient.RestoreBackupSnapshotBody{Repo: new(opts.Repo), Target: opts.Target, SnapshotID: new(opts.SnapshotID), Overwrite: new(opts.Overwrite), Jobs: new(int64(opts.Jobs)), ForceUnlock: new(opts.ForceUnlock), StoreMap: new(opts.StoreMap)}})
-			err = requestErr
+			err = daemonconn.RestoreRequestError(requestErr)
 			if err == nil {
 				report = *response
 			}
