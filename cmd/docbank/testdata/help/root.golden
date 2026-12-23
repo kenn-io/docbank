@@ -24,8 +24,8 @@ Concepts:
   version     document put/edit add immutable versions (UUIDs);
               document revert restores one
   text        search reads text/*, JSON, email bodies, and PDF text layers;
-              other formats, such as Office files and EPUB, need
-              "docbank processing" for text; scanned pages need OCR
+              Office files and EPUB need "docbank processing" for text;
+              scanned pages need OCR
   rendition   derived Markdown text made by a processing profile
   deletion    document remove -> trash empty -> vault gc -> storage repack
 
