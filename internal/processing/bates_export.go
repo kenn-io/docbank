@@ -223,7 +223,7 @@ func acquireBatesBudget(ctx context.Context, limit *time.Timer, budget *semaphor
 	limit.Stop()
 	defer limit.Reset(batesWorkerTimeout)
 	if err := budget.Acquire(ctx, size); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("waiting for the source byte budget: %w", err)
 	}
 	return func(failed error) {
 		if failed != nil {
