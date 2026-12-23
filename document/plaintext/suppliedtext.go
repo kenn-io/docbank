@@ -88,6 +88,9 @@ func NewSuppliedTextProvider(profile SuppliedTextProfile) (*SuppliedTextProvider
 		{MediaFamily: "structured", MediaType: "application/json", InputKind: document.RenditionInputOriginalFile},
 	}
 	if profile.NativeFormat != (document.RenditionFormatCapability{}) && !slices.Contains(formats, profile.NativeFormat) {
+		if !document.ValidEvidenceFamily(profile.NativeFormat.MediaFamily) {
+			return nil, fmt.Errorf("supplied text: unsupported evidence family %q", profile.NativeFormat.MediaFamily)
+		}
 		formats = append(formats, profile.NativeFormat)
 	}
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{

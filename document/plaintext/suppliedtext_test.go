@@ -106,6 +106,10 @@ func TestSuppliedTextProviderIdentityAndFormats(t *testing.T) {
 	repeat, err := NewSuppliedTextProvider(base)
 	require.NoError(t, err)
 	require.Equal(t, first.Descriptor(), repeat.Descriptor())
+	invalid := base
+	invalid.NativeFormat.MediaFamily = "office"
+	_, err = NewSuppliedTextProvider(invalid)
+	require.Error(t, err)
 	base.SourceBinding = strings.Repeat("b", 64)
 	other, err := NewSuppliedTextProvider(base)
 	require.NoError(t, err)

@@ -353,6 +353,10 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		if err := json.Unmarshal(receipt.ReceiptJSON, &data); err != nil {
 			return fmt.Errorf("decode committed package receipt: %w", err)
 		}
+		if !work.AcceptPartial && len(data.Gaps) > 0 &&
+			(len(data.Gaps) != 1 || data.Gaps[0] != emptyNativeIndexGap(record.DocID)) {
+			return store.ErrPackageConflict
+		}
 		gaps += len(data.Gaps)
 		if receipt.State == "committed" {
 			if data.Member == nil || data.Member.OccurrenceID != occurrence ||
@@ -382,7 +386,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 			gaps++
 		}
 	}
-	if committed == 0 || gaps > 0 && !work.AcceptPartial {
+	if committed == 0 || committed != len(manifest.Records) && !work.AcceptPartial {
 		return store.ErrPackageConflict
 	}
 	familyIDs, err = packageFamilyIDs(pkg.PackageID, manifest.Records, keys, committedDocuments)
@@ -713,6 +717,10 @@ func packageImportSnapshotID(packageID string) string {
 	return id.String()
 }
 
+func emptyNativeIndexGap(docID string) string {
+	return docID + ": supplied text not indexed because the native file is empty"
+}
+
 func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, packageID,
 	occurrenceID, encoding string, member *store.CollectionSnapshotMember,
 ) error {
@@ -783,6 +791,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		member.ParentOccurrenceID = store.PackageOccurrenceID(pkg.PackageID, parentKey)
 	}
 	var gaps []string
+	var emptyNative, suppliedText bool
 	for i := range files {
 		input := &files[i]
 		ref := *input.ref
@@ -813,6 +822,12 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				representation.BlobSHA256 = staged.Version.BlobHash
 				representation.Size = staged.Version.Size
 				representation.MediaType = staged.Version.MimeType
+				switch representation.Role {
+				case "native":
+					emptyNative = representation.Size == 0
+				case "supplied_text":
+					suppliedText = true
+				}
 				if member.ContentVersionID == "" || representation.Role == "produced_pdf" && ref.VerifiedPageCount > 0 ||
 					representation.Role == "native" && member.SourcePageCount == 0 {
 					member.NodeID = staged.Node.ID
@@ -856,7 +871,9 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	var frozen *store.CollectionSnapshotMember
 	if member.ContentVersionID != "" {
 		contentVersionID = member.ContentVersionID
-		if indexSuppliedText {
+		if indexSuppliedText && emptyNative && suppliedText && member.Size == 0 {
+			gaps = append(gaps, emptyNativeIndexGap(record.DocID))
+		} else if indexSuppliedText {
 			if err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, &member); err != nil {
 				return store.PackageImportReceipt{}, err
 			}

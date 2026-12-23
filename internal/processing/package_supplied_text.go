@@ -56,19 +56,7 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	if err != nil {
 		return "", fmt.Errorf("invalid native media type: %w", err)
 	}
-	var family, filename string
-	switch mediaType {
-	case "application/pdf":
-		family, filename = "pdf", "source.pdf"
-	case "image/tiff":
-		family, filename = "image", "source.tiff"
-	case "text/plain":
-		family, filename = "text", "source.txt"
-	case "application/json":
-		family, filename = "structured", "source.json"
-	default:
-		family, filename = "text", "source"
-	}
+	family, filename := suppliedTextNativeFormat(mediaType)
 	decode, err := loadfile.Decoder(encoding)
 	if err != nil {
 		return "", err
@@ -337,4 +325,30 @@ func packageSuppliedTextProfile(descriptor document.RenditionDescriptor, binding
 			TrustBoundary: string(document.RenditionTrustLocalProcess),
 		},
 	}
+}
+
+func suppliedTextNativeFormat(mediaType string) (family, filename string) {
+	switch mediaType {
+	case "application/pdf":
+		family, filename = "pdf", "source.pdf"
+	case "image/tiff":
+		family, filename = "image", "source.tiff"
+	case "text/plain":
+		family, filename = "text", "source.txt"
+	case "application/json":
+		family, filename = "structured", "source.json"
+	default:
+		family, filename = "text", "source"
+		for _, format := range document.FormatMetadataCatalog() {
+			if format.MediaType != mediaType {
+				continue
+			}
+			switch format.Family {
+			case "word", "presentation", "spreadsheet", "ebook", "mail", "image", "source", "structured":
+				family = format.Family
+			}
+			break
+		}
+	}
+	return family, filename
 }

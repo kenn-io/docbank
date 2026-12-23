@@ -49,3 +49,12 @@ func TestPackageSuppliedTextIndexesJPEGNative(t *testing.T) {
 	require.Len(t, hits, 1)
 	require.Equal(t, source.ID, hits[0].Node.CurrentVersionID)
 }
+
+func TestPackageSuppliedTextNativeFamily(t *testing.T) {
+	for mediaType, want := range map[string]string{
+		"image/jpeg": "image", "application/msword": "word", "text/csv": "spreadsheet", "message/rfc822": "mail", "application/zip": "text", "application/octet-stream": "text",
+	} {
+		family, _ := suppliedTextNativeFormat(mediaType)
+		require.Equal(t, want, family, mediaType)
+	}
+}
