@@ -157,13 +157,16 @@ func TestValidateVendorFileColumns(t *testing.T) {
 		{Column: "OTHER", Ordinal: 3, Raw: `VOL001\TEXT\DOC-B.txt`},
 		{Column: "NOTES", Ordinal: 4, Raw: "absent.txt"},
 		{Column: "FOLDER", Ordinal: 5, Raw: "VOL001/NATIVES"},
+		{Column: "FILEPATH", Ordinal: 6, Raw: "VOL001/NATIVES/DOC-A.pdf"},
+		{Column: "IMAGEPATH", Ordinal: 7, Raw: "IMAGES/001/DOC-A-1.tif"},
 	}}}
 	_, err = ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
 	require.NoError(t, err)
 	NormalizeFileReferences(records, volumes)
-	files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records})
+	images := []ImageRef{{ImageKey: "DOC-A", DocumentBreak: true, Volume: "VOL001", RelPath: "IMAGES/001/DOC-A-1.tif"}}
+	files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records, Images: images})
 	require.NoError(t, err)
-	require.Len(t, files, 2)
+	require.Len(t, files, 3)
 	assert.Equal(t, "native", files[0].Role)
 	assert.Equal(t, "supplied_text", files[1].Role)
 	require.Len(t, diagnostics, 1)
@@ -319,4 +322,28 @@ func TestValidateExplicitMappingWarning(t *testing.T) {
 	require.NotEmpty(t, diagnostics)
 	assert.Contains(t, diagnostics[0].Detail, "--map")
 	assert.NotContains(t, diagnostics[0].Detail, "rename the column")
+}
+
+func TestValidateConflictingFileColumns(t *testing.T) {
+	resolver, err := NewResolver(t.Context(), syntheticRoot(t), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	volumes := []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}}
+	records := []Record{{DocID: "DOC-A", Fields: []Field{
+		{Column: "TEXT", Raw: "TEXT/DOC-A.txt"},
+		{Column: "TEXTLINK", Ordinal: 1, Raw: "VOL001/TEXT/DOC-A.txt"},
+		{Column: "TEXTPRECEDENCE", Ordinal: 2, Raw: "TEXT/DOC-B.txt"},
+		{Column: "NATIVE", Ordinal: 3, Raw: "NATIVES/DOC-A.pdf"},
+		{Column: "NATIVELINK", Ordinal: 4, Raw: "TEXT/DOC-B.txt"},
+	}}}
+	_, err = ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
+	require.NoError(t, err)
+	NormalizeFileReferences(records, volumes)
+	files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records})
+	require.NoError(t, err)
+	require.Len(t, files, 5)
+	require.Len(t, diagnostics, 2)
+	assert.False(t, Blocking(diagnostics))
+	assert.Equal(t, "TEXTPRECEDENCE", diagnostics[0].Column)
+	assert.Equal(t, "NATIVELINK", diagnostics[1].Column)
 }

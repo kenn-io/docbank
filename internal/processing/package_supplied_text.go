@@ -46,12 +46,20 @@ func suppliedTextSourceFormat(value string) (family, mediaType, filename string,
 	return family, mediaType, filename, nil
 }
 
+var errUnindexableSuppliedText = errors.New("supplied text is empty or exceeds publication limit")
+
 // PublishPackageSuppliedText attaches one sender-provided text rendition to
 // the exact primary content version. A text-only record uses its supplied text
 // as both source and text; a native and its supplied text retain separate
 // immutable versions. Publication decodes the text without extracting the source.
 func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs *blob.Store,
 	packageID, occurrenceID string, sourceVersion, textVersion store.ContentVersion, encoding string,
+) (string, error) {
+	return prepareAndPublishSuppliedText(ctx, catalog, blobs, packageID, occurrenceID, sourceVersion, textVersion, encoding, false)
+}
+
+func prepareAndPublishSuppliedText(ctx context.Context, catalog *store.Store, blobs *blob.Store,
+	packageID, occurrenceID string, sourceVersion, textVersion store.ContentVersion, encoding string, allowTextFallback bool,
 ) (string, error) {
 	if catalog == nil || blobs == nil {
 		return "", errors.New("supplied-text publication requires catalog and blob stores")
@@ -73,29 +81,16 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 		return "", errors.New("package supplied-text versions changed")
 	}
 	family, mediaType, filename, err := suppliedTextSourceFormat(sealedSource.MimeType)
+	if err != nil && allowTextFallback && sealedSource.ID != sealedText.ID {
+		sealedSource = sealedText
+		family, mediaType, filename, err = suppliedTextSourceFormat(sealedSource.MimeType)
+	}
 	if err != nil {
 		return "", err
 	}
-	decode, err := loadfile.Decoder(encoding)
+	decoded, err := readSuppliedText(ctx, blobs, sealedText, encoding)
 	if err != nil {
 		return "", err
-	}
-	if sealedText.Size > packageSuppliedTextMaxBytes {
-		return "", errors.New("supplied text exceeds publication limit")
-	}
-	stream, size, err := blobs.OpenStreamContext(ctx, sealedText.BlobHash)
-	if err != nil {
-		return "", err
-	}
-	if size != sealedText.Size {
-		return "", errors.Join(errors.New("supplied-text bytes differ from sealed version"), stream.Close())
-	}
-	decoded, readErr := io.ReadAll(io.LimitReader(decode(stream), packageSuppliedTextMaxBytes+1))
-	if err := errors.Join(readErr, stream.Close()); err != nil {
-		return "", err
-	}
-	if len(decoded) > packageSuppliedTextMaxBytes || strings.TrimSpace(string(decoded)) == "" {
-		return "", errors.New("supplied text is empty or exceeds publication limit")
 	}
 	evidencePolicy, err := document.NewEvidencePolicy(packageSuppliedTextMaxBytes)
 	if err != nil {
@@ -342,4 +337,29 @@ func packageSuppliedTextProfile(descriptor document.RenditionDescriptor, binding
 			TrustBoundary: string(document.RenditionTrustLocalProcess),
 		},
 	}
+}
+
+func readSuppliedText(ctx context.Context, blobs *blob.Store, sealedText store.ContentVersion, encoding string) ([]byte, error) {
+	decode, err := loadfile.Decoder(encoding)
+	if err != nil {
+		return nil, err
+	}
+	if sealedText.Size > packageSuppliedTextMaxBytes {
+		return nil, errUnindexableSuppliedText
+	}
+	stream, size, err := blobs.OpenStreamContext(ctx, sealedText.BlobHash)
+	if err != nil {
+		return nil, err
+	}
+	if size != sealedText.Size {
+		return nil, errors.Join(errors.New("supplied-text bytes differ from sealed version"), stream.Close())
+	}
+	decoded, readErr := io.ReadAll(io.LimitReader(decode(stream), packageSuppliedTextMaxBytes+1))
+	if err := errors.Join(readErr, stream.Close()); err != nil {
+		return nil, err
+	}
+	if len(decoded) > packageSuppliedTextMaxBytes || strings.TrimSpace(string(decoded)) == "" {
+		return nil, errUnindexableSuppliedText
+	}
+	return decoded, nil
 }

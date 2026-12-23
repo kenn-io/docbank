@@ -732,16 +732,16 @@ func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, pack
 		if err != nil {
 			return err
 		}
-		if _, _, _, err := suppliedTextSourceFormat(sourceVersion.MimeType); err != nil {
-			sourceVersion = textVersion
-		}
 		var generation string
 		if err := w.cfg.Mutate(ctx, func() error {
 			var publishErr error
-			generation, publishErr = PublishPackageSuppliedText(ctx, w.cfg.Catalog, w.cfg.Blobs,
-				packageID, occurrenceID, sourceVersion, textVersion, encoding)
+			generation, publishErr = prepareAndPublishSuppliedText(ctx, w.cfg.Catalog, w.cfg.Blobs,
+				packageID, occurrenceID, sourceVersion, textVersion, encoding, true)
 			return publishErr
 		}); err != nil {
+			if errors.Is(err, errUnindexableSuppliedText) {
+				continue
+			}
 			if errors.Is(err, store.ErrLexicalGenerationStale) {
 				return err
 			}

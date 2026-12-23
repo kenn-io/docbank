@@ -40,42 +40,9 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 		return appendDiagnosticBounded(&diagnostics, diagnostic)
 	}
 	records := make(map[string]Record, len(in.Records))
-	type sourceColumn struct {
-		file    string
-		ordinal int
-	}
-	warned := make(map[sourceColumn]bool)
-	// A bare value can only name a file at the root of a single volume.
-	rootPrefix := ""
-	if len(in.Volumes) == 1 {
-		root := in.Resolver.volumeRoot(in.Volumes[0])
-		rootPrefix = strings.ReplaceAll(root, `\`, "/") + "/"
-	}
 	for _, record := range in.Records {
 		if err := ctx.Err(); err != nil {
 			return files, diagnostics, err
-		}
-		for _, field := range record.Fields {
-			if field.Canonical != "" || field.Raw == "" {
-				continue
-			}
-			key := sourceColumn{record.LoadFile, field.Ordinal}
-			if warned[key] {
-				continue
-			}
-			if !strings.ContainsAny(field.Raw, `/\`) && (rootPrefix == "" || in.Resolver.inventory[rootPrefix+field.Raw] == nil) {
-				continue
-			}
-			ref := FileRef{RelPath: field.Raw}
-			normalizeReference(&ref, in.Volumes, volumes)
-			if name, err := in.Resolver.nameFor(volumes[ref.Volume], ref.RelPath); err == nil && in.Resolver.inventory[name].Mode().IsRegular() {
-				d := packageDiagnostic("unmapped_file", record, fmt.Sprintf("Column %q lists files in this package, but Docbank won't import files from it. If you used a --map file, map the column there. Otherwise, rename it in the load file: NATIVELINK for original documents or TEXTLINK for their extracted text.", field.Column))
-				d.Column, d.Severity = field.Column, "warning"
-				if err := addDiagnostic(d); err != nil {
-					return files, diagnostics, err
-				}
-				warned[key] = true
-			}
 		}
 		if record.DocID == "" {
 			if err := addDiagnostic(packageDiagnostic("missing_document_id", record, "record has no mapped document id")); err != nil {
@@ -187,12 +154,82 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 		}
 		files = append(files, ref)
 	}
+	if err := warnFileColumns(ctx, in, volumes, files, addDiagnostic); err != nil {
+		return files, diagnostics, err
+	}
 	for _, diagnostic := range familyCycleDiagnostics(in.Records) {
 		if err := addDiagnostic(diagnostic); err != nil {
 			return files, diagnostics, err
 		}
 	}
 	return files, diagnostics, nil
+}
+
+func warnFileColumns(ctx context.Context, in ValidateInput, volumes map[string]Volume, files []FileRef, addDiagnostic func(Diagnostic) error) error {
+	imported := make(map[string]bool, len(files))
+	for _, file := range files {
+		if name, err := in.Resolver.nameFor(volumes[file.Volume], file.RelPath); err == nil && file.Status == "available" {
+			imported[name] = true
+		}
+	}
+	type sourceColumn struct {
+		file    string
+		ordinal int
+	}
+	warned := make(map[sourceColumn]bool)
+	// A bare value can only name a file at the root of a single volume.
+	rootPrefix := ""
+	if len(in.Volumes) == 1 {
+		root := in.Resolver.volumeRoot(in.Volumes[0])
+		rootPrefix = strings.ReplaceAll(root, `\`, "/") + "/"
+	}
+	for _, record := range in.Records {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		first := make(map[string]Field)
+		for _, field := range record.Fields {
+			key := sourceColumn{record.LoadFile, field.Ordinal}
+			if field.Raw == "" {
+				continue
+			}
+			ref := FileRef{RelPath: field.Raw}
+			var d Diagnostic
+			switch field.Canonical {
+			case "loadfile.file.native", "loadfile.file.supplied_text":
+				previous, ok := first[field.Canonical]
+				if !ok {
+					first[field.Canonical] = field
+					continue
+				}
+				other := FileRef{RelPath: previous.Raw}
+				normalizeReference(&other, in.Volumes, volumes)
+				normalizeReference(&ref, in.Volumes, volumes)
+				if warned[key] || (other.Volume == ref.Volume && other.RelPath == ref.RelPath) {
+					continue
+				}
+				d = packageDiagnostic("conflicting_file_columns", record, fmt.Sprintf("Columns %q and %q name different files for the same role. Docbank keeps both references.", previous.Column, field.Column))
+			case "":
+				if warned[key] || (!strings.ContainsAny(field.Raw, `/\`) && (rootPrefix == "" || in.Resolver.inventory[rootPrefix+field.Raw] == nil)) {
+					continue
+				}
+				normalizeReference(&ref, in.Volumes, volumes)
+				name, err := in.Resolver.nameFor(volumes[ref.Volume], ref.RelPath)
+				if err != nil || imported[name] || !in.Resolver.inventory[name].Mode().IsRegular() {
+					continue
+				}
+				d = packageDiagnostic("unmapped_file", record, fmt.Sprintf("Column %q refers to a file Docbank won't import. Check the column mapping or page map.", field.Column))
+			default:
+				continue
+			}
+			d.Column, d.Severity = field.Column, "warning"
+			if err := addDiagnostic(d); err != nil {
+				return err
+			}
+			warned[key] = true
+		}
+	}
+	return nil
 }
 
 func packageDiagnostic(code string, record Record, detail string) Diagnostic {

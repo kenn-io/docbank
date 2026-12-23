@@ -67,7 +67,16 @@ func TestPackageImportIndexesTextSeparatelyForSpreadsheet(t *testing.T) {
 	supplied := add("data.txt", "text/plain", "quenchwood")
 	member := store.CollectionSnapshotMember{ContentVersionID: original, Representations: []store.CollectionSnapshotRepresentation{{Role: "supplied_text", Status: packageStateAvailable, ContentVersionID: supplied}}}
 	worker := PackageImportWorker{cfg: PackageImportConfig{Catalog: f.catalog, Blobs: f.blobs, Mutate: func(_ context.Context, fn func() error) error { return fn() }}}
+	for _, body := range []string{"", strings.Repeat("x", packageSuppliedTextMaxBytes+1)} {
+		rep := member.Representations[0]
+		rep.ContentVersionID = add(uuid.NewString()+".txt", "text/plain", body)
+		member.Representations = append([]store.CollectionSnapshotRepresentation{rep}, member.Representations...)
+	}
 	require.NoError(t, worker.indexPackageSuppliedText(t.Context(), uuid.NewString(), "row-1", "utf-8", &member))
+	for _, rep := range member.Representations[:2] {
+		require.Empty(t, rep.LexicalGenerationID)
+		require.Empty(t, rep.TextAuthority)
+	}
 	require.Equal(t, original, member.ContentVersionID)
 	hits := mustSearchPage(t, f.catalog, "quenchwood")
 	require.Len(t, hits, 1)
