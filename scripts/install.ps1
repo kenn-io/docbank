@@ -186,15 +186,15 @@ function Install-Docbank {
         Copy-Item -LiteralPath $source -Destination $staged
         # Windows can rename a running executable but can't overwrite it.
         $previous = $null
-        if ([IO.File]::Exists($destination)) {
-            $previous = "$staged.old"
-            [IO.File]::Move($destination, $previous)
-        }
         try {
+            if ([IO.File]::Exists($destination)) {
+                [IO.File]::Move($destination, "$staged.old")
+                $previous = "$staged.old"
+            }
             [IO.File]::Move($staged, $destination)
         } catch {
             if ($previous) { [IO.File]::Move($previous, $destination) }
-            throw
+            throw "could not replace $destination; close any program using it and retry: $_"
         }
         $staged = $null
         # A running daemon may keep its old binary locked until a later install.
