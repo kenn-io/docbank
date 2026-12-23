@@ -37,6 +37,8 @@ type ExtractionResult struct {
 	Status           string
 	Error            string
 	Text             string
+	// PublishRendition lets the worker start the lexical index on the first successful extraction.
+	PublishRendition bool
 }
 
 // SupportsTextExtractionMIME reports whether originals use Docbank's text extraction path.
@@ -631,7 +633,7 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 			if publishErr != nil {
 				return publishErr
 			}
-			if published {
+			if published || result.PublishRendition && !htmlFailed {
 				if _, err := s.migrateLegacyPlainTextTx(ctx, tx, result.BlobHash); err != nil {
 					return fmt.Errorf("publishing legacy extraction authority transition: %w", err)
 				}
