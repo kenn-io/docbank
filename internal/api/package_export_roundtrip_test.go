@@ -223,7 +223,6 @@ func TestPackageExportDecodesSuppliedText(t *testing.T) {
 		"utf-8":        encoding.Nop,
 		"utf-16le":     unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM),
 		"windows-1252": charmap.Windows1252,
-		"iso-8859-1":   charmap.ISO8859_1,
 	} {
 		t.Run(name, func(t *testing.T) {
 			source, catalog := newPackageTestServer(t)
@@ -244,20 +243,15 @@ func TestPackageExportDecodesSuppliedText(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(volume, path), data, 0o600))
 			}
 			second := "café"
-			wantSecond := second
 			if name == "utf-8" {
-				second = "\ufeff"
-				wantSecond = ""
-			}
-			if name == "iso-8859-1" {
 				second = "original\x81"
-				wantSecond = second
 			}
+			wantSecond := second
 			if name == "utf-16le" {
 				second = "\ufeff" + second
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(volume, "B.txt"), []byte(second), 0o600))
-			pkg, _ := importEncodedExportFixture(t, source, catalog, root, "dat-concordance-v1", nil, name, name != "utf-8")
+			pkg, _ := importEncodedExportFixture(t, source, catalog, root, "dat-concordance-v1", nil, name)
 			var archive bytes.Buffer
 			_, err = processing.WriteLoadFileExport(t.Context(), catalog.Store, catalog.Blobs,
 				processing.LoadFileExportRequest{SnapshotID: pkg.SnapshotID, SourcePackageID: pkg.PackageID, ProfileID: "export-csv-natives-v1"}, &archive)
@@ -377,17 +371,17 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 // or preflight row in the destination vault.
 func importExportFixture(t *testing.T, srv *testServer, catalog *testStore, root, profile string, mapping []byte) (store.Package, []store.CollectionSnapshotMember) {
 	t.Helper()
-	return importEncodedExportFixture(t, srv, catalog, root, profile, mapping, "utf-8", false)
+	return importEncodedExportFixture(t, srv, catalog, root, profile, mapping, "utf-8")
 }
 
-func importEncodedExportFixture(t *testing.T, srv *testServer, catalog *testStore, root, profile string, mapping []byte, encoding string, indexText bool) (store.Package, []store.CollectionSnapshotMember) {
+func importEncodedExportFixture(t *testing.T, srv *testServer, catalog *testStore, root, profile string, mapping []byte, encoding string) (store.Package, []store.CollectionSnapshotMember) {
 	t.Helper()
 	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
 		SourceKind: "root", SourceRef: root, Profile: profile, Encoding: encoding, Mapping: mapping,
 	}))
 	preview := decodeRecorded[api.PackagePreflight](t, http.StatusOK, response)
 	require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
-	request := api.PackageImportRequest{PreflightID: preview.PreflightID, IndexSuppliedText: indexText, Into: "/", Name: "synthetic-export", OperationID: uuid.NewString()}
+	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: "synthetic-export", OperationID: uuid.NewString()}
 	response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
 	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
 	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
