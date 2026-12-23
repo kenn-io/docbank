@@ -991,19 +991,48 @@ func (s *packageStager) next(ctx context.Context) (store.ContentWriteReceipt, bo
 			s.ready[i].packageFileInput = input
 		}
 		s.pending = s.pending[n:]
-		cfg := s.worker.cfg
-		if err := cfg.Mutate(ctx, func() error {
-			return cfg.Blobs.WithMutation(ctx, func() error {
-				s.stage(ctx)
-				return nil
-			})
-		}); err != nil {
+		if err := s.locked(ctx, func() { s.stage(ctx) }); err != nil {
 			return store.ContentWriteReceipt{}, false, err
 		}
 	}
 	file := &s.ready[0]
 	s.ready = s.ready[1:]
+	if file.err == nil && !file.absent {
+		if err := s.locked(ctx, func() { file.err = s.publish(ctx, file) }); err != nil {
+			return store.ContentWriteReceipt{}, false, err
+		}
+	}
 	return file.receipt, file.absent, file.err
+}
+
+func (s *packageStager) locked(ctx context.Context, fn func()) error {
+	cfg := s.worker.cfg
+	return cfg.Mutate(ctx, func() error {
+		return cfg.Blobs.WithMutation(ctx, func() error {
+			fn()
+			return nil
+		})
+	})
+}
+
+// publish adds a saved file's document at its record's turn, so a resume never
+// finds documents for later records. Maintenance can remove uncataloged bytes
+// between the two leases, so missing bytes are saved again.
+func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error {
+	stored, err := s.worker.cfg.Blobs.HasLoose(f.written.Hash, f.written.Size)
+	if err != nil {
+		return err
+	}
+	if !stored {
+		source, err := s.resolver.Open(s.volumes[f.ref.Volume], f.ref.RelPath)
+		if err != nil {
+			return packageSizeChanged(err)
+		}
+		if err := s.save(ctx, f, source); err != nil {
+			return err
+		}
+	}
+	return s.catalog(ctx, f)
 }
 
 func (s *packageStager) stage(ctx context.Context) {
@@ -1028,18 +1057,6 @@ func (s *packageStager) stage(ctx context.Context) {
 	}
 	group.Wait()
 	shareCreatedWrites(s.ready)
-	for i := range s.ready {
-		f := &s.ready[i]
-		if f.err != nil {
-			break
-		}
-		if f.absent {
-			continue
-		}
-		if f.err = s.catalog(ctx, f); f.err != nil {
-			break
-		}
-	}
 }
 
 // shareCreatedWrites gives duplicates the publishing writer's receipt, which may

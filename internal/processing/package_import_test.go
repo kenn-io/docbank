@@ -343,6 +343,65 @@ func checkPackageImportWorkerResumesAfterCommittedRecord(t *testing.T, openCatal
 	require.Equal(t, 2, pkg.MemberCount)
 }
 
+func TestPackageImportResumeAfterMoveImportsOneCopy(t *testing.T) {
+	t.Parallel()
+	env := newPackageImportTestEnv(t, 2, false)
+	ctx := t.Context()
+	firstKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 1, "DOC-A")
+	require.NoError(t, err)
+	secondKey, err := store.PackageRecordKey("VOL001/DATA.DAT", 2, "DOC-B")
+	require.NoError(t, err)
+	secondPath := "/" + env.PackageID + "/" + store.PackageOccurrenceID(env.PackageID, secondKey) + "-00-native.txt"
+	injected := errors.New("synthetic interruption after first receipt")
+	var interrupted atomic.Bool
+	config := env.config()
+	config.Mutate = func(ctx context.Context, fn func() error) error {
+		if _, headErr := env.Catalog.PackageImportHead(ctx, env.PackageID, firstKey); headErr == nil && interrupted.CompareAndSwap(false, true) {
+			return injected
+		}
+		return fn()
+	}
+	worker, err := NewPackageImportWorker(config)
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(ctx)
+	require.ErrorIs(t, err, injected)
+	// The user can move only what the vault already shows.
+	if _, _, err = env.Catalog.MovePath(ctx, secondPath, "/saved.txt"); err != nil {
+		require.ErrorIs(t, err, store.ErrNotFound)
+	}
+
+	resumed, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = resumed.ProcessOnce(ctx)
+	require.NoError(t, err)
+	_, savedErr := env.Catalog.NodeByPath(ctx, "/saved.txt")
+	_, importedErr := env.Catalog.NodeByPath(ctx, secondPath)
+	require.NotEqual(t, savedErr == nil, importedErr == nil, "resume imported a second copy")
+}
+
+func TestPackageImportSavesAgainBytesRemovedBeforePublication(t *testing.T) {
+	t.Parallel()
+	env := newPackageImportTestEnv(t, 2, false)
+	second := packageImportTestHash(env.Contents[1])
+	var removed atomic.Bool
+	config := env.config()
+	config.Mutate = func(ctx context.Context, fn func() error) error {
+		err := fn()
+		if found, _ := env.Blobs.HasLoose(second, int64(len(env.Contents[1]))); found && removed.CompareAndSwap(false, true) {
+			return errors.Join(err, env.Blobs.Remove(second))
+		}
+		return err
+	}
+	worker, err := NewPackageImportWorker(config)
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	require.True(t, removed.Load())
+	stored, err := env.Blobs.Exists(t.Context(), second)
+	require.NoError(t, err)
+	require.True(t, stored)
+}
+
 func TestPackageImportWorkerPersistsSuppliedTextGenerationInReceipt(t *testing.T) {
 	t.Parallel()
 	env := newPackageImportTestEnvOptions(t, 1, false, false, true)

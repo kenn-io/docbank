@@ -143,6 +143,9 @@ func TestPackageImportDiscardKeepsReplacedDocuments(t *testing.T) {
 				}
 				require.NoError(t, err)
 				pending, err := env.Catalog.NodeByPath(ctx, pendingPath)
+				if errors.Is(err, store.ErrNotFound) {
+					return nil
+				}
 				require.NoError(t, err)
 				written, err := env.Blobs.WriteDetailedContext(ctx, bytes.NewReader([]byte("Synthetic user edit\n")))
 				require.NoError(t, err)
