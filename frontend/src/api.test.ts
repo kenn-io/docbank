@@ -131,6 +131,26 @@ describe("browser authentication", () => {
     },
   );
 
+  it("preserves U+FEFF and rejects padded tag receipts", async () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const name = "\ufefftax";
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    for (const operation of ["create", "rename"]) {
+      const create = operation === "create";
+      const save = () =>
+        create ? createTag("session", name + " ") : renameTag("session", id, 1, name + " ");
+      const reply = (name: string) =>
+        Response.json(
+          { id, name, revision: create ? 1 : 2, assignment_count: 0 },
+          { status: create ? 201 : 200 },
+        );
+      fetchMock.mockResolvedValueOnce(reply(name));
+      await expect(save()).resolves.toMatchObject({ name });
+      fetchMock.mockResolvedValueOnce(reply(name + " "));
+      await expect(save()).rejects.toThrow("invalid " + operation + "d-tag receipt");
+    }
+  });
+
   it("manages tag definitions under stable revision authority", async () => {
     const tagID = "11111111-1111-4111-8111-111111111111";
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_path, request) => {
@@ -171,8 +191,8 @@ describe("browser authentication", () => {
       );
     });
 
-    await createTag("session", "tax");
-    await renameTag("session", tagID, 1, "tax filing");
+    await createTag("session", " tax\u00a0");
+    await renameTag("session", tagID, 1, " tax filing ");
     await deleteTag("session", tagID, 2);
 
     expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([

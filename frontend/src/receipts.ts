@@ -1095,8 +1095,13 @@ function parseRenditionFrontmatter(
   };
 }
 
+function normalizeNewTagName(name: string): string {
+  // Match Go's strings.TrimSpace: JS trim() also strips U+FEFF.
+  return name.normalize("NFC").replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
 export async function createTag(session: string, name: string): Promise<Tag> {
-  const normalized = name.normalize("NFC");
+  const normalized = normalizeNewTagName(name);
   const tag = await generated.createTag({ name }, { session });
   if (!tag.id || tag.name !== normalized || tag.revision !== 1 || tag.assignment_count !== 0) {
     throw new Error("The daemon returned an invalid created-tag receipt.");
@@ -1110,7 +1115,7 @@ export async function renameTag(
   revision: number,
   name: string,
 ): Promise<Tag> {
-  const normalized = name.normalize("NFC");
+  const normalized = normalizeNewTagName(name);
   const tag = await generated.renameTag(
     tagID,
     { name },
