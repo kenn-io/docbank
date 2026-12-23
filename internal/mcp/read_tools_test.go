@@ -401,6 +401,10 @@ func TestReadToolMapsSanitizedDaemonDomainErrors(t *testing.T) {
 		arguments        map[string]any
 		status           int
 	}{
+		{name: "unknown plan profile", tool: "get_processing_plan", code: "processing_profile_unavailable", status: http.StatusUnprocessableEntity,
+			arguments: map[string]any{"node_id": 7, "content_version_id": testVersionID, "profile": "missing"}},
+		{name: "unknown coverage profile", tool: "get_processing_coverage", code: "processing_profile_unavailable", status: http.StatusUnprocessableEntity,
+			arguments: map[string]any{"vault_id": testVaultID, "content_version_ids": []string{testVersionID}, "profile": "missing"}},
 		{name: "reranking unavailable", tool: "search_documents", code: "reranking_unavailable", status: http.StatusUnprocessableEntity,
 			arguments: map[string]any{"query": "synthetic", "profile": "local", "filters": map[string]any{}, "rerank": true}},
 		{name: "reranking failed", tool: "search_documents", code: "reranking_failed", status: http.StatusBadGateway,
@@ -438,6 +442,9 @@ func TestReadToolMapsSanitizedDaemonDomainErrors(t *testing.T) {
 			assert.Contains(t, string(encoded), `"code":"`+test.code+`"`)
 			assert.NotContains(t, string(encoded), "/synthetic/path")
 			assert.NotContains(t, string(encoded), "raw-provider-response")
+			if test.code == "processing_profile_unavailable" {
+				assert.Contains(t, string(encoded), "Available processing profiles: local")
+			}
 			if strings.HasPrefix(test.code, "hidden_") {
 				assert.Contains(t, string(encoded), "docbank photos CLI command")
 				assert.Contains(t, string(encoded), "MCP photo tools remain locked")
