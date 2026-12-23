@@ -575,10 +575,8 @@ func (e *pdfiumEngine) Close() error {
 	return nil
 }
 
-// Each page gets a fresh runtime tied to its deadline. This bounds PDFium's
-// document/font/image caches and ensures cancellation interrupts WASM execution.
-// Only compiled code and a cleared backing allocation are reused; no document
-// state survives a page.
+// Each call gets a fresh runtime tied to its context so cancellation interrupts
+// WASM execution. Text extraction shares one document across pages within a lease.
 func (e *pdfiumEngine) withInstance(ctx context.Context, fn func(pdfium.Pdfium) error) error {
 	return e.withInstanceContext(ctx, func(_ context.Context, instance pdfium.Pdfium) error { return fn(instance) })
 }
