@@ -538,9 +538,14 @@ increasing intervals, up to ten minutes. `docbank watch list` shows
 the detailed error, and Jobs shows "Processing couldn't be queued; retrying
 automatically." Both clear after recovery.
 A newer save can supersede older queued work.
-Consent skips and missing or stale document authority end admission quietly, and
-imports stay accepted. A daemon stop between import and queue admission can
-leave a version unprocessed; run explicit processing for that version.
+Consent skips, missing or stale document authority, and processing that already
+failed permanently or needs your attention end admission quietly, and imports
+stay accepted.
+
+If the daemon stops after importing a version but before queueing it, the next
+start queues it using the watch's current profile. The file's profile must have
+had consent at import, the current one must have it now, and the document must
+not have been edited or trashed since.
 
 Watches queue renditions only at import. If you grant consent or add a profile
 later, use explicit processing for earlier imports that lack a rendition.
