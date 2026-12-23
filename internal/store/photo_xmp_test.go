@@ -335,13 +335,13 @@ func checkPhotoXMPInvalidation(t *testing.T, newStore func(*testing.T) *Store) {
 	}
 }
 
-// A newer build may leave a receipt this reader cannot interpret.
 func TestPhotoXMPConflictRowsKeepKeywordsApart(t *testing.T) {
 	t.Parallel()
 	rows := PhotoXMPConflictRows(PhotoAuthored{}, []string{"Boston, MA"}, PhotoXMPPacket{Keywords: []string{"Boston", `say "MA"`}}, PhotoXMPKeywordsBit)
 	assert.Equal(t, []PhotoXMPRow{{Field: "Keywords", Catalog: `"Boston, MA"`, Sidecar: `"Boston", "say \"MA\""`}}, rows)
 }
 
+// A newer build may leave a receipt this reader cannot interpret.
 func TestPhotoXMPNewerReceiptStatusAndPruneRefusal(t *testing.T) {
 	t.Parallel()
 	s, _, raw := xmpSidecarPhoto(t, newTestStore(t))
