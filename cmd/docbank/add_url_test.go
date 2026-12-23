@@ -182,7 +182,13 @@ func TestAddURLInterruptRemovesSpool(t *testing.T) {
 	defer server.Close()
 	executable, err := os.Executable()
 	require.NoError(t, err)
-	setupFakeDaemon(t, http.NotFound)
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/vault" {
+			assert.NoError(t, json.MarshalWrite(w, api.VaultInfo{VaultID: "test"}))
+			return
+		}
+		http.NotFound(w, r)
+	})
 	tmp, home := t.TempDir(), os.Getenv("DOCBANK_HOME")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
