@@ -70,7 +70,7 @@ func (s *Store) MaterializeTermReportFrame(
 		}
 		matchProfile := &coverage.ProfileFingerprint
 		var legacyProfileFingerprint string
-		if generation.ID != "" && coverage.Configuration == "unconfigured" {
+		if generation.ID != "" && request.Profile == "" {
 			legacyProfile, err := legacyPlainTextProfile()
 			if err != nil {
 				return err
@@ -163,12 +163,12 @@ func (s *Store) MaterializeTermReportFrame(
 					return fmt.Errorf("document %d native text: %w", info.identity.NodeID, err)
 				}
 			default:
-				if coverage.Configuration == "unconfigured" {
+				if request.Profile == "" {
 					if err := readTermReportLegacyPlainText(ctx, q, info, i, legacyProfileFingerprint, generation.ID, budget, textBudget, &frame, postgres); err != nil {
 						return fmt.Errorf("document %d native text: %w", info.identity.NodeID, err)
 					}
 				}
-				if err := readTermReportRendition(ctx, q, info, i, coverage, generation.ID, budget, &frame, postgres); err != nil {
+				if err := readTermReportRendition(ctx, q, info, i, matchProfile, generation.ID, budget, &frame, postgres); err != nil {
 					return fmt.Errorf("document %d rendition text: %w", info.identity.NodeID, err)
 				}
 			}
@@ -499,24 +499,29 @@ func readTermReportLegacyPlainText(ctx context.Context, q metadataQuerier, info 
 // generation and metadata snapshot are held. Physical reads later use only this
 // immutable artifact hash, never a live rendition head.
 func readTermReportRendition(ctx context.Context, q metadataQuerier, info termReportVersion,
-	index int, coverage CoverageSelection, generationID string, budget report.Budget, frame *report.Frame, postgres bool,
+	index int, matchProfile *string, generationID string, budget report.Budget, frame *report.Frame, postgres bool,
 ) error {
 	if frame.Members[index].Coverage.SearchState == report.StateComplete {
 		return nil
 	}
+	// Keep SQLite on this version's heads instead of scanning the generation for each document.
+	join := "JOIN"
+	if !postgres {
+		join = "CROSS JOIN"
+	}
 	query := `SELECT h.profile_fingerprint,h.attachment_id,a.build_id,b.source_sha256,b.markdown_checksum,
  x.artifact_id,x.blob_hash,x.size,x.checksum
  FROM rendition_heads h
-		JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
+		` + join + ` rendition_attachments a ON a.attachment_id=h.attachment_id
 			AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
-		JOIN rendition_builds b ON b.build_id=a.build_id AND b.vault_uid=a.vault_uid
-		JOIN rendition_lexical_generation_builds gb ON gb.build_id=b.build_id AND gb.generation_id=$1
-		JOIN rendition_artifacts x ON x.build_id=b.build_id AND x.role=$2
+		` + join + ` rendition_builds b ON b.build_id=a.build_id AND b.vault_uid=a.vault_uid
+		` + join + ` rendition_lexical_generation_builds gb ON gb.build_id=b.build_id AND gb.generation_id=$1
+		` + join + ` rendition_artifacts x ON x.build_id=b.build_id AND x.role=$2
 		WHERE h.content_version_id=$3`
 	args := []any{generationID, catalogArtifactSanitizedMarkdown, info.identity.VersionID}
-	if coverage.ProfileFingerprint != "" {
+	if matchProfile != nil {
 		query += " AND h.profile_fingerprint=$4"
-		args = append(args, coverage.ProfileFingerprint)
+		args = append(args, *matchProfile)
 	} else {
 		query += " AND " + renditionHasSearchableTextSQL("b.build_id", postgres)
 	}

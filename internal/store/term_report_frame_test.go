@@ -330,8 +330,13 @@ func checkTermReportMatchesSelectedProcessingProfile(t *testing.T, open func(*te
 		Syntax: "advanced", Dates: request.Terms[0].Dates})
 	budget := report.NewBudget(8 << 20)
 	defer func() { _ = budget.Close() }()
-	frame, err := s.MaterializeTermReportFrame(t.Context(), request,
-		report.CoverageSelection{Configuration: "configured", ProfileFingerprint: selected.Fingerprint}, budget, budget)
+	selection := report.CoverageSelection{Configuration: "configured", ProfileFingerprint: selected.Fingerprint}
+	frame, err := s.MaterializeTermReportFrame(t.Context(), request, selection, budget, budget)
+	require.NoError(t, err)
+	require.Equal(t, []bool{true, true, false}, frame.Members[0].RawMatches)
+
+	request.Profile = "selected"
+	frame, err = s.MaterializeTermReportFrame(t.Context(), request, selection, budget, budget)
 	require.NoError(t, err)
 	require.Equal(t, []bool{true, false, true}, frame.Members[0].RawMatches)
 	require.Equal(t, selected.Fingerprint, frame.Texts[0].ProfileFingerprint)

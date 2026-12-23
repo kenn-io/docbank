@@ -49,6 +49,17 @@ func TestTermReportOptionalProfile(t *testing.T) {
 				require.Equal(t, int64(1), summary.Counts[0].Hits)
 				require.Zero(t, summary.Coverage.MissingText)
 			}
+
+			request.Profile = ""
+			request.Terms[0].Syntax = "advanced"
+			request.Terms[0].Expression = "alpha AND text_coverage:complete"
+			response, body := do(t, ts, http.MethodPost, "/api/v1/search-exports", nil, request)
+			if multiple {
+				require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
+				require.Contains(t, body, "invalid_profile")
+			} else {
+				require.Equal(t, http.StatusOK, response.StatusCode, body)
+			}
 		})
 	}
 }
