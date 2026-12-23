@@ -57,9 +57,10 @@ jobs:
               - scripts/install.sh
               - scripts/install.ps1
               - scripts/docs/**
-              # The job never reads docs/internal.
-              - docs/*
-              - docs/!(internal)/**
+              # The job never reads docs/internal or the changelog. Exclude the
+              # changelog twice: a trailing /** also matches the file itself.
+              - docs/!(changelog.md)
+              - docs/!(internal|changelog.md)/**
               - website/**
 
   # This compares docs with the latest release, so a new release can change the
