@@ -85,7 +85,7 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 			hash := fmt.Sprintf("%x", sha256.Sum256(archive))
 			fixture.set(archive, fmt.Sprintf("%s  %s\n", hash, archiveName))
 			writeExisting(t, destination)
-			output, err := runInstaller(t, server.URL, installDir)
+			output, err := runInstaller(t, server.URL, installDir, "")
 			if err != nil {
 				t.Fatalf("installing verified fixture: %v\n%s", err, output)
 			}
@@ -132,7 +132,7 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 			}
 			fixture.set(test.archive, test.checksums)
 			writeExisting(t, destination)
-			output, err := runInstaller(t, server.URL, installDir)
+			output, err := runInstaller(t, server.URL, installDir, "")
 			if err == nil {
 				t.Fatalf("installer accepted invalid release:\n%s", output)
 			}
@@ -142,6 +142,64 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 			assertContent(t, destination, "old docbank\n")
 		})
 	}
+}
+
+func TestInstallerTargetPath(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("no installer for this platform")
+	}
+	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		t.Skip("no installer for this architecture")
+	}
+
+	binaryName, extension := "docbank", ".tar.gz"
+	if runtime.GOOS == "windows" {
+		binaryName, extension = "docbank.exe", ".zip"
+	}
+	archive := installerArchive(t, binaryName, []byte("new docbank\n"), true, false)
+	fixture := &installerFixture{}
+	fixture.set(archive, fmt.Sprintf("%x  docbank_9.9.9_%s_%s%s\n",
+		sha256.Sum256(archive), runtime.GOOS, runtime.GOARCH, extension))
+	server := httptest.NewServer(http.HandlerFunc(fixture.serveHTTP))
+	t.Cleanup(server.Close)
+
+	t.Run("relative directory is reported as absolute", func(t *testing.T) {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		output, err := runInstaller(t, server.URL, filepath.Join("Local Apps", "bin"), base)
+		if err != nil {
+			t.Fatalf("installing into a relative directory: %v\n%s", err, output)
+		}
+		installDir := filepath.Join(base, "Local Apps", "bin")
+		want := "Installed " + filepath.Join(installDir, binaryName)
+		if runtime.GOOS != "windows" {
+			want += "\nAdd " + installDir + ` to PATH: export PATH="` + installDir + `:$PATH"`
+		}
+		if !strings.Contains(output, want) {
+			t.Fatalf("output lacks %q:\n%s", want, output)
+		}
+	})
+
+	t.Run("folder at the target path", func(t *testing.T) {
+		installDir := t.TempDir()
+		destination := filepath.Join(installDir, binaryName)
+		if err := os.Mkdir(destination, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		output, err := runInstaller(t, server.URL, installDir, "")
+		if err == nil || !strings.Contains(output, "is a folder") {
+			t.Fatalf("installer did not refuse a folder target: %v\n%s", err, output)
+		}
+		entries, err := os.ReadDir(destination)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("installer wrote into the folder: %v", entries)
+		}
+	})
 }
 
 func TestReleaseNoticesIdentifyDistributedDependencies(t *testing.T) {
@@ -199,14 +257,25 @@ func TestReleaseNoticesIdentifyDistributedDependencies(t *testing.T) {
 	}
 }
 
-func runInstaller(t *testing.T, baseURL, installDir string) (string, error) {
+// runInstaller runs this platform's installer from workingDir, or from the
+// package directory when workingDir is empty.
+func runInstaller(t *testing.T, baseURL, installDir, workingDir string) (string, error) {
 	t.Helper()
+	name := "install.sh"
+	if runtime.GOOS == "windows" {
+		name = "install.ps1"
+	}
+	script, err := filepath.Abs(name)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "install.ps1")
+		cmd = exec.CommandContext(t.Context(), "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script)
 	} else {
-		cmd = exec.CommandContext(t.Context(), "sh", "install.sh")
+		cmd = exec.CommandContext(t.Context(), "sh", script)
 	}
+	cmd.Dir = workingDir
 	cmd.Env = append(os.Environ(),
 		"DOCBANK_VERSION=v9.9.9",
 		"DOCBANK_RELEASE_BASE_URL="+baseURL,

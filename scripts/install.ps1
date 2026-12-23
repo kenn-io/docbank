@@ -155,6 +155,12 @@ function Install-Docbank {
     }
     $installDirectory = Get-InstallDirectory
     New-Item -ItemType Directory -Path $installDirectory -Force | Out-Null
+    # The PATH entry added below has to work from any folder.
+    $installDirectory = Convert-Path -LiteralPath $installDirectory
+    $destination = Join-Path $installDirectory $binaryName
+    if (Test-Path -LiteralPath $destination -PathType Container) {
+        throw "$destination is a folder; move or remove it, then run the installer again"
+    }
 
     $temporaryDirectory = Join-Path ([IO.Path]::GetTempPath()) "docbank-install-$([guid]::NewGuid())"
     New-Item -ItemType Directory -Path $temporaryDirectory | Out-Null
@@ -180,7 +186,6 @@ function Install-Docbank {
             throw "release archive does not contain $binaryName"
         }
 
-        $destination = Join-Path $installDirectory $binaryName
         $staged = Join-Path $installDirectory ".docbank-install-$([guid]::NewGuid()).exe"
         Copy-Item -LiteralPath $source -Destination $staged
         try {

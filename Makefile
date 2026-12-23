@@ -69,6 +69,7 @@ homebrew: frontend
 
 install: frontend
 	@mkdir -p "$(HOME)/.local/bin"
+	@if [ -d "$(HOME)/.local/bin/docbank" ]; then echo "$(HOME)/.local/bin/docbank is a folder; move or remove it, then run make install again" >&2; exit 1; fi
 	CGO_ENABLED=1 go build -tags "$(BUILD_TAGS)" -ldflags="$(LDFLAGS)" -o "$(HOME)/.local/bin/docbank" ./cmd/docbank
 
 clean:

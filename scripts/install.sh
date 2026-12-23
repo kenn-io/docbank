@@ -122,6 +122,10 @@ install_docbank() {
     mkdir -p "$install_dir"
     [ -d "$install_dir" ] || fail "install destination is not a directory: ${install_dir}"
     [ -w "$install_dir" ] || fail "install destination is not writable: ${install_dir}"
+    # The PATH line printed below has to work from any folder.
+    install_dir=$(CDPATH='' cd -- "$install_dir" && pwd)
+    [ ! -d "$install_dir/$binary_name" ] || \
+        fail "${install_dir}/${binary_name} is a folder; move or remove it, then run the installer again"
 
     tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/docbank-install.XXXXXX") || \
         fail "could not create a temporary directory"
