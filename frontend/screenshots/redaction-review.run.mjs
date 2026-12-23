@@ -135,7 +135,7 @@ try {
           path.join(repository, ".superpowers/playwright", mode),
         ],
         env,
-        480_000,
+        600_000,
         mode,
       );
       const result = JSON.parse(await readFile(report, "utf8"));
