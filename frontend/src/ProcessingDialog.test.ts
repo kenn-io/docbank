@@ -386,17 +386,29 @@ describe("processing dialog", () => {
     expect(view.props.onclose).not.toHaveBeenCalled();
   });
 
-  it("revokes every grant from Details and asks for consent again", async () => {
-    setup({ text: plan("text") }, undefined, ["text"]);
+  it.each([
+    ["Not yet allowed", false],
+    ["Revoked", true],
+  ])("revokes every grant from Details and shows %s", async (permission, reloadFails) => {
+    const view = setup({ text: plan("text") }, undefined, ["text"]);
     await fireEvent.click(await screen.findByText("Details"));
     expect(screen.getByText("Allowed")).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Copy Plan ID:/ }).textContent).toContain(
       "f".repeat(64),
     );
+    if (reloadFails) {
+      const serve = view.fetchMock.getMockImplementation()!;
+      view.fetchMock.mockImplementation(async (input, init) => {
+        if (input === "/api/v1/processing/profiles") throw new TypeError("connection dropped");
+        return serve(input, init);
+      });
+    }
     await fireEvent.click(
       screen.getByRole("button", { name: "Revoke all processing permissions" }),
     );
     expect(await screen.findByRole("checkbox")).toBeTruthy();
+    expect(await screen.findByText(permission)).toBeTruthy();
+    expect(screen.queryByText("Allowed")).toBeNull();
   });
 
   it("hands an expired session to the app", async () => {

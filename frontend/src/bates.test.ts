@@ -3,6 +3,7 @@ import {
   batesRecipe,
   batesRecipeSHA256,
   listBatesSources,
+  listBatesNamespaces,
   downloadBatesExport,
   listBatesExports,
   readBatesExport,
@@ -230,6 +231,26 @@ it("pages through every package and keeps oversized sources for the drawer to ex
     snapshot_id: "22222222-2222-4222-8222-222222222222",
     page_count: 251,
   });
+});
+
+it("lists numbering namespaces from every page", async () => {
+  const namespace = (prefix: string, id: string) => ({
+    namespace_id: id,
+    prefix,
+    suffix: "",
+    padding: 6,
+    created_at: "2026-09-21T00:00:00Z",
+  });
+  const first = namespace("CASE", "11111111-1111-4111-8111-111111111111");
+  const second = namespace("LATER", "22222222-2222-4222-8222-222222222222");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (input === "/api/v1/bates/namespaces?limit=250")
+      return Response.json({ items: [first], total: 2, next_cursor: first.namespace_id });
+    if (input === `/api/v1/bates/namespaces?limit=250&cursor=${first.namespace_id}`)
+      return Response.json({ items: [second], total: 2 });
+    throw new Error(`unexpected request ${String(input)}`);
+  });
+  await expect(listBatesNamespaces("session")).resolves.toEqual([first, second]);
 });
 
 it("starts, reads, lists, and prepares a verified publication", async () => {

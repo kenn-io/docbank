@@ -291,6 +291,15 @@
     error = "";
     try {
       await generated.revokeDocumentProcessingConsent({ session });
+      // The grants are gone even if reloading the plans below fails.
+      options = options.map((option) =>
+        option.plan.consent_state === "active"
+          ? {
+              ...option,
+              plan: { ...option.plan, consent_required: true, consent_state: "revoked" },
+            }
+          : option,
+      );
       if (request !== generation) return;
       await load(profileName);
     } catch (cause) {

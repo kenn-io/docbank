@@ -135,12 +135,15 @@ export class RecipientPackageController {
       this.phase = "idle";
       return Promise.resolve();
     }
+    // A retry that works answers the release error; an error from building the ZIP stays.
+    const retry = this.phase === "cleanup-failed";
     this.phase = "releasing";
     // The server answers once creation or transfer has stopped and files are gone.
     this.cleanup = releaseRecipientPackage(this.session(), AbortSignal.timeout(65_000), keepalive)
       .then(() => {
         this.owned = false;
         this.phase = "idle";
+        if (retry) this.error = "";
       })
       .catch((cause: unknown) => {
         if (cause instanceof APIError && cause.status === 401) {
