@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1652,24 +1653,46 @@ func (m Model) spinnerIndicator() string {
 }
 
 func (m Model) renderHelp(background string) string {
-	lines := m.helpLines()
+	lines, viewport, maximum := m.helpViewport()
 	contentWidth := min(max(m.width-8, 1), 54)
-	maxLines := max(m.height-4, 1)
-	if len(lines) > maxLines {
-		if maxLines >= 2 {
-			lines = append(lines[:maxLines-1], lines[len(lines)-1])
-		} else {
-			lines = lines[:maxLines]
+	// Size the dialog to the whole list so it keeps its width while scrolling.
+	width := 0
+	for _, line := range lines {
+		width = max(width, min(lipgloss.Width(line), contentWidth))
+	}
+	// Padding added after the title style resets would lose the dialog background.
+	lines[0] = m.styles.modalTitle.Render(pad(lines[0], width))
+	if maximum > 0 {
+		position := fmt.Sprintf("↑/↓ %d-%d/%d · other keys close",
+			m.helpOffset+1, m.helpOffset+viewport, maximum+viewport)
+		// The title and the blank under it stay put while the rest scrolls.
+		rows := lines[2+m.helpOffset : 2+m.helpOffset+viewport]
+		lines = append(append(lines[:2:2], rows...), "", position)
+		// Very short terminals give up the blanks, then the title, then the
+		// position, so the position never shows without its row.
+		for _, at := range []int{3, 1, 0, 1}[:max(len(lines)-max(m.height-4, 1), 0)] {
+			lines = slices.Delete(lines, at, at+1)
 		}
 	}
 	for index := range lines {
-		lines[index] = fit(lines[index], contentWidth)
-	}
-	if len(lines) > 0 {
-		lines[0] = m.styles.modalTitle.Render(lines[0])
+		lines[index] = pad(lines[index], width)
 	}
 	modal := m.styles.modal.Render(strings.Join(lines, "\n"))
 	return m.overlayModal(background, modal)
+}
+
+// helpViewport returns the help for the current view, the number of its lines
+// that scroll, and the largest scroll offset, which is zero when it all fits.
+// Scrolling help keeps the title and the blank under it in place and replaces
+// the last two lines, a blank and the closing hint, with its own.
+func (m Model) helpViewport() (lines []string, viewport, maximum int) {
+	lines = m.helpLines()
+	maxLines := max(m.height-4, 1)
+	if len(lines) <= maxLines {
+		return lines, len(lines), 0
+	}
+	viewport = max(maxLines-4, 1)
+	return lines, viewport, len(lines) - 4 - viewport
 }
 
 func (m Model) renderConfirmation(background string) string {
@@ -1814,7 +1837,7 @@ func (m Model) helpLines() []string {
 		return []string{
 			"Load-file package shortcuts",
 			"",
-			"↑/k, ↓/j       Move through packages, members, or labels",
+			"↑/k, ↓/j       Move through packages, members, labels",
 			"PgUp/PgDn      Scroll one visible page",
 			"Home/End       Jump to first or last row on this page",
 			"Enter          Open members from the package list",
@@ -1824,8 +1847,9 @@ func (m Model) helpLines() []string {
 			"Esc            Close lookup, members, or packages",
 			"q              Quit",
 			"",
-			"Counts describe this page; + means another page is available.",
+			"Counts describe this page; + means more are available.",
 			"Loading a page replaces the current rows.",
+			"",
 			"Press any key to close",
 		}
 	}
@@ -1842,6 +1866,7 @@ func (m Model) helpLines() []string {
 			"",
 			"Packing, repacking, backup creation, and restore",
 			"remain deliberate CLI or API operations.",
+			"",
 			"Press any key to close",
 		}
 	}
@@ -1853,13 +1878,14 @@ func (m Model) helpLines() []string {
 			"[/]            Choose an executable processing profile",
 			"b              Confirm and run the exact reviewed plan",
 			"R              Read the bounded active rendition",
-			"r              Refresh profile, disclosure, and coverage",
+			"r              Refresh profile, disclosure, coverage",
 			"Esc            Return to documents",
 			"q              Quit",
 			"",
 			"Consent covers this profile's documents and searches",
 			"for the vault's daemon operator, with no expiry.",
 			"Revoke all processing consent in the web app or API.",
+			"",
 			"Press any key to close",
 		}
 	}
@@ -1876,6 +1902,7 @@ func (m Model) helpLines() []string {
 			"q              Quit",
 			"",
 			"Permanent deletion is not available here.",
+			"",
 			"Press any key to close",
 		}
 	}
@@ -1949,12 +1976,14 @@ func (m Model) helpLines() []string {
 		"T              Browse and restore recoverable trash",
 		"a              Browse permanent audited history",
 		"J              Inspect daemon background jobs",
-		"P              Inspect document processing and coverage",
-		"S              Find documents similar to the selected file in this view",
+		"O              Inspect storage and backups",
+		"K              Browse load-file packages",
+		"P              Inspect processing and coverage",
+		"S              Find similar documents in listed files",
 		"Esc/←/h        Return to the previous view",
 		"/              Search names and extracted text",
-		"Tab             Cycle Names and text, Auto, Lexical, Semantic, and Hybrid",
-		"Ctrl+R          Request optional reranking when available",
+		"Tab            Cycle the search mode",
+		"Ctrl+R         Toggle search reranking when available",
 		"s              Cycle the sort column",
 		"v              Reverse the sort direction",
 		"r              Refresh the current view",
