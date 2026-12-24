@@ -183,7 +183,7 @@ func TestDaemonWatchProfileAdmitsImports(t *testing.T) {
 			client.Transport = mistralProbeTransport(func(*http.Request) (*http.Response, error) {
 				// Exit inside the request, as a kill would.
 				os.Exit(interrupted)
-				return nil, nil
+				return nil, errors.New("os.Exit returned unexpectedly")
 			})
 			return client
 		}
