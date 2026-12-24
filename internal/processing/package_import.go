@@ -797,6 +797,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	}
 	var gaps []string
 	hasNative := false
+	stager.pdfs = make(map[string]store.ContentWriteReceipt)
 	for i := range files {
 		input := &files[i]
 		ref := *input.ref
@@ -980,6 +981,7 @@ type packageStager struct {
 	destination store.Node
 	pending     []*packageFileInput
 	ready       []stagedPackageFile
+	pdfs        map[string]store.ContentWriteReceipt
 }
 
 func (s *packageStager) enqueue(occurrence string, record loadfile.Record, pages []packageImageFile) []packageFileInput {
@@ -1036,6 +1038,14 @@ func (s *packageStager) locked(ctx context.Context, fn func()) error {
 // finds documents for later records. Maintenance can remove uncataloged bytes
 // between the two leases, so missing bytes are saved again.
 func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error {
+	// Only share a document after verifying this copy's own bytes.
+	pdf := f.mediaType == "application/pdf"
+	if pdf {
+		if receipt, ok := s.pdfs[f.written.Hash]; ok {
+			f.receipt = receipt
+			return nil
+		}
+	}
 	stored, err := s.worker.cfg.Blobs.HasLoose(f.written.Hash, f.written.Size)
 	if err != nil {
 		return err
@@ -1049,7 +1059,13 @@ func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error
 			return err
 		}
 	}
-	return s.catalog(ctx, f)
+	if err := s.catalog(ctx, f); err != nil {
+		return err
+	}
+	if pdf {
+		s.pdfs[f.written.Hash] = f.receipt
+	}
+	return nil
 }
 
 func (s *packageStager) stage(ctx context.Context) {
