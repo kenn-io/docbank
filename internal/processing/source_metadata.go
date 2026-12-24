@@ -82,7 +82,8 @@ var (
 )
 
 // Revisions 5 to 7 change search, body display and MIME recovery, not the
-// message headers used for metadata.
+// message headers used for metadata. Recovery can also settle an attachment
+// count, which the next extractor revision refreshes.
 func sourceMetadataEmailRecipe() document.EmailRecipeV1 {
 	recipe := emailmime.Recipe()
 	if recipe.ImplementationRevision >= 5 && recipe.ImplementationRevision <= 7 {

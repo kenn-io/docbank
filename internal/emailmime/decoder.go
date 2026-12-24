@@ -110,6 +110,10 @@ func decodeWithLimits(ctx context.Context, sourceSHA256 string, sourceSize int64
 		return nil, err
 	}
 	reader := bufio.NewReaderSize(file, multipartPeekBufferSize)
+	// A byte order mark in front would become part of the first header's name.
+	if mark, peekErr := reader.Peek(3); peekErr == nil && string(mark) == "\ufeff" {
+		_, _ = reader.Discard(len(mark))
+	}
 	err = d.parseEntity("1", nil, 1, 1, "1", reader, nil)
 	closeErr := file.Close()
 	if err != nil {

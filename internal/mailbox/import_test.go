@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
@@ -200,6 +201,39 @@ func checkMailboxMalformedEntryReportsPartialCommittedWork(t *testing.T, f *Serv
 	require.Equal(t, "partial", got.State)
 	require.Equal(t, int64(1), got.Imported)
 	require.False(t, got.ScannedTail)
+}
+
+// A message cut off before its closing boundary keeps its original bytes and the
+// parts that arrived. Any other incomplete inventory is still refused.
+func TestMailboxTransferKeepsCutOffMessage(t *testing.T) {
+	f := mailboxFixture(t)
+	ctx := t.Context()
+	require.NoError(t, f.Store.RegisterMailboxArchive(ctx, store.MailboxArchive{ID: "external", Owner: "one", Description: "Synthetic"}))
+	transfer := func(reference, raw string) (store.MailboxTransferReceipt, error) {
+		return f.Transfer(ctx, "one", store.MailboxTransferRequest{ArchiveID: "external", Reference: reference, SHA256: hashBytes([]byte(raw)), Size: int64(len(raw)), Settings: "v1", DestinationID: f.Store.RootID(), Name: reference + ".eml"}, strings.NewReader(raw))
+	}
+	const head = "Subject: Synthetic\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n"
+	raw := head + "--m\r\nContent-Type: text/plain\r\n\r\nBody."
+	receipt, err := transfer("cut-off", raw)
+	require.NoError(t, err)
+	require.Equal(t, hashBytes([]byte(raw)), receipt.Target.SHA256)
+	view, err := f.Store.EmailMetadata(ctx, receipt.Target.VersionID)
+	require.NoError(t, err)
+	require.Equal(t, document.EmailInventoryPartial, view.Evidence.Inventory.State)
+	body := view.Evidence.Inventory.Parts[1].BodyUTF8
+	require.NotNil(t, body)
+	stream, _, err := f.Blobs.OpenStreamContext(ctx, body.SHA256)
+	require.NoError(t, err)
+	text, err := io.ReadAll(stream)
+	require.NoError(t, errors.Join(err, stream.Close()))
+	require.Equal(t, "Body.", string(text))
+
+	_, err = transfer("no-parts", head)
+	require.ErrorIs(t, err, ErrRejected)
+	_, err = transfer("too-deep", strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 200)+"Body.")
+	require.Error(t, err)
+	_, err = f.Store.MailboxTransfer(ctx, "one", "external", "too-deep")
+	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
 func TestMailboxTransferMaintenanceFence(t *testing.T) {

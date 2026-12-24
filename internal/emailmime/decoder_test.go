@@ -88,6 +88,7 @@ func TestDecodeRecoversMalformedMail(t *testing.T) {
 		name, raw, want, file string
 		code                  document.EmailDiagnosticCode
 	}{
+		{name: "byte order mark", raw: "\ufeff" + encoded("base64", "d29yZHM="), want: "words"},
 		{name: "no charset", raw: text("", "caf\xe9"), want: "café", code: charsetInvalid},
 		{name: "not UTF-16", raw: text("", "\xff\xfeinvoice"), want: "ÿþinvoice", code: charsetInvalid},
 		{name: "us-ascii", raw: text("; charset=us-ascii", "\x93final\x94"), want: "“final”", code: charsetInvalid},
