@@ -37,17 +37,30 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
   let status = 503;
   let headers: Record<string, string> = { "Retry-After": "2" };
   let body = upgradingPage;
+  let location = "";
   const respond: RequestListener = (_, response) => {
+    if (location) {
+      response.writeHead(302, { Location: location });
+      response.end();
+      return;
+    }
     response.writeHead(status, { "Content-Type": "text/html; charset=utf-8", ...headers });
     response.end(body);
   };
   const upgrading = page.getByRole("heading", { name: "Upgrading your vault" });
   const stopped = page.getByRole("heading", { name: "Can't reach Docbank" });
-  let server = await serve(0, respond);
+  const failure = page.getByRole("heading", { name: "Docbank couldn't finish starting" });
+  const signIn = page.getByRole("heading", { name: "Sign in" });
+  const login = await serve(0, (_, response) => {
+    response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    response.end("<!doctype html><h1>Sign in</h1>");
+  });
+  let server: Server | undefined;
   try {
+    server = await serve(0, respond);
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("missing listener address");
-    await page.goto(`http://127.0.0.1:${address.port}/#view=trash`);
+    await page.goto(`${origin(server)}/#view=trash`);
     await expect(upgrading).toBeVisible();
 
     await stop(server);
@@ -59,31 +72,11 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     headers = {};
     await expect(stopped).toBeVisible();
 
-    status = 200;
-    body = "<!doctype html><h1>Sign in</h1>";
-    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
-    expect(new URL(page.url()).hash).toBe("#view=trash");
-  } finally {
-    await stop(server);
-  }
-});
+    headers = { "Retry-After": "2" };
+    await expect(upgrading).toBeVisible();
 
-test("the upgrade page says a confirmed failure, also after the daemon exits", async ({ page }) => {
-  const upgradingPage = await readUpgradingPage();
-  let failed = false;
-  const server = await serve(0, (_, response) => {
-    response.writeHead(
-      503,
-      failed
-        ? { "Content-Type": "application/problem+json" }
-        : { "Content-Type": "text/html; charset=utf-8", "Retry-After": "2" },
-    );
-    response.end(failed ? '{"status":503,"code":"vault_upgrade_failed"}' : upgradingPage);
-  });
-  const failure = page.getByRole("heading", { name: "Docbank couldn't finish starting" });
-  try {
-    await page.goto(origin(server));
-    failed = true;
+    headers = { "Content-Type": "application/problem+json" };
+    body = '{"status":503,"code":"vault_upgrade_failed"}';
     await expect(failure).toBeVisible();
 
     await stop(server);
@@ -91,34 +84,25 @@ test("the upgrade page says a confirmed failure, also after the daemon exits", a
     await page.waitForEvent("requestfailed");
     await page.waitForEvent("requestfailed");
     await expect(failure).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Can't reach Docbank" })).toBeHidden();
-  } finally {
-    await stop(server);
-  }
-});
+    await expect(stopped).toBeHidden();
 
-test("the upgrade page follows a redirect to another origin's sign-in", async ({ page }) => {
-  const upgradingPage = await readUpgradingPage();
-  const login = await serve(0, (_, response) => {
-    response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    response.end("<!doctype html><h1>Sign in</h1>");
-  });
-  let signedOut = false;
-  const server = await serve(0, (_, response) => {
-    if (signedOut) {
-      response.writeHead(302, { Location: origin(login) });
-      response.end();
-      return;
-    }
-    response.writeHead(503, { "Content-Type": "text/html; charset=utf-8", "Retry-After": "2" });
-    response.end(upgradingPage);
-  });
-  try {
-    await page.goto(origin(server));
-    signedOut = true;
-    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    status = 200;
+    headers = {};
+    body = "<!doctype html><h1>Sign in</h1>";
+    server = await serve(address.port, respond);
+    await expect(signIn).toBeVisible();
+    expect(new URL(page.url()).hash).toBe("#view=trash");
+
+    // Another origin's sign-in page, as behind a login proxy.
+    status = 503;
+    headers = { "Retry-After": "2" };
+    body = upgradingPage;
+    await page.reload();
+    await expect(upgrading).toBeVisible();
+    location = origin(login);
+    await expect(signIn).toBeVisible();
   } finally {
-    await stop(server);
+    if (server) await stop(server);
     await stop(login);
   }
 });

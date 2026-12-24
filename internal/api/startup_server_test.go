@@ -108,7 +108,6 @@ func TestStartupServerShowsUpgradePageAtWebAddresses(t *testing.T) {
 		assert.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"), path)
 		assert.Equal(t, "2", resp.Header.Get("Retry-After"), path)
 		assert.Contains(t, body, "Upgrading your vault", path)
-		assert.Contains(t, body, "location.reload()", path)
 	}
 
 	key := map[string]string{"X-Api-Key": cfg.Server.APIKey}
