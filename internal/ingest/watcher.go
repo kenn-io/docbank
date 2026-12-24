@@ -1566,6 +1566,11 @@ func (w *Watcher) scanDirectory(
 			}
 			continue
 		}
+		nameErr := validateSourcePath(rel)
+		if inventory != nil && nameErr != nil && (info.IsDir() || info.Mode().IsRegular()) {
+			inventory.blockFile(rel, "can't read the file or folder name", "Rename the file or folder, and Docbank will retry automatically.")
+			continue
+		}
 		if info.IsDir() {
 			if w.beforeDescend != nil {
 				w.beforeDescend(rel)
@@ -1681,19 +1686,14 @@ func (w *Watcher) scanDirectory(
 				continue
 			}
 		}
-		if err := validateSourcePath(rel); err != nil {
-			if inventory != nil {
-				inventory.blockFile(rel, "can't read the file name",
-					"Rename the file or folder, and Docbank will retry automatically.")
-				continue
-			}
+		if nameErr != nil {
 			if w.reject != nil {
-				if err := w.rejectEntry(ctx, rel, err, seen); err != nil {
+				if err := w.rejectEntry(ctx, rel, nameErr, seen); err != nil {
 					return err
 				}
 				continue
 			}
-			return err
+			return nameErr
 		}
 		if w.beforeFile != nil {
 			if err := w.beforeFile(ctx, rel); err != nil {

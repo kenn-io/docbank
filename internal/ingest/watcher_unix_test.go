@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -179,6 +180,21 @@ func TestWatcherRetriesUnreadableFile(t *testing.T) {
 		mustNodeAt(t, ing.Store, "/archive/unreadable.txt")
 		require.NoError(t, s.Shutdown(context.WithoutCancel(t.Context())))
 	})
+}
+
+func TestWatcherInvalidFolderName(t *testing.T) {
+	watcher, root, _, source, _ := watcherFinalPair(t)
+	dir := filepath.Join(source, "bad\xff")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Skipf("filesystem rejects invalid UTF-8: %v", err)
+	}
+	for _, name := range []string{"one.md", "two.md"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600))
+	}
+	err := watcher.scan(t.Context(), root)
+	require.ErrorIs(t, err, errWatchBlocked)
+	require.Equal(t, 1, strings.Count(err.Error(), "bad\\xff"))
+	require.ErrorContains(t, err, "\"bad\\xff\"")
 }
 
 func TestWatcherInvalidFileName(t *testing.T) {
