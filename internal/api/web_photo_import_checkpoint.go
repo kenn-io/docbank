@@ -26,7 +26,7 @@ import (
 )
 
 func (d Deps) photoImportMarker(id string) string {
-	return filepath.Join(d.VaultRoot, "web-photo-imports", filepath.Base(id)+".unfinished")
+	return filepath.Join(d.VaultRoot, "web-photo-imports", id+".unfinished")
 }
 
 func (d Deps) markPhotoImport(id string) error {

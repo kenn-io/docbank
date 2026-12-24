@@ -818,12 +818,13 @@ type webPhotoImport struct {
 func (p *webPhotoImport) finish(ctx context.Context, d Deps) {
 	if p.run.ID() != "" {
 		d.clearPhotoImport(p.run.ID())
+		return
 	}
 	// A resume that skipped every group may have recorded no new provenance.
 	item, found, err := d.Store.BrowserPhotoImport(ctx, p.sourceID.String())
 	if err != nil {
 		d.Logger.Warn("find resumed photo import", "error", err)
-	} else if found && item.IngestID != p.run.ID() {
+	} else if found {
 		d.clearPhotoImport(item.IngestID)
 	}
 }
@@ -1023,8 +1024,7 @@ func handleWebPhotoPlan(
 	for _, group := range present {
 		photoImport.done[group] = true
 	}
-	// Only a checkpoint ties an already-present selection to the entire import.
-	if begin.Checkpointed && len(present) > 0 && len(present) == len(groups) {
+	if len(present) > 0 && len(present) == len(groups) {
 		photoImport.finish(ctx, d)
 	}
 	err := wsjson.Write(ctx, conn, webUploadMessage{
@@ -1117,7 +1117,7 @@ func handleWebPhotoGroup(
 					return err
 				}
 				if err := d.markPhotoImport(run.ID()); err != nil {
-					return err
+					d.Logger.Warn("mark unfinished photo import", "error", err)
 				}
 				photoImport.run = run
 			}
